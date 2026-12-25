@@ -1,8 +1,20 @@
 {
   "name": "@temrax/router",
   "version": "1.0.0",
+  "description": "Provider-neutral model router (providers, billing, fallback and data release) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "router",
+    "llm",
+    "code-review",
+    "ai-agents"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

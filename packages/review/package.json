@@ -1,8 +1,17 @@
 {
   "name": "@temrax/review",
   "version": "1.0.0",
+  "description": "Independent review assignment and verdict recording for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "code-review"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

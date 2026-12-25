@@ -1,8 +1,17 @@
 {
   "name": "@temrax/telemetry",
   "version": "1.0.0",
+  "description": "Local telemetry readers for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "telemetry"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

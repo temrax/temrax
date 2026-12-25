@@ -45,20 +45,24 @@ import {
   sharedJobProblems,
 } from '../release-workflows.ts';
 import {
+  BUGS_URL,
   checkCandidateTag,
   checkManifests,
   checkPacked,
+  checkReadmeDescriptions,
   checkTag,
   compareFiles,
   digestLines,
   dryRunReport,
   entryLines,
   expectedFiles,
+  HOMEPAGE_URL,
   nameState,
   newNamePackages,
   npmQualifies,
   parseArguments,
   parsePart,
+  readmeFirstSentence,
   suitePartFiles,
   suiteParts,
   suitePartsProblem,
@@ -672,8 +676,12 @@ function fixturePackage(folder: string, fields: Partial<Manifest> = {}): Workspa
     manifest: {
       name: folder === 'cli' ? 'temrax' : `@temrax/${folder}`,
       version: '0.1.0',
+      description: `Fixture package ${folder} for temrax.`,
       type: 'module',
       license: 'Apache-2.0',
+      homepage: HOMEPAGE_URL,
+      bugs: { url: BUGS_URL },
+      keywords: ['temrax', folder],
       repository: { type: 'git', url: REPOSITORY_URL, directory: `packages/${folder}` },
       engines: { node: engine },
       publishConfig: { access: 'public' },
@@ -734,6 +742,22 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
     );
   }
   const cases: [Partial<Manifest>, RegExp][] = [
+    [{ description: undefined }, /description/],
+    [{ description: '' }, /description/],
+    [{ description: 'Missing period' }, /one sentence/],
+    [{ description: 'First sentence. Second sentence.' }, /one sentence/],
+    [{ description: 'Line one.\nLine two.' }, /single trimmed line/],
+    [{ description: 'Internal helper (REQ-CORE-001) for temrax.' }, /workshop/],
+    [{ description: 'Shared kernel (Claim 5) for temrax.' }, /workshop/],
+    [{ description: 'Windows helper (record 0017) for temrax.' }, /workshop/],
+    [{ homepage: undefined }, /homepage/],
+    [{ homepage: 'https://example.com/' }, /homepage/],
+    [{ bugs: undefined }, /bugs\.url/],
+    [{ bugs: { url: 'https://example.com/issues' } }, /bugs\.url/],
+    [{ keywords: undefined }, /keywords/],
+    [{ keywords: [] }, /keywords/],
+    [{ keywords: ['temrax', 'temrax'] }, /keywords/],
+    [{ keywords: ['Bad Keyword'] }, /keywords/],
     [{ license: 'MIT' }, /license/],
     [
       {
@@ -741,6 +765,16 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
           type: 'git',
           url: 'git+https://github.com/someone/fork.git',
           directory: 'packages/lantern',
+        },
+      },
+      /repository/,
+    ],
+    [
+      {
+        repository: {
+          type: 'git',
+          url: REPOSITORY_URL,
+          directory: 'packages/other',
         },
       },
       /repository/,
@@ -778,6 +812,67 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
     engine,
   );
   assert.ok(pinned.some((line) => line.includes('workspace:0.1.0')));
+});
+
+test('readmeFirstSentence and checkReadmeDescriptions match a package description to its README', (t) => {
+  assert.equal(
+    readmeFirstSentence(
+      '**Agents build. Evidence decides.**\n\nTemrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.\n\nSecond paragraph.\n',
+    ),
+    'Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.',
+  );
+  assert.equal(
+    readmeFirstSentence(
+      '# @temrax/runner-node\n\nNode.js built-in test runner plugin (`node --test`) for [`temrax`](https://www.npmjs.com/package/temrax). **Install `temrax`, not this package directly.**\n',
+    ),
+    'Node.js built-in test runner plugin (node --test) for temrax.',
+  );
+  assert.equal(readmeFirstSentence('# Heading only\n\n**Tagline only**\n'), null);
+
+  const rootDir = scratch(t);
+  const okDir = join(rootDir, 'ok');
+  const mismatchDir = join(rootDir, 'mismatch');
+  const missingDir = join(rootDir, 'missing');
+  const headingOnlyDir = join(rootDir, 'heading-only');
+  for (const dir of [okDir, mismatchDir, missingDir, headingOnlyDir])
+    mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(okDir, 'README.md'),
+    '# @temrax/ok\n\nNode.js helper for [`temrax`](https://www.npmjs.com/package/temrax). **Install `temrax`, not this package directly.**\n',
+  );
+  writeFileSync(
+    join(mismatchDir, 'README.md'),
+    '# @temrax/mismatch\n\nDifferent first sentence for temrax.\n',
+  );
+  writeFileSync(join(headingOnlyDir, 'README.md'), '# @temrax/heading-only\n');
+
+  const okPkg: WorkspacePackage = {
+    ...fixturePackage('ok', { description: 'Node.js helper for temrax.' }),
+    directory: okDir,
+  };
+  assert.deepEqual(checkReadmeDescriptions([okPkg]), []);
+
+  const mismatchPkg: WorkspacePackage = {
+    ...fixturePackage('mismatch', { description: 'Old description for temrax.' }),
+    directory: mismatchDir,
+  };
+  assert.deepEqual(checkReadmeDescriptions([mismatchPkg]), [
+    '@temrax/mismatch: description must equal the first sentence of README.md',
+  ]);
+
+  const missingPkg: WorkspacePackage = {
+    ...fixturePackage('missing', { description: 'Missing README package for temrax.' }),
+    directory: missingDir,
+  };
+  assert.deepEqual(checkReadmeDescriptions([missingPkg]), ['@temrax/missing: missing README.md']);
+
+  const headingOnlyPkg: WorkspacePackage = {
+    ...fixturePackage('heading-only', { description: 'Heading only package for temrax.' }),
+    directory: headingOnlyDir,
+  };
+  assert.deepEqual(checkReadmeDescriptions([headingOnlyPkg]), [
+    '@temrax/heading-only: README.md has no opening sentence',
+  ]);
 });
 
 // ---- Tags ----
@@ -1003,6 +1098,20 @@ test('the shipped file list is derived from the sources, and the packed list mus
       line.includes('packed manifest'),
     ),
   );
+  for (const [override, label] of [
+    [{ description: 'Changed description.' }, 'packed description'],
+    [{ homepage: 'https://example.com/' }, 'packed homepage'],
+    [{ bugs: { url: 'https://example.com/issues' } }, 'packed bugs.url'],
+    [{ keywords: ['temrax'] }, 'packed keywords'],
+  ] as const) {
+    const dir = packedCopy(t, source, EXPECTED);
+    const current = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ ...current, ...override }));
+    assert.ok(
+      checkPacked(dir, source, '0.1.0').some((line) => line.includes(label)),
+      label,
+    );
+  }
 });
 
 test('a packed package lists the ordinary and optional dependencies of its source, unpinned from the workspace', (t) => {
@@ -1172,7 +1281,15 @@ test('the packed CLI ships a node binary named temrax', (t) => {
   const write = (bin: unknown) =>
     writeFileSync(
       join(packed, 'package.json'),
-      JSON.stringify({ name: 'temrax', version: '0.1.0', bin }),
+      JSON.stringify({
+        name: 'temrax',
+        version: '0.1.0',
+        description: manifest.description,
+        homepage: manifest.homepage,
+        bugs: manifest.bugs,
+        keywords: manifest.keywords,
+        bin,
+      }),
     );
   write({ temrax: './dist/src/main.js' });
   assert.deepEqual(checkPacked(packed, source, '0.1.0'), []);

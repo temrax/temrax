@@ -1,7 +1,17 @@
 {
   "name": "@temrax/keeper-darwin-arm64",
   "version": "1.0.0",
+  "description": "macOS Apple Silicon (arm64) process helper for temrax.",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "macos",
+    "supervisor"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

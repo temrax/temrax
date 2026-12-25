@@ -1,8 +1,18 @@
 {
   "name": "@temrax/pricing",
   "version": "1.0.0",
+  "description": "Model price catalog and token cost valuation for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "pricing",
+    "llm"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

@@ -1,8 +1,18 @@
 {
   "name": "@temrax/vcs-local",
   "version": "1.0.0",
+  "description": "Local Git pull-request and emulated merge-queue adapter for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "git",
+    "vcs"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

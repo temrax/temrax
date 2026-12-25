@@ -1,8 +1,18 @@
 {
   "name": "@temrax/runner-playwright",
   "version": "1.0.0",
+  "description": "Playwright test runner plugin (playwright test) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "playwright",
+    "test-runner"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

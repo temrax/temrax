@@ -1,8 +1,18 @@
 {
   "name": "@temrax/runner-vitest",
   "version": "1.0.0",
+  "description": "Vitest runner plugin (vitest run) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "vitest",
+    "test-runner"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",
