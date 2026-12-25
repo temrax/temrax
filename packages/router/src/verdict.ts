@@ -384,8 +384,7 @@ function fencedIn(lines: readonly string[], { closes, canLeave }: (typeof READIN
       if (margin !== before) item = margin.length;
       else if (margin.length < item) item = 0;
       const marks = FENCED.exec(line.slice(before.length))?.[0];
-      if (marks !== undefined && margin.length <= item + 3)
-        open = { at, margin, marks, limit: item + 3 };
+      if (marks !== undefined) open = { at, margin, marks, limit: item + 3 };
       continue;
     }
     if (canLeave && !line.startsWith(open.margin) && !open.margin.startsWith(line.trimEnd()))
