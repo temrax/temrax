@@ -308,6 +308,86 @@ export function workspaceFolders(
     .sort();
 }
 
+type DeclaredPmName = 'npm' | 'pnpm' | 'yarn' | 'bun';
+
+interface DeclaredPmSpec {
+  readonly name: DeclaredPmName;
+  readonly version: string;
+}
+
+const SUPPORTED_PM_NAMES: ReadonlySet<string> = new Set(['npm', 'pnpm', 'yarn', 'bun']);
+const SEMVER_NUM =
+  'v?(\\d+)(?:\\.(?:\\d+|[xX*])(?:\\.(?:\\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z._/-]+={0,2})?)?';
+const LOWER_COMPARATOR = new RegExp(`^(?:>=|=|\\^|~>?)?${SEMVER_NUM}$`, 'u');
+const STRICT_GREATER_COMPARATOR =
+  /^>v?(\d+)(?:\.(?:(\d+)|[xX*])(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z._/-]+={0,2})?)?$/u;
+const UPPER_COMPARATOR = new RegExp(`^<=?${SEMVER_NUM}$`, 'u');
+const HYPHEN_RANGE = new RegExp(`^${SEMVER_NUM}\\s+-\\s+${SEMVER_NUM}$`, 'u');
+
+function devEnginePackageManagers(root: Manifest | null): {
+  readonly entries: readonly DeclaredPmSpec[];
+  readonly hasOther: boolean;
+} {
+  const devEngines = root?.['devEngines'];
+  if (!isRecord(devEngines)) return { entries: [], hasOther: false };
+  const raw = devEngines['packageManager'];
+  const list = Array.isArray(raw) ? raw : isRecord(raw) ? [raw] : [];
+  const entries: DeclaredPmSpec[] = [];
+  let hasOther = false;
+  for (const entry of list) {
+    if (!isRecord(entry) || typeof entry['name'] !== 'string') continue;
+    const name = entry['name'].trim();
+    if (!name) continue;
+    if (!SUPPORTED_PM_NAMES.has(name)) {
+      hasOther = true;
+      continue;
+    }
+    const version = typeof entry['version'] === 'string' ? entry['version'].trim() : '';
+    entries.push({ name: name as DeclaredPmName, version });
+  }
+  return { entries, hasOther };
+}
+
+/**
+ * Whether every `||` alternative of a semver version or range requires major >= `minMajor`.
+ * Accepts pinned versions, `^`/`~`/`=`/`>=`/`>` comparators, wildcards (`10.x`), pre-release tags,
+ * build metadata (`11.9.0+sha512...`), hyphen ranges, and bounded ranges (`>=10.0.0 <12.0.0`).
+ */
+function versionMajorAtLeast(version: string, minMajor: number): boolean {
+  const trimmed = version.trim();
+  if (!trimmed) return false;
+  for (const branch of trimmed.split('||')) {
+    const normalized = branch.trim().replace(/(~>|[<>]=?|=|\^|~)\s+/gu, '$1');
+    if (!normalized) return false;
+    const hyphen = HYPHEN_RANGE.exec(normalized);
+    if (hyphen) {
+      if (Number(hyphen[1]) < minMajor) return false;
+      continue;
+    }
+    let branchFloor: number | null = null;
+    for (const token of normalized.split(/\s+/u)) {
+      const lower = LOWER_COMPARATOR.exec(token);
+      if (lower) {
+        const floor = Number(lower[1]);
+        branchFloor = branchFloor === null ? floor : Math.max(branchFloor, floor);
+        continue;
+      }
+      const strictGreater = STRICT_GREATER_COMPARATOR.exec(token);
+      if (strictGreater) {
+        // `>M`, `>M.x`, `>M.*` exclude the entire major `M` (`>= (M+1).0.0`);
+        // `>M.0` or `>M.0.0` still allow higher minors/patches within major `M`.
+        const floor = Number(strictGreater[1]) + (strictGreater[2] === undefined ? 1 : 0);
+        branchFloor = branchFloor === null ? floor : Math.max(branchFloor, floor);
+        continue;
+      }
+      if (UPPER_COMPARATOR.test(token)) continue;
+      return false;
+    }
+    if (branchFloor === null || branchFloor < minMajor) return false;
+  }
+  return true;
+}
+
 export function classifyPackageManager(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -318,6 +398,7 @@ export function classifyPackageManager(
       readonly pm: PackageManager;
       readonly ignoredLockfiles: readonly NotRun[];
       readonly disablePnpmVersionManage?: boolean;
+      readonly disablePnpmDepsVerify?: boolean;
     }
   | string {
   const has = (path: string) => paths.includes(path);
@@ -326,6 +407,13 @@ export function classifyPackageManager(
   const pnpRefusal = (why: string) =>
     refuse(`${why} Set "nodeLinker: node-modules" in .yarnrc.yml.`);
   const declared = typeof root?.['packageManager'] === 'string' ? root['packageManager'] : '';
+  const declaredPmMatch = /^(yarn|pnpm|bun|npm)@(.*)$/u.exec(declared);
+  const devEngine = devEnginePackageManagers(root);
+  const devEngineNames = [...new Set(devEngine.entries.map((entry) => entry.name))];
+  const uniqueDevEnginePm =
+    !devEngine.hasOther && devEngineNames.length === 1 ? devEngineNames[0] : undefined;
+  const declaredName = (declaredPmMatch?.[1] as DeclaredPmName | undefined) ?? uniqueDevEnginePm;
+  const devEngineYarnSpecs = devEngine.entries.filter((entry) => entry.name === 'yarn');
 
   const resolveYarn = (): { readonly pm: 'yarn1' | 'yarn4' } | { readonly refusal: string } => {
     if (has('.pnp.cjs') || has('.pnp.mjs')) {
@@ -343,6 +431,9 @@ export function classifyPackageManager(
     const isBerry =
       (has('yarn.lock') && /^__metadata:\s*$/mu.test(read('yarn.lock') ?? '')) ||
       /^yarn@(?:[2-9]|[1-9]\d+)\./u.test(declared) ||
+      (declaredPmMatch === null &&
+        devEngineYarnSpecs.length > 0 &&
+        devEngineYarnSpecs.every((entry) => versionMajorAtLeast(entry.version, 2))) ||
       paths.some(
         (entry) => entry.startsWith('.yarn/releases/') || entry.startsWith('.yarn/cache/'),
       );
@@ -352,15 +443,15 @@ export function classifyPackageManager(
   };
 
   let pm: PackageManager;
-  if (/^yarn@/u.test(declared)) {
+  if (declaredName === 'yarn') {
     const yarn = resolveYarn();
     if ('refusal' in yarn) return yarn.refusal;
     pm = yarn.pm;
-  } else if (/^pnpm@/u.test(declared)) {
+  } else if (declaredName === 'pnpm') {
     pm = 'pnpm';
-  } else if (/^bun@/u.test(declared)) {
+  } else if (declaredName === 'bun') {
     pm = 'bun';
-  } else if (/^npm@/u.test(declared)) {
+  } else if (declaredName === 'npm') {
     pm = 'npm';
   } else if (has('pnpm-workspace.yaml') && has('pnpm-lock.yaml')) {
     pm = 'pnpm';
@@ -417,11 +508,21 @@ export function classifyPackageManager(
       }
     }
   }
-  const pnpmMajor = pm === 'pnpm' ? /^pnpm@(\d+)\./u.exec(declared)?.[1] : undefined;
-  const disablePnpmVersionManage = pnpmMajor !== undefined && Number(pnpmMajor) >= 10;
-  return disablePnpmVersionManage
-    ? { pm, ignoredLockfiles, disablePnpmVersionManage: true }
-    : { pm, ignoredLockfiles };
+  const devEnginePnpmSpecs = devEngine.entries.filter((entry) => entry.name === 'pnpm');
+  const pnpmMajorAtLeast = (minMajor: number) =>
+    pm === 'pnpm' &&
+    (declaredPmMatch !== null
+      ? declaredPmMatch[1] === 'pnpm' && versionMajorAtLeast(declaredPmMatch[2]!, minMajor)
+      : devEnginePnpmSpecs.length > 0 &&
+        devEnginePnpmSpecs.every((entry) => versionMajorAtLeast(entry.version, minMajor)));
+  const disablePnpmVersionManage = pnpmMajorAtLeast(10);
+  const disablePnpmDepsVerify = pnpmMajorAtLeast(11);
+  return {
+    pm,
+    ignoredLockfiles,
+    ...(disablePnpmVersionManage ? { disablePnpmVersionManage: true } : {}),
+    ...(disablePnpmDepsVerify ? { disablePnpmDepsVerify: true } : {}),
+  };
 }
 
 function stripJsonComments(text: string): string {
