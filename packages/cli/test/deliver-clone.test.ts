@@ -71,15 +71,18 @@ test('a project cloned anew at the same place delivers, and runs of an earlier v
   assert.notEqual(await journalOf(work), journal);
   assert.equal(service.advances().length, 7);
 
-  // A clone that brings the store of the plans along has these plans itself.
+  // Neither are they the runs of a clone that brings the store of the plans along.
   const ref = 'refs/temrax/approvals';
   git(work, ['clone', '--no-local', '--quiet', work, copy]);
   git(copy, ['fetch', '--quiet', work, `${ref}:${ref}`]);
   rmSync(work, { recursive: true, force: true });
   renameSync(copy, work);
   git(work, ['remote', 'set-url', 'origin', `https://github.com/${NAME}.git`]);
-  assert.equal(await deliver(), anew);
-  assert.equal(starts(), 4);
+  const brought = await deliver();
+  assert.notEqual(brought, anew);
+  assert.equal(starts(), 5);
+  assert.equal(await deliver(), brought);
+  assert.equal(starts(), 5);
 
   // Without the beginning of its store a clone cannot tell its own runs from others.
   const [last, ...earlier] = git(work, ['rev-list', 'refs/temrax/approvals']).trim().split('\n');

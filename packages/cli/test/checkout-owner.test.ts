@@ -383,7 +383,8 @@ test('only a proven end takes an owner away, and leaving never changes a result'
   // The number of an owner that ended belongs to another process now: this one started later.
   const [owner] = JSON.parse(during).owners;
   const created = owner.created.replace(/[0-9]$/u, (digit: string) => (digit === '0' ? '1' : '0'));
-  writeFileSync(file, JSON.stringify({ schemaVersion: 1, owners: [{ ...owner, created }] }));
+  const reused = { ...owner, run: 'f'.repeat(16), created };
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, owners: [reused] }));
   assert.equal(await own(path, () => 'started'), 'started');
   // An owner nobody can judge stays: its number may belong to a process at its work.
   const [place, folder] = result.split('-');

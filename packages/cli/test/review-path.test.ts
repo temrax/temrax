@@ -36,8 +36,8 @@ test('a role call ends its prompt with the form of a state and not with that of 
   const sent = p.api.body.replaceAll('\\n', '\n');
   const [before, after, ...more] = sent.split(STATE_FORMAT.trim());
   assert.ok(before!.includes('## Review scope') && more.length === 0, sent);
-  // The text ends there.
-  assert.match(after!, /^\s*"/u);
+  // Only the note about the view follows, and the text ends there.
+  assert.match(after!, /^\s*Review view [0-9a-f]{64}: base [^"]* in changes\.txt\."/u);
   assert.ok(!sent.includes('VERDICT: REQUEST_CHANGES'));
 });
 
