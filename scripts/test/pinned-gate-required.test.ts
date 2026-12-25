@@ -834,6 +834,7 @@ test('unknown versions stop the launcher before a pinned child', (t) => {
   const w = world(t, JSON.stringify({ ...JSON.parse(config()), schemaVersion: 11 }));
   const d = desk(t, w);
   assert.equal(launch(w.input(), searchList(t), d.seams, OWN), 3);
+  assert.equal(d.lines[0]?.code, 'config_unreadable');
   assert.deepEqual(children(d), []);
   assert.equal(enqueues(d).length, 0);
 });

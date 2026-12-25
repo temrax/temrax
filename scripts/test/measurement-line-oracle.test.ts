@@ -132,6 +132,13 @@ test('collection passes the package pattern to the current observer and preserve
       ),
       'V1.82',
     );
+    assert.equal(
+      subjectDelivery(
+        'CI-29 Exercise the missing cache target on the minimum Node version (#622)',
+        parsed.value('--delivery-pattern')!,
+      ),
+      'CI-29',
+    );
   }
 });
 
