@@ -722,7 +722,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
 });
 
 test('flag-free init explains no repository, no origin, non-GitHub origin, detached HEAD and wrong branch', async (t) => {
-  const { root, host, lines } = makeHost(t);
+  const { root, host, lines, output } = makeHost(t);
   const program =
     process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
   const before = process.cwd();
@@ -800,7 +800,7 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(await run(['init'], client), EXIT.refused);
     const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
     assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
-    assert.ok(!lines.join('\n').includes('secret'));
+    assert.ok(!JSON.stringify([lines, output]).includes('secret'));
     git(repo, ['config', '--unset', signIn]);
 
     // 5. Branch other than default (names both git switch and git pull)
