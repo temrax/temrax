@@ -1,7 +1,18 @@
 // `temrax init` adds the lines for folders that a tool fills anew and hides itself, such as `.husky/_/`.
 // Without them the first `temrax verify run` stops, although `git status` is clean. Every project is invented.
 import assert from 'node:assert/strict';
-import { chmodSync, linkSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { untrackedAdditions } from '@temrax/verify';
@@ -203,7 +214,21 @@ test('setup says where a verification stops also with the lines', async (t) => {
   });
   // Before the first hook Git lists the whole folder. The line helps from the first hook on.
   const bare = project(t, husky({ prepare: 'husky' }));
+  // The list of this clone is no rule of the project, also for a folder that Git does not list itself.
+  writeFileSync(join(bare.folder, '.git', 'info', 'exclude'), '.husky/_/\n');
+  // Setup asks Git in a folder of its own and takes it away again.
+  const own = mkdtempSync(join(tmpdir(), 'own-'));
+  const names = ['TEMP', 'TMP', 'TMPDIR'];
+  const previous = names.map((name) => process.env[name]);
+  for (const name of names) process.env[name] = own;
   const first = (await bare.init()).answer.gitignore;
+  const left = readdirSync(own);
+  names.forEach((name, at) => {
+    if (previous[at] === undefined) delete process.env[name];
+    else process.env[name] = previous[at];
+  });
+  rmSync(own, { recursive: true });
+  assert.deepEqual(left, []);
   assert.deepEqual(first.lines, ['.husky/_/']);
   assert.equal(first.open[0].folder, '.husky/');
   assert.match(
