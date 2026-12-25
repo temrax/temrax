@@ -228,11 +228,18 @@ interface Token {
 }
 
 const TAGS =
-  /<\/?(?:b|strong|i|em|u|p|br|span|code|div|li|mark|small|h[1-6])(?:\s[^<>]*)?\/?>|&nbsp;/giu;
+  /<\/?(?:a|b|strong|i|em|u|p|br|span|code|div|li|mark|small|h[1-6])(?:\s[^<>]*)?\/?>|&nbsp;/giu;
+
+/** The address of a link. */
+const ADDRESS = /\](?:\([^()\s]*(?:\s+"[^"]*")?\)|\[[^[\]\s]*\])/gu;
+/** A remark or the mark of a footnote between a label and its colon. */
+const REMARK = /(stat(?:e|us)[^\p{L}\p{N}:()[\]]*)(?:\([^():]*\)|\[[^[\]:]*\])/giu;
 
 function tokensOf(line: string): readonly Token[] {
   const text = line
     .replace(TAGS, ' ')
+    .replace(ADDRESS, ']')
+    .replace(REMARK, '$1')
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
     .toLowerCase();
@@ -261,10 +268,7 @@ function stateAt(tokens: readonly Token[], at: number): Statement | null {
 const isLabel = (token: Token | undefined) => token?.text === 'state' || token?.text === 'status';
 
 function statementAt(tokens: readonly Token[], at: number): Statement | null {
-  if (!isLabel(tokens[at])) return null;
-  // The address of a link repeats the label.
-  const colon = isLabel(tokens[at + 1]) ? at + 2 : at + 1;
-  return tokens[colon]?.text === ':' ? stateAt(tokens, colon + 1) : null;
+  return isLabel(tokens[at]) && tokens[at + 1]?.text === ':' ? stateAt(tokens, at + 2) : null;
 }
 
 /** Every labelled state from the token `from` on. */
@@ -329,9 +333,21 @@ function takesBack(state: ReportState, rest: string, below: readonly string[]): 
   );
 }
 
-/** The marks that open a code block, behind those of a list or a quotation. */
-const OPENS = /^((?:[\s>]*(?:[-*+]|[0-9]{1,9}[.)])\s)*[\s>]*)(`{3,}(?=[^`]*$)|~{3,})/u;
-const CLOSES = /^([\s>]*)(`{3,}|~{3,})\s*$/u;
+/** A tab goes to the next column that four divides. */
+function untabbed(line: string): string {
+  let column = 0;
+  return line.replace(/[^]/gu, (sign) => {
+    const text = sign === '\t' ? ' '.repeat(4 - (column % 4)) : sign;
+    column += text.length;
+    return text;
+  });
+}
+
+/** What stands in front of a text: blanks and the marks of lists and quotations. */
+const MARGIN = /^(?:[ >]*(?:[-*+]|[0-9]{1,9}[.)]) )*[ >]*/u;
+/** The marks that open a code block, behind its margin. */
+const FENCED = /^(?:`{3,}(?=[^`]*$)|~{3,})/u;
+const CLOSES = /^([ >]*)(`{3,}|~{3,})\s*$/u;
 
 // Where a block ends can be read in more than one way: at the marks that close it, or at such marks with
 // anything behind them. A line that leaves the list or the quotation of its block may end it, too, and
@@ -339,40 +355,64 @@ const CLOSES = /^([\s>]*)(`{3,}|~{3,})\s*$/u;
 const READINGS = [
   { closes: CLOSES, canLeave: false },
   { closes: CLOSES, canLeave: true },
-  { closes: /^([\s>]*)(`{3,}|~{3,})/u, canLeave: false },
+  { closes: /^([ >]*)(`{3,}|~{3,})/u, canLeave: false },
 ] as const;
+
+interface Block {
+  readonly at: number;
+  readonly margin: string;
+  readonly marks: string;
+  /** How far in the marks that close it can stand. */
+  readonly limit: number;
+}
 
 /** Which lines are code in one reading. A block that nothing closes is none. */
 function fencedIn(lines: readonly string[], { closes, canLeave }: (typeof READINGS)[number]) {
   const code = new Set<number>();
-  let open: { readonly at: number; readonly margin: string; readonly marks: string } | null = null;
+  let open: Block | null = null;
+  // Where the text of the current item of a list begins. What stands more than three blanks behind it
+  // opens nothing and goes on with the text above it. So does a list that begins with another number
+  // than 1, unless a blank line comes first.
+  let [item, gap] = [0, false];
   for (const [at, line] of lines.entries()) {
-    const margin: string = open?.margin ?? '';
-    if (canLeave && !line.startsWith(margin) && !margin.startsWith(line.trimEnd())) return code;
-    const [, before = '', marks]: readonly string[] =
-      (open === null ? OPENS : closes).exec(line) ?? [];
-    if (marks === undefined) continue;
-    if (open === null) open = { at, margin: before.replace(/[^\s>]/gu, ' '), marks };
-    else if (marks.startsWith(open.marks) && before.length <= open.margin.length + 3) {
-      for (let inside = open.at; inside <= at; inside += 1) code.add(inside);
-      open = null;
+    if (open === null) {
+      const before: string = MARGIN.exec(line)![0];
+      const margin: string = before.replace(/[^ >]/gu, ' ');
+      const goesOn = item === 0 && !gap && /^[ >]*(?!1[.)])[0-9]/u.test(before);
+      gap = line.trim() === '';
+      if (gap || goesOn || /^[ >]*/u.exec(before)![0].length > item + 3) continue;
+      if (margin !== before) item = margin.length;
+      else if (margin.length < item) item = 0;
+      const marks = FENCED.exec(line.slice(before.length))?.[0];
+      if (marks !== undefined && margin.length <= item + 3)
+        open = { at, margin, marks, limit: item + 3 };
+      continue;
     }
+    if (canLeave && !line.startsWith(open.margin) && !open.margin.startsWith(line.trimEnd()))
+      return code;
+    const [, before = '', marks = ''] = closes.exec(line) ?? [];
+    if (!marks.startsWith(open.marks) || before.length > open.limit) continue;
+    if (before.replaceAll(' ', '') !== open.margin.replaceAll(' ', '')) continue;
+    for (let inside = open.at; inside <= at; inside += 1) code.add(inside);
+    open = null;
   }
   return code;
 }
 
-const INDENTED = /^(?: {4}| {0,3}\t)/u;
 /** It begins like an item of a list or a quotation. */
-const ITEM = /^[ \t]*(?:[-*+>•]|\p{N})/u;
+const ITEM = /^ *(?:[-*+>•]|\p{N})/u;
 
 /** The code blocks by indentation: behind a blank line and below text that is in no list. */
 function indentedIn(lines: readonly string[]) {
   const code = new Set<number>();
-  let [text, gap] = ['', false];
+  let [listed, gap] = [false, false];
   for (const [at, line] of lines.entries()) {
     if (line.trim() === '') gap = true;
-    else if (!INDENTED.test(line)) [text, gap] = [line, false];
-    else if (gap && /^\S/u.test(text) && !ITEM.test(text) && !ITEM.test(line)) code.add(at);
+    else if (!line.startsWith('    ')) {
+      // A line right below an item belongs to it, wherever it begins.
+      listed = ITEM.test(line) || line.startsWith(' ') || (listed && !gap);
+      gap = false;
+    } else if (gap && !listed && !ITEM.test(line)) code.add(at);
   }
   return code;
 }
@@ -390,8 +430,9 @@ export function parseReportState(text: string | null): ReportState | null {
   if (state === undefined) return null;
   const own = state as ReportState;
   if (takesBack(own, rest, lines.slice(place + 1, place + 3))) return null;
-  const readings = READINGS.map((reading) => fencedIn(lines, reading));
-  const indented = indentedIn(lines);
+  const flat = lines.map(untabbed);
+  const readings = READINGS.map((reading) => fencedIn(flat, reading));
+  const indented = indentedIn(flat);
   const prose = lines.filter(
     (_, at) => !indented.has(at) && !readings.every((code) => code.has(at)),
   );
