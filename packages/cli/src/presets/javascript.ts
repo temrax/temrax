@@ -36,6 +36,7 @@ import {
   refuse,
   scriptsOf,
   splitFlag,
+  stripJsComments,
   vitestProjectInfo,
   workspaceFolders,
   type Manifest,
@@ -49,6 +50,7 @@ import {
 import {
   DEV_FLAG,
   followScriptHop,
+  followWrappedScriptHop,
   hasRunnerPositionals,
   inspectScriptLink,
   isOwnLauncherCommand,
@@ -507,6 +509,7 @@ function scanExtraScripts(
   excludedMembers: ReadonlySet<string>,
   rootTestRan: boolean,
   memberOwnScripts: ReadonlyMap<string, PlannedTarget[]>,
+  nestedDirs: ReadonlySet<string>,
   notRun: NotRun[],
 ): boolean | string {
   let added = false;
@@ -556,7 +559,7 @@ function scanExtraScripts(
       for (const candidateKey of orderedKeys) {
         if (!/^test[:_-]/u.test(candidateKey) || !isRealTestScript(scripts[candidateKey])) continue;
         const preview = resolveScript(
-          { ...ctx, notRun: [] },
+          { ...ctx, coveredNested: undefined, notRun: [] },
           scope,
           candidateKey,
           scripts[candidateKey],
@@ -572,14 +575,41 @@ function scanExtraScripts(
         }
       }
     }
+    const calledByPlanned = new Set<string>();
+    const collectCalled = (startKey: string) => {
+      if (calledByPlanned.has(startKey)) return;
+      calledByPlanned.add(startKey);
+      const raw = scripts[startKey];
+      if (!isRealTestScript(raw)) return;
+      const links = splitAndChain(raw);
+      if (!links) return;
+      for (const link of links) {
+        const hopped =
+          followScriptHop(link, startKey, scripts) ??
+          followWrappedScriptHop(link, startKey, scripts);
+        if (hopped) collectCalled(hopped.key);
+      }
+    };
+    if (scope === '.' ? rootTestRan : memberOwnScripts.has(scope)) collectCalled('test');
+    for (const entry of planned) {
+      if (entry.scope === scope && entry.scriptKey) collectCalled(entry.scriptKey);
+    }
     for (const key of orderedKeys) {
       if (!/^test[:_-]/u.test(key) || !isRealTestScript(scripts[key])) {
         continue;
       }
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
       if (scope === '.' && skippedRootScripts.has(key)) continue;
+      if (calledByPlanned.has(key)) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            entry.reason.includes(`"${key}"`) &&
+            !entry.reason.endsWith(`requires build steps in "${key}"`),
+        )
+      ) {
         continue;
       }
       const value = scripts[key]!;
@@ -616,9 +646,38 @@ function scanExtraScripts(
         continue;
       }
       const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
+      const parentBuildScript = hasUnitTests
+        ? Object.keys(scripts)
+            .sort()
+            .find((otherKey) => {
+              if (otherKey === key || !isRealTestScript(scripts[otherKey])) {
+                return false;
+              }
+              const otherLinks = splitAndChain(scripts[otherKey]!);
+              if (!otherLinks || otherLinks.length < 2) return false;
+              const callIndex = otherLinks.findIndex(
+                (part) => followScriptHop(part, otherKey, scripts)?.key === key,
+              );
+              if (callIndex <= 0) return false;
+              return otherLinks
+                .slice(0, callIndex)
+                .some(
+                  (part) =>
+                    isBuildOrCheckScript(part, otherKey, scripts, 0) || /\bbuild\b/iu.test(part),
+                );
+            })
+        : undefined;
+      if (parentBuildScript) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `has a separate "${key}" script that requires build steps in "${parentBuildScript}"`,
+        });
+        continue;
+      }
       const extraNotRun: NotRun[] = [];
       const resolved = resolveScript(
-        { ...ctx, notRun: extraNotRun },
+        { ...ctx, coveredNested: undefined, notRun: extraNotRun },
         scope,
         key,
         value,
@@ -646,17 +705,69 @@ function scanExtraScripts(
               /^(?:e2e|browser)/iu.test(project),
             ),
           );
+        const selectsBrowserEnv =
+          /^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) &&
+          /(?:^|\s)[A-Z0-9_]*SCOPE\s*=\s*browser(?:\s|$)|\bbrowser\b/iu.test(value);
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'vitest') &&
           (selectsBrowserOrOmittedProject ||
+            selectsBrowserEnv ||
             (/^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) && hasBuildLink));
         if (isSeparateVitestBrowserOrE2e) {
           notRun.push({
             folder: scope,
             file: manifestPath(scope),
             reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
+        if (
+          hasUnitTests &&
+          ctx.pm !== 'bun' &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.runner === 'bun')
+        ) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Bun in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
+        const playwrightHasRemoteBaseUrl = (target: PlannedTarget) => {
+          if (target.runner !== 'playwright') return false;
+          const cfgArg = configArgFrom(target.args ?? []);
+          if (!cfgArg) return false;
+          const rel = target.scope === '.' ? cfgArg : `${target.scope}/${cfgArg}`;
+          const content = read(rel);
+          if (content === null) return false;
+          const stripped = stripJsComments(content);
+          if (/\bwebServer\s*:/u.test(stripped)) return false;
+          return /\bbaseURL\s*:[^\n;]*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::|\/|['"`]))[a-zA-Z0-9.-]+/u.test(
+            stripped,
+          );
+        };
+        if (hasUnitTests && resolved.length > 0 && resolved.every(playwrightHasRemoteBaseUrl)) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`,
+          });
+          continue;
+        }
+        if (
+          hasUnitTests &&
+          scope === '.' &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.scope !== '.' && !memberMap.has(target.scope))
+        ) {
+          const folders = [...new Set(resolved.map((target) => target.scope))].join(', ');
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs a separate nested package (${folders}) in its "${key}" script, not in unit tests`,
           });
           continue;
         }
@@ -697,12 +808,33 @@ function scanExtraScripts(
               if (canReplaceSynthetic) {
                 planned[syntheticIndex] = target;
                 added = true;
+                keptAny = true;
                 continue;
               }
             }
           }
           if (isCovered(target.runner, target.scope, target.args ?? [], Boolean(target.coverage))) {
+            if (
+              !isInteractiveScript(value, key, scripts) &&
+              (target.wrapped || (target.passthrough && target.passthrough.length > 0))
+            ) {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `runs the same tests with other settings in its separate "${key}" script`,
+              });
+            }
             continue;
+          }
+          if (isInteractiveScript(value, key, scripts)) {
+            if (planned.length > 0) {
+              notRun.push({
+                folder: scope,
+                file: manifestPath(scope),
+                reason: `runs interactive or debug mode in its separate "${key}" script, not in automated tests`,
+              });
+            }
+            break;
           }
           const upgradeIndex = target.coverage
             ? planned.findIndex(
@@ -714,10 +846,23 @@ function scanExtraScripts(
             : -1;
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
+          if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);
           added = true;
           keptAny = true;
         }
-        if (keptAny && extraNotRun.length > 0) notRun.push(...extraNotRun);
+        if (keptAny) {
+          collectCalled(key);
+          for (let index = notRun.length - 1; index >= 0; index -= 1) {
+            const entry = notRun[index]!;
+            if (
+              entry.folder === scope &&
+              entry.reason.endsWith(`requires build steps in "${key}"`)
+            ) {
+              notRun.splice(index, 1);
+            }
+          }
+          if (extraNotRun.length > 0) notRun.push(...extraNotRun);
+        }
         continue;
       }
       if (hasUnitTests && isBuildOrCheckScript(value, key, scripts, 0)) {
@@ -1218,19 +1363,30 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       allCoveredBy.add('vitest');
     }
     if (useMemberVitest) {
+      const rootSelectedProjects = new Set(
+        planned
+          .filter((entry) => entry.scope === '.' && entry.runner === 'vitest')
+          .flatMap((entry) => vitestProjectArgs(entry.args ?? [])),
+      );
       for (const member of vitestMembers) {
         const own = memberOwnScripts.get(member.folder)?.filter((t) => t.runner === 'vitest') ?? [];
-        planned.push(
-          ...(own.length
-            ? own
-            : [
-                {
-                  runner: 'vitest' as const,
-                  scope: member.folder,
-                  ...(member.vitestConfig ? { config: member.vitestConfig } : {}),
-                },
-              ]),
-        );
+        const uncoveredOwn = own.filter((target) => {
+          const hopProjects = target.fromWorkspaceRoot ? vitestProjectArgs(target.args ?? []) : [];
+          return !(
+            Boolean(target.fromWorkspaceRoot) &&
+            hopProjects.length > 0 &&
+            hopProjects.every((project) => rootSelectedProjects.has(project))
+          );
+        });
+        if (own.length > 0) {
+          planned.push(...uncoveredOwn);
+        } else {
+          planned.push({
+            runner: 'vitest' as const,
+            scope: member.folder,
+            ...(member.vitestConfig ? { config: member.vitestConfig } : {}),
+          });
+        }
       }
     }
     if (
@@ -1409,13 +1565,26 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       );
     }
   }
+  const rootSelectedVitestProjects = new Set(
+    planned
+      .filter((entry) => entry.scope === '.' && entry.runner === 'vitest')
+      .flatMap((entry) => vitestProjectArgs(entry.args ?? [])),
+  );
   for (const [folder, targets] of memberOwnScripts) {
     for (const target of targets) {
+      const rootHopProjects = target.fromWorkspaceRoot ? vitestProjectArgs(target.args ?? []) : [];
+      const coveredByRootHop =
+        Boolean(target.fromWorkspaceRoot) &&
+        target.runner === 'vitest' &&
+        rootHopProjects.length > 0 &&
+        ((allCoveredBy.has('vitest') && rootVitestCovers) ||
+          rootHopProjects.every((project) => rootSelectedVitestProjects.has(project)));
       const alreadyCovered =
-        !target.wrapped &&
-        !target.args?.length &&
-        allCoveredBy.has(target.runner) &&
-        !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers);
+        coveredByRootHop ||
+        (allCoveredBy.has(target.runner) &&
+          !(target.runner === 'vitest' && rootVitestConfig && !rootVitestCovers) &&
+          !target.wrapped &&
+          !target.args?.length);
       if (!hasPlanned(target.runner, folder) && !alreadyCovered) planned.push(target);
     }
   }
@@ -1541,6 +1710,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       excludedMembers,
       rootTargets.length > 0,
       memberOwnScripts,
+      nestedDirs,
       notRun,
     );
     if (typeof extraResult === 'string') return extraResult;
@@ -1864,7 +2034,8 @@ function isInteractiveScript(
   const links = splitAndChain(value);
   if (!links) return false;
   return links.some((rawLink) => {
-    const hop = followScriptHop(rawLink, key, scripts);
+    const hop =
+      followScriptHop(rawLink, key, scripts) ?? followWrappedScriptHop(rawLink, key, scripts);
     const effective = hop?.value ?? rawLink;
     const parsed = inspectScriptLink(effective);
     const effectiveWords = commandWords(effective);
@@ -1876,6 +2047,13 @@ function isInteractiveScript(
     if (isCypressOpen) return true;
     if (parsed.kind === 'runner') {
       if (parsed.conflict && DEV_FLAG.test(parsed.conflict)) return true;
+      if (
+        parsed.runner === 'vitest' &&
+        parsed.addRun &&
+        /(?:^|[:_-])watch(?:$|[:_-])/iu.test(key)
+      ) {
+        return true;
+      }
       if (hop?.extra.length) {
         const extraConflict = hop.extra.find((arg) => {
           if (parsed.runner === 'mocha' && (arg === '-u' || arg === '--ui')) return false;
@@ -1944,7 +2122,17 @@ function accountForTests(
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
-      if (notRun.some((entry) => entry.folder === scope && entry.reason.includes(`"${key}"`))) {
+      if (
+        notRun.some(
+          (entry) =>
+            entry.folder === scope &&
+            ((entry.reason.includes(`"${key}"`) &&
+              !entry.reason.endsWith(`requires build steps in "${key}"`)) ||
+              (key === 'test' &&
+                entry.file === manifestPath(scope) &&
+                entry.reason.includes('has a test script'))),
+        )
+      ) {
         continue;
       }
       if (scope === '.' && skippedRootScripts.has(key)) continue;
