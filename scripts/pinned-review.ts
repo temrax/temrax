@@ -1582,9 +1582,11 @@ async function deliveryOptions(tool: string): Promise<string[]> {
   const file = join(tool, 'packages', 'cli', 'src', 'observe.ts');
   if (!existsSync(file)) return [];
   const { SOURCE_OPTIONS, OBSERVE_OPTIONS } = await import(pathToFileURL(file).href);
-  return (SOURCE_OPTIONS ?? OBSERVE_OPTIONS)?.['--delivery-pattern'] === 'value'
-    ? ['--delivery-pattern', '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$']
-    : [];
+  const options: unknown = SOURCE_OPTIONS ?? OBSERVE_OPTIONS;
+  const name = '--delivery-pattern';
+  // Match the option parser: inherited entries are unknown options.
+  if (!isRecord(options) || !Object.hasOwn(options, name) || options[name] !== 'value') return [];
+  return [name, '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'];
 }
 
 interface CollectionSeams {

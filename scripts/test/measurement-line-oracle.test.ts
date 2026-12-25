@@ -155,13 +155,16 @@ test('collection uses package names only when the verified tool accepts a patter
     ['current', 'OBSERVE_OPTIONS', { '--delivery-pattern': 'value' }, true],
     ['source', 'SOURCE_OPTIONS', SOURCE_OPTIONS, true],
     ['source-without-pattern', 'SOURCE_OPTIONS', withoutPattern, false],
+    ['source-inherited', 'SOURCE_OPTIONS', withoutPattern, false],
     ['source-flag', 'SOURCE_OPTIONS', { ...withoutPattern, '--delivery-pattern': 'flag' }, false],
   ] as const) {
     const tool = world.tool(name, 'export {};');
-    write(
-      join(tool, 'packages/cli/src/observe.ts'),
-      `export const ${exported} = ${JSON.stringify(options)};`,
-    );
+    // The parser reads only own entries. An inherited option cannot be passed either.
+    const table =
+      name === 'source-inherited'
+        ? `Object.assign(Object.create({ '--delivery-pattern': 'value' }), ${JSON.stringify(options)})`
+        : JSON.stringify(options);
+    write(join(tool, 'packages/cli/src/observe.ts'), `export const ${exported} = ${table};`);
     const calls: string[][] = [];
     const exit = await collect(['--repository', repository, '--tool', tool], {
       verifiedTool: () => true,
