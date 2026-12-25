@@ -243,9 +243,15 @@ test('the report state is read from the opening of an answer and from nothing be
     ['two states below a heading', '# Plan\n\nState: finished. State: blocked.', null],
     ['two words of the second', 'State: finished - owner needed for A3', null],
     ['a sign in the second', 'State: finished or owner\\_needed', null],
+    ['many blanks in the second', 'State: finished; owner      needed', null],
+    ['many blanks in it below a heading', '# Plan\n\nState: finished; owner      needed', null],
     // No opening at all.
     ['a text before it', 'Here is the plan.\n\nState: finished', null],
     ['a language', '```State: finished\nexample\n```', null],
+    ['a language behind blanks', '   ```State: finished\nexample\n   ```', null],
+    ['four blanks before it', '    State: finished', null],
+    ['a tab before it', '\tState: finished', null],
+    ['three blanks before it', '   State: finished', 'finished'],
     ['no answer', '', null],
     // What stands further down is not read.
     ['another state further down', 'State: finished\n\n# Plan\n\nState: blocked', 'finished'],

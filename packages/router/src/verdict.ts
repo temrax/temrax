@@ -208,11 +208,8 @@ State: finished
 
 const LABEL = /(?:[Ss]tate|[Ss]tatus|[Rr]eport state)[*_`]*[ \t]*:[*_` \t]*/u;
 const STATE = /(finished|owner_needed|blocked)(?![\p{L}\p{N}_])/u;
-/** Three backticks open a code block, and what stands behind them is the name of its language. */
-const FIRST_LINE = new RegExp(
-  `^(?![ \\t]*\`{3})[ \\t]*[*_\`]*(?:${LABEL.source})?${STATE.source}`,
-  'u',
-);
+/** Three backticks or four blanks open a code block, and so does a tab. */
+const FIRST_LINE = new RegExp(`^(?! *\`{3}) {0,3}[*_\`]*(?:${LABEL.source})?${STATE.source}`, 'u');
 /** Below a heading the label is needed, and the state ends the line or a part of a sentence. */
 const BELOW_HEADING = new RegExp(
   `^(?! *\`{3}) {0,3}[*_\`]*${LABEL.source}${STATE.source}(?=[*_\`"']*\\s*(?:[.,;:!\u2013\u2014-]|$))`,
@@ -220,8 +217,7 @@ const BELOW_HEADING = new RegExp(
 );
 const HEADING = /^ {0,3}#{1,6}[ \t]+\S/u;
 /** A state in any spelling. */
-const NAMED =
-  /(?<![\p{L}\p{N}])(?:finished|blocked|owner[^\p{L}\p{N}]{1,3}needed)(?![\p{L}\p{N}])/giu;
+const NAMED = /(?<![\p{L}\p{N}])(?:finished|blocked|owner[^\p{L}\p{N}]+needed)(?![\p{L}\p{N}])/giu;
 
 // The report state of a QA or role answer is read from its opening alone: from the first line, or
 // below an opening heading from the next line that is not blank. An opening that names a second state,

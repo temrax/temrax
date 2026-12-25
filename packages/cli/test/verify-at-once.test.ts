@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { text } from 'node:stream/consumers';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import type { Execution } from '@temrax/supervisor/execution';
@@ -95,8 +96,28 @@ function project(t: TestContext) {
     const exit = await run(argv(folder, ...rest), { ...host, write, ...seams });
     return { exit, answer: JSON.parse(lines.at(-1)!) };
   };
+  /** The same call in a process of its own, as the terminal of another agent makes it. */
+  const verifyApart = (folder: string, ...rest: readonly string[]) => {
+    const source = (name: string) =>
+      JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', name)).href);
+    const program = `
+      const { run } = await import(${source('cli.ts')});
+      const { processHost } = await import(${source('host.ts')});
+      const host = { ...processHost(), home: ${JSON.stringify(home)} };
+      process.exitCode = await run(${JSON.stringify(argv(folder, ...rest))}, host);`;
+    const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    t.after(() => temrax.kill('SIGKILL'));
+    const printed = text(temrax.stdout);
+    const ended = once(temrax, 'close').then(async ([exit]) => {
+      const lines = (await printed).trim().split('\n');
+      return { exit: exit as number, answer: exit === null ? null : JSON.parse(lines.at(-1)!) };
+    });
+    return { temrax, ended };
+  };
   return {
-    ...{ host, root, home, worktree, clone, witness, until, argv, verify, verifyOn },
+    ...{ host, root, home, worktree, clone, witness, until, argv, verify, verifyOn, verifyApart },
     begun: (name: string) => witness().some((line) => line.startsWith(`begin ${name} `)),
     letGo: () => writeFileSync(join(root, 'go'), ''),
     jobs: () => readdirSync(join(placesOf(home).state, 'verify', 'jobs')),
@@ -122,17 +143,17 @@ for (const kind of ['worktree', 'clone'] as const)
   test(`two ${kind}s of one repository verify at the same moment, each with its own result`, async (t) => {
     const p = project(t);
     const [left, right] = [p[kind]('left'), p[kind]('right', RED)];
-    const both = Promise.all([p.verify(left.folder), p.verify(right.folder)]);
+    const alone = async (folder: string) => told(await p.verifyApart(folder).ended);
+    const both = Promise.all([alone(left.folder), alone(right.folder)]);
     // Both tests have begun before either may end.
     await p.until(() => p.begun('left') && p.begun('right'), 'both tests begin');
     p.letGo();
-    const results = await both;
-    const [green, red] = results.map(told);
+    const [green, red] = await both;
     assert.partialDeepStrictEqual(green, { exit: EXIT.passed, outcome: 'passed', failed: [] });
     assert.partialDeepStrictEqual(red, { reason: 'red_evidence', failed: [['red']] });
     // Alone each of them says the same.
-    assert.deepEqual(told(await p.verify(left.folder)), green);
-    assert.deepEqual(told(await p.verify(right.folder)), red);
+    assert.deepEqual(await alone(left.folder), green);
+    assert.deepEqual(await alone(right.folder), red);
     // Nothing piles up: only the record of the owners stays.
     assert.deepEqual(p.jobs(), ['owners']);
   });
@@ -175,7 +196,7 @@ test('a verification held at its adapter disturbs no other worktree, and each ge
 test('a second verification of one checkout stops at once and leaves the first one alone', async (t) => {
   const p = project(t);
   const { folder } = p.worktree('only');
-  const first = p.verify(folder);
+  const first = p.verifyApart(folder).ended;
   await p.until(() => p.begun('only'), 'the first test begins');
   const link = join(p.root, 'link');
   symlinkSync(folder, link, 'junction');
@@ -211,16 +232,7 @@ test('a second verification of one checkout stops at once and leaves the first o
 test('a test that outlives its Temrax keeps its checkout until it has ended', async (t) => {
   const p = project(t);
   const [{ folder }, other] = [p.worktree('left'), p.worktree('right')];
-  const source = (name: string) =>
-    JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', name)).href);
-  const program = `
-    const { run } = await import(${source('cli.ts')});
-    const { processHost } = await import(${source('host.ts')});
-    await run(${JSON.stringify(p.argv(folder))}, { ...processHost(), home: ${JSON.stringify(p.home)} });`;
-  const temrax = spawn(process.execPath, ['--input-type=module', '--eval', program], {
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-  t.after(() => temrax.kill('SIGKILL'));
+  const { temrax } = p.verifyApart(folder);
   await p.until(() => p.begun('left'), 'the test begins');
   temrax.kill('SIGKILL');
   await once(temrax, 'exit');
