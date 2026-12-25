@@ -578,21 +578,31 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
 }
 
 /**
+ * Whether a folder of the checkout lies where its name says and not behind a junction. The path that
+ * the system names decides, letter by letter: a junction that names its target by volume has the
+ * device and the file number of that target, so on Windows these two tell nothing.
+ */
+async function isInPlace(target: GitRepository, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const named = join(target.repository, ...parts);
+  try {
+    const [top, real] = await Promise.all([realpath(target.repository), realpath(named)]);
+    const place = join(top, ...parts);
+    if (real === place) return true;
+    // macOS alone opens one folder by both Unicode forms of its name, and answers with the one it keeps.
+    if (process.platform !== 'darwin' || real.normalize('NFC') !== place.normalize('NFC'))
+      return false;
+    const [own, found] = await Promise.all([lstat(named), lstat(real)]);
+    return own.dev === found.dev && own.ino === found.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
  * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
-/** Whether a folder of the checkout lies where its name says and not behind a junction. */
-async function isInPlace(target: GitRepository, path: string): Promise<boolean> {
-  const parts = path.split('/');
-  const places = [target.repository, join(target.repository, ...parts)].map((at) => realpath(at));
-  const [top, real] = await Promise.all(places).catch(() => []);
-  if (top === undefined || real === undefined) return false;
-  // macOS alone opens a folder by both Unicode forms of its name, and answers with the one it keeps.
-  // Elsewhere the two are two folders.
-  const form = (at: string) => (process.platform === 'darwin' ? at.normalize('NFC') : at);
-  return form(real) === form(join(top, ...parts));
-}
-
 async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
   const missing = new Set(entries.map((entry) => entry.path));
   const folders = [

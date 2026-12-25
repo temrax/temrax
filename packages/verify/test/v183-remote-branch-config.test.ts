@@ -78,6 +78,8 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
     ['remote.my-fork.v2.url', 'https://github.com/fork/project.git'],
     ['remote.origin.editorMetadata', 'harmless'],
   ];
+  // The filter of a partial clone needs no key beside it.
+  await passesAlone(toy, 'remote.origin.partialclonefilter', 'blob:none');
   for (const [key, value] of allowedRemote) await passesAlone(toy, key, value);
   // Every inert key that Git documents, on a plain and on a dotted name.
   for (const key of INERT_REMOTE)

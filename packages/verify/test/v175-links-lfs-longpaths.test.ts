@@ -1051,10 +1051,18 @@ test('a tracked folder is not the one beside it whose name has the other Unicode
   const composed = 'caf\u00e9';
   const decomposed = 'cafe\u0301';
   const world = await toyWorld(t, {
-    baseFiles: { '.gitignore': `toy-build-output/\n${decomposed}/\n` },
+    baseFiles: { '.gitignore': `toy-build-output/\n/${decomposed}/\n*.pyc\n` },
   });
-  world.toy.write({ [`${composed}/a.txt`]: 'x\n' });
-  world.toy.run('add', composed);
+  // The neighbours that stay clean all the time: a name that a Mac has stored in the other form, alone
+  // and beside its twin, and a folder of ignored files with such a name.
+  world.toy.write({
+    [`${composed}/a.txt`]: 'x\n',
+    [`stored/nai\u0308ve/b.txt`]: 'x\n',
+    [`both/${composed}/c.txt`]: 'x\n',
+    [`both/${decomposed}/c.txt`]: 'x\n',
+    [`both/${decomposed}-cache/d.pyc`]: 'x\n',
+  });
+  world.toy.run('add', composed, 'stored', 'both');
   world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Folder');
   const head = world.toy.run('rev-parse', 'HEAD');
   // An equal copy beside it, which a rule of the commit ignores.
