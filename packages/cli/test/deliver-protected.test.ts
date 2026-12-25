@@ -50,7 +50,9 @@ test('a protected default branch is tested and judged, and the answer hands the 
     [
       'Nothing has landed yet.',
       'The rules of develop let only GitHub land a change, so Temrax has tested and judged it and changed nothing.',
-      'Run the command "merge" under "next" once: it merges exactly this commit.',
+      `First check that develop still points to ${row.base}. If it moved, run temrax deliver again instead.`,
+      'Run the command "merge" under "next" once. It checks the pull request head only.',
+      'GitHub may create a different commit.',
       'Then read whether the pull request is merged, and say so.',
       'When GitHub refuses, for example while a check or an approval is missing, name the reason and stop:',
       'never repeat the command, add an option or go around a rule.',

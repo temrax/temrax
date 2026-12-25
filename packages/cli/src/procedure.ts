@@ -169,7 +169,7 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   [
     'Obtain any required acceptance for this head.\n',
     `Obtain required acceptance for this head.
-\`verified\` landed nothing: run its merge command once and report GitHub's answer. Never force it.
+\`verified\` landed nothing. If offered, run \`next.merge\` once. Report GitHub's answer. Never force it.
 `,
   ],
   [
