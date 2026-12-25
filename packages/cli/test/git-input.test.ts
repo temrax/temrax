@@ -9,8 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runGit as observerGit } from '../../observer/src/git-ref-destination.ts';
-import { mergeTree } from '../../vcs-github/src/git.ts';
+import { LocalGitFailure, mergeTree } from '../../vcs-github/src/git.ts';
 import { runGit as verifyGit } from '../../verify/src/git.ts';
+import { VerifyRefusal } from '../../verify/src/refusal.ts';
 import { gitPath } from './support/world.ts';
 
 test('an input that Git no longer reads leaves the answer to the exit code, any other error does not', async (t) => {
@@ -22,6 +23,7 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
   const identity = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
   git(...identity, 'commit', '--quiet', '--allow-empty', '--no-gpg-sign', '-m', 'Initial');
   const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
   // Two changes of one new file that do not fit together.
   const changed = (text: string) => {
     git('checkout', '--quiet', '--detach', head);
@@ -57,7 +59,7 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
       [async () => (await verifyGit(target, ['rev-parse', '--verify', '--quiet', 'none'])).code, 1],
     ],
     'vcs-github': [
-      [async () => 'tree' in (await mergeTree(target, head, head)), true],
+      [() => mergeTree(target, head, head), { tree }],
       [() => mergeTree(target, left, right), { conflict: true }],
     ],
     observer: [
@@ -65,12 +67,17 @@ test('an input that Git no longer reads leaves the answer to the exit code, any 
       [async () => (await observerGit(repository, ['cat-file', '-e', missing])).code, 1],
     ],
   };
+  const failures: Readonly<Record<string, (error: unknown) => boolean>> = {
+    verify: (error) => error instanceof VerifyRefusal && error.code === 'git_failed',
+    'vcs-github': (error) => error instanceof LocalGitFailure,
+    observer: (error) => error instanceof Error,
+  };
   for (const [place, ways] of Object.entries(calls))
     for (const [call, expected] of ways) {
       for (name of ['EPIPE', 'ENOTCONN'])
         assert.deepEqual(await call(), expected, `${place} ${name}`);
       name = 'ECONNRESET';
-      await assert.rejects(call, `${place} ${name}`);
+      await assert.rejects(call, failures[place]!, `${place} ${name}`);
     }
   // A refused call does not wait for its Git, which still stands in the folder.
   await Promise.all(ends);

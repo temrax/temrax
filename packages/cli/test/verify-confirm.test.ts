@@ -492,7 +492,9 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
         encoding: 'utf8',
       }).trim();
       assert.equal(read, more === '' ? setting : other[setting], what);
-      const before = [readFileSync(ownConfig, 'utf8'), readFileSync(user, 'utf8')];
+      const settings = () =>
+        [ownConfig, user, empty, exception].map((file) => readFileSync(file, 'utf8'));
+      const before = settings();
 
       const holds = async (checkout: string, commit: string) => {
         for (const path of ['HomebrewFormula', longLink])
@@ -520,6 +522,13 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       );
       assert.equal(exit, EXIT.passed, what);
       assert.ok(confirmed !== '' && !existsSync(confirmed), what);
+      // Asked here, because the end of the next checkout would clean up after this one.
+      assert.equal(worktrees(), 1, what);
+      assert.deepEqual(settings(), before, what);
+      // The command itself, with its own check of the checkout.
+      assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed, what);
+      assert.equal(world.line().outcome, 'confirmed', what);
+      assert.equal(worktrees(), 1, what);
 
       const gate = join(world.root, 'gate-checkout');
       await addCheckout(repository, head, gate);
@@ -530,6 +539,6 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
       }
       assert.equal(existsSync(gate), false);
       assert.equal(worktrees(), 1, what);
-      assert.deepEqual([readFileSync(ownConfig, 'utf8'), readFileSync(user, 'utf8')], before, what);
+      assert.deepEqual(settings(), before, what);
     }
 });

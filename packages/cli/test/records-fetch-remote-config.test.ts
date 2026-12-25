@@ -3,7 +3,7 @@
 // 2. A real partial clone (`git clone --filter=blob:none`) passes `temrax verify run`, while the
 //    same partial clone with `remote.origin.uploadpack` refuses with `unsafe_git_configuration`.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -172,7 +172,11 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
   const evil = join(dir, 'evil-uploadpack.sh');
   writeFileSync(evil, `#!/bin/sh\necho ran > "${canary.replaceAll('\\', '/')}"\n`);
   chmodSync(evil, 0o755);
-  git(partial, ['config', 'remote.origin.uploadpack', evil]);
+  git(partial, ['config', 'remote.origin.uploadpack', evil.replaceAll('\\', '/')]);
+  // Git by itself starts the program, so the file would show it.
+  spawnSync(gitPath(), ['-C', partial, 'fetch', 'origin'], { stdio: 'ignore' });
+  assert.equal(existsSync(canary), true, 'Git starts the program');
+  rmSync(canary);
 
   const planRefused = await run(['verify', 'plan', ...partialArgs], world.host);
   assert.equal(planRefused, EXIT.domainBlocked);
@@ -185,5 +189,6 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
   assert.equal(runRefused, EXIT.refused);
   const runLine = world.line();
   assert.equal(runLine.refusal, 'unsafe_git_configuration');
+  assert.ok(runLine.message.includes('remote.origin.uploadpack'), runLine.message);
   assert.equal(existsSync(canary), false, 'uploadpack must never execute');
 });

@@ -72,6 +72,12 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
   const cfgAnswer = world.line();
   assert.equal(cfgAnswer.reason, 'unsafe_git_configuration');
   assert.deepEqual(cfgAnswer.detail.keys, ['core.pager']);
+  // `verify run` ends there as a refused call.
+  assert.equal(await run(['verify', 'run', ...world.shared()], host), EXIT.refused);
+  assert.equal(adapterCalls(), 0);
+  const runAnswer = world.line();
+  assert.equal(runAnswer.refusal, 'unsafe_git_configuration');
+  assert.ok(runAnswer.message.includes('core.pager'), runAnswer.message);
   git(world.repository, ['config', '--unset', 'core.pager']);
   assert.equal(await run(['verify', 'plan', ...world.shared()], host), EXIT.domainBlocked);
   const again = world.line();
@@ -162,6 +168,7 @@ test('verify plan accepts a candidate that removes a base gitlink and keeps .git
     '-m',
     'Remove base gitlink',
   ]);
+  assert.equal(git(world.repository, ['ls-files', '.gitmodules']), '.gitmodules');
   const removedExit = await run(
     [
       'verify',

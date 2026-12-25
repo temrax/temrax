@@ -19,6 +19,7 @@ import {
   readStoredRecord,
   recordDigest,
 } from '../src/index.ts';
+import { workingTreeDifference } from '../src/git.ts';
 import { approvalOf, toyWorld } from './support/approved.ts';
 import { executionWorld } from './support/execution.ts';
 import { allGreen, executed } from './support/execution-cases.ts';
@@ -131,6 +132,20 @@ test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24
   for (const index of indexes) assert.equal(existsSync(dirname(index)), false);
 });
 
+test('the check of a clean working tree starts these Git commands and no other', async (t) => {
+  const { toy } = await toyWorld(t);
+  const head = toy.run('rev-parse', 'HEAD');
+  const { result, starts } = await countGitStarts(toy.git, () => workingTreeDifference(toy, head));
+  assert.equal(result, null);
+  assert.deepEqual(subcommands(starts), [
+    'diff-index',
+    'ls-tree',
+    'hash-object',
+    'read-tree',
+    'ls-files',
+  ]);
+});
+
 test('a record read starts 4 Git processes; the ref name is checked once per store (was 7)', async (t) => {
   const world = await toyWorld(t);
   const digest = recordDigest(approvalOf(world.scaffold));
@@ -200,6 +215,7 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
     };
     const one = await measure(1);
     const fifty = await measure(50);
+    assert.ok(one.includes('ls-tree'), one.join());
     assert.deepEqual(fifty, one);
   }
 

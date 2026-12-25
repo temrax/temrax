@@ -18,6 +18,32 @@ import { executionWorld } from './support/execution.ts';
 import { allGreen } from './support/execution-cases.ts';
 import { temporaryFolder } from './support/world.ts';
 
+// What Git documents below `remote.<name>` and `branch.<name>` and Temrax lets pass, written down here
+// once more by hand. Source: `git help config` of Git 2.56.1.
+const INERT_REMOTE = [
+  ...['url', 'pushurl', 'fetch', 'push', 'tagOpt', 'prune', 'pruneTags', 'mirror'],
+  ...['skipFetchAll', 'skipDefaultUpdate', 'followRemoteHEAD', 'promisor', 'partialclonefilter'],
+  ...['advertisedAs', 'negotiationRestrict', 'negotiationInclude'],
+];
+const INERT_BRANCH = ['remote', 'pushRemote', 'merge', 'rebase', 'description', 'deleteMerged'];
+
+// What four tools write there for themselves, and the file that writes it. No Git reads it.
+const PULL_REQUESTS = 'microsoft/vscode-pull-request-github, src/github/pullRequestGitHelper.ts';
+const VS_CODE = 'microsoft/vscode, extensions/git/src/repository.ts';
+const GITHUB_CLI = 'cli/cli, git/client.go';
+const GITLENS = 'gitkraken/vscode-gitlens, packages/git/src/providers/config.ts';
+const TOOLS: readonly (readonly [string, string, string])[] = [
+  ['remote.origin.github-pr-remote', 'true', PULL_REQUESTS],
+  ['branch.main.github-pr-owner-number', 'owner#repo#123', PULL_REQUESTS],
+  ['branch.feat/v1.0.github-pr-base-branch', 'main', PULL_REQUESTS],
+  ['branch.feat/v1.0.vscode-merge-base', 'origin/main', VS_CODE],
+  ['remote.origin.gh-resolved', 'base', GITHUB_CLI],
+  ['branch.feat/v1.0.gh-merge-base', 'main', GITHUB_CLI],
+  ['branch.main.gk-merge-base', 'origin/main', GITLENS],
+  ['branch.main.gk-merge-target', 'main', GITLENS],
+  ['branch.main.gk-merge-target-user', 'owner', GITLENS],
+];
+
 test('ordinary remote.* clone keys and real git clone configurations stay inert', async (t) => {
   const { toy } = await toyWorld(t);
   const dir = temporaryFolder(t, 'v183-clone');
@@ -36,8 +62,6 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
     ['remote.origin.skipFetchAll', 'false'],
     ['remote.origin.skipDefaultUpdate', 'false'],
     ['remote.origin.followRemoteHEAD', 'warn'],
-    ['remote.origin.gh-resolved', 'base'],
-    ['remote.origin.github-pr-remote', 'true'],
     ['remote.origin.promisor', 'true'],
     ['remote.origin.partialclonefilter', 'blob:none'],
     ['extensions.partialclone', 'origin'],
@@ -47,11 +71,13 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
   for (const [key, value] of allowedRemote) toy.run('config', key, value);
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
   // Every inert key that Git documents, on a plain and on a dotted name.
-  const { size } = documentedInertRemoteKeys;
-  assert.ok(size >= 16, String(size));
-  for (const key of documentedInertRemoteKeys)
+  for (const key of INERT_REMOTE)
     for (const name of ['origin', 'my-fork.v2']) toy.run('config', `remote.${name}.${key}`, 'x');
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
+  for (const [key, value, source] of TOOLS) {
+    toy.run('config', key, value);
+    assert.deepEqual(await untrustedConfigurationKeys(toy), [], `${key}: ${source}`);
+  }
 
   // Verify a real fresh `git clone` and a real partial clone (`--filter=blob:none`) have zero untrusted keys.
   const bare = join(dir, 'origin.git');
@@ -86,15 +112,20 @@ test('ordinary remote.* clone keys and real git clone configurations stay inert'
 test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with exact key names', async (t) => {
   const { toy } = await toyWorld(t);
   const dir = temporaryFolder(t, 'v183-clone');
+  const refused: readonly [string, string][] = [
+    ['uploadpack', 'sh -c evil'],
+    ['receivepack', 'sh -c evil'],
+    ['vcs', 'evilhelper'],
+    ['proxy', 'http://127.0.0.1:8080'],
+    ['proxyAuthMethod', 'basic'],
+    ['serverOption', 'custom'],
+  ];
+  // The variable stands behind the last dot, not behind the first.
+  const belowNames = ['origin', 'a.b'].flatMap((name) =>
+    refused.map(([key, value]): [string, string] => [`remote.${name}.${key}`, value]),
+  );
   const badRemote: readonly [string, string][] = [
-    ['remote.origin.uploadpack', 'sh -c evil'],
-    ['remote.origin.receivepack', 'sh -c evil'],
-    ['remote.origin.vcs', 'evilhelper'],
-    ['remote.origin.proxy', 'http://127.0.0.1:8080'],
-    ['remote.origin.proxyAuthMethod', 'basic'],
-    ['remote.origin.serverOption', 'custom'],
-    // The variable stands behind the last dot, not behind the first.
-    ['remote.a.b.uploadpack', 'sh -c evil'],
+    ...belowNames,
     ['remote.uploadpack', 'sh -c evil'],
     ['remote.url', 'https://attacker.invalid/repo.git'],
   ];
@@ -109,14 +140,12 @@ test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with e
   toy.run('config', 'extensions.worktreeConfig', 'true');
   const wt = join(dir, 'linked-wt');
   toy.run('worktree', 'add', '--detach', wt, 'HEAD');
-  execFileSync(
-    toy.git,
-    ['-C', wt, 'config', '--worktree', 'remote.origin.proxy', 'http://127.0.0.1:9999'],
-    { stdio: 'pipe' },
+  for (const [key, value] of belowNames)
+    execFileSync(toy.git, ['-C', wt, 'config', '--worktree', key, value], { stdio: 'pipe' });
+  assert.deepEqual(
+    await untrustedConfigurationKeys({ repository: wt, git: toy.git }),
+    belowNames.map(([key]) => key.toLowerCase()).sort(),
   );
-  assert.deepEqual(await untrustedConfigurationKeys({ repository: wt, git: toy.git }), [
-    'remote.origin.proxy',
-  ]);
 });
 
 test('remote names resembling a URL, SCP address or path refuse whatever key they hold', async (t) => {
@@ -179,7 +208,7 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
   const { toy } = world;
 
   // Harmless branch keys, including `/` and `.` in branch names, a fork URL as the VALUE of
-  // `branch.<name>.remote` (as `gh pr checkout` writes for forks), and VS Code / GitLens metadata.
+  // `branch.<name>.remote` (as `gh pr checkout` writes for forks). What editors write stands in `TOOLS`.
   const allowedBranch: readonly [string, string][] = [
     ['branch.autoSetupMerge', 'true'],
     ['branch.autoSetupRebase', 'never'],
@@ -192,16 +221,11 @@ test('branch.* allows ordinary tracking and editor metadata keys, including fork
     ['branch.feat/v1.0.remote', 'https://github.com/fork-owner/repo.git'],
     ['branch.feat/v1.0.merge', 'refs/heads/feat/v1.0'],
     ['branch.feat/v1.0.deleteMerged', 'true'],
-    ['branch.feat/v1.0.vscode-merge-base', 'origin/main'],
-    ['branch.feat/v1.0.gh-merge-base', 'main'],
-    ['branch.feat/v1.0.github-pr-base-branch', 'main'],
-    ['branch.main.github-pr-owner-number', 'owner#repo#123'],
-    ['branch.main.gk-merge-base', 'origin/main'],
-    ['branch.main.gk-merge-target', 'main'],
-    ['branch.main.gk-merge-target-user', 'owner'],
+    ['branch.main.example', 'no Git knows it'],
   ];
   for (const [key, value] of allowedBranch) toy.run('config', key, value);
-  for (const key of documentedInertBranchKeys) toy.run('config', `branch.feat/v2.0.${key}`, 'x');
+  for (const key of INERT_BRANCH)
+    for (const name of ['plain', 'feat/v2.0']) toy.run('config', `branch.${name}.${key}`, 'x');
   assert.deepEqual(await untrustedConfigurationKeys(toy), []);
 
   // `branch.<name>.mergeOptions` can invoke `-s <strategy>` (`git-merge-<strategy>`) and must refuse,

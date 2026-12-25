@@ -247,8 +247,12 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('clean-links/a.pyc');
   link(outside, 'clean-links/out.pyc');
   link(join(root, 'clean-links'), 'clean-links/self.pyc');
+  const target = { repository: root, git: world.toy.git };
+  assert.equal(await workingTreeDifference(target, world.head), null);
 
   mkdirSync(join(root, 'empty', 'inner'), { recursive: true });
+  assert.equal(await workingTreeDifference(target, world.head), 'dirty_tree');
+  mkdirSync(join(root, 'empty-flat'));
   write('gap/a.pyc');
   mkdirSync(join(root, 'gap', 'inner'));
   write('deep-file/x/a.pyc');
@@ -264,6 +268,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n__pycache__/\n');
   write('exclude-file/only.excl');
   write('user-file/only.user');
+  // Git itself hides this file, so the rule of the user is in force.
+  execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'user-file/only.user']);
   write('negated/keep.pyc');
   write('own-rule/a.pyc');
   write('own-rule/sub/.gitignore', '*\n');
@@ -279,11 +285,13 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('toy/fresh/a.tmp');
   write('own-git/a.pyc');
   write('own-git/.git/b.pyc');
+  write('own-git-capital/a.pyc');
+  write('own-git-capital/.GIT/b.pyc');
   const expected = [
     ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
     ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
-  expected.push('toy/fresh/');
+  expected.push('toy/fresh/', 'empty-flat/', 'own-git-capital/');
   if (process.platform === 'win32') {
     // Windows opens `dotted` for this name, so Git finds nothing there.
     write('dotted./payload.txt');
@@ -300,8 +308,9 @@ test('one listing names every folder that holds more than ignored files, and no 
   }
   // One folder more than Git can answer for, and the last that it can.
   write(`deep/${'d/'.repeat(23)}a.pyc`);
+  write(`deeper/${'d/'.repeat(24)}a.pyc`);
   write(`clean-deep/${'d/'.repeat(22)}a.pyc`);
-  expected.push('deep/');
+  expected.push('deep/', 'deeper/');
   // Close to the longest path that Git reads, which is longer than any on macOS. Two bytes for each
   // letter, so that a count of letters is far below.
   if (process.platform !== 'darwin') {
@@ -312,7 +321,7 @@ test('one listing names every folder that holds more than ignored files, and no 
     write(`clean-long/${folder.repeat(14)}a.pyc`);
     expected.push('long/');
   }
-  const index = commitIndex({ repository: root, git: world.toy.git }, world.head);
+  const index = commitIndex(target, world.head);
   try {
     assert.deepEqual([...(await index.untrackedFiles(true))].sort(), expected.sort());
   } finally {
