@@ -54,13 +54,19 @@ function checkHopsOutsideRoot(realRoot: string, targetPath: string, platform: st
   const parts = resolved.slice(fsRoot.length).split(sep).filter(Boolean);
   let prefix = fsRoot;
   for (let index = 0; index < parts.length - 1; index += 1) {
-    prefix = join(prefix, parts[index]!);
+    const parent = prefix;
+    const part = parts[index]!;
+    prefix = join(parent, part);
     if (isWithinOrEqual(normalizedRoot, normalizePath(prefix, platform))) missingPython();
-    const st = lstatSync(prefix);
-    if (st.isSymbolicLink()) {
-      const realPrefix = realpathSync.native(prefix);
-      if (isWithinOrEqual(normalizedRoot, normalizePath(realPrefix, platform))) missingPython();
-    }
+    lstatSync(prefix);
+    const physical = join(realpathSync.native(parent), part);
+    if (isWithinOrEqual(normalizedRoot, normalizePath(physical, platform))) missingPython();
+    const realPrefix = realpathSync.native(prefix);
+    if (isWithinOrEqual(normalizedRoot, normalizePath(realPrefix, platform))) missingPython();
+  }
+  if (parts.length > 0) {
+    const finalPhysical = join(realpathSync.native(dirname(resolved)), parts.at(-1)!);
+    if (isWithinOrEqual(normalizedRoot, normalizePath(finalPhysical, platform))) missingPython();
   }
 }
 
