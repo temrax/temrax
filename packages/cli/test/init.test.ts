@@ -649,6 +649,113 @@ test('init follows a tracked .claude/skills link inside the repository and skips
   }
 });
 
+test('V1.148: init follows a tracked .agents/skills link inside the repository and skips links to .claude/skills or elsewhere', async (t) => {
+  // 1. AutoGPT shape: .agents/skills links directly to .claude/skills (real directory).
+  {
+    const { root, host, lines } = makeHost(t);
+    const shown: string[] = [];
+    const client: Host = {
+      ...host,
+      terminal: () => ({
+        show: (text) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const dir = join(root, 'autogpt-link');
+    mkdirSync(join(dir, '.claude', 'skills'), { recursive: true });
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, '.claude', 'skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../.claude/skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), '../.claude/skills');
+      git(dir, ['add', 'package.json', '.claude/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track .agents/skills link']);
+    } else {
+      symlinkSync('../.claude/skills', join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(answer.notInstalled, [
+      '.agents/skills/temrax-spec/SKILL.md',
+      '.agents/skills/temrax-spec/agents/openai.yaml',
+      '.agents/skills/temrax-define/SKILL.md',
+      '.agents/skills/temrax-define/agents/openai.yaml',
+      '.agents/skills/temrax-ship/SKILL.md',
+      '.agents/skills/temrax-ship/agents/openai.yaml',
+    ]);
+    for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
+      assert.ok(existsSync(join(dir, '.claude', 'skills', name, 'SKILL.md')));
+    }
+    assert.match(shown.join('\n'), /did not install \.agents\/skills\/temrax-spec\/SKILL\.md/u);
+    assert.match(shown.join('\n'), /\.agents\/skills links directly to \.claude\/skills/u);
+    // Second run is idempotent with zero changes.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 2. Link to another shared directory inside the repository: follow it.
+  {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, 'agents-shared');
+    mkdirSync(join(dir, 'shared', 'agent-skills'), { recursive: true });
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, 'shared', 'agent-skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../shared/agent-skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), '../shared/agent-skills');
+      git(dir, ['add', 'package.json', 'shared/agent-skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track shared .agents/skills link']);
+    } else {
+      symlinkSync('../shared/agent-skills', join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.notInstalled, undefined);
+    assert.ok(existsSync(join(dir, 'shared', 'agent-skills', 'temrax-ship', 'SKILL.md')));
+    assert.ok(
+      existsSync(join(dir, 'shared', 'agent-skills', 'temrax-ship', 'agents', 'openai.yaml')),
+    );
+  }
+
+  // 3. Link pointing outside the repository or into .git: skip safely and write nothing there.
+  for (const [label, target] of [
+    ['outside', '../../outside-agent-skills'],
+    ['dot-git', '../.git'],
+  ] as const) {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, `agents-skip-${label}`);
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    if (label === 'outside') mkdirSync(join(root, 'outside-agent-skills'), { recursive: true });
+    else if (process.platform !== 'win32') mkdirSync(join(dir, '.git'), { recursive: true });
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], target).trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), target);
+      git(dir, ['add', 'package.json']);
+      git(dir, ['commit', '-qm', `Track ${label} .agents/skills link`]);
+    } else {
+      symlinkSync(target, join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.ok(answer.notInstalled.includes('.agents/skills/temrax-ship/SKILL.md'));
+    if (label === 'outside') {
+      assert.equal(readdirSync(join(root, 'outside-agent-skills')).length, 0);
+    }
+  }
+});
+
 test('init handles uncommitted changes selectively and never lists a file twice', async (t) => {
   const makeRepo = (name: string) => {
     const { root, host, lines } = makeHost(t);
