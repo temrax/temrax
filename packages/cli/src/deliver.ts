@@ -148,7 +148,7 @@ async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
   if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!))
     return 'The "origin" remote is not a GitHub repository. temrax deliver works only with repositories on github.com; run "temrax verify run" locally.';
   if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
-    return 'This checkout is on a detached HEAD, not a branch. Run "git switch <branch>" or "git switch -c <branch>", then run "temrax deliver" again.';
+    return 'This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "temrax deliver" again.';
   return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
 }
 

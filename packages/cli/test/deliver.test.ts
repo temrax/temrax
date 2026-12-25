@@ -686,10 +686,32 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   assert.equal(withUpstream.name, NAME);
   git(world.work, ['remote', 'remove', 'upstream']);
 
-  // 5. Detached HEAD
+  // 5. Detached HEAD (both in the checkout and in a linked detached worktree, as the Codex app creates)
   git(world.work, ['checkout', '--detach', 'HEAD']);
-  await expectMsg(world.work, gitPath(), /detached HEAD.*git switch/u);
+  await expectMsg(
+    world.work,
+    gitPath(),
+    /not on a branch \(detached HEAD\).*git switch -c <name>.*without losing your work/u,
+  );
   git(world.work, ['checkout', '-']);
+
+  const detachedWt = join(world.world.root, 'detached-worktree');
+  const expectedHead = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['worktree', 'add', '--detach', detachedWt, expectedHead]);
+  try {
+    await expectMsg(
+      detachedWt,
+      gitPath(),
+      /not on a branch \(detached HEAD\).*git switch -c <name>.*without losing your work/u,
+    );
+    git(detachedWt, ['switch', '-c', 'feat/from-detached']);
+    assert.equal(git(detachedWt, ['rev-parse', 'HEAD']).trim(), expectedHead);
+    const recovered = await project(world.host, detachedWt, gitPath());
+    assert.equal(recovered.branch, 'feat/from-detached');
+    assert.equal(recovered.head, expectedHead);
+  } finally {
+    git(world.work, ['worktree', 'remove', '--force', detachedWt]);
+  }
 
   // 6. Multiple URLs on origin
   git(world.work, [
