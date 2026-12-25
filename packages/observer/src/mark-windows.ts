@@ -847,15 +847,17 @@ export function markWindows(
   /** The changes with a doubt from an earlier collection, and the ends of the work that one placed. */
   const doubted = new Set<string>();
   const stored = new Set<string>();
-  const placed = new Set<string>();
+  const placed = new Map<string, Set<string>>();
   for (const event of input.events) {
     const { session, delivery } = event.context;
     if (event.source.adapter === WINDOW_SOURCE && delivery !== undefined) {
       if (event.kind === 'gap') {
         doubted.add(delivery);
         stored.add(event.eventId);
-      } else if (event.kind === 'time_span' && event.payload.edge === 'end')
-        placed.add(`${session} ${event.occurredAt}`);
+      } else if (event.kind === 'time_span' && event.payload.edge === 'end') {
+        const key = `${session} ${event.occurredAt}`;
+        placed.set(key, (placed.get(key) ?? new Set()).add(delivery));
+      }
     }
     if (session === undefined || event.occurredAt === null || !sessions.has(session)) continue;
     if (event.kind === 'usage') {
@@ -901,12 +903,17 @@ export function markWindows(
       index,
       { mark, at, aim, doubts: own, role, next, runsOn, following },
     ] of marks.entries()) {
-      const open = index === 0 ? [...new Set([...own, ...unread])] : own;
+      // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
+      // neither, so both say that it may be missing.
+      const earlier = placed.get(`${name} ${at}`) ?? new Set<string>();
+      const other = aim ? [...earlier].filter((delivery) => delivery !== aim.delivery) : [];
+      const both = aim && other.length > 0 ? [aim.delivery, ...other] : [];
+      const open = [...new Set([...own, ...(index === 0 ? unread : []), ...both])];
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;
       const worked =
-        !placed.has(`${name} ${at}`) &&
+        (earlier.size === 0 || both.length > 0) &&
         usages.get(name)?.some((when) => !before(when, since) && !before(at, when));
       const raised = new Set(worked ? open : []);
       for (const delivery of raised)

@@ -1649,6 +1649,30 @@ test('a change says so when the next one was built on it only after main had it'
   assert.deepEqual(doubted(shown), ['20']);
 });
 
+test('two changes say that work may be missing when a later record gives it to the other one', async (t) => {
+  const { at, main, session, says, change, writes, mark, squash, landed, fetched, report } =
+    byHand(t);
+  const lower = change('lower', at('10:00'), main());
+  await mark(lower, '10:01', session(1));
+  const upper = change('upper', at('10:02'), 'lower');
+  await mark(upper, '10:03', session(2));
+  squash(writes('others', '10:03', 'others.txt', 'Others'), at('10:03'), 40);
+  // The upper one lands first and brings both. Nobody knows its head before the first collection.
+  landed('Bring it (#21)', '10:04', 'upper');
+  const head = git(lower, null, 'rev-parse', 'HEAD');
+  landed('Merge pull request #20 from toy-org/lower', '10:05', 'lower', head);
+  says(session(1), { '10:00': 1 });
+  says(session(2), { '10:02': 2 });
+  assert.deepEqual(costsOf(await report()), { 20: [priceOf(1), 0], none: priceOf(2) });
+  fetched(21, upper);
+  for (let again = 0; again < 2; again += 1) {
+    const shown = await report();
+    // The journal keeps the first answer, so the work counts for neither.
+    assert.deepEqual(costsOf(shown), { 21: [priceOf(2), 0], none: priceOf(1) });
+    assert.deepEqual(doubted(shown).toSorted(), ['20', '21']);
+  }
+});
+
 for (const gone of [false, true])
   test(`a change says that work may be missing when its branch went on after the gate and was pushed by hand${gone ? ', its folder gone' : ''}`, async (t) => {
     const { repository, at, main, session, says, change, mark, decided, remove, report } =
