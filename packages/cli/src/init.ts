@@ -16,6 +16,8 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -26,6 +28,7 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
+import { setupHint } from './setup-hint.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -58,7 +61,7 @@ import {
   reportsInCheckout,
   type CommandSetup,
 } from './commands/setup.ts';
-import { COMMAND_STACK } from './commands/settings.ts';
+import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { cmakeScripts } from './presets/cpp.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
@@ -296,17 +299,24 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
 }
 
 /**
- * `.claude/skills` may be a tracked symlink in repositories that share skills across clients.
- * Follow it only when it resolves to an existing directory strictly inside the repository that
- * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
+ * `.claude/skills` or `.agents/skills` may be a tracked symlink in repositories that share skills
+ * across clients. Follow it only when it resolves to an existing directory strictly inside the
+ * repository that does not collide with the companion skills folder; otherwise skip installing
+ * that folder's skills and report it.
  */
-function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
-  if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
+function resolveSkillsFolder(
+  host: Host,
+  root: string,
+  skillsPath: string,
+  otherSkillsPath: string,
+): SkillsLinkResolution {
+  const parent = dirname(skillsPath);
+  if (!lstatSync(join(root, parent), { throwIfNoEntry: false })?.isDirectory())
     return { kind: 'default' };
-  const full = join(root, CLAUDE_SKILLS);
+  const full = join(root, skillsPath);
   const stat = lstatSync(full, { throwIfNoEntry: false });
   if (!stat || stat.isDirectory()) return { kind: 'default' };
-  const target = readLinkTarget(host, root, CLAUDE_SKILLS, stat);
+  const target = readLinkTarget(host, root, skillsPath, stat);
   if (target === null) return { kind: 'conflict' };
   const realRoot = realpathSync.native(root);
   const candidate = resolve(dirname(full), target);
@@ -316,30 +326,30 @@ function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResoluti
   } catch {
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link whose target "${target}" does not exist`,
+      reason: `${skillsPath} is a link whose target "${target}" does not exist`,
     };
   }
   if (!realTarget.startsWith(realRoot + sep))
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that points outside the repository`,
+      reason: `${skillsPath} is a link that points outside the repository`,
     };
   if (!statSync(realTarget).isDirectory())
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that does not point to a folder`,
+      reason: `${skillsPath} is a link that does not point to a folder`,
     };
   const folder = relative(realRoot, realTarget).split(sep).join('/');
   const lowered = folder.toLowerCase();
   if (lowered === '.git' || lowered.startsWith('.git/'))
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that points into .git`,
+      reason: `${skillsPath} is a link that points into .git`,
     };
-  if (host.platform === 'win32' ? lowered === AGENTS_SKILLS : folder === AGENTS_SKILLS)
+  if (host.platform === 'win32' ? lowered === otherSkillsPath : folder === otherSkillsPath)
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} links directly to ${AGENTS_SKILLS}, which already receives the shared skill files`,
+      reason: `${skillsPath} links directly to ${otherSkillsPath}, which already receives the shared skill files`,
     };
   return { kind: 'follow', folder };
 }
@@ -652,8 +662,12 @@ export async function init(argv: readonly string[], host: Host) {
         throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
       throw error;
     }
-    if (!(await checkLauncher(host)))
-      throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
+    const steps: string[] = [];
+    if (!(await checkLauncher(host, steps)))
+      throw new CliRefusal(
+        'launcher_failed',
+        [...steps, 'Run temrax doctor to diagnose host supervision.'].join('\n'),
+      );
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
@@ -665,18 +679,34 @@ export async function init(argv: readonly string[], host: Host) {
   );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
   const restrictions = prepareSettings(root, style.eol);
-  const claudeSkills = resolveClaudeSkillsFolder(host, root);
+  const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
+  const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
+  if (agentsSkills.kind === 'conflict') conflict(AGENTS_SKILLS);
   const notInstalled: string[] = [];
+  const skippedClaude: string[] = [];
+  const skippedAgents: string[] = [];
   const preparedSkills: PreparedChange[] = [];
   for (const { name, text } of skillFiles) {
     if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
       if (claudeSkills.kind === 'skip') {
         notInstalled.push(name);
+        skippedClaude.push(name);
         continue;
       }
       if (claudeSkills.kind === 'follow') {
         const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
+        continue;
+      }
+    } else if (name.startsWith(`${AGENTS_SKILLS}/`)) {
+      if (agentsSkills.kind === 'skip') {
+        notInstalled.push(name);
+        skippedAgents.push(name);
+        continue;
+      }
+      if (agentsSkills.kind === 'follow') {
+        const targetName = posix.join(agentsSkills.folder, name.slice(AGENTS_SKILLS.length + 1));
         preparedSkills.push(prepare(root, targetName, text, false, style.eol));
         continue;
       }
@@ -739,6 +769,9 @@ export async function init(argv: readonly string[], host: Host) {
   const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  // Commands that are there already stay out of the answer, but their programs count.
+  const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
     : null;
@@ -755,6 +788,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
+      ...(hint === null ? {} : { hint }),
       clients,
       hostChecked: arg === undefined,
       changed,
@@ -768,16 +802,20 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
           ]
         : []),
     ...notRun.map(notRunText),
-    ...(notInstalled.length > 0 && claudeSkills.kind === 'skip'
-      ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
+    ...(skippedClaude.length > 0 && claudeSkills.kind === 'skip'
+      ? [`Temrax did not install ${skippedClaude.join(', ')}: ${claudeSkills.reason}.`]
+      : []),
+    ...(skippedAgents.length > 0 && agentsSkills.kind === 'skip'
+      ? [`Temrax did not install ${skippedAgents.join(', ')}: ${agentsSkills.reason}.`]
       : []),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),

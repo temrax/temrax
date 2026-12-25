@@ -1,6 +1,7 @@
 // A green record and the receipts it names (REQ-VERIFY-009, REQ-VERIFY-014, REQ-VERIFY-016): one
 // authority wherever a green record is trusted — recheck and the end of an aggregate run.
 // Everything is read exactly from the stores and the journal folder.
+import { setTimeout as delay } from 'node:timers/promises';
 import { operationSettings } from '@temrax/core/config';
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import type { BasePlan, GreenRecord, PlanApproval } from '@temrax/schema/verify';
@@ -17,6 +18,8 @@ import {
   type IndexedDispatch,
 } from './reuse.ts';
 
+const LOOKS = 5;
+const AGAIN_MS = 100;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 /** A green record from the evidence store, read exactly; `null` when the store holds none. */
@@ -63,11 +66,20 @@ export async function receiptsHold(
   steps: ReadonlySet<string>,
   current = false,
 ): Promise<string[]> {
-  const index = await indexJournals(input.journal, '', input.evidence, input.store);
+  const read = () => indexJournals(input.journal, '', input.evidence, input.store);
+  let index = await read();
+  // Another checkout of the clone can be at the beginning of its journal or in the middle of a line.
+  for (let look = 1; index === null && look < LOOKS; look += 1) {
+    await delay(AGAIN_MS);
+    index = await read();
+  }
   if (index === null) return green.steps.map((entry) => entry.step);
   const byDispatch = new Map(index.map((entry) => [entry.digest, entry]));
   const reused = readReuseList(input.journal, green.run);
   const bound = canonicalJson(green.binding);
+  // Several checkouts of one clone share this journal. What one of them runs on another tree, or has
+  // not ended yet, says nothing about this one.
+  const sameTree = index.filter(({ dispatch }) => dispatch.binding.tree === green.binding.tree);
   // A passed fresh end of `run` with exactly the record `digest`: for a result of the green run a
   // recorded completion (its inputs may have moved during the command, ignored caches for one: the
   // run judged that result itself); for an original a result took over, a complete receipt, as
@@ -102,7 +114,7 @@ export async function receiptsHold(
       holds =
         indexed !== undefined &&
         indexed.dispatch.approval === green.approval &&
-        (!current || (indexed.step !== null && !newerFailure(indexed, indexed.step, index))) &&
+        (!current || (indexed.step !== null && !newerFailure(indexed, indexed.step, sameTree))) &&
         canonicalJson(indexed.dispatch.binding) === bound &&
         (await ended(indexed, entry.record, green.run, recordedCompletion));
     } else if (holds && record!.origin === 'reused') {

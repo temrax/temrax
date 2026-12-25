@@ -19,6 +19,9 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { SOURCE_OPTIONS } from '../../packages/cli/src/observe.ts';
+import { parseOptions } from '../../packages/cli/src/options.ts';
+import { subjectDelivery } from '../../packages/observer/src/deliveries.ts';
 import { loadConfig } from '../../packages/core/src/config.ts';
 import {
   afterResult,
@@ -78,6 +81,190 @@ function fixture(t: TestContext, teamSwitch?: string) {
     return path;
   }
   return { folder, root, environment, tool };
+}
+
+test('collection passes the package pattern to the current observer and preserves legacy calls', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  const tool = join(import.meta.dirname, '../..');
+  const legacy = world.tool('legacy', 'export {};');
+  const log = join(world.folder, 'legacy.log');
+  const previous = ['observe', '--repository', repository, '--root', world.root];
+  const main = (folder: string) => join(folder, 'packages/cli/src/main.ts');
+  write(
+    main(legacy),
+    `
+    import { appendFileSync } from 'node:fs';
+    const args = process.argv.slice(2);
+    appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');
+    if (JSON.stringify(args) !== ${JSON.stringify(JSON.stringify(previous))}) process.exit(1);
+    console.log('{}');
+  `,
+  );
+  for (const folder of [legacy, tool]) {
+    const calls: string[][] = [];
+    const result = await collect(['--repository', repository, '--tool', folder], {
+      verifiedTool: () => true,
+      environment: world.environment,
+      run(command, args, options) {
+        calls.push([...args]);
+        if (folder === tool && args[1] === 'observe') return { status: 0, stdout: '{}' };
+        const child = spawnSync(command, args, options);
+        assert.equal(child.status, 0, child.stderr);
+        return child;
+      },
+    });
+    assert.equal(result, 0);
+    if (folder === legacy) {
+      assert.deepEqual(calls, [[main(legacy), ...previous]]);
+      assert.equal(readFileSync(log, 'utf8'), JSON.stringify(previous) + '\n');
+      continue;
+    }
+    const pattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
+    assert.deepEqual(calls, [[main(tool), ...previous, '--delivery-pattern', pattern]]);
+    const parsed = parseOptions(calls[0]!.slice(2), SOURCE_OPTIONS);
+    assert.equal(
+      subjectDelivery(
+        'V1.82 Keep the delivery tools compatible with configuration version 10 (#1)',
+        parsed.value('--delivery-pattern')!,
+      ),
+      'V1.82',
+    );
+    assert.equal(
+      subjectDelivery(
+        'CI-29 Exercise the missing cache target on the minimum Node version (#622)',
+        parsed.value('--delivery-pattern')!,
+      ),
+      'CI-29',
+    );
+  }
+});
+
+test('collection uses package names only when the verified tool accepts a pattern', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  const { '--delivery-pattern': patternOption, ...withoutPattern } = SOURCE_OPTIONS;
+  assert.equal(patternOption, 'value');
+  for (const [name, exported, options, accepts] of [
+    ['old', 'OBSERVE_OPTIONS', {}, false],
+    ['flag', 'OBSERVE_OPTIONS', { '--delivery-pattern': 'flag' }, false],
+    ['current', 'OBSERVE_OPTIONS', { '--delivery-pattern': 'value' }, true],
+    ['source', 'SOURCE_OPTIONS', SOURCE_OPTIONS, true],
+    ['source-without-pattern', 'SOURCE_OPTIONS', withoutPattern, false],
+    ['source-inherited', 'SOURCE_OPTIONS', withoutPattern, false],
+    ['source-flag', 'SOURCE_OPTIONS', { ...withoutPattern, '--delivery-pattern': 'flag' }, false],
+  ] as const) {
+    const tool = world.tool(name, 'export {};');
+    // The parser reads only own entries. An inherited option cannot be passed either.
+    const table =
+      name === 'source-inherited'
+        ? `Object.assign(Object.create({ '--delivery-pattern': 'value' }), ${JSON.stringify(options)})`
+        : JSON.stringify(options);
+    write(join(tool, 'packages/cli/src/observe.ts'), `export const ${exported} = ${table};`);
+    const calls: string[][] = [];
+    const exit = await collect(['--repository', repository, '--tool', tool], {
+      verifiedTool: () => true,
+      environment: world.environment,
+      run(command, args) {
+        assert.equal(command, process.execPath);
+        calls.push([...args]);
+        return { status: 0, stdout: '{}' };
+      },
+    });
+    assert.equal(exit, 0);
+    const pattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
+    assert.deepEqual(calls, [
+      [
+        join(tool, 'packages/cli/src/main.ts'),
+        'observe',
+        '--repository',
+        repository,
+        '--root',
+        world.root,
+        ...(accepts ? ['--delivery-pattern', pattern] : []),
+      ],
+    ]);
+  }
+});
+
+test('a refused pin stops collection before the observer module is loaded', async (t) => {
+  const world = fixture(t);
+  const repository = mkdtempSync(join(world.folder, 'repo-'));
+  write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+  protectProject(repository);
+  const tool = world.tool('refused', decision);
+  const marker = join(world.folder, 'loaded');
+  write(
+    join(tool, 'packages/cli/src/observe.ts'),
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'loaded');`,
+  );
+  let checked = false;
+  const exit = await collect(['--repository', repository, '--tool', tool], {
+    environment: world.environment,
+    verifiedTool() {
+      checked = true;
+      return false;
+    },
+    run: () => assert.fail('no command may run after a refused pin'),
+  });
+  assert.equal(exit, 0);
+  assert.ok(checked);
+  assert.ok(!existsSync(marker));
+});
+
+for (const accepts of [true, false]) {
+  test(`collection posts each package line to its own pull request (pattern option: ${accepts})`, async (t) => {
+    const world = fixture(t);
+    const repository = mkdtempSync(join(world.folder, 'repo-'));
+    write(join(repository, 'temrax.config.json'), '{"schemaVersion":1}');
+    protectProject(repository);
+    const tool = world.tool('observer', decision);
+    if (accepts)
+      write(
+        join(tool, 'packages/cli/src/observe.ts'),
+        "export const SOURCE_OPTIONS = { '--delivery-pattern': 'value' };",
+      );
+    write(
+      join(tool, 'packages/observer/src/index.ts'),
+      'export const measurementLine = (report, id) => report[id] ?? null;',
+    );
+    const reportJson = '.temrax/observation/operational/reports/20300102T030405123Z.json';
+    const first = line.replace('TOY.1', 'V1.82');
+    const second = line.replace('TOY.1', 'CI-29');
+    write(join(world.root, reportJson), JSON.stringify({ 'CI-29': second, 'V1.82': first }));
+    const marks = marksFolder(repository, world.root, world.environment)!;
+    for (const number of [12, 31]) write(join(marks, number + '.submitted'), 'submitted\n');
+    const posts: string[][] = [];
+    const exit = await collect(['--repository', repository, '--tool', tool], {
+      environment: world.environment,
+      verifiedTool: () => true,
+      run(command, args) {
+        if (args[1] === 'observe') {
+          assert.equal(args.includes('--delivery-pattern'), accepts);
+          return { status: 0, stdout: JSON.stringify({ reportJson }) };
+        }
+        if (command === 'git')
+          return {
+            status: 0,
+            stdout:
+              '2030-01-02T00:00:00Z\tV1.82 First (#12)\n2030-01-01T00:00:00Z\tCI-29 Second (#31)\n',
+          };
+        if (command === 'gh') return { status: 0, stdout: '{"comments":[]}' };
+        assert.equal(args[0], join(tool, 'scripts', 'checked-gh.ts'));
+        posts.push([args[3]!, readFileSync(args[5]!, 'utf8').split('\n')[1]!]);
+        return { status: 0, stdout: '' };
+      },
+    });
+    assert.equal(exit, 0);
+    assert.deepEqual(posts, [
+      ['12', first],
+      ['31', second],
+    ]);
+  });
 }
 
 function check(world: ReturnType<typeof fixture>, tool: string, project: string, enabled: boolean) {

@@ -309,19 +309,17 @@ function fallbackEmbedTags(
 
 const excludedSuiteRootOf = (
   relPath: string,
-): { readonly root: string; readonly kind: 'e2e' | 'bench' } | null => {
+): { readonly root: string; readonly kind: 'e2e' | 'integration' | 'bench' } | null => {
   const parts = posix.dirname(relPath).split('/');
   for (let i = 0; i < parts.length; i += 1) {
     const lower = parts[i]!.toLowerCase();
-    if (lower === 'e2e') {
+    const underTestDir =
+      i === 1 && (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests');
+    if ((underTestDir && lower.startsWith('e2e')) || /^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
       return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
     }
-    if (
-      lower === 'bench' &&
-      i === 1 &&
-      (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests')
-    ) {
-      return { root: parts.slice(0, i + 1).join('/'), kind: 'bench' };
+    if (underTestDir && (lower === 'bench' || lower === 'integration')) {
+      return { root: parts.slice(0, i + 1).join('/'), kind: lower };
     }
   }
   return null;
@@ -416,7 +414,7 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     const unitRelFiles: string[] = [];
     const excludedSuitesByRoot = new Map<
       string,
-      { readonly kind: 'e2e' | 'bench'; readonly files: string[] }
+      { readonly kind: 'e2e' | 'integration' | 'bench'; readonly files: string[] }
     >();
     const notRun: NotRun[] = [];
     const customTags = new Map<string, TagFolders>();

@@ -206,8 +206,9 @@ subscription charge stays unknown. Reject an unrepresentable model or effort bef
 launch. Never substitute unchecked client text for those fields. An invalid conversation
 becomes null with a blocked result. Preserve measured usage even on that path. Validate
 the serialized result and keep the existing digest-bound job record beside it. A refusal
-before an attempt has no invented attempt. Read the report state from the answer's first
-line as for `role`. A technical failure forces both states to `blocked`. A finished turn
+before an attempt has no invented attempt. The brief ends with the form of the state.
+Read the state as for `role`: from the first line, or with its label directly below an opening
+heading. A technical failure forces both states to `blocked`. A finished turn
 can itself report `owner_needed` or `blocked`.
 
 Run `temrax route --operation work --repository <path> --base <commit> --worktree <path>
