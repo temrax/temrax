@@ -1,0 +1,907 @@
+// Static inspection of Gradle `Test` task JUnit XML report locations (`docs/technologies/java.md`).
+// Build scripts are read as text and never evaluated: when two active test tasks share one XML
+// folder (such as `:test` and `:testNG` both writing to `build/test-results/test`), setup splits
+// them into separate commands (`check -x <task>` and `<task>`) or refuses when splitting cannot
+// isolate them cleanly or XML reports are disabled.
+import { posix } from 'node:path';
+import { inspectGradleSettings } from './java-gradle-settings.ts';
+import type { PresetProject } from './types.ts';
+
+const buildFilePattern = /^(?:(.*)\/)?build\.gradle(?:\.kts)?$/u;
+const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
+const SAFE_TASK_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/u;
+const MAX_SPLIT_TASKS = 31;
+
+type XmlLocation =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'folder'; readonly folder: string }
+  | { readonly kind: 'task-ref'; readonly task: string }
+  | { readonly kind: 'with-type-raw'; readonly raw: string }
+  | { readonly kind: 'unresolved'; readonly raw: string };
+
+interface TaskReportConfig {
+  readonly name: string;
+  readonly file: string;
+  location: XmlLocation;
+  disabled: boolean | 'dynamic' | undefined;
+  dependsOnTest: boolean;
+  unsplittable: boolean;
+}
+
+export interface GradleSplitTask {
+  readonly module: string;
+  readonly taskName: string;
+  readonly taskPath: string;
+  readonly reportFolder: string;
+  readonly file: string;
+}
+
+export type GradleReportAnalysis =
+  | { readonly kind: 'ok'; readonly splits: readonly GradleSplitTask[] }
+  | { readonly kind: 'refusal'; readonly reason: string };
+
+/** Strips Groovy/Kotlin line and block comments while preserving string literals. */
+function stripGradleComments(source: string): string {
+  let out = '';
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        if (source[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      if (source[i + 1] === quote && source[i + 2] === quote) {
+        out += source.slice(i, i + 3);
+        i += 3;
+        while (
+          i < source.length &&
+          !(source[i] === quote && source[i + 1] === quote && source[i + 2] === quote)
+        ) {
+          if (quote === '"' && source[i] === '\\' && i + 1 < source.length) {
+            out += source.slice(i, i + 2);
+            i += 2;
+            continue;
+          }
+          out += source[i]!;
+          i += 1;
+        }
+        if (i < source.length) {
+          out += source.slice(i, i + 3);
+          i += 3;
+        }
+        continue;
+      }
+      out += quote;
+      i += 1;
+      while (i < source.length && source[i] !== quote && source[i] !== '\n') {
+        if (source[i] === '\\' && i + 1 < source.length) {
+          out += source.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        out += source[i]!;
+        i += 1;
+      }
+      if (source[i] === quote) {
+        out += quote;
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/** Reads a balanced `{ ... }` or `( ... )` body starting at `openIndex`. */
+function readBalanced(
+  text: string,
+  openIndex: number,
+  open: '{' | '(',
+  close: '}' | ')',
+): { readonly body: string; readonly end: number } | null {
+  if (text[openIndex] !== open) return null;
+  let depth = 1;
+  let i = openIndex + 1;
+  while (i < text.length && depth > 0) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      if (text[i + 1] === quote && text[i + 2] === quote) {
+        i += 3;
+        while (
+          i < text.length &&
+          !(text[i] === quote && text[i + 1] === quote && text[i + 2] === quote)
+        ) {
+          i += quote === '"' && text[i] === '\\' ? 2 : 1;
+        }
+        i += 3;
+        continue;
+      }
+      i += 1;
+      while (i < text.length && text[i] !== quote && text[i] !== '\n') {
+        i += text[i] === '\\' ? 2 : 1;
+      }
+      if (text[i] === quote) i += 1;
+      continue;
+    }
+    if (ch === open) depth += 1;
+    else if (ch === close) depth -= 1;
+    i += 1;
+  }
+  if (depth !== 0) return null;
+  return { body: text.slice(openIndex + 1, i - 1), end: i };
+}
+
+/** Extracts all top-level or nested brace bodies matching `header` (ending at `{`). */
+function findBlocks(
+  text: string,
+  header: RegExp,
+): readonly {
+  readonly match: RegExpExecArray;
+  readonly body: string;
+  readonly start: number;
+  readonly end: number;
+}[] {
+  const results: {
+    readonly match: RegExpExecArray;
+    readonly body: string;
+    readonly start: number;
+    readonly end: number;
+  }[] = [];
+  for (const match of text.matchAll(header)) {
+    const braceIndex = match.index! + match[0].length - 1;
+    const balanced = readBalanced(text, braceIndex, '{', '}');
+    if (!balanced) continue;
+    results.push({ match, body: balanced.body, start: match.index!, end: balanced.end });
+  }
+  return results;
+}
+
+/** Replaces the bodies of named sub-blocks (such as `html { ... }`) with whitespace. */
+function maskSubBlocks(text: string, blockName: RegExp): string {
+  const ranges: [number, number][] = [];
+  for (const block of findBlocks(text, blockName)) ranges.push([block.start, block.end]);
+  if (ranges.length === 0) return text;
+  let out = '';
+  let cursor = 0;
+  for (const [start, end] of ranges) {
+    if (start < cursor) continue;
+    out += text.slice(cursor, start) + ' ';
+    cursor = end;
+  }
+  return out + text.slice(cursor);
+}
+
+/** Reads an assignment RHS (`= expr` or `.set(expr)`) starting right after the property name. */
+function readAssignedExpr(text: string, afterProperty: number): string | null {
+  let i = afterProperty;
+  while (i < text.length && /[ \t]/u.test(text[i]!)) i += 1;
+  if (text[i] === '.') {
+    const setMatch = /^\.\s*set\s*\(/u.exec(text.slice(i));
+    if (!setMatch) return null;
+    const balanced = readBalanced(text, i + setMatch[0].length - 1, '(', ')');
+    return balanced ? balanced.body.trim() : null;
+  }
+  if (text[i] !== '=') return null;
+  if (text[i + 1] === '=') return null;
+  i += 1;
+  while (i < text.length && /[ \t]/u.test(text[i]!)) i += 1;
+  const start = i;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < text.length && text[i] !== quote && text[i] !== '\n') {
+        i += text[i] === '\\' ? 2 : 1;
+      }
+      if (text[i] === quote) i += 1;
+      continue;
+    }
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')') {
+      if (parenDepth === 0) break;
+      parenDepth -= 1;
+    } else if (ch === '[') bracketDepth += 1;
+    else if (ch === ']') {
+      if (bracketDepth === 0) break;
+      bracketDepth -= 1;
+    } else if (
+      parenDepth === 0 &&
+      bracketDepth === 0 &&
+      (ch === '\n' || ch === ';' || ch === '}')
+    ) {
+      break;
+    }
+    i += 1;
+  }
+  const raw = text.slice(start, i).trim();
+  return raw.length > 0 ? raw : null;
+}
+
+const SAFE_FOLDER_SEGMENT = /^[A-Za-z0-9_.-]+$/u;
+
+/**
+ * Evaluates a static `junitXml.outputLocation` / `destination` expression into a single
+ * subfolder under `build/test-results/<folder>`, a reference to another task's XML location,
+ * or `'unresolved'` when dynamic or outside `build/test-results/<folder>`.
+ */
+function parseXmlLocation(rawExpr: string, taskName: string | null): XmlLocation {
+  const expr = rawExpr.trim();
+  const resolveRelative = (rawPath: string): XmlLocation => {
+    const cleaned = rawPath.trim().replaceAll('\\', '/').replace(/\/+$/u, '');
+    if (taskName === null && /\$\{(?:it\.)?name\}|\$(?:it\.)?name\b/u.test(cleaned)) {
+      return { kind: 'with-type-raw', raw: expr };
+    }
+    const withTaskName =
+      taskName === null
+        ? cleaned
+        : cleaned.replace(/\$\{(?:it\.)?name\}|\$(?:it\.)?name\b/gu, taskName);
+    const normalized = posix.normalize(withTaskName);
+    const underResults = /^test-results\/([^/]+)$/u.exec(normalized);
+    if (
+      underResults &&
+      underResults[1] !== '.' &&
+      underResults[1] !== '..' &&
+      !underResults[1]!.includes('$') &&
+      SAFE_FOLDER_SEGMENT.test(underResults[1]!)
+    ) {
+      return { kind: 'folder', folder: underResults[1]! };
+    }
+    return { kind: 'unresolved', raw: expr };
+  };
+
+  // `layout.buildDirectory.dir("test-results/test")` / `layout.buildDirectory.get().dir("test-results/test")`
+  const layoutDir =
+    /^(?:project\.)?layout\.buildDirectory(?:\.get\s*\(\s*\))?\.dir\s*\(\s*(["'])([^"']+)\1\s*\)(?:\.get\s*\(\s*\))?(?:\.asFile)?$/u.exec(
+      expr,
+    );
+  if (layoutDir) return resolveRelative(layoutDir[2]!);
+
+  // `file("${buildDir}/test-results/test")` / `file("build/test-results/test")`
+  const fileCall =
+    /^(?:project\.)?(?:new\s+)?[fF]ile\s*\(\s*(["'])([^"']+)\1\s*\)$/u.exec(expr) ??
+    /^(?:project\.)?file\s+(["'])([^"']+)\1$/u.exec(expr);
+  if (fileCall) {
+    const value = fileCall[2]!.trim().replaceAll('\\', '/');
+    const stripped = value
+      .replace(
+        /^(?:\$\{(?:project\.)?(?:buildDir|layout\.buildDirectory)\}|\$(?:project\.)?buildDir)\//u,
+        '',
+      )
+      .replace(/^(?:\$\{(?:project\.)?projectDir\}|\$(?:project\.)?projectDir)\/build\//u, '')
+      .replace(/^\.?\/?build\//u, '');
+    if (stripped !== value) return resolveRelative(stripped);
+    return { kind: 'unresolved', raw: expr };
+  }
+
+  // `new File(buildDir, "test-results/test")` / `buildDir.resolve("test-results/test")`
+  const twoArgFile =
+    /^(?:new\s+)?File\s*\(\s*(?:(?:project\.)?buildDir|(?:project\.)?layout\.buildDirectory(?:\.get\s*\(\s*\))?\.asFile(?:\.get\s*\(\s*\))?)\s*,\s*(["'])([^"']+)\1\s*\)$/u.exec(
+      expr,
+    ) ?? /^(?:project\.)?buildDir\.resolve\s*\(\s*(["'])([^"']+)\1\s*\)$/u.exec(expr);
+  if (twoArgFile) return resolveRelative(twoArgFile[2]!);
+
+  // Reference to another `Test` task's XML output location (e.g. `test.reports.junitXml.outputLocation`).
+  const taskRef =
+    /^(?:tasks\.)?([A-Za-z_][A-Za-z0-9_]*)(?:\.get\s*\(\s*\))?\.reports\.(?:junitXml|xml)\.(?:outputLocation|destination)$/u.exec(
+      expr,
+    ) ??
+    /^tasks\.named(?:<\s*Test\s*>)?\s*\(\s*["']([A-Za-z_][A-Za-z0-9_.-]*)["']\s*\)\.flatMap\s*\{\s*it\.reports\.(?:junitXml|xml)\.(?:outputLocation|destination)\s*\}$/u.exec(
+      expr,
+    );
+  if (taskRef) return { kind: 'task-ref', task: taskRef[1]! };
+
+  return { kind: 'unresolved', raw: expr };
+}
+
+/** Parses `junitXml` / `xml` settings inside a `Test` task configuration block. */
+function applyTaskBlockSettings(
+  body: string,
+  target: {
+    location: XmlLocation;
+    disabled: boolean | 'dynamic' | undefined;
+    dependsOnTest: boolean;
+  },
+  taskName: string | null,
+): void {
+  const applyXmlBody = (xmlBody: string) => {
+    for (const match of xmlBody.matchAll(/\b(?:required|enabled)\b/gu)) {
+      const prev = xmlBody[match.index! - 1];
+      if (prev === '.') continue;
+      const expr = readAssignedExpr(xmlBody, match.index! + match[0].length);
+      if (expr === null) continue;
+      if (expr === 'false') target.disabled = true;
+      else if (expr === 'true') target.disabled = false;
+      else target.disabled = 'dynamic';
+    }
+    for (const match of xmlBody.matchAll(/\b(?:outputLocation|destination)\b/gu)) {
+      const prev = xmlBody[match.index! - 1];
+      if (prev === '.') continue;
+      const expr = readAssignedExpr(xmlBody, match.index! + match[0].length);
+      if (expr === null) continue;
+      target.location = parseXmlLocation(expr, taskName);
+    }
+  };
+
+  const applyDotted = (scope: string) => {
+    for (const match of scope.matchAll(
+      /\b(?:junitXml|xml)\s*\.\s*(required|enabled|outputLocation|destination)\b/gu,
+    )) {
+      const prop = match[1]!;
+      const expr = readAssignedExpr(scope, match.index! + match[0].length);
+      if (expr === null) continue;
+      if (prop === 'required' || prop === 'enabled') {
+        if (expr === 'false') target.disabled = true;
+        else if (expr === 'true') target.disabled = false;
+        else target.disabled = 'dynamic';
+      } else {
+        target.location = parseXmlLocation(expr, taskName);
+      }
+    }
+  };
+
+  // Mask out `html { ... }` and `testLogging { ... }` so unrelated blocks never affect `junitXml`.
+  const cleaned = maskSubBlocks(body, /\b(?:html|testLogging)\s*\{/gu);
+  for (const reportsBlock of findBlocks(cleaned, /\breports\s*\{/gu)) {
+    const reportsCleaned = maskSubBlocks(reportsBlock.body, /\bhtml\s*\{/gu);
+    for (const xmlBlock of findBlocks(reportsCleaned, /\b(?:junitXml|xml)\s*\{/gu)) {
+      applyXmlBody(xmlBlock.body);
+    }
+    applyDotted(maskSubBlocks(reportsCleaned, /\b(?:junitXml|xml)\s*\{/gu));
+  }
+  const withoutReports = maskSubBlocks(cleaned, /\breports\s*\{/gu);
+  applyDotted(withoutReports);
+}
+
+/** True when `scope` declares `dependsOn` or `finalizedBy` referencing any task in `targets`. */
+function bodyTriggersTask(body: string, targets: ReadonlySet<string>): boolean {
+  for (const match of body.matchAll(/\b(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu)) {
+    const rhs = match[1]!;
+    for (const name of targets) {
+      const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
+      const ref = new RegExp(
+        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|(?:^|[\\s(,=])${escaped}(?=[\\s),]|$))`,
+        'u',
+      );
+      if (ref.test(rhs)) return true;
+    }
+  }
+  return false;
+}
+
+/** Collects extra `Test` task names that `check` (or `test.finalizedBy`) triggers in `text`. */
+function tasksWiredToCheck(text: string, candidateTasks: ReadonlySet<string>): ReadonlySet<string> {
+  const wired = new Set<string>();
+  if (candidateTasks.size === 0) return wired;
+
+  const checkRefs = (rhs: string) => {
+    if (/\btasks\.withType\s*(?:<\s*Test\s*>|\(\s*Test(?:::class(?:\.java)?)?\s*\))/u.test(rhs)) {
+      for (const name of candidateTasks) wired.add(name);
+      return;
+    }
+    for (const name of candidateTasks) {
+      const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
+      const ref = new RegExp(
+        `(?:["'](?::?${escaped})["']|\\btasks\\.${escaped}\\b|\\btasks\\.named(?:<[^>]*>)?\\s*\\(\\s*["']${escaped}["']\\s*\\)|(?:^|[\\s(,=])${escaped}(?=[\\s),]|$))`,
+        'u',
+      );
+      if (ref.test(rhs)) wired.add(name);
+    }
+  };
+
+  for (const match of text.matchAll(
+    /\b(?:check|tasks\.check|tasks\.named\s*\(\s*["']check["']\s*\))\s*\.\s*(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu,
+  )) {
+    checkRefs(match[1]!);
+  }
+  for (const match of text.matchAll(
+    /\b(?:test|tasks\.test|tasks\.named\s*\(\s*["']test["']\s*\))\s*\.\s*finalizedBy\b([^\n;{}]*)/gu,
+  )) {
+    checkRefs(match[1]!);
+  }
+  for (const block of findBlocks(
+    text,
+    /\b(?:tasks\.)?(?:check|named(?:<[^>]*>)?\s*\(\s*["']check["']\s*\)|getByName\s*\(\s*["']check["']\s*\))(?:\s*\.\s*configure)?\s*\{/gu,
+  )) {
+    for (const match of block.body.matchAll(/\b(?:dependsOn|finalizedBy)\b([^\n;{}]*)/gu)) {
+      checkRefs(match[1]!);
+    }
+  }
+  for (const block of findBlocks(
+    text,
+    /\b(?:tasks\.)?(?:test|named(?:<[^>]*>)?\s*\(\s*["']test["']\s*\)|getByName\s*\(\s*["']test["']\s*\))(?:\s*\.\s*configure)?\s*\{/gu,
+  )) {
+    for (const match of block.body.matchAll(/\bfinalizedBy\b([^\n;{}]*)/gu)) {
+      checkRefs(match[1]!);
+    }
+  }
+  return wired;
+}
+
+/** Resolves `apply from:` scripts relative to `ownerFolder` within tracked repository files. */
+function appliedGradleScripts(
+  project: PresetProject,
+  ownerFolder: string,
+  ownerText: string,
+): readonly { readonly file: string; readonly text: string }[] {
+  const results: { readonly file: string; readonly text: string }[] = [];
+  const seen = new Set<string>();
+  const queue: { readonly folder: string; readonly text: string }[] = [
+    { folder: ownerFolder, text: ownerText },
+  ];
+  const applyCall = /\bapply\s*(?:\(\s*from\s*[:=]\s*([^),\n]+)|\s+from\s*:\s*([^\n;,]+))/gu;
+  while (queue.length > 0 && seen.size < 16) {
+    const current = queue.shift()!;
+    for (const match of current.text.matchAll(applyCall)) {
+      const expr = (match[1] ?? match[2] ?? '').trim();
+      const fileCall = /^(?:(rootProject|project)\.)?file\s*\(\s*["']([^"']+)["']\s*\)$/u.exec(
+        expr,
+      );
+      const quoted = fileCall?.[2] ?? /^["']([^"']+)["']$/u.exec(expr)?.[1] ?? null;
+      if (quoted === null) continue;
+      let rel = quoted.trim();
+      let baseFolder = fileCall?.[1] === 'rootProject' ? '.' : current.folder;
+      const rootVar =
+        /^(?:\$rootDir|\$\{rootDir\}|\$project\.rootDir|\$\{project\.rootDir\}|\$rootProject\.rootDir|\$\{rootProject\.rootDir\})\/(.+)$/u.exec(
+          rel,
+        );
+      if (rootVar) {
+        rel = rootVar[1]!;
+        baseFolder = '.';
+      } else if (rel.includes('$')) {
+        continue;
+      }
+      const candidate = posix.normalize(posix.join(baseFolder, rel));
+      const resolved = project.paths.includes(candidate)
+        ? candidate
+        : project.paths.includes(posix.normalize(rel))
+          ? posix.normalize(rel)
+          : null;
+      if (resolved === null || seen.has(resolved)) continue;
+      seen.add(resolved);
+      const raw = project.read(resolved);
+      if (raw === null) continue;
+      const stripped = stripGradleComments(raw);
+      results.push({ file: resolved, text: stripped });
+      queue.push({ folder: posix.dirname(resolved), text: stripped });
+    }
+  }
+  return results;
+}
+
+/** Extracts `Test` task declarations and `junitXml` configurations from one module's scripts. */
+function inspectModuleBuild(
+  scripts: readonly {
+    readonly file: string;
+    readonly text: string;
+    readonly shared?: boolean;
+  }[],
+  hasUnitTests: boolean,
+): {
+  readonly tasks: ReadonlyMap<string, TaskReportConfig>;
+  readonly wiredExtraTasks: ReadonlySet<string>;
+} {
+  const tasks = new Map<string, TaskReportConfig>();
+  const ensure = (name: string, file: string, unsplittable: boolean): TaskReportConfig => {
+    const existing = tasks.get(name);
+    if (existing) {
+      if (unsplittable) existing.unsplittable = true;
+      return existing;
+    }
+    const created: TaskReportConfig = {
+      name,
+      file,
+      location: { kind: 'default' },
+      disabled: undefined,
+      dependsOnTest: false,
+      unsplittable,
+    };
+    tasks.set(name, created);
+    return created;
+  };
+
+  const withTypeConfig = {
+    location: { kind: 'default' } as XmlLocation,
+    disabled: undefined as boolean | 'dynamic' | undefined,
+    dependsOnTest: false,
+    file: scripts[0]?.file ?? 'build.gradle',
+  };
+
+  for (const { file, text, shared = false } of scripts) {
+    // Identify `subprojects { ... }` and `allprojects { ... }` ranges so declarations inside them
+    // are flagged unsplittable (a single split task path would not match every subproject cleanly).
+    const sharedRanges = findBlocks(text, /\b(?:subprojects|allprojects)\s*\{/gu).map(
+      ({ start, end }) => [start, end] as const,
+    );
+    const inShared = (pos: number) =>
+      shared || sharedRanges.some(([start, end]) => pos >= start && pos < end);
+
+    // 1. `tasks.withType(Test)` / `withType<Test>()` (also inside `tasks { ... }`).
+    for (const block of findBlocks(
+      text,
+      /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*configureEach)?\s*\{/gu,
+    )) {
+      withTypeConfig.file = file;
+      applyTaskBlockSettings(block.body, withTypeConfig, null);
+    }
+
+    // 2. Declared `Test` tasks (Groovy + Kotlin DSL, with or without `tasks.` inside `tasks { }`).
+    const taskDecls: readonly RegExp[] = [
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)\s*\{/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)\s*\{/gu,
+      /\bval\s+([A-Za-z_][A-Za-z0-9_]*)\s+by\s+(?:tasks\.)?(?:registering|creating)\s*\(\s*Test(?:::class(?:\.java)?)?\s*\)\s*\{/gu,
+      /\btask\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*type\s*:\s*Test\s*\)\s*\{/gu,
+      /\btask\s*\(\s*["']([^"']+)["']\s*,\s*type\s*:\s*Test\s*\)\s*\{/gu,
+    ];
+    for (const pattern of taskDecls) {
+      for (const block of findBlocks(text, pattern)) {
+        const name = block.match[1]!;
+        const entry = ensure(name, file, inShared(block.start));
+        applyTaskBlockSettings(block.body, entry, name);
+      }
+    }
+    // Also detect body-less declarations (`val testNG = tasks.register<Test>("testNG")`) configured later.
+    for (const barePattern of [
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*\(\s*["']([^"']+)["']\s*,\s*Test(?:::class(?:\.java)?)?\s*\)(?!\s*\{)/gu,
+      /\b(?:tasks\.)?(?:register|create|maybeCreate)\s*<\s*Test\s*>\s*\(\s*["']([^"']+)["']\s*\)(?!\s*\{)/gu,
+    ]) {
+      for (const match of text.matchAll(barePattern)) {
+        ensure(match[1]!, file, inShared(match.index!));
+      }
+    }
+
+    // 3. Built-in `test` configuration blocks.
+    const testConfigs: readonly RegExp[] = [
+      /(?:^|[\n;{])\s*(?:tasks\.)?test\s*\{/gu,
+      /\b(?:tasks\.)?(?:named|getByName)\s*(?:<\s*Test\s*>)?\s*\(\s*["']test["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)\s*\{/gu,
+    ];
+    for (const pattern of testConfigs) {
+      for (const block of findBlocks(text, pattern)) {
+        const entry = ensure('test', file, false);
+        applyTaskBlockSettings(block.body, entry, 'test');
+      }
+    }
+  }
+
+  if (hasUnitTests && !tasks.has('test')) {
+    ensure('test', scripts[0]?.file ?? 'build.gradle', false);
+  }
+
+  // 4. Second pass: follow-up configuration blocks and external `dependsOn`/`finalizedBy` for known tasks.
+  const extraNames = new Set([...tasks.keys()].filter((name) => name !== 'test'));
+  const allNames = new Set(tasks.keys());
+  const wiredExtraTasks = new Set<string>();
+
+  for (const { text } of scripts) {
+    for (const name of tasksWiredToCheck(text, extraNames)) wiredExtraTasks.add(name);
+    for (const [name, entry] of tasks) {
+      const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
+      const otherTasks = new Set([...allNames].filter((other) => other !== name));
+      // Follow-up named/configure blocks on this task.
+      for (const block of findBlocks(
+        text,
+        new RegExp(
+          `(?:\\b(?:tasks\\.)?(?:named|getByName)\\s*(?:<\\s*Test\\s*>)?\\s*\\(\\s*["']${escaped}["'](?:\\s*,\\s*Test(?:::class(?:\\.java)?)?)?\\s*\\)|\\b${escaped}\\s*\\.\\s*configure)\\s*\\{`,
+          'gu',
+        ),
+      )) {
+        applyTaskBlockSettings(block.body, entry, name);
+        if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
+      }
+      // Check task's own declaration body for `dependsOn`/`finalizedBy` referencing another Test task.
+      for (const declPattern of [
+        new RegExp(
+          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*\\(\\s*["']${escaped}["']\\s*,\\s*Test(?:::class(?:\\.java)?)?\\s*\\)\\s*\\{`,
+          'gu',
+        ),
+        new RegExp(
+          `\\b(?:tasks\\.)?(?:register|create|maybeCreate)\\s*<\\s*Test\\s*>\\s*\\(\\s*["']${escaped}["']\\s*\\)\\s*\\{`,
+          'gu',
+        ),
+        new RegExp(
+          `\\bval\\s+${escaped}\\s+by\\s+(?:tasks\\.)?(?:registering|creating)\\s*\\(\\s*Test(?:::class(?:\\.java)?)?\\s*\\)\\s*\\{`,
+          'gu',
+        ),
+        new RegExp(`\\btask\\s+${escaped}\\s*\\(\\s*type\\s*:\\s*Test\\s*\\)\\s*\\{`, 'gu'),
+      ]) {
+        for (const block of findBlocks(text, declPattern)) {
+          if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
+        }
+      }
+      // Top-level dotted calls like `testNG.dependsOn(test)` or `testNG.reports.junitXml.required = false`.
+      for (const match of text.matchAll(
+        new RegExp(
+          `\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*(?:dependsOn|finalizedBy)\\b([^\\n;{}]*)`,
+          'gu',
+        ),
+      )) {
+        if (bodyTriggersTask(`dependsOn ${match[1]!}`, otherTasks)) entry.dependsOnTest = true;
+      }
+      for (const match of text.matchAll(
+        new RegExp(
+          `\\b(?:tasks\\.)?${escaped}\\s*\\.\\s*reports\\s*\\.\\s*(?:junitXml|xml)\\s*\\.\\s*(required|enabled|outputLocation|destination)\\b`,
+          'gu',
+        ),
+      )) {
+        const prop = match[1]!;
+        const expr = readAssignedExpr(text, match.index! + match[0].length);
+        if (expr === null) continue;
+        if (prop === 'required' || prop === 'enabled') {
+          if (expr === 'false') entry.disabled = true;
+          else if (expr === 'true') entry.disabled = false;
+          else entry.disabled = 'dynamic';
+        } else {
+          entry.location = parseXmlLocation(expr, name);
+        }
+      }
+    }
+  }
+
+  // Apply `tasks.withType(Test)` defaults/overrides where a task did not override them.
+  if (withTypeConfig.disabled !== undefined || withTypeConfig.location.kind !== 'default') {
+    for (const entry of tasks.values()) {
+      if (withTypeConfig.disabled !== undefined && entry.disabled === undefined) {
+        entry.disabled = withTypeConfig.disabled;
+      }
+      if (withTypeConfig.location.kind !== 'default' && entry.location.kind === 'default') {
+        entry.location =
+          withTypeConfig.location.kind === 'with-type-raw'
+            ? parseXmlLocation(withTypeConfig.location.raw, entry.name)
+            : withTypeConfig.location;
+      }
+    }
+  }
+
+  return { tasks, wiredExtraTasks };
+}
+
+/**
+ * Inspects Gradle build scripts for JUnit XML report collisions, disabled XML reports, or
+ * non-standard XML locations across active `Test` tasks. Returns split tasks (`check -x <task>`
+ * plus standalone `<task>`) when safe, or a refusal when setup cannot collect all reports cleanly.
+ */
+export function analyzeGradleReports(
+  project: PresetProject,
+  setupLine: string,
+  unitModules: ReadonlySet<string>,
+  excludedModules: readonly string[] = [],
+): GradleReportAnalysis {
+  const settings = inspectGradleSettings(project);
+  const settingsText = settings ? stripGradleComments(project.read(settings.file) ?? '') : '';
+  const hasProjectDirRemap = /\.projectDir\s*=/u.test(settingsText);
+  const excludedSet = new Set(excludedModules.map((entry) => entry.replace(/^!/u, '')));
+  const isExcluded = (folder: string) =>
+    [...excludedSet].some((ex) => folder === ex || folder.startsWith(`${ex}/`));
+
+  const buildByFolder = new Map<string, string>();
+  for (const path of project.paths) {
+    const match = buildFilePattern.exec(path);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    if (!isModuleFolder(folder) || isExcluded(folder)) continue;
+    buildByFolder.set(folder, path);
+  }
+  if (buildByFolder.size === 0) return { kind: 'ok', splits: [] };
+
+  // Extract root `subprojects { ... }` and `allprojects { ... }` blocks so subproject-wide
+  // `junitXml` settings or colliding tasks reach every active submodule.
+  const rootBuildFile = buildByFolder.get('.');
+  const rootRaw = rootBuildFile ? project.read(rootBuildFile) : null;
+  const rootStripped = rootRaw !== null ? stripGradleComments(rootRaw) : null;
+  const rootApplied =
+    rootBuildFile && rootStripped !== null
+      ? [
+          { file: rootBuildFile, text: rootStripped },
+          ...appliedGradleScripts(project, '.', rootStripped),
+        ]
+      : [];
+  const subprojectSharedScripts: {
+    readonly file: string;
+    readonly text: string;
+    readonly shared: true;
+  }[] = [];
+  for (const { file, text } of rootApplied) {
+    for (const block of findBlocks(text, /\b(?:subprojects|allprojects)\s*\{/gu)) {
+      subprojectSharedScripts.push({ file, text: block.body, shared: true });
+    }
+  }
+
+  const candidateFolders = new Set<string>(buildByFolder.keys());
+  if (subprojectSharedScripts.length > 0) {
+    for (const mod of unitModules) {
+      if (mod !== '.' && !isExcluded(mod)) candidateFolders.add(mod);
+    }
+  }
+  const sortedFolders = [...candidateFolders].sort((a, b) => a.localeCompare(b));
+  const hasSubmodules = sortedFolders.some((folder) => folder !== '.');
+  const splits: GradleSplitTask[] = [];
+  const allBuildTaskNames = new Map<string, number>();
+
+  const analyzedModules: {
+    readonly folder: string;
+    readonly file: string;
+    readonly tasks: ReadonlyMap<string, TaskReportConfig>;
+    readonly wiredExtraTasks: ReadonlySet<string>;
+  }[] = [];
+
+  for (const folder of sortedFolders) {
+    const ownFile = buildByFolder.get(folder);
+    const scripts: { readonly file: string; readonly text: string; readonly shared?: boolean }[] =
+      [];
+    if (ownFile !== undefined) {
+      const raw = project.read(ownFile);
+      if (raw !== null) {
+        const stripped = stripGradleComments(raw);
+        // Root `subprojects { ... }` applies to submodules, not root `.` itself.
+        const ownText = folder === '.' ? maskSubBlocks(stripped, /\bsubprojects\s*\{/gu) : stripped;
+        scripts.push({ file: ownFile, text: ownText });
+        for (const applied of appliedGradleScripts(project, folder, stripped)) {
+          scripts.push({
+            file: applied.file,
+            text:
+              folder === '.' ? maskSubBlocks(applied.text, /\bsubprojects\s*\{/gu) : applied.text,
+          });
+        }
+      }
+    }
+    if (folder !== '.') scripts.push(...subprojectSharedScripts);
+    if (scripts.length === 0) continue;
+    const inspected = inspectModuleBuild(scripts, unitModules.has(folder));
+    analyzedModules.push({
+      folder,
+      file: ownFile ?? rootBuildFile ?? 'build.gradle',
+      ...inspected,
+    });
+    for (const name of inspected.tasks.keys()) {
+      allBuildTaskNames.set(name, (allBuildTaskNames.get(name) ?? 0) + 1);
+    }
+  }
+
+  const resolveFolder = (
+    task: TaskReportConfig,
+    tasks: ReadonlyMap<string, TaskReportConfig>,
+    depth = 0,
+  ):
+    | { readonly ok: true; readonly folder: string }
+    | { readonly ok: false; readonly raw: string } => {
+    if (task.location.kind === 'default') return { ok: true, folder: task.name };
+    if (task.location.kind === 'folder') return { ok: true, folder: task.location.folder };
+    if (task.location.kind === 'unresolved' || task.location.kind === 'with-type-raw')
+      return { ok: false, raw: task.location.raw };
+    if (depth > 4) return { ok: false, raw: task.location.task };
+    const target = tasks.get(task.location.task);
+    if (!target) return { ok: true, folder: task.location.task };
+    return resolveFolder(target, tasks, depth + 1);
+  };
+
+  const refusalTail =
+    ` Configure separate JUnit XML folders or run \`${setupLine}\` with explicit commands and --test-reports. ` +
+    'For a folder below the repository root add --test-folder with its name.';
+
+  for (const { folder, file, tasks, wiredExtraTasks } of analyzedModules) {
+    const activeNames = [...(tasks.has('test') ? ['test'] : []), ...[...wiredExtraTasks].sort()];
+    if (activeNames.length === 0) continue;
+
+    // 1. Refuse disabled or dynamic `junitXml` on any active Test task.
+    for (const name of activeNames) {
+      const task = tasks.get(name)!;
+      if (task.disabled === true) {
+        return {
+          kind: 'refusal',
+          reason:
+            `Gradle task "${name}" in "${task.file}" disables JUnit XML reports (junitXml.required = false), so Temrax cannot read its test results.` +
+            refusalTail,
+        };
+      }
+      if (task.disabled === 'dynamic') {
+        return {
+          kind: 'refusal',
+          reason:
+            `Gradle task "${name}" in "${task.file}" sets junitXml.required dynamically, so Temrax cannot verify that it writes XML reports.` +
+            refusalTail,
+        };
+      }
+    }
+
+    // 2. Resolve each active task's JUnit XML folder and refuse unresolved or moved `:test`.
+    const byFolder = new Map<string, TaskReportConfig[]>();
+    for (const name of activeNames) {
+      const task = tasks.get(name)!;
+      const resolved = resolveFolder(task, tasks);
+      if (!resolved.ok) {
+        return {
+          kind: 'refusal',
+          reason:
+            `Gradle task "${name}" in "${task.file}" sets junitXml.outputLocation to "${resolved.raw}", which Temrax cannot map to build/test-results/<task>.` +
+            refusalTail,
+        };
+      }
+      if (name === 'test' && resolved.folder !== 'test') {
+        return {
+          kind: 'refusal',
+          reason:
+            `Gradle task "test" in "${task.file}" writes JUnit XML reports to "build/test-results/${resolved.folder}" instead of "build/test-results/test".` +
+            refusalTail,
+        };
+      }
+      const group = byFolder.get(resolved.folder) ?? [];
+      group.push(task);
+      byFolder.set(resolved.folder, group);
+    }
+
+    // 3. Detect colliding tasks sharing one XML folder; split cleanly or refuse with that reason.
+    for (const [reportFolder, group] of [...byFolder.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (group.length < 2) continue;
+      // Keep `:test` (or the first task in alphabetical order if `:test` is not in the group)
+      // in `check`, and split out every other colliding task into its own command.
+      const keep = group.find((entry) => entry.name === 'test') ?? group[0]!;
+      const toSplit = group.filter((entry) => entry !== keep);
+      const taskList = group.map((entry) => `"${entry.name}"`).join(' and ');
+
+      for (const task of toSplit) {
+        const subprojectUnclear =
+          folder !== '.' &&
+          (settings === null ||
+            settings.dynamic ||
+            hasProjectDirRemap ||
+            !settings.unconditionalDirs.has(folder));
+        if (
+          task.unsplittable ||
+          task.dependsOnTest ||
+          !SAFE_TASK_NAME.test(task.name) ||
+          subprojectUnclear
+        ) {
+          return {
+            kind: 'refusal',
+            reason:
+              `Gradle tasks ${taskList} in "${file}" both write JUnit XML reports to "build/test-results/${reportFolder}" and cannot be split safely into separate commands.` +
+              refusalTail,
+          };
+        }
+        const taskPath =
+          folder === '.'
+            ? hasSubmodules && (allBuildTaskNames.get(task.name) ?? 0) > 1
+              ? `:${task.name}`
+              : task.name
+            : `:${folder.split('/').join(':')}:${task.name}`;
+        splits.push({
+          module: folder,
+          taskName: task.name,
+          taskPath,
+          reportFolder,
+          file: task.file,
+        });
+      }
+    }
+  }
+
+  if (splits.length > MAX_SPLIT_TASKS) {
+    return {
+      kind: 'refusal',
+      reason:
+        `This Gradle project has ${splits.length} colliding test tasks sharing XML folders, exceeding the split command limit of ${MAX_SPLIT_TASKS}.` +
+        refusalTail,
+    };
+  }
+
+  return { kind: 'ok', splits };
+}
