@@ -115,7 +115,6 @@ export async function qaInputs(git: GitRepository, base: string, head: string, p
     );
     const resolvedSides = await sides;
     for (const path of judged) {
-      let readable = false;
       for (const side of resolvedSides) {
         if (side.unreadable.has(path)) {
           if (planMoved) return true;
@@ -123,10 +122,8 @@ export async function qaInputs(git: GitRepository, base: string, head: string, p
         }
         const text = side.files.get(path);
         if (text === undefined) continue;
-        readable = true;
         if (isJudgedAffected(path, text, side, moved, inRole, planMoved)) return true;
       }
-      if (!readable && planMoved) return true;
     }
     return false;
   };
