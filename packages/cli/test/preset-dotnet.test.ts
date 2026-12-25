@@ -1322,6 +1322,141 @@ test('V1.125 S7: dotnetSetupNotes names -windows target frameworks requiring Win
   assert.match(combined[1]!, /net10\.0-windows10\.0\.19041\.0.*requires Windows/u);
 });
 
+test('V1.148: .NET follows explicit CI workflow project selection and names omitted or commented-out projects in notRun', () => {
+  const mkProj = (name: string) =>
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>` +
+    `<ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" /><PackageReference Include="xunit" /></ItemGroup></Project>`;
+  const baseFiles = {
+    'src/Tests/Runtime.Tests/Runtime.Tests.csproj': mkProj('Runtime.Tests'),
+    'src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj': mkProj('Diagnostic.Tests'),
+    'src/Tests/Script.Tests/Script.Tests.csproj': mkProj('Script.Tests'),
+    'src/Tests/App.Tests/App.Tests.csproj': mkProj('App.Tests'),
+  };
+
+  // peachpie shape: workflow runs only Runtime.Tests and Diagnostic.Tests; Script.Tests is commented out.
+  const narrowed = configured({
+    ...baseFiles,
+    '.github/workflows/dotnet.yml': [
+      'jobs:',
+      '  build:',
+      '    steps:',
+      '      - run: dotnet restore',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests --verbosity normal',
+      '      - run: dotnet test ./src/Tests/Diagnostic.Tests --verbosity normal',
+      '#     - run: dotnet test ./src/Tests/Script.Tests --verbosity normal',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    narrowed.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.deepEqual(narrowed.notRun, [
+    {
+      folder: 'src/Tests/App.Tests',
+      file: '.github/workflows/dotnet.yml',
+      reason: 'does not run "src/Tests/App.Tests/App.Tests.csproj"',
+    },
+    {
+      folder: 'src/Tests/Script.Tests',
+      file: '.github/workflows/dotnet.yml',
+      reason: 'does not run "src/Tests/Script.Tests/Script.Tests.csproj"',
+    },
+  ]);
+
+  // Codex 2 finding 1: chained `dotnet test A && dotnet test B` keeps BOTH projects, and a YAML
+  // `name: dotnet test ...` with `run: echo hello` is ignored rather than dropping other suites.
+  const chained = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests && dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    chained.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(chained.notRun?.length, 2);
+
+  const stepNameOnly = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - name: dotnet test ./src/Tests/Runtime.Tests',
+      '        run: echo hello',
+    ].join('\n'),
+  });
+  assert.equal(stepNameOnly.commands.length, 4);
+  assert.equal(stepNameOnly.notRun, undefined);
+
+  // Codex 2 follow-up: command-local env assignments (`CI=true dotnet test B`) keep B alongside A,
+  // while wrapped or conditional `dotnet test` invocations fail closed and keep all projects.
+  const envAssigned = configured({
+    ...baseFiles,
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  test:',
+      '    steps:',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests',
+      '      - run: CI=true DOTNET_NOLOGO=1 dotnet test ./src/Tests/Diagnostic.Tests',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    envAssigned.commands.map((c) => c.args?.[1]),
+    [
+      './src/Tests/Diagnostic.Tests/Diagnostic.Tests.csproj',
+      './src/Tests/Runtime.Tests/Runtime.Tests.csproj',
+    ],
+  );
+  assert.equal(envAssigned.notRun?.length, 2);
+
+  // Counterparts: solution-wide, bare, dynamic, conditional/wrapped, or custom working-directory
+  // workflows keep all 4 projects instead of dropping a suite on an incomplete read.
+  for (const [label, wf] of [
+    ['solution', '      - run: dotnet test App.slnx\n'],
+    [
+      'bare alongside explicit project',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n      - run: dotnet test --no-restore\n',
+    ],
+    ['dynamic', '      - run: dotnet test $_.FullName\n'],
+    [
+      'working-directory alongside matched project',
+      '      - working-directory: tools\n        run: dotnet test ./src/Tests/Runtime.Tests\n',
+    ],
+    [
+      'shell conditional second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: if [ -d src/Tests/Diagnostic.Tests ]; then dotnet test ./src/Tests/Diagnostic.Tests; fi\n',
+    ],
+    [
+      'subshell or wrapper around second invocation',
+      '      - run: dotnet test ./src/Tests/Runtime.Tests\n' +
+        '      - run: timeout 60 dotnet test ./src/Tests/Diagnostic.Tests\n',
+    ],
+    [
+      'shell cd inside workflow',
+      '      - run: cd tools && dotnet test ./src/Tests/Runtime.Tests\n',
+    ],
+  ] as const) {
+    const all = configured({
+      ...baseFiles,
+      '.github/workflows/ci.yml': `jobs:\n  test:\n    steps:\n${wf}`,
+    });
+    assert.equal(all.commands.length, 4, label);
+    assert.equal(all.notRun, undefined, label);
+  }
+});
+
 test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditions for the host OS and refuses every other condition', () => {
   const setupOn = (files: Files, platform: NodeJS.Platform) =>
     commands(

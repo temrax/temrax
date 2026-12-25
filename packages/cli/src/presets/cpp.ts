@@ -7,6 +7,7 @@ import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.t
 import {
   isWithin,
   outermostProjects,
+  requiredExternalVariables,
   standaloneFolders,
   testsPerFolder,
   type CMakeFile,
@@ -467,6 +468,14 @@ function chooseBuild(
       `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
+  const external = requiredExternalVariables(own);
+  if (external.length > 0) {
+    const opts = external.map((name) => `-D${name}=/path/to/${name.toLowerCase()}`);
+    return (
+      `This CMake project expects external paths that a plain build does not set: ${external.join(', ')}. ` +
+      `Pass them with ${setupLine([commonBuild(...opts)])} using the paths for your checkout. ${LINE_HELP}`
+    );
+  }
   const { deciding, other, notRun } = testOptions(own, registered);
   const on = (names: readonly string[]) => commonBuild(...names.map((name) => `-D${name}=ON`));
   const build = on(deciding);

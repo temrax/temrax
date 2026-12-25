@@ -951,6 +951,327 @@ function sourceCountsByProjectDir(
   return counts;
 }
 
+const workflowFilePattern = /^\.github\/workflows\/[^/]+\.ya?ml$/iu;
+const dotnetTestCommand = /^dotnet(?:\.exe)?\s+test(?=\s|$)(.*)$/iu;
+const containsDotnetTest = /\bdotnet(?:\.exe)?\s+test(?=\s|$|["';)&|}`])/iu;
+const shellDirChange = /^(?:cd|pushd|set-location|sl)(?=\s|$)(.*)$/iu;
+const runKeyPattern = /^(\s*)(?:-\s+)?run\s*:\s*(.*)$/u;
+const blockScalarPattern = /^[|>][+-]?\d*(?:\s+#.*)?$/u;
+const dotnetValueFlags = new Set([
+  '-a',
+  '--arch',
+  '--artifacts-path',
+  '--blame-crash-dump-type',
+  '--blame-hang-dump-type',
+  '--blame-hang-timeout',
+  '-c',
+  '--collect',
+  '--configuration',
+  '-d',
+  '--diag',
+  '-e',
+  '--environment',
+  '-f',
+  '--filter',
+  '--framework',
+  '-l',
+  '--logger',
+  '-o',
+  '--os',
+  '--output',
+  '-r',
+  '--results-directory',
+  '--runtime',
+  '-s',
+  '--settings',
+  '--test-adapter-path',
+  '-v',
+  '--verbosity',
+]);
+const nonRootWorkingDir = /^\s*(?:-\s+)?working-directory\s*:\s*(.+)$/u;
+
+/** Extracts shell lines from YAML `run:` steps only (ignoring `name:`, comments, etc.). */
+function extractWorkflowRunLines(rawLines: readonly string[]): readonly string[] {
+  const out: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i]!;
+    const trimmed = line.trim();
+    if (trimmed === '' || trimmed.startsWith('#')) continue;
+    const match = runKeyPattern.exec(line);
+    if (!match) continue;
+    const indent = match[1]!.length + (line.slice(match[1]!.length).startsWith('-') ? 2 : 0);
+    const value = match[2]!.trim();
+    if (value === '' || blockScalarPattern.test(value)) {
+      while (i + 1 < rawLines.length) {
+        const next = rawLines[i + 1]!;
+        const nextTrimmed = next.trim();
+        if (nextTrimmed === '') {
+          i += 1;
+          continue;
+        }
+        const nextIndent = next.length - next.trimStart().length;
+        if (nextIndent <= indent) break;
+        i += 1;
+        if (!nextTrimmed.startsWith('#')) out.push(nextTrimmed);
+      }
+      continue;
+    }
+    const unquoted =
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+        ? value.slice(1, -1)
+        : value;
+    out.push(unquoted);
+  }
+  return out;
+}
+
+/** Splits a shell line into command segments separated by `&&`, `||`, `;`, or `|` outside quotes. */
+function splitShellCommands(line: string): readonly string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        current += ch + line[i + 1]!;
+        i += 1;
+        continue;
+      }
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/u.test(line[i - 1]!))) break;
+    if (ch === ';') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && line[i + 1] === '&') || (ch === '|' && line[i + 1] === '|')) {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (current.trim() !== '') segments.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim() !== '') segments.push(current.trim());
+  return segments;
+}
+
+/**
+ * Strips leading PowerShell `&`, plain `env`, and POSIX `NAME=value` command-local assignments
+ * from a shell segment and returns the trailing arguments if it starts with `dotnet test`.
+ */
+function parseDotnetTestArgs(segment: string): string | null {
+  let i = 0;
+  const len = segment.length;
+  const skipSpace = () => {
+    while (i < len && /\s/u.test(segment[i]!)) i += 1;
+  };
+  skipSpace();
+  if (segment[i] === '&' && i + 1 < len && /\s/u.test(segment[i + 1]!)) {
+    i += 1;
+    skipSpace();
+  }
+  while (i < len) {
+    if (/^env\s+(?!-)/u.test(segment.slice(i))) {
+      i += 3;
+      skipSpace();
+      continue;
+    }
+    const assign = /^[A-Za-z_][A-Za-z0-9_]*=/u.exec(segment.slice(i));
+    if (!assign) break;
+    i += assign[0].length;
+    let quote: '"' | "'" | null = null;
+    while (i < len) {
+      const ch = segment[i]!;
+      if (quote !== null) {
+        if (quote === '"' && ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i += 1;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        i += 1;
+        continue;
+      }
+      if (/\s/u.test(ch)) break;
+      if (ch === '&' || ch === '|' || ch === ';' || ch === '<' || ch === '>') return null;
+      i += 1;
+    }
+    if (quote !== null) return null;
+    if (i >= len || !/\s/u.test(segment[i]!)) return null;
+    skipSpace();
+  }
+  const match = dotnetTestCommand.exec(segment.slice(i));
+  return match ? match[1]! : null;
+}
+
+function tokenizeShellArgs(rest: string): readonly string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\' && i + 1 < rest.length) {
+        current += rest[i + 1]!;
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && current === '') break;
+    if (ch === '&' || ch === '|' || ch === ';' || ch === '>' || ch === '<') break;
+    if (/\s/u.test(ch)) {
+      if (current !== '') {
+        tokens.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current !== '') tokens.push(current);
+  return tokens;
+}
+
+function dotnetTestTarget(tokens: readonly string[]): 'whole' | 'dynamic' | string {
+  let positional: string | null = null;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === '--') break;
+    const lower = token.toLowerCase();
+    if (lower === '--solution') return 'whole';
+    if (lower.startsWith('--solution=')) return 'whole';
+    if (lower === '--project') {
+      const value = tokens[i + 1];
+      if (!value) return 'dynamic';
+      i += 1;
+      if (/[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (lower.startsWith('--project=')) {
+      const value = token.slice('--project='.length);
+      if (!value || /[$*%]/u.test(value)) return 'dynamic';
+      positional = value;
+      continue;
+    }
+    if (dotnetValueFlags.has(lower)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('-') || token.startsWith('/')) continue;
+    if (/[$*%]/u.test(token)) return 'dynamic';
+    if (positional === null) positional = token;
+  }
+  if (positional === null) return 'whole';
+  if (/\.slnx?$/iu.test(positional)) return 'whole';
+  return positional;
+}
+
+/**
+ * When GitHub Actions workflows explicitly run `dotnet test` only on specific test projects
+ * (and never on the root/solution or a dynamic target), returns that selected project set so
+ * projects CI intentionally omits or comments out are named in `notRun` rather than run.
+ */
+function workflowSelectedProjects(
+  project: PresetProject,
+  candidates: readonly string[],
+): { readonly selected: ReadonlySet<string>; readonly file: string } | null {
+  const workflows = project.paths.filter((path) => workflowFilePattern.test(path)).sort();
+  if (workflows.length === 0) return null;
+  const candidateLowers = candidates.map((file) => ({
+    lower: file.toLowerCase(),
+    dirLower: posix.dirname(file).toLowerCase(),
+  }));
+  const selected = new Set<string>();
+  let sourceFile: string | null = null;
+
+  for (const workflow of workflows) {
+    const text = project.read(workflow);
+    if (text === null) continue;
+    const rawLines = text.split(/\r\n|\n|\r/u);
+    let hasCustomWorkingDir = false;
+    for (const rawLine of rawLines) {
+      const trimmed = rawLine.trim();
+      if (trimmed === '' || trimmed.startsWith('#')) continue;
+      const wd = nonRootWorkingDir.exec(trimmed);
+      if (wd) {
+        const val = wd[1]!.replace(/^['"]|['"]$/gu, '').trim();
+        if (val !== '.' && val !== './') hasCustomWorkingDir = true;
+      }
+    }
+    const runLines = extractWorkflowRunLines(rawLines);
+    let foundInWorkflow = false;
+    for (let i = 0; i < runLines.length; i += 1) {
+      let combined = runLines[i]!;
+      while (/[`\\]$/u.test(combined.trimEnd()) && i + 1 < runLines.length) {
+        combined = `${combined.trimEnd().slice(0, -1)} ${runLines[i + 1]!}`;
+        i += 1;
+      }
+      for (const segment of splitShellCommands(combined)) {
+        const dirChange = shellDirChange.exec(segment);
+        if (dirChange) {
+          const dest = dirChange[1]!.trim().replace(/^['"]|['"]$/gu, '');
+          if (dest !== '.' && dest !== './') hasCustomWorkingDir = true;
+          continue;
+        }
+        const argsText = parseDotnetTestArgs(segment);
+        if (argsText === null) {
+          if (containsDotnetTest.test(segment)) return null;
+          continue;
+        }
+        foundInWorkflow = true;
+        const target = dotnetTestTarget(tokenizeShellArgs(argsText));
+        if (target === 'whole' || target === 'dynamic') return null;
+        const norm = target
+          .replaceAll('\\', '/')
+          .replace(/^\.\/+/u, '')
+          .replace(/\/+$/u, '')
+          .toLowerCase();
+        if (norm === '' || norm === '.') return null;
+        let matchedAny = false;
+        for (const { lower, dirLower } of candidateLowers) {
+          if (lower === norm || dirLower === norm || lower.startsWith(`${norm}/`)) {
+            selected.add(lower);
+            matchedAny = true;
+          }
+        }
+        if (!matchedAny) return null;
+        if (sourceFile === null) sourceFile = workflow;
+      }
+    }
+    if (foundInWorkflow && hasCustomWorkingDir) return null;
+  }
+
+  return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
+}
+
 function testAdvice(reason: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
   if (reason.startsWith('conditional PackageReference '))
@@ -986,6 +1307,7 @@ export function commands(
   const candidates = project.paths.filter(
     (file) => /\.(?:cs|fs|vb)proj$/iu.test(file) && nonTemplateProjectPath(file),
   );
+  const workflow = workflowSelectedProjects(project, candidates);
   const sourceCounts = sourceCountsByProjectDir(
     project.paths,
     new Set(candidates.map((file) => posix.dirname(file))),
@@ -1020,6 +1342,16 @@ export function commands(
           folder,
           file: solution.file,
           reason: `does not include "${file}"`,
+        });
+      }
+      continue;
+    }
+    if (workflow !== null && !workflow.selected.has(file.toLowerCase())) {
+      if (isTestProjectCandidate(project, file, index)) {
+        notRun.push({
+          folder,
+          file: workflow.file,
+          reason: `does not run "${file}"`,
         });
       }
       continue;
