@@ -37,6 +37,7 @@ const allowed = new Set([
   'node:fs',
   'node:os',
   'node:path',
+  '@temrax/core',
   '@temrax/core/observation',
   '@temrax/core/project-files',
   '@temrax/pricing',
