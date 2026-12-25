@@ -6,7 +6,7 @@ import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { GhRunner } from '@temrax/ci-github-actions';
 import type { ObservationReport } from '@temrax/observer';

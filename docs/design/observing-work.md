@@ -78,6 +78,14 @@ The time of a landing is that of its commit. Where the main line holds the pull 
 the decision. When its branch had merged the main line before, the first parents of the main line lead along that
 branch from then on. The base of the decision still names what the main line was, so the earlier landings stay.
 
+## A refused delivery
+
+A change whose delivery was refused has not landed. A later delivery can still land it, and then its windows are other
+ones. So each collection works out anew what belongs to such a change, by the marks of its sessions, and the journal
+holds nothing of it. The report and the page show it until the change lands. A decision of the gate names its pull
+request. A test run does not: the collection that `temrax deliver` starts knows the number and stands in the checkout that was
+delivered. It keeps both beside the journal, in `attempts.json`, and asks no service for them.
+
 ## What the journal retains
 
 The run and span identifier is SHA-256 of `work-job`, a newline and the job ID.
