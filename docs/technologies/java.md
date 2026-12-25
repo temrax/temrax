@@ -67,10 +67,13 @@ this does not start, with the folder, the build file and the reason, under `notR
   Eclipse Tycho test bundles hold more test files than standard Maven modules, or no covered tests
   remain beside an unresolved `<testSourceDirectory>` property, `temrax init` refuses with a Maven
   command line.
-- Gradle: a build added with `includeBuild` has tests, a folder with `src/test/` is omitted from or
-  only conditionally included in `settings.gradle(.kts)`, a Cucumber task is not part of `check`,
-  or a folder such as `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules
-  dynamically, `temrax init` keeps them required and prints a note naming them.
+- Gradle: a build added with `includeBuild` has tests (and is left out of the expected report
+  modules so verification does not block on its missing reports; dynamic `includeBuild` expressions
+  in mixed Android or Kotlin Multiplatform builds refuse with a command line to copy), a folder with
+  `src/test/` is omitted from or only conditionally included in `settings.gradle(.kts)`, a Cucumber
+  task is not part of `check`, or a folder such as `src/integrationTest` is not. When
+  `settings.gradle(.kts)` computes modules dynamically, `temrax init` keeps them required and prints
+  a note naming them.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.
