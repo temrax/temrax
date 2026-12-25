@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -14,7 +15,8 @@ import {
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
-import { records } from './support/world.ts';
+import { HARMLESS } from '../../verify/test/support/git-settings.ts';
+import { environment, records } from './support/world.ts';
 
 test('the merge commit has base and head as parents and the merge tree, and is the same each time', async (t) => {
   const world = records(t);
@@ -44,6 +46,30 @@ test('a conflict writes no commit; bad inputs and a missing commit fail', async 
     mergeCommit({ repository: world.local.repository, git: 'git' }, world.base, world.head),
     LocalGitFailure,
   );
+});
+
+test('the settings of an ordinary project neither sign the merge commit nor resolve a conflict', async (t) => {
+  const world = records(t);
+  const plain = await mergeCommit(world.local, world.base, world.head);
+  for (const [key, value] of HARMLESS) world.git(['config', key, value]);
+  // The user has resolved this conflict once, and Git has recorded how.
+  const work = join(world.root, 'work');
+  world.git(['worktree', 'add', '--quiet', '--detach', work, world.base]);
+  const own = (...args: readonly string[]) =>
+    execFileSync(world.local.git, ['-c', 'commit.gpgSign=false', ...args], {
+      ...{ cwd: work, env: environment, stdio: 'ignore' },
+    });
+  assert.throws(() => own('merge', '--quiet', world.clash));
+  writeFileSync(join(work, 'b.txt'), 'both\n');
+  own('commit', '--quiet', '-am', 'Resolved');
+  const recorded = readdirSync(join(world.local.repository, 'rr-cache'), { recursive: true });
+  assert.ok(
+    recorded.some((name) => String(name).endsWith('postimage')),
+    recorded.join(),
+  );
+  assert.deepEqual(await mergeCommit(world.local, world.base, world.clash), { conflict: true });
+  // The same commit as without them, so neither its tree nor a signature differs.
+  assert.deepEqual(await mergeCommit(world.local, world.base, world.head), plain);
 });
 
 test('local attributes or an own merge driver of the records repository are refused, not merged with', async (t) => {

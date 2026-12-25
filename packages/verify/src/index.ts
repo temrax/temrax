@@ -30,6 +30,7 @@ export {
   type ApprovalVerdict,
 } from './approval.ts';
 export {
+  approvalStoreOrigin,
   readApproval,
   readStoredRecord,
   storeApproval,
@@ -101,6 +102,7 @@ export {
   trackedEntries,
   treeOf,
   treePaths,
+  untrackedAdditions,
   untrustedConfigurationKeys,
   gitEnvironment,
   gitSettings,

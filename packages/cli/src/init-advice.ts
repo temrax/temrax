@@ -12,12 +12,12 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   '.NET':
     'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
   'Java or Kotlin':
-    'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".',
+    'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   Python:
-    'Name the test command, for example: temrax init --test-command "pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+    'Name the test command, for example: temrax init --test-command "python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
   PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
   Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
   'C or C++':
@@ -33,15 +33,26 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 };
 
 export const GENERAL_COMMAND_HINT =
-  'Name the test command with --test-command and --test-reports, for example: temrax init --test-command "<command>" --test-reports "<path/to/junit.xml>".';
+  'Pass the command that runs your tests with --test-command and the path to its JUnit XML files with --test-reports. If it prints only text, enable a test reporter first.';
 
-export const unknownProject = () =>
-  new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${GENERAL_COMMAND_HINT}`);
+const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
+
+/** `paths` are the files of the project. Tests for pytest say what the finished line has to be. */
+export function unknownProject(paths: readonly string[]): CliRefusal {
+  const test = paths.find((path) => PYTHON_TEST.test(path));
+  const hint =
+    test === undefined
+      ? GENERAL_COMMAND_HINT
+      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+  return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
+}
 
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {
+  if (sample && title === 'Java or Kotlin')
+    return 'Name one command that runs them all with --test-command and its JUnit XML files with --test-reports.';
   const knownHint = TECHNOLOGY_HINTS[title];
   if (knownHint) return knownHint;
   if (sample) {
@@ -70,13 +81,21 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
   }
 }
 
+export const SUBFOLDER_ADVICE =
+  'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+
+/** Whether `root` lies below the top folder of a Git repository. */
+export function isBelowRepositoryRoot(host: Host, root: string): boolean {
+  const prefix = runGit(host, root, ['rev-parse', '--show-prefix']);
+  return prefix !== null && prefix.trim() !== '';
+}
+
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
   const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
   if (top === null)
     return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root))
-      return 'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
   } catch {
     /* Fall through to remote check. */
   }

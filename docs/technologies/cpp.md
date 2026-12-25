@@ -5,8 +5,15 @@ runs the whole suite on every change and reads the JUnit report CTest writes. Go
 and plain test programs work the same way.
 
 You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older versions.
-Meson, Bazel and plain Makefiles have no setup yet. For those, name one command that builds and
-tests, and its reports.
+Meson, Bazel, gyp and plain Makefiles have no setup yet. For those, name one command that builds and
+tests, and its reports. [Other builds](#other-builds) shows how.
+
+## Check this first
+
+- A test registered with one `add_test` is one case. **Temrax cannot see whether that program ran any
+  test at all.** Use `gtest_discover_tests` or `catch_discover_tests`, so that every test counts.
+- A `Release` build removes `assert`. **Tests that rely on it then pass without checking anything.**
+  Without a preset, Temrax sets no build type and `assert` works.
 
 ## Setup
 
@@ -29,8 +36,9 @@ to the parallel build command.
 
 - **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
   variables, `buildPresets` / `testPresets.execution` job limits (`jobs`), and test filter. The test
-  preset must have the same name as its configure preset, or CTest does not find it. If you only
-  have configure presets, add a test preset:
+  preset must have the same name as its configure preset, or CTest does not find it. Without any
+  test preset the command builds the project without presets. If each configure preset names a
+  toolchain file, that build would miss it, so `temrax init` stops. Then add a test preset:
 
   ```json
   "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
@@ -40,26 +48,62 @@ to the parallel build command.
   one that counts. The lines build with Ninja. To use another generator, change its name in
   `temrax.config.json`.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
-  test is registered without it. An option that skips tests, such as `JSON_FastTests`, stays off.
-  When tests already run (for example `FMT_TEST` is on) and another option is off (such as
-  `FMT_CUDA_TEST`), setup configures the project and names the off option under `notRun`. Options for
-  GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
-  never as the main test switch. With several main switches, or when no test runs without an unclear
-  off option, `temrax init` stops, names them and prints the lines to choose from.
-- **Conan without a preset:** `temrax init` prints a line that uses the toolchain file. Run
-  `conan install` before Temrax.
+  test is registered without it (including a parent switch enabled through `cmake_dependent_option`,
+  such as `CATCH_DEVELOPMENT_BUILD` for `CATCH_BUILD_TESTING`). An option that skips tests, such as
+  `JSON_FastTests`, stays off. When tests already run (for example `FMT_TEST` is on) and another
+  option is off (such as `FMT_CUDA_TEST`), setup configures the project and names the off option
+  under `notRun`. Options for GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`,
+  `BENCH`) count as additions, never as the main test switch. With several main switches, or when no
+  test runs without an unclear off option, `temrax init` stops, names them and prints the lines to
+  choose from.
+- **Conan without a preset:** `temrax init` prints a line that uses the toolchain file when
+  `conanfile.txt` is present or `conanfile.py` declares Conan dependencies. A `conanfile.py` that
+  only packages the project itself without declaring dependencies does not block plain CMake setup.
+  Run `conan install` before Temrax when Conan dependencies are required.
 
 It never leaves out tests without a word. It stops and names the place if it finds:
 
 - test code, but no test that is registered with CTest
-- a CMake project of its own in a folder that no other `CMakeLists.txt` adds. The printed line gives
-  each project its own command.
+- tests that Bazel or gyp builds
+- CMake projects of their own, in folders that no other `CMakeLists.txt` adds, with more tests than the
+  project at the root. The printed line gives each project its own command. With fewer tests they stop
+  nothing, and `temrax init` names them under `notRun`.
 - tests in a Meson project
+
+A library of headers can have its only `CMakeLists.txt` in `test` or `tests`. Setup finds it there.
 
 Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `vendor`, `deps` or
 `subprojects` do not count as your tests.
 
 If you change the test preset later, change the filter in `temrax.config.json` too.
+
+### Other builds
+
+For Meson commit a script such as `test.sh` that gets a new folder for each run:
+
+```sh
+#!/bin/sh
+meson setup "$1" && meson test -C "$1"
+```
+
+```sh
+temrax init --test-command './test.sh {reports}/build' --test-reports '{reports}/build/meson-logs/testlog.junit.xml'
+```
+
+Bazel keeps its reports behind the link `bazel-testlogs`, outside the checkout, so the script copies them:
+
+```sh
+#!/bin/sh
+bazel test //...
+code=$?
+(cd bazel-testlogs && find . -name test.xml | tar -cf - -T - | tar -xf - -C "$1")
+bazel shutdown
+exit $code
+```
+
+```sh
+temrax init --test-command './test.sh {reports}' --test-reports '{reports}/**/*.xml'
+```
 
 ## What counts
 
@@ -69,8 +113,7 @@ If you change the test preset later, change the filter in `temrax.config.json` t
   though CTest reports success.
 - Only tests registered with CTest run. If some are registered, Temrax does not notice a test program
   that is not.
-- A test registered with one `add_test` is one case. **Temrax cannot see whether that program ran any
-  test at all.** Use `gtest_discover_tests` or `catch_discover_tests`, so that every test counts.
+- Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
 
 ## Speed
 
@@ -92,12 +135,6 @@ The build and the tests receive the variables above except `MAKEFLAGS`, and `CC`
 `CMAKE_BUILD_PARALLEL_LEVEL`, `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`,
 `VCPKG_ROOT`, `INCLUDE` and `LIB`. If your presets read others, add their names under `environment`
 in `temrax.config.json`.
-
-## Limits
-
-- A `Release` build removes `assert`. Tests that rely on it then pass without checking anything.
-  Without a preset, Temrax sets no build type and `assert` works.
-- Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
 
 ## Windows
 

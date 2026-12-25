@@ -6,6 +6,7 @@ import { join, sep } from 'node:path';
 import test from 'node:test';
 import { admitPlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
+import { DOUBTFUL, HARMLESS } from './support/git-settings.ts';
 import { temporaryFolder } from './support/world.ts';
 
 const reasonOf = (admission: Admission) =>
@@ -62,6 +63,36 @@ test('includes, a moved work tree and drivers refuse; inert keys pass', async (t
     ['temrax.toy', 'x'],
   ] as const)
     world.toy.run('config', key, value);
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('an ordinary setting of a project passes, and its doubtful neighbour is named', async (t) => {
+  const world = await toyWorld(t);
+  /** The keys with which the admission refuses. None when it lets the plan start. */
+  const named = async (key: string, value: string) => {
+    world.toy.run('config', key, value);
+    const answer = await admitPlan(world.admission());
+    world.toy.run('config', '--unset', key);
+    if (reasonOf(answer) !== 'admitted') assert.equal(reasonOf(answer), 'unsafe_git_configuration');
+    return 'keys' in answer ? answer.keys : [];
+  };
+  for (const [key, value, reason] of HARMLESS)
+    assert.deepEqual(await named(key, value), [], `${key}: ${reason}`);
+  for (const [key, value] of DOUBTFUL) {
+    // Git names section and key in lower case and keeps what stands between them.
+    const [section, ...rest] = key.split('.');
+    const last = rest.pop()!.toLowerCase();
+    assert.deepEqual(await named(key, value), [[section, ...rest, last].join('.')], key);
+  }
+  // A sign-in in the address of a key is left out of what is shown.
+  const address = 'url.https://user:' + 'invented-token' + '@example.invalid/';
+  assert.deepEqual(await named(`${address}.insteadOf`, 'https://example.invalid/'), [
+    'url.https://***@example.invalid/.insteadof',
+  ]);
+  assert.deepEqual(await named('url.https://example.invalid/.insteadOf', 'https://a.invalid/'), [
+    'url.https://example.invalid/.insteadof',
+  ]);
+  for (const [key, value] of HARMLESS) world.toy.run('config', key, value);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
 });
 

@@ -25,11 +25,15 @@ twice. Each command writes one required TRX file in its own fresh directory.
   [TRX reporting](https://learn.microsoft.com/en-us/dotnet/core/testing/microsoft-testing-platform-test-reports),
   for example through the default MSTest.Sdk profile or an explicit
   `Microsoft.Testing.Extensions.TrxReport` reference. Temrax uses `--project`,
-  `--report-trx` and `-p:UseSharedCompilation=false`.
+  `--report-trx` and `-p:UseSharedCompilation=false`. Because `dotnet test --project`
+  does not accept `--disable-build-servers`, set `MSBUILDDISABLENODEREUSE=1` in
+  your environment (passed through by this preset) so MSBuild worker nodes exit
+  promptly after the build.
 
 Both modes build with `--no-restore`. The preset adds `DOTNET_ROOT`,
 `DOTNET_ROOT_X64`, `DOTNET_ROOT_X86`, `DOTNET_ROOT_ARM64`, `DOTNET_CLI_HOME`,
-`NUGET_PACKAGES`, `APPDATA` and `ProgramFiles` to the platform environment.
+`NUGET_PACKAGES`, `APPDATA`, `ProgramFiles`, `MSBUILDDISABLENODEREUSE`, and
+`DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER` to the platform environment.
 It passes no NuGet credentials through arguments
 or environment variables. Project code still has the user's file access.
 
@@ -41,7 +45,9 @@ summary or unsupported result such as nested test results makes a report unreada
 ## .NET Framework on Windows
 
 On Windows the VSTest preset also accepts SDK-style projects with literal
-targets `net462`, `net47`, `net471`, `net472`, `net48` and `net481`. Install
+targets `net462`, `net47`, `net471`, `net472`, `net48` and `net481`. Modern
+`-windows` targets (such as `net8.0-windows7.0`) likewise require Windows to
+build and run, and `temrax init` prints a one-line note naming them. Install
 the matching targeting packs or restore the reference assemblies. For
 `<TargetFrameworks>net48;net8.0</TargetFrameworks>` restore both targets,
 then run verification on Windows. Each target needs its own passing test and
@@ -84,12 +90,22 @@ unconditional `TargetFramework` or `TargetFrameworks` values (including
 references such as `$(TargetFrameworks);net10.0` whose parts are declared in
 the project file and nearby `Directory.Build.props`). A literal project
 property overrides the corresponding default in `Directory.Build.props`.
-Setup follows a literal [parent props import](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
-with `GetPathOfFileAbove` and a parent path relative to `MSBuildThisFileDirectory`.
-It does not evaluate conditional properties or MSBuild functions. If a test project needs a conditional
-`IsTestProject`, setup names the file that defines it. A packable helper
-referencing only NUnit among the test packages needs an explicit
-`<IsTestProject>true</IsTestProject>` if it also hosts tests.
+Setup follows literal tracked `<Import Project="..." />` files (relative or
+prefixed with `$(MSBuildThisFileDirectory)`) and literal
+[parent props imports](https://learn.microsoft.com/en-us/visualstudio/msbuild/customize-by-directory)
+with `GetPathOfFileAbove` for unconditional properties and package references.
+For `TargetFramework` and `TargetFrameworks`, setup evaluates plain OS conditions
+of the form `Condition="'$(OS)' == 'Windows_NT'"` and its negation
+(`'$(OS)' != 'Windows_NT'`) for the operating system `temrax init` runs on; it does
+not evaluate any other conditional properties or MSBuild functions. A setup produced
+from OS-conditional target frameworks holds for the operating system it was made on,
+and lists any frameworks skipped for other systems under `notRun`. If a build
+helper sets a non-literal own `IsTestProject` without test packages, setup skips
+it and names it under `notRun`. When clear test projects hold at least as many
+source files as unclear side projects, setup configures the clear projects and
+names the rest under `notRun`; otherwise it stops and names the main unclear
+project first. A packable helper referencing only NUnit among the test packages
+needs an explicit `<IsTestProject>true</IsTestProject>` if it also hosts tests.
 
 Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
@@ -97,15 +113,21 @@ configurations stay in place. The limit is 32 commands across the repository.
 
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.
-If a project references TUnit or a TUnit component, setup names the project
-and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`,
-`vendor`, `fixtures`, `example`, `examples`, `sample`, `samples`, `third_party`,
-`testdata`, `__tests__` and `docs`.
+TUnit projects are supported when `global.json` selects
+`"test": { "runner": "Microsoft.Testing.Platform" }` (the `TUnit` metapackage
+bundles TRX reporting; split `TUnit.*` packages also need
+`Microsoft.Testing.Extensions.TrxReport`). Without Microsoft.Testing.Platform,
+setup names the TUnit project and asks for an explicit command. Setup skips projects under `bin`, `obj`, `node_modules`, `vendor`, `fixtures`,
+`example`, `examples`, `sample`, `samples`, `third_party`, `testdata`,
+`__tests__`, `docs`, and `.github`, and skips `templates/` unless a solution
+explicitly lists the project.
 
 Setup reads `global.json` in the detected project folder. Keep the runner
 selection there. A malformed file, unknown `test.runner`, missing native TRX
-support or a true or computed `TestingPlatformDotnetTestSupport` bridge
-setting in VSTest mode requires an explicit command.
+support, or a true or computed `TestingPlatformDotnetTestSupport`,
+`EnableNUnitRunner`, `EnableMSTestRunner`, or
+`UseMicrosoftTestingPlatformRunner` setting in VSTest mode requires an explicit
+command.
 
 For custom imports, computed targets or the older VSTest-to-platform bridge,
 supply explicit [test commands](../design/test-commands.md) with

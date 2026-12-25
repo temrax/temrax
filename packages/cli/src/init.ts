@@ -16,6 +16,8 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -26,6 +28,7 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
+import { setupHint } from './setup-hint.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -39,8 +42,10 @@ import {
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
+  isBelowRepositoryRoot,
   lowercaseFirst,
   runGit,
+  SUBFOLDER_ADVICE,
   uncommittedPaths,
   unknownProject,
 } from './init-advice.ts';
@@ -56,7 +61,7 @@ import {
   reportsInCheckout,
   type CommandSetup,
 } from './commands/setup.ts';
-import { COMMAND_STACK } from './commands/settings.ts';
+import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
 import { cmakeScripts } from './presets/cpp.ts';
 import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
@@ -86,14 +91,22 @@ const deny = [
 
 const start = '<!-- temrax:start -->';
 const end = '<!-- temrax:end -->';
-const block = [start, '', procedure, end].join('\n');
-const layouts = (texts: readonly string[]) =>
-  texts.flatMap((text) => [[start, text, end].join('\n'), [start, '', text, end].join('\n')]);
-const earlier = layouts(previousProcedures);
-const known = [...layouts([procedure]), ...earlier];
+// Markdown formatters want a blank line on both sides of a comment that stands alone.
+const block = [start, '', procedure, '', end].join('\n');
 const lines = normalizeLines;
-const holds = (text: string, blocks: readonly string[]) =>
-  blocks.some((layout) => ('\n' + lines(text) + '\n').includes('\n' + layout + '\n'));
+/**
+ * The words of a text. A formatter, or an earlier version of setup, sets blank lines and blanks at
+ * the end of a line differently, and the section is still the one that setup wrote.
+ */
+const wordsOf = (text: string) =>
+  lines(text)
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .filter((line) => line !== '')
+    .join('\n');
+const earlier = previousProcedures.map(wordsOf);
+const known = [wordsOf(procedure), ...earlier];
+const edited = `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again`;
 const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
@@ -110,33 +123,37 @@ function conflict(name: string, detail?: string): never {
   );
 }
 
-export function procedureState(previous: string) {
-  if (!previous.includes(start) && !previous.includes(end)) return 'missing';
-  if (
-    previous.split(start).length !== 2 ||
-    previous.split(end).length !== 2 ||
-    !holds(previous, known)
-  )
-    return 'changed';
-  return 'current';
+interface Section {
+  readonly from: number;
+  readonly to: number;
+  readonly words: string;
 }
 
-function replaceEarlierProcedure(previous: string): string | null {
+/** The one section between the two marks, each on a line of its own; `null` for any other form. */
+function sectionOf(previous: string): Section | null {
+  if (previous.split(start).length !== 2 || previous.split(end).length !== 2) return null;
   const from = previous.indexOf(start);
-  const endAt = previous.indexOf(end);
-  if (from < 0 || endAt < from) return null;
-  const to = endAt + end.length;
+  const to = previous.indexOf(end) + end.length;
+  const inner = lines(previous.slice(from + start.length, Math.max(from, to - end.length)));
   const startsLine =
     from === 0 || previous[from - 1] === '\n' || (from === 1 && previous[0] === '\uFEFF');
   const endsLine =
     to === previous.length ||
     previous[to] === '\n' ||
     (previous[to] === '\r' && previous[to + 1] === '\n');
-  if (!startsLine || !endsLine) return null;
-  const current = previous.slice(from, to);
-  if (!earlier.includes(lines(current))) return null;
-  const eol = current.includes('\r\n') ? '\r\n' : '\n';
-  const next = eol === '\r\n' ? block.replaceAll('\n', '\r\n') : block;
+  if (!startsLine || !endsLine || !inner.startsWith('\n') || !inner.endsWith('\n')) return null;
+  return { from, to, words: wordsOf(inner) };
+}
+
+export function procedureState(previous: string) {
+  if (!previous.includes(start) && !previous.includes(end)) return 'missing';
+  const section = sectionOf(previous);
+  return section !== null && known.includes(section.words) ? 'current' : 'changed';
+}
+
+/** The text with the section of an earlier version replaced by today's, in the line ends it has. */
+function withRenewedProcedure(previous: string, { from, to }: Section): string {
+  const next = previous.slice(from, to).includes('\r\n') ? block.replaceAll('\n', '\r\n') : block;
   return previous.slice(0, from) + next + previous.slice(to);
 }
 
@@ -155,7 +172,7 @@ function addition(
   if (previous === undefined) return applyLineEnding(withHeader(content, header) + '\n', eol);
   if (content === block) {
     const state = procedureState(previous);
-    if (state === 'changed') conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
+    if (state === 'changed') conflict(name, edited);
     if (state === 'current') return '';
   } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(lines(previous))) return '';
   const targetEol = existingLineEnding(previous, eol);
@@ -220,14 +237,10 @@ function prepareProcedure(
   header: string | null = null,
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
-  if (
-    previous !== undefined &&
-    procedureState(previous) === 'current' &&
-    holds(previous, earlier)
-  ) {
-    const renewed = replaceEarlierProcedure(previous);
-    if (renewed === null) conflict(name, `the Temrax section (${start} ... ${end}) was edited`);
-    return { name, file, previous, stat, write: renewed, whole: true };
+  const section = previous === undefined ? null : sectionOf(previous);
+  if (previous !== undefined && section !== null && earlier.includes(section.words)) {
+    const write = withRenewedProcedure(previous, section);
+    return { name, file, previous, stat, write, whole: true };
   }
   const write = addition(name, previous, block, eol, header);
   return { name, file, previous, stat, write, whole: false };
@@ -248,7 +261,10 @@ function prepareConfiguration(
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
-    conflict('temrax.config.json');
+    conflict(
+      'temrax.config.json',
+      'to change the test commands, edit "evidence.stack" in it on the default branch, or delete the file and run temrax init again with --test-command and --test-reports',
+    );
   }
   const write = previous === undefined ? applyLineEnding(settings, eol) : '';
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
@@ -283,17 +299,24 @@ function readLinkTarget(host: Host, root: string, name: string, stat: Stats): st
 }
 
 /**
- * `.claude/skills` may be a tracked symlink in repositories that share skills across clients.
- * Follow it only when it resolves to an existing directory strictly inside the repository that
- * does not collide with `.agents/skills`; otherwise skip Claude skill installation and report it.
+ * `.claude/skills` or `.agents/skills` may be a tracked symlink in repositories that share skills
+ * across clients. Follow it only when it resolves to an existing directory strictly inside the
+ * repository that does not collide with the companion skills folder; otherwise skip installing
+ * that folder's skills and report it.
  */
-function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResolution {
-  if (!lstatSync(join(root, '.claude'), { throwIfNoEntry: false })?.isDirectory())
+function resolveSkillsFolder(
+  host: Host,
+  root: string,
+  skillsPath: string,
+  otherSkillsPath: string,
+): SkillsLinkResolution {
+  const parent = dirname(skillsPath);
+  if (!lstatSync(join(root, parent), { throwIfNoEntry: false })?.isDirectory())
     return { kind: 'default' };
-  const full = join(root, CLAUDE_SKILLS);
+  const full = join(root, skillsPath);
   const stat = lstatSync(full, { throwIfNoEntry: false });
   if (!stat || stat.isDirectory()) return { kind: 'default' };
-  const target = readLinkTarget(host, root, CLAUDE_SKILLS, stat);
+  const target = readLinkTarget(host, root, skillsPath, stat);
   if (target === null) return { kind: 'conflict' };
   const realRoot = realpathSync.native(root);
   const candidate = resolve(dirname(full), target);
@@ -303,30 +326,30 @@ function resolveClaudeSkillsFolder(host: Host, root: string): SkillsLinkResoluti
   } catch {
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link whose target "${target}" does not exist`,
+      reason: `${skillsPath} is a link whose target "${target}" does not exist`,
     };
   }
   if (!realTarget.startsWith(realRoot + sep))
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that points outside the repository`,
+      reason: `${skillsPath} is a link that points outside the repository`,
     };
   if (!statSync(realTarget).isDirectory())
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that does not point to a folder`,
+      reason: `${skillsPath} is a link that does not point to a folder`,
     };
   const folder = relative(realRoot, realTarget).split(sep).join('/');
   const lowered = folder.toLowerCase();
   if (lowered === '.git' || lowered.startsWith('.git/'))
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} is a link that points into .git`,
+      reason: `${skillsPath} is a link that points into .git`,
     };
-  if (host.platform === 'win32' ? lowered === AGENTS_SKILLS : folder === AGENTS_SKILLS)
+  if (host.platform === 'win32' ? lowered === otherSkillsPath : folder === otherSkillsPath)
     return {
       kind: 'skip',
-      reason: `${CLAUDE_SKILLS} links directly to ${AGENTS_SKILLS}, which already receives the shared skill files`,
+      reason: `${skillsPath} links directly to ${otherSkillsPath}, which already receives the shared skill files`,
     };
   return { kind: 'follow', folder };
 }
@@ -371,6 +394,37 @@ function onPath(host: Host, name: string) {
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
   const names = host.platform === 'win32' ? [name + '.exe', name + '.cmd'] : [name];
   return Boolean(installedProgram(dirs.flatMap((dir) => names.map((file) => join(dir, file)))));
+}
+
+const GEMINI_FILE = 'GEMINI.md';
+const GEMINI_FOLDER = '.gemini';
+
+/** Whether the project's own Gemini CLI settings name `AGENTS.md` as a file to read. */
+function geminiReadsAgents(root: string): boolean {
+  try {
+    const settings: unknown = JSON.parse(
+      readFileSync(join(root, GEMINI_FOLDER, 'settings.json'), 'utf8'),
+    );
+    const names = (settings as { context?: { fileName?: unknown } } | null)?.context?.fileName;
+    return [names].flat().includes('AGENTS.md');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only a project where somebody uses it gets the
+ * import: it has the file or the folder of that client, or the client is installed here. A link in
+ * the place of the file already leads somewhere, and settings that name `AGENTS.md` need no file.
+ */
+function needsGeminiImport(root: string, clients: readonly string[], agents: string): boolean {
+  const entry = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
+  const used =
+    clients.includes('gemini') ||
+    entry(GEMINI_FILE) !== undefined ||
+    entry(GEMINI_FOLDER) !== undefined;
+  if (!used || agents !== 'AGENTS.md') return false;
+  return !entry(GEMINI_FILE)?.isSymbolicLink() && !geminiReadsAgents(root);
 }
 
 function stackOf(root: string) {
@@ -522,8 +576,54 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       files,
     };
   }
-  if (committed && own === 'unknown') throw unknownProject();
+  if (committed && own === 'unknown') throw unknownProject(paths);
   return { ...standard, notCovered, notRun, files };
+}
+
+/** Writes one prepared change. A file that changed since it was read stops the write. */
+function writeChange({ file, name, write, previous, stat, whole }: PreparedChange): void {
+  if (previous === undefined) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, write, { flag: 'wx' });
+    return;
+  }
+  if (whole) {
+    const draft = `${file}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
+      const current = lstatSync(file);
+      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
+      renameSync(draft, file);
+    } finally {
+      rmSync(draft, { force: true });
+    }
+    return;
+  }
+  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const current = fstatSync(fd);
+    if (
+      !stat ||
+      current.dev !== stat.dev ||
+      current.ino !== stat.ino ||
+      current.nlink !== 1 ||
+      readFileSync(fd, 'utf8') !== previous
+    )
+      conflict(name);
+    writeFileSync(fd, write);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A file system error as a refusal with its code and the file; anything else as it is. */
+function unwritten(name: string, error: unknown): unknown {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  if (error instanceof CliRefusal || typeof code !== 'string') return error;
+  return new CliRefusal(
+    'init_unwritten',
+    `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run temrax init again.`,
+  );
 }
 
 export async function init(argv: readonly string[], host: Host) {
@@ -531,6 +631,9 @@ export async function init(argv: readonly string[], host: Host) {
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
+  // A subfolder holds another project than the repository, so this comes before any look at it.
+  if (arg === undefined && isBelowRepositoryRoot(host, root))
+    throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, notCovered, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
@@ -538,9 +641,9 @@ export async function init(argv: readonly string[], host: Host) {
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
-  const clients = ['claude', 'codex', 'agy'].filter((name) => onPath(host, name));
+  const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
   if (arg === undefined) {
-    if (stack === 'unknown') throw unknownProject();
+    if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
       checkout = await project(host, root);
@@ -559,8 +662,12 @@ export async function init(argv: readonly string[], host: Host) {
         throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
       throw error;
     }
-    if (!(await checkLauncher(host)))
-      throw new CliRefusal('launcher_failed', 'Run temrax doctor to diagnose host supervision.');
+    const steps: string[] = [];
+    if (!(await checkLauncher(host, steps)))
+      throw new CliRefusal(
+        'launcher_failed',
+        [...steps, 'Run temrax doctor to diagnose host supervision.'].join('\n'),
+      );
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
@@ -572,18 +679,34 @@ export async function init(argv: readonly string[], host: Host) {
   );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
   const restrictions = prepareSettings(root, style.eol);
-  const claudeSkills = resolveClaudeSkillsFolder(host, root);
+  const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
+  const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
+  if (agentsSkills.kind === 'conflict') conflict(AGENTS_SKILLS);
   const notInstalled: string[] = [];
+  const skippedClaude: string[] = [];
+  const skippedAgents: string[] = [];
   const preparedSkills: PreparedChange[] = [];
   for (const { name, text } of skillFiles) {
     if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
       if (claudeSkills.kind === 'skip') {
         notInstalled.push(name);
+        skippedClaude.push(name);
         continue;
       }
       if (claudeSkills.kind === 'follow') {
         const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
+        continue;
+      }
+    } else if (name.startsWith(`${AGENTS_SKILLS}/`)) {
+      if (agentsSkills.kind === 'skip') {
+        notInstalled.push(name);
+        skippedAgents.push(name);
+        continue;
+      }
+      if (agentsSkills.kind === 'follow') {
+        const targetName = posix.join(agentsSkills.folder, name.slice(AGENTS_SKILLS.length + 1));
         preparedSkills.push(prepare(root, targetName, text, false, style.eol));
         continue;
       }
@@ -597,6 +720,9 @@ export async function init(argv: readonly string[], host: Host) {
     ...(claude === agents.name
       ? []
       : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
+    ...(needsGeminiImport(root, clients, agents.name)
+      ? [prepare(root, GEMINI_FILE, '@./AGENTS.md', true, style.eol, style.licenceHeader)]
+      : []),
     ...(restrictions ? [restrictions] : []),
     ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
@@ -615,11 +741,11 @@ export async function init(argv: readonly string[], host: Host) {
   if (dirty !== null && changes.length > 0) {
     const dirtyTargets = changes
       .filter(({ name, previous }) => {
+        // A file that is not there has nothing uncommitted to lose, also when it was deleted.
+        if (previous === undefined) return false;
         const key = norm(name);
         if (dirty.files.has(key)) return true;
-        if (previous !== undefined) {
-          for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
-        }
+        for (const dir of dirty.dirs) if (key.startsWith(dir)) return true;
         return false;
       })
       .map((change) => change.name);
@@ -632,44 +758,20 @@ export async function init(argv: readonly string[], host: Host) {
   const hasOtherUncommitted =
     dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
 
-  for (const { file, name, write, previous, stat, whole } of changes) {
-    if (previous === undefined) {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, write, { flag: 'wx' });
-      continue;
-    }
-    if (whole) {
-      const draft = `${file}.${randomUUID()}.tmp`;
-      try {
-        writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
-        const current = lstatSync(file);
-        if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
-        renameSync(draft, file);
-      } finally {
-        rmSync(draft, { force: true });
-      }
-      continue;
-    }
-    const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | (constants.O_NOFOLLOW ?? 0));
+  for (const change of changes) {
     try {
-      const current = fstatSync(fd);
-      if (
-        !stat ||
-        current.dev !== stat.dev ||
-        current.ino !== stat.ino ||
-        current.nlink !== 1 ||
-        readFileSync(fd, 'utf8') !== previous
-      )
-        conflict(name);
-      writeFileSync(fd, write);
-    } finally {
-      closeSync(fd);
+      writeChange(change);
+    } catch (error) {
+      throw unwritten(change.name, error);
     }
   }
   const changed = changes.map((c) => c.name);
   const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
+  // Commands that are there already stay out of the answer, but their programs count.
+  const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
     : null;
@@ -686,6 +788,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
+      ...(hint === null ? {} : { hint }),
       clients,
       hostChecked: arg === undefined,
       changed,
@@ -699,16 +802,20 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
+    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, name every test command with --test-command and --test-reports.`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
           ]
         : []),
     ...notRun.map(notRunText),
-    ...(notInstalled.length > 0 && claudeSkills.kind === 'skip'
-      ? [`Temrax did not install ${notInstalled.join(', ')}: ${claudeSkills.reason}.`]
+    ...(skippedClaude.length > 0 && claudeSkills.kind === 'skip'
+      ? [`Temrax did not install ${skippedClaude.join(', ')}: ${claudeSkills.reason}.`]
+      : []),
+    ...(skippedAgents.length > 0 && agentsSkills.kind === 'skip'
+      ? [`Temrax did not install ${skippedAgents.join(', ')}: ${agentsSkills.reason}.`]
       : []),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
@@ -730,6 +837,11 @@ export async function init(argv: readonly string[], host: Host) {
         ]),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
+    ...(changed.includes(agents.name)
+      ? [
+          `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
+        ]
+      : []),
     ...(changes.length > 0
       ? [
           `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,

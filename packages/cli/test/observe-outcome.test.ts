@@ -45,6 +45,7 @@ import {
 } from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
 import { gitPath, makeWorld, MODEL, type World } from './support/world.ts';
+import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 
 const PULL = 3;
 const digest = (digit: string) => digit.repeat(64);
@@ -1288,7 +1289,8 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   ];
   const untouched = local();
   // What the user set for a fetch by hand would move, make or delete other refs.
-  git(repository, null, 'update-ref', 'refs/remotes/origin/gone', known);
+  for (const ref of ['refs/remotes/origin/gone', 'refs/tags/own'])
+    git(repository, null, 'update-ref', ref, known);
   untouched[0] = local()[0]!;
   git(repository, null, 'remote', 'add', 'origin', join(world.root, 'nowhere.git'));
   assert.equal(await collected(), 0);
@@ -1405,11 +1407,11 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, '-c', noHooks, 'update-ref', main, known);
   git(repository, null, 'config', '--unset', 'remote.origin.uploadpack');
   assert.equal(await collected(), 2);
-  // What a user set to clean up during a fetch by hand deletes nothing here.
+  // The settings of an ordinary project do not keep it from the fetch. Two of them clean up during a
+  // fetch by hand; here the branch that the remote no longer has and the user's own tag stay.
   git(repository, null, '-c', noHooks, 'update-ref', main, known);
-  for (const key of ['fetch.prune', 'fetch.pruneTags'])
-    git(repository, null, 'config', key, 'true');
-  await fetched();
+  for (const [key, value] of HARMLESS) git(repository, null, 'config', key, value);
+  await fetchMain(repository, main, programs, null);
   assert.equal(git(repository, null, 'rev-parse', main), later);
   delete process.env.GIT_DIR;
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.

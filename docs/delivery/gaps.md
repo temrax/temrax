@@ -24,8 +24,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
   requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases of a red
-  command but does not show its output.
+- **Output of a red test command.** The answer names the failed cases and the file with what the
+  command printed. It does not show the text itself, and Temrax never deletes that file.
 - **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
   automatic preset setup for Jest, Yarn and Bun is still pending. See the
   [supported stacks and test tools](../../README.md#support-matrix). A `test`
@@ -149,9 +149,12 @@ Read these limits alongside the [guarantees](guarantees.md). The
   drive can prevent a Windows worker from starting. An unsupported route can
   leave a partial workspace.
 - Local reports can retain sensitive field names, the first word of a merge
-  subject and parts of paths with spaces in optional free text. The observer's
-  Git calls on Windows assume trusted host settings and directories. Protect
-  local records even when no prompts or answers are retained.
+  subject and parts of paths with spaces in optional free text. Protect local
+  records even when no prompts or answers are retained.
+- On Windows, the observer looks for Git in the usual installation folders
+  first, then in absolute `PATH` entries. It skips the checkout and disables
+  Git hooks when writing the journal. Use trusted folders for this search
+  and choose a trusted executable if you pass `--git`.
 - Some internal readers accept duplicate fields, rounded numbers, byte-order
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
