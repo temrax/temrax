@@ -12,6 +12,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -24,8 +25,11 @@ import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
+import { cures } from '../src/cures.ts';
 import { deliverProject } from '../src/deliver.ts';
+import { EXIT } from '../src/outcome.ts';
 import { setup as delivery } from './support/delivery.ts';
+import { commitAll } from './support/test-command.ts';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 
 const tree = 'b'.repeat(40);
@@ -385,7 +389,7 @@ test(
 );
 
 test(
-  'two first runs with real pytest leave only Python caches in the checkout',
+  'two first runs with real pytest leave only Python caches, and a red one names its test',
   { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
   async (t) => {
     const w = verifyWorld(
@@ -400,26 +404,10 @@ test(
       projectEnvironment(w.root),
       process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
     );
+    const options = ['--repository', w.repository, '--base', w.base, '--git', gitPath()];
+    const verify = () => run(['verify', 'run', ...options, '--python', interpreter], w.host);
     for (let i = 0; i < 2; i++) {
-      assert.equal(
-        await run(
-          [
-            'verify',
-            'run',
-            '--repository',
-            w.repository,
-            '--base',
-            w.base,
-            '--git',
-            gitPath(),
-            '--python',
-            interpreter,
-          ],
-          w.host,
-        ),
-        0,
-        w.lines.at(-1),
-      );
+      assert.equal(await verify(), 0, w.lines.at(-1));
       assert.equal(w.line().outcome, 'passed');
       assert.equal(w.line().counts.cases, 3);
       assert.match(w.line().green, /^[a-f0-9]{64}$/u);
@@ -430,5 +418,14 @@ test(
       );
       assert.doesNotMatch(state, /\?\?|\.temrax/u);
     }
+    // A red one names its test and the file with the message.
+    commitAll(w.repository, {
+      'tests/test_spout.py': 'def test_pours():\n    assert 1 == 2, "the spout leaks"\n',
+    });
+    assert.equal(await verify(), EXIT.domainBlocked, w.lines.at(-1));
+    assert.deepEqual([w.line().reason, w.line().hint], ['red_evidence', cures.redTest]);
+    const [{ failed, details }, ...others] = w.line().failures;
+    assert.deepEqual([failed, others], [['tests.test_spout test_pours'], []]);
+    assert.match(readFileSync(details, 'utf8'), /the spout leaks/u);
   },
 );

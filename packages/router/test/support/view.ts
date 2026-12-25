@@ -43,7 +43,7 @@ export function checkoutRoot(): string {
   if (root === null) {
     const made = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-router-test-')));
     root = made;
-    process.on('exit', () => rmSync(made, { recursive: true, force: true }));
+    process.on('exit', () => rmSync(made, { recursive: true, force: true, maxRetries: 3 }));
   }
   return root;
 }

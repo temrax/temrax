@@ -264,10 +264,14 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   mkdirSync(join(folder, 'shared/our skills'), { recursive: true });
   mkdirSync(join(folder, '.claude'));
   symlinkSync(join(folder, 'shared/our skills'), join(folder, '.claude/skills'), 'junction');
+  mkdirSync(join(folder, 'shared/agents'));
+  mkdirSync(join(folder, '.agents'));
+  symlinkSync(join(folder, 'shared/agents'), join(folder, '.agents/skills'), 'junction');
   // Without the quotes a shell would take the name apart.
   assert.match(await setUp(), /git add .*"shared\/our skills\/temrax-\*"/u);
   const staged = git('diff', '--cached', '--name-only').split('\n');
-  assert.ok(staged.includes('shared/our skills/temrax-ship/SKILL.md'), staged.join(' '));
+  for (const skills of ['shared/our skills', 'shared/agents'])
+    assert.ok(staged.includes(`${skills}/temrax-ship/SKILL.md`), staged.join(' '));
 
   // The next setup finds the branch of the last one.
   git('commit', '--quiet', '--message', 'Set up Temrax');

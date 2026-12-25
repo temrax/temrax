@@ -309,19 +309,17 @@ function fallbackEmbedTags(
 
 const excludedSuiteRootOf = (
   relPath: string,
-): { readonly root: string; readonly kind: 'e2e' | 'bench' } | null => {
+): { readonly root: string; readonly kind: 'e2e' | 'integration' | 'bench' } | null => {
   const parts = posix.dirname(relPath).split('/');
   for (let i = 0; i < parts.length; i += 1) {
     const lower = parts[i]!.toLowerCase();
-    if (lower === 'e2e') {
+    const underTestDir =
+      i === 1 && (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests');
+    if ((underTestDir && lower.startsWith('e2e')) || /^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
       return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
     }
-    if (
-      lower === 'bench' &&
-      i === 1 &&
-      (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests')
-    ) {
-      return { root: parts.slice(0, i + 1).join('/'), kind: 'bench' };
+    if (underTestDir && (lower === 'bench' || lower === 'integration')) {
+      return { root: parts.slice(0, i + 1).join('/'), kind: lower };
     }
   }
   return null;
@@ -365,12 +363,27 @@ function packagePatternsExcluding(
   return patterns;
 }
 
+interface TagFolders {
+  readonly filesByFolder: Map<string, string>;
+}
+
+interface SwitchedOffTagFolders extends TagFolders {
+  readonly pattern: string;
+}
+
 interface ModuleSummary {
   readonly folder: string;
   readonly tags: readonly string[];
   readonly patterns: readonly string[];
   readonly tested: boolean;
   readonly notRun: readonly NotRun[];
+  readonly customTags: ReadonlyMap<string, TagFolders>;
+  readonly switchedOffTags: ReadonlyMap<string, SwitchedOffTagFolders>;
+}
+
+function recordTagFolder(filesByFolder: Map<string, string>, folder: string, file: string): void {
+  const prev = filesByFolder.get(folder);
+  if (prev === undefined || file.localeCompare(prev) < 0) filesByFolder.set(folder, file);
 }
 
 // ./... stops at the next go.mod. Only the nearest module owns a file.
@@ -401,17 +414,11 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     const unitRelFiles: string[] = [];
     const excludedSuitesByRoot = new Map<
       string,
-      { readonly kind: 'e2e' | 'bench'; readonly files: string[] }
+      { readonly kind: 'e2e' | 'integration' | 'bench'; readonly files: string[] }
     >();
     const notRun: NotRun[] = [];
-    const customTagFolders = new Map<
-      string,
-      { readonly folders: Set<string>; readonly file: string }
-    >();
-    const switchedOffFolders = new Map<
-      string,
-      { readonly folders: Set<string>; readonly file: string }
-    >();
+    const customTags = new Map<string, TagFolders>();
+    const switchedOffTags = new Map<string, SwitchedOffTagFolders>();
 
     for (const file of files) {
       if (!/^[^._].*_test\.go$/u.test(posix.basename(file))) continue;
@@ -422,20 +429,20 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       const disabledBy = switchedOffByActiveTag(constraint, activeTags);
       if (disabledBy !== null) {
         const testFolder = posix.dirname(file);
-        const group = switchedOffFolders.get(disabledBy) ?? {
-          folders: new Set<string>(),
-          file,
+        const group = switchedOffTags.get(disabledBy) ?? {
+          pattern: patternByTag.get(disabledBy) ?? 'embedded files',
+          filesByFolder: new Map<string, string>(),
         };
-        group.folders.add(testFolder);
-        switchedOffFolders.set(disabledBy, group);
+        recordTagFolder(group.filesByFolder, testFolder, file);
+        switchedOffTags.set(disabledBy, group);
         continue;
       }
       const tag = requiredCustomTag(constraint, activeTags);
       if (tag !== null) {
         const testFolder = posix.dirname(file);
-        const group = customTagFolders.get(tag) ?? { folders: new Set<string>(), file };
-        group.folders.add(testFolder);
-        customTagFolders.set(tag, group);
+        const group = customTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+        recordTagFolder(group.filesByFolder, testFolder, file);
+        customTags.set(tag, group);
         continue;
       }
       const suite = excludedSuiteRootOf(rel);
@@ -446,31 +453,6 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       } else {
         unitRelFiles.push(rel);
       }
-    }
-
-    for (const [tag, { folders, file }] of [...switchedOffFolders.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      const sorted = [...folders].sort();
-      const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
-      const pattern = patternByTag.get(tag) ?? 'embedded files';
-      notRun.push({
-        folder: sorted[0]!,
-        file,
-        reason: `is switched off by the tag "${tag}"${extra}, which setup adds because "${pattern}" is not tracked`,
-      });
-    }
-
-    for (const [tag, { folders, file }] of [...customTagFolders.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      const sorted = [...folders].sort();
-      const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
-      notRun.push({
-        folder: sorted[0]!,
-        file,
-        reason: `requires build tag "${tag}"${extra}, which default go test does not set`,
-      });
     }
 
     const excludedCount = [...excludedSuitesByRoot.values()].reduce(
@@ -498,12 +480,22 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
         patterns: packagePatternsExcluding(unitRelFiles, excludedRoots),
         tested: true,
         notRun,
+        customTags,
+        switchedOffTags,
       });
       continue;
     }
 
     const tested = unitRelFiles.length > 0 || excludedCount > 0;
-    summaries.push({ folder, tags, patterns: ['./...'], tested, notRun });
+    summaries.push({
+      folder,
+      tags,
+      patterns: ['./...'],
+      tested,
+      notRun,
+      customTags,
+      switchedOffTags,
+    });
   }
   return summaries;
 }
@@ -594,12 +586,20 @@ export function commands(project: PresetProject): PresetAnswer {
   const workFiles = workFilesOf(project);
   const commands: PresetCommand[] = [];
   const untested: string[] = [];
-  const notRun: NotRun[] = [];
+  const suiteNotRun: NotRun[] = [];
+  const allCustomTags = new Map<string, TagFolders>();
+  const allSwitchedOffTags = new Map<string, SwitchedOffTagFolders>();
+
   for (const mod of modulesOf(project)) {
     const work = enclosingWorkFile(mod.folder, workFiles);
+    const hasTests =
+      mod.tested ||
+      mod.notRun.length > 0 ||
+      mod.customTags.size > 0 ||
+      mod.switchedOffTags.size > 0;
     if (work !== null && !work.modules.has(mod.folder)) {
-      if (mod.tested || mod.notRun.length > 0) {
-        notRun.push({
+      if (hasTests) {
+        suiteNotRun.push({
           folder: mod.folder,
           file: work.file,
           reason: `is not listed in ${work.file}`,
@@ -607,7 +607,20 @@ export function commands(project: PresetProject): PresetAnswer {
       }
       continue;
     }
-    notRun.push(...mod.notRun);
+    for (const [tag, { pattern, filesByFolder }] of mod.switchedOffTags) {
+      const target = allSwitchedOffTags.get(tag) ?? {
+        pattern,
+        filesByFolder: new Map<string, string>(),
+      };
+      for (const [dir, file] of filesByFolder) recordTagFolder(target.filesByFolder, dir, file);
+      allSwitchedOffTags.set(tag, target);
+    }
+    for (const [tag, { filesByFolder }] of mod.customTags) {
+      const target = allCustomTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+      for (const [dir, file] of filesByFolder) recordTagFolder(target.filesByFolder, dir, file);
+      allCustomTags.set(tag, target);
+    }
+    suiteNotRun.push(...mod.notRun);
     if (!mod.tested) {
       untested.push(mod.folder);
       continue;
@@ -632,6 +645,34 @@ export function commands(project: PresetProject): PresetAnswer {
       reports: 'stdout',
     });
   }
+
+  const notRun: NotRun[] = [];
+  for (const [tag, { pattern, filesByFolder }] of [...allSwitchedOffTags.entries()].sort(
+    ([a], [b]) => a.localeCompare(b),
+  )) {
+    const sorted = [...filesByFolder.keys()].sort();
+    const first = sorted[0]!;
+    const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
+    notRun.push({
+      folder: first,
+      file: filesByFolder.get(first)!,
+      reason: `is switched off by the tag "${tag}"${extra}, which setup adds because "${pattern}" is not tracked`,
+    });
+  }
+  for (const [tag, { filesByFolder }] of [...allCustomTags.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const sorted = [...filesByFolder.keys()].sort();
+    const first = sorted[0]!;
+    const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
+    notRun.push({
+      folder: first,
+      file: filesByFolder.get(first)!,
+      reason: `requires build tag "${tag}"${extra}, which default go test does not set`,
+    });
+  }
+  notRun.push(...suiteNotRun);
+
   return {
     commands,
     environment: commands.length ? environment : [],

@@ -5,6 +5,7 @@
 import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import {
+  MOCHA_BUILTIN_REPORTERS,
   OWN_LAUNCHER_REFUSAL,
   RUNNER_MENTION,
   UNSUPPORTED_RUNNERS,
@@ -35,6 +36,8 @@ const BUILTIN_COMMANDS = new Set([
   'jest',
   'vitest',
   'playwright',
+  'mocha',
+  'vp',
   'node',
   'bun',
   'test',
@@ -55,17 +58,19 @@ const BUILTIN_COMMANDS = new Set([
 ]);
 
 const CONFLICTS: Record<TestRunner, RegExp> = {
-  node: /^--(?:watch|test-reporter(?:-destination)?(?:=.*)?)$/u,
-  bun: /^(?:--watch|-u|--update-snapshots|--reporter(?:-outfile)?(?:=.*)?)$/u,
-  jest: /^(?:--watch|--watchAll|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?|-b|--bail(?:=(?!false$|0$).*)?)$/u,
+  node: /^--(?:watch|inspect(?:-brk)?(?:=.*)?|debug(?:-brk)?(?:=.*)?|test-reporter(?:-destination)?(?:=.*)?)$/u,
+  bun: /^(?:--watch|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--update-snapshots|--reporter(?:-outfile)?(?:=.*)?)$/u,
+  jest: /^(?:--watch|--watchAll|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--updateSnapshot|--outputFile(?:=.*)?|--testResultsProcessor(?:=.*)?|-b|--bail(?:=(?!false$|0$).*)?)$/u,
   vitest:
-    /^(?:--watch(?:=true)?|--watchAll|--ui|--open|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
+    /^(?:--watch(?:=true)?|--watchAll|--ui|--open|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|-u|--update(?:=.*)?|--updateSnapshot|--outputFile(?:=.*)?)$/u,
   playwright:
-    /^(?:--ui|--headed|--debug|--watch|-u|--last-failed|--output(?:=.*)?|--reporter(?:=.*)?|--update-snapshots(?:=(?!none$).*)?)$/u,
+    /^(?:--ui|--headed|--debug(?:=.*)?|--watch|--inspect(?:-brk)?(?:=.*)?|-u|--last-failed|--output(?:=.*)?|--reporter(?:=.*)?|--update-snapshots(?:=(?!none$).*)?)$/u,
+  mocha:
+    /^(?:--|-w|--watch(?:=true)?|--watch-files(?:=.*)?|--watch-ignore(?:=.*)?|--inspect(?:-brk)?(?:=.*)?|--debug(?:-brk)?(?:=.*)?|--dry-run|--list-interfaces|--list-reporters|--pass-on-failing-test-suite|-O|--reporter-options?(?:=.*)?)$/u,
 };
 
 export const DEV_FLAG =
-  /^(?:watch|--watch|--watchAll|--ui|--open|--headed|--debug|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=.*)?)$/u;
+  /^(?:watch|inspect|-w|--watch(?:=true)?|--watchAll|--ui|--open|--headed|--debug(?:=.*)?|--debug-brk(?:=.*)?|--inspect(?:=.*)?|--inspect-brk(?:=.*)?|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=(?!none$).*)?)$/u;
 
 const TASK_BOOL_FLAG =
   /^-(?:s|p|i|v|W)$|^--(?:continue|parallel|no-cache|force|no-daemon|if-present|silent|recursive|no-bail|stream|worktree)$/u;
@@ -114,11 +119,58 @@ function stripExecutor(words: readonly string[]): readonly string[] {
   if (
     (words[0] === 'pnpm' || words[0] === 'yarn') &&
     words[index] === 'run' &&
-    /^(?:jest|vitest|playwright)$/u.test(words[index + 1] ?? '')
+    /^(?:jest|vitest|playwright|mocha|vp)$/u.test(words[index + 1] ?? '')
   ) {
     index += 1;
   }
   return words.slice(index);
+}
+
+function stripCoverageTokens(inner: readonly string[]): readonly string[] | null {
+  if (inner[0] !== 'nyc' && inner[0] !== 'c8') return null;
+  let index = 1;
+  while (index < inner.length) {
+    const token = inner[index]!;
+    if (token === '--') {
+      index += 1;
+      break;
+    }
+    if (!token.startsWith('-')) break;
+    const [flag, inline] = splitFlag(token);
+    if (
+      inline === undefined &&
+      /^-(?:r|-reporter|o|-report-dir|-reports-dir|t|-temp-dir|-temp-directory|n|-include|x|-exclude|e|-extension|i|-require|-cwd|-config|-nycrc-path|-src|-lines|-branches|-functions|-statements|-watermarks|-wrapper-length)$/u.test(
+        flag,
+      )
+    ) {
+      index += 2;
+    } else {
+      index += 1;
+    }
+  }
+  const remainder = inner.slice(index);
+  return remainder.length > 0 ? remainder : null;
+}
+
+function isDirectOrEnvRunner(tokens: readonly string[]): boolean {
+  let index = 0;
+  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(tokens[index]!)) index += 1;
+  let current = stripExecutor(tokens.slice(index));
+  if (current[0] === 'cross-env') {
+    let arg = 1;
+    while (arg < current.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(current[arg]!)) arg += 1;
+    current = stripExecutor(current.slice(current[arg] === '--' ? arg + 1 : arg));
+  }
+  const tool = current[0] ?? '';
+  return (
+    tool === 'mocha' ||
+    tool === 'jest' ||
+    tool === 'vitest' ||
+    tool === 'playwright' ||
+    (tool === 'vp' && current[1] === 'test') ||
+    (tool === 'bun' && current[1] === 'test') ||
+    (tool === 'node' && current.includes('--test'))
+  );
 }
 
 function unwrapCommand(words: readonly string[]) {
@@ -138,6 +190,11 @@ function unwrapCommand(words: readonly string[]) {
       const separator = inner.indexOf('--');
       if (separator === -1) return { rest: [] as string[], wrapped: true, shell: false };
       rest = inner.slice(separator + 1);
+      wrapped = true;
+    } else if (inner[0] === 'nyc' || inner[0] === 'c8') {
+      const after = stripCoverageTokens(inner);
+      if (!after || !isDirectOrEnvRunner(after)) break;
+      rest = [...after];
       wrapped = true;
     } else {
       break;
@@ -167,7 +224,7 @@ function followScriptHopWords(
     !key ||
     key.startsWith('-') ||
     key === selfKey ||
-    (!isRun && key !== 'test' && BUILTIN_COMMANDS.has(key)) ||
+    (!isRun && (key !== 'test' || first === 'bun') && BUILTIN_COMMANDS.has(key)) ||
     !Object.hasOwn(scripts, key)
   ) {
     return null;
@@ -175,14 +232,21 @@ function followScriptHopWords(
   const rest = words.slice(isRun ? 3 : 2);
   if (
     rest.some((token) =>
-      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir)(?:=|$)/u.test(
+      /^-(?:ws|w|r|F|C)$|^--(?:workspaces|workspace|recursive|filter|prefix|dir|cwd)(?:=|$)/u.test(
         token,
       ),
     )
   ) {
     return null;
   }
-  return { key, value: scripts[key]!, extra: rest[0] === '--' ? rest.slice(1) : rest };
+  const hasDashDash = rest.includes('--');
+  return {
+    key,
+    value: scripts[key]!,
+    extra: rest[0] === '--' ? rest.slice(1) : rest,
+    pm: first!,
+    hasDashDash,
+  };
 }
 
 export function followScriptHop(
@@ -194,7 +258,7 @@ export function followScriptHop(
   return words ? followScriptHopWords(words, selfKey, scripts) : null;
 }
 
-function followWrappedScriptHop(
+export function followWrappedScriptHop(
   link: string,
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -333,7 +397,8 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
     return null;
   }
 
-  let index = (tool === 'turbo' || tool === 'lage') && tokens[1] === 'run' ? 2 : 1;
+  let index =
+    (tool === 'turbo' || tool === 'lage' || tool === 'bun') && tokens[1] === 'run' ? 2 : 1;
   const tasks: string[] = [];
   const filters: ScriptFilter[] = [];
   const positional: string[] = [];
@@ -393,7 +458,155 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
     : null;
 }
 
-function expandRunAll(
+function expandPnpmScriptRegex(
+  rest: readonly string[],
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+): {
+  readonly pattern: string;
+  readonly keys: readonly string[];
+  readonly extra: readonly string[];
+} | null {
+  if (rest[0] !== 'pnpm') return null;
+  let index = 1;
+  while (index < rest.length && (rest[index] === '-s' || rest[index] === '--silent')) index += 1;
+  if (rest[index] === 'run') index += 1;
+  const token = rest[index];
+  if (!token) return null;
+  const match = /^\/(.+)\/$/u.exec(token);
+  if (!match) return null;
+  const [, body] = match;
+  if (!body || body.length > 128 || /(?:[+*]|\{\d+,?\d*\})\s*\)\s*[+*{]/u.test(body)) {
+    return null;
+  }
+  const restArgs = rest.slice(index + 1);
+  if (restArgs.some((arg) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(arg))) {
+    return null;
+  }
+  let regex: RegExp;
+  try {
+    regex = new RegExp(body);
+  } catch {
+    return null;
+  }
+  const keys = Object.keys(scripts)
+    .sort()
+    .filter((key) => key !== selfKey && regex.test(key));
+  const extra = restArgs[0] === '--' ? restArgs.slice(1) : restArgs;
+  return { pattern: token, keys, extra };
+}
+
+function inspectMochaConflict(args: readonly string[]): string | null {
+  if (args[0] === 'inspect') return 'inspect';
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (CONFLICTS.mocha.test(arg)) return arg;
+    const [flag, inlineValue] = splitFlag(arg);
+    if (flag === '--reporter' || flag === '-R') {
+      const reporter = inlineValue ?? args[index + 1];
+      if (!reporter || reporter.startsWith('-')) return arg;
+      if (!MOCHA_BUILTIN_REPORTERS.has(reporter.toLowerCase())) {
+        return inlineValue !== undefined ? arg : `${flag} ${reporter}`;
+      }
+      if (inlineValue === undefined) index += 1;
+    }
+  }
+  return null;
+}
+
+/** Strips Mocha's built-in display reporter flags so equivalent reporter variants compare equal. */
+export function normalizeMochaArgs(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    const [flag, inlineValue] = splitFlag(arg);
+    if (flag === '--reporter' || flag === '-R') {
+      if (inlineValue === undefined) index += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
+const MOCHA_VALUE_FLAG =
+  /^-(?:r|-require|R|-reporter|O|-reporter-option|-reporter-options|t|-timeout|s|-slow|g|-grep|f|-fgrep|u|-ui|j|-jobs|-config|-spec|-file|-extension|-node-option|-retries|-globals|-ignore|-exclude|-loader|-import|-package)$/u;
+
+function parseMochaSpecInfo(args: readonly string[]) {
+  const positionals: string[] = [];
+  let hasFilterOrSpecFlag = false;
+  let recursive = false;
+  let config: string | null = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg.startsWith('-')) {
+      const [flag, inline] = splitFlag(arg);
+      if (flag === '--recursive') recursive = true;
+      if (flag === '--config') config = inline ?? args[index + 1] ?? null;
+      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore|-spec|-file)$/u.test(flag)) {
+        hasFilterOrSpecFlag = true;
+      }
+      if (inline === undefined && MOCHA_VALUE_FLAG.test(flag)) index += 1;
+      continue;
+    }
+    positionals.push(arg.replace(/^\.\//u, '').replace(/\/+$/u, ''));
+  }
+  return { positionals, hasFilterOrSpecFlag, recursive, config };
+}
+
+/**
+ * Whether an already-planned Mocha command runs every test file that a candidate Mocha command runs.
+ * Exact normalized-argument matches always count; otherwise only when both pass explicit spec paths,
+ * neither filters/reconfigures differently, and every candidate path is among the existing paths.
+ */
+export function mochaCovers(
+  existingArgs: readonly string[],
+  existingConfig: string | undefined,
+  candidateArgs: readonly string[],
+): boolean {
+  const existNorm = normalizeMochaArgs(existingArgs).join('\0');
+  const candNorm = normalizeMochaArgs(candidateArgs).join('\0');
+  if (existNorm === candNorm) return true;
+  const exist = parseMochaSpecInfo(existingArgs);
+  const cand = parseMochaSpecInfo(candidateArgs);
+  if (exist.hasFilterOrSpecFlag || cand.hasFilterOrSpecFlag) return false;
+  if (cand.recursive && !exist.recursive) return false;
+  const existCfg = exist.config ?? existingConfig ?? null;
+  if (cand.config !== null && cand.config !== existCfg) return false;
+  if (cand.config === null && exist.config !== null) return false;
+  if (exist.positionals.length === 0 || cand.positionals.length === 0) return false;
+  return cand.positionals.every((path) => exist.positionals.includes(path));
+}
+
+/** Whether a secondary script only runs build/check tools (never skipped silently; reported under `notRun`). */
+export function isBuildOrCheckScript(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+): boolean {
+  if (depth > 2 || RUNNER_MENTION.test(value)) return false;
+  const links = splitAndChain(value);
+  if (!links) return false;
+  return links.every((raw) => {
+    const hop = followScriptHop(raw, selfKey, scripts);
+    if (hop) return isBuildOrCheckScript(hop.value, hop.key, scripts, depth + 1);
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'check') return true;
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      return Boolean(
+        expanded &&
+        expanded.every((name) =>
+          isBuildOrCheckScript(scripts[name] ?? '', name, scripts, depth + 1),
+        ),
+      );
+    }
+    return false;
+  });
+}
+
+export function expandRunAll(
   rest: readonly string[],
   selfKey: string,
   scripts: Readonly<Record<string, string>>,
@@ -553,7 +766,14 @@ export function inspectScriptLink(link: string) {
   if (!rest.length) return { kind: 'unknown' as const };
   const inner = stripExecutor(rest);
   if (/^(?:npm-run-all2?|run-[sp])$/u.test(inner[0] ?? '')) {
-    return { kind: 'run-all' as const, rest };
+    return { kind: 'run-all' as const, rest, wrapped };
+  }
+  if (
+    rest[0] === 'pnpm' &&
+    rest.some((token) => /^\/.+\/[a-z]*$/u.test(token)) &&
+    !rest.some((token) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(token))
+  ) {
+    return { kind: 'pnpm-regex' as const, rest };
   }
   const skippedOrchestrator = unsupportedOrchestrator(rest);
   if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
@@ -589,11 +809,17 @@ export function inspectScriptLink(link: string) {
       /(?:^|\/)node_modules\/jest\/bin\/jest\.js$/u.test(arg.replaceAll('\\', '/')),
     );
     if (jestBinIndex >= 0) {
+      const nodePrefix = args.slice(0, jestBinIndex);
       const jestArgs = args.slice(jestBinIndex + 1);
+      const nodeConflict =
+        nodePrefix.find((arg) => /^--(?:inspect(?:-brk)?|debug(?:-brk)?)(?:=.*)?$/u.test(arg)) ??
+        null;
+      const base = matchedRunner('jest', jestArgs, {
+        coverage: jestArgs.includes('--coverage'),
+      });
       return {
-        ...matchedRunner('jest', jestArgs, {
-          coverage: jestArgs.includes('--coverage'),
-        }),
+        ...base,
+        conflict: nodeConflict ?? base.conflict,
         wrapped: true,
       };
     }
@@ -613,25 +839,41 @@ export function inspectScriptLink(link: string) {
   const args = inner.slice(1);
   if (tool === 'jest')
     return matchedRunner('jest', args, { coverage: args.includes('--coverage') });
-  if (tool === 'vitest') {
-    if (args[0] && /^(?:bench|typecheck|list|init|related|dev)$/u.test(args[0])) {
+  if (tool === 'mocha') {
+    return {
+      kind: 'runner' as const,
+      runner: 'mocha' as const,
+      args,
+      conflict: inspectMochaConflict(args),
+      wrapped,
+    };
+  }
+  if (tool === 'vitest' || (tool === 'vp' && args[0] === 'test')) {
+    const vitestArgs = tool === 'vp' ? args.slice(1) : args;
+    if (vitestArgs[0] && /^(?:bench|typecheck|list|init|related|dev)$/u.test(vitestArgs[0])) {
       return { kind: 'unknown' as const };
     }
-    if (args[0] === 'watch') {
+    if (vitestArgs[0] === 'watch') {
       return {
         kind: 'runner' as const,
         runner: 'vitest' as const,
-        args: args.slice(1),
+        args: vitestArgs.slice(1),
         conflict: 'watch',
         wrapped,
       };
     }
-    const runArgs = args[0] === 'run' ? args.slice(1) : args;
-    const singleRun = args[0] === 'run' || args.includes('--run') || args.includes('--watch=false');
-    return matchedRunner('vitest', runArgs, {
-      addRun: !singleRun,
-      coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
-    });
+    const runArgs = vitestArgs[0] === 'run' ? vitestArgs.slice(1) : vitestArgs;
+    const singleRun =
+      vitestArgs[0] === 'run' ||
+      vitestArgs.includes('--run') ||
+      vitestArgs.includes('--watch=false');
+    return {
+      ...matchedRunner('vitest', runArgs, {
+        addRun: !singleRun,
+        coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
+      }),
+      wrapped: wrapped || tool === 'vp',
+    };
   }
   if (tool === 'vitest-preview' || (tool === 'playwright' && args[0] === 'install')) {
     return { kind: 'check' as const, label: rest.join(' '), pure: false };
@@ -797,14 +1039,34 @@ export function isOwnLauncherCommand(
       if (isOwnLauncherCommand(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
       continue;
     }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            isOwnLauncherCommand(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
+      continue;
+    }
     const words = commandWords(raw);
     if (!words) continue;
     const { rest } = unwrapCommand(words);
     const inner = stripExecutor(rest);
     const head = inner[0] ?? '';
     const arg = inner[1] ?? '';
-    if (head === 'node' && !inner.includes('--test') && !inner.includes('--run') && Boolean(arg)) {
-      if (/\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/')) return true;
+    if (
+      head === 'node' &&
+      !inner.includes('--test') &&
+      !inner.includes('--run') &&
+      Boolean(arg) &&
+      (arg === '-e' || arg === '--eval' || /\.(?:[cm]?[jt]s)$/u.test(arg) || arg.includes('/'))
+    ) {
+      return true;
     }
     if (
       (head === 'tsx' || head === 'ts-node') &&
@@ -829,6 +1091,44 @@ export function isOwnLauncherCommand(
   return false;
 }
 
+/** Whether a script (through `&&`, hops, or `npm-run-all`) reaches any recognized unit runner. */
+export function hasUnitRunnerInScript(
+  value: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+): boolean {
+  if (depth > 3 || visited.has(selfKey)) return false;
+  const nextVisited = new Set(visited);
+  nextVisited.add(selfKey);
+  const links = splitAndChain(value);
+  if (!links) return false;
+  for (const raw of links) {
+    const hop =
+      followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
+    if (hop) {
+      if (hasUnitRunnerInScript(hop.value, hop.key, scripts, depth + 1, nextVisited)) return true;
+      continue;
+    }
+    const parsed = inspectScriptLink(raw);
+    if (parsed.kind === 'runner' && parsed.runner !== 'playwright') return true;
+    if (parsed.kind === 'run-all') {
+      const expanded = expandRunAll(parsed.rest, selfKey, scripts);
+      if (
+        expanded?.some(
+          (name) =>
+            scripts[name] !== undefined &&
+            hasUnitRunnerInScript(scripts[name]!, name, scripts, depth + 1, nextVisited),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function lifecycleHooksOf(
   key: string,
   scripts: Readonly<Record<string, string>>,
@@ -839,6 +1139,163 @@ function lifecycleHooksOf(
     if (isRealTestScript(hookValue)) hooks.push({ hookKey, hookValue });
   }
   return hooks;
+}
+
+/** Strips a leading `nyc` or `c8` coverage wrapper and its flags to inspect the inner command. */
+export function stripCoverageWrapper(value: string): string | null {
+  const words = commandWords(value);
+  if (!words || !words.length) return null;
+  // Unwrap env/cross-env/dotenv without unwrapping nyc/c8 itself.
+  let index = 0;
+  while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+  const inner = stripExecutor(words.slice(index));
+  const remainder = stripCoverageTokens(inner);
+  return remainder ? remainder.join(' ') : null;
+}
+
+/** Whether Jest or Vitest arguments pass at least one positional file/folder/pattern argument. */
+export function hasRunnerPositionals(args: readonly string[]): boolean {
+  const flagWithValue =
+    /^-(?:c|-config|r|-root|-rootDir|-project|-projects|-selectProjects|-reporter|-reporters|-outputFile|-env|-environment|-mode|t|-testNamePattern|-testPathPattern|-testPathIgnorePatterns|-testRegex|-maxWorkers|w|-timeout|-bail|-dir|-pool|-sequence|-shard|-coverageDirectory|-coverageReporters|-testTimeout|-setupFiles|-setupFilesAfterEnv)$/u;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--') return index + 1 < args.length;
+    if (arg.startsWith('-')) {
+      const [flag, inline] = splitFlag(arg);
+      if (inline === undefined && flagWithValue.test(flag)) index += 1;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+const DANGLING_VALUE_FLAG =
+  /^(?:-t|--testNamePattern|-g|--grep|--filter|--testPathPattern|--testPathIgnorePatterns|--testRegex|-f|--file|-c|--config|--project|--projects|--selectProjects|--reporter|--test-name-pattern)$/u;
+
+const HELPER_SCRIPT_NAME =
+  /^test[:_-](?:file|block|single|one|only|pattern|grep|filter|match|case|focused|selected|changed|affected|related|debug|inspect)$/iu;
+
+/**
+ * Whether any value-taking runner flag in `args` is missing its argument (either at the end of
+ * `args` or immediately followed by another flag, e.g. `jest -t` or `jest -t --verbose`).
+ */
+export function hasDanglingValueFlag(args: readonly string[]): boolean {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!DANGLING_VALUE_FLAG.test(arg)) continue;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith('-')) return true;
+    index += 1;
+  }
+  return false;
+}
+
+/**
+ * Whether a secondary script is a targeted developer helper (e.g. `test-file`: `npx jest -i`)
+ * that expects a filename or pattern on the command line rather than defining a standalone suite.
+ */
+export function isArglessHelperScript(
+  key: string,
+  runner: TestRunner,
+  args: readonly string[],
+): boolean {
+  if (!HELPER_SCRIPT_NAME.test(key)) return false;
+  const hasPos =
+    runner === 'node' ? nodePositionalArgs(args).length > 0 : hasRunnerPositionals(args);
+  if (hasPos) return false;
+  return !args.some((arg) =>
+    /^-(?:c|-config|-projects?|-selectProjects|t|-testNamePattern|-testPathPattern|-testRegex|g|-grep|-test-name-pattern)$/u.test(
+      splitFlag(arg)[0],
+    ),
+  );
+}
+
+function looksLikeTestLauncher(raw: string, hopKey?: string): boolean {
+  if (
+    hopKey &&
+    /(?:^|[:_-])(?:tests?|specs?|e2e|integration|functional|smoke|acceptance|harness)(?:$|[:_-])/iu.test(
+      hopKey,
+    ) &&
+    !/(?:build|compile|prep|prepare|setup|clean|check|lint|type|dts|fixture|gen|generate|init)/iu.test(
+      hopKey,
+    )
+  ) {
+    return true;
+  }
+  const words = commandWords(raw);
+  if (!words) return false;
+  const { rest } = unwrapCommand(words);
+  const inner = stripExecutor(rest);
+  const head = inner[0] ?? '';
+  const target = head === 'bun' && inner[1] === 'run' ? (inner[2] ?? '') : (inner[1] ?? '');
+  const testFilePattern =
+    /(?:^|[\\/._-])(?:tests?|specs?|runtest|run-tests?|e2e|integration|functional|smoke|acceptance|harness)(?:$|[\\/._-])/iu;
+  if (/^(?:\.\/|scripts\/|bin\/|tools\/|test\/|tests\/|e2e\/)/u.test(head)) {
+    return testFilePattern.test(head);
+  }
+  if (
+    (head === 'node' ||
+      head === 'tsx' ||
+      head === 'ts-node' ||
+      head === 'bun' ||
+      head === 'bash' ||
+      head === 'sh' ||
+      head === 'python' ||
+      head === 'python3') &&
+    target
+  ) {
+    return testFilePattern.test(target);
+  }
+  return false;
+}
+
+const WORKSPACE_BUILD_TASK_NAME =
+  /^(?:build|compile|dist|bundle|prepare|prebuild|codegen|gen|generate|typecheck|types|lint|check)(?:[:_-]|$)/iu;
+
+function isWorkspaceBuildLink(
+  raw: string,
+  selfKey: string,
+  scripts: Readonly<Record<string, string>>,
+  members: readonly ScriptContext['members'][number][],
+  depth = 0,
+  visited: ReadonlySet<string> = new Set(),
+): string | null {
+  if (depth > 2 || RUNNER_MENTION.test(raw)) return null;
+  const hop = followScriptHop(raw, selfKey, scripts);
+  if (hop) {
+    if (visited.has(hop.key)) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(hop.key);
+    return isWorkspaceBuildLink(hop.value, hop.key, scripts, members, depth + 1, nextVisited)
+      ? raw.trim()
+      : null;
+  }
+  const words = commandWords(raw);
+  if (!words) return null;
+  const { rest, shell } = unwrapCommand(words);
+  if (shell || !rest.length) return null;
+  const taskRunner = parseTaskRunner(rest);
+  if (!taskRunner || taskRunner.unsupportedFlag || taskRunner.tasks.length === 0) return null;
+  for (const task of taskRunner.tasks) {
+    if (/(?:^|[:_-])(?:tests?|specs?|e2e|integration)(?:$|[:_-])/iu.test(task)) return null;
+    let sawMemberScript = false;
+    for (const member of members) {
+      const memberScripts = scriptsOf(member.manifest);
+      const memberTask = memberScripts[task];
+      if (!memberTask) continue;
+      sawMemberScript = true;
+      if (
+        scriptMentionsRunner(memberTask, task, memberScripts, new Set([task])) ||
+        looksLikeTestLauncher(memberTask, task) ||
+        !isBuildOrCheckScript(memberTask, task, memberScripts, 0)
+      ) {
+        return null;
+      }
+    }
+    if (!sawMemberScript && !WORKSPACE_BUILD_TASK_NAME.test(task)) return null;
+  }
+  return raw.trim();
 }
 
 function isPrepOrCheckLink(
@@ -852,7 +1309,7 @@ function isPrepOrCheckLink(
   const hop =
     followScriptHop(raw, selfKey, scripts) ?? followWrappedScriptHop(raw, selfKey, scripts);
   if (hop) {
-    if (visited.has(hop.key)) return false;
+    if (visited.has(hop.key) || looksLikeTestLauncher('', hop.key)) return false;
     const nextVisited = new Set(visited);
     nextVisited.add(hop.key);
     const hopLinks = splitAndChain(hop.value);
@@ -874,7 +1331,7 @@ function isPrepOrCheckLink(
     const names = expandRunAll(parsed.rest, selfKey, scripts);
     return Boolean(
       names?.every((name) => {
-        if (visited.has(name)) return false;
+        if (visited.has(name) || looksLikeTestLauncher('', name)) return false;
         const nextVisited = new Set(visited);
         nextVisited.add(name);
         const sub = scripts[name];
@@ -885,7 +1342,7 @@ function isPrepOrCheckLink(
       }),
     );
   }
-  return parsed.kind === 'unknown';
+  return parsed.kind === 'unknown' && !looksLikeTestLauncher(raw);
 }
 
 export function isPureCheckLink(
@@ -1208,8 +1665,52 @@ function resolveSingleLink(
     }
     return fail(`references unexpanded pattern "${text}".`);
   }
+  if (parsed.kind === 'pnpm-regex') {
+    if (depth >= 2) return fail('nests script runners too deeply.');
+    const expanded = expandPnpmScriptRegex(parsed.rest, key, scripts);
+    if (!expanded || expanded.keys.length === 0) {
+      return fail(`references unexpanded pattern "${text}".`);
+    }
+    const targets: PlannedTarget[] = [];
+    const nextPassthrough = [...expanded.extra, ...passthrough];
+    for (const name of expanded.keys) {
+      const scriptValue = scripts[name];
+      if (!scriptValue) continue;
+      if (isPureScriptText(name, scriptValue, scripts, 0, localVisited)) {
+        skippedChecks.push(name);
+        continue;
+      }
+      const sub = resolveScript(
+        ctx,
+        scope,
+        name,
+        scriptValue,
+        scripts,
+        depth + 1,
+        nextPassthrough,
+        true,
+        0,
+        visited,
+      );
+      if (Array.isArray(sub) && sub.length > 0) {
+        targets.push(...sub);
+        continue;
+      }
+      return typeof sub === 'string'
+        ? sub
+        : refuse(`Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`);
+    }
+    return targets.length > 0
+      ? targets
+      : fail(`references pattern "${expanded.pattern}" matching no recognized test script.`);
+  }
   if (parsed.kind === 'runner') {
-    if (parsed.conflict) return fail(`uses "${parsed.conflict}", which contradicts a single run.`);
+    const passthroughConflict =
+      parsed.runner === 'mocha'
+        ? inspectMochaConflict(passthrough)
+        : (passthrough.find((arg) => CONFLICTS[parsed.runner].test(arg)) ?? null);
+    const conflict = parsed.conflict ?? passthroughConflict;
+    if (conflict) return fail(`uses "${conflict}", which contradicts a single run.`);
     const addRun = Boolean(
       parsed.addRun && !passthrough.includes('--run') && !passthrough.includes('--watch=false'),
     );
@@ -1275,27 +1776,46 @@ export function resolveScript(
     );
     if (Array.isArray(resolvedRoot) && resolvedRoot.length === 1) {
       ctx.skippedRootScripts?.add(rootHop.key);
-      return finish([{ ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true }]);
+      return finish([
+        { ...resolvedRoot[0]!, scope, scriptKey: key, wrapped: true, fromWorkspaceRoot: true },
+      ]);
     }
     return Array.isArray(resolvedRoot) ? finish(resolvedRoot) : resolvedRoot;
   }
   const hop = followScriptHop(value, key, scripts);
-  if (hop) {
-    if (nextVisited.has(`${scope}\0${hop.key}`)) return fail(`cycles back to "${hop.key}".`);
-    if (hopDepth >= 1 || depth >= 2) return fail('nests script runners too deeply.');
+  const rawWrappedHop = hop ? null : followWrappedScriptHop(value, key, scripts);
+  const wrappedHop =
+    rawWrappedHop &&
+    (rawWrappedHop.pm === 'pnpm' || rawWrappedHop.pm === 'yarn' || rawWrappedHop.hasDashDash)
+      ? rawWrappedHop
+      : null;
+  const chosenHop = hop ?? wrappedHop;
+  if (chosenHop) {
+    if (nextVisited.has(`${scope}\0${chosenHop.key}`))
+      return fail(`cycles back to "${chosenHop.key}".`);
+    if (hopDepth >= 2 || depth >= 3) return fail('nests script runners too deeply.');
     const resolvedHop = resolveScript(
       ctx,
       scope,
-      hop.key,
-      hop.value,
+      chosenHop.key,
+      chosenHop.value,
       scripts,
       depth + 1,
-      [...hop.extra, ...passthrough],
+      [...chosenHop.extra, ...passthrough],
       allowPrepLinks,
       hopDepth + 1,
       nextVisited,
     );
-    return Array.isArray(resolvedHop) ? finish(resolvedHop) : resolvedHop;
+    if (Array.isArray(resolvedHop)) {
+      if (wrappedHop) {
+        if (resolvedHop.length !== 1) {
+          return fail(`wraps script "${wrappedHop.key}" which expands to multiple commands.`);
+        }
+        return finish([{ ...resolvedHop[0]!, scope, scriptKey: key, wrapped: true }]);
+      }
+      return finish(resolvedHop);
+    }
+    return resolvedHop;
   }
   const links = splitAndChain(value);
   if (!links) return fail('uses shell syntax.');
@@ -1384,8 +1904,10 @@ export function resolveScript(
   if (
     allowPrepLinks &&
     lastTarget &&
+    lastTarget.scope === scope &&
     lastTarget.runner !== 'playwright' &&
     !lastTarget.nodePositional &&
+    inspectScriptLink(last.linkHop?.value ?? last.raw).kind !== 'task' &&
     resolved
       .slice(0, -1)
       .every((entry) => isPrepOrCheckLink(entry.raw, key, scripts, 0, localVisited))
@@ -1407,6 +1929,41 @@ export function resolveScript(
   ) {
     const skipped = resolved.slice(0, -1).map((entry) => entry.linkHop?.key ?? entry.raw);
     return finish([{ ...lastTarget, scriptKey: undefined, wrapped: true }], skipped);
+  }
+  // Workspace build task before a workspace test task (`turbo run build && turbo run test`,
+  // `pnpm -r build && pnpm -r test`): expand the test task and name the build command under
+  // `notRun` so the user runs the build before `temrax deliver`.
+  if (
+    allowPrepLinks &&
+    Array.isArray(last.result) &&
+    last.result.length > 0 &&
+    last.result.every((target) => Boolean(target.scriptKey)) &&
+    inspectScriptLink(last.linkHop?.value ?? last.raw).kind === 'task'
+  ) {
+    const prefixSkipped: string[] = [];
+    const buildCommands: string[] = [];
+    let prefixOk = true;
+    for (const entry of resolved.slice(0, -1)) {
+      if (isPureCheckLink(entry.raw, key, scripts, 0, localVisited)) {
+        prefixSkipped.push(entry.linkHop?.key ?? entry.raw);
+        continue;
+      }
+      const buildCmd = isWorkspaceBuildLink(entry.raw, key, scripts, ctx.members, 0, localVisited);
+      if (buildCmd) {
+        buildCommands.push(buildCmd);
+        continue;
+      }
+      prefixOk = false;
+      break;
+    }
+    if (prefixOk && buildCommands.length > 0) {
+      ctx.notRun?.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: `runs ${buildCommands.map((cmd) => `"${cmd}"`).join(', ')} before "${last.raw}" in "${key}"; run "${buildCommands.join(' && ')}" before temrax deliver`,
+      });
+      return finish(last.result, [...chainSkippedChecks, ...prefixSkipped]);
+    }
   }
   // Multi-link chains of named scripts where some links are pure checks alongside real test scripts:
   // run the test scripts and name every skipped pure check in one `notRun` line.
@@ -1442,7 +1999,8 @@ export function resolveScript(
     runnerLinks.length === 0 &&
     key === 'test' &&
     scope === '.' &&
-    isOwnLauncherCommand(value, key, scripts, 0)
+    isOwnLauncherCommand(value, key, scripts, 0) &&
+    !hasUnitRunnerInScript(value, key, scripts, 0)
   ) {
     return OWN_LAUNCHER_REFUSAL;
   }

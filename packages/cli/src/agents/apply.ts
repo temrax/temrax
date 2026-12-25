@@ -16,7 +16,7 @@ import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
-import { resolveClaudeSkillsFolder } from '../init.ts';
+import { skillsFolders } from '../init.ts';
 import { cmakeScripts } from '../presets/cpp.ts';
 import { nextestProfiles } from '../presets/rust.ts';
 import { gitExecutable } from '../settings.ts';
@@ -64,16 +64,10 @@ function setupFilesIn(
   host: Host,
   commands: readonly TestCommandConfig[],
 ) {
-  const claude = resolveClaudeSkillsFolder(host, root);
-  const skills = [
-    ...(claude.kind === 'default' ? ['.claude/skills'] : []),
-    ...(claude.kind === 'follow' ? [claude.folder] : []),
-    '.agents/skills',
-  ];
   // Git reads the `*` itself, and skills of the project stay out.
   const all = [
     ...INIT_FILES,
-    ...skills.map((folder) => `${folder}/temrax-*`),
+    ...skillsFolders(host, root).map((folder) => `${folder}/temrax-*`),
     // Some test commands need a file beside them.
     ...[...nextestProfiles(commands, []), ...cmakeScripts(commands)].map(({ name }) => name),
   ];
