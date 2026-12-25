@@ -47,6 +47,7 @@ import {
   ignoredNote,
   isBelowRepositoryRoot,
   lowercaseFirst,
+  personalIgnoreNote,
   runGit,
   SUBFOLDER_ADVICE,
   uncommittedPaths,
@@ -769,6 +770,10 @@ export async function init(argv: readonly string[], host: Host) {
   const hasOtherUncommitted =
     dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
 
+  const personalNote =
+    dirty !== null && changes.length > 0 && !hasOtherUncommitted
+      ? personalIgnoreNote(host, root)
+      : null;
   for (const change of changes) {
     try {
       writeChange(change);
@@ -790,7 +795,7 @@ export async function init(argv: readonly string[], host: Host) {
   const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
-    : null;
+    : personalNote;
   const licenceGateNote =
     style.hasLicenceOrFormatPlugin && created.length > 0
       ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`

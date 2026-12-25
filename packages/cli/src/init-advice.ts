@@ -118,6 +118,20 @@ export function baseBranchMessage(branch: string): string {
     : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
 }
 
+/** A clean status can hide files through personal rules that verification cannot rely on. */
+export function personalIgnoreNote(host: Host, root: string): string | null {
+  const others = runGit(host, root, [
+    'ls-files',
+    '--others',
+    '--directory',
+    '--no-empty-directory',
+    '--exclude-per-directory=.gitignore',
+    '-z',
+  ]);
+  if (!others) return null;
+  return 'Git status looks clean, but verification sees extra files. After the setup commit, run "git ls-files --others --exclude-per-directory=.gitignore". Review the list. Commit shared files and add project rules for private or generated files to .gitignore.';
+}
+
 export interface UncommittedState {
   readonly files: ReadonlySet<string>;
   readonly dirs: ReadonlySet<string>;
