@@ -755,9 +755,19 @@ test('MTP refusal without TrxReport gives the exact dotnet add command only for 
     'test/Scrutor.Tests/Scrutor.Tests.csproj': scrutor,
   });
   assert.equal(typeof refusal, 'string');
+  assert.match(String(refusal), /commit.*temrax init again/iu);
   assert.match(
     refusal as string,
     /`dotnet add test\/Scrutor\.Tests\/Scrutor\.Tests\.csproj package Microsoft\.Testing\.Extensions\.TrxReport`/u,
+  );
+  const withReport = scrutor.replace(
+    '</ItemGroup>',
+    '<PackageReference Include="Microsoft.Testing.Extensions.TrxReport" /></ItemGroup>',
+  );
+  assert.equal(
+    configured({ 'global.json': native, 'test/Scrutor.Tests/Scrutor.Tests.csproj': withReport })
+      .commands.length,
+    1,
   );
 
   // A path with spaces or shell characters names the project instead of printing a shell line.
@@ -1708,5 +1718,6 @@ test('V1.143: OS-conditional TargetFrameworks evaluates plain Windows_NT conditi
       typeof refusal === 'string' && refusal.includes('TargetFramework or TargetFrameworks'),
       `overridden OS on ${platform}: ${String(refusal)}`,
     );
+    assert.match(refusal, /MSBuild.*--framework.*TRX/u);
   }
 });

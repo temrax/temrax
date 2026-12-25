@@ -26,11 +26,17 @@ test('a second verification of one checkout stops at once and leaves the first o
   ] as const) {
     const { exit, answer } = await p.verifyOn({ execution }, at, operation, ...more);
     assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'checkout_busy'], operation);
-    assert.equal(
-      answer.message,
-      'Another Temrax verification is running in this checkout. Start again when it has ended.',
-    );
+    // The first one lives: it is named with since when, until when and the command that ends it.
+    const [, since, latest] =
+      /^Another Temrax verification is running in this checkout\. Start again when it has ended\. Its tests run since (\S+) and end by themselves at (\S+) at the latest\. To end them now: temrax slot cancel --acquisition [0-9a-f]{32}$/u.exec(
+        answer.message,
+      ) ?? [];
+    assert.ok(since !== undefined && latest !== undefined, answer.message);
+    // The step may run for the hour every project starts with.
+    assert.equal(Date.parse(latest!) - Date.parse(since!), 3_600_000);
+    assert.ok(Date.parse(since!) <= Date.now());
   }
+  assert.equal(p.output.stderr, '');
   // The job of a merge queue asks for the checkout before it reads its plan.
   const lines: string[] = [];
   const queue = ['verify', 'queue-run', '--repository', folder, '--git', gitPath()];
@@ -50,4 +56,26 @@ test('a second verification of one checkout stops at once and leaves the first o
   writeFileSync(owners, '{}');
   const { exit, answer } = await p.verifyOn({ execution }, folder);
   assert.deepEqual([exit, answer.refusal], [EXIT.refused, 'state_unreadable']);
+});
+
+test('the command a refusal names ends the tests of the living verification', async (t) => {
+  const p = project(t);
+  const { folder } = p.worktree('only');
+  const first = p.verify(folder);
+  await p.until(() => p.begun('only'), 'the first test begins');
+  const refused = await p.verify(folder);
+  const [, acquisition] = /temrax slot cancel --acquisition ([0-9a-f]{32})$/u.exec(
+    refused.answer.message,
+  )!;
+  const lines: string[] = [];
+  const host = { ...p.host, write: (line: string) => void lines.push(line) };
+  const cancel = ['slot', 'cancel', '--acquisition', acquisition!, '--config-dir', folder];
+  assert.equal(await run(cancel, host), EXIT.passed, lines.join());
+  const { exit, answer } = await first;
+  assert.notEqual(exit, EXIT.passed);
+  assert.notEqual(answer.outcome, 'passed');
+  // Its test was ended and never reached its last line; the checkout is free at once.
+  p.letGo();
+  assert.equal((await p.verify(folder)).answer.outcome, 'passed');
+  assert.equal(p.witness().filter((line) => line.startsWith('end only ')).length, 1);
 });
