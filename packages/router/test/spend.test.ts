@@ -391,17 +391,20 @@ test('openai-agents-api: a run inside the budget completes; its twin stops befor
   assert.equal(none.result.budgetReached, true);
   assert.equal(none.result.detail, 'the budget allows no model response');
   assert.deepEqual(none.kinds, ['count']);
-  // The count asks for the input of exactly the request that follows.
-  const [count, create] = inside.requests;
-  const { max_output_tokens, store, include, stream, ...shared } = create!.body as Record<
-    string,
-    unknown
-  >;
-  assert.deepEqual(
-    [max_output_tokens, store, include, stream],
-    [32_000, false, ['reasoning.encrypted_content'], true],
-  );
-  assert.deepEqual(count!.body, shared);
+  // Each count asks for the input of exactly the request that follows.
+  for (const index of [0, 2]) {
+    const [count, create] = inside.requests.slice(index);
+    const { max_output_tokens, store, include, stream, ...shared } = create!.body as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(
+      [max_output_tokens, store, include, stream],
+      [32_000, false, ['reasoning.encrypted_content'], true],
+    );
+    assert.equal(Object.keys(shared).length, 8);
+    assert.deepEqual(count!.body, shared);
+  }
 });
 
 // Three responses: the first reports no usage and counts at its worst case 0.3225; the second
@@ -512,8 +515,9 @@ test('openai-agents-api: reasoning tokens count as output; a usage with more rea
 // 0.32501. A response within both counts but with a missing count costs its worst case 0.325.
 test('openai-agents-api: a response that used more than its worst case allowed stops the attempt, whatever else its usage lacks', async () => {
   const only = (fields: Record<string, unknown>) => fields;
-  // The budget decides which limit the request names: 0.33 covers only 32,000, 5 covers 128,000 too.
-  for (const [usage, outcome, spent, budget = 0.33] of [
+  const MORE_THAN_ALLOWED = /more tokens than its worst case allowed/u;
+  // The budget decides which limit the request names: 1 covers only 32,000, 5 covers 128,000 too.
+  for (const [usage, outcome, spent, budget = 1] of [
     [used(1_000, 0, 0, 128_000), 'completed', 1.282, 5],
     [used(1_000, 0, 0, 128_001), 'invalid_response', 1.28501, 5],
     [used(1_000, 0, 0, 100), 'completed', 0.003],
@@ -529,6 +533,7 @@ test('openai-agents-api: a response that used more than its worst case allowed s
   ] as const) {
     const run = await attempt([1_000], [answering(usage)], limit(budget));
     assert.equal(run.result.outcome, outcome, JSON.stringify(usage));
+    if (outcome === 'invalid_response') assert.match(run.result.detail!, MORE_THAN_ALLOWED);
     near(run.result.spentUsd, spent, JSON.stringify(usage));
   }
 });

@@ -24,6 +24,7 @@ import { limitOutcome, statusOutcome } from '../src/providers/openai-responses-a
 import {
   call,
   completed,
+  eventStream,
   functionResults,
   functions,
   json,
@@ -683,6 +684,10 @@ test('openai-agents-api: deeply nested arguments refuse their call only; the att
 });
 
 test('openai-agents-api: another model, effort, tool set or a stored response stops before any function call', async () => {
+  const streamed = (body: unknown) =>
+    eventStream([
+      `event: response.completed\ndata: ${JSON.stringify({ type: 'response.completed', response: body })}`,
+    ]);
   for (const [fields, model, outcome] of [
     [{}, 'example-gpt-small', 'model_mismatch'],
     [{ effort: 'low' }, 'example-gpt-large', 'model_mismatch'],
@@ -693,16 +698,21 @@ test('openai-agents-api: another model, effort, tool set or a stored response st
     ],
     [{ store: true }, 'example-gpt-large', 'invalid_response'],
     [{ store: undefined }, 'example-gpt-large', 'invalid_response'],
-  ] as const) {
-    const h = api(answers(() => json(response(model, [readCall('call-1')], fields))));
-    const result = await h.adapter.attempt(openaiRequest());
-    assert.equal(result.outcome, outcome, JSON.stringify(fields));
-    assert.equal(functionResults(h.requests).length, 0);
-  }
+  ] as const)
+    for (const form of [json, streamed]) {
+      const h = api(answers(() => form(response(model, [readCall('call-1')], fields))));
+      const result = await h.adapter.attempt(openaiRequest());
+      assert.equal(result.outcome, outcome, JSON.stringify(fields));
+      assert.equal(functionResults(h.requests).length, 0);
+      assert.equal(h.requests.length, 1);
+    }
   // Twin: the requested model, effort, tools and no storage answer the call.
-  const h = api(answers(asking(readCall('call-1')), final));
-  assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
-  assert.equal(functionResults(h.requests).length, 1);
+  for (const form of [json, streamed]) {
+    const answering = (item: unknown) => () => form(response('example-gpt-large', [item]));
+    const h = api(answers(answering(readCall('call-1')), answering(message('VERDICT: APPROVE'))));
+    assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
+    assert.equal(functionResults(h.requests).length, 1);
+  }
 });
 
 test('openai-agents-api: error answers classify by status and structured code only', () => {
