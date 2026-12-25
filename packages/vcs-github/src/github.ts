@@ -3,7 +3,7 @@
 // expected head, and keeps reports in the local records repository. Only the single-user gate
 // can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
-import { classifyGhFailure, type GhFailure, type GhRunner } from '@temrax/core';
+import { classifyGhResult, type GhFailure, type GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
   MergeRequest,
@@ -118,25 +118,34 @@ export async function graphqlCall(
   readonly exit: number;
   readonly document: ReturnType<typeof decodeAnswer>;
   readonly failure?: GhFailure;
+  readonly retryAfter?: string;
 }> {
   const answer = await runner.run(
-    ['api', 'graphql', '--hostname', host, ...fields],
+    ['api', 'graphql', '--hostname', host, '--include', ...fields],
     null,
     ANSWER_LIMIT,
   );
   if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
-  const failure = answer.failure ?? classifyGhFailure(answer.exit, answer.stdout);
+  const classified = classifyGhResult(answer.exit, answer.stdout);
+  const failure = answer.failure ?? classified.failure;
+  const retryAfter = answer.retryAfter ?? classified.retryAfter;
   return {
     exit: answer.exit,
     document: decodeAnswer(answer.stdout),
     ...(failure === undefined ? {} : { failure }),
+    ...(retryAfter === undefined ? {} : { retryAfter }),
   };
 }
 
 /** Also used by verification, which can approve a plan before a pull request exists. */
 export async function githubAccount(runner: GitHubRunner, host = 'github.com'): Promise<string> {
-  const { exit, document } = await graphqlCall(runner, host, ['-f', `query=${ACCOUNT_QUERY}`]);
-  if (exit !== 0) throw new PlatformUnavailable('the GitHub account read failed');
+  const { exit, document, failure, retryAfter } = await graphqlCall(runner, host, [
+    '-f',
+    `query=${ACCOUNT_QUERY}`,
+  ]);
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (exit !== 0) throw new PlatformUnavailable('the GitHub account read failed', failure);
   if (document === null) throw new AdapterRefusal('invalid_record');
   return readAccountAnswer(document);
 }
@@ -146,7 +155,7 @@ export async function githubDefaultBranch(
   options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'>,
 ) {
   const { owner, name, host } = platformTarget(options);
-  const { exit, document, failure } = await graphqlCall(options.runner, host, [
+  const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${DEFAULT_BRANCH_QUERY}`,
     '-f',
@@ -154,7 +163,10 @@ export async function githubDefaultBranch(
     '-f',
     `name=${name}`,
   ]);
-  if (exit !== 0) throw new PlatformUnavailable('the GitHub default branch read failed', failure);
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (exit !== 0)
+    throw new PlatformUnavailable('the GitHub default branch read failed', failure, retryAfter);
   if (document === null) throw new AdapterRefusal('invalid_record');
   return readDefaultBranch(document);
 }
@@ -208,13 +220,15 @@ class GitHubAdapter implements Vcs {
 
   /** The pull request as the platform holds it now. */
   private async snapshot(id: number): Promise<PlatformPull> {
-    const { exit, document } = await this.#connection.graphql(READ_QUERY, {
+    const { exit, document, failure, retryAfter } = await this.#connection.graphql(READ_QUERY, {
       owner: this.owner,
       name: this.name,
       number: id,
     });
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
     if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
-    if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
+    if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
     if (document === null) throw new AdapterRefusal('invalid_record');
     const pull = readPullAnswer(document, id);
     this.#target ??= pull.target;
@@ -271,12 +285,19 @@ class GitHubAdapter implements Vcs {
     if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
     if (base !== pull.base) throw new AdapterRefusal('stale_base');
     if (!platform.queue) throw new AdapterRefusal('queue_required');
-    const { document } = await this.#connection.graphql(ENQUEUE_MUTATION, {
+    const { document, failure, retryAfter } = await this.#connection.graphql(ENQUEUE_MUTATION, {
       id: platform.node,
       head,
     });
     // `expectedHeadOid` binds the enqueue to the head: an entry in the answer is its entry.
     if (enqueuedEntry(document)) return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable(
+        'GitHub rate limit prevented enqueue confirmation',
+        'rate_limit',
+        retryAfter,
+        true,
+      );
     return this.afterRefusedEnqueue(id, base, head);
   }
 
@@ -288,7 +309,7 @@ class GitHubAdapter implements Vcs {
     if (kind !== 'head' && kind !== 'merge') throw new AdapterRefusal(kind);
     const read = async (landed: string | null) => {
       const needsMerge = kind === 'merge' && landed === null;
-      const { exit, document } = await this.#connection.graphql(
+      const { exit, document, failure, retryAfter } = await this.#connection.graphql(
         needsMerge ? MERGE_LANDING_QUERY : LANDING_QUERY,
         {
           owner: this.owner,
@@ -296,7 +317,17 @@ class GitHubAdapter implements Vcs {
           number: id,
         },
       );
-      if (exit !== 0 && landed !== null) throw new PlatformUnavailable('the GitHub read failed');
+      if (failure === 'rate_limit')
+        throw new PlatformUnavailable(
+          landed === null
+            ? 'GitHub rate limit stopped delivery before writing'
+            : 'GitHub rate limit prevented confirmation',
+          'rate_limit',
+          retryAfter,
+          landed !== null,
+        );
+      if (exit !== 0 && landed !== null)
+        throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
       const landing = landingRepository(document, request, landed, needsMerge, this.#target);
       this.#target = landing.branch;
@@ -305,24 +336,46 @@ class GitHubAdapter implements Vcs {
     const { id: repository, branch, target } = await read(null);
     // Once sent, the update may have landed even if the answer is lost or the PR still looks open.
     let refused = false;
+    let limited: { readonly retryAfter?: string } | null = null;
     try {
-      const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
-        repository,
-        ref: `refs/heads/${branch}`,
-        base,
-        head: target,
-      });
-      refused = updateRefused(exit, document);
-    } catch {
+      const { exit, document, failure, retryAfter } = await this.#connection.graphql(
+        ADVANCE_MUTATION,
+        {
+          repository,
+          ref: `refs/heads/${branch}`,
+          base,
+          head: target,
+        },
+      );
+      if (failure === 'rate_limit') {
+        limited = { retryAfter };
+      } else {
+        refused = updateRefused(exit, document);
+      }
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
+        limited = { retryAfter: error.retryAfter };
+      }
       // A lost or failed response (such as HTTP 502 or a dropped connection) may still have
       // landed. Never repeat the write; confirm from the branch below.
+    }
+    if (limited !== null) {
+      throw new PlatformUnavailable(
+        'GitHub rate limit prevented confirmation',
+        'rate_limit',
+        limited.retryAfter,
+        true,
+      );
     }
     if (!refused) {
       try {
         for (const wait of CONFIRMATION_WAITS_MS) {
           if (wait) await this.pause(wait);
           const observed = await read(target).catch((error: unknown) => {
-            if (error instanceof PlatformUnavailable) return null;
+            if (error instanceof PlatformUnavailable) {
+              if (error.failure === 'rate_limit') throw error;
+              return null;
+            }
             throw error;
           });
           if (observed === null) continue;
@@ -330,7 +383,8 @@ class GitHubAdapter implements Vcs {
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
         }
-      } catch {
+      } catch (error) {
+        if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') throw error;
         // A failed confirmation read or non-matching state also needs inspection. Never repeat the write.
       }
     }
@@ -339,7 +393,19 @@ class GitHubAdapter implements Vcs {
 
   // The enqueue answered something else: what the platform holds now decides.
   private async afterRefusedEnqueue(id: number, base: string, head: string): Promise<MergeResult> {
-    const platform = await this.snapshot(id);
+    let platform: PlatformPull;
+    try {
+      platform = await this.snapshot(id);
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+        throw new PlatformUnavailable(
+          'GitHub rate limit prevented enqueue confirmation',
+          'rate_limit',
+          error.retryAfter,
+          true,
+        );
+      throw error;
+    }
     const pull = pullOf(id, platform);
     if (pull.state === 'queued' && pull.head === head) return { outcome: 'enqueued', pull };
     if (pull.head !== head) throw new AdapterRefusal('head_mismatch');

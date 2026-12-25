@@ -10,9 +10,13 @@ import { decodeJsonText } from '@temrax/schema/json-text';
 export class PlatformUnavailable extends Error {
   override readonly name = 'PlatformUnavailable';
   readonly failure?: GhFailure;
-  constructor(message: string, failure?: GhFailure) {
+  readonly retryAfter?: string;
+  readonly afterWrite?: boolean;
+  constructor(message: string, failure?: GhFailure, retryAfter?: string, afterWrite?: boolean) {
     super(message);
     if (failure !== undefined) this.failure = failure;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
+    if (afterWrite !== undefined) this.afterWrite = afterWrite;
   }
 }
 

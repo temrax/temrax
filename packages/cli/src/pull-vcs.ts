@@ -11,6 +11,7 @@ import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local'
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { CI_OPTIONS } from './ci.ts';
+import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { choice, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -147,7 +148,12 @@ export async function readPull(
       );
     }
     if (error instanceof PlatformUnavailable)
-      throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
+      throw new CliRefusal(
+        'vcs_unavailable',
+        error.failure === 'rate_limit'
+          ? cures.rateLimited(error.retryAfter)
+          : 'the platform could not be read',
+      );
     throw error;
   }
 }

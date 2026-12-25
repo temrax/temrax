@@ -11,7 +11,7 @@ import {
   readPersonalTarget,
   removeCheckout,
 } from '@temrax/vcs-github';
-import { classifyGhFailure, ghCommand, type GhFailure } from '@temrax/core';
+import { classifyGhResult, ghCommand, type GhFailure } from '@temrax/core';
 import {
   mergeGovernanceSettings,
   operationSettings,
@@ -192,14 +192,26 @@ const safeBranch = (value: unknown): string | null =>
 const isPullNumber = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) >= 1;
 
-const githubUnavailable = (failure?: GhFailure) => {
+class GithubReadError extends CliRefusal {
+  readonly failure?: GhFailure;
+  readonly retryAfter?: string;
+  constructor(message: string, failure?: GhFailure, retryAfter?: string) {
+    super('github_unavailable', message);
+    if (failure !== undefined) this.failure = failure;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
+  }
+}
+
+const githubUnavailable = (failure?: GhFailure, retryAfter?: string) => {
   const message =
-    failure === 'auth'
-      ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
-      : failure === 'network'
-        ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
-        : 'Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access.';
-  return new CliRefusal('github_unavailable', message);
+    failure === 'rate_limit'
+      ? cures.rateLimited(retryAfter)
+      : failure === 'auth'
+        ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
+        : failure === 'network'
+          ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
+          : 'Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access.';
+  return new GithubReadError(message, failure, retryAfter);
 };
 
 async function readGithub(
@@ -209,20 +221,31 @@ async function readGithub(
   select: string,
 ): Promise<unknown> {
   let failure: GhFailure | undefined;
+  let retryAfter: string | undefined;
   try {
     const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
     const answer = await runner.run(
-      ['api', '--hostname', 'github.com', 'repos/' + target.name + '/' + resource, '--jq', select],
+      [
+        'api',
+        '--hostname',
+        'github.com',
+        'repos/' + target.name + '/' + resource,
+        '--include',
+        '--jq',
+        select,
+      ],
       null,
       16384,
     );
-    if (answer.exit === 0)
+    const classified = classifyGhResult(answer.exit, answer.stdout);
+    failure = answer.failure ?? classified.failure;
+    retryAfter = answer.retryAfter ?? classified.retryAfter;
+    if (failure !== 'rate_limit' && answer.exit === 0)
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(answer.stdout));
-    failure = answer.failure ?? classifyGhFailure(answer.exit, answer.stdout);
   } catch {
     /* Use a fixed diagnostic below; never print raw gh output. */
   }
-  throw githubUnavailable(failure);
+  throw githubUnavailable(failure, retryAfter);
 }
 
 /** The only branch a delivery can land on: the default branch GitHub reports for the repository. */
@@ -232,7 +255,10 @@ async function defaultBranch(host: Host, target: Project) {
   try {
     branch = await githubDefaultBranch({ repository: target.name, runner });
   } catch (error) {
-    throw githubUnavailable(error instanceof PlatformUnavailable ? error.failure : undefined);
+    throw githubUnavailable(
+      error instanceof PlatformUnavailable ? error.failure : undefined,
+      error instanceof PlatformUnavailable ? error.retryAfter : undefined,
+    );
   }
   if (!isBranchName(branch.name))
     throw new CliRefusal(
@@ -315,41 +341,59 @@ export async function checkoutPull(
 
   if (rows.length === 0) {
     // Only look for a merged closed PR when no open PR exists, strictly within the same repository.
-    const closedRows = await readGithub(
-      host,
-      target,
-      `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector,
-      '[.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}]',
-    ).catch(() => null);
-    if (Array.isArray(closedRows)) {
-      const mergedRows = closedRows.filter(
-        (entry): entry is ClosedPullRow & { number: number; commit: string } =>
-          isRecord(entry) &&
-          isPullNumber(entry.number) &&
-          entry.state === 'closed' &&
-          typeof entry.merged === 'string' &&
-          entry.merged.length > 0 &&
-          entry.branch === branch &&
-          entry.head === head &&
-          isSameRepo(entry, name) &&
-          typeof entry.commit === 'string' &&
-          COMMIT_ID.test(entry.commit),
+    let closedRows: unknown;
+    try {
+      closedRows = await readGithub(
+        host,
+        target,
+        `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector,
+        '[.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}]',
       );
-      const mergedToMain = mergedRows.find((entry) => entry.ref === main);
-      if (mergedToMain) {
+    } catch (error) {
+      if (error instanceof GithubReadError && error.failure === 'rate_limit') {
         throw new CliRefusal(
-          'pull_refused',
-          `Pull request #${mergedToMain.number} to ${main} is already merged (commit ${mergedToMain.commit}). Nothing left to deliver.`,
+          'github_unavailable',
+          cures.closedLookupFailed(branchLabel, main, true, error.retryAfter),
         );
       }
-      const mergedElsewhere = mergedRows[0];
-      if (mergedElsewhere) {
-        const other = safeBranch(mergedElsewhere.ref);
-        throw new CliRefusal(
-          'pull_refused',
-          `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
-        );
-      }
+      throw new CliRefusal(
+        'github_unavailable',
+        cures.closedLookupFailed(branchLabel, main, false),
+      );
+    }
+    if (!Array.isArray(closedRows)) {
+      throw new CliRefusal(
+        'github_unavailable',
+        cures.closedLookupFailed(branchLabel, main, false),
+      );
+    }
+    const mergedRows = closedRows.filter(
+      (entry): entry is ClosedPullRow & { number: number; commit: string } =>
+        isRecord(entry) &&
+        isPullNumber(entry.number) &&
+        entry.state === 'closed' &&
+        typeof entry.merged === 'string' &&
+        entry.merged.length > 0 &&
+        entry.branch === branch &&
+        entry.head === head &&
+        isSameRepo(entry, name) &&
+        typeof entry.commit === 'string' &&
+        COMMIT_ID.test(entry.commit),
+    );
+    const mergedToMain = mergedRows.find((entry) => entry.ref === main);
+    if (mergedToMain) {
+      throw new CliRefusal(
+        'pull_refused',
+        `Pull request #${mergedToMain.number} to ${main} is already merged (commit ${mergedToMain.commit}). Nothing left to deliver.`,
+      );
+    }
+    const mergedElsewhere = mergedRows[0];
+    if (mergedElsewhere) {
+      const other = safeBranch(mergedElsewhere.ref);
+      throw new CliRefusal(
+        'pull_refused',
+        `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
+      );
     }
     if (branch === main) {
       throw new CliRefusal(
@@ -505,6 +549,8 @@ async function checkLanding(
     const runner = host.github?.(gh) ?? ghCommand({ program: gh });
     await readPersonalTarget({ repository: name, runner });
   } catch (error) {
+    if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+      throw githubUnavailable('rate_limit', error.retryAfter);
     if (error instanceof AdapterRefusal && error.reason === 'queue_required')
       throw new CliRefusal(
         error.reason,

@@ -121,7 +121,39 @@ export const cures = {
     'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
+  rateLimited: (retryAfter?: string) => {
+    const at = formatUtcMinute(retryAfter);
+    return at === null
+      ? 'GitHub rate-limited this account. Your work and any saved verification are kept; wait at least a minute before trying again.'
+      : `GitHub rate-limited this account. Your work and any saved verification are kept; try again from ${at}.`;
+  },
+  rateLimitedAfterWrite: (retryAfter?: string) => {
+    const at = formatUtcMinute(retryAfter);
+    return at === null
+      ? 'GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.'
+      : `GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and try again from ${at} before retrying.`;
+  },
+  closedLookupFailed: (
+    branchLabel: string,
+    main: string,
+    limited: boolean,
+    retryAfter?: string,
+  ) => {
+    if (limited) {
+      const at = formatUtcMinute(retryAfter);
+      return at === null
+        ? `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and wait at least a minute before opening a new one.`
+        : `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and try again from ${at} before opening a new one.`;
+    }
+    return `No open pull request was found for ${branchLabel}, and Temrax could not check whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub before opening a new pull request or running "temrax deliver" again.`;
+  },
 } as const;
+
+function formatUtcMinute(iso?: string): string | null {
+  if (iso === undefined) return null;
+  const match = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}):\d{2}Z$/u.exec(iso);
+  return match === null ? null : `${match[1]} UTC`;
+}
 
 /** Why the base commit gives no verification, for the stops of `readBase`; `null` for any other. */
 export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {

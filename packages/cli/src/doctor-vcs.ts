@@ -1,6 +1,6 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
-import { ghCommand } from '@temrax/core';
+import { classifyGhResult, ghCommand } from '@temrax/core';
 import { queueGateStage } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
@@ -149,6 +149,15 @@ export async function platformChecks(
         0,
       );
       if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
+      const authDiagnosis = classifyGhResult(auth.exit, auth.stdout);
+      const authFailure = auth.failure ?? authDiagnosis.failure;
+      const authRetryAfter = auth.retryAfter ?? authDiagnosis.retryAfter;
+      if (authFailure === 'rate_limit')
+        return [
+          finding(VCS_SETTINGS_CHECK, 'rate_limited', {
+            ...(authRetryAfter === undefined ? {} : { retryAfter: authRetryAfter }),
+          }),
+        ];
       if (auth.exit !== 0)
         return [finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', { action: 'gh auth login' })];
       for (const config of configurations) {
@@ -177,6 +186,14 @@ export async function platformChecks(
     report = await readQueueSettings({ repository: request.repository, runner });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
+    if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
+      return [
+        finding(VCS_SETTINGS_CHECK, 'rate_limited', {
+          ...(needsServer ? {} : { path: 'blocked' }),
+          ...(error.retryAfter === undefined ? {} : { retryAfter: error.retryAfter }),
+        }),
+      ];
+    }
     const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
     return [finding(VCS_SETTINGS_CHECK, reason, needsServer ? {} : { path: 'blocked' })];
   }

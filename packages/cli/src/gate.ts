@@ -34,7 +34,13 @@ import type {
 } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
-import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
+import {
+  addCheckout,
+  LocalGitFailure,
+  mergeCommit,
+  PlatformUnavailable,
+  removeCheckout,
+} from '@temrax/vcs-github';
 import {
   gitGovernanceStore,
   isAncestor,
@@ -489,16 +495,27 @@ async function decideOnPlatform(
         });
       green = verification.green;
     }
-    return judgeAndMerge(
-      host,
-      delivery,
-      checkout,
-      configuration,
-      { ...run, green },
-      merged.commit,
-      (exit, fields) => out(exit, { ...fields, green }),
-      main,
-    );
+    try {
+      return await judgeAndMerge(
+        host,
+        delivery,
+        checkout,
+        configuration,
+        { ...run, green },
+        merged.commit,
+        (exit, fields) => out(exit, { ...fields, green }),
+        main,
+      );
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+        throw new CliRefusal(
+          'vcs_unavailable',
+          error.afterWrite
+            ? cures.rateLimitedAfterWrite(error.retryAfter)
+            : cures.rateLimited(error.retryAfter),
+        );
+      throw error;
+    }
   });
 }
 

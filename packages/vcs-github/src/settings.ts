@@ -2,6 +2,7 @@
 // A personal target uses the gate's branch protection fields. For a queue, read active rules
 // and their rulesets through the repository, including inherited organization rules.
 // See docs/design/vcs-github.md.
+import { classifyGhResult } from '@temrax/core';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { ANSWER_LIMIT, isBranchName, personalTarget, PERSONAL_QUERY } from './answers.ts';
 import { graphqlCall, platformTarget, PlatformUnavailable } from './github.ts';
@@ -133,6 +134,15 @@ async function get(runner: GitHubRunner, host: string, path: string): Promise<un
     ANSWER_LIMIT,
   );
   if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
+  const classified = classifyGhResult(answer.exit, answer.stdout);
+  const failure = answer.failure ?? classified.failure;
+  const retryAfter = answer.retryAfter ?? classified.retryAfter;
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable(
+      'GitHub rate limit stopped reading settings',
+      'rate_limit',
+      retryAfter,
+    );
   if (answer.exit !== 0) return null;
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(answer.stdout);
@@ -151,7 +161,7 @@ export async function readPersonalTarget(
   options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
 ) {
   const { owner, name, host } = platformTarget(options);
-  const { exit, document } = await graphqlCall(options.runner, host, [
+  const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${PERSONAL_QUERY}`,
     '-f',
@@ -159,6 +169,8 @@ export async function readPersonalTarget(
     '-f',
     `name=${name}`,
   ]);
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
   if (exit !== 0 || !document) return { path: 'settings_unreadable', target: null } as const;
   return personalTarget(document);
 }
