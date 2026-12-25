@@ -47,6 +47,7 @@ export {
 } from './destination.ts';
 export { fileDestination } from './file-destination.ts';
 export { leaveOutKnown } from './known-events.ts';
+export { currentCostNames } from './previous-costs.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
 export { observerProgram } from './git-program.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';

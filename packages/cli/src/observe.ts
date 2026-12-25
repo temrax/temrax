@@ -68,6 +68,7 @@ import {
   type EntryReader,
   leaveOutKnown,
   endAtLanding,
+  currentCostNames,
   commonGitFolder,
   githubOrigin,
   GitReadFailure,
@@ -1500,6 +1501,7 @@ type Project = Awaited<ReturnType<typeof readProject>>;
 /** One project's journal as the analysis reads it. */
 export interface JournalView {
   readonly report: ObservationReport;
+  readonly deliveryHint?: string;
   readonly analysis: Analysis;
   /** What each usage event counts for, by event id. */
   readonly measurements: ReadonlyMap<string, UsageMeasurement>;
@@ -1569,7 +1571,10 @@ function viewOf(
 ): JournalView {
   const { request, deliveries, predicate, observedAt } = project;
   const measurements = new Map<string, UsageMeasurement>();
-  const lines = [...endAtLanding(selected.lines, deliveries, readEntry), ...refused.lines];
+  const costs = project.team
+    ? { lines: selected.lines, unresolved: false }
+    : currentCostNames(selected.lines, readEntry, project.merges.formerNames);
+  const lines = [...endAtLanding(costs.lines, deliveries, readEntry), ...refused.lines];
   const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
   const analysis = analyze(
     {
@@ -1600,6 +1605,12 @@ function viewOf(
   const unfetched = unfetchedOf(project);
   return {
     report,
+    ...(costs.unresolved
+      ? {
+          deliveryHint:
+            'An earlier delivery name can refer to more than one change. To see the original totals, repeat the command on a copy of the original journal with --delivery-pattern "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$".',
+        }
+      : {}),
     analysis,
     measurements,
     lines,
@@ -1644,12 +1655,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = observeBase(host, options, currentCheckout('observe'));
-  const { exit, line, sentence } = await collectProject(
+  const { exit, line, sentence, view } = await collectProject(
     host,
     options,
     await readProject(host, options, base),
   );
   host.write(JSON.stringify(line));
+  if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
 }
@@ -2032,6 +2044,7 @@ async function collectProject(
       repository: request.repository,
       main: request.main,
       merges: merges.merges,
+      formerNames: team ? undefined : merges.formerNames,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
       heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
@@ -2167,6 +2180,7 @@ async function collectProject(
     emitted,
     appended: collection.appended,
     journalLines: selected.lines.length,
+    ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
     gaps: report.gaps.length,
     // A person opens this one. A program that named the root finds the other one below it.
