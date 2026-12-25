@@ -2040,25 +2040,30 @@ test('V1.175: .NET refusals name the MSBuild condition, TRX shape, global.json M
     /--test-format trx and --test-reports "\{reports\}\/dotnet\.trx"/u,
   );
 
-  // Shell-safety (V1.189 5-shell rule): spaces are double-quoted cleanly, while `$`, `%`, `'`,
-  // and leading `-` fall back to prose (no single quotes anywhere).
-  const spaceRefusal = setup({
-    'tests/Order Tests/Order Tests.csproj': [
-      '<Project Sdk="Microsoft.NET.Sdk">',
-      '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
-      "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
-      '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
-      '  </ItemGroup>',
-      '</Project>',
-    ].join('\n'),
-  });
-  assert.equal(typeof spaceRefusal, 'string');
-  assert.match(String(spaceRefusal), /dotnet test "\.\/tests\/Order Tests\/Order Tests\.csproj"/u);
+  // Shell-safety (V1.189 shared shellWord): spaces and apostrophes are double-quoted cleanly,
+  // while `$`, `%`, `!`, backticks, and leading `-` fall back to prose (no single quotes).
+  for (const [quotedPath, expectedWord] of [
+    ['tests/Order Tests/Order Tests.csproj', '"./tests/Order Tests/Order Tests.csproj"'],
+    ["tests/owner's.csproj", '"./tests/owner\'s.csproj"'],
+  ] as const) {
+    const quotedRefusal = setup({
+      [quotedPath]: [
+        '<Project Sdk="Microsoft.NET.Sdk">',
+        '  <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>',
+        "  <ItemGroup Condition=\"'$(Configuration)' == 'Release'\">",
+        '    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.0" />',
+        '  </ItemGroup>',
+        '</Project>',
+      ].join('\n'),
+    });
+    assert.equal(typeof quotedRefusal, 'string', quotedPath);
+    assert.ok(String(quotedRefusal).includes(`dotnet test ${expectedWord}`), String(quotedRefusal));
+  }
 
   for (const unsafePath of [
     'tests/Price$label.csproj',
     'tests/100%real.csproj',
-    "tests/owner's.csproj",
+    'tests/bang!test.csproj',
   ]) {
     const unsafeRefusal = setup({
       [unsafePath]: [

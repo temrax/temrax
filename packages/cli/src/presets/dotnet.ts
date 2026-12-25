@@ -4,6 +4,7 @@ import { posix } from 'node:path';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { UnreadableReport } from '../commands/formats/types.ts';
 import { readXml, type XmlElement } from '../commands/formats/xml.ts';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = '.NET';
@@ -1412,18 +1413,9 @@ function workflowSelectedProjects(
   return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
 }
 
-const PLAIN_SHELL_WORD = /^[\w./][\w@./+-]*$/u;
-// Characters unsafe inside double quotes across PowerShell 5.1/7, cmd.exe, bash, and zsh.
-const UNSAFE_DOUBLE_QUOTED = /["'`$%!\\\u2018-\u201b*?[\p{Cc}\p{Zl}\p{Zp}]|^[-:]/u;
-
-function safeDoubleQuotedWord(text: string): string | null {
-  if (PLAIN_SHELL_WORD.test(text)) return text;
-  return text === '' || UNSAFE_DOUBLE_QUOTED.test(text) ? null : `"${text}"`;
-}
-
 function testAdvice(reason: string, file: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
-  const projectWord = safeDoubleQuotedWord(`./${file}`);
+  const projectWord = shellWord(`./${file}`);
   const vstestShape =
     projectWord !== null
       ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=dotnet.trx"`
