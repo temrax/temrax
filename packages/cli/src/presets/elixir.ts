@@ -2,7 +2,7 @@
 // ExUnit ships no built-in JUnit XML or JSON formatter without an extra Hex package. Tested
 // packages are named in `notRun` with the `junit_formatter` setup line so mixed repositories stay
 // configurable while standalone repositories stop with it.
-import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+import { folderWord, type NotRun, type PresetAnswer, type PresetProject } from './types.ts';
 
 export const title = 'Elixir';
 export const markers: readonly string[] = ['mix.exs'];
@@ -31,7 +31,7 @@ export function commands({ paths }: PresetProject): PresetAnswer {
   const notRun: NotRun[] = folders
     .filter((folder) => tested.has(folder))
     .map((folder) => {
-      const folderFlag = folder === '.' ? '' : ` --test-folder ${folder}`;
+      const folderFlag = folder === '.' ? '' : ` --test-folder ${folderWord(folder, "'")}`;
       const subfolderHint =
         folder === '.' ? ' For a subfolder add --test-folder with its name.' : '';
       return {
