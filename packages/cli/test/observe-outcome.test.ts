@@ -136,7 +136,7 @@ test('after a delivery the page asks for the fetch, then shows the change as ver
     assert.ok(usd > 0.2 && usd < 0.21, String(usd));
     const { line } = await typed(t, world, repository);
     const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
-    const file = join(placesOf(world.home).state, 'observation', store!, line.reportJson);
+    const file = line.reportJson;
     assertSameFigures(html, JSON.parse(readFileSync(file, 'utf8')));
     // The review took place, but its result was not collected. Its cost is unknown and not zero.
     const reviewed = gate === 'tests + review';
@@ -237,7 +237,7 @@ async function reviewed(t: TestContext, origin: string | null = `${GITHUB}${REVI
     const store = mkdtempSync(join(root, 'store-'));
     const answer = await typed(t, p.world, clone, {}, ['--root', store, ...options]);
     assert.equal(answer.exit, EXIT.passed, JSON.stringify(answer.line));
-    const text = readFileSync(join(store, answer.line.reportJson), 'utf8');
+    const text = readFileSync(answer.line.reportJson, 'utf8');
     const report: ObservationReport = JSON.parse(text);
     const [router] = report.run!.sources.filter(({ adapter }) => adapter === 'router-result');
     /** Router results read, those waited for, and the usages with an amount at the change. */
@@ -288,7 +288,7 @@ test('the cost of a review counts without an option, once, and never for another
   const [place] = readdirSync(join(placesOf(p.world.home).state, 'observation'));
   const store = join(placesOf(p.world.home).state, 'observation', place!);
   const reportOf = (line: { reportJson: string }): ObservationReport =>
-    JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+    JSON.parse(readFileSync(line.reportJson, 'utf8'));
   const report = reportOf(first.line);
   // The stand-in used 1,000 input and 200 output tokens, listed at 2 and 10 USD per million.
   assert.equal(p.api.requests, 1);
@@ -458,7 +458,7 @@ test('the cost of a review is open while its result is missing, and known once i
   async function review() {
     const { line } = await typed(t, p.world, repository);
     const [project] = readdirSync(join(state, 'observation'));
-    const file = join(state, 'observation', project!, line.reportJson);
+    const file = line.reportJson;
     const [change] = (JSON.parse(readFileSync(file, 'utf8')) as ObservationReport).deliveries;
     const { valued, gaps } = change!.costByPart.review!;
     return [valued, gaps, change!.coverage.complete];
@@ -1038,7 +1038,7 @@ test('planning counts for the pull request it names, in a session of its own or 
   assert.equal(exit, EXIT.passed);
   const [store] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const { deliveries, figures }: ObservationReport = JSON.parse(
-    readFileSync(join(placesOf(world.home).state, 'observation', store!, line.reportJson), 'utf8'),
+    readFileSync(line.reportJson, 'utf8'),
   );
   // 100,000 output tokens at 0.50 USD per million.
   const usd = (units: number) => (units * unit * 0.5) / 1e6;
@@ -1256,9 +1256,7 @@ test("an advisor's and a helper's cost belongs to the change, and a later readin
     const { line } = await typed(t, world, repository);
     const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
     const store = join(placesOf(world.home).state, 'observation', place!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const [delivery] = report.deliveries;
     return { line, delivery: delivery!, report };
   };
@@ -1321,7 +1319,7 @@ test('a Codex helper works for the change of the thread that started it', async 
   const { line } = await typed(t, world, repository);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
   const [delivery] = report.deliveries;
   assert.deepEqual(
     delivery?.process.roles?.map(({ role, client }) => [role, client]),
@@ -1413,9 +1411,7 @@ test('a mark counts for its own project only, not for a fork with the same commi
     const { line } = await typed(t, world, repository);
     const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
     const store = join(placesOf(world.home).state, 'observation', place!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const source = report.run!.sources.find(({ adapter }) => adapter === 'claude-transcript');
     return [source?.read, report.deliveries[0]!.costByPart.worker!.valued];
   };
@@ -1492,7 +1488,7 @@ test('a Codex session that began elsewhere counts for the change of its mark', a
   const { line } = await typed(t, world, repository);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
   const [delivery] = report.deliveries;
   assert.deepEqual(
     delivery?.process.roles?.map(({ role, client }) => [role, client]),
@@ -1560,7 +1556,7 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
   const { line } = await typed(t, world, repository, {}, option);
   const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
   const store = join(placesOf(world.home).state, 'observation', place!);
-  const report: ObservationReport = JSON.parse(readFileSync(join(store, line.reportJson), 'utf8'));
+  const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
   const [delivery] = report.deliveries;
   const run = { client: 'antigravity', model: 'gemini-4-neon', effort: 'high' };
   assert.deepEqual(

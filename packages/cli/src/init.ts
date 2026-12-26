@@ -33,6 +33,7 @@ import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
@@ -56,17 +57,19 @@ import {
 import {
   baseBranchMessage,
   diagnoseCheckoutRefusal,
-  GENERAL_COMMAND_HINT,
+  generalCommandHint,
   hintForTechnology,
   ignoredFiles,
   ignoredNote,
   submoduleNote,
   submodulesOf,
   isBelowRepositoryRoot,
+  isOutsideRepository,
   lowercaseFirst,
+  notARepositoryAdvice,
   personalIgnoreNote,
   runGit,
-  SUBFOLDER_ADVICE,
+  subfolderAdvice,
   uncommittedPaths,
   unknownProject,
 } from './init-advice.ts';
@@ -128,7 +131,8 @@ const wordsOf = (text: string) =>
     .join('\n');
 const earlier = previousProcedures.map(wordsOf);
 const known = [wordsOf(procedure), ...earlier];
-const edited = `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again`;
+const editedAdvice = () =>
+  `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
 const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
@@ -211,7 +215,7 @@ function addition(
   if (previous === undefined) return applyLineEnding(withHeader(content, header) + '\n', eol);
   if (content === block) {
     const state = procedureState(previous);
-    if (state === 'changed') conflict(name, edited);
+    if (state === 'changed') conflict(name, editedAdvice());
     if (state === 'current') return '';
   } else if (/^@(?:\.\/)?AGENTS\.md$/mu.test(lines(previous))) return '';
   const targetEol = existingLineEnding(previous, eol);
@@ -234,11 +238,19 @@ function checkDestination(root: string, name: string) {
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
     if (!folder) break;
-    if (!folder.isDirectory()) conflict(name.slice(0, at));
+    if (!folder.isDirectory())
+      conflict(
+        name.slice(0, at),
+        `remove or rename that file or link so Temrax can create the folder, then run ${temraxCommand('init')} again`,
+      );
   }
   const file = join(root, name);
   const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1)) conflict(name);
+  if (stat && (!stat.isFile() || stat.nlink !== 1))
+    conflict(
+      name,
+      `replace it with a regular file or remove it, then run ${temraxCommand('init')} again`,
+    );
   const previous = stat ? readFileSync(file, 'utf8') : undefined;
   return { file, stat, previous };
 }
@@ -250,11 +262,13 @@ function prepare(
   append = false,
   eol: LineEnding = '\n',
   header: string | null = null,
+  previousContents: readonly string[] = [],
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
   // Git can check the same file out with other line ends, and root Markdown may carry a licence header.
   if (!append && previous !== undefined) {
     const prevLines = lines(previous);
+    const strippedPrev = name.endsWith('.md') ? stripLeadingLicenceHeader(prevLines) : prevLines;
     const nextLines = lines(content);
     const same =
       prevLines === nextLines ||
@@ -262,9 +276,20 @@ function prepare(
       (name.endsWith('/agents/openai.yaml') &&
         normalizeYamlText(prevLines) === normalizeYamlText(nextLines));
     if (!same) {
-      if (!isEarlierSkill(name, previous)) conflict(name);
-      const write = applyLineEnding(content, existingLineEnding(previous, eol));
-      return { name, file, previous, stat, write, whole: true };
+      const matchesEarlier =
+        previousContents.some((old) => {
+          const oldLines = lines(old);
+          return prevLines === oldLines || strippedPrev === oldLines;
+        }) || isEarlierSkill(name, previous);
+      if (matchesEarlier) {
+        const prefix =
+          prevLines !== strippedPrev
+            ? prevLines.slice(0, prevLines.length - strippedPrev.length)
+            : '';
+        const write = applyLineEnding(prefix + content, existingLineEnding(previous, eol));
+        return { name, file, previous, stat, write, whole: true };
+      }
+      conflict(name, `review, back up, or remove it, then run ${temraxCommand('init')} again`);
     }
   }
   const write = append
@@ -320,7 +345,7 @@ function prepareConfiguration(
       'to change test commands, edit "evidence.stack" on the default branch and keep all other settings.' +
         (hasReviewOrQa(previous)
           ? ''
-          : ' Only if you intend to discard all existing settings, delete the file and run temrax init again with --test-command and --test-reports.'),
+          : ` Only if you intend to discard all existing settings, delete the file and run ${temraxCommand('init')} again with --test-command and --test-reports.`),
     );
   }
   const write = previous === undefined ? applyLineEnding(settings, eol) : '';
@@ -421,7 +446,7 @@ function skillsIn(host: Host, root: string, yamlIndent = '  ') {
     [CLAUDE_SKILLS]: resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS),
     [AGENTS_SKILLS]: resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS),
   } as const;
-  const files = skillFilesFor(yamlIndent).map(({ name, text }) => {
+  const files = skillFilesFor(yamlIndent).map(({ name, text, previous }) => {
     const usual = name.startsWith(`${CLAUDE_SKILLS}/`) ? CLAUDE_SKILLS : AGENTS_SKILLS;
     const found = folders[usual];
     const target =
@@ -430,7 +455,7 @@ function skillsIn(host: Host, root: string, yamlIndent = '  ') {
         : found.kind === 'follow'
           ? posix.join(found.folder, name.slice(usual.length + 1))
           : null;
-    return { name, text, usual, target };
+    return { name, text, previous, usual, target };
   });
   return { folders, files };
 }
@@ -833,7 +858,7 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
-      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : generalCommandHint();
       const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
       // The preset found tests. Keep its setup instructions, without a second command
       // that omits the converter or suggests swift test for an Xcode target.
@@ -850,7 +875,7 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
           );
         throw new CliRefusal(error.code, steps.join(' '));
       }
-      const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
+      const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "${temraxCommand('init')}" again, or ${lowercaseFirst(commandHint)}`;
       const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
       throw new CliRefusal(error.code, parts.join(' '));
     }
@@ -1062,21 +1087,28 @@ async function stackSettings(
           if (runner.runner === 'node' || runner.runner === 'vitest') active.add('javascript');
         }
       }
+    const coverageNote = unmatchedSuites(setup, [], active);
+    const upgradeSetupNote =
+      setup && !coverageNote
+        ? `Temrax kept your existing temrax.config.json, though it can now configure this project with explicit test commands. To switch to the new setup, delete temrax.config.json and run ${temraxCommand('init')} again.`
+        : null;
     return {
       ...standard,
       settings: keptBuiltIn,
       notCovered,
       notRun,
       files,
-      coverageNote: unmatchedSuites(setup, [], active),
+      coverageNote,
+      upgradeSetupNote,
     };
   }
   if (committed && own === 'unknown') throw unknownProject(paths);
-  return { ...standard, notCovered, notRun, files };
+  return { ...standard, notCovered, notRun, files, upgradeSetupNote: null };
 }
 
 /** Writes one prepared change. A file that changed since it was read stops the write. */
 function writeChange({ file, name, write, previous, stat, whole }: PreparedChange): void {
+  const changedDuringWrite = `the file changed while Temrax was writing it. Check git status and run ${temraxCommand('init')} again`;
   if (previous === undefined) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, write, { flag: 'wx' });
@@ -1087,7 +1119,8 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
     try {
       writeFileSync(draft, write, { flag: 'wx', mode: stat!.mode & 0o777 });
       const current = lstatSync(file);
-      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous) conflict(name);
+      if (current.ino !== stat!.ino || readFileSync(file, 'utf8') !== previous)
+        conflict(name, changedDuringWrite);
       renameSync(draft, file);
     } finally {
       rmSync(draft, { force: true });
@@ -1104,7 +1137,7 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
       current.nlink !== 1 ||
       readFileSync(fd, 'utf8') !== previous
     )
-      conflict(name);
+      conflict(name, changedDuringWrite);
     writeFileSync(fd, write);
   } finally {
     closeSync(fd);
@@ -1117,7 +1150,7 @@ function unwritten(name: string, error: unknown): unknown {
   if (error instanceof CliRefusal || typeof code !== 'string') return error;
   return new CliRefusal(
     'init_unwritten',
-    `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run temrax init again.`,
+    `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run ${temraxCommand('init')} again.`,
   );
 }
 
@@ -1136,15 +1169,22 @@ export async function init(argv: readonly string[], host: Host) {
   });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
-  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
-  // A subfolder holds another project than the repository, so this comes before any look at it.
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
+    conflict(
+      'repository',
+      `pass an existing project folder to --repository and run ${temraxCommand('init')} again`,
+    );
+  // A folder outside Git or below the root holds another project than the repository, so check first.
+  if (arg === undefined && isOutsideRepository(host, root))
+    throw new CliRefusal('checkout_refused', notARepositoryAdvice());
   if (arg === undefined && isBelowRepositoryRoot(host, root))
-    throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
+    throw new CliRefusal('checkout_refused', subfolderAdvice());
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
 
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
+  const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
   const allNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
   const total = selected.notCovered.length + allNotRun.length;
@@ -1188,7 +1228,7 @@ export async function init(argv: readonly string[], host: Host) {
     if (!(await checkLauncher(host, steps)))
       throw new CliRefusal(
         'launcher_failed',
-        [...steps, 'Run temrax doctor to diagnose host supervision.'].join('\n'),
+        [...steps, `Run ${temraxCommand('doctor')} to diagnose host supervision.`].join('\n'),
       );
   }
 
@@ -1204,7 +1244,13 @@ export async function init(argv: readonly string[], host: Host) {
   );
   const skills = skillsIn(host, root, style.yamlIndent);
   for (const usual of [CLAUDE_SKILLS, AGENTS_SKILLS] as const)
-    if (skills.folders[usual].kind === 'conflict') conflict(usual);
+    if (skills.folders[usual].kind === 'conflict') {
+      const other = usual === CLAUDE_SKILLS ? AGENTS_SKILLS : CLAUDE_SKILLS;
+      conflict(
+        usual,
+        `check or remove it so Temrax can link ${usual} to ${other}, then run ${temraxCommand('init')} again`,
+      );
+    }
   const skipped = skills.files.filter(({ target }) => target === null);
   const notInstalled = skipped.map(({ name }) => name);
   const wanted: PreparedChange[] = [
@@ -1214,8 +1260,8 @@ export async function init(argv: readonly string[], host: Host) {
       prepare(root, name, text, true, style.eol, style.licenceHeader),
     ),
     ...(restrictions ? [restrictions] : []),
-    ...skills.files.flatMap(({ text, target }) =>
-      target === null ? [] : [prepare(root, target, text, false, style.eol)],
+    ...skills.files.flatMap(({ text, target, previous }) =>
+      target === null ? [] : [prepare(root, target, text, false, style.eol, null, previous)],
     ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
@@ -1258,7 +1304,7 @@ export async function init(argv: readonly string[], host: Host) {
     if (dirtyTargets.length > 0)
       throw new CliRefusal(
         'init_conflict',
-        `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running temrax init.`,
+        `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running ${temraxCommand('init')}.`,
       );
   }
   const clean = dirty !== null && dirty.files.size === 0 && dirty.dirs.size === 0;
@@ -1348,16 +1394,21 @@ export async function init(argv: readonly string[], host: Host) {
   const notes = [
     ...(hint === null
       ? []
-      : [pendingChecks ? hint : `Setup wrote its files. The tests cannot run yet: ${hint}`]),
+      : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
-      ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
+      ? notCovered.map(
+          ({ technology, folder }) =>
+            `${technology} in "${folder}": Temrax found no test file and no test script.`,
+        )
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? 'To replace these defaults, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.' : 'Use schemaVersion 10 and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRun.map(notRunText),
-    ...(omitted > 0 ? [`${omitted} more. Run temrax init --json for the full list.`] : []),
+    ...(omitted > 0
+      ? [`${omitted} more. Run ${temraxCommand('init --json')} for the full list.`]
+      : []),
     ...([CLAUDE_SKILLS, AGENTS_SKILLS] as const).flatMap((usual) => {
       const found = skills.folders[usual];
       const names = skipped.flatMap((file) => (file.usual === usual ? [file.name] : []));
@@ -1367,6 +1418,7 @@ export async function init(argv: readonly string[], host: Host) {
     }),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
+    ...(upgradeSetupNote ? [upgradeSetupNote] : []),
     ...(pythonVenvNote ? [pythonVenvNote] : []),
     ...nonExecutableWrapperNotes(host, root, configured, files.committed),
     ...(scripts.length > 0
@@ -1398,7 +1450,9 @@ export async function init(argv: readonly string[], host: Host) {
     coverageNote ??
       pendingChecks ??
       (changes.length
-        ? 'Next, review the setup files with your client before committing them.'
+        ? changed.includes(GITIGNORE)
+          ? 'Next, review the setup files and .gitignore with your client before committing them.'
+          : 'Next, review the setup files with your client before committing them.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.'),
   ];
   host.terminal?.()?.show(notes.join('\n'));
