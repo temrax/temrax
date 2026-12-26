@@ -39,8 +39,9 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // adapter, profile and credential dispatch selected, under the job's controls.
 // Version 5 supplies both canary targets for checking a native client's read trace.
 // Version 6 asks for a third canary below the user's own folder for temporary files.
-// Version 7 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux.
-export const PROBE_CRITERIA_VERSION = 7;
+// Version 8 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux
+// (version 7 is reserved for the earlier probe-prompt wording change).
+export const PROBE_CRITERIA_VERSION = 8;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
