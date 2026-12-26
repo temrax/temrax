@@ -135,6 +135,12 @@ test('native Flutter tests still need a host across Gradle layouts and without a
   for (const [build, settings] of [
     ['plugins {\n  ' + library + ' // local\n}', ''],
     [original, '// pluginManagement is in the example app'],
+    [original, 'pluginManagement {}'],
+    [original, 'pluginManagement { repositories { google(); gradlePluginPortal() } }'],
+    [original, 'pluginManagement { plugins { id("org.jetbrains.kotlin.jvm") version "2.0.0" } }'],
+    [original, 'pluginManagement { plugins { ' + library + ' } }'],
+    [original, 'pluginManagement { plugins { ' + library + ' version "" } }'],
+    [original, 'if (false) { plugins { ' + library + ' version "9.0.0" } }'],
     ['plugins { ' + library + ' }', ''],
     [original, '/* pluginManagement { } */ rootProject.name = "pluginManagement"'],
   ] as const)
@@ -151,6 +157,14 @@ test('native Flutter tests still need a host across Gradle layouts and without a
     'object',
   );
   assert.equal(typeof check('plugins { ' + library + ' version("9.0.0") }', '', true), 'object');
+  assert.equal(
+    typeof check(
+      original,
+      "pluginManagement { plugins { id 'com.android.library' version '9.0.0' } }",
+      true,
+    ),
+    'object',
+  );
 });
 
 test('a Flutter plugin needs its host app, while a self-contained Android build keeps Gradle', async (t) => {

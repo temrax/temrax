@@ -29,33 +29,41 @@ function needsAndroidHost({ paths, read }: PresetProject, folder: string): boole
     return false;
   const pubspec = (read(prefix + 'pubspec.yaml') ?? '').replace(/#.*$/gmu, '');
   if (!isFlutter(pubspec) || !/^\s+plugin:\s+platforms:\s/mu.test(pubspec)) return false;
-  const tokens = tokenizeGradle(read(build) ?? '');
-  const unversioned = tokens.some(
-    (token, i) =>
-      token.kind === 'ident' &&
-      token.value === 'id' &&
-      tokens[i + 1]?.value === '(' &&
-      tokens[i + 2]?.kind === 'string' &&
-      tokens[i + 2]?.value === 'com.android.library' &&
-      tokens[i + 3]?.value === ')' &&
-      tokens[i + 4]?.value !== 'version' &&
-      !(tokens[i + 4]?.value === '.' && tokens[i + 5]?.value === 'version'),
+  if (androidLibrary(read(build) ?? '') !== 'unversioned') return false;
+  return !['settings.gradle.kts', 'settings.gradle'].some(
+    (file) =>
+      paths.includes(android + file) && androidLibrary(read(android + file) ?? '') === 'versioned',
   );
-  if (!unversioned) return false;
-  for (const file of ['settings.gradle.kts', 'settings.gradle']) {
-    if (!paths.includes(android + file)) continue;
-    const settings = tokenizeGradle(read(android + file) ?? '');
+}
+
+/** Look for a version on this plugin, not a repository list or a different plugin. */
+function androidLibrary(source: string): 'versioned' | 'unversioned' | null {
+  const tokens = tokenizeGradle(source);
+  const blocks: string[] = [];
+  for (const [i, token] of tokens.entries()) {
+    if (token.kind === 'punct' && token.value === '{') blocks.push(tokens[i - 1]?.value ?? '');
+    if (token.kind === 'punct' && token.value === '}') blocks.pop();
+    if (token.kind !== 'ident' || token.value !== 'id') continue;
     if (
-      settings.some(
-        (token, i) =>
-          token.kind === 'ident' &&
-          token.value === 'pluginManagement' &&
-          settings[i + 1]?.value === '{',
-      )
+      blocks.at(-1) !== 'plugins' ||
+      !(blocks.length === 1 || (blocks.length === 2 && blocks[0] === 'pluginManagement'))
     )
-      return false;
+      continue;
+    // Kotlin uses id("..."). Groovy settings also allow id '...'.
+    const call = tokens[i + 1]?.value === '(';
+    const name = tokens[i + (call ? 2 : 1)];
+    if (name?.kind !== 'string' || name.value !== 'com.android.library') continue;
+    let index = i + (call ? 4 : 2);
+    if (tokens[index]?.value === '.') index++;
+    const method = tokens[index++];
+    if (method?.kind !== 'ident' || method.value !== 'version') return 'unversioned';
+    if (tokens[index]?.value === '(') index++;
+    const version = tokens[index];
+    return version?.kind === 'ident' || (version?.kind === 'string' && version.value.trim() !== '')
+      ? 'versioned'
+      : 'unversioned';
   }
-  return true;
+  return null;
 }
 
 export function commands({ paths, read }: PresetProject): PresetAnswer {
