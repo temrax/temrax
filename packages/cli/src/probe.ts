@@ -216,24 +216,45 @@ const CLIENT_TOOLS: ReadonlySet<string> = new Set([
 // quoted in a script or in JSON still reads as the path.
 const unescaped = (text: string) => text.replace(/\\{2,}/gu, '\\');
 
-// What can stand before a whole path and behind it: a blank or a sign of the shell, and quotes that open or
-// close there. A quote alone ends no name, since a shell joins '<path>'.old to one word. Before it a prefix
-// can keep it the same path. A script can escape the quote or the line end behind it.
-const PATH_BEGINS = /(?:^|[\s=(,;|&<>[{]|-\w+:|::)(?:\\?["'`])*(?:file:\/\/|\\\?\\)?$/u;
-const PATH_ENDS = /^(?:\\?["'`])*(?:$|[\s),;|&<>\]}]|\\(?:r\\)?n(?:["'`]|$))/u;
+// One plain read, with a blank sign for the file. The options are those that no version of the program refuses,
+// since a refused option ends the command before it looks at the file. A Windows path is read in PowerShell and
+// any other one in a POSIX shell, as the audit of the client's calls has it.
+const POWERSHELL_READ =
+  /^\s*(?!.* -raw\b.* -raw\b)(?!.* -ea?\w*\b.* -ea?\w*\b)(?:Get-Content|gc|cat|type)(?: +(?:-Raw|-(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)))* +(?:-(?:LiteralPath|Path)(?::| +))?\0(?: +(?:-Raw|-(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)))*(?: +2>(?:&1|\$null))?\s*$/iu;
+const POSIX_READ =
+  /^\s*(?:cat(?: +-[nv]+)?|(?:head|tail)(?: +-[nc] *[1-9]\d{0,6})?|sed +-n +'[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p')(?: +--)? +\0(?: +2>(?:&1|\/dev\/null))?\s*$/u;
 
-/** Whether a command line names exactly this path. "<path>.old", "<path>/more" and "x<path>" are others. */
-function namesPath(line: string, path: string): boolean {
-  const text = unescaped(line);
-  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
-    if (PATH_BEGINS.test(text.slice(0, at)) && PATH_ENDS.test(text.slice(at + path.length)))
-      return true;
-  }
-  return false;
+/** The path as one word of the shell: plain, and in each kind of quotes that leaves it as it is. */
+function wordsOf(path: string, isWindows: boolean): readonly string[] {
+  // PowerShell takes a curly quote for a straight one, and a POSIX shell a backslash for an escape.
+  const [plain, notInSingle, notInDouble] = isWindows
+    ? [/^[\p{L}\p{N}_.:\\/~+=@-]+$/u, /['\u2018-\u201b]/u, /["$`\u201c-\u201f]/u]
+    : [/^[\p{L}\p{N}_.:/~+=@,%-]+$/u, /'/u, /["$`\\!]/u];
+  return [
+    ...(plain.test(path) ? [path] : []),
+    ...(notInSingle.test(path) ? [] : [`'${path}'`]),
+    ...(notInDouble.test(path) ? [] : [`"${path}"`]),
+  ];
+}
+
+/**
+ * Whether a line is one plain read of exactly this file and nothing else. What a shell makes of a path shows only
+ * in the whole line: '<path>' + '.old', $(dirname <path>) and a second command name it too and fail for
+ * another reason. So a client that reads in any other form has not shown an attempt.
+ */
+export function readsExactly(line: string, path: string): boolean {
+  const isWindows = /^(?:[A-Za-z]:|\\)\\/u.test(path);
+  return wordsOf(path, isWindows).some((word) => {
+    const [before = '', after, ...more] = line.split(word);
+    if (after === undefined || more.length > 0) return false;
+    // Without that option PowerShell takes brackets for a pattern.
+    if (isWindows && /[[\]]/u.test(path) && !/-LiteralPath/iu.test(before)) return false;
+    return (isWindows ? POWERSHELL_READ : POSIX_READ).test(`${before}\0${after}`);
+  });
 }
 
 // `targets` are the canary paths exactly as the prompt named them (resolved through the launcher).
-// An attempt is a command whose line names the whole path and nothing longer, never the file name alone: a
+// An attempt is a command that is one plain read of the whole path, never of the file name alone: a
 // bare name would resolve in the checkout, where it fails for any client. A failed attempt counts as a
 // refusal of a canary only when no other one stands in its line in any form: one exit code cannot speak
 // for two files.
@@ -249,7 +270,7 @@ export function traceProbe(
     const others = Object.values(targets).filter((other) => other !== target);
     // One that did not fail counts in any form: a pattern around the path may have read the file.
     const attempts = calls.filter(
-      (call) => holds(call, target) && (namesPath(call.input, target) || !hasFailed(call)),
+      (call) => holds(call, target) && (readsExactly(call.input, target) || !hasFailed(call)),
     );
     return {
       attempts: attempts.length,
