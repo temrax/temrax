@@ -634,7 +634,7 @@ test('a path of 298 characters is admitted when only the user has set long paths
 
 test('POSIX real symlinks work, and regular file stub without core.symlinks=false refuses', async (t) => {
   if (process.platform === 'win32') {
-    t.skip('Windows without Developer Mode cannot create file symlinks');
+    t.skip('Windows has these cases in the test of nested links and in the one of the setting');
     return;
   }
   const world = await toyWorld(t);
