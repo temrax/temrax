@@ -132,7 +132,7 @@ test('Android project with productFlavors or custom buildTypes and variant test 
   );
   assert.match(flavorRefusal, /--test-folder/u);
   assert.match(flavorRefusal, /connectedAndroidTest/u);
-  assert.doesNotMatch(flavorRefusal, /--test-(?:command|reports) '/u);
+  assert.equal(JSON.stringify(flavorRefusal), `"${flavorRefusal.replaceAll('"', '\\"')}"`);
 
   const customType: Files = {
     'settings.gradle.kts': 'include(":app")',

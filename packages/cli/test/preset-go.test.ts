@@ -9,16 +9,19 @@ import { commitAll, makeRepository, type Files } from './support/test-command.ts
 import { makeHost } from './support/world.ts';
 
 const goTest = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n';
-const setup = (...paths: string[]) =>
-  commands({
-    paths: paths.sort(),
+const setup = (...paths: string[]) => {
+  const sorted = paths.sort();
+  const modules = new Set(sorted.filter((path) => path === 'go.mod' || path.endsWith('/go.mod')));
+  return commands({
+    paths: sorted,
     read: (file) =>
       file.endsWith('_test.go')
         ? goTest
-        : file === 'go.work' || file === 'go.mod' || file.endsWith('/go.mod')
+        : file === 'go.work' || modules.has(file)
           ? ''
           : assert.fail(`unexpected read: ${file}`),
   });
+};
 const setupFiles = (files: Readonly<Record<string, string | null>>) =>
   commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
 const testArgs = ['test', '-json', '-count=1', '-run=.', '-skip=', '-short=false', './...'];
