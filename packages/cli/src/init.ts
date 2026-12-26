@@ -964,7 +964,7 @@ function unmatchedSuites(
   );
   if (!missing.length) return null;
   const names = missing.map(({ name, cwd }) => (cwd ? `${name} in "${cwd}"` : name));
-  return `No matching test command in the existing setup for ${names.join(', ')}. Check whether your commands run these tests. Add any missing commands to evidence.stack in temrax.config.json on the default branch.`;
+  return `No matching test command in the existing setup for ${names.join(', ')}. Check whether your commands run these tests. For custom commands, use schemaVersion 10 and set evidence.stack.adapter to "command" in temrax.config.json on the default branch. Include all test commands and reports. Keep the review rules and other settings.`;
 }
 
 /**
@@ -1353,7 +1353,7 @@ export async function init(argv: readonly string[], host: Host) {
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? 'To replace these defaults, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.' : 'Add all project test commands to evidence.stack in temrax.config.json on the default branch. Keep the review rules and all other settings.'}`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? 'To replace these defaults, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.' : 'Use schemaVersion 10 and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRun.map(notRunText),

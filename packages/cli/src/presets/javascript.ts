@@ -448,6 +448,18 @@ function suiteFlag(flag: string): string {
   return flag.startsWith('--test') ? flag.replaceAll('_', '-') : flag;
 }
 
+function restrictsBrowserSuite(args: readonly string[]): boolean {
+  return (
+    hasRunnerPositionals(args) ||
+    hasSuiteFilter(args) ||
+    args.some((arg) =>
+      /^--(?:project|shard|only-changed|last-failed|test-list|test-list-invert)$/u.test(
+        splitFlag(arg)[0],
+      ),
+    )
+  );
+}
+
 function hasSuiteFilter(args: readonly string[]): boolean {
   return args.some((arg) => SUITE_FILTER.test(suiteFlag(splitFlag(arg)[0])));
 }
@@ -2256,7 +2268,15 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       memberOnlyJest =
         !hasPlanned('jest', '.') && !rootHasJest && jestMembers.length > 0 && !rootSelectsScope;
       if (memberOnlyJest) {
-        jestProjects = jestMembers.filter((m) => !memberHasRunner(m, 'jest')).map((m) => m.folder);
+        // A filtered member script cannot stand in for the project's full suite.
+        jestProjects = jestMembers
+          .filter(
+            (member) =>
+              !memberOwnScripts
+                .get(member.folder)
+                ?.some((target) => target.runner === 'jest' && testSelection(target) === ''),
+          )
+          .map((member) => member.folder);
         if (jestProjects.length)
           planned.push({ runner: 'jest', scope: '.', projects: jestProjects });
       } else if (!hasPlanned('jest', '.')) {
@@ -2327,7 +2347,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     isRealTestScript(rootScripts['test:e2e']) && /\bplaywright\b/u.test(rootScripts['test:e2e']);
   const aliasRunsDefault = Object.entries(rootScripts).some(([key, value]) => {
     const alias = playwrightAlias(key, value);
-    if (!alias) return false;
+    if (!alias || restrictsBrowserSuite(alias.args)) return false;
     const config = configArgFrom(alias.args);
     return !rootPlaywrightConfig || !config || config === rootPlaywrightConfig;
   });
@@ -2346,6 +2366,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       parsed?.kind === 'runner' &&
       parsed.runner === 'playwright' &&
       !parsed.conflict &&
+      !restrictsBrowserSuite(parsed.args) &&
       (!rootPlaywrightConfig || !configArgFrom(parsed.args));
     planned.push(
       useE2eScript

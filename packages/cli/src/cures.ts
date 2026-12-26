@@ -8,7 +8,7 @@ import type { RedStep } from './red-steps.ts';
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit and run Temrax again.';
 const OWN_COMMAND =
-  'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
+  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 and the command adapter. Keep all review rules and other settings.';
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
