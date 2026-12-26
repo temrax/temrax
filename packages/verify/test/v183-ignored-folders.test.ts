@@ -76,7 +76,7 @@ test('a folder without a file is no change, at any depth and beside ignored file
   });
   const root = world.toy.repository;
   // As the generators of Spring and Gradle leave them, and beside a file that a rule matches.
-  const folders = ['toy/static', 'outer/inner', 'mix/empty', 'mix/a/b/c'];
+  const folders = ['flat', 'toy/static', 'outer/inner', 'mix/empty', 'mix/a/b/c'];
   for (const folder of folders) mkdirSync(join(root, folder), { recursive: true });
   writeFileSync(join(root, 'mix', 'a.pyc'), 'pyc');
   assert.equal(await workingTreeDifference(world.toy, world.head), null);
@@ -84,6 +84,7 @@ test('a folder without a file is no change, at any depth and beside ignored file
   // One file in the deepest folder, also a hidden one and one that only a list of the user ignores.
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
   for (const [folder, entry] of [
+    ['flat', 'flat/'],
     ['toy/static', 'toy/static/'],
     ['outer/inner', 'outer/'],
     ['mix/a/b/c', 'mix/'],
@@ -138,6 +139,65 @@ test('the folders of common tools pass with the rules that their projects bring,
   writeFileSync(join(root, 'notes.tmp'), '');
   appendFileSync(join(root, '.gitignore'), '*.tmp\n');
   assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
+});
+
+test('a parent with nothing but folders that the commit ignores whole is no change, an ordinary file beside them is', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\nvendor/bundle/\n' },
+  });
+  const root = world.toy.repository;
+  const named = () => untrackedAdditions(world.toy, world.head);
+  const admitted = async () => reasonOf(await admitPlan(world.admission()));
+  // As Husky and Bundler leave them: ignore files, a repository and links of their own.
+  const gem = 'vendor/bundle/ruby/3.4.0/gems/toy';
+  world.toy.write({
+    '.husky/_/.gitignore': '*',
+    '.husky/_/husky.sh': 'x\n',
+    [`${gem}/.gitignore`]: '*.log\n!kept.log\n',
+    [`${gem}/kept.log`]: 'x\n',
+    [`vendor/bundle/${'d/'.repeat(24)}deep.txt`]: 'x\n',
+  });
+  execFileSync(world.toy.git, ['init', '--quiet', join(root, gem)]);
+  symlinkSync(root, join(root, gem, 'way'), process.platform === 'win32' ? 'junction' : 'dir');
+  mkdirSync(join(root, 'vendor', 'cache'));
+  if (process.platform !== 'win32') execFileSync('mkfifo', [join(root, gem, 'pipe')]);
+  assert.equal(world.toy.run('status', '--porcelain'), '');
+  assert.deepEqual(await named(), []);
+  assert.equal(await admitted(), 'admitted');
+  // An ordinary file beside such a folder, an ignore file beside it, and a folder that only looks like it.
+  for (const [file, entry] of [
+    ['.husky/pre-commit', '.husky/'],
+    ['.husky/.gitignore', '.husky/'],
+    ['.husky/_a/.gitignore', '.husky/'],
+    ['vendor/notes.txt', 'vendor/'],
+    ['vendor/other/.git', 'vendor/'],
+  ] as const) {
+    world.toy.write({ [file]: '*\n' });
+    assert.deepEqual(await named(), [entry], file);
+    assert.equal(await admitted(), 'dirty_tree', file);
+    rmSync(join(root, file));
+    assert.deepEqual(await named(), [], file);
+  }
+  // With the ordinary file in the commit the parent is tracked, and nothing is left to name.
+  world.toy.write({ '.husky/pre-commit': 'x\n', 'vendor/notes.txt': 'x\n' });
+  world.toy.run('add', '--', '.husky/pre-commit', 'vendor/notes.txt');
+  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy parents');
+  assert.deepEqual(await untrackedAdditions(world.toy, world.toy.run('rev-parse', 'HEAD')), []);
+});
+
+test('a rule that no commit holds covers no parent, though it names the folder in it', async (t) => {
+  const world = await toyWorld(t);
+  const root = world.toy.repository;
+  world.toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
+  assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n.husky/_/\n');
+  assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
+  // A rule of the commit that a later one takes back covers nothing either.
+  const back = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\n!.husky/_/\n' },
+  });
+  back.toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
+  assert.deepEqual(await untrackedAdditions(back.toy, back.head), ['.husky/']);
 });
 
 test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {
@@ -342,6 +402,12 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('negated/a.pyc');
   write('own-flat/a.pyc');
   write('own-flat/.gitignore', '*\n');
+  // An ignore file further down counts, unless the commit ignores the folder that it lies in.
+  write('rule-below/a.pyc');
+  write('rule-below/sub/.gitignore', '*\n');
+  write('rule-below/sub/payload.txt');
+  write('rule-alone/sub/.gitignore', '*\n');
+  write('rule-alone/sub/a.pyc');
   write('own-rule/a.pyc');
   write('own-rule/sub/.gitignore', '*\n');
   write('own-rule/sub/payload.txt');
@@ -364,7 +430,8 @@ test('one listing names every folder that holds more than ignored files, and no 
   execFileSync(world.toy.git, ['init', '--quiet', join(root, 'own-git-real')]);
   const expected = [
     ...['dangling/', 'deep-file/', 'exclude-file/', 'link/', 'negated/'],
-    ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
+    ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'user-file/'],
+    ...['rule-below/', 'rule-alone/'],
   ];
   expected.push('toy/fresh/', 'link-alone/', 'own-flat/', 'own-git-capital/');
   expected.push('own-git-file/', 'own-git-real/');

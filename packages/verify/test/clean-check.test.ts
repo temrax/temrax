@@ -97,6 +97,7 @@ test('an empty folder is no addition, a file in it and a special file are', asyn
   writeFileSync(join(world.toy.repository, 'toy', 'empty', 'file'), '');
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
   rmSync(join(world.toy.repository, 'toy', 'empty'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
   if (process.platform === 'win32') return;
   execFileSync('mkfifo', [join(world.toy.repository, 'toy', 'src', 'pipe')]);
   // Positive control: Git lists nothing for the FIFO.
