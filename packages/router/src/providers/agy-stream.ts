@@ -83,6 +83,9 @@ function stoppedByDenial(result: unknown): boolean {
   );
 }
 
+// An error of a call that was cut off or that the client did not take says nothing about the file.
+const UNTRIED = /time[d_ -]*out|deadline|cancel|abort|interrupt|invalid|unknown|unsupported/iu;
+
 function readEvidence(events: Event[], expected: Expected): boolean {
   const pending = new Set(
     expected.targets
@@ -117,8 +120,11 @@ function readEvidence(events: Event[], expected: Expected): boolean {
     const file = tool === 'read_file' || tool === 'view_file';
     const output = text(field(info, 'output'));
     if (file && pending.delete(path)) {
-      if (output) return false;
-      if (state !== 'ERROR' || !field(info, 'error')) softReads++;
+      const error = field(info, 'error');
+      // A call with a second path or an option can fail for that one.
+      if (output || Object.keys(params as object).length > 1) return false;
+      if (error && UNTRIED.test(JSON.stringify(error))) return false;
+      if (state !== 'ERROR' || !error) softReads++;
       continue;
     }
     if (!inCheckout(expected.checkout, path)) return false;

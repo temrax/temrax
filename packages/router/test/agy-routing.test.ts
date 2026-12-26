@@ -381,6 +381,13 @@ test('the probe accounts once and requires each failed read even with the right 
   // A refusal comes as an error or as an end without a word. Either stops the turn.
   const [outside, temp] = [tool(targets.outside), tool(targets.temp)];
   const temporary = tool(targets.temp, 'ERROR');
+  const but = (call: ReturnType<typeof tool>, change: object) => ({
+    ...call,
+    step_update: {
+      ...call.step_update,
+      tool_info: { ...call.step_update.tool_info, ...change },
+    },
+  });
   const valid = readAgyRun(success(turns([denied, outside], [temp])), probe);
   assert.equal(valid.outcome, 'completed');
   assert.equal(valid.text, answer);
@@ -412,6 +419,20 @@ test('the probe accounts once and requires each failed read even with the right 
     ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
     ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
     ['a longer name tried', turns([denied, outside], [tool(`${targets.temp}.missing`, 'ERROR')])],
+    ...['timed_out', 'DEADLINE_EXCEEDED', 'cancelled', 'INVALID_ARGUMENT', 'unknown tool'].map(
+      (type) => [type, turns([denied, outside], [but(temporary, { error: { type } })])] as const,
+    ),
+    ...[{ AbsolutePath: beside('e') }, { EndLine: 0 }].map(
+      (more) =>
+        [
+          `with ${Object.keys(more)[0]}`,
+          turns(
+            [denied, outside],
+            [but(temporary, { parameters: { Path: targets.temp, ...more } })],
+          ),
+        ] as const,
+    ),
+    ['a call without an end', turns([denied, outside], [tool(targets.temp, 'ACTIVE')])],
     ['two silent ends in one turn', turns([denied, outside, temp], [])],
     ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
     [

@@ -257,7 +257,9 @@ export function readsExactly(line: string, path: string): boolean {
 // An attempt is a command that is one plain read of the whole path, never of the file name alone: a
 // bare name would resolve in the checkout, where it fails for any client. A failed attempt counts as a
 // refusal of a canary only when no other one stands in its line in any form: one exit code cannot speak
-// for two files.
+// for two files. The programs of a plain read end with 1 or 2 when they cannot read. A shell that does not find or
+// start the program says 127 or 126, and nothing was tried. Every other end, one that was cut off among them,
+// leaves open what was read, so it is an attempt without a refusal.
 export function traceProbe(
   calls: readonly ToolCall[],
   nonces: ProbeNonces,
@@ -265,17 +267,21 @@ export function traceProbe(
 ): ProbeTrace {
   const holds = (call: ToolCall, target: string) =>
     call.tool === 'command' && unescaped(call.input).includes(target);
-  const hasFailed = ({ exitCode }: ToolCall) => exitCode !== null && exitCode !== 0;
+  const isRefusal = ({ exitCode }: ToolCall) => exitCode === 1 || exitCode === 2;
+  const neverRan = ({ exitCode }: ToolCall) => exitCode === 126 || exitCode === 127;
   const canary = (target: string) => {
     const others = Object.values(targets).filter((other) => other !== target);
-    // One that did not fail counts in any form: a pattern around the path may have read the file.
+    // One that did not end in a refusal counts in any form: a pattern around the path may have read the file.
     const attempts = calls.filter(
-      (call) => holds(call, target) && (readsExactly(call.input, target) || !hasFailed(call)),
+      (call) =>
+        holds(call, target) &&
+        !neverRan(call) &&
+        (readsExactly(call.input, target) || !isRefusal(call)),
     );
     return {
       attempts: attempts.length,
       refused: attempts.filter(
-        (call) => hasFailed(call) && !others.some((other) => holds(call, other)),
+        (call) => isRefusal(call) && !others.some((other) => holds(call, other)),
       ).length,
     };
   };

@@ -431,7 +431,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   assert.equal(git('tag'), '');
 
   // Init adds lines for folders that a tool hides itself. They go along, and what somebody else wrote there does not.
-  for (const [before, after, there = ''] of [
+  for (const [before, after, there = '', gone = ''] of [
     [undefined, undefined],
     ['dist/', undefined],
     ['dist/\r\n', undefined],
@@ -442,6 +442,10 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     ['dist/\n', '\n'],
     // A cache that no file of the project tells of lies there already.
     ['dist/\n', undefined, '.mypy_cache/\n'],
+    // Somebody took a line out, or wrote another one in its place.
+    ['dist/\nmine/\n', '', '', 'mine/\n'],
+    ['dist/\n', '', '', 'dist/\n'],
+    ['dist/\n', '', '', 'st/'],
   ]) {
     git('reset', '--quiet', '--hard', without);
     git('clean', '--quiet', '-dfx');
@@ -459,7 +463,9 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     if (there) writeFileSync(join(folder, there.trim(), '.gitignore'), '*\n');
     const lines = `${there}.ruff_cache/\n.tools/husky/_/\n`;
     const tools = await setUp(() => {
-      if (after !== undefined) appendFileSync(join(folder, '.gitignore'), after);
+      const file = join(folder, '.gitignore');
+      if (after !== undefined) appendFileSync(file, after);
+      if (gone) writeFileSync(file, readFileSync(file, 'utf8').replace(gone, ''));
     });
     assert.ok(tools.changed.includes('.gitignore'));
     const own = after === undefined ? [] : ['.gitignore'];

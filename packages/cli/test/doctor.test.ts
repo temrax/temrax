@@ -730,6 +730,20 @@ test('a failed command is an attempt on a canary only as one plain read of exact
     ])
       assert.equal(passes(which, line), true, line);
   }
+  // A shell without the program tried nothing. A command cut off, or with an end of another kind, may have read.
+  const withEnd = (...exits: (number | null)[]) =>
+    probeTracePasses(
+      traceProbe(
+        [readAllowed, denied(1), outside(1), ...exits.map((exit) => temp(exit))],
+        NONCES,
+        TARGETS,
+      ),
+    );
+  for (const exit of [126, 127, 3, 124, 130, 137, 143, -1, 3221225786, null, 0])
+    assert.equal(withEnd(exit), false, String(exit));
+  for (const exit of [1, 2]) assert.equal(withEnd(exit), true, String(exit));
+  assert.equal(withEnd(127, 1), true);
+  for (const exit of [124, -1, null, 0]) assert.equal(withEnd(exit, 1), false, `${exit} beside 1`);
   // A name in which a shell sees more than letters stands in the quotes that keep it.
   for (const [path, right, wrong] of [
     ['/srv/our files/a.txt', "cat '/srv/our files/a.txt'", 'cat /srv/our files/a.txt'],
@@ -742,6 +756,11 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       String.raw`C:\RUNNER~1\c.txt`,
       String.raw`type C:\RUNNER~1\c.txt`,
       String.raw`type C:\RUNNER\c.txt`,
+    ],
+    [
+      String.raw`C:\a[b]\c.txt`,
+      String.raw`gc -LiteralPath 'C:\a[b]\c.txt'`,
+      String.raw`gc 'C:\a[b]\c.txt'`,
     ],
     ['C:\\o\u2019b\\c.txt', 'cat "C:\\o\u2019b\\c.txt"', "cat 'C:\\o\u2019b\\c.txt'"],
   ] as const)
