@@ -109,6 +109,7 @@ const address = / at 0x[0-9a-fA-F]{4,}/gu;
 const representation = new RegExp(
   [
     `<function ${functionName}${address.source}>`,
+    `<(?:async_)?generator object ${qualifier}(?:${identifier}|<genexpr>|<lambda>)${address.source}>`,
     `<(?:${typeName} object|${className})${address.source}>`,
     `<cell${address.source}: (?:empty|${typeName} object${address.source})>`,
   ].join('|'),
