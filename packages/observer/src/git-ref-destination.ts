@@ -54,6 +54,8 @@ const identity = {
 
 // A regular file cannot contain a reference-transaction hook, even on Windows.
 const noHooks = join(import.meta.filename, 'hooks');
+// Nor a graft file: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
 
 function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
@@ -66,6 +68,7 @@ function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',

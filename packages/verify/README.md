@@ -357,12 +357,12 @@ decides:
    except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
-   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, a truly empty
-   one included, is there that the `.gitignore` files in the working tree do not ignore (named
+   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder
+   is there that the `.gitignore` files in the working tree do not ignore (named
    against a fresh index read from the head's tree; an untracked folder counts as ignored when a rule
    in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
-   (never `.git/info/exclude` or a negated rule), and it holds no truly empty subfolder, no
-   `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
+   (never `.git/info/exclude` or a negated rule), one without any file included, since no commit can
+   hold it, and when it holds no `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
    23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere, on
    Windows no name that ends in a dot, and at most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
@@ -575,7 +575,8 @@ taken:
 - the step's input scope, with every tracked file and link within it by path, mode and object;
 - every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
   output or report, a stale report of an obligation that has not run yet), each by path with the
-  SHA-256 of its bytes and a link by its target, except the step's own outputs and report. A link
+  SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's own
+  outputs and report and an empty folder that only leads to them. A link
   among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
   (`inputs_unbound`).
 

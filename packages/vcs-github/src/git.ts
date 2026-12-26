@@ -1,7 +1,7 @@
 // The merge commit a platform pull request is judged at: the merge of its head onto the tip of the
 // target, computed in the local records repository and never pushed. The same base and head always
 // give the same commit: the message, the identity and the dates are fixed. Git runs from a full
-// path, without user or system configuration, hooks, a file-system monitor, replace objects, a
+// path, without user or system configuration, hooks, a file-system monitor, replace objects, grafts, a
 // commit-graph file, signing, lazy fetch or any transport. The merge reads no attributes outside
 // the two commits and fixed merge settings: a repository with local attributes or its own merge
 // drivers is refused, so its merge results depend on base and head alone.
@@ -33,6 +33,8 @@ const objectId = /^[0-9a-f]{40}$/u;
 const noHooks = join(fileURLToPath(import.meta.url), 'no-hooks');
 // An attributes file that can never exist, for the same reason.
 const noAttributes = join(fileURLToPath(import.meta.url), 'no-attributes');
+// And a graft file: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(fileURLToPath(import.meta.url), 'no-grafts');
 // The merge settings every merge uses, whatever the repository's configuration says.
 const mergeSettings = [
   'merge.renormalize=false',
@@ -63,6 +65,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',

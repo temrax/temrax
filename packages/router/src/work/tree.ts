@@ -85,10 +85,14 @@ export interface TreeResult {
   readonly findings: readonly string[];
 }
 
+// A graft file that can never exist: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
+
 export function workGitEnvironment(environment: Readonly<Record<string, string>>) {
   return withoutCurrentDirectoryExecutables({
     ...Object.fromEntries(Object.entries(environment).filter(([key]) => !/^GIT_/iu.test(key))),
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_TERMINAL_PROMPT: '0',
   });

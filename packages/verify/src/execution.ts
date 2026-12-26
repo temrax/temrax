@@ -413,6 +413,8 @@ function ignoreFileDigest(checkout: string, entry: string): string | null {
  * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
  * outputs and report: what a step writes as its result is not its input. A report taken over is put
  * back on disk from the store, so later steps find and bind what its original left there.
+ * An empty folder counts by its path, since a step can find it there, except one that only leads to the
+ * step's own outputs.
  * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
  * unbound). `entries` is the list of every untracked entry (`CommitIndex.untrackedEntries`) read
  * right before, with nothing written in between; the files themselves are read here.
@@ -459,9 +461,12 @@ function untrackedState(
         unbound = true;
       }
     } else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
-    else if (status.isDirectory())
-      for (const name of readdirSync(file).sort()) visit(path + '/' + name);
-    else items.push([path, 'special']);
+    else if (status.isDirectory()) {
+      const names = readdirSync(file).sort();
+      if (names.length === 0 && !own.some((mine) => mine.startsWith(path + '/')))
+        items.push([path, 'empty folder']);
+      for (const name of names) visit(path + '/' + name);
+    } else items.push([path, 'special']);
   };
   for (const entry of entries) visit(entry.replace(/\/$/u, ''));
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));

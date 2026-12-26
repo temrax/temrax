@@ -1,11 +1,12 @@
 // V1.83 addendum counter-tests: an untracked folder whose every file is ignored by committed
-// `.gitignore` rules (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as ignored, while truly
-// empty folders, folders with any unignored file/link, folders with an uncommitted `.gitignore`,
-// and folders holding special files stay `dirty_tree`.
+// `.gitignore` rules (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as ignored, and so does one
+// that holds no file at all (V1.195), while folders with any unignored file/link, folders with an
+// uncommitted `.gitignore`, and folders holding special files stay `dirty_tree`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -17,7 +18,13 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { commitIndex, isWorkingTreeClean, openedName, workingTreeDifference } from '../src/git.ts';
+import {
+  commitIndex,
+  isWorkingTreeClean,
+  openedName,
+  untrackedAdditions,
+  workingTreeDifference,
+} from '../src/git.ts';
 import { admitPlan, executePlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { ends, executionWorld } from './support/execution.ts';
@@ -63,31 +70,74 @@ test('an untracked folder holding only ignored files (including nested) is clean
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
 });
 
-test('truly empty folders (flat, nested, or sibling beside ignored files) remain dirty_tree', async (t) => {
+test('a folder without a file is no change, at any depth and beside ignored files; one file makes it one', async (t) => {
   const world = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
   });
   const root = world.toy.repository;
-
-  // Flat truly empty folder.
-  mkdirSync(join(root, 'truly-empty'));
-  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-  rmSync(join(root, 'truly-empty'), { recursive: true });
-
-  // Nested truly empty folder (`outer/inner/`).
-  mkdirSync(join(root, 'outer', 'inner'), { recursive: true });
-  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-  rmSync(join(root, 'outer'), { recursive: true });
-
-  // Sibling empty subfolder beside an ignored-only branch (`mix/has/a.pyc` + `mix/empty/`).
-  mkdirSync(join(root, 'mix', 'has'), { recursive: true });
-  writeFileSync(join(root, 'mix', 'has', 'a.pyc'), 'pyc');
-  mkdirSync(join(root, 'mix', 'empty'), { recursive: true });
-  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
-
-  // Removing the empty sibling lets the ignored-only branch pass cleanly.
-  rmSync(join(root, 'mix', 'empty'), { recursive: true });
+  // As the generators of Spring and Gradle leave them, and beside a file that a rule matches.
+  const folders = ['toy/static', 'outer/inner', 'mix/empty', 'mix/a/b/c'];
+  for (const folder of folders) mkdirSync(join(root, folder), { recursive: true });
+  writeFileSync(join(root, 'mix', 'a.pyc'), 'pyc');
+  assert.equal(await workingTreeDifference(world.toy, world.head), null);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  // One file in the deepest folder, also a hidden one and one that only a list of the user ignores.
+  appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  for (const [folder, entry] of [
+    ['toy/static', 'toy/static/'],
+    ['outer/inner', 'outer/'],
+    ['mix/a/b/c', 'mix/'],
+  ] as const)
+    for (const name of ['file', '.hidden', 'only.excl']) {
+      const file = join(root, folder, name);
+      writeFileSync(file, '');
+      assert.deepEqual(await untrackedAdditions(world.toy, world.head), [entry], name);
+      rmSync(file);
+      assert.deepEqual(await untrackedAdditions(world.toy, world.head), [], name);
+    }
+  // A link is something, wherever it leads, and so is a folder that nobody can read.
+  const outside = temporaryFolder(t, 'v195-outside');
+  const link = join(root, 'outer', 'inner', 'link');
+  symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
+  unlinkSync(link);
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    const closed = join(root, 'outer', 'inner');
+    chmodSync(closed, 0o000);
+    assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
+    chmodSync(closed, 0o755);
+  }
+  assert.deepEqual(await untrackedAdditions(world.toy, world.head), []);
+});
+
+test('the folders of common tools pass with the rules that their projects bring, and only with those', async (t) => {
+  // The lines as the generators write them: create-vite, Nx and Quarkus.
+  const rules =
+    '.vscode/*\n!.vscode/extensions.json\n.nx/cache\n.nx/workspace-data\n.quarkus/cli/\n';
+  const world = await toyWorld(t, { baseFiles: { '.gitignore': `toy-build-output/\n${rules}` } });
+  const root = world.toy.repository;
+  world.toy.write({
+    '.vscode/settings.json': '{}\n',
+    '.nx/cache/one/result.json': '{}\n',
+    '.nx/workspace-data/project-graph.json': '{}\n',
+    '.quarkus/cli/plugins/catalog.json': '{}\n',
+  });
+  mkdirSync(join(root, '.nx', 'cache', 'cloud'));
+  assert.equal(world.toy.run('status', '--porcelain'), '');
+  assert.deepEqual(await untrackedAdditions(world.toy, world.head), []);
+  // The file that the project wants in the commit, and a folder that hides itself.
+  world.toy.write({ '.vscode/extensions.json': '{}\n', '.husky/_/.gitignore': '*' });
+  assert.deepEqual([...(await untrackedAdditions(world.toy, world.head))].sort(), [
+    '.husky/',
+    '.vscode/',
+  ]);
+  rmSync(join(root, '.husky'), { recursive: true });
+  rmSync(join(root, '.vscode', 'extensions.json'));
+  assert.equal(await workingTreeDifference(world.toy, world.head), null);
+  // A rule that nobody has committed yet ignores nothing: the changed file is a change by itself.
+  writeFileSync(join(root, 'notes.tmp'), '');
+  appendFileSync(join(root, '.gitignore'), '*.tmp\n');
+  assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
 });
 
 test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {
@@ -265,8 +315,9 @@ test('one listing names every folder that holds more than ignored files, and no 
   const target = { repository: root, git: world.toy.git };
   assert.equal(await workingTreeDifference(target, world.head), null);
 
+  // Folders without a file are never listed, alone or beside ignored files.
   mkdirSync(join(root, 'empty', 'inner'), { recursive: true });
-  assert.equal(await workingTreeDifference(target, world.head), 'dirty_tree');
+  assert.equal(await workingTreeDifference(target, world.head), null);
   mkdirSync(join(root, 'empty-flat'));
   write('gap/a.pyc');
   mkdirSync(join(root, 'gap', 'inner'));
@@ -312,10 +363,10 @@ test('one listing names every folder that holds more than ignored files, and no 
   write('own-git-real/a.pyc');
   execFileSync(world.toy.git, ['init', '--quiet', join(root, 'own-git-real')]);
   const expected = [
-    ...['dangling/', 'deep-file/', 'empty/', 'exclude-file/', 'gap/', 'link/', 'negated/'],
+    ...['dangling/', 'deep-file/', 'exclude-file/', 'link/', 'negated/'],
     ...['own-capital/', 'own-git/', 'own-hidden/', 'own-hidden-git/', 'own-rule/', 'user-file/'],
   ];
-  expected.push('toy/fresh/', 'empty-flat/', 'link-alone/', 'own-flat/', 'own-git-capital/');
+  expected.push('toy/fresh/', 'link-alone/', 'own-flat/', 'own-git-capital/');
   expected.push('own-git-file/', 'own-git-real/');
   if (process.platform === 'win32') {
     // Windows opens `dotted` for this name, so Git finds nothing there and can answer for nothing.

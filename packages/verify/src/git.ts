@@ -559,7 +559,7 @@ export async function workingTreeDifference(
 /**
  * What lies beside the commit's tree and makes a checkout unclean: each untracked file and folder
  * that the `.gitignore` files of the working tree do not ignore. A folder that holds nothing
- * tracked is one entry ending in `/`, also an empty one, which `git status` does not show.
+ * tracked is one entry ending in `/`, as `CommitIndex.untrackedFiles` says.
  */
 export async function untrackedAdditions(
   target: GitRepository,
@@ -723,10 +723,11 @@ async function ignoredByCommit(
 }
 
 /**
- * Every file and link in an untracked folder, without following a link, or `null` when it holds what no
- * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long or so
- * deep that Git cannot answer for it, on Windows a name that ends in a dot, or a folder that lies
- * somewhere else. That Git lists nothing in a folder is no proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
+ * Every file and link in an untracked folder, without following a link, none when it holds nothing but
+ * folders, or `null` when it holds what no rule can cover: an own `.gitignore` or `.git`, a special
+ * file, a path so long or so deep that Git cannot answer for it, on Windows a name that ends in a dot,
+ * or a folder that lies somewhere else. That Git lists nothing in a folder is no proof: on Windows it
+ * walks through a junction and opens `x` for `x.`. So every one is looked into.
  */
 async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
   const found: string[] = [];
@@ -738,7 +739,6 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
     const folder = join(target.repository, ...parts);
     if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
-    if (entries.length === 0) return false;
     for (const child of entries) {
       if ((budget -= 1) < 0 || !isUtf8(child.name)) return false;
       const name = child.name.toString('utf8');
@@ -774,10 +774,9 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
 export interface CommitIndex {
   /**
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
-   * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
-   * tracked is one entry ending in `/`, including truly empty folders, while a folder in which a rule
-   * of the commit ignores every file and link (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as
-   * ignored.
+   * path as Git names it. With `folders`, a folder that holds nothing tracked is one entry ending in
+   * `/`, unless a rule of the commit ignores every file and link in it (e.g. `__pycache__/*.pyc` under
+   * `*.py[cod]`). So a folder without any file is never listed: no commit can hold one.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -842,11 +841,14 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
         if (own !== null) contents.set(entry, own);
       }
       if (contents.size === 0) return raw;
-      const index = await indexFile();
-      const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
-      const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
       const paths = [...contents.values()].flat();
-      const ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
+      let ignored: ReadonlySet<string> = new Set();
+      if (paths.length > 0) {
+        const index = await indexFile();
+        const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
+        const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
+        ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
+      }
       return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),

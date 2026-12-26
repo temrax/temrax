@@ -36,6 +36,24 @@ test("an ignored file that a step may read refuses the original; the step's own 
     assert.equal(reasonOf(changed, world, member), 'inputs_changed', member);
 });
 
+test('an empty folder counts for the original: made with it, it does not stand for a checkout without it', async (t) => {
+  const world = await executionWorld(t);
+  const folder = join(world.world.toy.repository, 'toy', 'static');
+  const again = async (number: number) => {
+    const run = executed(await executePlan(withReuse(world, allGreen, number)));
+    assert.equal(run.verdict, 'passed');
+    return run;
+  };
+  mkdirSync(folder);
+  await again(1);
+  const twin = await again(2);
+  assert.ok(twin.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
+  rmSync(folder, { recursive: true });
+  const without = await again(3);
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(without, world, member), 'inputs_changed', member);
+});
+
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {
   const groups = toyGroups().map((group) =>
     group.group === 'toy-build'
