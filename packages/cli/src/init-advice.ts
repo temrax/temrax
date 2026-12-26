@@ -100,6 +100,15 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   } catch {
     /* Fall through to remote check. */
   }
+  const status = runGit(host, root, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '--untracked-files=no',
+  ]);
+  if (status?.startsWith('# branch.oid (initial)'))
+    return 'Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "temrax init".';
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
     return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
@@ -116,7 +125,7 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
 export function baseBranchMessage(branch: string): string {
   return branch !== 'main'
     ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
+    : 'Local "main" differs from GitHub. Run "git fetch origin", then "git rev-list --left-right --count main...origin/main" (ahead, behind). If only behind, run "git pull --ff-only origin main". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.';
 }
 
 /** A clean status can hide files through personal rules that verification cannot rely on. */

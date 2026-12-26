@@ -16,6 +16,7 @@ import { shown } from './commands/answer.ts';
 export interface RedStep {
   readonly step: string;
   readonly failed: readonly string[];
+  readonly globalSetup?: true;
   /** The stored report with the messages of the failed tests. */
   readonly details?: string;
 }
@@ -24,15 +25,61 @@ export interface RedStep {
 const nameOf = (runner: string | null, { suites, classname, name }: JUnitCase) =>
   runner === 'node' ? [...suites, name].join(' > ') : classname ? `${classname} ${name}` : name;
 
-export function failedCases(runner: string | null, report: Uint8Array): readonly string[] {
+const records = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.filter((entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry))
+    : [];
+
+function playwrightFailures(report: Uint8Array): Pick<RedStep, 'failed' | 'globalSetup'> {
+  const document: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(report));
+  if (!document || typeof document !== 'object') return { failed: [] };
+  const failed: string[] = [];
+  function visit(suites: unknown, parents: readonly string[]) {
+    for (const { title, specs, suites: children } of records(suites)) {
+      const path = typeof title === 'string' && title ? [...parents, title] : parents;
+      for (const spec of records(specs)) {
+        if (typeof spec.title !== 'string' || !spec.title.trim()) continue;
+        const file = typeof spec.file === 'string' ? spec.file : '';
+        const names = file && path[0] !== file ? [file, ...path] : path;
+        for (const { status, projectName } of records(spec.tests)) {
+          // The last attempt can fail as expected, or pass unexpectedly.
+          if (status !== 'unexpected') continue;
+          const prefix =
+            typeof projectName === 'string' && projectName ? '[' + projectName + '] ' : '';
+          failed.push(prefix + [...names, spec.title].join(' › '));
+        }
+      }
+      visit(children, path);
+    }
+  }
+  if ('suites' in document) visit(document.suites, []);
+  const setup =
+    'errors' in document &&
+    records(document.errors).some(({ message, stack }) =>
+      [message, stack].some(
+        (text) => typeof text === 'string' && /\bglobal[ ._-]?setup\b/iu.test(text),
+      ),
+    );
+  return setup ? { failed, globalSetup: true } : { failed };
+}
+
+export function reportedFailures(
+  runner: string | null,
+  report: Uint8Array,
+): Pick<RedStep, 'failed' | 'globalSetup'> {
   try {
-    return readJUnit(report)
+    if (runner === 'playwright') return playwrightFailures(report);
+    const failed = readJUnit(report)
       .cases.filter(({ outcome }) => outcome === 'failed' || outcome === 'errored')
       .map((entry) => nameOf(runner, entry));
+    return { failed };
   } catch {
-    // Playwright writes JSON; its file is named all the same.
-    return [];
+    return { failed: [] };
   }
+}
+
+export function failedCases(runner: string | null, report: Uint8Array): readonly string[] {
+  return reportedFailures(runner, report).failed;
 }
 
 /** What the stored report of one attempt says. */
@@ -49,8 +96,13 @@ async function redStep(
     const digest = parseVerifyRecord(text, 'step-record').receipt?.report ?? null;
     const report = digest === null ? null : await store.get(digest);
     if (digest === null || report === null) return none;
-    const failed = shown(failedCases(runner, report));
-    return { step: label, failed, details: join(evidence, digest.slice(0, 2), digest) };
+    const result = reportedFailures(runner, report);
+    return {
+      step: label,
+      ...result,
+      failed: shown(result.failed),
+      details: join(evidence, digest.slice(0, 2), digest),
+    };
   } catch {
     return none;
   }
