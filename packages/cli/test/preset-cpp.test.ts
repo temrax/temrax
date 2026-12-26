@@ -1333,3 +1333,39 @@ test('V1.159: cmake_dependent_option with compound top-level condition enables t
     { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option YAML_CPP_FUZZ_TESTS off' },
   ]);
 });
+
+test('V1.175: Conan refusal includes --build=missing and deciding off-by-default CMake test options', () => {
+  const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
+  // Valid counterpart without off-by-default test options: keeps --build=missing and no extra -D.
+  const plainConan = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(plainConan, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(plainConan), [
+    ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
+  ]);
+
+  // OpenFX shape: Conan recipe plus tests gated behind an off-by-default option in a subdirectory.
+  const openfxShape: Files = {
+    'CMakeLists.txt': `${TOP}enable_testing()\nadd_subdirectory(contrib/colour)\n`,
+    'contrib/colour/CMakeLists.txt': [
+      'option(OFX_BUILD_COLOUR_TESTS "Build colour tests" OFF)',
+      'if(OFX_BUILD_COLOUR_TESTS)',
+      '  add_test(NAME colour_convert COMMAND colour_test)',
+      'endif()',
+    ].join('\n'),
+    'conanfile.py': [
+      'from conan import ConanFile',
+      'class OpenFX(ConanFile):',
+      '    def requirements(self):',
+      '        self.requires("expat/2.7.1")',
+    ].join('\n'),
+  };
+  const openfxRefusal = refusalOf(openfxShape);
+  assert.match(openfxRefusal, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(openfxRefusal), [
+    [
+      'ctest',
+      ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release', '-DOFX_BUILD_COLOUR_TESTS=ON'),
+      ...END,
+    ],
+  ]);
+});
