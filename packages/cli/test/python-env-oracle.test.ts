@@ -951,16 +951,27 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
   );
   assert.ok(readFileSync(explicitLog, 'utf8').includes(explicitPy));
 
-  // Red cases: missing VIRTUAL_ENV/TEMRAX_PYTHON and in-checkout .venv refuse BEFORE listing/execution
-  // with missing_python naming python3 -m venv and --python, disclosing zero host paths.
+  // Red cases: missing VIRTUAL_ENV/TEMRAX_PYTHON refuses with missing_python naming --python,
+  // and an unignored in-checkout .venv refuses specifically with python_env_unignored, both
+  // before listing/execution and disclosing zero host paths.
   const redWorld = verifyWorld(t, pythonConfig, pythonFiles);
   const localVenv = join(redWorld.repository, '.venv');
   const localBin = join(localVenv, 'bin');
   mkdirSync(localBin, { recursive: true });
   writeFileSync(join(localBin, 'python'), '#!/bin/sh\nexit 99\n', { mode: 0o755 });
-  for (const [label, envPatch] of [
-    ['no VIRTUAL_ENV or TEMRAX_PYTHON', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined }],
-    ['in-checkout VIRTUAL_ENV', { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv }],
+  for (const [label, envPatch, expectedRefusal, expectedMessage] of [
+    [
+      'no VIRTUAL_ENV or TEMRAX_PYTHON',
+      { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: undefined },
+      'missing_python',
+      /python3? -m venv.*--python/u,
+    ],
+    [
+      'in-checkout unignored VIRTUAL_ENV',
+      { TEMRAX_PYTHON: undefined, VIRTUAL_ENV: localVenv },
+      'python_env_unignored',
+      /committed \.gitignore/u,
+    ],
   ] as const) {
     assert.equal(
       await run(['verify', 'run', ...redWorld.shared()], {
@@ -971,9 +982,8 @@ test('V1.159: verify run resolves activated VIRTUAL_ENV via shared environmentPy
       label,
     );
     const answer = redWorld.line();
-    assert.equal(answer.refusal, 'missing_python', label);
-    assert.match(answer.message, /python3 -m venv/u, label);
-    assert.match(answer.message, /--python/u, label);
+    assert.equal(answer.refusal, expectedRefusal, label);
+    assert.match(answer.message, expectedMessage, label);
     assert.equal(String(answer.message).includes(redWorld.repository), false, label);
   }
 

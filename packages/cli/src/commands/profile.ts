@@ -17,7 +17,11 @@ import {
 import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
-import { resolvePythonEnvironment } from '../python-env.ts';
+import {
+  isLinkedWorktree,
+  resolveOptionalPythonEnvironment,
+  resolvePythonEnvironment,
+} from '../python-env.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
 import { commandTool } from './adapter.ts';
 import { below, moduleOf, RUN_FOLDER } from './patterns.ts';
@@ -165,18 +169,46 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
     let file: string | null;
     let boundFiles: readonly string[] = [];
     if (pythonTool !== null) {
-      const checked = resolvePythonEnvironment(candidate, host.environment, host.platform, {
+      const checked = resolveOptionalPythonEnvironment(candidate, host.environment, host.platform, {
         allowFlagHint: false,
         allowConda: true,
         cwd,
         head,
         toolName: pythonTool,
       });
-      start = checked.executable;
-      file = realpathSync.native(checked.executable);
-      boundFiles = checked.files;
-      if (checked.projectEnvironment !== undefined) {
-        pythonEnvironments.add(checked.projectEnvironment);
+      if (checked !== null) {
+        start = checked.executable;
+        file = realpathSync.native(checked.executable);
+        boundFiles = checked.files;
+        if (checked.projectEnvironment !== undefined) {
+          pythonEnvironments.add(checked.projectEnvironment);
+        }
+      } else if (isLinkedWorktree(candidate, host.platform)) {
+        // A second worktree without an environment gets a clear missing_python refusal instead of
+        // silently falling back to the system Python on PATH.
+        resolvePythonEnvironment(candidate, host.environment, host.platform, {
+          allowFlagHint: false,
+          allowConda: true,
+          cwd,
+          head,
+          toolName: pythonTool,
+        });
+        throw new Error('unreachable');
+      } else {
+        const program = programOnPath(
+          host.platform,
+          environment['PATH'],
+          tool,
+          candidate.repository,
+        );
+        if (program === null)
+          throw new PlanStopped('tool_missing', {
+            command: name,
+            tool,
+            hint: cures.notOnPath(tool),
+          });
+        start = program.found;
+        file = program.file;
       }
     } else {
       const program = tool.startsWith('./')

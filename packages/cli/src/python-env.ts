@@ -598,6 +598,23 @@ export function resolveOptionalPythonEnvironment(
   return null;
 }
 
+/** Whether `candidate` is a linked Git worktree (distinct from the repository's main checkout). */
+export function isLinkedWorktree(
+  candidate: GitRepository,
+  platform: string = process.platform,
+): boolean {
+  const out = runGitQuery(candidate, [
+    'rev-parse',
+    '--path-format=absolute',
+    '--git-dir',
+    '--git-common-dir',
+  ]);
+  if (out === null) return false;
+  const [gitDir, commonDir] = out.trim().split(/\r?\n/u);
+  if (!gitDir || !commonDir) return false;
+  return normalizePath(resolve(gitDir), platform) !== normalizePath(resolve(commonDir), platform);
+}
+
 /**
  * Resolves the Python environment for `candidate`: external `TEMRAX_PYTHON`, external `VIRTUAL_ENV`,
  * external `CONDA_PREFIX` (when allowed), or a validated untracked gitignored in-project virtual
