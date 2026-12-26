@@ -5,6 +5,7 @@ import type { TestCommandConfig } from '@temrax/schema/config';
 import { cmakeSetupNotes } from './cpp.ts';
 import { dotnetSetupNotes } from './dotnet.ts';
 import { environmentSetupNotes } from './environment-notes.ts';
+import { goSetupNotes } from './go.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetProject } from './types.ts';
@@ -2399,6 +2400,7 @@ export function javascriptExternalNote(
   lines.push(...environmentSetupNotes(configured, paths, read));
   lines.push(...javaSetupNotes(configured, paths, read));
   lines.push(...dotnetSetupNotes(configured));
+  lines.push(...goSetupNotes(configured, paths, read));
   lines.push(...cmakeSetupNotes(configured, paths));
   return lines.length > 0 ? lines.join('\n') : null;
 }
