@@ -497,7 +497,6 @@ export default defineConfig((configEnv) => ({
   assert.equal(ok.commands.length, 1);
   assert.equal(ok.commands[0]!.tool, 'npm');
   assert.deepEqual(ok.commands[0]!.args, [
-    '--silent',
     'run',
     'test',
     '--',
