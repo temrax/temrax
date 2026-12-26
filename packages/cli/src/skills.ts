@@ -1,7 +1,8 @@
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec = `# SPEC: from raw input to milestones
 
-The order is the text or file given with this command. Work in a separate worktree and branch.
+The order is the text or file given with this command. Work in a worktree beside the project folder
+and on its own branch, as SHIP in \`AGENTS.md\` says.
 Plan only: change nothing outside \`docs/plan/\`, build nothing, and start neither DEFINE nor SHIP.
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SPEC section still asks
 for a list of packages, this file wins.
@@ -93,11 +94,11 @@ A milestone nobody wants any more keeps its ID and gets the line \`- Dropped: <r
 
 const define = `# DEFINE: from a milestone to packages, from a package to its acceptance
 
-The order is a milestone ID, a package ID or a clear request. Work in a separate worktree and
-branch. DEFINE ends before building. Look at the open pull requests first. If your order already
-has a draft that nobody is building, continue there. If somebody is building it, stop and say so.
-If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\` has no Temrax
-section, stop and name \`temrax init\`.
+The order is a milestone ID, a package ID or a clear request. Work in a worktree beside the project
+folder and on its own branch, as SHIP in \`AGENTS.md\` says. DEFINE ends before building. Look at
+the open pull requests first. If your order already has a draft that nobody is building, continue
+there. If somebody is building it, stop and say so. If two drafts claim the same package, the
+earlier one keeps it. If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`.
 
 First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
 a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
