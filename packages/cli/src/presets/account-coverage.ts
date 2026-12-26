@@ -33,11 +33,15 @@ export interface AccountNotRun {
   readonly reason: string;
 }
 
-export interface PhpUnitConfigInfo {
-  readonly configPath: string;
+interface PhpUnitSuite {
   readonly directories: readonly string[];
   readonly files: readonly string[];
   readonly excludes: readonly string[];
+}
+
+export interface PhpUnitConfigInfo {
+  readonly configPath: string;
+  readonly suites: readonly PhpUnitSuite[];
   readonly excludedGroups: readonly string[];
 }
 
@@ -2465,12 +2469,12 @@ export function parsePhpUnitConfig(
   const xml = raw.replace(/<!--[\s\S]*?-->/gu, '');
   const configDir = posix.dirname(configPath);
 
-  const directories: string[] = [];
-  const files: string[] = [];
-  const excludes: string[] = [];
-
+  const suites: PhpUnitSuite[] = [];
   for (const suiteMatch of xml.matchAll(/<testsuite\b[^>]*>([\s\S]*?)<\/testsuite>/giu)) {
     const body = suiteMatch[1]!;
+    const directories: string[] = [];
+    const files: string[] = [];
+    const excludes: string[] = [];
     for (const dirMatch of body.matchAll(/<directory\b[^>]*>([^<]+)<\/directory>/giu)) {
       const resolved = joinRelative(configDir, dirMatch[1]!.trim());
       if (resolved !== null && !directories.includes(resolved)) directories.push(resolved);
@@ -2483,6 +2487,7 @@ export function parsePhpUnitConfig(
       const resolved = joinRelative(configDir, exMatch[1]!.trim());
       if (resolved !== null && !excludes.includes(resolved)) excludes.push(resolved);
     }
+    if (directories.length > 0 || files.length > 0) suites.push({ directories, files, excludes });
   }
 
   const excludedGroups: string[] = [];
@@ -2497,7 +2502,7 @@ export function parsePhpUnitConfig(
     }
   }
 
-  return { configPath, directories, files, excludes, excludedGroups };
+  return { configPath, suites, excludedGroups };
 }
 
 function phpPatternMatchesDir(pattern: string, fileDir: string): boolean {
@@ -2526,15 +2531,14 @@ export function phpCommandCoversFile(
 
   const configPath = phpCommandConfigPath(command, ctx);
   const config = configPath !== null ? ctx.phpUnitConfig(configPath) : null;
-  if (config !== null && (config.directories.length > 0 || config.files.length > 0)) {
-    const included =
-      config.files.some((f) => f === filePath) ||
-      config.directories.some((dirPat) => phpPatternMatchesDir(dirPat, fileDir));
-    if (!included) return false;
-    const excluded = config.excludes.some(
-      (ex) => ex === filePath || phpPatternMatchesDir(ex, fileDir),
-    );
-    return !excluded;
+  if (config !== null && config.suites.length > 0) {
+    return config.suites.some(({ directories, files, excludes }) => {
+      const included =
+        files.includes(filePath) || directories.some((dir) => phpPatternMatchesDir(dir, fileDir));
+      return (
+        included && !excludes.some((ex) => ex === filePath || phpPatternMatchesDir(ex, fileDir))
+      );
+    });
   }
 
   const args = command.args ?? [];

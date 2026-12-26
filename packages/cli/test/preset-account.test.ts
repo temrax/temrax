@@ -1266,6 +1266,24 @@ test('V1.148 Cause C: JS target dir, Playwright testDir, Jest config, node --tes
   );
 });
 
+test('PHPUnit exclusions apply only to their own suite', () => {
+  const unit =
+    '<testsuite name="unit"><directory>tests</directory><exclude>tests/Feature</exclude></testsuite>';
+  const feature = '<testsuite name="feature"><directory>tests/Feature</directory></testsuite>';
+  const single = '<testsuite name="one"><file>tests/Feature/ApiTest.php</file></testsuite>';
+  const omitted = (suites: string) =>
+    pureAccount({
+      'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+      'phpunit.xml': `<phpunit><testsuites>${suites}</testsuites></phpunit>`,
+      'tests/Unit/CartTest.php': '<?php class CartTest {}',
+      'tests/Feature/ApiTest.php': '<?php class ApiTest {}',
+      'tests/Feature/Slow/LiveTest.php': '<?php class LiveTest {}',
+    }).notRun.map(({ file }) => file);
+
+  assert.deepEqual(omitted(unit + feature), []);
+  assert.deepEqual(omitted(single + unit), ['tests/Feature/Slow/LiveTest.php']);
+});
+
 test('V1.148 Cause D, E, F: .github explicit tests, nested test-folder package.json, XcodeGen project.yml, PHPUnit excluded groups, and PowerShell test scripts (with quiet twins)', () => {
   // Cause D: explicit test files under .github/ are named even with root Vitest, while
   // .github/workflows/, .github/fixtures/, and explicit `node --test .github/...` stay quiet.
