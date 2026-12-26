@@ -86,7 +86,11 @@ import { reportArguments, verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
-import { checkedPythonEnvironment, environmentPython } from './python-env.ts';
+import {
+  checkedPythonEnvironment,
+  resolveOptionalPythonEnvironment,
+  resolvePythonEnvironment,
+} from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { redSteps, retriedSteps, timeWasUp, unmatchedPytestCase } from './red-steps.ts';
@@ -1035,22 +1039,29 @@ async function profileOf(
   readonly configuration: Awaited<ReturnType<typeof checkedBase>>;
   readonly profile: Profile;
   readonly profileDigest: string;
+  readonly pythonEnvironment: string | null;
 }> {
   const candidate = { repository: request.repository, git: request.git };
   const configuration = await checkedBase(candidate, request.base);
   if (commandsOf(configuration.settings.stack).length === 0) {
     if (configuration.settings.stack.adapter === 'python') {
       const tools = new Map(given.profile.tools);
-      if (
-        !tools.has('python') &&
-        (host.environment.TEMRAX_PYTHON !== undefined || host.environment.VIRTUAL_ENV !== undefined)
-      ) {
-        const checked = environmentPython(request.repository, host.environment, host.platform);
-        tools.set('python', {
-          executable: checked.executable,
-          args: [],
-          ...(checked.files.length > 0 ? { files: checked.files } : {}),
-        });
+      let pythonEnvironment: string | null = null;
+      if (!tools.has('python')) {
+        const checked = resolveOptionalPythonEnvironment(
+          candidate,
+          host.environment,
+          host.platform,
+          { allowFlagHint: true },
+        );
+        if (checked !== null) {
+          tools.set('python', {
+            executable: checked.executable,
+            args: [],
+            ...(checked.files.length > 0 ? { files: checked.files } : {}),
+          });
+          pythonEnvironment = checked.projectEnvironment ?? null;
+        }
       }
       const environment = { ...given.profile.environment, PYTHONDONTWRITEBYTECODE: '1' };
       const profile = { ...given.profile, environment, tools };
@@ -1058,11 +1069,12 @@ async function profileOf(
         configuration,
         profile,
         profileDigest: environmentProfileDigest(profile.environment, profile.tools),
+        pythonEnvironment,
       };
     }
-    return { configuration, ...given };
+    return { configuration, ...given, pythonEnvironment: null };
   }
-  const profile = await commandProfile({
+  const commandResult = await commandProfile({
     host,
     candidate,
     configuration,
@@ -1070,10 +1082,18 @@ async function profileOf(
     tools: given.profile.tools,
     state: places.root,
   });
+  const profile: Profile = {
+    environment: commandResult.environment,
+    tools: commandResult.tools,
+  };
   return {
     configuration,
     profile,
     profileDigest: environmentProfileDigest(profile.environment, profile.tools),
+    pythonEnvironment:
+      commandResult.pythonEnvironments && commandResult.pythonEnvironments.length > 0
+        ? commandResult.pythonEnvironments.join(', ')
+        : null,
   };
 }
 
@@ -1173,6 +1193,7 @@ async function operateIn(
   const candidate = { repository: request.repository, git: request.git };
 
   let profileDigest: string;
+  let pythonEnvironment: string | null = null;
   let planned: PlannedChange;
   let inventory: Awaited<ReturnType<typeof countInventory>>;
   let count: CaseCount;
@@ -1192,7 +1213,7 @@ async function operateIn(
     for (const folder of [places.evidence, places.journal, places.results])
       mkdirSync(folder, { recursive: true });
     const own = await profileOf(host, request, { profile, profileDigest }, places);
-    ({ profile, profileDigest } = own);
+    ({ profile, profileDigest, pythonEnvironment } = own);
     planned = await planCandidate({
       configuration: own.configuration,
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
@@ -1295,7 +1316,7 @@ async function operateIn(
       planned.basePlan.steps.some((step) => step.command.tool === 'python') &&
       !profile.tools.has('python')
     )
-      environmentPython(candidate.repository, host.environment, host.platform);
+      resolvePythonEnvironment(candidate, host.environment, host.platform, { allowFlagHint: true });
     try {
       inventory = await countInventory(host, planned, profile, places, {
         exact: request.known !== null || request.refresh !== null,
@@ -1335,6 +1356,7 @@ async function operateIn(
             plan: view,
             inventory: cases,
             scaffold: recordDigest(scaffold),
+            ...(pythonEnvironment ? { pythonEnvironment } : {}),
           }),
         );
         return EXIT.passed;
@@ -1475,6 +1497,7 @@ async function operateIn(
         ...(await causeView(verification, planned, places, bound.report, commands)),
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
+        ...(pythonEnvironment ? { pythonEnvironment } : {}),
         ...(bound.report.length === 0 ? {} : { launchers: bound.report }),
         ...(window === null
           ? {}

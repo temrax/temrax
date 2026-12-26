@@ -177,7 +177,7 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
   const host = { ...world.host, environment: { VIRTUAL_ENV: venv } };
   assert.equal(pythonProgram(host, world.work), link);
 
-  // An in-checkout .venv symlink pointing to the same external base interpreter is refused.
+  // An unignored in-checkout .venv symlink pointing to the external base interpreter is refused specifically.
   const localVenv = join(world.work, '.venv');
   const localBin = join(localVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
   mkdirSync(localBin, { recursive: true });
@@ -186,7 +186,7 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
   writeFileSync(join(localVenv, 'pyvenv.cfg'), `home = ${baseDir}\n`);
   assert.throws(
     () => pythonProgram({ ...host, environment: { VIRTUAL_ENV: localVenv } }, world.work),
-    { code: 'missing_python' },
+    { code: 'python_env_unignored' },
   );
 
   // An external venv whose pyvenv.cfg home points into the checkout is refused before execution with zero path disclosure.
@@ -255,7 +255,10 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
         error instanceof Error &&
         'code' in error &&
         error.code === 'missing_python' &&
-        /python3 -m venv/u.test(error.message) &&
+        (process.platform === 'win32' ? /python -m venv/u : /python3 -m venv/u).test(
+          error.message,
+        ) &&
+        !/--python/u.test(error.message) &&
         !/venv --copies|regular interpreter file/iu.test(error.message) &&
         !error.message.includes(sentinel) &&
         !error.message.includes(world.work),
