@@ -23,6 +23,7 @@ import {
 } from '../presets/index.ts';
 import { gitExecutable } from '../settings.ts';
 import { commandWords } from './command-line.ts';
+import { MAXIMUM_COMMANDS } from './limits.ts';
 import { below, RUN_FOLDER } from './patterns.ts';
 import { commandsOf, settingsProblem } from './settings.ts';
 
@@ -34,7 +35,7 @@ export const COMMAND_OPTIONS = {
   '--test-environment': 'list',
 } as const satisfies OptionSpec;
 
-export const MAXIMUM_COMMANDS = 64;
+export { MAXIMUM_COMMANDS };
 const MAXIMUM_TEXT = 1024 * 1024;
 const HOW =
   'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".';
@@ -477,7 +478,7 @@ export function recognizedCommands(
         technology: project.preset.title,
         folder: project.folder,
         file: markerFileOf(project, paths),
-        reason: `could not be configured automatically: ${answer.replace(/\.$/u, '')}`,
+        reason: `could not be configured automatically: ${answer}`,
       });
     }
     for (const { folder, file } of markerlessPython) {
