@@ -1,5 +1,5 @@
 // Cures for V1.124 findings:
-// 1. No part of the matched line (including table row IDs) ever appears in any note, refusal, or CLI output.
+// 1. No part of the matched line (including table row IDs) ever appears in any generated note, refusal, or blocked CLI output.
 // 4. Blocking QA reports (`owner_needed`, `blocked`) are never auto-corrected into `finished`.
 // 5. Unusable `state_missing` answers are checked against configured patterns before display.
 import assert from 'node:assert/strict';
@@ -29,7 +29,7 @@ async function viewWith(secretPatterns: readonly string[] = []): Promise<ReviewV
   });
 }
 
-test('whatever the pattern, no part of the matched line stands in the note, refusal, or CLI output', async () => {
+test('whatever the pattern, no part of the matched line stands in generated notes or refusal messages', async () => {
   const url = ['https', '//user:pw9x7q@host.invalid/x'].join(':');
   const diffHeader = ['diff', '--git a/x b/x'].join(' ');
   const cases: readonly {
@@ -38,8 +38,8 @@ test('whatever the pattern, no part of the matched line stands in the note, refu
     body: string;
     forbidden: readonly string[];
   }[] = [
-    // Five pattern classes in one table: greedy span across cells, full-line anchor, multi-pattern
-    // overlap, lookbehind from cell 1, and clean-cell secret/diff controls.
+    // Five pattern classes in one table: greedy span across cells, whole-line match from column 0,
+    // multi-pattern overlap, lookbehind from cell 1, and clean-cell secret/diff controls.
     {
       label: 'greedy configured pattern spanning cell 1 and suffix',
       patterns: ['Q[0-9]{4}.*END'],
@@ -47,8 +47,8 @@ test('whatever the pattern, no part of the matched line stands in the note, refu
       forbidden: ['Q1234', 'Q5678', 'END'],
     },
     {
-      label: 'full-line anchored configured pattern',
-      patterns: [String.raw`^.*END \|$`],
+      label: 'whole-line configured pattern from column 0',
+      patterns: [String.raw`[^\n]*END [|]`],
       body: '| Q1234 | Q5678 END |',
       forbidden: ['Q1234', 'Q5678', 'END'],
     },
@@ -96,22 +96,34 @@ test('whatever the pattern, no part of the matched line stands in the note, refu
       forbidden: ['Q1234', 'clean'],
     },
     {
-      label: 'cell 1 plus second cell',
+      label: 'cell 1 plus second cell (single pair)',
+      patterns: [String.raw`Q[0-9]{4}\s*\|\s*clean`],
+      body: '| Q1234 | clean |',
+      forbidden: ['Q1234', 'clean'],
+    },
+    {
+      label: 'cell 1 plus second cell (repeated pair)',
       patterns: [String.raw`Q[0-9]{4}\s*\|\s*clean`],
       body: '| Q1234 | clean | Q5678 | clean |',
       forbidden: ['Q1234', 'Q5678', 'clean'],
     },
     {
-      label: 'fixed URL-with-password recognizer in table row',
+      label: 'fixed URL-with-password recognizer in second cell',
       patterns: [],
       body: `| B14c | open ${url} |`,
-      forbidden: ['B14c', 'pw9x7q', url],
+      forbidden: ['B14c', 'open', 'pw9x7q', url],
+    },
+    {
+      label: 'fixed URL-with-password recognizer in third cell',
+      patterns: [],
+      body: `| B14c | clean | open ${url} |`,
+      forbidden: ['B14c', 'clean', 'open', 'pw9x7q', url],
     },
     {
       label: 'raw diff header in table row',
       patterns: [],
       body: `| B14d | ${diffHeader} |`,
-      forbidden: ['B14d', diffHeader],
+      forbidden: ['B14d', diffHeader, '--git', 'a/x', 'b/x'],
     },
   ];
   for (const item of cases) {
@@ -119,6 +131,10 @@ test('whatever the pattern, no part of the matched line stands in the note, refu
     const caught = placedObjection(review, item.body);
     assert.notEqual(caught, null, item.label);
     assert.equal(caught!.place, 'line 1', `${item.label}: ${caught!.place}`);
+    const tokens = new Set([
+      ...item.forbidden,
+      ...item.body.split(/\s+/u).filter((part) => part !== '' && part !== '|' && part !== 'diff'),
+    ]);
     const messages = [
       correctionNote(caught!),
       planRefusal(caught!),
@@ -130,22 +146,22 @@ test('whatever the pattern, no part of the matched line stands in the note, refu
     for (const msg of messages) {
       assert.match(msg, /\bline 1\b/u, `${item.label}: expected line 1 in ${msg}`);
       assert.doesNotMatch(msg, /\brow\b/iu, `${item.label}: unexpected row in ${msg}`);
-      for (const token of item.forbidden)
+      for (const token of tokens)
         assert.ok(!msg.includes(token), `${item.label} leaked ${token}: ${msg}`);
     }
   }
 });
 
 test(
-  'CLI qa correction note, refusal message, and serialized output never repeat any part of the line',
+  'CLI qa correction note, refusal message, and blocked JSON output never repeat any part of the line',
   compiledToyOptions(),
   async (t) => {
     const none = undefined;
-    // All five pattern classes through real `temrax qa`; bracket classes keep `temrax.config.json`
-    // itself from self-redacting while matching the exact same strings.
+    // All five configured pattern classes through real `temrax qa`; bracket classes keep
+    // `temrax.config.json` itself from self-redacting while matching the exact same strings.
     const patternSets: readonly (readonly string[])[] = [
       ['Q[0-9]{4}.*END'],
-      [String.raw`^.*END \|$`],
+      [String.raw`[^\n]*END [|]`],
       [String.raw`Q123[4].*\|`, 'Q567[8] END'],
       [String.raw`(?<=Q123[4] \| )Q567[8] END`],
       ['Q567[8] END'],
@@ -219,6 +235,8 @@ test(
     const { exit, line } = await w.invoke('qa');
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(w.calls().length, 2);
+    assert.ok(!w.calls()[1]!.input.includes(diffHeader));
+    assert.ok(!JSON.stringify(line).includes(diffHeader));
     assert.deepEqual(
       (await w.records()).map((r) => r.state),
       ['finished'],

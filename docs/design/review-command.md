@@ -212,16 +212,17 @@ nothing. A failed job after binding records `blocked` and can be retried.
 A finished plan can be included in later review requests, so `temrax qa` asks the router's
 rule for a request about the plan before recording it: a diff header or secret-like content,
 also an invented example. A finished plan with such text is not recorded. The QA role is told
-once which line (or `several lines together` for a multiline match) held what kind of
-text, never the text, and plans again in a separate correction job that rereads the same base
-view under the same role and release rules. If that plan is caught as well, the command ends
-with `plan_refused`, stores no QA role result or plan (while keeping both planning job
-records), and advises running `temrax qa` again. The plan is asked alone and between the fixed
-lines that stand around it in a request: its heading, and the scope or the heading of another
-role's plan after it. A review request that is refused for the same rule names the source that
-holds the text: the prompt file, the QA plan of a role (retaining every role's heading in order
-even when a role has no current plan), or a part that Temrax writes itself, for which no new
-plan is asked.
+once where the match stood — `line <N>`, `several lines together`, or
+`its first or last lines together with the fixed lines around a plan in a review request` — and
+what kind of text it held, never any text from the line, and plans again in a separate correction
+job that rereads the same base view under the same role and release rules. If that plan is caught
+as well, that role ends with `plan_refused`, stores no QA role result or plan (while keeping both
+planning job records), and advises running `temrax qa` again. The plan is asked alone and between
+the fixed lines that stand around it in a request: its heading, and the scope or the heading of
+another role's plan after it. A review request that is refused for the same rule checks sources in
+order — the prompt file first, then each role's plan alone, then each plan where it meets its
+surrounding fixed lines (retaining every role's heading in order even when a role has no current
+plan) — and otherwise names a part that Temrax writes itself, for which no new plan is asked.
 
 On covered changes the selected review provider receives a matching report, checked
 by digest, only if its review release includes the base side and permits every file

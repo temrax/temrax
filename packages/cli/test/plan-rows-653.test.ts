@@ -1234,7 +1234,7 @@ test(
       assert.equal(recs.length, 1);
       assert.equal(recs[0]!.binding.assignment.round, 1);
       assert.equal(await readStoredReport(w, recs[0]!), secondPlan);
-      // Reject first plan's marker across ALL refs/objects.
+      // Reject first plan's marker across every named ref.
       for (const ref of w.local('for-each-ref', '--format=%(refname)').trim().split(/\r?\n/u)) {
         if (!ref) continue;
         assert.ok(!w.local('show', ref).includes('FIRST-PLAN-REJECTED-MARKER'), ref);

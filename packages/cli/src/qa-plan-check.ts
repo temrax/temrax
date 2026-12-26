@@ -1,6 +1,6 @@
-// A QA plan is part of every review request of its pull request, so a plan the router would refuse
-// to send is never recorded. The router answers whether it would (`requestObjection`); this module
-// only words the answer. No text here ever repeats what matched.
+// A covered review request can include a pull request's finished QA plans, so a plan the router
+// would refuse to send is never recorded. The router answers whether it would (`requestObjection`);
+// this module only words the answer. No text here ever repeats what matched.
 import { requestObjection, type RequestObjection, type ReviewView } from '@temrax/router';
 
 /** An objection to a text, with the place in words a person can find. */
