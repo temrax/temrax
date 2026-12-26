@@ -147,6 +147,14 @@ const DEFAULT_TEST_DIR = 'src/test/java';
 const sourceCode = (raw: string) =>
   raw.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu, ' ');
 
+function compiledClasses(source: string, path: string): string[] {
+  const prefix = /^\s*package\s+([\w.]+)/mu.exec(source)?.[1]?.replaceAll('.', '/') ?? '';
+  const classes = [...source.matchAll(/\bclass\s+(\w+)\b/gu)].map((match) => match[1]!);
+  return (classes.length ? classes : [posix.parse(path).name]).map((name) =>
+    posix.join(prefix, name + '.class'),
+  );
+}
+
 // Maven filters compiled classes, whose names need not match their Kotlin source files.
 function integrationClasses(project: PresetProject, path: string): readonly string[] {
   const raw = project.read(path) ?? '';
@@ -238,11 +246,13 @@ function selectsClass(config: string, name: string, plugin: Plugin): boolean {
   )
     return false;
   return includes === undefined
-    ? plugin === 'failsafe' || tychoTestFile.test(name)
+    ? plugin === 'failsafe'
+      ? failsafeName.test(name)
+      : tychoTestFile.test(name)
     : blocks(includes, 'include').some(matches);
 }
 
-function integrationSelector(poms: readonly Pom[]) {
+function classSelector(poms: readonly Pom[]) {
   const active = poms.map((pom) => ({ ...pom, text: pom.text + pom.defaultProfiles }));
   const surefire = testExecutions(active, 'surefire');
   const failsafe = testExecutions(active, 'failsafe');
@@ -598,24 +608,49 @@ export function mavenAnalysis(
       surefire: switchedOff(poms, 'surefire'),
       failsafe: switchedOff(poms, 'failsafe'),
     };
+    let runnerOf: ((name: string) => Plugin | null) | undefined;
     if (reasons.surefire === null && unitFiles.length > 0) {
-      coveredModules.add(folder);
-      coveredUnitTestFiles += unitFiles.length;
+      const filtered = poms.some(({ text, defaultProfiles }) =>
+        /<(?:includes|excludes|includesFile|excludesFile|suiteXmlFiles)>/u.test(
+          text + defaultProfiles,
+        ),
+      );
+      const selected = filtered
+        ? unitFiles.filter((path) => {
+            runnerOf ??= classSelector(poms);
+            let found = false;
+            for (const cls of compiledClasses(sourceCode(project.read(path) ?? ''), path)) {
+              const name = cls.slice(0, -6) + '.java';
+              if (!tychoTestFile.test(name)) continue;
+              const runner = runnerOf(name);
+              if (runner === 'surefire') found = true;
+              else if (runner === 'failsafe') integrationRunners.add(runner);
+              else
+                notRun.push({
+                  folder,
+                  file: poms[0]?.file ?? 'pom.xml',
+                  reason: `shows no execution for ${posix.basename(name, '.java')} — check the Surefire filters`,
+                });
+            }
+            return found;
+          })
+        : unitFiles;
+      if (selected.length) coveredModules.add(folder);
+      coveredUnitTestFiles += selected.length;
       if (customDir !== undefined) {
         const prefix = folder === '.' ? `${customDir}/` : `${folder}/${customDir}/`;
-        if (unitFiles.some((path) => path.startsWith(prefix))) customTestDirs.add(customDir);
-        if (unitFiles.some((path) => path.startsWith(prefix) && path.endsWith('.kt')))
+        if (selected.some((path) => path.startsWith(prefix))) customTestDirs.add(customDir);
+        if (selected.some((path) => path.startsWith(prefix) && path.endsWith('.kt')))
           customKotlinDirs.add(customDir);
       }
     }
-    let runnerOf: ((name: string) => Plugin | null) | undefined;
     const declared = poms.some(({ text }) =>
       text.includes(`<artifactId>${PLUGINS.failsafe}</artifactId>`),
     );
     for (const path of files) {
       const classes = integrationClasses(project, path);
       if (classes.length > 0) {
-        runnerOf ??= integrationSelector(poms);
+        runnerOf ??= classSelector(poms);
         for (const name of classes) {
           const runner = runnerOf(name);
           if (runner) integrationRunners.add(runner);
@@ -758,9 +793,26 @@ export function excludedTagTests(
     const text = project.read(path) ?? '';
     if (!text.includes('Tag') || !testSign.test(sourceCode(text))) continue;
     const tags = junitTags(text);
-    for (const { folder, file, tag } of matching) {
+    for (const { folder, file, tag, alternatives } of matching) {
       const known = tag !== null && tags.has(tag);
       if (!tags.size || (!known && tag !== null && !tags.has(null))) continue;
+      if (
+        alternatives.length &&
+        compiledClasses(sourceCode(text), path).every((cls) =>
+          alternatives.some((rules) => {
+            const includes = rules.filter((rule) => !rule.exclude);
+            return (
+              !rules.some(
+                ({ exclude, pattern }) =>
+                  exclude && (pattern === null || posix.matchesGlob(cls, pattern)),
+              ) &&
+              (!includes.length ||
+                includes.some(({ pattern }) => pattern !== null && posix.matchesGlob(cls, pattern)))
+            );
+          }),
+        )
+      )
+        continue;
       missing.push({
         folder,
         file,

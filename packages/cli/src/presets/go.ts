@@ -311,6 +311,7 @@ function fallbackEmbedTags(
 }
 
 interface ExcludedSuite {
+  readonly tags: readonly string[];
   readonly folder: string;
   readonly file: string;
   readonly moduleFolder: string;
@@ -334,7 +335,8 @@ function suiteAdvice(suite: ExcludedSuite, defaults: readonly (string | null)[])
   const { moduleFolder, root, kind } = suite;
   const why = `is left out because the folder is named ${kind}`;
   const change = moduleFolder === '.' ? [] : ['-C', moduleFolder];
-  const extra = goOption([...change, 'test', '-json', `./${root}/...`]);
+  const tags = suite.tags.length ? ['-tags', suite.tags.join(',')] : [];
+  const extra = goOption([...change, 'test', '-json', ...tags, `./${root}/...`]);
   if (extra === null || defaults.includes(null))
     return `${why}. To include ${JSON.stringify(suite.folder)}, name all project test commands and use go-json reports on stdout for Go.`;
   return `${why}. To include it, keep all other project commands and use these Go options together \`${[extra, ...defaults].join(' ')}\``;
@@ -447,7 +449,11 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     const unitRelFiles: string[] = [];
     const excludedSuitesByRoot = new Map<
       string,
-      { readonly kind: 'e2e' | 'integration' | 'bench'; readonly files: string[] }
+      {
+        readonly kind: 'e2e' | 'integration' | 'bench';
+        readonly files: string[];
+        needsTags: boolean;
+      }
     >();
     const notRun: ExcludedSuite[] = [];
     const customTags = new Map<string, TagFolders>();
@@ -480,7 +486,13 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       }
       const suite = excludedSuiteRootOf(rel);
       if (suite !== null) {
-        const entry = excludedSuitesByRoot.get(suite.root) ?? { kind: suite.kind, files: [] };
+        const entry = excludedSuitesByRoot.get(suite.root) ?? {
+          kind: suite.kind,
+          files: [],
+          needsTags: false,
+        };
+        if (tags.length && requiredCustomTag(constraint, new Set()) !== null)
+          entry.needsTags = true;
         entry.files.push(file);
         excludedSuitesByRoot.set(suite.root, entry);
       } else {
@@ -494,14 +506,15 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     );
     if (unitRelFiles.length > 0 && excludedCount > 0 && unitRelFiles.length >= excludedCount) {
       const excludedRoots = new Set(excludedSuitesByRoot.keys());
-      for (const [suiteRoot, { kind, files: list }] of [...excludedSuitesByRoot.entries()].sort(
-        ([a], [b]) => a.localeCompare(b),
-      )) {
+      for (const [suiteRoot, { kind, files: list, needsTags }] of [
+        ...excludedSuitesByRoot.entries(),
+      ].sort(([a], [b]) => a.localeCompare(b))) {
         notRun.push({
           folder: posix.join(folder, suiteRoot),
           file: list[0]!,
           moduleFolder: folder,
           root: suiteRoot,
+          tags: needsTags ? tags : [],
           kind,
         });
       }

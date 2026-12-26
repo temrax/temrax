@@ -44,7 +44,16 @@ interface TagFilter {
   readonly exclude: boolean;
 }
 
-export type ExcludedTag = Pick<TagFilter, 'file' | 'tag'> & { readonly folder: string };
+interface ClassFilter {
+  readonly task: string | null;
+  readonly exclude: boolean;
+  readonly pattern: string | null;
+}
+
+type TagOmission = TagFilter & { readonly alternatives: readonly ClassFilter[][] };
+export type ExcludedTag = Pick<TagOmission, 'file' | 'tag' | 'alternatives'> & {
+  readonly folder: string;
+};
 
 export type GradleReportAnalysis =
   | {
@@ -534,12 +543,17 @@ function appliedGradleScripts(
   return results;
 }
 
-function tagFilters(body: string, file: string, task: string | null): TagFilter[] {
-  if (!body.includes('Tags')) return [];
+function tagFilters(
+  body: string,
+  file: string,
+  task: string | null,
+  classes: ClassFilter[],
+): TagFilter[] {
+  if (!/include|exclude/u.test(body)) return [];
   const filters: TagFilter[] = [];
   const tokens = tokenizeGradle(body);
   for (const [index, token] of tokens.entries()) {
-    if (token.kind !== 'ident' || !/^(?:exclude|include)Tags$/u.test(token.value)) continue;
+    if (token.kind !== 'ident' || !/^(?:exclude|include)(?:Tags)?$/u.test(token.value)) continue;
     let next = index + 1;
     const call = tokens[next]?.value === '(';
     if (call) next++;
@@ -553,12 +567,19 @@ function tagFilters(body: string, file: string, task: string | null): TagFilter[
         !arg.dynamic &&
         !/[!&|()]/u.test(arg.value) &&
         (!call || after === ',' || after === ')');
-      filters.push({
-        file,
-        task,
-        tag: literal ? arg.value : null,
-        exclude: token.value === 'excludeTags',
-      });
+      if (!token.value.endsWith('Tags')) {
+        classes.push({
+          task,
+          exclude: token.value === 'exclude',
+          pattern: literal ? arg.value : null,
+        });
+      } else
+        filters.push({
+          file,
+          task,
+          tag: literal ? arg.value : null,
+          exclude: token.value === 'excludeTags',
+        });
       if (after !== ',') break;
     }
   }
@@ -576,10 +597,11 @@ function inspectModuleBuild(
 ): {
   readonly tasks: ReadonlyMap<string, TaskReportConfig>;
   readonly wiredExtraTasks: ReadonlySet<string>;
-  readonly excludedTags: readonly TagFilter[];
+  readonly excludedTags: readonly TagOmission[];
 } {
   const tasks = new Map<string, TaskReportConfig>();
   const filters: TagFilter[] = [];
+  const classes: ClassFilter[] = [];
   const ensure = (name: string, file: string, unsplittable: boolean): TaskReportConfig => {
     const existing = tasks.get(name);
     if (existing) {
@@ -620,7 +642,7 @@ function inspectModuleBuild(
       /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*(?:configureEach|all))?\s*\{/gu,
     )) {
       withTypeConfig.file = file;
-      filters.push(...tagFilters(block.body, file, null));
+      filters.push(...tagFilters(block.body, file, null, classes));
       applyTaskBlockSettings(block.body, withTypeConfig, null);
     }
 
@@ -636,7 +658,7 @@ function inspectModuleBuild(
       for (const block of findBlocks(text, pattern)) {
         const name = block.match[1]!;
         const entry = ensure(name, file, inShared(block.start));
-        filters.push(...tagFilters(block.body, file, name));
+        filters.push(...tagFilters(block.body, file, name, classes));
         applyTaskBlockSettings(block.body, entry, name);
       }
     }
@@ -658,7 +680,7 @@ function inspectModuleBuild(
     for (const pattern of testConfigs) {
       for (const block of findBlocks(text, pattern)) {
         const entry = ensure('test', file, false);
-        filters.push(...tagFilters(block.body, file, 'test'));
+        filters.push(...tagFilters(block.body, file, 'test', classes));
         applyTaskBlockSettings(block.body, entry, 'test');
       }
     }
@@ -686,7 +708,7 @@ function inspectModuleBuild(
           'gu',
         ),
       )) {
-        filters.push(...tagFilters(block.body, file, name));
+        filters.push(...tagFilters(block.body, file, name, classes));
         applyTaskBlockSettings(block.body, entry, name);
         if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
       }
@@ -772,15 +794,21 @@ function inspectModuleBuild(
     filters.some(
       (rule) => rule.exclude && rule.tag === tag && (rule.task === null || rule.task === task),
     );
-  const covered = new Set(
-    filters.flatMap(({ task, tag, exclude }) =>
-      !exclude && task && tag && wiredExtraTasks.has(task) && !excludedBy(task, tag) ? [tag] : [],
-    ),
-  );
-  const excludedTags = filters.filter(
-    ({ task, tag, exclude }) =>
-      exclude && (task === null || task === 'test') && (tag === null || !covered.has(tag)),
-  );
+  const excludedTags = filters
+    .filter(({ task, exclude }) => exclude && (task === null || task === 'test'))
+    .map((rule) => ({
+      ...rule,
+      alternatives: filters.flatMap(({ task, tag, exclude }) =>
+        !exclude &&
+        task &&
+        tag &&
+        tag === rule.tag &&
+        wiredExtraTasks.has(task) &&
+        !excludedBy(task, tag)
+          ? [classes.filter((filter) => filter.task === null || filter.task === task)]
+          : [],
+      ),
+    }));
   return { tasks, wiredExtraTasks, excludedTags };
 }
 

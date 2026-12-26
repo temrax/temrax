@@ -387,3 +387,39 @@ test('Gradle: a further test folder is named until the build adds it to check', 
   const helpers = { 'api/src/testFixtures/java/FakeTest.java': it };
   assert.deepEqual(notRun({ ...gradle, ...helpers }), []);
 });
+
+test('Maven reports the unit class missed by an integration-only Surefire selection', () => {
+  const missing = (more: string) =>
+    notRun({
+      'pom.xml': root(
+        build(
+          plugin(
+            'surefire',
+            config('<includes><include>**/*IT.java</include>' + more + '</includes>'),
+          ),
+        ),
+      ),
+      'src/test/java/shop/CartTest.java': 'package shop; class CartTest { @Test void works() {} }',
+      'src/test/java/shop/CartIT.java': 'package shop; class CartIT { @Test void works() {} }',
+    });
+  assert.deepEqual(missing('<include>**/*Test.java</include>'), []);
+  assert.match(missing('')[0]?.[2] ?? '', /CartTest.*Surefire/u);
+});
+
+test('A wired Gradle task must select both the tag and its class', () => {
+  const missing = (excluded: string) =>
+    notRun({
+      'settings.gradle': '',
+      'src/test/java/shop/CartTest.java':
+        'package shop; @Tag("integration") class CartTest { @Test void works() {} }',
+      'build.gradle.kts': [
+        'tasks.test { useJUnitPlatform { excludeTags("integration") } }',
+        'tasks.register<Test>("slowTest") { useJUnitPlatform { includeTags("integration") }; exclude("' +
+          excluded +
+          '") }',
+        'check.dependsOn("slowTest")',
+      ].join('\n'),
+    });
+  assert.deepEqual(missing('**/OtherTest.class'), []);
+  assert.match(missing('**/CartTest.class')[0]?.[2] ?? '', /integration.*excludeTags/u);
+});

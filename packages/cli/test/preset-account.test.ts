@@ -1281,6 +1281,11 @@ test('PHPUnit exclusions apply only to their own suite', () => {
     }).notRun.map(({ file }) => file);
 
   assert.deepEqual(omitted(unit + feature), []);
+  for (const filter of ['suffix="ApiTest.php"', "prefix='Api'"]) {
+    assert.deepEqual(omitted(unit + feature.replace('<directory>', '<directory ' + filter + '>')), [
+      'tests/Feature/Slow/LiveTest.php',
+    ]);
+  }
   assert.deepEqual(omitted(single + unit), ['tests/Feature/Slow/LiveTest.php']);
 });
 

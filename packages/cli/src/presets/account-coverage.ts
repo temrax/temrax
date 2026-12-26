@@ -33,8 +33,14 @@ export interface AccountNotRun {
   readonly reason: string;
 }
 
+interface PhpUnitDirectory {
+  readonly path: string;
+  readonly prefix: string;
+  readonly suffix: string;
+}
+
 interface PhpUnitSuite {
-  readonly directories: readonly string[];
+  readonly directories: readonly PhpUnitDirectory[];
   readonly files: readonly string[];
   readonly excludes: readonly string[];
 }
@@ -2472,12 +2478,16 @@ export function parsePhpUnitConfig(
   const suites: PhpUnitSuite[] = [];
   for (const suiteMatch of xml.matchAll(/<testsuite\b[^>]*>([\s\S]*?)<\/testsuite>/giu)) {
     const body = suiteMatch[1]!;
-    const directories: string[] = [];
+    const directories: PhpUnitDirectory[] = [];
     const files: string[] = [];
     const excludes: string[] = [];
-    for (const dirMatch of body.matchAll(/<directory\b[^>]*>([^<]+)<\/directory>/giu)) {
-      const resolved = joinRelative(configDir, dirMatch[1]!.trim());
-      if (resolved !== null && !directories.includes(resolved)) directories.push(resolved);
+    for (const dirMatch of body.matchAll(/<directory\b([^>]*)>([^<]+)<\/directory>/giu)) {
+      const path = joinRelative(configDir, dirMatch[2]!.trim());
+      if (path === null) continue;
+      const attributes = dirMatch[1]!;
+      const prefix = /\bprefix\s*=\s*(["'])(.*?)\1/u.exec(attributes)?.[2] ?? '';
+      const suffix = /\bsuffix\s*=\s*(["'])(.*?)\1/u.exec(attributes)?.[2] ?? '';
+      directories.push({ path, prefix, suffix });
     }
     for (const fileMatch of body.matchAll(/<file\b[^>]*>([^<]+)<\/file>/giu)) {
       const resolved = joinRelative(configDir, fileMatch[1]!.trim());
@@ -2532,9 +2542,14 @@ export function phpCommandCoversFile(
   const configPath = phpCommandConfigPath(command, ctx);
   const config = configPath !== null ? ctx.phpUnitConfig(configPath) : null;
   if (config !== null && config.suites.length > 0) {
+    const name = posix.basename(filePath);
     return config.suites.some(({ directories, files, excludes }) => {
       const included =
-        files.includes(filePath) || directories.some((dir) => phpPatternMatchesDir(dir, fileDir));
+        files.includes(filePath) ||
+        directories.some(
+          ({ path, prefix, suffix }) =>
+            name.startsWith(prefix) && name.endsWith(suffix) && phpPatternMatchesDir(path, fileDir),
+        );
       return (
         included && !excludes.some((ex) => ex === filePath || phpPatternMatchesDir(ex, fileDir))
       );

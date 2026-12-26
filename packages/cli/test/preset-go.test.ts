@@ -684,3 +684,19 @@ test('V1.192 services: Go preset forwards DOCKER_HOST only when a tested module 
   if (typeof excludedSub === 'string') assert.fail(excludedSub);
   assert.ok(!excludedSub.environment.includes('DOCKER_HOST'));
 });
+
+test('Go carries the embed fallback into advice for a suite requiring it', () => {
+  const advice = (guard: string) => {
+    const result = setupFiles({
+      'go.mod': 'module example.com/app\n',
+      'web/embed.go': '//go:build !noweb\n\npackage web\n//go:embed dist\nvar assets embed.FS\n',
+      'web/stub.go': '//go:build noweb\n\npackage web\n',
+      'pkg/unit_test.go': 'package pkg\nfunc TestUnit(t *testing.T) {}\n',
+      'test/e2e/app_test.go': guard + 'package e2e\nfunc TestApp(t *testing.T) {}\n',
+    });
+    if (typeof result === 'string') assert.fail(result);
+    return result.notRun?.find(({ folder }) => folder === 'test/e2e')?.reason ?? '';
+  };
+  assert.ok(advice('').includes('go test -json ./test/e2e/...'));
+  assert.ok(advice('//go:build noweb\n\n').includes('go test -json -tags noweb ./test/e2e/...'));
+});
