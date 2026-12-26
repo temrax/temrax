@@ -234,6 +234,26 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
   for (const [files, places] of [
     [{ 'settings.gradle.kts': '', 'app/build.gradle.kts': kotlin }, ['.kotlin']],
     [{ 'build.gradle': "plugins { id 'org.jetbrains.kotlin.android' }\n" }, ['.kotlin']],
+    [{ 'build.gradle': 'plugins { id ("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'build.gradle': 'plugins { id "io.quarkus" version "${quarkusPluginVersion}" }\n' },
+      ['.quarkus'],
+    ],
+    [
+      {
+        'build.gradle':
+          'plugins {\n  id "org.jetbrains.kotlin.jvm" version "2.1.0"\n' +
+          '  id "org.springframework.boot" version "${springBootVersion}"\n}\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { kotlin("jvm") version "${property("kotlinVersion")}" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [{ 'settings.gradle': 'pluginManagement { plugins { id "io.quarkus" } }\n' }, ['.quarkus']],
     [
       {
         'android/settings.gradle': '',
@@ -244,6 +264,22 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
     [{ 'pom.xml': '<artifactId>quarkus-maven-plugin</artifactId>\n' }, ['.quarkus']],
     [{ 'buildSrc/build.gradle.kts': 'plugins {\n  `kotlin-dsl`\n}\n' }, ['buildSrc/.kotlin']],
     [{ 'build.gradle': "apply plugin: 'kotlin-android'\n" }, ['.kotlin']],
+    [{ 'build.gradle.kts': 'apply(plugin = "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'apply { plugin("io.quarkus") }\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'plugins.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'pluginManager.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply(plugin: "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply { plugin "io.quarkus" }\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'project.plugins.apply "io.quarkus"\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'classpath(kotlin("gradle-plugin"))\n' }, ['.kotlin']],
+    [
+      { 'build.gradle.kts': 'classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion"\n' },
+      ['.kotlin'],
+    ],
     [
       { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0"\n' },
       ['.kotlin'],
@@ -253,7 +289,41 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
       ['.quarkus'],
     ],
     [{ 'libs.versions.toml': '[plugins]\nq = "io.quarkus:3.1" # used\n' }, ['.quarkus']],
+    [
+      {
+        'libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1"\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
     [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version.ref = "kotlin" }\n' },
+      [],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version = "kotlin" }\n' }, []],
+    [{ 'build.gradle': 'plugins { id "org.jetbrains.kotlin.${target}" }\n' }, []],
+    [{ 'build.gradle': 'pluginManager.apply("org.jetbrains.kotlin." + target)\n' }, []],
+    [{ 'build.gradle': 'plugins { /* id "io.quarkus" */ java }\n' }, []],
+    [{ 'build.gradle': `println 'plugins { id "io.quarkus" }'\n` }, []],
+    [{ 'settings.gradle.kts': 'plugins { configure { id("io.quarkus") } }\n' }, []],
+    [
+      { 'build.gradle.kts': 'compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin-api:2.1")\n' },
+      [],
+    ],
     // The plugin for Maven leaves nothing, and neither does a comment.
     [
       {
