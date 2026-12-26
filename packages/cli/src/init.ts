@@ -614,19 +614,21 @@ export async function foreignChangesIn(
     // `git add` would replace another version that somebody staged, or bring back a file taken out of the index.
     if (waiting.length > 1 || (old && waiting.length === 0)) return true;
     if ([inWork, waiting[0]?.mode ?? mode].some((other) => other !== mode)) return true;
-    const isOther = waiting.some(({ id }) => id !== old?.id && id !== now);
     if (name !== CONFIGURATION) {
-      if (isOther || now === old?.id) return isOther;
+      if (waiting.some(({ id }) => id !== old?.id && id !== now)) return true;
+      if (now === old?.id) return false;
       const made = madeOf(name, old !== undefined);
       return made === null || !isSame(name, join(root, name), made);
     }
     const made = madeOf(name, old !== undefined);
-    if (made === null || (isOther && waiting[0]!.id !== storedAs(name, made))) return true;
-    const text = edit(readFileSync(made, 'utf8'));
-    if (text === null) return true;
+    const text = made === null ? null : edit(readFileSync(made, 'utf8'));
+    if (made === null || text === null) return true;
     const [left, right] = [join(trial, 'edited'), join(trial, 'expected')];
     writeFileSync(left, edited);
     writeFileSync(right, text);
+    // The command writes the file anew, so `git add` replaces what is staged, the version in the folder included.
+    const known = [old?.id, storedAs(name, made), storedAs(name, left)];
+    if (waiting.some(({ id }) => !known.includes(id))) return true;
     return !isSame(name, left, right);
   };
   try {

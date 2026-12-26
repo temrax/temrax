@@ -646,10 +646,23 @@ test('the printed commit holds what setup wrote, and names every other change in
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
   ];
   for (const answer of [first, second]) assert.match(answer, more);
-  // Two calls that lead to one result are no other change, also with the version of init staged.
+  // Calls that lead to one result are no other change. The version of init may be staged, too.
+  await startOver();
+  for (const effort of ['xhigh', 'high', 'high', 'xhigh'])
+    assert.doesNotMatch(
+      await apply(
+        project,
+        ...review,
+        '--writers',
+        'claude',
+        '--reviewers',
+        `gpt-6.1-sol:${effort}`,
+      ),
+      more,
+    );
   await startOver();
   stage('.');
-  for (const effort of ['xhigh', 'high', 'high', 'xhigh'])
+  for (const effort of ['xhigh', 'xhigh'])
     assert.doesNotMatch(
       await apply(
         project,
@@ -671,6 +684,8 @@ test('the printed commit holds what setup wrote, and names every other change in
   };
   for (const change of [
     () => staged('{}\n'),
+    // The same words in another layout, in the folder as well.
+    () => (writeFileSync(at(own), JSON.stringify(JSON.parse(read(own)))), stage(own)),
     () => (stage(own), git('update-index', '--chmod=+x', own)),
     () => swap(own, '\n', '\r\n'),
     () => {
