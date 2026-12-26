@@ -431,7 +431,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(launches, 2);
     assertEmptyWorkRoot(workRoot);
     assert.equal(answer.stack, 'node');
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
@@ -785,7 +785,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
     writeFileSync(join(dir, 'wip.txt'), 'draft\n');
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(new Set(answer.changed).size, answer.changed.length);
     assert.match(
       answer.note,

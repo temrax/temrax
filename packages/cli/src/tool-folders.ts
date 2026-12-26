@@ -19,6 +19,7 @@ import { commandWords } from './commands/command-line.ts';
 import type { Host } from './host.ts';
 import { runGit } from './init-advice.ts';
 import { existingLineEnding, type LineEnding } from './init-style.ts';
+import { buildFolders, JVM_FOLDERS } from './jvm-tools.ts';
 import { declaredFolders, TOOL_FOLDERS } from './python-tools.ts';
 
 type Read = (path: string) => string | null;
@@ -88,6 +89,7 @@ const lineOf = (folder: string) =>
   folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
 
 export const GITIGNORE = '.gitignore';
+const NAMED_FOLDERS: ReadonlySet<string> = new Set([...TOOL_FOLDERS, ...JVM_FOLDERS]);
 /** As a verification lists what lies beside the commit. */
 const BESIDE = [
   'ls-files',
@@ -97,21 +99,44 @@ const BESIDE = [
   `--exclude-per-directory=${GITIGNORE}`,
 ];
 
-/** Each folder that a tool of the project fills, there already or still to come, with its line. */
-function foldersOf(host: Host, root: string, paths: readonly string[], read: Read) {
+/** What Claude Code saves when somebody allows a command for good. It ignores the file for this one person only. */
+const CLAUDE_FILE = '.claude/settings.local.json';
+/** Files and folders in the root that belong to one person or one computer. They get a line where they lie. */
+const OWN_FILES = ['.claude/scheduled_tasks.lock', 'CLAUDE.local.md'];
+const OWN_FOLDERS = ['.claude/agent-memory-local', '.bundle', 'vendor/bundle'];
+const FILES: ReadonlySet<string> = new Set([CLAUDE_FILE, ...OWN_FILES]);
+const EGG_INFO = /\.egg-info$/u;
+
+/** Each folder or file that a tool leaves in the project, there already or still to come, with its line. */
+function leftovers(host: Host, root: string, paths: readonly string[], read: Read) {
   const own = paths.filter((path) => !FOREIGN.test(path));
-  const lines = new Map<string, string>();
+  const all = new Set(own);
+  // Setup installs its part for Claude Code in every project. A session can start in a folder below.
+  const lines = new Map([[CLAUDE_FILE, `**/${CLAUDE_FILE}`]]);
   for (const hooks of huskyFolders(own, read)) lines.set(`${hooks}/_`, lineOf(`${hooks}/_`));
   // A cache can lie in any folder of the project, so its line names no place.
   for (const path of own)
-    for (const folder of declaredFolders(path, read))
-      lines.set(posix.join(posix.dirname(path), folder), lineOf(folder));
+    for (const folder of [
+      ...declaredFolders(path, read).map((name) => posix.join(posix.dirname(path), name)),
+      ...buildFolders(path, all, read),
+    ])
+      lines.set(folder, lineOf(posix.basename(folder)));
+  // Git may list only the folder above, so they are looked for by name.
+  for (const file of OWN_FILES) if (isFile(join(root, file))) lines.set(file, file);
+  for (const folder of OWN_FOLDERS)
+    if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
+      lines.set(folder, lineOf(folder));
   for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
-    if (TOOL_FOLDERS.includes(name)) lines.set(folder, lineOf(name));
-    else if (name === '_' && isFile(join(root, folder, 'husky.sh')))
-      lines.set(folder, lineOf(folder));
+    if (NAMED_FOLDERS.has(name)) lines.set(folder, lineOf(name));
+    else if (EGG_INFO.test(name)) lines.set(folder, '*.egg-info/');
+    // Husky and Meson fill a folder that the project names.
+    else if (
+      (name === '_' && isFile(join(root, folder, 'husky.sh'))) ||
+      (folder !== '' && isFile(join(root, folder, 'meson-private', 'coredata.dat')))
+    )
+      lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
   }
   return lines;
 }
@@ -119,11 +144,12 @@ function foldersOf(host: Host, root: string, paths: readonly string[], read: Rea
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
 /** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
-function lay(root: string, trial: string, folders: Iterable<string>): void {
-  for (const folder of folders) {
-    mkdirSync(join(trial, folder), { recursive: true });
-    writeFileSync(join(trial, folder, GITIGNORE), '*\n');
-    for (let at = folder; at !== '.';) {
+function lay(root: string, trial: string, places: Iterable<string>): void {
+  for (const place of places) {
+    const file = FILES.has(place);
+    mkdirSync(join(trial, file ? posix.dirname(place) : place), { recursive: true });
+    writeFileSync(join(trial, file ? place : `${place}/${GITIGNORE}`), '*\n');
+    for (let at = place; at !== '.';) {
       at = posix.dirname(at);
       const [from, to] = [join(root, at, GITIGNORE), join(trial, at, GITIGNORE)];
       // Written anew, since a copy would take the rights of the file along.
@@ -148,9 +174,11 @@ export function toolFolders(
   root: string,
   paths: readonly string[],
   read: Read,
+  /** The files that setup writes. A folder of theirs is committed with them. */
+  setup: readonly string[] = [],
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
-  const lineAt = gitDir === undefined ? new Map() : foldersOf(host, root, paths, read);
+  const lineAt = gitDir === undefined ? new Map() : leftovers(host, root, paths, read);
   if (lineAt.size === 0) return { lines: [], open: [] };
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
@@ -173,20 +201,21 @@ export function toolFolders(
     };
     /** At which entry a verification stops because of each folder. */
     const stops = () => {
-      const entries = git(...BESIDE)
-        .split('\0')
-        .filter((entry) => entry.endsWith('/'));
+      const entries = git(...BESIDE).split('\0');
       return new Map(
         [...lineAt.keys()].flatMap((folder) => {
-          const entry = entries.find((one) => `${folder}/`.startsWith(one));
+          const entry = entries.find(
+            (one) => one === folder || (one.endsWith('/') && `${folder}/`.startsWith(one)),
+          );
           return entry === undefined ? [] : [[folder, entry] as const];
         }),
       );
     };
+    const isItself = (entry: string, folder: string) => entry === folder || entry === `${folder}/`;
     /** Git may list a folder above, which holds nothing tracked. The line then helps as soon as it does. */
     const lacking = (at: ReadonlyMap<string, string>) =>
       [...at].flatMap(([folder, entry]) => {
-        const rule = entry === `${folder}/` ? null : ruleOf(folder);
+        const rule = isItself(entry, folder) ? null : ruleOf(folder);
         return rule !== null && !rule.again ? [] : [folder];
       });
     const before = lacking(stops());
@@ -204,19 +233,21 @@ export function toolFolders(
       .map((folder) => lineAt.get(folder)!);
     return {
       lines: wanted.filter((line) => helped.includes(line)).sort(),
-      open: [...after].map(([folder, entry]) => {
-        if (entry !== `${folder}/`)
-          return {
-            folder: entry,
-            reason: 'nothing in it is committed yet, so Git lists it as a whole',
-          };
+      open: [...after].flatMap(([folder, entry]) => {
+        if (!isItself(entry, folder))
+          return setup.some((file) => file.startsWith(entry))
+            ? []
+            : [
+                {
+                  folder: entry,
+                  reason: 'nothing in it is committed yet, so Git lists it as a whole',
+                },
+              ];
         const rule = ruleOf(folder);
-        return {
-          folder: entry,
-          reason: rule?.again
-            ? `a rule in ${rule.source} takes it back in`
-            : 'the project tracks a file that the line would cover',
-        };
+        const reason = rule?.again
+          ? `a rule in ${rule.source} takes it back in`
+          : 'the project tracks a file that the line would cover';
+        return [{ folder: entry, reason }];
       }),
     };
   } finally {
@@ -286,7 +317,7 @@ export function hasOnlyToolLines(host: Host, root: string): boolean {
 export function toolNotes({ lines, open }: ToolFolders, reason: string | null): readonly string[] {
   const named = lines.join(', ');
   const why =
-    'A tool fills such a folder anew and hides it from git status, but a verification counts only what a .gitignore of the project ignores.';
+    'Tools leave these beside your work, often without a word from git status, and a verification counts only what a .gitignore of the project ignores.';
   return [
     ...(lines.length === 0
       ? []
