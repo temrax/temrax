@@ -110,7 +110,7 @@ function leftovers(
   root: string,
   paths: readonly string[],
   read: Read,
-  listing = BESIDE,
+  beside: readonly string[],
 ) {
   const own = paths.filter((path) => !FOREIGN.test(path));
   const all = new Set(own);
@@ -129,7 +129,6 @@ function leftovers(
   for (const folder of OWN_FOLDERS)
     if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
       lines.set(folder, lineOf(folder));
-  const beside = (runGit(host, root, listing) ?? '').split('\0');
   for (const entry of beside) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
@@ -142,15 +141,23 @@ function leftovers(
     )
       lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
   }
-  const known = [...lines.keys()];
-  const hidden = beside.flatMap((entry) => {
+  return lines;
+}
+
+/** The folders that hide themselves and whose tool setup does not know. */
+function hiddenFolders(
+  host: Host,
+  root: string,
+  known: readonly string[],
+  beside: readonly string[],
+): readonly string[] {
+  return beside.flatMap((entry) => {
     if (!entry.endsWith('/') || !isFile(join(root, entry, GITIGNORE))) return [];
     if (known.some((path) => `${path}/`.startsWith(entry))) return [];
     // A linked worktree stands in this list by itself.
     const files = runGit(host, root, [...OTHERS, '--', `:(literal)${entry}`]);
     return files === '' ? [entry.slice(0, -1)] : [];
   });
-  return { lines, hidden };
 }
 
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
@@ -200,7 +207,9 @@ export function toolFolders(
   // What stands there now may hide a folder already.
   const listing =
     rules === undefined ? BESIDE : BESIDE.filter((option) => !option.startsWith('--exclude'));
-  const { lines: lineAt, hidden } = leftovers(host, root, paths, read, listing);
+  const beside = (runGit(host, root, listing) ?? '').split('\0');
+  const lineAt = leftovers(host, root, paths, read, beside);
+  const hidden = rules === undefined ? hiddenFolders(host, root, [...lineAt.keys()], beside) : [];
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
     lay(root, trial, [...lineAt.keys(), ...hidden], rules);
