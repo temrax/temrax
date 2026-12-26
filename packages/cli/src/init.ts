@@ -38,6 +38,7 @@ import {
   toolFolders,
   toolNotes,
 } from './tool-folders.ts';
+import { pythonInProjectVenvNote } from './python-init-note.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -884,6 +885,7 @@ export async function init(argv: readonly string[], host: Host) {
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
   const ignored = ignoredFiles(host, root, setupFilesIn(host, root, configured));
   const hint = setupHint(host, root, stack, configured);
+  const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
     : personalNote;
@@ -942,6 +944,7 @@ export async function init(argv: readonly string[], host: Host) {
     }),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
+    ...(pythonVenvNote ? [pythonVenvNote] : []),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,

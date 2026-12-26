@@ -345,3 +345,58 @@ test('a project that cannot be planned hears what to add or to change', () => {
     /find the test tool vitest: install .*lock.* has to name the tool/u,
   );
 });
+
+test('V1.192 Step A: missing pytest in a checkout or worktree gives dependency advice instead of compile hint', () => {
+  const uvWorktree = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: [
+          'The command ended with exit code 1 before writing any test report.',
+          '/work/uv-fastapi-wt2/.venv/bin/python: No module named pytest',
+        ],
+      },
+    ],
+  );
+  assert.equal(uvWorktree, cures.redMissingPytest);
+  assert.match(uvWorktree ?? '', /uv sync.*poetry install/u);
+  assert.doesNotMatch(uvWorktree ?? '', /does not compile/u);
+
+  const quoted = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: ["ModuleNotFoundError: No module named 'pytest'"],
+      },
+    ],
+  );
+  assert.equal(quoted, cures.redMissingPytest);
+
+  const failedTest = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command(['tests.test_a test_one'], '/state/output'),
+        problems: ['No module named pytest'],
+      },
+    ],
+  );
+  assert.equal(failedTest, cures.redTestOfCommand);
+
+  const other = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: ['SyntaxError: invalid syntax'],
+      },
+    ],
+  );
+  assert.equal(other, cures.redCommand);
+});

@@ -14,6 +14,8 @@ const OWN_COMMAND =
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
 const OWN_LIST =
   'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
+const isMissingPytestProblem = (problem: string) =>
+  /No module named ['"]?pytest['"]?/u.test(problem);
 
 function someOf(paths: readonly string[]): string {
   const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
@@ -94,6 +96,8 @@ export const cures = {
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
+  redMissingPytest:
+    'A test command failed because Python could not find pytest in this checkout\'s environment. Install the project dependencies in this checkout or worktree (for example "uv sync", "poetry install", or activating an environment with pytest), then run Temrax again.',
   redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   missingCommandTool: (hasOutput: boolean) =>
     hasOutput
@@ -165,6 +169,8 @@ export function runCure(
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
       )
         return cures.redMissingPhpDependencies;
+      if (commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPytestProblem)))
+        return cures.redMissingPytest;
       const hasOutput = commands.some(({ exit, output }) => exit !== 0 && output !== undefined);
       if (missingCommandTool(commands)) return cures.missingCommandTool(hasOutput);
       return hasOutput ? cures.redCommand : cures.silentCommand;
