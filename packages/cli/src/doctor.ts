@@ -42,6 +42,7 @@ import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
 import {
   disposableFolder,
+  currentFailedBuild,
   exerciseHelper,
   HELPER_STORE_VARIABLE,
   helperStore,
@@ -245,6 +246,13 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A rename that Windows refused for the whole wait, of a new helper version or of a job's
+  // reservation: the detail names the cause and the folder after the refusal's own word.
+  const held =
+    /^(?:helper-publish-failed|reservation-held): a(nother program, probably a virus scanner, holds the new files in .+); start again$/u.exec(
+      cause.detail ?? '',
+    );
+  if (held) return `A${held[1]}. Start the command again. No process was started.`;
   // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
@@ -389,10 +397,14 @@ async function helperCheck(
   const diagnosis = helperDiagnosis(failures, elevation);
   explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
-  // A build that failed stays recorded in the helper store and is not repeated on its own.
+  // A build that failed stays recorded in the helper store and is not repeated on its own. A
+  // helper that comes ready with the installation keeps no record: the next command checks it
+  // anew. Only the record of the version refused just now counts, not what else the store holds.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
     steps.push(
-      `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`,
+      currentFailedBuild() !== null
+        ? `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`
+        : 'The check of the helper that comes with the installation failed. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew.',
     );
   // The job through the helper did not end confirmed: that is its own reason, and the disposable
   // folder is kept like any unconfirmed check's.

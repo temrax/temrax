@@ -209,6 +209,16 @@ independent of review rounds. Store the report under the result record's digest 
 adding the record. Only the record decides the gate. A refusal before binding writes
 nothing. A failed job after binding records `blocked` and can be retried.
 
+A finished plan is part of every later review request, so `temrax qa` asks the router's
+rule for a request about the plan before recording it: a diff header or secret-like content,
+also an invented example. A plan with such text is not recorded. The QA role is told once which
+row or line held what kind of text, never the text, and plans again. If that plan is caught as
+well, the command ends with `plan_refused` and records nothing. The plan is asked alone and
+between the fixed lines that stand around it in a request: its heading, and the scope or the
+heading of another role's plan after it. A review request that is refused for the same rule
+names the source that holds the text: the prompt file, the QA plan of a role, or a part that
+Temrax writes itself, for which no new plan is asked.
+
 On covered changes the selected review provider receives a matching report, checked
 by digest, only if its review release includes the base side and permits every file
 in the plan's view. Otherwise the prompt says "No current QA plan." This disclosure
