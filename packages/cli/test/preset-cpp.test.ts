@@ -40,9 +40,14 @@ function refusalOf(files: Files) {
   assert.ok(typeof answer === 'string', 'expected a refusal');
   return answer;
 }
-/** The words of every printed line, copied from the JSON a refusal is printed as. */
+/** The words of every printed line, copied from the refusal message after decoding the CLI's JSON. */
 function linesOf(refusal: string) {
-  const lines = JSON.stringify(refusal).match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  const lines = refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  for (const line of lines)
+    assert.match(
+      line,
+      /^temrax init --test-command "ctest [^"]+" --test-reports "\{reports\}\/ctest\.xml"$/u,
+    );
   return lines.map((line) => {
     const [, , option, command, ...rest] = commandWords(line)!;
     assert.equal(option, '--test-command');
@@ -831,13 +836,31 @@ test('a CMake project of its own beside larger tests at the root is named and st
   }
 });
 
+test('a CMake folder with a space stays whole and an unsuitable one has no partial setup line', () => {
+  const refusal = (folder: string) =>
+    refusalOf({
+      ...shop,
+      [folder + '/CMakeLists.txt']: TOP + 'enable_testing()\nadd_test(NAME a COMMAND a)\n',
+      [folder + '/a_test.cpp']: '',
+      [folder + '/b_test.cpp']: '',
+    });
+  assert.match(
+    refusal('my tools'),
+    /temrax init --test-command "ctest [^"]+".*--test-folder "my tools"/u,
+  );
+  for (const name of ['app$tools', '-app', 'build%tools']) {
+    assert.ok(refusal(name).includes(name));
+    assert.doesNotMatch(refusal(name), /temrax init/u);
+  }
+});
+
 test('CMake projects with more tests than the root each get a printed command', () => {
   const plain = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
-  const one = `--test-command '${plain}' --test-reports '{reports}/ctest.xml'`;
+  const one = `--test-command "${plain}" --test-reports "{reports}/ctest.xml"`;
   assert.match(
     refusalOf({ ...shop, ...pack, 'tools/pack/test/pack_test.cpp': '' }),
     new RegExp(
-      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder '.' --test-folder 'tools/pack'`)}`,
+      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder . --test-folder tools/pack`)}`,
       'u',
     ),
   );
@@ -891,10 +914,9 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
     } else assert.doesNotMatch(refusal, /meson setup/u);
     if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
     else
-      assert.deepEqual(
-        commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0]),
-        [...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports]],
-      );
+      assert.deepEqual(commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(refusal)![0]), [
+        ...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports],
+      ]);
   }
 });
 

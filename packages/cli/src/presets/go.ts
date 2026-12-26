@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Go';
@@ -307,6 +308,18 @@ function fallbackEmbedTags(
     .map(([tag, pattern]) => ({ tag, pattern }));
 }
 
+/** The shell removes the outer quotes before setup reads the individual Go arguments. */
+function suiteAdvice(folder: string, root: string, kind: string): string {
+  const why = `is left out because the folder is named ${kind}`;
+  // The inner delimiters are for Temrax's commandWords. Only the whole option goes to the shell.
+  const argument = (value: string) => (/[\s&;()]/u.test(value) ? `'${value}'` : value);
+  const change = folder === '.' ? '' : ` -C ${argument(folder)}`;
+  const line = shellWord(`go${change} test -json ${argument(`./${root}/...`)}`);
+  if (line === null || folder.startsWith('-') || /['{}]/u.test(folder + root))
+    return `${why}. To include ${JSON.stringify(posix.join(folder, root))}, name its Go test command and use go-json reports on stdout.`;
+  return `${why}; to run it too, add \`--test-command ${line} --test-format go-json --test-reports stdout\``;
+}
+
 const excludedSuiteRootOf = (
   relPath: string,
 ): { readonly root: string; readonly kind: 'e2e' | 'integration' | 'bench' } | null => {
@@ -464,14 +477,10 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       for (const [suiteRoot, { kind, files: list }] of [...excludedSuitesByRoot.entries()].sort(
         ([a], [b]) => a.localeCompare(b),
       )) {
-        const suiteCmd =
-          folder === '.'
-            ? `go test -json ./${suiteRoot}/...`
-            : `go -C ${folder} test -json ./${suiteRoot}/...`;
         notRun.push({
           folder: posix.join(folder, suiteRoot),
           file: list[0]!,
-          reason: `is left out because the folder is named ${kind}; to run it too, add \`--test-command "${suiteCmd}" --test-format go-json --test-reports stdout\``,
+          reason: suiteAdvice(folder, suiteRoot, kind),
         });
       }
       summaries.push({

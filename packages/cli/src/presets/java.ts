@@ -126,11 +126,10 @@ const toolName = (tool: BuildTool, paths: readonly string[]) => {
   return script === undefined ? tool.program : `./${script}`;
 };
 
-/** Single quotes, because a refusal is printed as JSON, which would escape double ones. */
 function setupLine(tool: BuildTool, paths: readonly string[]): string {
   const command = [toolName(tool, paths), ...tool.args].join(' ');
   const environment = tool.environment.map((name) => ` --test-environment ${name}`).join('');
-  return `temrax init --test-command '${command}' --test-reports '${tool.everyReport}'${environment}`;
+  return `temrax init --test-command "${command}" --test-reports "${tool.everyReport}"${environment}`;
 }
 
 function buildTool(project: PresetProject): BuildTool | string {

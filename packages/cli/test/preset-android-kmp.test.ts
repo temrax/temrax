@@ -128,11 +128,11 @@ test('Android project with productFlavors or custom buildTypes and variant test 
   );
   assert.match(
     flavorRefusal,
-    /`temrax init --test-command 'gradle .* testDemoDebugUnitTest' --test-reports '\*\*\/build\/test-results\/testDemoDebugUnitTest\/TEST-\*\.xml'.*--test-environment ANDROID_HOME/u,
+    /`temrax init --test-command "gradle .* testDemoDebugUnitTest" --test-reports "\*\*\/build\/test-results\/testDemoDebugUnitTest\/TEST-\*\.xml".*--test-environment ANDROID_HOME/u,
   );
   assert.match(flavorRefusal, /--test-folder/u);
   assert.match(flavorRefusal, /connectedAndroidTest/u);
-  assert.equal(JSON.stringify(flavorRefusal), `"${flavorRefusal}"`);
+  assert.doesNotMatch(flavorRefusal, /--test-(?:command|reports) '/u);
 
   const customType: Files = {
     'settings.gradle.kts': 'include(":app")',

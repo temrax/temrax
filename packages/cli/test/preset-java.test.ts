@@ -150,19 +150,18 @@ test('every marker alone recognizes the project', () => {
 test('Maven and Gradle side by side are refused with one ready line for each', () => {
   const refusal = refusalOf({ ...mavenFiles, ...gradleFiles, gradlew: '' });
   assert.deepEqual(refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu), [
-    "temrax init --test-command 'mvn --batch-mode --no-transfer-progress --fail-at-end " +
-      "-Dkotlin.compiler.daemon=false -Dmaven.build.cache.enabled=false clean verify' " +
-      "--test-reports '**/target/*-reports/TEST-*.xml' --test-environment JAVA_HOME " +
+    'temrax init --test-command "mvn --batch-mode --no-transfer-progress --fail-at-end ' +
+      '-Dkotlin.compiler.daemon=false -Dmaven.build.cache.enabled=false clean verify" ' +
+      '--test-reports "**/target/*-reports/TEST-*.xml" --test-environment JAVA_HOME ' +
       '--test-environment MAVEN_USER_HOME --test-environment MVNW_REPOURL',
-    "temrax init --test-command './gradlew --no-daemon --console=plain --continue " +
+    'temrax init --test-command "./gradlew --no-daemon --console=plain --continue ' +
       '--no-build-cache -Pkotlin.compiler.execution.strategy=in-process ' +
-      "-Pkotlin.project.persistent.dir={reports} check' " +
-      "--test-reports '**/build/test-results/*/TEST-*.xml' --test-environment JAVA_HOME " +
+      '-Pkotlin.project.persistent.dir={reports} check" ' +
+      '--test-reports "**/build/test-results/*/TEST-*.xml" --test-environment JAVA_HOME ' +
       '--test-environment GRADLE_USER_HOME',
   ]);
   assert.match(refusal, /--test-folder/u);
-  // The refusal reaches the user inside JSON and must survive a copy from there.
-  assert.equal(JSON.stringify(refusal), `"${refusal}"`);
+  assert.doesNotMatch(refusal, /--test-(?:command|reports) '/u);
 });
 
 test('an Android project configures unit tests by plugin, catalog, or manifest', () => {
@@ -1270,6 +1269,10 @@ test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins 
     assert.match(msg, /--test-command/u, label);
     const cmdLine = /(?<=`)temrax init [^`]+(?=`)/u.exec(msg)?.[0];
     assert.ok(cmdLine, label);
-    assert.equal(JSON.stringify(cmdLine), `"${cmdLine}"`, label);
+    assert.match(
+      cmdLine,
+      /^temrax init --test-command "[^"]+" --test-reports "[^"]+" --test-environment /u,
+      label,
+    );
   }
 });
