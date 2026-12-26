@@ -412,7 +412,8 @@ Nothing is written unless Temrax accepts the new file and every writer has a rev
 family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
 A file that asks for several review or QA agents, or for a second review (`review.second.tags`), is refused
 (`agents_unsupported`), also with `--setup verify`: change it by hand. So is one that reviews within one family while
-`--reviewers` is not given. Turning the review off takes the second
+`--reviewers` is not given, and `--setup verify` takes none. A model that you name and that never starts here is refused
+as well, also behind one that does. Turning the review off takes the second
 review along (`review.familyPolicy` with `other-model`) and leaves the agents that review by hand.
 
 The command changes nothing in Git, and nothing is in effect until the file is on the main branch.

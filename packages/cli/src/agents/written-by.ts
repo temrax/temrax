@@ -180,6 +180,11 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
         'agents_unsupported',
         'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
       );
+    if (reviewRoleOf(file) === secondRoleOf(file) && rows.some(({ second }) => second))
+      throw new CliRefusal(
+        'agents_unsupported',
+        `The first review has the name ${secondRoleOf(file)} here, which a second one would need. Name the second one in review.second.role first. Nothing was written.`,
+      );
     const rowOf = ({ family, model }: Author) =>
       rows.find((row) => row.family === family && row.model === model);
     return {
@@ -192,6 +197,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
           : agent === secondRoleOf(file) && !!row?.second;
       },
       option: '--by',
+      named: rows.flatMap(({ by, second }) => [...by, ...(second ?? [])]),
       notices: ({ pairings }) => [
         ...rows.flatMap((row) => unknownModel(row, config)),
         ...noticesOf(file, rowOf, pairings),

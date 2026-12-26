@@ -179,6 +179,7 @@ test('every layout of a file stays as its author wrote it', async (t) => {
     ['a blank line behind the brace', one.replace('{\n', '{\n\n')],
     ['no line end at the end', one],
     ['four spaces', JSON.stringify(example(), null, 4) + '\n'],
+    ['no blanks before a line', one.replaceAll(/^ +/gmu, '')],
     ['a list on one line', oneLine],
   ] as const) {
     assert.notEqual(text, one + '\n', what);

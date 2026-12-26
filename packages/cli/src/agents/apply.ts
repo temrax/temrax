@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
+import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
@@ -30,6 +30,7 @@ import {
   exceedsSetups,
   OWN_FILE,
   reviewRoleOf,
+  sameUnit,
   SETUPS,
   writersIn,
 } from './template.ts';
@@ -177,8 +178,17 @@ function choiceOf(
     'review-and-qa': [],
   }[setup].find((name) => options.value(name) !== undefined);
   if (foreign) throw new CliRefusal('invalid_option', `--setup ${setup} takes no ${foreign}`);
-  if (setup === 'verify') return { setup, writers: [] };
-  if (reviewSettings(config).familyMode === 'single-family' && !options.value('--reviewers'))
+  const isOn = reviewSettings(config).required.length > 0;
+  const isOneFamily = reviewSettings(config).familyMode === 'single-family';
+  if (setup === 'verify') {
+    if (isOn && isOneFamily)
+      throw new CliRefusal(
+        'agents_unsupported',
+        'This project reviews within one family (review.familyMode). No setup covers that, so turn the review off by hand. Nothing was written.',
+      );
+    return { setup, writers: [] };
+  }
+  if (isOneFamily && !options.value('--reviewers'))
     throw new CliRefusal(
       'agents_unsupported',
       'This project reviews within one family (review.familyMode). A setup would end that, so name reviewers of another family with --reviewers, or change the file by hand. Nothing was written.',
@@ -187,8 +197,12 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const isOn = reviewSettings(config).required.length > 0;
   const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  if (payment === 'api' && file.router?.maxBudgetUsd === 0)
+    throw new CliRefusal(
+      'budget_exceeded',
+      'The budget of a job is 0 USD. Set router.maxBudgetUsd to what one job over an API key may cost, for example 10. Nothing was written.',
+    );
   const given = options.value('--qa');
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
   if (plan && plan.provider !== 'anthropic')
@@ -236,6 +250,8 @@ export interface Plan {
   readonly isAuthor: (author: Author, agent: string) => boolean;
   /** The option that names a reviewer. */
   readonly option: string;
+  /** The models that the call names for a job. */
+  readonly named: readonly Unit[];
   /** The chosen paths of the review. */
   readonly scope?: RequiredReview['paths'] | undefined;
   /** What to say about it beside the notices of every change. */
@@ -243,7 +259,10 @@ export interface Plan {
 }
 
 /** Every author has a reviewer of another family that can start, and nothing else stops the setup. */
-function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }: Plan) {
+function checkSetup(
+  { agents, pairings, hints }: AgentMatrix,
+  { next, isAuthor, option, named }: Plan,
+) {
   // Without a review nothing has to start. What an agent by hand lacks was so before.
   if ((next.review?.required?.length ?? 0) === 0) return;
   const role = reviewRoleOf(next);
@@ -262,7 +281,16 @@ function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }
         ? `${fault.cause} ${fault.next} Nothing was written.`
         : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${unserved.agent === role ? option : '--second'}.`} Nothing was written.`,
     );
-  const stop = hints.find(({ level }) => level === 'blocking');
+  // One further back in a list never starts either, and its vendor would get project data for nothing.
+  const refused = agents.find(
+    (entry) =>
+      entry.duty !== 'work' &&
+      entry.refusal !== null &&
+      named.some((unit) => sameUnit(unit, entry)),
+  );
+  const stop =
+    hints.find(({ level }) => level === 'blocking') ??
+    (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
     throw new CliRefusal(
       stop.code ?? 'config_refused',
@@ -285,9 +313,18 @@ function lostScope(old: Scope, now: Scope): string | null {
 type Scope = RequiredReview['paths'] | null;
 
 function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
-  const scopeIn = ({ matrix }: State, wanted: 'review' | 'qa') =>
-    matrix.agents.find(({ duty, required }) => duty === wanted && required !== null)?.required ??
-    null;
+  // As the file asks for it, also while no agent is there for it.
+  const scopeIn = ({ config }: State, wanted: 'review' | 'qa'): Scope => {
+    const required =
+      wanted === 'review'
+        ? reviewSettings(config).required
+        : fromVersion8(config)
+          ? (config.qa?.required ?? [])
+          : [];
+    if (required.length === 0) return null;
+    const paths = required.flatMap((entry) => entry.paths);
+    return paths.includes('repository') ? 'repository' : paths;
+  };
   const parts = [
     ['review', 'Review turns off'],
     ['qa', 'The QA plan turns off'],
@@ -552,6 +589,7 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
       isAuthor: ({ family }, agent) =>
         agent === reviewRoleOf(file) && choice.writers.includes(family),
       option: '--reviewers',
+      named: [...(choice.reviewers ?? []), ...(choice.qa ? [choice.qa] : [])],
       scope: choice.scope,
     };
   });

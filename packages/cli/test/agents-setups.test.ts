@@ -639,3 +639,68 @@ test('the setups end in files that say the same as their table', async (t) => {
     assert.match(await apply(project, setup), /Nothing was written/u);
   }
 });
+
+test('of two profiles with one model each list keeps the one it has', async (t) => {
+  const project = projectWith(t, (file) => {
+    file.schemaVersion = 10;
+    const [sol] = file.models;
+    file.models = [{ ...sol, id: 'for-google' }, sol, ...file.models.slice(1)];
+    file.models.push(profile('neon', 'google', 'gemini', 'gemini-4-neon'));
+    file.review.writtenBy = [{ role: 'review', family: 'gemini', profiles: ['for-google'] }];
+  });
+  const lists = () => [listOf(project, 'review'), fileOf(project).review.writtenBy[0].profiles];
+  const before = lists();
+  await apply(project, 'review');
+  assert.deepEqual(lists(), before);
+  await reviewed(project, '--written-by', 'google', '--by', 'gpt-6.1-sol:xhigh');
+  assert.deepEqual(lists(), before);
+  assert.ok(ids(project).includes('for-google') && ids(project).includes('openai-review'));
+});
+
+test('a named reviewer that never starts is refused, also behind one that does', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  for (const [bad, code, ...more] of [
+    ['gemini-not-real:high', 'unsupported_profile'],
+    ['gpt-example:high', 'budget_exceeded', '--pay', 'api'],
+  ] as const) {
+    const names = ['--writers', 'claude', '--reviewers', `gpt-6.1-sol:xhigh,${bad}`, ...more];
+    assert.equal(await refused(project, 'apply', '--setup', 'review', ...names), code);
+  }
+  const twin = 'gpt-6.1-sol:xhigh,gemini-4-neon:high';
+  await apply(project, 'review', '--writers', 'claude', '--reviewers', twin);
+  const by = ['--written-by', 'anthropic', '--by', 'gpt-6.1-sol:xhigh,gemini-not-real:high'];
+  assert.equal(await refused(project, 'review', ...by), 'unsupported_profile');
+});
+
+test('what the file asks for counts without an agent, and what no setup covers is refused', async (t) => {
+  // The paths of a review that nobody does yet.
+  const waiting = makeProject(t, {
+    ...verifyOnly,
+    review: { required: [{ role: 'review', paths: ['lib/', 'src/a/'] }] },
+  });
+  assert.match(
+    await apply(waiting, 'review', '--writers', 'claude', '--scope', 'src/'),
+    /\n {2}Check: Review turns off for lib\/\.\n/u,
+  );
+  const oneFamily = projectWith(t, (file) => {
+    file.review.familyMode = 'single-family';
+  });
+  assert.equal(await refused(oneFamily, 'apply', '--setup', 'verify'), 'agents_unsupported');
+  // Without a review there is nothing to end.
+  await apply(makeProject(t, { ...verifyOnly, review: { familyMode: 'single-family' } }), 'verify');
+  const router = { budgetPolicy: 'warn', maxBudgetUsd: 0 };
+  const spent = makeProject(t, { ...verifyOnly, schemaVersion: 9, router });
+  const byKey = ['--setup', 'review', '--writers', 'claude', '--pay', 'api'];
+  assert.equal(await refused(spent, 'apply', ...byKey), 'budget_exceeded');
+  await apply(spent, 'review', '--writers', 'claude');
+  // The name of the second review is taken by the first one.
+  const taken = projectWith(t, (file) => {
+    file.schemaVersion = 10;
+    file.router.assignments[0].role = 'second-review';
+    file.review.familyPolicy = [{ role: 'second-review', policy: 'other-family' }];
+    file.review.required = [{ role: 'second-review', paths: 'repository' }];
+  });
+  const by = ['--written-by', 'anthropic', '--by', 'google'];
+  assert.equal(await refused(taken, 'review', ...by, '--second', 'openai'), 'agents_unsupported');
+  await reviewed(taken, ...by);
+});
