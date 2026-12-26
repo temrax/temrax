@@ -18,11 +18,11 @@ rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define
   .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
 ```
 
-Up to four files may have existed before; `GEMINI.md` is among them only where Gemini CLI is used.
+Up to five files may have existed before; `GEMINI.md` is among them only where Gemini CLI is used.
 Ask Git which ones did:
 
 ```sh
-git status --short --untracked-files=all AGENTS.md CLAUDE.md GEMINI.md .claude/settings.json
+git status --short --untracked-files=all AGENTS.md CLAUDE.md GEMINI.md .claude/settings.json .gitignore
 ```
 
 - A line that starts with `M` names a file of yours that setup extended. Take Temrax's part out
@@ -56,7 +56,7 @@ git rm -r temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-de
   .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
 ```
 
-Three or four files remain that Temrax extended or created.
+Three to five files remain that Temrax extended or created.
 
 - **`AGENTS.md`**: delete everything from `<!-- temrax:start -->` to `<!-- temrax:end -->`, and the
   blank line before it. If nothing else is left, delete the file.
@@ -69,6 +69,9 @@ Three or four files remain that Temrax extended or created.
   `Read(**/auth.json)`, `Read(./.local/**)`, `Read(**/.local/**)`). They keep Claude Code from
   reading secrets and do no harm without Temrax. Keep them, or delete them by hand. If the file
   holds nothing else, Temrax created it and you can delete it.
+- **`.gitignore`**, where setup added lines: `gitignore` in the answer of `temrax init` named them, for
+  example `.husky/_/` or `.pytest_cache/`. They ignore what a tool makes anew and do no harm without
+  Temrax. Keep them, or delete them by hand.
 
 This script does the instruction files and changes no other file. It deletes one of them only
 when nothing but blank lines is left in it. Save it as `remove-temrax-sections.cjs` in the repository root, run
