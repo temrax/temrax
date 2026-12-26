@@ -17,6 +17,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { untrackedAdditions } from '@temrax/verify';
 import { EXIT } from '../src/outcome.ts';
+import { declaredFolders } from '../src/python-tools.ts';
 import { git } from './support/gate-world.ts';
 import { project } from './support/init-project.ts';
 import { commitAll, type Files } from './support/test-command.ts';
@@ -88,6 +89,24 @@ test('setup finds the folder of Husky by its call or by the committed hooks', as
       ['.config/husky/_/'],
     ],
     [husky({ prepare: 'husky || true' }, hook), ['.husky/_/']],
+    [husky({ prepare: 'npx husky install 2>/dev/null || exit 0' }, hook), ['.husky/_/']],
+    // The folder that is given, in quotes or not, and never the usual one beside it.
+    ...[
+      'husky hooks',
+      'husky "hooks"',
+      "husky install 'hooks/'",
+      'yarn husky ./hooks',
+      'husky hooks 2>/dev/null || true',
+    ].map((prepare) => [husky({ prepare }, { ...hook, 'hooks/pre-commit': '' }), ['hooks/_/']]),
+    [
+      husky({ prepare: 'husky "project hooks"' }, { 'project hooks/pre-commit': '' }),
+      ['project hooks/_/'],
+    ],
+    // Other words with that name in them.
+    [husky({ add: 'npm install husky', say: 'echo husky' }, { 'x/pre-commit': '' }), undefined],
+    // Only a shell knows the folder. The committed hooks answer then.
+    [husky({ prepare: 'husky $HOOKS' }, hook), ['.husky/_/']],
+    [below('cd ../.. && husky'), undefined],
     [below('cd .. && husky web/.husky'), ['web/.husky/_/']],
     // A script of its own starts it.
     [husky({ prepare: 'node .husky/install.mjs' }, { '.husky/install.mjs': '' }), ['.husky/_/']],
@@ -131,6 +150,43 @@ test('setup adds the folders of Python tools that are used or lie there', async 
   assert.deepEqual((await there.init()).answer.gitignore.lines, ['.ruff_cache/']);
 });
 
+test('a tool counts where a project declares it, not where a text mentions it', () => {
+  const mypy = ['.mypy_cache'];
+  for (const [path, text, lines] of [
+    [
+      'requirements-dev.txt',
+      'pytest-cov==5.0  # reports\nmypy[reports]>=1\n',
+      [...mypy, '.pytest_cache'],
+    ],
+    [
+      'requirements/test.in',
+      '# we do not use pytest, ruff or mypy\nmypy-extensions\n-r base.in\n',
+      [],
+    ],
+    [
+      'pyproject.toml',
+      '[project]\nname = "pytest-tools"\nkeywords = ["ruff", "mypy"]\ndescription = """\n[tool.mypy]\n"""\n',
+      [],
+    ],
+    [
+      'pyproject.toml',
+      '[project]\ndependencies = [\n  "rich[x]", # no "ruff"\n  "mypy",\n]\nkeywords = ["pytest"]\n',
+      mypy,
+    ],
+    ['pyproject.toml', '[tool.poetry.group.dev.dependencies]\nmypy = "^1"\nruff-lsp = "*"\n', mypy],
+    [
+      'pyproject.toml',
+      '[tool.uv]\ndev-dependencies = ["mypy>=1"]\n[[tool.mypy.overrides]]\n',
+      mypy,
+    ],
+    ['pyproject.toml', '[project.optional-dependencies]\nlint = ["mypy"]\n', mypy],
+    ['setup.cfg', '[tool:pytest]\n[metadata]\nname = mypy\n', ['.pytest_cache']],
+    ['tox.ini', '# [mypy]\n[testenv]\ndescription = mypy\n', []],
+    ['.pre-commit-config.yaml', 'repos:\n  - repo: x # ruff\n    hooks:\n      - id: mypy\n', mypy],
+  ] as [string, string, string[]][])
+    assert.deepEqual([...declaredFolders(path, () => text)].sort(), lines, text);
+});
+
 test('nothing is added that the project has decided already', async (t) => {
   const uses: Files = { ...go, 'api/pytest.ini': '[pytest]\n' };
   const covered = project(t, { ...uses, 'api/.gitignore': '.pytest_cache\n' });
@@ -144,7 +200,7 @@ test('nothing is added that the project has decided already', async (t) => {
   assert.deepEqual((await own.init()).answer.gitignore.lines, ['.pytest_cache/']);
   // Which rules hide the folder itself, asked before it is there. The same rule decides once it is.
   const hooks = husky(
-    { prepare: 'husky' },
+    { prepare: 'husky && husky web/.husky' },
     { '.husky/pre-commit': '', 'web/.husky/pre-commit': '' },
   );
   for (const [rule, lines] of [

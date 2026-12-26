@@ -24,7 +24,7 @@ const environment = ['CARGO_HOME', 'RUSTUP_HOME', 'APPDATA', 'INCLUDE', 'LIB', '
 
 // Keep multiline values opaque. A description may contain convincing table
 // headers or assignments. Neither comments nor quoted examples open a block.
-function declarations(text: string): string[] | null {
+export function declarations(text: string): string[] | null {
   const lines: string[] = [];
   let delimiter = '';
   for (const line of text.split(/\r?\n/u)) {

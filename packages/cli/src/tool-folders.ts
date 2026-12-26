@@ -15,36 +15,44 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, posix } from 'node:path';
+import { commandWords } from './commands/command-line.ts';
 import type { Host } from './host.ts';
 import { runGit } from './init-advice.ts';
 import { existingLineEnding, type LineEnding } from './init-style.ts';
+import { declaredFolders, TOOL_FOLDERS } from './python-tools.ts';
 
 type Read = (path: string) => string | null;
-
-/** The folder of a tool, with the file or the word by which a project plainly uses it. */
-const TOOLS: readonly { folder: string; file?: RegExp; word?: RegExp }[] = [
-  {
-    folder: '.pytest_cache',
-    file: /^(?:\.?pytest\.(?:ini|toml)|conftest\.py)$/u,
-    word: /\bpytest\b/u,
-  },
-  { folder: '.hypothesis', word: /\bhypothesis\b/u },
-  { folder: '.ruff_cache', file: /^\.?ruff\.toml$/u, word: /\bruff\b/u },
-  { folder: '.mypy_cache', file: /^\.?mypy\.ini$/u, word: /\bmypy\b/u },
-  { folder: '.venv', file: /^uv\.lock$/u },
-];
-
-/** Where a Python project names its tools. */
-const NAMES_TOOLS =
-  /(?:^|\/)(?:pyproject\.toml|setup\.(?:cfg|py)|tox\.ini|Pipfile|\.pre-commit-config\.yaml|[\w.-]*requirements[\w.-]*(?:\/[\w.-]+)?\.(?:txt|in))$/u;
 
 /** Copies, samples and test data say nothing about the project itself. */
 const FOREIGN =
   /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|templates?)\//u;
 
-/** `husky`, `husky install` and either with a folder. Husky starts only where `.git` is, so the folder counts from there. */
-const HUSKY_CALL =
-  /(?:^|[\s;&|"'/])husky(?:\s+install)?(?:\s+(?!(?:install|uninstall|init|add|set)\b)([\w@./-]+))?\s*(?=$|[;&|"'])/u;
+/** What may stand before the program in a script. */
+const LAUNCHER = /^(?:npx|pnpx|bunx|npm|pnpm|yarn|bun|exec|dlx|x|cross-env|--?[\w-]*|\w+=.*)$/u;
+
+/** The folders for which a script of the package in `from` starts Husky. */
+function huskyCalls(script: string, from: string): readonly string[] {
+  const folders: string[] = [];
+  let at = from;
+  // The single commands. Where a message goes does not matter.
+  const parts = script
+    .replace(/\s\d?>{1,2}\s*(?:&\d|[^\s;&|]+)/gu, '')
+    .match(/(?:"[^"]*"|'[^']*'|[^"';&|\r\n])+/gu);
+  for (const part of parts ?? []) {
+    const words = commandWords(part.trim().replace(/^\(\s*|\s*\)$/gu, ''));
+    // Only a shell knows what a variable holds.
+    if (words === null) continue;
+    if (words[0] === 'cd') at = posix.join(at, words[1] ?? '');
+    const program = words.findIndex((word) => !LAUNCHER.test(word));
+    // Husky does nothing where `.git` is not.
+    if (at !== '.' || posix.basename(words[program] ?? '') !== 'husky') continue;
+    const given = words.slice(program + 1).filter((word) => !word.startsWith('-'));
+    if (given[0] === 'install') given.shift();
+    else if (/^(?:uninstall|init|add|set)$/u.test(given[0] ?? '')) continue;
+    folders.push(posix.join(given[0] ?? '.husky', '.').replace(/\/$/u, ''));
+  }
+  return folders;
+}
 
 /** The hook folders of Husky in this repository, also before anything is installed. */
 function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
@@ -62,16 +70,12 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
     installed ||= [manifest.dependencies, manifest.devDependencies].some(
       (list) => typeof list === 'object' && list !== null && 'husky' in list,
     );
-    for (const script of Object.values(manifest.scripts ?? {})) {
-      const call = typeof script === 'string' ? HUSKY_CALL.exec(script) : null;
-      // A package below the root has to go up first.
-      if (!call || (path !== 'package.json' && !/\bcd\s+\.\./u.test(script as string))) continue;
-      const folder = posix.normalize(call[1] ?? '.husky').replace(/\/$/u, '');
-      folders.add(folder);
-    }
+    for (const script of Object.values(manifest.scripts ?? {}))
+      if (typeof script === 'string')
+        for (const folder of huskyCalls(script, posix.dirname(path))) folders.add(folder);
   }
-  // Another script may start Husky, but its hooks are committed.
-  if (installed)
+  // Something else may start Husky, but its hooks are committed.
+  if (installed && folders.size === 0)
     for (const path of paths) {
       const folder = posix.dirname(path);
       if (posix.basename(folder) === '.husky') folders.add(folder);
@@ -99,16 +103,13 @@ function foldersOf(host: Host, root: string, paths: readonly string[], read: Rea
   const lines = new Map<string, string>();
   for (const hooks of huskyFolders(own, read)) lines.set(`${hooks}/_`, lineOf(`${hooks}/_`));
   // A cache can lie in any folder of the project, so its line names no place.
-  for (const path of own) {
-    const words = NAMES_TOOLS.test(path) ? read(path) : null;
-    for (const { folder, file, word } of TOOLS)
-      if (file?.test(posix.basename(path)) || (words !== null && word?.test(words)))
-        lines.set(posix.join(posix.dirname(path), folder), lineOf(folder));
-  }
+  for (const path of own)
+    for (const folder of declaredFolders(path, read))
+      lines.set(posix.join(posix.dirname(path), folder), lineOf(folder));
   for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
-    if (TOOLS.some((tool) => tool.folder === name)) lines.set(folder, lineOf(name));
+    if (TOOL_FOLDERS.includes(name)) lines.set(folder, lineOf(name));
     else if (name === '_' && isFile(join(root, folder, 'husky.sh')))
       lines.set(folder, lineOf(folder));
   }
