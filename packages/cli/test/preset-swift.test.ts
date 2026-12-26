@@ -84,6 +84,8 @@ test('standalone Xcode project with tests is named under notRun, while app-only 
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /App\.xcodeproj.*xcodebuild/u);
+  assert.doesNotMatch(answer.message, /but no test|Add a test/u);
+  assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
 });
 
 test('Swift package alongside Xcode test project configures swift test and names Xcode in notRun', () => {
