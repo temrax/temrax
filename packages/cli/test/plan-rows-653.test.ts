@@ -27,6 +27,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { scopeBlock, scopedPrompt } from '@temrax/review';
 import { bindRequest, buildView, requestObjection, RouterRefusal } from '@temrax/router';
 import type { ReviewView } from '@temrax/router';
+import { governanceRecordDigest, type RoleResult } from '@temrax/schema/governance';
+import { localReport } from '@temrax/vcs-local';
 import { run } from '../src/cli.ts';
 import { helperDiagnosis } from '../src/doctor.ts';
 import type { DoctorReport } from '../src/doctor.ts';
@@ -565,7 +567,11 @@ test(
     const exactAt = new Date(T - PRUNE_AGE_MS);
     const oneMsAfter = new Date(T - (PRUNE_AGE_MS - 1));
     for (const p of [exactOldDir, notes, file]) utimesSync(p, exactAt, exactAt);
-    utimesSync(oneMsYoung, oneMsAfter, oneMsAfter);
+    // Add 0.25 ms to avoid float-seconds rounding down to exactAt on Linux ext4/overlayfs.
+    const youngSeconds = (oneMsAfter.getTime() + 0.25) / 1000;
+    utimesSync(oneMsYoung, youngSeconds, youngSeconds);
+    assert.equal(Math.floor(lstatSync(exactOldDir).mtimeMs), exactAt.getTime());
+    assert.equal(Math.floor(lstatSync(oneMsYoung).mtimeMs), oneMsAfter.getTime());
     assert.deepEqual(pruneHelpers(v5, firstArtifact.key, b5, PRUNE_AGE_MS, T), []);
     assert.equal(existsSync(exactOldDir), false);
     assert.equal(existsSync(oneMsYoung), true);
@@ -1200,8 +1206,8 @@ test(
       const out = w.local('for-each-ref', '--format=%(refname)', 'refs/temrax/reports/').trim();
       return out === '' ? [] : out.split(/\r?\n/u);
     };
-    const readStoredReport = (w: Awaited<ReturnType<typeof setupQa>>, digest: string) =>
-      w.local('show', 'refs/temrax/reports/' + digest);
+    const readStoredReport = (w: Awaited<ReturnType<typeof setupQa>>, record: RoleResult) =>
+      localReport(join(w.work, '.git'), w.row.number, governanceRecordDigest(record));
 
     // B5 + B7: role text & inventory preserved across both calls, stored report equals clean plan,
     // no git ref/blob holds the rejected first marker, and a subsequent clean call records round 2.
@@ -1229,7 +1235,7 @@ test(
       const recs = await w.records();
       assert.equal(recs.length, 1);
       assert.equal(recs[0]!.binding.assignment.round, 1);
-      assert.equal(readStoredReport(w, recs[0]!.binding.diff), secondPlan);
+      assert.equal(await readStoredReport(w, recs[0]!), secondPlan);
       // Reject first plan's marker across ALL refs/objects.
       for (const ref of w.local('for-each-ref', '--format=%(refname)').trim().split(/\r?\n/u)) {
         if (!ref) continue;
@@ -1270,7 +1276,7 @@ test(
       const afterRecs = await w.records();
       assert.equal(afterRecs.length, 1);
       assert.equal(afterRecs[0]!.binding.assignment.round, 1);
-      assert.equal(readStoredReport(w, afterRecs[0]!.binding.diff), cleanAfter);
+      assert.equal(await readStoredReport(w, afterRecs[0]!), cleanAfter);
     }
 
     // B10 owner_needed: exact saved report bytes equal received owner_needed answer (including diff header).
@@ -1284,7 +1290,7 @@ test(
       assert.equal(w.calls().length, 1);
       const recs = await w.records();
       assert.equal(recs[0]!.state, 'owner_needed');
-      assert.equal(readStoredReport(w, recs[0]!.binding.diff), ownerReport);
+      assert.equal(await readStoredReport(w, recs[0]!), ownerReport);
     }
 
     // B8 CLI flow: own heading boundary, changed-ending 1-call control, and fixed-only 1-call control.
@@ -1312,7 +1318,7 @@ test(
       assert.equal(r1.exit, 0);
       assert.equal(w.calls().length, 2);
       assert.equal(
-        readStoredReport(w, (await w.records())[0]!.binding.diff),
+        await readStoredReport(w, (await w.records())[0]!),
         'finished\nSAFE-START\nrest',
       );
 
@@ -1385,7 +1391,7 @@ test(
       assert.equal(wTwo.calls().length, 3);
       const twoRecs = await wTwo.records();
       const qaRec = twoRecs.find((r) => r.binding.assignment.role === 'qa')!;
-      assert.equal(readStoredReport(wTwo, qaRec.binding.diff), 'finished\nPLAN-TWO-CLEAN');
+      assert.equal(await readStoredReport(wTwo, qaRec), 'finished\nPLAN-TWO-CLEAN');
 
       // Fixed-text-only rule: stored in 1 call with 0 corrections.
       const wFixed = await setupQa(
