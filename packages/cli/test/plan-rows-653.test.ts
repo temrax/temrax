@@ -2435,9 +2435,11 @@ test(
     mkdirSync(installDir, { recursive: true });
     const scriptBody = [
       'const args = process.argv.slice(2);',
-      'if (args[0] === "--version") { process.stdout.write("codex-cli 0.167.1\\n"); process.exit(0); }',
-      'if (args[0] === "login") { process.stdout.write("Logged in using ChatGPT\\n"); process.exit(0); }',
-      `process.stdout.write(${JSON.stringify(
+      'process.stdin.resume();',
+      'process.stdin.on("end", () => {',
+      '  if (args[0] === "--version") { process.stdout.write("codex-cli 0.167.1\\n"); return; }',
+      '  if (args[0] === "login") { process.stdout.write("Logged in using ChatGPT\\n"); return; }',
+      `  process.stdout.write(${JSON.stringify(
         lines([
           { type: 'thread.started', thread_id: THREAD },
           {
@@ -2446,14 +2448,13 @@ test(
           },
         ]) + '\n',
       )});`,
-      'process.exit(1);',
+      '  process.exitCode = 1;',
+      '});',
     ].join('\n');
     let fakeCodex: string;
     if (windows) {
-      const jsFile = join(installDir, 'codex-stub.js');
-      writeFileSync(jsFile, scriptBody);
-      fakeCodex = join(installDir, 'codex-stub.exe');
-      compileStarter(fakeCodex, jsFile);
+      writeFileSync(join(installDir, 'stub.cjs'), scriptBody);
+      fakeCodex = compileStarter(installDir, 'codex-stub');
     } else {
       fakeCodex = join(installDir, 'codex-stub');
       writeFileSync(fakeCodex, `#!${process.execPath}\n${scriptBody}\n`);
