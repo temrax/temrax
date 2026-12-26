@@ -258,7 +258,8 @@ test(
     assert.equal(jobs.length, 2, 'both planning jobs must leave job records');
     for (const job of jobs) {
       const resultFile = join(placesOf(w.world.home).routerResults, job, 'result.json');
-      assert.ok(readFileSync(resultFile, 'utf8').includes('"status":"finished"'));
+      const parsed = JSON.parse(readFileSync(resultFile, 'utf8')) as { status?: string };
+      assert.equal(parsed.status, 'finished');
     }
     assert.ok(!w.calls()[1]!.input.includes(diffHeader));
     assert.ok(!JSON.stringify(line).includes(diffHeader));

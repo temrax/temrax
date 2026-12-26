@@ -2480,8 +2480,6 @@ test(
         resultFile,
         '--codex',
         fakeCodex,
-        '--codex-launcher',
-        'native',
         '--git',
         gitPath(),
       ],
