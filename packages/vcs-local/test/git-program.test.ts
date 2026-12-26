@@ -13,10 +13,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { tmpdir, userInfo } from 'node:os';
+import { delimiter, dirname, join, win32 } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { installedGit, usualGitPlaces } from '../src/git-program.ts';
+import { accountGitPlaces, installedGit, usualGitPlaces } from '../src/git-program.ts';
 import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 
 const GIT_SOURCE = new URL('../src/git.ts', import.meta.url).href;
@@ -40,6 +40,102 @@ test('the installed Git is the first usual place that exists, and no other place
       installedGit(platform, () => true),
       '/usr/bin/git',
     );
+  }
+});
+
+test('a Git in the account is found after the usual places, on Windows alone', () => {
+  const account = () => 'X:\\people\\dev';
+  const places = accountGitPlaces('win32', account);
+  assert.deepEqual(
+    places.map((place) => place.replace('X:\\people\\dev\\', '')),
+    [
+      'AppData\\Local\\Programs\\Git\\ucrt64\\bin\\git.exe',
+      'AppData\\Local\\Programs\\Git\\mingw64\\bin\\git.exe',
+      'AppData\\Local\\Programs\\Git\\cmd\\git.exe',
+      'scoop\\apps\\git\\current\\ucrt64\\bin\\git.exe',
+      'scoop\\apps\\git\\current\\mingw64\\bin\\git.exe',
+      'scoop\\apps\\git\\current\\cmd\\git.exe',
+    ],
+  );
+  const [usual] = usualGitPlaces('win32');
+  const allAsked: string[] = [];
+  assert.equal(
+    installedGit(
+      'win32',
+      (place) => {
+        allAsked.push(place);
+        return false;
+      },
+      account,
+    ),
+    null,
+  );
+  assert.deepEqual(allAsked, [...usualGitPlaces('win32'), ...places]);
+  const own = places[2]!;
+  assert.equal(
+    installedGit('win32', (place) => place === own, account),
+    own,
+  );
+  assert.equal(
+    installedGit('win32', (place) => [usual, own].includes(place), account),
+    usual,
+  );
+  // A folder that is no path on a drive, or none at all, gives no place; neither does another system.
+  for (const folder of [
+    '\\\\server\\home\\dev',
+    '\\people\\dev',
+    '/people/dev',
+    'dev',
+    '',
+    undefined,
+  ])
+    assert.deepEqual(
+      accountGitPlaces('win32', () => folder),
+      [],
+    );
+  for (const platform of ['linux', 'darwin'] as const) {
+    let accountCalls = 0;
+    const countedAccount = () => {
+      accountCalls++;
+      return 'X:\\people\\dev';
+    };
+    assert.deepEqual(accountGitPlaces(platform, countedAccount), []);
+    assert.equal(
+      installedGit(platform, () => false, countedAccount),
+      null,
+    );
+    assert.equal(accountCalls, 0, `${platform} must never read account folder`);
+  }
+});
+
+test('CH-2: default accountFolder uses userInfo().homedir and ignores poisoned USERPROFILE/HOME', (t) => {
+  const prevUserProfile = process.env.USERPROFILE;
+  const prevHome = process.env.HOME;
+  t.after(() => {
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+  });
+  process.env.USERPROFILE = 'Z:\\poisoned-env-profile';
+  process.env.HOME = 'Z:\\poisoned-env-home';
+  const places = accountGitPlaces('win32');
+  const probed: string[] = [];
+  installedGit('win32', (place) => {
+    probed.push(place);
+    return false;
+  });
+  for (const place of [...places, ...probed]) {
+    assert.doesNotMatch(place, /poisoned-env/u);
+  }
+  const osHome = userInfo().homedir;
+  if (/^[a-z]:[\\/]/iu.test(osHome)) {
+    assert.equal(
+      places[0],
+      win32.join(osHome, 'AppData', 'Local', 'Programs', 'Git', 'ucrt64\\bin\\git.exe'),
+    );
+  } else {
+    assert.deepEqual(places, []);
   }
 });
 

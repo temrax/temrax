@@ -39,7 +39,7 @@ function args(project: Observed): string[] {
 
 const last = (world: World) => JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
 const reportOf = (root: string, line: Record<string, unknown>): ObservationReport =>
-  JSON.parse(readFileSync(join(root, line.reportJson as string), 'utf8'));
+  JSON.parse(readFileSync(line.reportJson as string, 'utf8'));
 const digestOf = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 // The probe call of the Codex CLI that the approval's result shows one probe gate for: priced as

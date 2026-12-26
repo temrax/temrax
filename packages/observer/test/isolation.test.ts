@@ -83,6 +83,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'merged-trees',
     'off-main-graph',
     'origin',
+    'origin-default',
     'process-history',
     'pull-heads',
     'range-graph',

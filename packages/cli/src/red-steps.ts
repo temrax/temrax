@@ -20,6 +20,53 @@ import {
 } from '@temrax/verify';
 import { shown } from './commands/answer.ts';
 
+export interface VerifiedCases {
+  readonly passed: number;
+  readonly skipped: number;
+}
+
+/** Sums passed and skipped test cases from a stored green record for reuse messages. */
+export async function greenCaseCounts(
+  evidence: string,
+  greenDigest: string,
+): Promise<VerifiedCases | null> {
+  try {
+    const store = localEvidenceStore(evidence);
+    const rawGreen = await store.get(greenDigest);
+    if (rawGreen === null) return null;
+    const green = parseVerifyRecord(
+      new TextDecoder('utf-8', { fatal: true }).decode(rawGreen),
+      'green-record',
+    );
+    let passed = 0;
+    let skipped = 0;
+    let counted = false;
+    for (const entry of green.steps) {
+      let digest: string | null = entry.record;
+      for (let hop = 0; hop < 8 && digest !== null; hop += 1) {
+        const rawStep = await store.get(digest);
+        if (rawStep === null) break;
+        const step = parseVerifyRecord(
+          new TextDecoder('utf-8', { fatal: true }).decode(rawStep),
+          'step-record',
+        );
+        if (step.origin === 'fresh') {
+          if (step.receipt.cases !== null) {
+            passed += step.receipt.cases.passed;
+            skipped += step.receipt.cases.skipped;
+            counted = true;
+          }
+          break;
+        }
+        digest = step.original.record;
+      }
+    }
+    return counted ? { passed, skipped } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface RedStep {
   readonly step: string;
   readonly failed: readonly string[];

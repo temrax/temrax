@@ -2,7 +2,7 @@
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
+import { baseCure, cures, deliveryMergedMessage, passedOnSecond, runCure } from '../src/cures.ts';
 import { failedCases, reportedFailures } from '../src/red-steps.ts';
 
 const command = (
@@ -103,8 +103,13 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['inventory_missing', [], undefined, /^Temrax could not list the tests/u],
     ['runner_unqualified', [], undefined, null],
     ['no_results', [], undefined, /^The run gave no test result/u],
-    ['no_results', [], [command([])], /"problems" says why/u],
-    ['red_evidence', [], undefined, /^A test failed: .* under "failures"/u, [typecheck, tests]],
+    [
+      'no_results',
+      [],
+      [command([])],
+      /"problems" says why.*"output".*dependencies are installed and built.*temrax\.config\.json/u,
+    ],
+    ['red_evidence', [], undefined, /^A test failed; .* under "failures"/u, [typecheck, tests]],
     // No test ran, and nothing holds the message of the compiler.
     [
       'red_evidence',
@@ -113,7 +118,25 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       /^The step typecheck failed .* Run the same tool/u,
       [typecheck],
     ],
-    ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
+    [
+      'red_evidence',
+      [],
+      [command([]), command(['adds'])],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\./u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [command([]), command(['adds'], '/state/output')],
+      /its name stands under "failed", and the file under "output"/u,
+    ],
+    // When a failing command prints nothing to stdout/stderr, do not point to an absent "output" field.
+    [
+      'red_evidence',
+      [],
+      [{ ...command([], '/state/output'), exit: 0 }, command(['adds'])],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\./u,
+    ],
     [
       'red_evidence',
       [],
@@ -342,20 +365,6 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['interrupted', [], undefined, /one run may take 1\.5 seconds\./u, [], 1500],
     // Somebody stopped it, or it did not start: more time is no cure.
     ['interrupted', [], undefined, null],
-    // A variable of the shell is named where the project can name it.
-    [
-      'red_evidence',
-      [],
-      undefined,
-      /in your own shell, it may need a variable .* only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
-      [tests],
-    ],
-    [
-      'red_evidence',
-      [],
-      [command(['adds'])],
-      /in your own shell, it may need a variable .* "evidence\.stack\.environment" .* on the default branch\.$/u,
-    ],
     [null, [], undefined, null],
   ];
   for (const [reason, uninstalled, commands, expected, failures, limitMs] of rows) {
@@ -363,6 +372,23 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     const what = JSON.stringify([reason, uninstalled, commands, failures]);
     if (expected === null) assert.equal(cure, null, what);
     else assert.match(cure ?? '', expected, what);
+  }
+  // Red-test cures name the failing test, reason, and file without guessing about shell variables.
+  for (const [commands, failures, expected] of [
+    [
+      undefined,
+      [tests],
+      /^A test failed; its name stands under "failures"\. Nothing was merged\./u,
+    ],
+    [
+      [command(['adds'])],
+      [],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\. Read its message in the files under "reports" if available\./u,
+    ],
+  ] as readonly [Parameters<typeof runCure>[2], Parameters<typeof runCure>[3], RegExp][]) {
+    const cure = runCure('red_evidence', [], commands, failures);
+    assert.match(cure ?? '', expected);
+    assert.doesNotMatch(cure ?? '', /in your own shell|environment/iu);
   }
 });
 
@@ -440,6 +466,80 @@ test('foreign_case names the first unmatched test and sanitizes control characte
   assert.equal(
     cures.foreignCase(`tests.test_x bad${escape}31m${bell}`),
     'Tests ran, but their names were not in the listing, starting with "tests.test_x bad?31m\\u0007".',
+  );
+});
+
+test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 5, skipped: 0 },
+      head: '6c09133abcdef0123456789abcdef0123456789a',
+      pullRequest: 1,
+      branch: 'main',
+    }),
+    'All 5 tests passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 1, skipped: 0 },
+      head: 'abcdef1234567890abcdef1234567890abcdef12',
+      pullRequest: 7,
+      branch: 'main',
+    }),
+    '1 test passed on commit abcdef1. Pull request #7 is merged into main.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 4, skipped: 2 },
+      head: '1234567890abcdef1234567890abcdef12345678',
+      pullRequest: 3,
+      branch: 'release',
+    }),
+    '4 tests passed (2 skipped) on commit 1234567. Pull request #3 is merged into release.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: { passed: 1, skipped: 2 },
+      head: '1234567890abcdef1234567890abcdef12345678',
+      pullRequest: 3,
+      branch: 'release',
+    }),
+    '1 test passed (2 skipped) on commit 1234567. Pull request #3 is merged into release.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
+      cases: null,
+      head: '9876543210abcdef9876543210abcdef98765432',
+      pullRequest: 9,
+      branch: 'main',
+    }),
+    'Tests passed on commit 9876543. Pull request #9 is merged into main.',
+  );
+  assert.equal(
+    cures.rateLimitedAfterWrite(),
+    'GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.',
+  );
+  assert.equal(
+    cures.rateLimitedAfterWrite('2026-12-26T12:04:00Z'),
+    'GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and try again from 12:04 UTC before retrying.',
+  );
+});
+
+test('V1.127 Part A: redTest wording stays focused and names no environment guess', () => {
+  assert.equal(
+    cures.redTest,
+    'A test failed; its name stands under "failures". Nothing was merged. Repair the cause, commit, push and run Temrax again.',
+  );
+  assert.doesNotMatch(cures.redTest, /variable|evidence\.stack|environment/iu);
+  assert.doesNotMatch(cures.redTestOfCommand, /variable|evidence\.stack|environment/iu);
+  assert.doesNotMatch(
+    cures.redTestOfSilentCommand,
+    /"output"|variable|evidence\.stack|environment/iu,
+  );
+  assert.equal(runCure('red_evidence', [], [command(['adds'])]), cures.redTestOfSilentCommand);
+  assert.equal(
+    runCure('red_evidence', [], [command(['adds'], '/state/output')]),
+    cures.redTestOfCommand,
   );
 });
 

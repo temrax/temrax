@@ -2,8 +2,9 @@ import { isSupervised } from '@temrax/supervisor/execution';
 import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
 import type { PathControls } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
-import { lstat, stat } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { constants } from 'node:fs';
+import { lstat, open, realpath, stat } from 'node:fs/promises';
+import { isAbsolute, join, posix } from 'node:path';
 import { PROJECT_FILES } from '../work/tree.ts';
 import { coversSubscription } from '../host.ts';
 import type { PersonalHostAllowance } from '../host.ts';
@@ -185,23 +186,170 @@ export async function underControls<T>(
 const inline = (entries: readonly (readonly [string, string])[]) =>
   `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
 
+// Whether a path is one canonical POSIX file path (absolute, not `/`, no trailing `/`, no `.` or
+// `..`, no repeated slash, no NUL).
+function isCanonicalPosixFile(path: string): boolean {
+  if (
+    path.length <= 1 ||
+    !path.startsWith('/') ||
+    path.endsWith('/') ||
+    path.includes('\0') ||
+    path.includes('//')
+  )
+    return false;
+  return !path.split('/').some((segment) => segment === '.' || segment === '..');
+}
+
+function normalizePosixRoot(path: string): string {
+  return path.length > 1 ? path.replace(/\/+$/u, '') : path;
+}
+
+function isWithinPosix(target: string, root: string): boolean {
+  const base = normalizePosixRoot(root);
+  return base === '/' || target === base || target.startsWith(`${base}/`);
+}
+
+function overlapsPosix(first: string, second: string): boolean {
+  return isWithinPosix(first, second) || isWithinPosix(second, first);
+}
+
+const LINUX_CODEX_ARCH: Readonly<
+  Record<string, { readonly pkg: string; readonly triples: readonly string[] }>
+> = {
+  x64: {
+    pkg: 'codex-linux-x64',
+    triples: ['x86_64-unknown-linux-musl', 'x86_64-unknown-linux-gnu'],
+  },
+  arm64: {
+    pkg: 'codex-linux-arm64',
+    triples: ['aarch64-unknown-linux-musl', 'aarch64-unknown-linux-gnu'],
+  },
+};
+
+// Candidate native ELF binary paths for an npm/pnpm/standalone `@openai/codex` JS launcher on
+// Linux. Never guesses outside the package or its `@openai` scope.
+export function linuxCodexCandidates(resolved: string, arch: string = process.arch): string[] {
+  if (!isCanonicalPosixFile(resolved) || !resolved.endsWith('/bin/codex.js')) return [];
+  const spec = LINUX_CODEX_ARCH[arch];
+  if (spec === undefined) return [];
+  const pkgRoot = posix.dirname(posix.dirname(resolved));
+  const scopeDir = posix.dirname(pkgRoot);
+  const inOpenAiScope = posix.basename(scopeDir) === '@openai';
+  const candidates: string[] = [];
+  for (const triple of spec.triples) {
+    for (const tail of ['bin/codex', 'codex/codex']) {
+      candidates.push(
+        posix.join(pkgRoot, 'node_modules', '@openai', spec.pkg, 'vendor', triple, tail),
+      );
+      if (inOpenAiScope) candidates.push(posix.join(scopeDir, spec.pkg, 'vendor', triple, tail));
+      candidates.push(posix.join(pkgRoot, 'vendor', triple, tail));
+    }
+  }
+  return candidates;
+}
+
+async function isElfRegularFile(path: string): Promise<boolean> {
+  let handle;
+  try {
+    if (!(await lstat(path)).isFile()) return false;
+    handle = await open(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    if (!(await handle.stat()).isFile()) return false;
+    const header = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(header, 0, 4, 0);
+    return (
+      bytesRead === 4 &&
+      header[0] === 0x7f &&
+      header[1] === 0x45 &&
+      header[2] === 0x4c &&
+      header[3] === 0x46
+    );
+  } catch {
+    return false;
+  } finally {
+    await handle?.close();
+  }
+}
+
+// Resolves the single canonical Linux ELF executable that `bwrap` re-execs under strict
+// confinement. Never returns a directory, a non-ELF file, or any path overlapping a forbidden root
+// (`CODEX_HOME`, `~/.codex`, or any `deny` path) — checked before opening any file.
+export async function resolveLinuxCodexBinary(
+  executable: string,
+  options: { readonly forbidden?: readonly string[]; readonly arch?: string } = {},
+): Promise<string | null> {
+  if (!executable.startsWith('/') || executable.includes('\0')) return null;
+  const forbidden = new Set<string>();
+  for (const raw of options.forbidden ?? []) {
+    if (!raw.startsWith('/') || raw.includes('\0')) continue;
+    forbidden.add(normalizePosixRoot(raw));
+    try {
+      const resolvedRoot = await realpath(raw);
+      if (resolvedRoot.startsWith('/')) forbidden.add(normalizePosixRoot(resolvedRoot));
+    } catch {
+      // Missing forbidden root keeps its raw prefix.
+    }
+  }
+  const isBlocked = (path: string) => {
+    for (const root of forbidden) if (overlapsPosix(path, root)) return true;
+    return false;
+  };
+  let real: string;
+  try {
+    real = await realpath(executable);
+  } catch {
+    return null;
+  }
+  if (!isCanonicalPosixFile(real)) return null;
+  const candidates = [real, ...linuxCodexCandidates(real, options.arch ?? process.arch)];
+  for (const candidate of candidates) {
+    if (isBlocked(candidate)) continue;
+    let resolved: string;
+    try {
+      resolved = await realpath(candidate);
+    } catch {
+      continue;
+    }
+    if (!isCanonicalPosixFile(resolved) || isBlocked(resolved)) continue;
+    if (await isElfRegularFile(resolved)) return resolved;
+  }
+  return null;
+}
+
 // The read profile of one attempt, its host paths already translated for the launcher.
 export interface CodexProfile {
   readonly deny: readonly string[];
   readonly denyNames: readonly string[];
+  // Optional single canonical Linux ELF binary file needed by `bwrap` when the client lies outside
+  // `:minimal`. Never a directory, never `$HOME`, never a sign-in folder, never inside `deny`.
+  readonly executable?: string | undefined;
 }
 
 // The configuration every inference call runs under: the subscription login only, and a permission
 // profile that is an allow-list (the checkout and Codex's own `:minimal` runtime paths are
-// readable, nothing else; no network). On Windows only the process-isolation backend enforces a
-// read allow-list; Codex refuses a command whose profile its backend cannot enforce.
+// readable, nothing else; no network). On Linux, the single canonical client binary file is added
+// before `deny` rules when provided and outside every `deny` path. On Windows only the
+// process-isolation backend enforces a read allow-list; Codex refuses a command whose profile its
+// backend cannot enforce.
 export function codexConfig(profile: CodexProfile): string[] {
+  let executable: string | undefined;
+  if (profile.executable !== undefined) {
+    if (!isCanonicalPosixFile(profile.executable))
+      throw new TypeError('codexConfig: executable must be a canonical POSIX file path');
+    const denied = profile.deny.some(
+      (path) => path.startsWith('/') && overlapsPosix(profile.executable!, path),
+    );
+    if (!denied) executable = profile.executable;
+  }
   const names = profile.denyNames.flatMap((name) => [`**/${name}`, `**/${name}/**`]);
   const roots = inline([['.', '"read"'], ...names.map((name) => [name, '"deny"'] as const)]);
   const filesystem = inline([
     [':minimal', '"read"'],
     ['glob_scan_max_depth', String(GLOB_DEPTH)],
     [':workspace_roots', roots],
+    ...(executable === undefined ? [] : [[executable, '"read"'] as const]),
     ...profile.deny.map((path) => [path, '"deny"'] as const),
   ]);
   return permissionConfig(PROFILE, filesystem);
@@ -360,11 +508,20 @@ export function codexUsage(native: unknown): Usage | null {
   };
 }
 
+// Explicit Codex CLI subscription authentication / token-refresh errors on a failing run.
+// Checked only on error events and stderr, never on `agent_message` prose.
+const CODEX_AUTH_ERROR =
+  /(?:\b401\b[^\n]{0,80}\bunauthori[sz]ed\b|\bunauthori[sz]ed\b[^\n]{0,80}\b401\b|\b(?:refresh_token_reused|refresh_token_expired|refresh_token_invalidated|invalid_grant|token_expired|access token could not be refreshed|failed to refresh(?: access)? token|please log out and sign in again|please sign in again|sign in again|authentication failed|not logged in)\b)/iu;
+
+const isCodexAuthError = (message: string | null | undefined): boolean =>
+  typeof message === 'string' && CODEX_AUTH_ERROR.test(message);
+
 interface Stream {
   readonly thread: string | null;
   readonly answer: string | null;
   readonly usage: Usage | null;
   readonly failed: boolean;
+  readonly authFailed: boolean;
 }
 
 export function parseCodex(stdout: string): Stream | null {
@@ -374,14 +531,23 @@ export function parseCodex(stdout: string): Stream | null {
   let answer: string | null = null;
   let usage: Usage | null = null;
   let failed = false;
+  let authFailed = false;
   for (const event of events) {
     if (event.type === 'thread.started') thread = text(event.thread_id);
     if (event.type === 'item.completed' && field(event.item, 'type') === 'agent_message')
       answer = text(field(event.item, 'text'));
     if (event.type === 'turn.completed') usage = codexUsage(event.usage);
-    if (event.type === 'turn.failed' || event.type === 'error') failed = true;
+    if (event.type === 'turn.failed' || event.type === 'error') {
+      failed = true;
+      if (
+        isCodexAuthError(text(event.message)) ||
+        isCodexAuthError(text(field(event.error, 'message'))) ||
+        isCodexAuthError(text(event.error))
+      )
+        authFailed = true;
+    }
   }
-  return { thread, answer, usage, failed };
+  return { thread, answer, usage, failed, authFailed };
 }
 
 // The CLI reports failures only as text; none of it is read as unavailability once a thread ran.
@@ -400,15 +566,28 @@ export function classifyCodex(run: ProcessOutcome): {
     };
   const stream = parseCodex(run.stdout);
   if (stream === null)
-    return { ...none, report: report('invalid_response', { detail: 'malformed stream output' }) };
+    return {
+      ...none,
+      report:
+        run.code !== 0 && isCodexAuthError(run.stderr)
+          ? report('authentication_failed', {
+              detail: 'the Codex CLI subscription sign-in expired; sign in again with codex login',
+            })
+          : report('invalid_response', { detail: 'malformed stream output' }),
+    };
   const usage = stream.usage;
   if (run.code !== 0 || stream.failed)
     return {
       ...none,
       report:
-        stream.thread === null
-          ? report('invalid_response', { usage, detail: 'no thread started' })
-          : report('interrupted', { usage, detail: 'the thread failed' }),
+        stream.authFailed || isCodexAuthError(run.stderr)
+          ? report('authentication_failed', {
+              usage,
+              detail: 'the Codex CLI subscription sign-in expired; sign in again with codex login',
+            })
+          : stream.thread === null
+            ? report('invalid_response', { usage, detail: 'no thread started' })
+            : report('interrupted', { usage, detail: 'the thread failed' }),
     };
   if (stream.thread === null || !THREAD.test(stream.thread) || stream.answer === null)
     return { ...none, report: report('invalid_response', { usage, detail: 'no answer' }) };
@@ -458,6 +637,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     let checkout: string;
     const deny: string[] = [];
     const credentials: string[] = [];
+    let linuxExecutable: string | undefined;
     const confinement = options.confinement ?? { kind: 'strict' };
     const resolve = async (path: string) => {
       checkPathControls(request);
@@ -479,6 +659,40 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       for (const path of profile.deny) deny.push(await resolve(path));
       if (confinement.kind === 'non-strict')
         for (const path of confinement.credentials) credentials.push(await resolve(path));
+      // On Linux (native or WSL), bwrap under the strict allow-list must re-exec Codex's own
+      // native ELF binary. Resolve ONLY that single canonical file, never `$HOME`, never a
+      // directory, never `CODEX_HOME` / `~/.codex`, and never any `deny` path.
+      if (confinement.kind === 'strict') {
+        const forbidden = [
+          ...deny,
+          binding.codexHome,
+          options.environment.CODEX_HOME,
+          typeof options.environment.HOME === 'string' && options.environment.HOME.startsWith('/')
+            ? posix.join(options.environment.HOME, '.codex')
+            : undefined,
+        ].filter(
+          (path): path is string =>
+            typeof path === 'string' && path.startsWith('/') && !path.includes('\0'),
+        );
+        const candidate =
+          binding.location === 'wsl'
+            ? binding.resolveExecutable === undefined
+              ? null
+              : await underControls(request, () =>
+                  binding.resolveExecutable!(options.executable, forbidden, request),
+                )
+            : process.platform === 'linux'
+              ? await underControls(request, () =>
+                  resolveLinuxCodexBinary(options.executable, { forbidden }),
+                )
+              : null;
+        if (
+          candidate !== null &&
+          isCanonicalPosixFile(candidate) &&
+          !forbidden.some((root) => overlapsPosix(candidate, root))
+        )
+          linuxExecutable = candidate;
+      }
     } catch (error) {
       if (!(error instanceof PathResolutionStopped)) throw error;
       return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
@@ -513,7 +727,11 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         request.model,
         request.effort,
         confinement.kind === 'strict'
-          ? codexConfig({ deny, denyNames: profile.denyNames })
+          ? codexConfig({
+              deny,
+              denyNames: profile.denyNames,
+              ...(linuxExecutable === undefined ? {} : { executable: linuxExecutable }),
+            })
           : codexNonStrictConfig(credentials),
       ),
       input: request.prompt,

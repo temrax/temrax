@@ -3495,3 +3495,123 @@ test(
     }
   },
 );
+
+function resolveHostPython(repository: string): string | null {
+  const pathEnv = process.env['PATH'] ?? '';
+  const names =
+    process.platform === 'win32' ? ['python3.exe', 'python.exe'] : ['python3', 'python'];
+  const raw: string[] = [];
+  if (process.env['TEMRAX_PYTHON']) raw.push(process.env['TEMRAX_PYTHON']);
+  for (const dir of pathEnv.split(delimiter)) {
+    if (!dir) continue;
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) raw.push(candidate);
+    }
+  }
+  const tried = new Set<string>();
+  for (const entry of raw) {
+    if (process.platform === 'win32' && /\\WindowsApps\\/iu.test(entry)) continue;
+    const forms = [entry];
+    try {
+      const real = realpathSync.native(entry);
+      if (real !== entry) forms.push(real);
+    } catch {
+      continue;
+    }
+    for (const candidate of forms) {
+      if (tried.has(candidate)) continue;
+      tried.add(candidate);
+      try {
+        checkedPythonEnvironment(repository, candidate, process.platform);
+        const probe = execFileSync(candidate, ['-B', '-c', 'print("ok")'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+        });
+        if (probe.trim() === 'ok') return candidate;
+      } catch {
+        // Try next interpreter candidate.
+      }
+    }
+  }
+  return null;
+}
+
+test('A07: verify run emits cures.foreignCase hint on unlisted pytest case and passes on matching twin', async (t) => {
+  const makeFakePytest = (xml: string) =>
+    [
+      'import pathlib, sys',
+      'if "--collect-only" in sys.argv:',
+      '    print("tests/test_a.py::test_listed\\n\\n1 test collected in 0.01s")',
+      '    sys.exit(0)',
+      'for arg in sys.argv[1:]:',
+      '    if arg.startswith("--junitxml="):',
+      '        out = pathlib.Path(arg.split("=", 1)[1])',
+      '        out.parent.mkdir(parents=True, exist_ok=True)',
+      `        out.write_text(${JSON.stringify(xml)}, encoding="utf-8")`,
+      '        sys.exit(0)',
+      'sys.exit(1)',
+      '',
+    ].join('\n');
+
+  const foreignXml =
+    '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="2" errors="0" failures="0" skipped="0">' +
+    '<testcase classname="tests.test_a" name="test_unexpected[&lt;object object at 0x7f123456&gt;]" time="0.001" />' +
+    '<testcase classname="tests.test_a" name="test_second" time="0.001" />' +
+    '</testsuite></testsuites>';
+  const matchingXml =
+    '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="1" errors="0" failures="0" skipped="0">' +
+    '<testcase classname="tests.test_a" name="test_listed" time="0.001" />' +
+    '</testsuite></testsuites>';
+
+  const runCase = async (xml: string) => {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      },
+      {
+        'tests/test_a.py': 'def test_listed():\n    assert True\n',
+        'pytest/__init__.py': '',
+        'pytest/__main__.py': makeFakePytest(xml),
+      },
+    );
+    const pythonExe = resolveHostPython(w.repository);
+    assert.ok(pythonExe !== null, 'A07 requires an external Python 3 executable');
+    const host = {
+      ...w.host,
+      environment: {
+        ...w.host.environment,
+        TEMRAX_PYTHON: pythonExe,
+        VIRTUAL_ENV: undefined,
+        CONDA_PREFIX: undefined,
+      },
+    };
+    const exit = await run(['verify', 'run', ...w.shared()], host);
+    return { exit, line: w.line(), root: w.root, repository: w.repository };
+  };
+
+  // Refusal: pytest reports cases absent from the listing -> blocked with no_results and cures.foreignCase hint.
+  const foreign = await runCase(foreignXml);
+  assert.equal(foreign.exit, EXIT.domainBlocked, JSON.stringify(foreign.line));
+  assert.equal(foreign.line.outcome, 'blocked');
+  assert.equal(foreign.line.reason, 'no_results');
+  assert.equal(foreign.line.green, null);
+  assert.equal(
+    foreign.line.hint,
+    'Tests ran, but their names were not in the listing, starting with "tests.test_a test_unexpected[<object object>]".',
+  );
+  assert.equal(foreign.line.hint.includes(foreign.root), false);
+  assert.equal(foreign.line.hint.includes(foreign.repository), false);
+
+  // Matching valid twin: listed case passes with green digest and no foreignCase hint.
+  const valid = await runCase(matchingXml);
+  assert.equal(valid.exit, EXIT.passed, JSON.stringify(valid.line));
+  assert.equal(valid.line.outcome, 'passed');
+  assert.equal(valid.line.reason, null);
+  assert.match(valid.line.green, /^[a-f0-9]{64}$/u);
+  assert.equal(valid.line.hint, undefined);
+});
