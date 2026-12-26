@@ -69,7 +69,8 @@ function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config
       second: second === undefined ? null : unitsOf(second, '--second', author),
     };
   });
-  const names = rows.map(({ family, model }) => model ?? family);
+  // A model can have the name of a family.
+  const names = rows.map(({ family, model }) => JSON.stringify([family, model]));
   if (new Set(names).size < names.length) throw invalid(WORK, 'each author once');
   return rows;
 }

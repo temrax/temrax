@@ -516,7 +516,10 @@ export async function foreignChangesIn(
   const own = names.includes(CONFIGURATION) ? await ownSettings(host, root) : null;
   const { eol, licenceHeader } = detectProjectStyle(host, root, files);
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
-  const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  // The project has a folder of its own there, since a file of it can have any name.
+  const trial = join(work, 'project');
+  mkdirSync(trial);
   const git = (...args: string[]) => runGit(host, root, args);
   const toolLines = newToolLines(host, root, files.paths, textIn(root)).toSorted();
   const makes = new Map<string, () => PreparedChange | string | null>([
@@ -623,7 +626,7 @@ export async function foreignChangesIn(
     const made = madeOf(name, old !== undefined);
     const text = made === null ? null : edit(readFileSync(made, 'utf8'));
     if (made === null || text === null) return true;
-    const [left, right] = [join(trial, 'edited'), join(trial, 'expected')];
+    const [left, right] = [join(work, 'edited'), join(work, 'expected')];
     writeFileSync(left, edited);
     writeFileSync(right, text);
     // The command writes the file anew, so `git add` replaces what is staged, the version in the folder included.
@@ -634,7 +637,7 @@ export async function foreignChangesIn(
   try {
     return names.filter(isForeign);
   } finally {
-    rmSync(trial, { recursive: true, force: true });
+    rmSync(work, { recursive: true, force: true });
   }
 }
 

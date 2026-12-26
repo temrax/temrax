@@ -406,6 +406,11 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     mkdirSync(join(folder, '.claude'));
     symlinkSync(join(folder, target), join(folder, '.claude/skills'), 'junction');
   };
+  // A folder with a name that the command uses for itself.
+  linkSkills('edited');
+  const plain = await setUp();
+  assert.deepEqual(plain.inCommit, plain.changed);
+  assert.doesNotMatch(plain.answer, /not from temrax init is/u);
   linkSkills("it's ours (R&D)");
   const named = await setUp();
   assert.deepEqual(named.inCommit, named.changed);
