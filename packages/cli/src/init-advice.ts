@@ -34,7 +34,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 };
 
 export const GENERAL_COMMAND_HINT =
-  'Check your CI settings for the test command and the JUnit XML file it writes. If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
+  'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
 const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;

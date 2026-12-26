@@ -842,7 +842,12 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
         const hasSetup = notRun.some(
           ({ technology }) => technology === 'Dart or Flutter' || technology === 'Elixir',
         );
-        if (!hasSetup) steps.unshift(titles[0] === 'Swift' ? GENERAL_COMMAND_HINT : commandHint);
+        if (!hasSetup)
+          steps.unshift(
+            titles[0] === 'Swift'
+              ? 'Give the Xcode test command with --test-command and its JUnit XML report with --test-reports. If your build writes an Xcode result bundle, convert it to JUnit XML first.'
+              : commandHint,
+          );
         throw new CliRefusal(error.code, steps.join(' '));
       }
       const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
