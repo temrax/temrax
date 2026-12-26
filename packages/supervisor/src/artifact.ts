@@ -337,10 +337,11 @@ export function publishVersion(
   temporary: string,
   version: string,
   host: PublishHost,
+  waitMs: number = PUBLISH_WAIT_MS,
 ): PublishOutcome {
   const waiting = host.platform === 'win32';
   const refusals = waiting ? ['EPERM', 'EACCES', 'EBUSY'] : ['EPERM', 'EACCES'];
-  const giveUpAt = host.now() + PUBLISH_WAIT_MS;
+  const giveUpAt = host.now() + Math.min(PUBLISH_WAIT_MS, Math.max(0, waitMs));
   for (;;) {
     try {
       host.rename(temporary, version);
@@ -352,7 +353,9 @@ export function publishVersion(
       if (!refusals.includes(refusal)) throw error;
     }
     if (!waiting || exists(version)) return 'taken';
-    host.pause(PUBLISH_PAUSE_MS);
+    const remaining = giveUpAt - host.now();
+    if (remaining <= 0) return 'held';
+    host.pause(Math.min(PUBLISH_PAUSE_MS, Math.ceil(remaining)));
     if (exists(version)) return 'taken';
     // Looked at after every pause, however long it really took: no rename follows the limit.
     if (host.now() >= giveUpAt) return 'held';

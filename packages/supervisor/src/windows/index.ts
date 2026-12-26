@@ -404,6 +404,17 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
+  return startAttempt(slot, command, requestId, host, timeout, 0);
+}
+
+async function startAttempt(
+  slot: string,
+  command: Command,
+  requestId: string,
+  host: PublishHost,
+  timeout: number,
+  waitedMs: number,
+): Promise<Ticket> {
   // The job directory is checked as before; an earlier start of this request answers with its
   // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
   // proven not started) can only come from a request that has no reservation.
@@ -462,15 +473,23 @@ export async function start(
   // The generation records the helper version it starts with; every later answer runs that one.
   writeArtifactRecord(staged, artifact);
   useArtifact(artifact, folder, ticket.token, windowsBuilder);
-  // The reservation is new files in a new folder, as a helper version is: the rename waits the
-  // same way while another program holds them and no reservation stands at the name.
+  // The reservation is new files in a new folder, as a helper version is: the rename waits while
+  // another program holds them and no reservation stands at the name, bounded by what remains of
+  // the job's own time limit.
+  const waitBudget = Math.max(0, timeout - waitedMs);
+  const waitStarted = host.now();
   let placed: ReturnType<typeof publishVersion>;
-  try {
-    placed = publishVersion(staged, folder, host);
-  } catch (error) {
-    releaseArtifact(artifact, ticket.token);
-    throw error;
+  if (waitBudget <= 0) {
+    placed = 'held';
+  } else {
+    try {
+      placed = publishVersion(staged, folder, host, waitBudget);
+    } catch (error) {
+      releaseArtifact(artifact, ticket.token);
+      throw error;
+    }
   }
+  const totalWaited = waitedMs + Math.max(0, host.now() - waitStarted);
   if (placed !== 'published') {
     releaseArtifact(artifact, ticket.token);
     // Held for the whole wait: nothing was reserved, so the job is proven not started.
@@ -481,10 +500,26 @@ export async function start(
       );
     // Another start reserved this generation first; the request is judged against it anew.
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
-    return start(slot, command, requestId, host);
+    return startAttempt(slot, command, requestId, host, timeout, totalWaited);
+  }
+  const remaining = Math.ceil(timeout - totalWaited);
+  if (remaining <= 0) {
+    // Rename itself finished only after the job's time limit had elapsed; retire the unbound
+    // reservation without launching the keeper.
+    try {
+      native(exe, ['seal', folder, ticket.token]);
+    } catch {
+      // An unsealed reservation is settled via LaunchUnconfirmed below.
+    }
+    const failure = classifyHelper(
+      callCause('reserve', slot, {}, heldDetail(RESERVATION_HELD, attempt)),
+      Date.now(),
+    );
+    if (inspectRecorded(ticket).state === 'launch-failed') throw failure;
+    throw new LaunchUnconfirmed(ticket, failure);
   }
   try {
-    return await launchReserved(exe, ticket, attempt, command, timeout);
+    return await launchReserved(exe, ticket, attempt, command, remaining);
   } catch (error) {
     throw new LaunchUnconfirmed(ticket, error);
   }
