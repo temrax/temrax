@@ -232,7 +232,9 @@ function emitTarget(
         ...flags,
       ]);
     }
-    if (!member) {
+    // Bun can print help and exit successfully for --cwd before run.
+    // Start in the member itself so the script receives the report flags.
+    if (!member || pm === 'bun') {
       const cmdArgs =
         pm === 'npm'
           ? [...suppressBanner, 'run', target.scriptKey, '--', ...flags]
@@ -262,16 +264,6 @@ function emitTarget(
         ...pnpmConfigArgs,
         ...suppressBanner,
         ...selector,
-        'run',
-        target.scriptKey,
-        ...flags,
-      ]);
-    }
-    if (pm === 'bun') {
-      return makeCommand('bun', [
-        ...suppressBanner,
-        '--cwd',
-        target.scope,
         'run',
         target.scriptKey,
         ...flags,

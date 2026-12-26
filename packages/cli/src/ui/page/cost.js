@@ -268,8 +268,7 @@ addArea({
   id: 'cost',
   title: 'Cost per verified outcome',
   lead: 'Dollar amounts are API equivalents, calculated from the recorded tokens at list prices, and no invoice.',
-  table:
-    'One row for each change. Select a row to see every role that worked on it, with its cost, and the evidence.',
+  table: 'Select a row to see the cost of each role and the evidence for this change.',
   columns: COST_COLUMNS,
   inside: costInside,
   panels: costPanels,

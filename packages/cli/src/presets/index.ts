@@ -7,6 +7,7 @@ import {
   type ObservedPreset,
   type RefusedPreset,
 } from './account.ts';
+import { onlyCTestModule } from './cmake-folders.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -272,6 +273,34 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
     }
   }
-  metadataByFound.set(found, { paths, standaloneOnly });
-  return found;
+  const projects = found.map((entry): FoundProject => {
+    if (entry.preset !== cpp) return entry;
+    const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
+    if (!others.length) return entry;
+    const commands: Preset['commands'] = (project) => {
+      const answer = cpp.commands(project);
+      if (
+        typeof answer === 'string' ||
+        answer.commands.length !== 1 ||
+        answer.commands[0]?.name !== 'ctest' ||
+        answer.commands[0].cwd ||
+        !onlyCTestModule(project)
+      )
+        return answer;
+      const tested = others.some(({ preset }) => {
+        const other = preset.commands(project);
+        return typeof other !== 'string' && other.commands.length > 0;
+      });
+      if (!tested) return answer;
+      const note = {
+        folder: '.',
+        file: 'CMakeLists.txt',
+        reason: 'includes CTest but no tracked CMake file registers a test',
+      };
+      return { commands: [], environment: [], notRun: [...(answer.notRun ?? []), note] };
+    };
+    return { folder: entry.folder, preset: { ...cpp, commands } };
+  });
+  metadataByFound.set(projects, { paths, standaloneOnly });
+  return projects;
 }
