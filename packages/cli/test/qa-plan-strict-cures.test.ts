@@ -131,6 +131,8 @@ test('whatever the pattern, no part of the matched line stands in generated note
     const caught = placedObjection(review, item.body);
     assert.notEqual(caught, null, item.label);
     assert.equal(caught!.place, 'line 1', `${item.label}: ${caught!.place}`);
+    // The router's constant kind text for raw diffs is `a diff header` (`request.ts`); check every
+    // input-specific token from the line (cell IDs, secret values, and diff header payload).
     const tokens = new Set([
       ...item.forbidden,
       ...item.body.split(/\s+/u).filter((part) => part !== '' && part !== '|' && part !== 'diff'),
@@ -263,7 +265,7 @@ test(
       none,
       false,
       none,
-      ['MARK77'],
+      ['MARK7[7]'],
     );
     afterRetry.stub.behave({
       billing: 'subscription',
@@ -279,7 +281,7 @@ test(
 
     // Directly on the first attempt without a state word.
     const first = await setup(t, false, 2, ['src/'], none, none, false, false, none, false, none, [
-      'MARK77',
+      'MARK7[7]',
     ]);
     first.stub.behave({ billing: 'subscription', answer: 'MARK77' });
     const direct = await first.invoke('qa');
@@ -292,7 +294,7 @@ test(
     // Control: a clean state_missing answer is still shown in unusableAnswer.
     const cleanText = '# Draft plan without state\nNothing sensitive here.';
     const clean = await setup(t, false, 2, ['src/'], none, none, false, false, none, false, none, [
-      'MARK77',
+      'MARK7[7]',
     ]);
     clean.stub.behave({ billing: 'subscription', answer: cleanText });
     const shown = await clean.invoke('qa');

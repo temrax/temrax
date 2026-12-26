@@ -289,9 +289,9 @@ async function plan(
       run.result.status === 'finished' &&
       'reportState' in run.result &&
       run.result.reportState === 'finished';
-    // The plan goes to every review of this pull request as part of the request: the router's own
-    // rule for a request is asked about it before it is recorded, alone and between the fixed
-    // lines that will stand around it there.
+    // A covered review request can include this finished plan: the router's own rule for a
+    // request is asked about it before it is recorded, alone and between the fixed lines that
+    // will stand around it there.
     const others = required.map((item) => item.role).filter((other) => other !== role);
     const caught =
       finished && view !== null && body !== null ? planObjection(view, role, body, others) : null;

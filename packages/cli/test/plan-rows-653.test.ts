@@ -1208,7 +1208,7 @@ test(
       localReport(join(w.work, '.git'), w.row.number, governanceRecordDigest(record));
 
     // B5 + B7: role text & inventory preserved across both calls, stored report equals clean plan,
-    // no git ref/blob holds the rejected first marker, and a subsequent clean call records round 2.
+    // no named git ref holds the rejected first marker, and a subsequent clean call records round 2.
     {
       const w = await setupQa(t);
       const leaked = ['sk', '9'.repeat(24)].join('-');
