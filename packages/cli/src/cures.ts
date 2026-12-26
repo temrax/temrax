@@ -169,7 +169,9 @@ export function runCure(
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
       )
         return cures.redMissingPhpDependencies;
-      if (commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPytestProblem)))
+      if (
+        commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPytestProblem))
+      )
         return cures.redMissingPytest;
       const hasOutput = commands.some(({ exit, output }) => exit !== 0 && output !== undefined);
       if (missingCommandTool(commands)) return cures.missingCommandTool(hasOutput);
