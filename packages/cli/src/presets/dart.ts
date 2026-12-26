@@ -3,6 +3,7 @@
 // JUnit XML, without `junitreport`. Tested packages are named in `notRun` with the `junitreport`
 // setup line so mixed repositories stay configurable while standalone repositories stop with it.
 import { shellWord } from '../shell-word.ts';
+import { tokenizeGradle } from './java-gradle-settings.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Dart or Flutter';
@@ -17,6 +18,54 @@ const isFlutter = (text: string) => {
   const clean = text.replace(/#.*$/gmu, '');
   return /^\s*sdk:\s*flutter\b/mu.test(clean) || /^flutter\s*:/mu.test(clean);
 };
+
+/** A generated Flutter plugin can rely on the example app for Android plugin resolution. */
+function needsAndroidHost({ paths, read }: PresetProject, folder: string): boolean {
+  const prefix = folder === '.' ? '' : folder + '/';
+  const android = prefix + 'android/';
+  const build = android + 'build.gradle.kts';
+  if (!paths.includes(build) || !paths.includes(prefix + 'example/android/settings.gradle.kts'))
+    return false;
+  if (!paths.some((file) => file.startsWith(android + 'src/test/') && /\.(kt|java)$/u.test(file)))
+    return false;
+  const pubspec = (read(prefix + 'pubspec.yaml') ?? '').replace(/#.*$/gmu, '');
+  if (!isFlutter(pubspec) || !/^\s+plugin:\s+platforms:\s/mu.test(pubspec)) return false;
+  if (androidLibrary(read(build) ?? '') !== 'unversioned') return false;
+  return !['settings.gradle.kts', 'settings.gradle'].some(
+    (file) =>
+      paths.includes(android + file) && androidLibrary(read(android + file) ?? '') === 'versioned',
+  );
+}
+
+/** Look for a version on this plugin, not a repository list or a different plugin. */
+function androidLibrary(source: string): 'versioned' | 'unversioned' | null {
+  const tokens = tokenizeGradle(source);
+  const blocks: string[] = [];
+  for (const [i, token] of tokens.entries()) {
+    if (token.kind === 'punct' && token.value === '{') blocks.push(tokens[i - 1]?.value ?? '');
+    if (token.kind === 'punct' && token.value === '}') blocks.pop();
+    if (token.kind !== 'ident' || token.value !== 'id') continue;
+    if (
+      blocks.at(-1) !== 'plugins' ||
+      !(blocks.length === 1 || (blocks.length === 2 && blocks[0] === 'pluginManagement'))
+    )
+      continue;
+    // Kotlin uses id("..."). Groovy settings also allow id '...'.
+    const call = tokens[i + 1]?.value === '(';
+    const name = tokens[i + (call ? 2 : 1)];
+    if (name?.kind !== 'string' || name.value !== 'com.android.library') continue;
+    let index = i + (call ? 4 : 2);
+    if (tokens[index]?.value === '.') index++;
+    const method = tokens[index++];
+    if (method?.kind !== 'ident' || method.value !== 'version') return 'unversioned';
+    if (tokens[index]?.value === '(') index++;
+    const version = tokens[index];
+    return version?.kind === 'ident' || (version?.kind === 'string' && version.value.trim() !== '')
+      ? 'versioned'
+      : 'unversioned';
+  }
+  return null;
+}
 
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const folders = paths
@@ -61,13 +110,24 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         file,
         reason:
           `\`${runner}\` writes JSON lines (--file-reporter json:), not JUnit XML, without \`junitreport\`.${deviceNote} ` +
-          'Activate `junitreport` (`dart pub global activate junitreport`), see docs/technologies/dart.md, and run ' +
+          'Run `dart pub global activate junitreport`, commit the runner `tool/test_junit.dart` from docs/technologies/dart.md, then run ' +
           (word === null
             ? `the test command for ${folder} with --test-folder and --test-reports.`
             : `\`temrax init${folderFlag} --test-command "dart run tool/test_junit.dart {reports}/junit.xml" --test-reports "{reports}/junit.xml"${env}\`.${subfolderHint}`),
       };
     });
 
+  for (const folder of folders) {
+    if (!needsAndroidHost({ paths, read }, folder)) continue;
+    const item = notRun.find((entry) => entry.folder === folder);
+    return (
+      `The Flutter plugin in "${folder}" has native tests. Gradle in android/ alone may fail to resolve com.android.library. ` +
+      'Run native tests through the host app in example/android and name all required commands together.' +
+      (item
+        ? ` For Flutter tests only, excluding native tests, use this setup. ${item.reason}`
+        : '')
+    );
+  }
   return notRun.length > 0
     ? { commands: [], environment: [], notRun }
     : { commands: [], environment: [] };

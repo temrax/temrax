@@ -119,6 +119,20 @@ export function baseBranchMessage(branch: string): string {
     : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
 }
 
+/** A clean status can hide files through personal rules that verification cannot rely on. */
+export function personalIgnoreNote(host: Host, root: string): string | null {
+  const others = runGit(host, root, [
+    'ls-files',
+    '--others',
+    '--directory',
+    '--no-empty-directory',
+    '--exclude-per-directory=.gitignore',
+    '-z',
+  ]);
+  if (!others) return null;
+  return 'Git status looks clean, but verification sees extra files. After the setup commit, run "git ls-files --others --exclude-per-directory=.gitignore". Review the list. Commit shared files and add project rules for private or generated files to .gitignore.';
+}
+
 export interface UncommittedState {
   readonly files: ReadonlySet<string>;
   readonly dirs: ReadonlySet<string>;
@@ -198,3 +212,15 @@ export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly st
       : `${missed} Add them with: git add --force ${words.join(' ')}`,
   ].join('\n');
 }
+
+/** The submodules that the project has registered. Git holds each as an entry of its own mode. */
+export function submodulesOf(host: Host, root: string): readonly string[] {
+  return (runGit(host, root, ['ls-files', '--stage', '-z']) ?? '')
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
+}
+
+/** Setup writes its files also in such a project, but no verification starts there. */
+export const submoduleNote = (submodules: readonly string[]): string =>
+  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "temrax verify run" will stop with "unsupported_submodule".`;

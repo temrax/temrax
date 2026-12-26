@@ -4,9 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
 
-const command = (failed: readonly string[], output?: string) => ({
+const command = (
+  failed: readonly string[],
+  output?: string,
+  extra: Partial<{ exit: number; problems: readonly string[] }> = {},
+) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
   ...(output === undefined ? {} : { output }),
+  ...extra,
 });
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
@@ -38,14 +43,221 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       [typecheck],
     ],
     ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
-    ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
+    [
+      'red_evidence',
+      [],
+      [command([], '/state/output')],
+      /before .*dependencies are not installed.*worktree.* under "output" shows/u,
+    ],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
+    // V1.192: missing PHP runner launcher (including custom Composer bin-dir) names composer install cautiously.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: vendor/bin/pest'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: ['Could not open input file: tools\\bin\\phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: ['Could not open input file: bin/phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: tools/phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: tools/commands/phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    // Refusal twins: PHARs, helper scripts, non-launcher PHP files stay redCommand; green neighbour never bleeds; failed tests win.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: bin/phpunit.phar'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: bin/pest-check.php'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: src/App.php'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          exit: 0,
+          problems: ['Could not open input file: vendor/bin/phpunit'],
+        },
+        command([]),
+      ],
+      /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: vendor/bin/phpunit'],
+        },
+        command(['adds']),
+      ],
+      /its name stands under "failed"/u,
+    ],
+    // Missing tool / fresh worktree before installing dependencies names dependency installation instead of compile/commit.
+    // Exit 127 alone (with only generic report problem, no stderr pattern) triggers missingCommandTool.
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 127,
+          problems: ['The report "(standard output)" is unreadable: not well formed.'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies.*under "output" shows the cause\.$/u,
+    ],
+    // Without an output file, missingCommandTool does not promise an "output" log.
+    [
+      'red_evidence',
+      [],
+      [command([], undefined, { exit: 127, problems: ['No report at "{reports}/vitest.xml".'] })],
+      /^A test command could not find its tool.*Install the project dependencies and run Temrax again\.$/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: [
+            'npm error npx canceled due to missing packages and no YES option: ["vitest"]',
+          ],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["'vitest' is not recognized as an internal or external command"],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['error Command "vitest" not found.'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['npm error could not determine executable to run'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    // Counterpart: a real broken source import stays redCommand ("build does not compile"), not missingCommandTool.
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["Error [ERR_MODULE_NOT_FOUND]: Cannot find module './broken-import'"],
+        }),
+      ],
+      /build does not compile/u,
+    ],
     // What a green neighbour printed says nothing about the red one.
     [
       'red_evidence',
       [],
       [command([]), { ...command([], '/state/output'), exit: 0 }],
       /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output'),
+        { ...command([], '/state/output', { exit: 0, problems: ['sh: 1: vitest: not found'] }) },
+      ],
+      /build does not compile/u,
     ],
     ['end_unconfirmed', [], undefined, null],
     [
@@ -86,7 +298,12 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
 test('each stop at the base names what is wrong there, and an unknown one nothing', () => {
   for (const [stop, detail, expected] of [
     ['configuration_refused', { code: 'source_unavailable' }, /has no temrax\.config\.json/u],
-    ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)/u],
+    [
+      'configuration_refused',
+      { code: 'unsupported_version' },
+      /does not support the schemaVersion.*\(unsupported_version\)\. Upgrade Temrax/u,
+    ],
+    ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)\. Correct it/u],
     ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
     ['format_unknown', {}, /does not know \(format_unknown\)/u],
     ['base_unresolved', {}, /no commit with the ID/u],
@@ -97,6 +314,10 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     ],
   ] as const)
     assert.match(baseCure(stop, detail) ?? '', expected, stop);
+  assert.doesNotMatch(
+    baseCure('configuration_refused', { code: 'unsupported_version' }) ?? '',
+    /Correct it on the default branch first/u,
+  );
   assert.equal(baseCure('head_unresolved', {}), null);
 });
 
@@ -132,4 +353,81 @@ test('a project that cannot be planned hears what to add or to change', () => {
     cures.notFound(['vitest']),
     /find the test tool vitest: install .*lock.* has to name the tool/u,
   );
+});
+
+test('V1.192 Step A: missing pytest in a checkout or worktree gives dependency advice instead of compile hint', () => {
+  const uvWorktree = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: [
+          'The command ended with exit code 1 before writing any test report.',
+          '/work/uv-fastapi-wt2/.venv/bin/python: No module named pytest',
+        ],
+      },
+    ],
+  );
+  assert.equal(uvWorktree, cures.redMissingPytest);
+  assert.match(uvWorktree ?? '', /uv sync.*poetry install/u);
+  assert.doesNotMatch(uvWorktree ?? '', /does not compile/u);
+
+  const quoted = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: ["ModuleNotFoundError: No module named 'pytest'"],
+      },
+    ],
+  );
+  assert.equal(quoted, cures.redMissingPytest);
+
+  const failedTest = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command(['tests.test_a test_one'], '/state/output'),
+        problems: ['No module named pytest'],
+      },
+    ],
+  );
+  assert.equal(failedTest, cures.redTestOfCommand);
+
+  const other = runCure(
+    'red_evidence',
+    [],
+    [
+      {
+        ...command([], '/state/output'),
+        problems: ['SyntaxError: invalid syntax'],
+      },
+    ],
+  );
+  assert.equal(other, cures.redCommand);
+
+  // Missing pytest plugins or submodules are not missing pytest itself (quoted or bare).
+  for (const plugin of [
+    "ModuleNotFoundError: No module named 'pytest_django'",
+    'ModuleNotFoundError: No module named "pytest_django"',
+    'No module named pytest_django',
+    "ModuleNotFoundError: No module named 'pytest_cov'",
+    'No module named pytest_cov',
+    "ModuleNotFoundError: No module named 'pytest_asyncio'",
+    'No module named pytest_asyncio',
+    "ModuleNotFoundError: No module named 'pytest_mock'",
+    'No module named pytest_mock',
+    "ModuleNotFoundError: No module named 'pytest.helpers'",
+    'No module named pytest.helpers',
+    "ModuleNotFoundError: No module named 'pytest.helpers'; 'pytest' is not a package",
+  ]) {
+    assert.equal(
+      runCure('red_evidence', [], [{ ...command([], '/state/output'), problems: [plugin] }]),
+      cures.redCommand,
+      plugin,
+    );
+  }
 });

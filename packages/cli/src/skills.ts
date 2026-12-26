@@ -230,11 +230,15 @@ const skill = (name: string, description: string, text: string, more = '') =>
  * Claude Code, GitHub Copilot in VS Code, opencode and, as seen with version 1.6.3, Antigravity.
  * Codex has its own file for that. A client that knows neither has the rule in the description.
  */
-export const skillFiles = commands.flatMap(([name, description, text]) => [
-  { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
-  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
-  {
-    name: `.agents/skills/${name}/agents/openai.yaml`,
-    text: 'policy:\n  allow_implicit_invocation: false\n',
-  },
-]);
+export function skillFilesFor(yamlIndent = '  ') {
+  return commands.flatMap(([name, description, text]) => [
+    { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
+    { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
+    {
+      name: `.agents/skills/${name}/agents/openai.yaml`,
+      text: `policy:\n${yamlIndent}allow_implicit_invocation: false\n`,
+    },
+  ]);
+}
+
+export const skillFiles = skillFilesFor();

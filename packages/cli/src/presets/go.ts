@@ -59,7 +59,7 @@ const STANDARD_BUILD_TAGS = new Set([
 const isStandardTag = (tag: string) =>
   STANDARD_BUILD_TAGS.has(tag) || /^go1\.\d+$/u.test(tag) || tag.startsWith('goexperiment.');
 
-function stripGoCommentsAndStrings(source: string): string {
+function stripGoCommentsAndStrings(source: string, keepQuotedStrings = false): string {
   let out = '';
   let i = 0;
   while (i < source.length) {
@@ -88,6 +88,7 @@ function stripGoCommentsAndStrings(source: string): string {
       continue;
     }
     if (ch === '"' || ch === "'") {
+      const start = i;
       const quote = ch;
       i += 1;
       while (i < source.length && source[i] !== quote && source[i] !== '\n') {
@@ -95,6 +96,7 @@ function stripGoCommentsAndStrings(source: string): string {
         else i += 1;
       }
       if (source[i] === quote) i += 1;
+      if (keepQuotedStrings && quote === '"') out += source.slice(start, i);
       continue;
     }
     out += ch;
@@ -646,6 +648,42 @@ function requiresDockerTestModule(modFolder: string, read: PresetProject['read']
     if (single && checkLine(single[1]!)) return true;
   }
   return false;
+}
+
+/** Asset generation done by a project's own test driver is absent from direct go test. */
+export function goSetupNotes(
+  configured: readonly PresetCommand[],
+  paths: readonly string[],
+  read: PresetProject['read'],
+): readonly string[] {
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  for (const { tool, args = [], cwd = '.' } of configured) {
+    if (tool !== 'go') continue;
+    const change = args[0] === '-C';
+    if (args[change ? 2 : 0] !== 'test') continue;
+    const folder = posix.join(cwd, change ? args[1]! : '.');
+    const file = posix.join(folder, 'build.go');
+    if (seen.has(file) || !paths.includes(file)) continue;
+    seen.add(file);
+    const source = stripGoCommentsAndStrings(read(file) ?? '', true);
+    if (
+      !/^[ \t]*package[ \t]+main\b/mu.test(source) ||
+      !/^[ \t]*func[ \t]+main[ \t]*\([ \t]*\)/mu.test(source) ||
+      !/^[ \t]*case[ \t]+"assets"[ \t]*:/mu.test(source) ||
+      !/^[ \t]*case[ \t]+"test"[ \t]*:/mu.test(source)
+    )
+      continue;
+    const dir = folder === '.' ? '' : shellWord('./' + folder);
+    const prep =
+      dir === null
+        ? 'use the asset step in ' + JSON.stringify(file)
+        : 'run `go' + (dir ? ' -C ' + dir : '') + ' run build.go assets`';
+    notes.push(
+      `Temrax calls go test directly. If tests need generated assets, ${prep} in each new worktree and after changing the assets.`,
+    );
+  }
+  return notes;
 }
 
 export function commands(project: PresetProject): PresetAnswer {
