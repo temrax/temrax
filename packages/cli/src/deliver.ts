@@ -41,6 +41,7 @@ import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { baseCure, cures, deliveryMergedMessage } from './cures.ts';
 import type { VerifiedCases } from './red-steps.ts';
+import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
@@ -277,10 +278,7 @@ async function defaultBranch(host: Host, target: Project) {
 export async function checkDefaultBranch(host: Host, target: Project) {
   const { name, tip } = await defaultBranch(host, target);
   if (target.branch !== name || tip !== target.head)
-    throw new CliRefusal(
-      'base_changed',
-      `Start on the current ${name} branch of the GitHub project.`,
-    );
+    throw new CliRefusal('base_changed', baseBranchMessage(target.branch, name));
 }
 
 interface OpenPullRow {
@@ -340,7 +338,7 @@ export async function checkoutPull(
     host,
     target,
     `pulls?state=open&per_page=${PULLS_PER_PAGE}&head=` + selector,
-    '[.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}]',
+    'if type == "array" then [.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}] else . end',
   );
   if (!Array.isArray(rows)) throw genericPullRefusal(purpose, main);
   const branchLabel = safeBranch(branch) ? `branch ${branch}` : 'this branch';
@@ -353,7 +351,7 @@ export async function checkoutPull(
         host,
         target,
         `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector,
-        '[.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}]',
+        'if type == "array" then [.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}] else . end',
       );
     } catch (error) {
       if (error instanceof GithubReadError && error.failure === 'rate_limit') {

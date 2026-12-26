@@ -92,15 +92,17 @@ function checkedSubject(subject: GroupSubject): GroupSubject {
 class GitHubQueueReader implements GitHubQueue {
   private readonly platform: PlatformTarget;
   private readonly runner: GitHubRunner;
+  #target: string | undefined;
 
   constructor(options: GitHubQueueOptions) {
     this.platform = platformTarget(options);
     this.runner = options.runner;
+    this.#target = this.platform.target;
   }
 
   async groupEntry(subject: GroupSubject): Promise<GroupResult> {
     const { group, base, expected } = checkedSubject(subject);
-    const { owner, name, host, target } = this.platform;
+    const { owner, name, host } = this.platform;
     const { exit, document } = await graphqlCall(this.runner, host, [
       '-f',
       `query=${QUEUE_QUERY}`,
@@ -112,7 +114,8 @@ class GitHubQueueReader implements GitHubQueue {
     if (exit !== 0) throw new PlatformUnavailable('the GitHub queue read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
     const { target: branch, tip, entries } = readQueueAnswer(document);
-    if (branch !== (target ?? branch)) throw new AdapterRefusal('wrong_target');
+    this.#target ??= branch;
+    if (branch !== this.#target) throw new AdapterRefusal('wrong_target');
     if (entries === null) throw new AdapterRefusal('queue_required');
     // The table of the note, first match wins.
     const naming = entries.filter((entry) => entry.group?.commit === group);

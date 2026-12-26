@@ -654,7 +654,11 @@ export function redEnvironmentHint(
       ? cures.redTestEnvironment
       : null;
   }
-  if (cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand) {
+  if (
+    cure === cures.redTestOfCommand ||
+    cure === cures.redTestOfSilentCommand ||
+    cure === cures.redCommand
+  ) {
     return commandFailuresMayNeedEnvironment(commands) ? cures.redTestOfCommandEnvironment : null;
   }
   return null;

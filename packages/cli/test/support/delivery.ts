@@ -173,6 +173,7 @@ export async function setup(
   // `.base.sha` / `baseRefOid` at an older commit after the default branch moved.
   const remote: { main: string; tip?: string } = { main };
   let lastMerge = '';
+  let advanced = false;
   let hook: (() => void) | undefined;
   let landingHook: (() => void) | undefined;
   const service = platform({
@@ -192,14 +193,15 @@ export async function setup(
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
-    landing: (n) => {
+    landing: () => {
       landingHook?.();
-      const after = n % 2 === 0;
+      const after = advanced;
+      if (after) advanced = false;
       const tip = remote.tip ?? row.base;
       const result = landingAnswer(tip, row.head, after, row.ref);
       result.data.repository.defaultBranchRef.name = remote.main;
       result.data.repository.pullRequest.baseRefOid = row.base;
-      if (tip !== base) {
+      if (tip !== base && git(work, ['merge-base', tip, row.head]) !== tip) {
         const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);
         const oid = git(work, [
           'commit-tree',
@@ -228,7 +230,10 @@ export async function setup(
       }
       return ok(JSON.stringify(result));
     },
-    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    advance: () => {
+      advanced = true;
+      return ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } }));
+    },
     defaultBranch: () => ok(defaultBranchAnswer(remote.main, remote.tip ?? row.base)),
   });
   let listings = 0;

@@ -40,7 +40,6 @@ import {
   type LineEnding,
 } from './init-style.ts';
 import {
-  baseBranchMessage,
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
@@ -222,16 +221,30 @@ function prepare(
   append = false,
   eol: LineEnding = '\n',
   header: string | null = null,
+  previousContents: readonly string[] = [],
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, name);
   // Git can check the same file out with other line ends, and root Markdown may carry a licence header.
   if (!append && previous !== undefined) {
     const prevLines = lines(previous);
+    const strippedPrev = name.endsWith('.md') ? stripLeadingLicenceHeader(prevLines) : prevLines;
     const nextLines = lines(content);
-    const same =
-      prevLines === nextLines ||
-      (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines);
-    if (!same) conflict(name, 'review, back up, or remove it, then run temrax init again');
+    const same = prevLines === nextLines || strippedPrev === nextLines;
+    if (!same) {
+      const matchesEarlier = previousContents.some((old) => {
+        const oldLines = lines(old);
+        return prevLines === oldLines || strippedPrev === oldLines;
+      });
+      if (matchesEarlier) {
+        const prefix =
+          prevLines !== strippedPrev
+            ? prevLines.slice(0, prevLines.length - strippedPrev.length)
+            : '';
+        const write = applyLineEnding(prefix + content, existingLineEnding(previous, eol));
+        return { name, file, previous, stat, write, whole: true };
+      }
+      conflict(name, 'review, back up, or remove it, then run temrax init again');
+    }
   }
   const write = append
     ? addition(name, previous, content, eol, header)
@@ -687,13 +700,7 @@ export async function init(argv: readonly string[], host: Host) {
         );
       throw error;
     }
-    try {
-      await checkDefaultBranch(host, checkout);
-    } catch (error) {
-      if (error instanceof CliRefusal && error.code === 'base_changed')
-        throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch));
-      throw error;
-    }
+    await checkDefaultBranch(host, checkout);
     const steps: string[] = [];
     if (!(await checkLauncher(host, steps)))
       throw new CliRefusal(
@@ -727,7 +734,7 @@ export async function init(argv: readonly string[], host: Host) {
   const skippedClaude: string[] = [];
   const skippedAgents: string[] = [];
   const preparedSkills: PreparedChange[] = [];
-  for (const { name, text } of skillFiles) {
+  for (const { name, text, previous } of skillFiles) {
     if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
       if (claudeSkills.kind === 'skip') {
         notInstalled.push(name);
@@ -736,7 +743,7 @@ export async function init(argv: readonly string[], host: Host) {
       }
       if (claudeSkills.kind === 'follow') {
         const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol, null, previous));
         continue;
       }
     } else if (name.startsWith(`${AGENTS_SKILLS}/`)) {
@@ -747,11 +754,11 @@ export async function init(argv: readonly string[], host: Host) {
       }
       if (agentsSkills.kind === 'follow') {
         const targetName = posix.join(agentsSkills.folder, name.slice(AGENTS_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
+        preparedSkills.push(prepare(root, targetName, text, false, style.eol, null, previous));
         continue;
       }
     }
-    preparedSkills.push(prepare(root, name, text, false, style.eol));
+    preparedSkills.push(prepare(root, name, text, false, style.eol, null, previous));
   }
   const wanted: PreparedChange[] = [
     prepareConfiguration(root, settings, stack, style.eol),

@@ -204,15 +204,26 @@ in the background:
 \`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
+const previousShip = ship.replace(
+  'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+  'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
+);
+
 const runs = 'Runs only when the user calls it.';
 const commands = [
-  ['temrax-spec', `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`, spec],
+  ['temrax-spec', `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`, spec, []],
   [
     'temrax-define',
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
+    [],
   ],
-  ['temrax-ship', `Check one package with Temrax and follow its delivery. ${runs}`, ship],
+  [
+    'temrax-ship',
+    `Check one package with Temrax and follow its delivery. ${runs}`,
+    ship,
+    [previousShip],
+  ],
 ] as const;
 
 const guard = 'disable-model-invocation: true\n';
@@ -225,11 +236,20 @@ const skill = (name: string, description: string, text: string, more = '') =>
  * Claude Code, GitHub Copilot in VS Code, opencode and, as seen with version 1.6.3, Antigravity.
  * Codex has its own file for that. A client that knows neither has the rule in the description.
  */
-export const skillFiles = commands.flatMap(([name, description, text]) => [
-  { name: `.claude/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
-  { name: `.agents/skills/${name}/SKILL.md`, text: skill(name, description, text, guard) },
+export const skillFiles = commands.flatMap(([name, description, text, earlier]) => [
+  {
+    name: `.claude/skills/${name}/SKILL.md`,
+    text: skill(name, description, text, guard),
+    previous: earlier.map((old) => skill(name, description, old, guard)),
+  },
+  {
+    name: `.agents/skills/${name}/SKILL.md`,
+    text: skill(name, description, text, guard),
+    previous: earlier.map((old) => skill(name, description, old, guard)),
+  },
   {
     name: `.agents/skills/${name}/agents/openai.yaml`,
     text: 'policy:\n  allow_implicit_invocation: false\n',
+    previous: [] as readonly string[],
   },
 ]);

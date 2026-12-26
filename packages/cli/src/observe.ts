@@ -358,14 +358,14 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
       .then((list) => list[0] ?? mainCheckoutFolder(repository))
       .catch(() => mainCheckoutFolder(repository));
     const remembered = readRememberedDefaultBranch(host, mainPath);
-    if (remembered !== null) {
+    const git = await workingGit(host, options, repository);
+    const resolves = async (ref: string) =>
+      git !== null && (await resolveCommit({ repository, git }, ref).catch(() => null)) !== null;
+    if (remembered !== null && (git === null || (await resolves(remembered)))) {
       chosenMain = remembered;
     } else {
       const recorded = await originDefault(repository);
-      const git = await workingGit(host, options, repository);
-      const hasOriginMain =
-        git !== null &&
-        (await resolveCommit({ repository, git }, DEFAULT_MAIN).catch(() => null)) !== null;
+      const hasOriginMain = await resolves(DEFAULT_MAIN);
       if (hasOriginMain) {
         chosenMain = DEFAULT_MAIN;
         if (recorded !== null && recorded !== DEFAULT_MAIN) {

@@ -316,7 +316,6 @@ const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
   'moved_own_path',
   'rule_path_moved',
   'configuration_changed',
-  'adapter_refused',
   'test_impact',
 ]);
 

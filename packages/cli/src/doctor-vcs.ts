@@ -159,6 +159,12 @@ export async function platformChecks(
             ...(authRetryAfter === undefined ? {} : { retryAfter: authRetryAfter }),
           }),
         ];
+      if (authFailure === 'proxy_auth')
+        return [
+          finding(VCS_SETTINGS_CHECK, 'proxy_auth_required', {
+            action: 'Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY)',
+          }),
+        ];
       if (auth.exit !== 0)
         return [finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', { action: 'gh auth login' })];
       for (const config of configurations) {

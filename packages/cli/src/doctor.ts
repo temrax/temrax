@@ -1061,9 +1061,19 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
                 : undefined,
             ),
           ];
+    const proxyAuth = checks.find(
+      (entry) => entry.id === VCS_SETTINGS_CHECK && entry.reason === 'proxy_auth_required',
+    );
+    const proxyAuthStep =
+      proxyAuth === undefined
+        ? []
+        : [
+            'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.',
+          ];
     const operatorSteps = [
       ...steps,
       ...rateLimitStep,
+      ...proxyAuthStep,
       ...missingCommandTools.map(
         ({ command, tool }) =>
           `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,

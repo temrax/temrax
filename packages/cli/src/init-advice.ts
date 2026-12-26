@@ -119,10 +119,10 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   return fallback;
 }
 
-export function baseBranchMessage(branch: string): string {
-  return branch !== 'main'
-    ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
+export function baseBranchMessage(branch: string, main = 'main'): string {
+  return branch !== main
+    ? `You are on branch "${branch}", not the default branch "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "temrax init" again.`
+    : `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.`;
 }
 
 export interface UncommittedState {
