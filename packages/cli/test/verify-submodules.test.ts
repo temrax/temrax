@@ -10,6 +10,7 @@ import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
+import { command, commandWorld, configuration, PASSED } from './support/test-command.ts';
 import { verifyWorld } from './support/verify.ts';
 
 function makeSubmoduleWorld(t: TestContext) {
@@ -235,4 +236,33 @@ test('verify plan accepts a candidate that removes a base gitlink and keeps .git
   assert.equal(removedExit, EXIT.passed, JSON.stringify(world.line()));
   assert.equal(world.line().outcome, 'planned');
   assert.ok(adapterCalls() > 0, 'planned twin must exercise the stack adapter');
+});
+
+test('a test command whose folder or tool is missing is answered before the submodule (S1)', async (t) => {
+  const plan = { 'plan.json': JSON.stringify({ write: { 'target/a.xml': PASSED } }) };
+  for (const [change, reason, detail] of [
+    [{ cwd: 'libs/module/tests' }, 'folder_missing', { folder: 'libs/module/tests' }],
+    [{ tool: 'invented-tool' }, 'tool_missing', { tool: 'invented-tool' }],
+    // The twin: the same project with a command that can run.
+    [{}, 'unsupported_submodule', { submodules: ['libs/module'] }],
+  ] as const) {
+    const world = commandWorld(t, plan, configuration([command(change)]));
+    addGitlink(world.repository, world.base, 'libs/module', 'Add a submodule');
+    for (const operation of ['plan', 'run'] as const) {
+      const started: string[] = [];
+      const execution = (slot: string) => {
+        started.push(slot);
+        return world.host.execution(slot);
+      };
+      const { exit, line } = await world.verify({}, { execution }, operation);
+      const label = `${operation} ${reason}`;
+      assert.deepEqual(
+        [exit, line.stage, line.reason],
+        [EXIT.domainBlocked, 'plan', reason],
+        label,
+      );
+      assert.partialDeepStrictEqual(line.detail, detail, label);
+      assert.deepEqual(started, [], label);
+    }
+  }
 });

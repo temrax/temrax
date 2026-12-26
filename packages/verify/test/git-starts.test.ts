@@ -206,8 +206,13 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
       assert.equal(run.result, null);
       assert.equal(hasStdinHash(run.starts), false);
       assert.ok(carriesNoLink(run.starts, blob));
+      const settings = run.starts.filter(
+        ({ args }) => args[0] === 'config' && args.includes('--get'),
+      );
+      asked.push(settings.map(({ args }) => args.at(-1)!));
       return subcommands(run.starts).sort();
     };
+    const asked: string[][] = [];
     const none = await measure(0);
     const one = await measure(1);
     const fifty = await measure(50);
@@ -215,6 +220,7 @@ test('tree check with 1 and 50 tracked links starts identical Git sequences and 
     assert.deepEqual(fifty, one);
     // One question more, whether links lie as plain files here.
     assert.deepEqual(one, [...none, 'config'].sort());
+    assert.deepEqual(asked, [[], ['core.symlinks'], ['core.symlinks']]);
   }
 
   // Real symbolic links wherever the host can make them, as every runner of CI can.

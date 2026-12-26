@@ -662,3 +662,22 @@ test('setup names a folder that hides itself but adds no line for an unknown too
   const listed = await beside(one);
   for (const name of ['vendor', ...hidden]) assert.ok(listed.includes(name + '/'));
 });
+
+test('a parent of nothing but folders that the commit ignores is a stop only with an ignore file of its own', async (t) => {
+  const rule = 'vendor/bundle/\n';
+  for (const own of [false, true]) {
+    const one = project(t, { ...go, '.gitignore': rule });
+    leave(one, 'vendor/bundle');
+    if (own) writeFileSync(join(one.folder, 'vendor', '.gitignore'), '*\n');
+    const { exit, answer } = await one.init();
+    assert.equal(exit, EXIT.passed);
+    const open = [{ folder: 'vendor/', reason: 'it hides itself with a .gitignore of its own' }];
+    assert.deepEqual(answer.gitignore?.open, own ? open : undefined);
+    assert.equal(rules(one), rule);
+    // Verification itself names the same.
+    assert.deepEqual(
+      (await beside(one)).filter((entry) => entry.startsWith('vendor')),
+      own ? ['vendor/'] : [],
+    );
+  }
+});

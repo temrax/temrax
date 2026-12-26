@@ -123,31 +123,38 @@ test('a checkout without a link text, an empty folder or a name that is no text 
 test('a tracked link and the file with its text are two inputs', async (t) => {
   if (process.platform === 'win32')
     return t.skip('a link to a file needs a right of its own there');
-  const world = await executionWorld(t);
-  const { toy } = world.world;
-  const link = join(toy.repository, 'toy', 'current');
-  // With this setting both forms are clean.
-  toy.run('config', 'core.symlinks', 'false');
-  symlinkSync('src/alpha.ts', link);
-  const plan = await readmit(world, {});
-  assert.match(toy.run('ls-tree', 'HEAD', 'toy/current'), /^120000 /u);
-  const again = async (number: number) => {
-    const run = executed(await executePlan(withReuse(world, allGreen, number, {}, plan)));
-    assert.equal(run.verdict, 'passed');
-    return run;
-  };
-  await again(1);
-  assert.ok(
-    (await again(2)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
-  );
-  unlinkSync(link);
-  writeFileSync(link, 'src/alpha.ts');
-  const text = await again(3);
-  for (const member of ['build', 'alpha', 'beta'])
-    assert.equal(reasonOf(text, world, member), 'inputs_changed', member);
-  assert.ok(
-    (await again(4)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
-  );
+  for (const first of ['link', 'text'] as const) {
+    const world = await executionWorld(t);
+    const { toy } = world.world;
+    const link = join(toy.repository, 'toy', 'current');
+    // With this setting both forms are clean.
+    toy.run('config', 'core.symlinks', 'false');
+    symlinkSync('src/alpha.ts', link);
+    const plan = await readmit(world, {});
+    assert.match(toy.run('ls-tree', 'HEAD', 'toy/current'), /^120000 /u);
+    const again = async (number: number) => {
+      const run = executed(await executePlan(withReuse(world, allGreen, number, {}, plan)));
+      assert.equal(run.verdict, 'passed');
+      return run;
+    };
+    const lay = (form: 'link' | 'text') => {
+      unlinkSync(link);
+      if (form === 'link') symlinkSync('src/alpha.ts', link);
+      else writeFileSync(link, 'src/alpha.ts');
+    };
+    lay(first);
+    await again(1);
+    assert.ok(
+      (await again(2)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
+    );
+    lay(first === 'link' ? 'text' : 'link');
+    const other = await again(3);
+    for (const member of ['build', 'alpha', 'beta'])
+      assert.equal(reasonOf(other, world, member), 'inputs_changed', `${first} ${member}`);
+    assert.ok(
+      (await again(4)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
+    );
+  }
 });
 
 test('a file whose name is no text ends the reuse, as an input and as an output', async (t) => {

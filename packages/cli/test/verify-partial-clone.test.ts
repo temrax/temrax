@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
@@ -101,4 +102,28 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
   // That key and no other.
   assert.match(runLine.message, /reads: "remote\.origin\.uploadpack"\. Remove/u);
   assert.equal(existsSync(canary), false, 'uploadpack must never execute');
+});
+
+test('verify plan and verify run name every refused setting, however many there are', async (t) => {
+  const world = verifyWorld(t);
+  const keys = ['proxy', 'receivepack', 'serverOption', 'uploadpack', 'vcs'].flatMap((name) =>
+    ['one', 'two'].map((remote) => `remote.${remote}.${name}`),
+  );
+  for (const key of keys) git(world.repository, ['config', key, 'x']);
+  const refused = keys
+    .map((key) => key.replace('serverOption', 'serveroption'))
+    .sort((one, two) => (one < two ? -1 : 1));
+  assert.equal(refused.length, 10);
+  assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.domainBlocked);
+  const plan = world.line();
+  assert.equal(plan.reason, 'unsafe_git_configuration');
+  assert.deepEqual([...plan.detail.keys].sort(), refused);
+  assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.refused);
+  const line = world.line();
+  assert.equal(line.refusal, 'unsafe_git_configuration');
+  assert.equal(line.message, cures.gitSettings(plan.detail.keys));
+  for (const key of refused) assert.ok(line.message.includes(JSON.stringify(key)), key);
+  // Without them the same run passes.
+  for (const key of keys) git(world.repository, ['config', '--unset', key]);
+  assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.passed);
 });

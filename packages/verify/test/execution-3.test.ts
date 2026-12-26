@@ -410,26 +410,37 @@ test('a step may write beside a folder that the commit ignores whole, whatever i
     group.group === 'toy-build' ? { ...group, steps: [buildStep({ outputs: [output] })] } : group,
   );
   // What the step writes beside its output, and whether that may stand.
-  for (const [more, expected] of [
+  const rows = [
     [null, 'passed'],
     ['vendor/bundle/deep/.gitignore', 'passed'],
     ['vendor/.gitignore', 'tree_changed'],
     ['vendor/other/.gitignore', 'tree_changed'],
-  ] as const) {
+  ] as const;
+  // Without and with a tracked file in that folder, which makes Git name what lies beside it one by one.
+  for (const [more, expected, tracked] of [false, true].flatMap((kept) =>
+    rows.map((row) => [...row, kept] as const),
+  )) {
     const world = await executionWorld(t, {
       groups,
       baseFiles: { '.gitignore': 'vendor/bundle/\n' },
     });
     const { toy } = world.world;
+    if (tracked) {
+      toy.write({ 'vendor/bundle/keep': '' });
+      toy.run('add', '--force', 'vendor/bundle/keep');
+    }
+    const plan = await readmit(world, {});
     toy.write({ 'vendor/bundle/.gitignore': '*\n', 'vendor/bundle/a.rb': 'x\n' });
     const build = ends(0, undefined, () =>
       toy.write({ [output]: 'ok\n', ...(more === null ? {} : { [more]: '*\n' }) }),
     );
-    const run = executed(await executePlan(world.input({ ...allGreen, build })));
-    if (expected === 'passed') assert.equal(run.verdict, 'passed', String(more));
+    const input = withReuse(world, { ...allGreen, build }, 1, { reuse: undefined }, plan);
+    const run = executed(await executePlan(input));
+    const label = `${more} ${tracked}`;
+    if (expected === 'passed') assert.equal(run.verdict, 'passed', label);
     else {
       const step = result(run, world, 'build');
-      assert.ok(step.outcome === 'blocked' && step.reason === expected, String(more));
+      assert.ok(step.outcome === 'blocked' && step.reason === expected, label);
     }
   }
 });

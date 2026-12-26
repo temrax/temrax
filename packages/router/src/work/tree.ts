@@ -244,7 +244,6 @@ export function workGit(
     if (
       !COMMIT.test(input.base) ||
       input.base.length !== head.length ||
-      lstatSync(join(common, 'info', 'grafts'), { throwIfNoEntry: false }) ||
       (await git(tree, 'cat-file', '-t', input.base)).stdout.trim() !== 'commit' ||
       (await git(tree, 'merge-base', '--is-ancestor', input.base, head)).code !== 0
     )

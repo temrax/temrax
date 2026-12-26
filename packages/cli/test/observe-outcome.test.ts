@@ -1403,13 +1403,23 @@ test('the fetch itself asks no other remote, where plain Git starts the program 
   ])
     git(local, null, 'config', key!, value!);
   const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
-  rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+  const object = join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+  const kept = join(world.root, 'kept');
+  renameSync(object, kept);
   // Git by itself starts it for the missing text, so the file would show it.
   spawnSync(gitPath(), ['-C', local, 'fetch', '--quiet', 'origin'], { stdio: 'ignore' });
   assert.ok(existsSync(ran));
   rmSync(ran);
   // `fetchMain` refuses before it fetches, because the configuration names a program.
+  const known = git(local, null, 'rev-parse', main);
   await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
+  // The new commit cannot be built without the text. With it, the same fetch brings that commit.
+  assert.equal(git(local, null, 'rev-parse', main), known);
+  renameSync(kept, object);
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.equal(git(local, null, 'rev-parse', main), git(origin, null, 'rev-parse', 'HEAD'));
+  assert.notEqual(git(local, null, 'rev-parse', main), known);
   assert.ok(!existsSync(ran));
 });
 

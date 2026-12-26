@@ -114,6 +114,10 @@ test('one file in a folder without any makes it a change, at any depth and besid
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
   // One file in the deepest folder, also a hidden one and one that only a list of the user ignores.
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
+  const list = join(temporaryFolder(t, 'v195-list'), 'list');
+  writeFileSync(list, '*.user\n');
+  world.toy.run('config', 'core.excludesFile', list);
+  execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'flat/only.user']);
   for (const [folder, entry] of [
     ['flat', 'flat/'],
     ['toy/static', 'toy/static/'],
@@ -121,26 +125,31 @@ test('one file in a folder without any makes it a change, at any depth and besid
     ['mix/empty', 'mix/'],
     ['mix/a/b/c', 'mix/'],
   ] as const)
-    for (const name of ['file', '.hidden', 'only.excl']) {
+    for (const name of ['file', '.hidden', 'only.excl', 'only.user']) {
       const file = join(root, folder, name);
       writeFileSync(file, '');
       assert.deepEqual(await untrackedAdditions(world.toy, world.head), [entry], name);
+      assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree', name);
       rmSync(file);
       assert.deepEqual(await untrackedAdditions(world.toy, world.head), [], name);
+      assert.equal(await workingTreeDifference(world.toy, world.head), null, name);
     }
   // A link is something, wherever it leads, and so is a folder that nobody can read.
   const outside = temporaryFolder(t, 'v195-outside');
   const link = join(root, 'outer', 'inner', 'link');
   symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
+  assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
   unlinkSync(link);
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     const closed = join(root, 'outer', 'inner');
     chmodSync(closed, 0o000);
     assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
+    assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
     chmodSync(closed, 0o755);
   }
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), []);
+  assert.equal(await workingTreeDifference(world.toy, world.head), null);
 });
 
 test('the folders of common tools pass with the rules that their projects bring, and only with those', async (t) => {
@@ -202,6 +211,7 @@ test('a parent with nothing but folders that the commit ignores whole is no chan
     ['.husky/.gitignore', '.husky/'],
     ['.husky/_a/.gitignore', '.husky/'],
     ['vendor/notes.txt', 'vendor/'],
+    ['vendor/.git', 'vendor/'],
     ['vendor/other/.git', 'vendor/'],
   ] as const) {
     world.toy.write({ [file]: '*\n' });
@@ -224,12 +234,48 @@ test('a rule that no commit holds covers no parent, though it names the folder i
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n.husky/_/\n');
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
-  // A rule of the commit that a later one takes back covers nothing either.
+  // A rule of the commit that a later rule takes back covers nothing either.
   const back = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\n!.husky/_/\n' },
   });
   back.toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
   assert.deepEqual(await untrackedAdditions(back.toy, back.head), ['.husky/']);
+});
+
+test('a rule covers the parent only for the commits that hold it', async (t) => {
+  const { toy, head } = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\n' },
+  });
+  toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
+  assert.deepEqual(await untrackedAdditions(toy, head), []);
+  assert.equal(await workingTreeDifference(toy, head), null);
+  // A later commit takes it back.
+  toy.write({ '.gitignore': 'toy-build-output/\n' });
+  toy.run('add', '--', '.gitignore');
+  toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy rule taken back');
+  const later = toy.run('rev-parse', 'HEAD');
+  assert.deepEqual(await untrackedAdditions(toy, later), ['.husky/']);
+  assert.equal(await workingTreeDifference(toy, later), 'dirty_tree');
+});
+
+test('a folder may hold 100,000 ignored files and not one more', async (t) => {
+  if (process.platform !== 'linux')
+    return t.skip('the count is the same everywhere, and so many files take long elsewhere');
+  const { toy, head } = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+  });
+  const folder = join(toy.repository, 'many');
+  mkdirSync(folder);
+  for (let number = 0; number < 100_000; number += 1)
+    writeFileSync(join(folder, `${number}.pyc`), '');
+  assert.deepEqual(await untrackedAdditions(toy, head), []);
+  assert.equal(await workingTreeDifference(toy, head), null);
+  const last = join(folder, '100000.pyc');
+  writeFileSync(last, '');
+  assert.deepEqual(await untrackedAdditions(toy, head), ['many/']);
+  assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
+  rmSync(last);
+  assert.equal(await workingTreeDifference(toy, head), null);
 });
 
 test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {
