@@ -67,7 +67,8 @@ export const cures = {
       ? `Temrax cannot tell which tool checks this project (${what}): declare the tool in package.json, such as "typescript" for a tsconfig.json, and commit a package-lock.json or pnpm-lock.yaml that names it.`
       : `Temrax cannot read the checks of this project (${what}): correct what is named there, ${OWN_COMMAND}`;
   },
-  notOnPath: (tool: string) => `Install "${tool}" and make sure that PATH names its folder.`,
+  notOnPath: (tool: string) =>
+    `Temrax cannot find a usable "${tool}" on its PATH. If it works in your shell, start Temrax with the same PATH. Otherwise, install it or add its folder to PATH.`,
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
   noReport:
