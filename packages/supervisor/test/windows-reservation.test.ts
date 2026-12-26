@@ -4,7 +4,7 @@
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -106,6 +106,26 @@ test(
     assert.equal(ticket.generation, 1);
     await ended(ticket);
     assert.deepEqual(generations(), ['generation-1']);
+  },
+);
+
+test(
+  'a file that appears at the reservation name during the wait refuses the start and stays as it is',
+  onWindows,
+  async (t) => {
+    const { folder, command, references } = world(t);
+    // The start has listed the generations already; then something that is no folder takes the name.
+    const taken = join(folder, 'generation-1');
+    const { host, seen } = plantedHost({ always: 'EPERM' }, (pause) => {
+      if (pause === 1) writeFileSync(taken, 'not a reservation');
+    });
+    await assert.rejects(
+      start(folder, command, randomUUID(), host),
+      /^Error: invalid-reservation$/u,
+    );
+    assert.deepEqual(seen, { renames: 1, pauses: [PUBLISH_PAUSE_MS] });
+    assert.deepEqual(references(), []);
+    assert.equal(readFileSync(taken, 'utf8'), 'not a reservation');
   },
 );
 
