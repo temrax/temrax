@@ -409,6 +409,27 @@ function ignoreFileDigest(checkout: string, entry: string): string | null {
 }
 
 /**
+ * The ignore files that hide something and stand in no commit, with their bytes, as one text to compare:
+ * the untracked ones that Git names one by one, without those in a folder that the commit ignores as a
+ * whole. A folder with one of its own counts as a change by itself (`contentsOf` in `git.ts`).
+ */
+export async function hidingIgnoreFiles(checkout: GitRepository, commit: string): Promise<string> {
+  const index = commitIndex(checkout, commit);
+  try {
+    const found: [string, string | null][] = [];
+    for (const entry of await index.untrackedEntries()) {
+      if (entry.endsWith('/') || !isIgnoreFile(entry)) continue;
+      const folders = ignoringFolders(checkout.repository, entry);
+      if (folders === null || !(await index.ignoresFolders(folders)))
+        found.push([entry, ignoreFileDigest(checkout.repository, entry)]);
+    }
+    return canonicalJson(found);
+  } finally {
+    await index.close();
+  }
+}
+
+/**
  * The digest of every untracked file in the checkout, ignored or not (dependency folders, caches,
  * build outputs, the outputs and reports of steps that ran before, a stale report of one that has not
  * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own

@@ -22,6 +22,8 @@ import {
   versionChange,
   checkContract,
   gitlinkPaths,
+  hidingIgnoreFiles,
+  isWorkingTreeClean,
   recordDigest,
   usesRepositoryHead,
   planChange,
@@ -640,6 +642,9 @@ export async function countInventory(
   const unlisted = new Set<string>();
   const execution = host.execution(join(places.jobs, 'listing'));
   const { launchers } = boundLaunchers(checkout, planned.basePlan, profile.tools);
+  const listed = tests.filter((step) => (planned.facts.get(step.id)?.listing ?? null) !== null);
+  const hiding = () => hidingIgnoreFiles(planned.candidate, planned.head);
+  const before = listed.length === 0 ? null : await hiding();
   for (const step of tests) {
     const listing = planned.facts.get(step.id)?.listing ?? null;
     if (listing === null) continue;
@@ -691,6 +696,14 @@ export async function countInventory(
     reports.push({ step: step.id, report: listing.report });
     unlisted.delete(step.id);
   }
+  // A listing loads the test files. When one of them touched an ignore file that no commit holds, it can
+  // have hidden what else it wrote, so the listings say nothing. What everybody sees is `dirty_tree`.
+  if (
+    before !== null &&
+    (await hiding()) !== before &&
+    (await isWorkingTreeClean(planned.candidate, planned.head))
+  )
+    for (const step of listed) unlisted.add(step.id);
   return withFailedListings(
     await planned.adapter.inventory(tests, reports, options?.exact),
     unlisted,

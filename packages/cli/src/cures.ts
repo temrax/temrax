@@ -64,7 +64,7 @@ export const cures = {
   notOnPath: (tool: string) =>
     `Temrax cannot find a usable "${tool}" on its PATH. If it works in your shell, start Temrax with the same PATH. Otherwise, install it or add its folder to PATH.`,
   notListed:
-    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
+    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error. Temrax also stops here when a test file changed a .gitignore that is not committed while its tests were listed.',
   noReport:
     'A test command ended without a result that counts: "problems" says why. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:

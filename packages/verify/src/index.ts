@@ -199,6 +199,7 @@ export { runMeasuredEvaluation } from './evaluation.ts';
 export {
   environmentProfileDigest,
   executePlan,
+  hidingIgnoreFiles,
   type AdmittedPlan,
   type Attempt,
   type BlockReason,

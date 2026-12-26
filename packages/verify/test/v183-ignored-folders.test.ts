@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -589,7 +590,7 @@ test('what a file system opens as a letter of the ignore file is that letter for
     opened += 1;
   }
   // Each of the seven letters itself, and its capital where names are told apart without case.
-  assert.equal(opened, process.platform === 'linux' ? 7 : 14);
+  assert.equal(opened, existsSync(join(folder, 'G')) ? 14 : 7);
 });
 
 test('a name with a dotless letter is a file of its own and hides nothing', async (t) => {
