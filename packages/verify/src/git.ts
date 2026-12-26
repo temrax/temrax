@@ -722,37 +722,24 @@ async function ignoredByCommit(
   return ignored;
 }
 
-/** What an untracked folder holds. */
-interface Contents {
-  /** Every file and link in it, without following a link: none when it holds nothing but folders. */
-  readonly files: readonly string[];
-  /**
-   * For each folder in it with something that no rule for a file can cover, the folders on the way down
-   * to it, itself included. When a rule of the commit ignores one of them, Git looks no further either.
-   */
-  readonly closed: readonly (readonly string[])[];
-}
-
 /**
- * What an untracked folder holds, or `null` when it cannot be read or holds too much. No rule for a
- * file covers an own `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot
- * answer for it, on Windows a name that ends in a dot, or a folder that lies somewhere else. That Git
- * lists nothing in a folder is no proof: on Windows it walks through a junction and opens `x` for `x.`.
- * So every one is looked into.
+ * What a rule has to ignore in an untracked folder: every file and link in it, without following a link,
+ * and the folder itself for one with something that no rule for a file can cover. That is an own
+ * `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot answer for it, on
+ * Windows a name that ends in a dot, or a folder that lies somewhere else. None when it holds nothing but
+ * folders, `null` when it cannot be read or holds too much. That Git lists nothing in a folder is no
+ * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is looked into.
  */
-async function contentsOf(target: GitRepository, entry: string): Promise<Contents | null> {
-  const files: string[] = [];
-  const closed: string[][] = [];
-  const top = entry.replace(/\/$/u, '');
+async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
+  const found: string[] = [];
   let budget = 100_000;
-  // Whether the folder itself can be looked into. What it holds goes into the two lists.
+  // Whether the folder itself can be looked into.
   const walk = async (path: string): Promise<boolean> => {
-    const parts = path.split('/');
-    const close = () => {
-      const ways = parts.map((_, index) => parts.slice(0, index + 1).join('/'));
-      closed.push(ways.filter((way) => way.length > top.length));
+    const whole = () => {
+      found.push(path);
       return true;
     };
+    const parts = path.split('/');
     if (parts.length > MAXIMUM_IGNORED_FOLDERS) return false;
     if (process.platform === 'win32' && path.endsWith('.')) return false;
     const folder = join(target.repository, ...parts);
@@ -760,26 +747,26 @@ async function contentsOf(target: GitRepository, entry: string): Promise<Content
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
     for (const child of entries) {
       if ((budget -= 1) < 0) throw new Error('The folder holds too much');
-      if (!isUtf8(child.name)) return close();
+      if (!isUtf8(child.name)) return whole();
       const name = child.name.toString('utf8');
-      if (['.gitignore', '.git'].includes(openedName(name))) return close();
-      if (process.platform === 'win32' && name.endsWith('.')) return close();
+      if (['.gitignore', '.git'].includes(openedName(name))) return whole();
+      if (process.platform === 'win32' && name.endsWith('.')) return whole();
       if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES)
-        return close();
+        return whole();
       // The listing takes a junction by volume and a folder kept in the cloud for a link, `lstat` for a
       // folder. Where it lies tells the two apart.
       const isFolder =
         child.isDirectory() ||
         (child.isSymbolicLink() && (await lstat(join(folder, name))).isDirectory());
       if (isFolder) {
-        if (!(await walk(`${path}/${name}`))) return close();
-      } else if (child.isFile() || child.isSymbolicLink()) files.push(`${path}/${name}`);
-      else return close();
+        if (!(await walk(`${path}/${name}`))) return whole();
+      } else if (child.isFile() || child.isSymbolicLink()) found.push(`${path}/${name}`);
+      else return whole();
     }
     return true;
   };
   try {
-    return (await walk(top)) ? { files, closed } : null;
+    return (await walk(entry.replace(/\/$/u, ''))) ? found : null;
   } catch {
     return null;
   }
@@ -797,8 +784,9 @@ export interface CommitIndex {
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
    * path as Git names it. With `folders`, a folder that holds nothing tracked is one entry ending in
    * `/`, unless a rule of the commit ignores every file and link in it (e.g. `__pycache__/*.pyc` under
-   * `*.py[cod]`) or the folders in it as a whole (`.husky/` under `.husky/_/`). So a folder without any file is not listed either: no commit can hold one. One that
-   * nobody can look into, or that is deeper than Git can answer for, stays an entry.
+   * `*.py[cod]`) or the folders in it as a whole (`.husky/` under `.husky/_/`). So a folder without any
+   * file is not listed either: no commit can hold one. One that nobody can look into, or that is deeper
+   * than Git can answer for, stays an entry.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -857,14 +845,13 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
       const nonEmpty = new Set(
         await others(['--directory', '--no-empty-directory', '--exclude-per-directory=.gitignore']),
       );
-      const contents = new Map<string, Contents>();
+      const contents = new Map<string, readonly string[]>();
       for (const entry of candidates) {
         const own = nonEmpty.has(entry) ? null : await contentsOf(target, entry);
         if (own !== null) contents.set(entry, own);
       }
       if (contents.size === 0) return raw;
-      const held = [...contents.values()];
-      const paths = held.flatMap(({ files, closed }) => [...files, ...closed.flat()]);
+      const paths = [...contents.values()].flat();
       let ignored: ReadonlySet<string> = new Set();
       if (paths.length > 0) {
         const index = await indexFile();
@@ -872,11 +859,7 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
         const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
         ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
       }
-      const isIgnored = (path: string) => ignored.has(path);
-      return raw.filter((entry) => {
-        const own = contents.get(entry);
-        return !own?.files.every(isIgnored) || !own.closed.every((ways) => ways.some(isIgnored));
-      });
+      return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),
     async close() {
