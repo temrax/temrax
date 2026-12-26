@@ -1341,7 +1341,7 @@ test('V1.192: forwards DOCKER_HOST when Maven or Gradle declares Testcontainers 
   const gradleWithTc = commands(
     project({
       'build.gradle.kts':
-        'plugins { java }\ndependencies { testImplementation("org.testcontainers:junit-jupiter:1.20.4") }',
+        'plugins { java }\ndependencies {\n  testImplementation(\n    "org.testcontainers:junit-jupiter:1.20.4"\n  )\n}',
       'src/test/java/AppTest.java': '@Test void ok() {}',
     }),
   );
@@ -1398,14 +1398,56 @@ test('V1.192: forwards DOCKER_HOST when Maven or Gradle declares Testcontainers 
     ),
   );
 
+  // Android host unit tests and KMP jvmTest also receive DOCKER_HOST when declaring Testcontainers.
+  const androidWithTc = commands(
+    project({
+      'settings.gradle.kts': 'include(":lib")',
+      'lib/build.gradle.kts': [
+        'plugins { id("com.android.library") }',
+        'dependencies { testImplementation("org.testcontainers:junit-jupiter:1.20.4") }',
+      ].join('\n'),
+      'lib/src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof androidWithTc, 'string');
+  assert.deepEqual((androidWithTc as Exclude<typeof androidWithTc, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+    'ANDROID_HOME',
+    'ANDROID_SDK_ROOT',
+    'DOCKER_HOST',
+  ]);
+
+  const kmpWithTc = commands(
+    project({
+      'settings.gradle.kts': 'rootProject.name = "shared"',
+      'build.gradle.kts': [
+        'plugins { kotlin("multiplatform") }',
+        'kotlin {',
+        '  jvm()',
+        '  sourceSets {',
+        '    jvmTest.dependencies { implementation("org.testcontainers:junit-jupiter:1.20.4") }',
+        '  }',
+        '}',
+      ].join('\n'),
+      'src/jvmTest/kotlin/AppTest.kt': '@Test fun ok() {}',
+    }),
+  );
+  assert.notEqual(typeof kmpWithTc, 'string');
+  assert.deepEqual((kmpWithTc as Exclude<typeof kmpWithTc, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+    'DOCKER_HOST',
+  ]);
+
   // Negative controls: plain builds, commented declarations (including trailing TOML comments),
-  // substring-only artifact names, and test-fixture pom.xml must not add DOCKER_HOST.
+  // bare artifact names under another groupId, Gradle description text, and test-fixture pom.xml must not add DOCKER_HOST.
   const plainMaven = commands(
     project({
       'pom.xml':
-        '<project><!-- <groupId>org.testcontainers</groupId> --><dependencies><dependency><groupId>com.example</groupId><artifactId>testcontainers-docs</artifactId></dependency><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
+        '<project><description>org.testcontainers</description><!-- <dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId></dependency> --><dependencies><dependency><groupId>org.example</groupId><artifactId>testcontainers</artifactId></dependency><dependency><groupId>com.example</groupId><artifactId>spring-boot-testcontainers</artifactId></dependency><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
       'src/test/resources/fixture/pom.xml':
-        '<project><groupId>org.testcontainers</groupId></project>',
+        '<project><dependencies><dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
       'src/test/java/AppTest.java': '@Test void ok() {}',
     }),
   );
@@ -1419,9 +1461,15 @@ test('V1.192: forwards DOCKER_HOST when Maven or Gradle declares Testcontainers 
   const plainGradle = commands(
     project({
       'build.gradle.kts':
-        'plugins { java }\n// testImplementation("org.testcontainers:junit-jupiter:1.20.4")\n/* io.quarkus */',
-      'gradle/libs.versions.toml':
-        'note = "plain"# quarkus = { id = "io.quarkus", version = "3.18.4" }\n# testcontainers = "org.testcontainers:junit-jupiter:1.20.4"\n',
+        'plugins { java }\ndescription = "org.testcontainers"\nval note = "org.testcontainers:junit-jupiter:1.20.4"\n// testImplementation("org.testcontainers:junit-jupiter:1.20.4")\n/* io.quarkus */',
+      'gradle/libs.versions.toml': [
+        '[versions]',
+        'note = "org.testcontainers:junit-jupiter:1.20.4"',
+        '[libraries]',
+        'other = { group = "org.example", name = "spring-boot-testcontainers" }',
+        'comment = "plain"# quarkus = { id = "io.quarkus", version = "3.18.4" }',
+        '# testcontainers = "org.testcontainers:junit-jupiter:1.20.4"',
+      ].join('\n'),
       'src/test/java/AppTest.java': '@Test void ok() {}',
     }),
   );
