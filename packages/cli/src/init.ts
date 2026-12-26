@@ -993,6 +993,8 @@ export async function init(argv: readonly string[], host: Host) {
   );
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
+  // toolNotes already names the ignore file and each rule added to it.
+  const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const notes = [
     ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
@@ -1022,8 +1024,8 @@ export async function init(argv: readonly string[], host: Host) {
     ...(changes.length > 0 && reports.length > 0
       ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
       : []),
-    ...(extended.length > 0
-      ? [`Temrax added its part to ${extended.join(', ')}. Everything else in there stays.`]
+    ...(otherExtensions.length > 0
+      ? [`Temrax added its part to ${otherExtensions.join(', ')}. Everything else in there stays.`]
       : []),
     ...(restrictions
       ? []

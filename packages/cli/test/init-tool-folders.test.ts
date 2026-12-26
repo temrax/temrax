@@ -74,6 +74,22 @@ test('the first verification of a project with Husky finds nothing beside the co
   }
 });
 
+test('setup names an extended ignore file once and keeps every extension in JSON', async (t) => {
+  const examples: Files[] = [{}, { 'AGENTS.md': 'Our instructions\n' }];
+  for (const files of examples) {
+    const one = project(t, { ...plain, '.gitignore': 'build/\n', ...files });
+    const { exit, answer } = await one.init();
+    assert.equal(exit, EXIT.passed);
+    assert.deepEqual(answer.extended.toSorted(), ['.gitignore', ...Object.keys(files)]);
+    assert.equal(rules(one), 'build/\n**/.claude/settings.local.json\n');
+    const shown = one.shown();
+    const additions = shown.split('\n').filter((line) => line.startsWith('Temrax added'));
+    assert.equal(additions.filter((line) => line.includes('.gitignore')).length, 1);
+    assert.match(shown, /Temrax added to \.gitignore: \*\*\/\.claude\/settings\.local\.json\./u);
+    if ('AGENTS.md' in files) assert.match(shown, /Temrax added its part to AGENTS\.md\./u);
+  }
+});
+
 test('setup finds the folder of Husky by its call or by the committed hooks', async (t) => {
   const hook = { '.husky/pre-commit': '' };
   const below = (prepare: string): Files => ({
