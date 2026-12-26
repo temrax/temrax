@@ -3,11 +3,13 @@
 // outputs and a reused report; claim-3-inputs-2.test.ts holds the output that binds later steps, the
 // step body and the adapter version.
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { executePlan } from '../src/index.ts';
+import { executePlan, loadJournal } from '../src/index.ts';
 import { ends, executionWorld } from './support/execution.ts';
+import { bytes } from './support/execution-cases.ts';
 import { buildStep, toyGroups } from './support/world.ts';
 import {
   allGreen,
@@ -87,6 +89,35 @@ test('an empty output folder counts for the reuse of the step that made it', asy
     assert.equal(reasonOf(await again(number), world, 'build'), 'outputs_changed', gone);
     assert.equal(callsOf(world, 'build'), number - 1);
   }
+});
+
+test('a checkout without a link text, an empty folder or a name that is no text is bound as by earlier versions', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { ...group, steps: [buildStep({ outputs: ['toy-build-output/app/'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const { toy } = world.world;
+  toy.write({ 'toy-build-output/shared.cfg': 'one\n' });
+  const build = ends(0, undefined, () => toy.write({ 'toy-build-output/app/main.js': 'built\n' }));
+  const run = executed(await executePlan(world.input({ ...allGreen, build })));
+  // The two texts as version 1.0.0 writes them, put together here by hand.
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+  const tracked = toy
+    .run('ls-tree', '-r', 'HEAD')
+    .split('\n')
+    .map((line) => /^(\d+) \w+ (\w+)\t(.+)$/u.exec(line)!)
+    .map(([, mode, object, path]) => [path, mode, object]);
+  const ignored = sha256(JSON.stringify([['toy-build-output/shared.cfg', sha256('one\n')]]));
+  const tree = toy.run('rev-parse', 'HEAD^{tree}');
+  const inputs = JSON.stringify({ entries: tracked, ignored, inputs: 'repository', tree });
+  const first = loadJournal(world.journalRoot, run.run).dispatches[0]!;
+  const dispatch = JSON.parse(await bytes(world, first.dispatch));
+  assert.equal(dispatch.effective.inputs, sha256(inputs));
+  const files = [['toy-build-output/app/main.js', sha256('built\n')]];
+  const outputs = JSON.stringify({ files, outputs: ['toy-build-output/app/'] });
+  assert.equal(await bytes(world, sha256(outputs)), outputs);
 });
 
 test('a tracked link and the file with its text are two inputs', async (t) => {
