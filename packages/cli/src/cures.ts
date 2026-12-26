@@ -90,6 +90,8 @@ export const cures = {
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
+  missingCommandTool:
+    'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again; the end of the file under "output" shows the cause.',
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
 
@@ -113,6 +115,17 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
     default:
       return null;
   }
+}
+
+const MISSING_COMMAND_TOOL =
+  /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run|could not open input file:\s*vendor\/bin\/|\bno module named ['"]?pytest\b)/iu;
+
+function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
+  return commands.some(
+    ({ exit, problems }) =>
+      exit === 127 ||
+      (exit !== 0 && problems.some((problem) => MISSING_COMMAND_TOOL.test(problem))),
+  );
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
@@ -141,6 +154,7 @@ export function runCure(
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      if (missingCommandTool(commands)) return cures.missingCommandTool;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;

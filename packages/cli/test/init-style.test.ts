@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -8,6 +9,7 @@ import type { Host } from '../src/host.ts';
 import {
   applyLineEnding,
   detectCheckoutLineEnding,
+  detectFormatterIndentation,
   extractLeadingLicenceHeader,
   stripLeadingLicenceHeader,
 } from '../src/init-style.ts';
@@ -334,5 +336,159 @@ test('init matches CRLF only when tracked root text files agree, preserves exist
     assert.ok(isPureLf(agentsAfter));
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
     assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+});
+
+test('init matches tracked Prettier, Biome and EditorConfig indentation and stays quiet after reformatting', async (t) => {
+  const prettierBin = createRequire(import.meta.url).resolve('prettier/bin/prettier.cjs');
+  const checkPrettier = (dir: string, files: readonly string[]) =>
+    execFileSync(process.execPath, [prettierBin, '--check', ...files], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+  // 1. Prettier tabWidth: 4 (Vite + Husky + lint-staged style): JSON and YAML use 4 spaces, all init files pass Prettier.
+  {
+    const { dir, client, lines } = makeRepo(t, 'prettier-tab4', {
+      'package.json':
+        JSON.stringify(
+          { name: 'demo', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^3.0.0' } },
+          null,
+          4,
+        ) + '\n',
+      'package-lock.json':
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0"}}}}\n',
+      'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+      '.prettierrc':
+        JSON.stringify(
+          { singleQuote: true, semi: false, tabWidth: 4, trailingComma: 'none' },
+          null,
+          4,
+        ) + '\n',
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const initResult = JSON.parse(lines.at(-1)!);
+    assert.ok(
+      readFileSync(join(dir, 'temrax.config.json'), 'utf8').includes('\n    "schemaVersion":'),
+    );
+    assert.ok(
+      readFileSync(join(dir, '.claude/settings.json'), 'utf8').includes('\n    "permissions":'),
+    );
+    assert.equal(
+      readFileSync(join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'), 'utf8'),
+      'policy:\n    allow_implicit_invocation: false\n',
+    );
+    checkPrettier(dir, initResult.changed);
+    // Second init stays quiet.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 2. SvelteKit official Prettier ({ useTabs: true, printWidth: 100 }): JSON uses tabs, YAML stays spaces, passes Prettier.
+  {
+    const { dir, client, lines } = makeRepo(t, 'prettier-svelte-tabs', {
+      'package.json':
+        JSON.stringify(
+          { name: 'demo', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^3.0.0' } },
+          null,
+          '\t',
+        ) + '\n',
+      'package-lock.json':
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0"}}}}\n',
+      'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+      '.prettierrc':
+        JSON.stringify(
+          { useTabs: true, singleQuote: true, trailingComma: 'none', printWidth: 100 },
+          null,
+          '\t',
+        ) + '\n',
+    });
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const initResult = JSON.parse(lines.at(-1)!);
+    assert.ok(
+      readFileSync(join(dir, 'temrax.config.json'), 'utf8').includes('\n\t"schemaVersion":'),
+    );
+    assert.ok(
+      readFileSync(join(dir, '.claude/settings.json'), 'utf8').includes('\n\t"permissions":'),
+    );
+    assert.equal(
+      readFileSync(join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'), 'utf8'),
+      'policy:\n  allow_implicit_invocation: false\n',
+    );
+    checkPrettier(dir, initResult.changed);
+    // Reformatting temrax.config.json and openai.yaml does not trigger init_conflict on repeat init.
+    const cfgPath = join(dir, 'temrax.config.json');
+    writeFileSync(
+      cfgPath,
+      JSON.stringify(JSON.parse(readFileSync(cfgPath, 'utf8')), null, 4) + '\n',
+    );
+    writeFileSync(
+      join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'),
+      'policy:\n    allow_implicit_invocation: false\n',
+    );
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+    // Refusal counterpart: changing an actual setting still refuses with init_conflict.
+    writeFileSync(
+      join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'),
+      'policy:\n  allow_implicit_invocation: true\n',
+    );
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'init_conflict');
+  }
+
+  // 3. YAML .prettierrc.yml, package.json#prettier, biome.jsonc (with comments), .editorconfig, and untracked counterpart.
+  {
+    const yamlRepo = makeRepo(t, 'prettier-yaml', {
+      'package.json': '{"name":"demo"}\n',
+      '.prettierrc.yml': '# format\ntabWidth: 3\n',
+    });
+    assert.deepEqual(
+      detectFormatterIndentation(yamlRepo.dir, ['package.json', '.prettierrc.yml']),
+      {
+        jsonIndent: '   ',
+        yamlIndent: '   ',
+      },
+    );
+
+    const pkgPrettier = makeRepo(t, 'pkg-prettier', {
+      'package.json':
+        JSON.stringify({ name: 'demo', prettier: { useTabs: true, tabWidth: 4 } }) + '\n',
+    });
+    assert.deepEqual(detectFormatterIndentation(pkgPrettier.dir, ['package.json']), {
+      jsonIndent: '\t',
+      yamlIndent: '    ',
+    });
+
+    const biomeRepo = makeRepo(t, 'biome-jsonc', {
+      'package.json': '{"name":"demo"}\n',
+      'biome.jsonc':
+        '// Biome settings\n{\n  "formatter": { "indentStyle": "tab", "indentWidth": 4, },\n}\n',
+    });
+    assert.deepEqual(detectFormatterIndentation(biomeRepo.dir, ['package.json', 'biome.jsonc']), {
+      jsonIndent: '\t',
+      yamlIndent: '    ',
+    });
+
+    const ecRepo = makeRepo(t, 'editorconfig-only', {
+      'package.json': '{"name":"demo"}\n',
+      '.editorconfig':
+        '[*]\nindent_style = space\nindent_size = 2\n[*.json]\nindent_style = tab\n[*.{yml,yaml}]\nindent_size = 4\n',
+    });
+    assert.deepEqual(detectFormatterIndentation(ecRepo.dir, ['package.json', '.editorconfig']), {
+      jsonIndent: '\t',
+      yamlIndent: '    ',
+    });
+
+    // Untracked .prettierrc is ignored (stays default 2-space indent).
+    const untracked = makeRepo(t, 'untracked-prettierrc', {
+      'package.json': '{"name":"demo"}\n',
+    });
+    writeFileSync(join(untracked.dir, '.prettierrc'), '{"tabWidth":4}\n');
+    assert.deepEqual(detectFormatterIndentation(untracked.dir, ['package.json']), {
+      jsonIndent: '  ',
+      yamlIndent: '  ',
+    });
   }
 });

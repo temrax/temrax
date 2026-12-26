@@ -25,6 +25,230 @@ export interface ProjectStyle {
   readonly eol: LineEnding;
   readonly licenceHeader: string | null;
   readonly hasLicenceOrFormatPlugin: boolean;
+  readonly jsonIndent: string;
+  readonly yamlIndent: string;
+}
+
+const DEFAULT_INDENT = '  ';
+const PRETTIER_JSON_FILES = ['.prettierrc', '.prettierrc.json'] as const;
+const PRETTIER_YAML_FILES = ['.prettierrc.yml', '.prettierrc.yaml'] as const;
+const BIOME_FILES = ['biome.json', 'biome.jsonc'] as const;
+
+interface IndentPreference {
+  readonly useTabs?: boolean;
+  readonly tabWidth?: number;
+}
+
+function validWidth(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 8
+    ? value
+    : undefined;
+}
+
+function stripJsonComments(text: string): string {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    const next = text[i + 1];
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      while (i < text.length && text[i] !== '\n') i += 1;
+      if (i < text.length) out += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i + 1 < text.length && !(text[i] === '*' && text[i + 1] === '/')) i += 1;
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parsePrettierObject(value: unknown): IndentPreference | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const useTabs = typeof record['useTabs'] === 'boolean' ? record['useTabs'] : undefined;
+  const tabWidth = validWidth(record['tabWidth']);
+  return useTabs !== undefined || tabWidth !== undefined ? { useTabs, tabWidth } : {};
+}
+
+function parseTopLevelYamlPrettier(text: string): IndentPreference | null {
+  let useTabs: boolean | undefined;
+  let tabWidth: number | undefined;
+  let sawKey = false;
+  for (const rawLine of normalizeLines(text).split('\n')) {
+    if (/^\s*(?:#|$)/u.test(rawLine)) continue;
+    if (/^[ \t]/u.test(rawLine)) continue;
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^#\r\n]*)/u.exec(rawLine);
+    if (!match) continue;
+    sawKey = true;
+    const [, key, rawVal] = match;
+    const val = rawVal!.trim().replace(/^['"]|['"]$/gu, '');
+    if (key === 'useTabs' && (val === 'true' || val === 'false')) useTabs = val === 'true';
+    else if (key === 'tabWidth' && /^[1-8]$/u.test(val)) tabWidth = Number(val);
+  }
+  return sawKey ? { useTabs, tabWidth } : null;
+}
+
+function parseBiomeConfig(text: string): IndentPreference | null {
+  try {
+    const parsed: unknown = JSON.parse(stripJsonComments(text).replace(/,\s*([}\]])/gu, '$1'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const formatter = (parsed as Record<string, unknown>)['formatter'];
+    if (!formatter || typeof formatter !== 'object' || Array.isArray(formatter)) return null;
+    const fmt = formatter as Record<string, unknown>;
+    const useTabs =
+      fmt['indentStyle'] === 'tab' ? true : fmt['indentStyle'] === 'space' ? false : undefined;
+    const tabWidth = validWidth(fmt['indentWidth']);
+    return useTabs !== undefined || tabWidth !== undefined ? { useTabs, tabWidth } : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseEditorConfig(text: string): {
+  readonly json: IndentPreference;
+  readonly yaml: IndentPreference;
+} {
+  let section: 'none' | 'all' | 'json' | 'yaml' = 'none';
+  let all: IndentPreference = {};
+  let json: IndentPreference = {};
+  let yaml: IndentPreference = {};
+  const apply = (target: IndentPreference, key: string, val: string): IndentPreference => {
+    if (key === 'indent_style') {
+      if (val === 'tab') return { ...target, useTabs: true };
+      if (val === 'space') return { ...target, useTabs: false };
+    } else if (key === 'indent_size' && /^[1-8]$/u.test(val)) {
+      return { ...target, tabWidth: Number(val) };
+    }
+    return target;
+  };
+  for (const rawLine of normalizeLines(text).split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    if (line.startsWith('[') && line.endsWith(']')) {
+      const header = line.slice(1, -1).trim();
+      if (header === '*') section = 'all';
+      else if (header === '*.json' || /^\*\.\{[^}]*\bjson\b[^}]*\}$/u.test(header))
+        section = 'json';
+      else if (
+        header === '*.yaml' ||
+        header === '*.yml' ||
+        /^\*\.\{[^}]*\bya?ml\b[^}]*\}$/u.test(header)
+      )
+        section = 'yaml';
+      else section = 'none';
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq === -1 || section === 'none') continue;
+    const key = line.slice(0, eq).trim().toLowerCase();
+    const val = line
+      .slice(eq + 1)
+      .trim()
+      .toLowerCase();
+    if (section === 'all') all = apply(all, key, val);
+    else if (section === 'json') json = apply(json, key, val);
+    else if (section === 'yaml') yaml = apply(yaml, key, val);
+  }
+  return {
+    json: { useTabs: json.useTabs ?? all.useTabs, tabWidth: json.tabWidth ?? all.tabWidth },
+    yaml: { useTabs: yaml.useTabs ?? all.useTabs, tabWidth: yaml.tabWidth ?? all.tabWidth },
+  };
+}
+
+/**
+ * Reads static JSON and YAML indentation preferences from tracked root formatter files
+ * (`.prettierrc*`, `package.json#prettier`, `biome.json*`, `.editorconfig`) without executing code.
+ * YAML always uses spaces (never tabs), matching Prettier's YAML formatter and the YAML spec.
+ */
+export function detectFormatterIndentation(
+  root: string,
+  trackedRootPaths: readonly string[],
+): { readonly jsonIndent: string; readonly yamlIndent: string } {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync.native(root);
+  } catch {
+    return { jsonIndent: DEFAULT_INDENT, yamlIndent: DEFAULT_INDENT };
+  }
+  const exact = new Set(trackedRootPaths);
+  const readText = (name: string): string | null => {
+    if (!exact.has(name)) return null;
+    const bytes = readSafeBytes(root, realRoot, name);
+    return bytes ? decodeUtf8Text(bytes) : null;
+  };
+
+  let prettier: IndentPreference | null = null;
+  for (const name of PRETTIER_JSON_FILES) {
+    const text = readText(name);
+    if (text === null) continue;
+    try {
+      prettier = parsePrettierObject(JSON.parse(text));
+    } catch {
+      prettier = name === '.prettierrc' ? parseTopLevelYamlPrettier(text) : null;
+    }
+    if (prettier !== null) break;
+  }
+  if (prettier === null) {
+    for (const name of PRETTIER_YAML_FILES) {
+      const text = readText(name);
+      if (text === null) continue;
+      prettier = parseTopLevelYamlPrettier(text);
+      if (prettier !== null) break;
+    }
+  }
+  if (prettier === null) {
+    const pkgText = readText('package.json');
+    if (pkgText !== null) {
+      try {
+        const pkg: unknown = JSON.parse(pkgText);
+        if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
+          prettier = parsePrettierObject((pkg as Record<string, unknown>)['prettier']);
+        }
+      } catch {
+        /* ignore malformed package.json */
+      }
+    }
+  }
+
+  let biome: IndentPreference | null = null;
+  if (prettier === null) {
+    for (const name of BIOME_FILES) {
+      const text = readText(name);
+      if (text === null) continue;
+      biome = parseBiomeConfig(text);
+      if (biome !== null) break;
+    }
+  }
+
+  const editorText = readText('.editorconfig');
+  const editor = editorText !== null ? parseEditorConfig(editorText) : null;
+
+  const jsonUseTabs = prettier?.useTabs ?? biome?.useTabs ?? editor?.json.useTabs ?? false;
+  const jsonWidth = prettier?.tabWidth ?? biome?.tabWidth ?? editor?.json.tabWidth ?? 2;
+  const yamlWidth = prettier?.tabWidth ?? biome?.tabWidth ?? editor?.yaml.tabWidth ?? 2;
+
+  return {
+    jsonIndent: jsonUseTabs ? '\t' : ' '.repeat(jsonWidth),
+    yamlIndent: ' '.repeat(yamlWidth),
+  };
 }
 
 export const normalizeLines = (text: string): string =>
@@ -202,5 +426,6 @@ export function detectProjectStyle(
   const licenceHeader = findRootLicenceHeader(root, trackedRoot);
   const hasLicenceOrFormatPlugin =
     licenceHeader === null && detectsBuildLicenceOrFormatPlugin(root, tracked);
-  return { eol, licenceHeader, hasLicenceOrFormatPlugin };
+  const { jsonIndent, yamlIndent } = detectFormatterIndentation(root, trackedRoot);
+  return { eol, licenceHeader, hasLicenceOrFormatPlugin, jsonIndent, yamlIndent };
 }

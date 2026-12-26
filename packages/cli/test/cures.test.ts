@@ -4,9 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
 
-const command = (failed: readonly string[], output?: string) => ({
+const command = (
+  failed: readonly string[],
+  output?: string,
+  extra: Partial<{ exit: number; problems: readonly string[] }> = {},
+) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
   ...(output === undefined ? {} : { output }),
+  ...extra,
 });
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
@@ -40,12 +45,86 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
     ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
+    // Missing tool / fresh worktree before installing dependencies names dependency installation instead of compile/commit.
+    [
+      'red_evidence',
+      [],
+      [command([], '/state/output', { exit: 127, problems: ['sh: 1: vitest: not found'] })],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: [
+            'npm error npx canceled due to missing packages and no YES option: ["vitest"]',
+          ],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["'vitest' is not recognized as an internal or external command"],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['Could not open input file: vendor/bin/pest'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['python: No module named pytest'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    // Counterpart: a real broken source import stays redCommand ("build does not compile"), not missingCommandTool.
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["Error [ERR_MODULE_NOT_FOUND]: Cannot find module './broken-import'"],
+        }),
+      ],
+      /build does not compile/u,
+    ],
     // What a green neighbour printed says nothing about the red one.
     [
       'red_evidence',
       [],
       [command([]), { ...command([], '/state/output'), exit: 0 }],
       /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output'),
+        { ...command([], '/state/output', { exit: 0, problems: ['sh: 1: vitest: not found'] }) },
+      ],
+      /build does not compile/u,
     ],
     ['end_unconfirmed', [], undefined, null],
     [

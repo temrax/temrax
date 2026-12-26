@@ -15,6 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -28,7 +29,7 @@ import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
-import { skillFiles } from './skills.ts';
+import { skillFilesFor } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
 import {
   applyLineEnding,
@@ -110,12 +111,29 @@ const wordsOf = (text: string) =>
 const earlier = previousProcedures.map(wordsOf);
 const known = [wordsOf(procedure), ...earlier];
 const edited = `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run temrax init again`;
-const json = (value: unknown) => JSON.stringify(value, null, 2) + '\n';
+const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
   ...configuration,
   evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
 });
+
+function sameJsonText(left: string, right: string): boolean {
+  if (lines(left) === lines(right)) return true;
+  try {
+    return isDeepStrictEqual(JSON.parse(left), JSON.parse(right));
+  } catch {
+    return false;
+  }
+}
+
+function normalizeYamlText(text: string): string {
+  return lines(text)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+    .join('\n');
+}
 
 function conflict(name: string, detail?: string): never {
   throw new CliRefusal(
@@ -222,7 +240,9 @@ function prepare(
     const nextLines = lines(content);
     const same =
       prevLines === nextLines ||
-      (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines);
+      (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines) ||
+      (name.endsWith('/agents/openai.yaml') &&
+        normalizeYamlText(prevLines) === normalizeYamlText(nextLines));
     if (!same) conflict(name);
   }
   const write = append
@@ -256,10 +276,9 @@ function prepareConfiguration(
   eol: LineEnding = '\n',
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
-  if (previous !== undefined && lines(previous) !== lines(settings)) {
+  if (previous !== undefined && !sameJsonText(previous, settings)) {
     const untouchedDefault =
-      lines(previous) === lines(nodeDefaultSettings) ||
-      lines(previous) === lines(pythonDefaultSettings);
+      sameJsonText(previous, nodeDefaultSettings) || sameJsonText(previous, pythonDefaultSettings);
     if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
@@ -358,9 +377,10 @@ function resolveSkillsFolder(
 }
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
-function prepareSettings(root: string, eol: LineEnding = '\n') {
+function prepareSettings(root: string, eol: LineEnding = '\n', jsonIndent = '  ') {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
-  if (!stat) return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }), false, eol);
+  if (!stat)
+    return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }, jsonIndent), false, eol);
   if (!stat.isFile() || stat.nlink !== 1) return null;
   const file = join(root, CLAUDE_SETTINGS);
   const bytes = readFileSync(file);
@@ -562,7 +582,7 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const isSetUp =
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
-    lines(readFileSync(file, 'utf8')) === lines(standard.settings);
+    sameJsonText(readFileSync(file, 'utf8'), standard.settings);
   if (setup && !isSetUp) {
     const readFile = (relative: string) => {
       const full = join(root, relative);
@@ -651,6 +671,8 @@ export async function init(argv: readonly string[], host: Host) {
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
+  const formattedSettings =
+    style.jsonIndent === '  ' ? settings : json(JSON.parse(settings), style.jsonIndent);
   const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
@@ -688,7 +710,7 @@ export async function init(argv: readonly string[], host: Host) {
     style.licenceHeader,
   );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
-  const restrictions = prepareSettings(root, style.eol);
+  const restrictions = prepareSettings(root, style.eol, style.jsonIndent);
   const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
   const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
@@ -697,7 +719,7 @@ export async function init(argv: readonly string[], host: Host) {
   const skippedClaude: string[] = [];
   const skippedAgents: string[] = [];
   const preparedSkills: PreparedChange[] = [];
-  for (const { name, text } of skillFiles) {
+  for (const { name, text } of skillFilesFor(style.yamlIndent)) {
     if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
       if (claudeSkills.kind === 'skip') {
         notInstalled.push(name);
@@ -724,7 +746,7 @@ export async function init(argv: readonly string[], host: Host) {
     preparedSkills.push(prepare(root, name, text, false, style.eol));
   }
   const wanted = [
-    prepareConfiguration(root, settings, stack, style.eol),
+    prepareConfiguration(root, formattedSettings, stack, style.eol),
     agents,
     // One text for all clients needs no import.
     ...(claude === agents.name
