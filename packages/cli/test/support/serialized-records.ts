@@ -177,6 +177,7 @@ export const isWorkingTreeClean = () => true;
 export const journalFolder = () => 'unused';
 export const addCheckout = () => {};
 export const removeCheckout = () => {};
+export const githubTarget = () => null;
 
 export let judgeGate: typeof import('@temrax/gate').judgeGate;
 
