@@ -383,11 +383,35 @@ export function updateAccepted(document: Json | null): boolean {
 }
 
 /**
+ * Checks raw UTF-8 JSON bytes when `decodeAnswer` rejected the body (for instance a noncanonical
+ * number like `1.0` in an error extension) so an explicit GraphQL refusal is never mistaken for
+ * a lost transport reply. Never used to accept a response as data.
+ */
+function rawUpdateRefused(stdout: Uint8Array): boolean {
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(stdout));
+    if (!isObject(parsed)) return false;
+    if (Array.isArray(parsed.errors) && parsed.errors.length > 0) return true;
+    if (isObject(parsed.data) && 'updateRefs' in parsed.data) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether the answer of `updateRefs` clearly refused the update rather than accepting it or
  * failing/truncating in transport (such as HTTP 502 or a dropped connection).
  */
-export function updateRefused(exit: number, document: Json | null): boolean {
-  if (document === null) return exit === 0;
+export function updateRefused(
+  exit: number,
+  document: Json | null,
+  rawStdout?: Uint8Array,
+): boolean {
+  if (document === null) {
+    if (exit === 0) return true;
+    return rawStdout !== undefined && rawUpdateRefused(rawStdout);
+  }
   if (Array.isArray(document.errors) && document.errors.length > 0) return true;
   if (isObject(document.data) && 'updateRefs' in document.data) {
     try {

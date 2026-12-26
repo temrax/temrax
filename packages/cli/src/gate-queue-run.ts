@@ -53,6 +53,7 @@ import {
   VerifyRefusal,
   type GitRepository,
 } from '@temrax/verify';
+import { cures } from './cures.ts';
 import { enforcingValues } from './enforcing.ts';
 import { partRules } from './queue-parts.ts';
 import { pairViews } from './gate-views.ts';
@@ -442,8 +443,11 @@ async function readEntry(
       };
     return { outcome: read.outcome, reason: read.reason };
   } catch (error) {
-    if (error instanceof PlatformUnavailable)
+    if (error instanceof PlatformUnavailable) {
+      if (error.failure === 'rate_limit')
+        throw new CliRefusal('vcs_unavailable', cures.rateLimited(error.retryAfter));
       return { outcome: 'unreadable', code: 'platform_unavailable' };
+    }
     if (error instanceof AdapterRefusal) return { outcome: 'unreadable', code: error.reason };
     throw error;
   }

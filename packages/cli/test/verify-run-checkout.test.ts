@@ -289,11 +289,27 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
   const approval = w.line().approval;
   const monitorWitness = join(w.root, 'fsmonitor-ran');
+  const monitorScript = join(w.root, 'fsmonitor.mjs');
+  writeFileSync(
+    monitorScript,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(monitorWitness)}, '1');\n`,
+  );
   const poisonedCfg = join(w.root, 'poisoned.gitconfig');
+  const forward = (file: string) => file.replaceAll('\\', '/');
   writeFileSync(
     poisonedCfg,
-    `[status]\n\tshowUntrackedFiles = no\n[core]\n\tfsmonitor = ${JSON.stringify(`${process.execPath} -e "require('node:fs').writeFileSync(${JSON.stringify(monitorWitness)}, '1')"`)}\n`,
+    `[status]\n\tshowUntrackedFiles = no\n[core]\n\tfsmonitor = "'${forward(process.execPath)}' '${forward(monitorScript)}'"\n`,
   );
+  // Put the poisoned config in process.env (where gitEnvironment() reads from) and restore after.
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = poisonedCfg;
   const poisonedHost = {
     ...w.host,
     environment: { ...w.host.environment, GIT_CONFIG_GLOBAL: poisonedCfg },
@@ -318,6 +334,10 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   await checkDirtyCount(4, /"a file\.txt", "b\.txt", "c\.txt" and 1 more/u, /"d\.txt"/u);
   await checkDirtyCount(5, /"a file\.txt", "b\.txt", "c\.txt" and 2 more/u, /"d\.txt"|"e\.txt"/u);
   assert.equal(existsSync(monitorWitness), false, 'GIT_CONFIG_GLOBAL fsmonitor must never run');
+  // Control: prove the sentinel fsmonitor trap IS live when an unisolated git status runs.
+  execFileSync(gitPath(), ['-C', w.repository, 'status', '--porcelain'], { encoding: 'utf8' });
+  assert.equal(existsSync(monitorWitness), true, 'unisolated git status must trigger sentinel');
+  rmSync(monitorWitness, { force: true });
 
   // Staged additions (A ) and staged renames (R ) with zero untracked files MUST use dirtyTreeHint
   // (3-path cap, "and 1 more", git status, temrax verify run), NEVER untrackedCure (.gitignore).

@@ -103,7 +103,7 @@ class GitHubQueueReader implements GitHubQueue {
   async groupEntry(subject: GroupSubject): Promise<GroupResult> {
     const { group, base, expected } = checkedSubject(subject);
     const { owner, name, host } = this.platform;
-    const { exit, document } = await graphqlCall(this.runner, host, [
+    const { exit, document, failure, retryAfter } = await graphqlCall(this.runner, host, [
       '-f',
       `query=${QUEUE_QUERY}`,
       '-f',
@@ -111,7 +111,10 @@ class GitHubQueueReader implements GitHubQueue {
       '-f',
       `name=${name}`,
     ]);
-    if (exit !== 0) throw new PlatformUnavailable('the GitHub queue read failed');
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+    if (exit !== 0)
+      throw new PlatformUnavailable('the GitHub queue read failed', failure, retryAfter);
     if (document === null) throw new AdapterRefusal('invalid_record');
     const { target: branch, tip, entries } = readQueueAnswer(document);
     this.#target ??= branch;

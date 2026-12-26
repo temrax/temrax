@@ -144,10 +144,27 @@ test('V1.127 Part A Row 9: combined two-case non-main delivery puts plural messa
   const nextTarget = { ...target, head: row.head };
 
   const terminalLines: string[] = [];
+  const events: string[] = [];
+  const baseInteractiveHost = hostFor([row]);
   const interactiveHost = {
-    ...hostFor([row]),
+    ...baseInteractiveHost,
+    execution: (slot: string) => {
+      const inner = baseInteractiveHost.execution(slot);
+      return async (request: Parameters<typeof inner>[0]) => {
+        events.push('execute');
+        return inner(request);
+      };
+    },
     terminal: () => ({
-      show: (text: string) => terminalLines.push(text),
+      show: (text: string) => {
+        assert.equal(
+          events.includes('execute'),
+          false,
+          'start notice must be shown before first execution',
+        );
+        events.push('show');
+        terminalLines.push(text);
+      },
       ask: async () => assert.fail('deliver never prompts'),
     }),
   };
@@ -167,6 +184,8 @@ test('V1.127 Part A Row 9: combined two-case non-main delivery puts plural messa
     where: `local Git ref refs/temrax/reports/${row.number} (not a pull request comment)`,
   });
   assert.deepEqual(terminalLines, [cures.deliveryStartNotice]);
+  assert.equal(events[0], 'show');
+  assert.ok(events.includes('execute'), 'expected verification execution after start notice');
 
   // Reused green delivery without a terminal preserves the exact first-field plural non-main message quietly.
   const silentStderr: string[] = [];

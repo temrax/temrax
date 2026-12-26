@@ -185,7 +185,9 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
 type Project = Awaited<ReturnType<typeof project>>;
 
 const COMMIT_ID = /^[a-f0-9]{40}$/u;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
 const PULLS_PER_PAGE = 10;
+const CLOSED_PULLS_MAX_PAGES = 10;
 
 const safeBranch = (value: unknown): string | null =>
   typeof value === 'string' && isBranchName(value) ? value : null;
@@ -345,51 +347,74 @@ export async function checkoutPull(
 
   if (rows.length === 0) {
     // Only look for a merged closed PR when no open PR exists, strictly within the same repository.
-    let closedRows: unknown;
-    try {
-      closedRows = await readGithub(
-        host,
-        target,
-        `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector,
-        'if type == "array" then [.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}] else . end',
-      );
-    } catch (error) {
-      if (error instanceof GithubReadError && error.failure === 'rate_limit') {
+    // Paginate through closed PRs for this head so an already-merged PR past the first page is not
+    // missed; fail closed if any page is unreadable, malformed, or unexhausted.
+    const isClosedRow = (entry: unknown): entry is ClosedPullRow =>
+      isRecord(entry) &&
+      isPullNumber(entry.number) &&
+      entry.state === 'closed' &&
+      typeof entry.branch === 'string' &&
+      entry.branch.trim().length > 0 &&
+      typeof entry.ref === 'string' &&
+      entry.ref.trim().length > 0 &&
+      typeof entry.head === 'string' &&
+      COMMIT_ID.test(entry.head) &&
+      (entry.source === null || typeof entry.source === 'string') &&
+      (entry.target === null || typeof entry.target === 'string') &&
+      (entry.merged === null ||
+        (typeof entry.merged === 'string' &&
+          ISO_TIMESTAMP.test(entry.merged) &&
+          !Number.isNaN(Date.parse(entry.merged)))) &&
+      (entry.commit === null ||
+        (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))) &&
+      (entry.merged === null || (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit)));
+
+    const closedRows: ClosedPullRow[] = [];
+    let exhausted = false;
+    for (let page = 1; page <= CLOSED_PULLS_MAX_PAGES; page += 1) {
+      const endpoint =
+        page === 1
+          ? `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector
+          : `pulls?state=closed&per_page=${PULLS_PER_PAGE}&page=${page}&head=` + selector;
+      let pageRows: unknown;
+      try {
+        pageRows = await readGithub(
+          host,
+          target,
+          endpoint,
+          'if type == "array" then [.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}] else . end',
+        );
+      } catch (error) {
+        if (error instanceof GithubReadError && error.failure === 'rate_limit') {
+          throw new CliRefusal(
+            'github_unavailable',
+            cures.closedLookupFailed(branchLabel, main, true, error.retryAfter),
+          );
+        }
         throw new CliRefusal(
           'github_unavailable',
-          cures.closedLookupFailed(branchLabel, main, true, error.retryAfter),
+          cures.closedLookupFailed(branchLabel, main, false),
         );
       }
-      throw new CliRefusal(
-        'github_unavailable',
-        cures.closedLookupFailed(branchLabel, main, false),
+      if (!Array.isArray(pageRows) || !pageRows.every(isClosedRow)) {
+        throw new CliRefusal(
+          'github_unavailable',
+          cures.closedLookupFailed(branchLabel, main, false),
+        );
+      }
+      closedRows.push(...pageRows);
+      const matchedOnPage = pageRows.some(
+        (entry) =>
+          entry.merged !== null &&
+          entry.branch === branch &&
+          entry.head === head &&
+          isSameRepo(entry, name) &&
+          entry.ref === main,
       );
-    }
-    if (
-      !Array.isArray(closedRows) ||
-      !closedRows.every(
-        (entry): entry is ClosedPullRow =>
-          isRecord(entry) &&
-          isPullNumber(entry.number) &&
-          entry.state === 'closed' &&
-          typeof entry.branch === 'string' &&
-          typeof entry.ref === 'string' &&
-          typeof entry.head === 'string' &&
-          COMMIT_ID.test(entry.head) &&
-          (entry.source === null || typeof entry.source === 'string') &&
-          (entry.target === null || typeof entry.target === 'string') &&
-          (entry.merged === null ||
-            (typeof entry.merged === 'string' && entry.merged.length > 0)) &&
-          (entry.commit === null ||
-            (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))) &&
-          (entry.merged === null ||
-            (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))),
-      )
-    ) {
-      throw new CliRefusal(
-        'github_unavailable',
-        cures.closedLookupFailed(branchLabel, main, false),
-      );
+      if (matchedOnPage || pageRows.length < PULLS_PER_PAGE) {
+        exhausted = true;
+        break;
+      }
     }
     const mergedRows = closedRows.filter(
       (entry): entry is ClosedPullRow & { number: number; commit: string } =>
@@ -405,6 +430,12 @@ export async function checkoutPull(
       throw new CliRefusal(
         'pull_refused',
         `Pull request #${mergedToMain.number} to ${main} is already merged (commit ${mergedToMain.commit}). Nothing left to deliver.`,
+      );
+    }
+    if (!exhausted) {
+      throw new CliRefusal(
+        'github_unavailable',
+        cures.closedLookupFailed(branchLabel, main, false),
       );
     }
     const mergedElsewhere = mergedRows[0];

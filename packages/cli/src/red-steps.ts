@@ -298,10 +298,80 @@ function appendAll(target: string[], items: readonly string[]): void {
 }
 
 const STRUCTURED_JSON_MARKER =
-  /"(?:testResults|assertionResults|suites|numFailedTests|numPassedTests)"\s*:/u;
+  /"(?:testResults|assertionResults|failureMessages|suites|numFailedTests|numPassedTests)"\s*:/u;
+const STRUCTURED_XML_MARKER = /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu;
+const RETAINED_TRUNCATION_NOTICE = /^\[\d+ earlier bytes are left out\]\r?\n/u;
 
-function extractJsonFailures(text: string, truncated: boolean): string | null {
-  if (!truncated) {
+function extractGoJsonFailures(
+  text: string,
+  truncated: boolean,
+  headTruncated: boolean,
+): string | null {
+  const allLines = text.split('\n');
+  const usableLines = truncated ? allLines.slice(0, -1) : allLines;
+  const currentOutputs = new Map<string, string[]>();
+  const buildOutputs = new Map<string, string[]>();
+  const failedOutputs: string[] = [];
+  let sawGoEvent = false;
+  for (const raw of usableLines) {
+    const line = raw.trim();
+    if (!line.startsWith('{')) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+    const event = parsed as Record<string, unknown>;
+    const action = event['Action'];
+    if (typeof action !== 'string') continue;
+    const pkg = typeof event['Package'] === 'string' ? event['Package'] : null;
+    const imp = typeof event['ImportPath'] === 'string' ? event['ImportPath'] : null;
+    if (pkg === null && imp === null) continue;
+    sawGoEvent = true;
+    if (truncated || headTruncated) return '';
+    const testName = typeof event['Test'] === 'string' ? event['Test'] : '';
+    const output = typeof event['Output'] === 'string' ? event['Output'] : null;
+    if (action === 'build-output' && imp !== null && output !== null) {
+      const list = buildOutputs.get(imp) ?? [];
+      list.push(output);
+      buildOutputs.set(imp, list);
+    } else if (action === 'build-fail' && imp !== null) {
+      const list = buildOutputs.get(imp);
+      if (list !== undefined) {
+        appendAll(failedOutputs, list);
+        buildOutputs.delete(imp);
+      }
+    } else if (pkg !== null) {
+      const key = `${pkg}\0${testName}`;
+      if (action === 'run') {
+        currentOutputs.set(key, []);
+      } else if (action === 'output' && output !== null) {
+        const list = currentOutputs.get(key) ?? [];
+        list.push(output);
+        currentOutputs.set(key, list);
+      } else if (action === 'fail') {
+        const list = currentOutputs.get(key);
+        if (list !== undefined) {
+          appendAll(failedOutputs, list);
+          currentOutputs.delete(key);
+        }
+      } else if (action === 'pass' || action === 'skip') {
+        currentOutputs.delete(key);
+      }
+    }
+  }
+  if (!sawGoEvent) return null;
+  return failedOutputs.join('');
+}
+
+function extractJsonFailures(
+  text: string,
+  truncated: boolean,
+  headTruncated: boolean,
+): string | null {
+  if (!truncated && !headTruncated) {
     try {
       const doc: unknown = JSON.parse(text);
       if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
@@ -345,65 +415,9 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
     }
   }
 
-  const allLines = text.split('\n');
-  const usableLines = truncated ? allLines.slice(0, -1) : allLines;
-  const rawLines = usableLines.filter((line) => line.trim().length > 0);
-  const structuredFallback = truncated || STRUCTURED_JSON_MARKER.test(text) ? '' : null;
-  if (rawLines.length === 0 || !rawLines[0]!.trimStart().startsWith('{')) {
-    return structuredFallback;
-  }
-  const currentOutputs = new Map<string, string[]>();
-  const buildOutputs = new Map<string, string[]>();
-  const failedOutputs: string[] = [];
-  let sawGoEvent = false;
-  for (const line of rawLines) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return structuredFallback;
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return structuredFallback;
-    const event = parsed as Record<string, unknown>;
-    const action = event['Action'];
-    if (typeof action !== 'string') return structuredFallback;
-    const pkg = typeof event['Package'] === 'string' ? event['Package'] : null;
-    const imp = typeof event['ImportPath'] === 'string' ? event['ImportPath'] : null;
-    if (pkg === null && imp === null) return structuredFallback;
-    sawGoEvent = true;
-    const testName = typeof event['Test'] === 'string' ? event['Test'] : '';
-    const output = typeof event['Output'] === 'string' ? event['Output'] : null;
-    if (action === 'build-output' && imp !== null && output !== null) {
-      const list = buildOutputs.get(imp) ?? [];
-      list.push(output);
-      buildOutputs.set(imp, list);
-    } else if (action === 'build-fail' && imp !== null) {
-      const list = buildOutputs.get(imp);
-      if (list !== undefined) {
-        appendAll(failedOutputs, list);
-        buildOutputs.delete(imp);
-      }
-    } else if (pkg !== null) {
-      const key = `${pkg}\0${testName}`;
-      if (action === 'run') {
-        currentOutputs.set(key, []);
-      } else if (action === 'output' && output !== null) {
-        const list = currentOutputs.get(key) ?? [];
-        list.push(output);
-        currentOutputs.set(key, list);
-      } else if (action === 'fail') {
-        const list = currentOutputs.get(key);
-        if (list !== undefined) {
-          appendAll(failedOutputs, list);
-          currentOutputs.delete(key);
-        }
-      } else if (action === 'pass' || action === 'skip') {
-        currentOutputs.delete(key);
-      }
-    }
-  }
-  if (!sawGoEvent) return structuredFallback;
-  return failedOutputs.join('');
+  const go = extractGoJsonFailures(text, truncated, headTruncated);
+  if (go !== null) return go;
+  return STRUCTURED_JSON_MARKER.test(text) ? '' : null;
 }
 
 /**
@@ -412,20 +426,24 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
  * and `''` when a structured report is truncated or incomplete so passing cases are never scanned.
  */
 function extractFailureText(text: string, truncated: boolean): string | null {
-  const trimmed = text.trimStart();
+  const headTruncated = RETAINED_TRUNCATION_NOTICE.test(text);
+  const body = headTruncated ? text.replace(RETAINED_TRUNCATION_NOTICE, '') : text;
+  const trimmed = body.trimStart();
   if (trimmed.startsWith('<')) {
-    if (truncated) {
-      return /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
-        ? ''
-        : null;
+    if (truncated || headTruncated) {
+      return STRUCTURED_XML_MARKER.test(trimmed) ? '' : null;
     }
     const xml = extractXmlFailures(trimmed);
     if (xml !== null) return xml;
-    return /<(?:testsuites?|testsuite|testcase|TestRun|UnitTestResult)\b/iu.test(trimmed)
-      ? ''
-      : null;
+    return STRUCTURED_XML_MARKER.test(trimmed) ? '' : null;
   }
-  if (trimmed.startsWith('{')) return extractJsonFailures(trimmed, truncated);
+  if (trimmed.startsWith('{')) return extractJsonFailures(trimmed, truncated, headTruncated);
+  // A retained-output truncation banner or leading non-JSON stderr line can precede structured
+  // Go JSON events or truncated structured XML/JSON fragments; never fall back to scanning them.
+  const go = extractGoJsonFailures(body, truncated, headTruncated);
+  if (go !== null) return go;
+  if (headTruncated && (STRUCTURED_XML_MARKER.test(body) || STRUCTURED_JSON_MARKER.test(body)))
+    return '';
   return null;
 }
 

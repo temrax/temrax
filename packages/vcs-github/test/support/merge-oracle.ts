@@ -177,6 +177,8 @@ function judgeReadAgain(pull: ReadPull, request: MergeRequest): MergeExpectation
     return pull.branch !== 'target' ? refused('wrong_target', true) : enqueued(true);
   // "a head other than the request's is `head_mismatch`"
   if (pull.head !== request.head) return refused('head_mismatch', true);
+  // "a merged pull request whose base branch is not the bound target branch is `wrong_target`"
+  if (pull.state === 'merged' && pull.branch !== 'target') return refused('wrong_target', true);
   // "an open pull request whose target tip is not the request's base is `stale_base`"
   if (pull.state !== 'merged' && pull.base !== request.base) return refused('stale_base', true);
   // "anything else is `wrong_state`"

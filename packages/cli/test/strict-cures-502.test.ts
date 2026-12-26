@@ -862,3 +862,246 @@ test('QA Row A10: observe --fetch and ui resolve non-main origin/HEAD when origi
   );
   assert.equal(existsSync(join(storeUi, '.temrax', 'rel-watch')), true);
 });
+
+test('Round 1 Majors 3 & 4: closed-PR lookup rejects whitespace merged / empty branch or ref, paginates past 10, and fails closed when unexhausted', async (t) => {
+  const { world, target, hostFor } = await setup(t);
+  const validCommit = 'c'.repeat(40);
+  const makeRow = (overrides: Record<string, unknown> = {}) => ({
+    number: 11,
+    state: 'closed',
+    merged: '2026-12-25T12:00:00Z',
+    branch: target.branch,
+    source: target.name,
+    target: target.name,
+    head: target.head,
+    ref: 'main',
+    commit: validCommit,
+    ...overrides,
+  });
+
+  const withClosedPages = (pages: readonly (readonly unknown[])[]): Host => {
+    const baseHost = hostFor([], []);
+    return {
+      ...baseHost,
+      github: (program) => ({
+        run: async (args, input, limit) => {
+          const url = args.find((arg) => arg.includes('pulls?state=closed'));
+          if (url !== undefined) {
+            const match = /[?&]page=(\d+)/u.exec(url);
+            const page = match ? Number(match[1]) : 1;
+            return { exit: 0, stdout: Buffer.from(JSON.stringify(pages[page - 1] ?? [])) };
+          }
+          return baseHost.github!(program).run(args, input, limit);
+        },
+      }),
+    };
+  };
+
+  // Major 3: whitespace merged timestamp, empty branch, or empty ref must refuse github_unavailable.
+  for (const [label, badRow] of [
+    ['whitespace merged timestamp', makeRow({ merged: '   ' })],
+    ['non-ISO merged timestamp', makeRow({ merged: 'yesterday' })],
+    ['empty branch', makeRow({ merged: null, commit: null, branch: '' })],
+    ['whitespace branch', makeRow({ merged: null, commit: null, branch: '  ' })],
+    ['empty ref', makeRow({ merged: null, commit: null, ref: '' })],
+  ] as const) {
+    await assert.rejects(
+      checkoutPull(withClosedPages([[badRow]]), target, 'deliver'),
+      (error: unknown) => {
+        assert.ok(error instanceof CliRefusal, label);
+        assert.equal(error.code, 'github_unavailable', label);
+        assert.doesNotMatch(error.message, /Nothing left to deliver|Push this branch/u, label);
+        return true;
+      },
+      label,
+    );
+  }
+
+  // Major 4(a): already-merged PR at position 11 (page 2) is found and reports Nothing left to deliver.
+  const filler = (start: number) =>
+    Array.from({ length: 10 }, (_, idx) =>
+      makeRow({
+        number: start + idx,
+        merged: null,
+        commit: null,
+        head: String(start + idx)
+          .padStart(40, '0')
+          .slice(0, 40),
+      }),
+    );
+  await assert.rejects(
+    checkoutPull(withClosedPages([filler(100), [makeRow({ number: 11 })]]), target, 'deliver'),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'pull_refused');
+      assert.match(error.message, /Pull request #11 to main is already merged.*Nothing left/u);
+      return true;
+    },
+  );
+
+  // Major 4(b): unexhausted pagination (10 full non-matching pages) fails closed with github_unavailable.
+  const fullPages = Array.from({ length: 10 }, (_, pageIdx) => filler(200 + pageIdx * 10));
+  await assert.rejects(
+    checkoutPull(withClosedPages(fullPages), target, 'deliver'),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'github_unavailable');
+      assert.match(error.message, /could not check.*already merged/u);
+      assert.doesNotMatch(
+        error.message,
+        /No open pull request found|Push this branch and open one pull request/u,
+      );
+      return true;
+    },
+  );
+});
+
+test('Round 1 Major 5: passing Go JSON with non-JSON stderr or retained truncation notice never triggers environmentHint', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-r1-major5-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const passingGo = [
+    JSON.stringify({ Action: 'run', Package: 'example/pkg', Test: 'TestPass' }),
+    JSON.stringify({
+      Action: 'output',
+      Package: 'example/pkg',
+      Test: 'TestPass',
+      Output: 'ECONNREFUSED 127.0.0.1:5432 handled cleanly by passing test\n',
+    }),
+    JSON.stringify({ Action: 'pass', Package: 'example/pkg', Test: 'TestPass' }),
+  ].join('\n');
+
+  const failing = (output: string) => ({
+    name: 'go',
+    outcome: 'failed' as const,
+    exit: 1,
+    failed: [] as readonly string[],
+    flaky: [] as readonly string[],
+    problems: [] as readonly string[],
+    stillRunning: [] as readonly { readonly name: string; readonly pid: number }[],
+    output,
+  });
+
+  // 1. Passing Go JSON + non-JSON stderr line -> must stay null (never fall back to raw scan).
+  const goWithStderr = join(dir, 'go-stderr.log');
+  writeFileSync(goWithStderr, `${passingGo}\ngo: warning: non-json stderr line\n`);
+  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goWithStderr)]), null);
+
+  // 2. Passing Go JSON preceded by retained-output truncation notice -> must stay null.
+  const goTruncated = join(dir, 'go-trunc.log');
+  writeFileSync(goTruncated, `[4096 earlier bytes are left out]\n${passingGo}\n`);
+  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goTruncated)]), null);
+
+  // 3. Passing JUnit XML preceded by retained-output truncation notice -> must stay null.
+  const xmlTruncated = join(dir, 'xml-trunc.log');
+  writeFileSync(
+    xmlTruncated,
+    '[4096 earlier bytes are left out]\n<testsuite><testcase name="ok"><system-out>ECONNREFUSED</system-out></testcase></testsuite>\n',
+  );
+  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(xmlTruncated)]), null);
+
+  // 4. Positive control: failing Go test with ECONNREFUSED + non-JSON stderr still raises hint.
+  const goFailing = join(dir, 'go-fail.log');
+  writeFileSync(
+    goFailing,
+    [
+      'go: warning: leading stderr line',
+      passingGo,
+      JSON.stringify({ Action: 'run', Package: 'example/pkg', Test: 'TestFail' }),
+      JSON.stringify({
+        Action: 'output',
+        Package: 'example/pkg',
+        Test: 'TestFail',
+        Output: 'dial tcp 127.0.0.1:5432: connect: ECONNREFUSED\n',
+      }),
+      JSON.stringify({ Action: 'fail', Package: 'example/pkg', Test: 'TestFail' }),
+    ].join('\n') + '\n',
+  );
+  assert.equal(
+    redEnvironmentHint(cures.redCommand, [], [failing(goFailing)]),
+    cures.redTestOfCommandEnvironment,
+  );
+});
+
+test('Round 1 Major 6: gate queue-run surfaces vcs_unavailable with kept-work and retry guidance on GitHub rate limit', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-r1-major6-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bare = join(dir, 'remote.git');
+  const work = join(dir, 'work');
+  mkdirSync(bare);
+  mkdirSync(work);
+  git(bare, ['init', '--bare', '--quiet']);
+  git(work, ['init', '--quiet', '-b', 'main']);
+  commitAll(work, { 'temrax.config.json': JSON.stringify({ schemaVersion: 7 }) + '\n' });
+  const base = git(work, ['rev-parse', 'HEAD']);
+  commitAll(work, { 'docs/change.md': 'change\n' });
+  const group = git(work, ['rev-parse', 'HEAD']);
+  git(work, ['remote', 'add', 'origin', bare]);
+  git(work, ['push', '--quiet', 'origin', 'HEAD:refs/heads/main']);
+
+  const retryAfter = '2026-12-25T13:00:00Z';
+  const gh = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
+  for (const [label, reply] of [
+    [
+      'exit-0 GraphQL RATE_LIMITED',
+      {
+        exit: 0,
+        stdout: Buffer.from(
+          JSON.stringify({
+            errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }],
+          }),
+        ),
+        failure: 'rate_limit' as const,
+        retryAfter,
+      },
+    ],
+    [
+      'non-zero HTTP 403 rate limit',
+      {
+        exit: 1,
+        stdout: Buffer.from(JSON.stringify({ message: 'API rate limit exceeded' })),
+        failure: 'rate_limit' as const,
+        retryAfter,
+      },
+    ],
+  ] as const) {
+    const out = join(dir, `out-${label.replaceAll(/\W+/gu, '-')}`);
+    const worldHost = makeHost(t);
+    const host: Host = {
+      ...worldHost.host,
+      github: () => ({ run: async () => reply }),
+    };
+    const exit = await run(
+      [
+        'gate',
+        'queue-run',
+        '--remote',
+        bare,
+        '--repository-name',
+        NAME,
+        '--base',
+        base,
+        '--group',
+        group,
+        '--run',
+        '1',
+        '--attempt',
+        '1',
+        '--out',
+        out,
+        '--gh',
+        gh,
+        '--git',
+        gitPath(),
+      ],
+      host,
+    );
+    assert.equal(exit, EXIT.refused, label);
+    const line = JSON.parse(worldHost.lines.at(-1)!);
+    assert.equal(line.refusal, 'vcs_unavailable', label);
+    assert.match(line.message, /rate-limited/iu, label);
+    assert.match(line.message, /kept/iu, label);
+    assert.match(line.message, /from 13:00 UTC/u, label);
+    assert.doesNotMatch(line.message, /gh auth login|sign in/iu, label);
+  }
+});

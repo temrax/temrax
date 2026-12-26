@@ -189,8 +189,9 @@ In the order of the contract:
    Then, in this order: an open pull request in the queue whose head is the request's head is
    `wrong_target` if its base branch is not the bound [target branch](#the-target-branch), and
    `enqueued` otherwise (a merged one is not); a head other than the request's is `head_mismatch`;
-   an open pull request whose target tip is not the request's base is `stale_base`; anything else is
-   `wrong_state`.
+   a merged pull request whose base branch is not the bound [target branch](#the-target-branch) is
+   `wrong_target`; an open pull request whose target tip is not the request's base is `stale_base`;
+   anything else is `wrong_state`.
 
 A refusal at any step sends no enqueue. Every refusal of the read in step 1 refuses `merge` with its
 reason.

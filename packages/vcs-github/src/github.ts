@@ -117,6 +117,7 @@ export async function graphqlCall(
 ): Promise<{
   readonly exit: number;
   readonly document: ReturnType<typeof decodeAnswer>;
+  readonly stdout?: Uint8Array;
   readonly failure?: GhFailure;
   readonly retryAfter?: string;
 }> {
@@ -132,6 +133,7 @@ export async function graphqlCall(
   return {
     exit: answer.exit,
     document: decodeAnswer(answer.stdout),
+    stdout: answer.stdout,
     ...(failure === undefined ? {} : { failure }),
     ...(retryAfter === undefined ? {} : { retryAfter }),
   };
@@ -349,7 +351,7 @@ class GitHubAdapter implements Vcs {
     let refused = false;
     let limited: { readonly retryAfter?: string } | null = null;
     try {
-      const { exit, document, failure, retryAfter } = await this.#connection.graphql(
+      const { exit, document, stdout, failure, retryAfter } = await this.#connection.graphql(
         ADVANCE_MUTATION,
         {
           repository,
@@ -361,7 +363,7 @@ class GitHubAdapter implements Vcs {
       if (failure === 'rate_limit') {
         limited = { retryAfter };
       } else {
-        refused = updateRefused(exit, document);
+        refused = updateRefused(exit, document, stdout);
       }
     } catch (error) {
       if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
@@ -423,6 +425,8 @@ class GitHubAdapter implements Vcs {
       return { outcome: 'enqueued', pull };
     }
     if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
+    if (pull.state === 'merged' && platform.branch !== this.#target)
+      throw new AdapterRefusal('wrong_target');
     if (pull.state !== 'merged' && pull.base !== base) throw new AdapterRefusal('stale_base');
     throw new AdapterRefusal('wrong_state');
   }
