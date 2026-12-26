@@ -91,13 +91,27 @@ function turboAdvice(
 }
 
 test('Turbo names are one shell word and unsuitable names stay in prose', () => {
-  assert.match(turboAdvice('build tools'), /pnpm run "build tools"/u);
+  assert.match(turboAdvice('build tools'), /pnpm exec turbo run "build tools"/u);
+  assert.match(
+    turboAdvice('build tools', 'turbo run test', ['//#build tools']),
+    /pnpm run "build tools"/u,
+  );
   assert.match(turboAdvice('build'), /pnpm run build/u);
   for (const name of ['build$tools', '-clean', '100%build', 'bang!task']) {
     const advice = turboAdvice(name);
     assert.ok(advice.includes(name));
-    assert.doesNotMatch(advice, /pnpm run/u);
+    assert.doesNotMatch(advice, /pnpm (?:run|exec)/u);
   }
+});
+
+test('Turbo distinguishes same-package and upstream tasks from explicit root scripts', () => {
+  for (const dep of ['generate', '^generate']) {
+    const advice = turboAdvice('generate', 'turbo run test', [dep]);
+    assert.match(advice, /pnpm exec turbo run generate`/u);
+    assert.doesNotMatch(advice, /pnpm run generate/u);
+  }
+  assert.match(turboAdvice('generate', 'turbo run test', ['//#generate']), /pnpm run generate`/u);
+  assert.doesNotMatch(turboAdvice(null, 'turbo run test', ['//#generate']), /pnpm (?:run|exec)/u);
 });
 
 test('Turbo names every required task and never substitutes an unrelated root build', () => {

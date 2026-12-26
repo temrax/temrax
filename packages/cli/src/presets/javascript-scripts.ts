@@ -953,14 +953,22 @@ function pushSkippedChecks(
 
 function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string | null {
   const pmCmd = ctx.pm === 'yarn1' || ctx.pm === 'yarn4' ? 'yarn' : (ctx.pm ?? 'npm');
-  const normalized = deps.map((dep) => dep.replace(/^(?:\^|\/\/#)/u, ''));
-  if (normalized.length === 1 && Object.hasOwn(ctx.rootScripts, normalized[0]!)) {
-    const script = shellWord(normalized[0]!);
-    return script === null ? null : `${pmCmd} run ${script}`;
+  if (deps.length === 1) {
+    const dependency = deps[0]!;
+    const root = dependency.startsWith('//#');
+    const name = root ? dependency.slice(3) : dependency.replace(/^\^/u, '');
+    const script = shellWord(name);
+    if (!script) return null;
+    // A same-named root script need not run the member task. Only use a known forwarder.
+    if (
+      Object.hasOwn(ctx.rootScripts, name) &&
+      (root || (script === name && ctx.rootScripts[name] === `turbo run ${name}`))
+    )
+      return `${pmCmd} run ${script}`;
   }
   // Dropping a package or root qualifier changes which scripts run.
   if (deps.some((dep) => dep.includes('#'))) return null;
-  const tasks = normalized.map(shellWord);
+  const tasks = deps.map((dep) => shellWord(dep.replace(/^\^/u, '')));
   if (tasks.includes(null)) return null;
   const runner = pmCmd === 'npm' ? 'npx' : `${pmCmd} exec`;
   return `${runner} turbo run ${tasks.join(' ')}`;
