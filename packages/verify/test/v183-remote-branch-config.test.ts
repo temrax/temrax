@@ -339,6 +339,10 @@ test('every remote.<name>.* and branch.<name>.* key documented by git help -c is
     branchKeys.filter((key) => refusedBranchKeys.has(key)),
     ['mergeoptions'],
   );
+  // And the ones that pass are those written down above from Git's documentation.
+  const lower = (keys: readonly string[]) => keys.map((key) => key.toLowerCase()).sort();
+  assert.deepEqual([...documentedInertRemoteKeys].sort(), lower(INERT_REMOTE));
+  assert.deepEqual([...documentedInertBranchKeys].sort(), lower(INERT_BRANCH));
   for (const key of remoteKeys) {
     assert.ok(
       documentedInertRemoteKeys.has(key) !== refusedRemoteKeys.has(key),

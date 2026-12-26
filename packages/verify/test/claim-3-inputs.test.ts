@@ -123,9 +123,16 @@ test('a checkout without a link text, an empty folder or a name that is no text 
   const first = loadJournal(world.journalRoot, run.run).dispatches[0]!;
   const dispatch = JSON.parse(await bytes(world, first.dispatch));
   assert.equal(dispatch.effective.inputs, sha256(inputs));
+  // And the two digests that the code of main `e9b07ffd`, before this change, wrote for this checkout.
+  const before = {
+    inputs: '30127b2b97e659ae5e178f0929125e75a9e040cedf62692e4cbbce2113fc2ed9',
+    outputs: '1bdc343c912cdbb691d7383b2bade0bc0c14de2d6f133c467babf24949b3becc',
+  };
+  assert.equal(dispatch.effective.inputs, before.inputs);
   const files = [['toy-build-output/app/main.js', sha256('built\n')]];
   const outputs = JSON.stringify({ files, outputs: ['toy-build-output/app/'] });
   assert.equal(await bytes(world, sha256(outputs)), outputs);
+  assert.equal(await bytes(world, before.outputs), outputs);
 });
 
 test('a tracked link and the file with its text are two inputs', async (t) => {

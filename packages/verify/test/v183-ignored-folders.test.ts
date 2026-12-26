@@ -12,6 +12,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmdirSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -134,6 +135,14 @@ test('one file in a folder without any makes it a change, at any depth and besid
       assert.deepEqual(await untrackedAdditions(world.toy, world.head), [], name);
       assert.equal(await workingTreeDifference(world.toy, world.head), null, name);
     }
+  // A folder with the name of an ignore file or of a repository is something, though it is empty.
+  for (const name of ['.gitignore', '.git']) {
+    const named = join(root, 'outer', 'inner', name);
+    mkdirSync(named);
+    assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/'], name);
+    assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree', name);
+    rmdirSync(named);
+  }
   // A link is something, wherever it leads, and so is a folder that nobody can read.
   const outside = temporaryFolder(t, 'v195-outside');
   const link = join(root, 'outer', 'inner', 'link');
