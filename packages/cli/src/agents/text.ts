@@ -297,6 +297,11 @@ const setup = (files: readonly string[]) => {
 function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
+  // Without the file there is nothing to bring, and a commit without names would take what is staged.
+  if (setupFiles && !setupFiles.includes('temrax.config.json'))
+    return [
+      `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
+    ];
   return [
     setupFiles
       ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`

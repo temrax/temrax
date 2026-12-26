@@ -449,7 +449,8 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     ['dist/\nmine/\n', '', '', 'mine/\n'],
     ['dist/\n', '', '', 'dist/\n'],
     ['dist/\n', '', '', 'st/'],
-    ['dist/\n', '', '', 'two names'],
+    // A second name for the same file changes nothing in it.
+    ['dist/\n', undefined, '', 'two names'],
   ]) {
     git('reset', '--quiet', '--hard', without);
     git('clean', '--quiet', '-dfx');
@@ -630,7 +631,7 @@ test('the printed commit holds what setup wrote, and names every other change in
 
   // Git stores the same with either line end when it converts them.
   git('config', 'core.autocrlf', 'input');
-  let changed = await startOver();
+  await startOver();
   swap('AGENTS.md', '\n', '\r\n');
   assert.doesNotMatch(
     await apply(project, ...review, '--writers', 'claude'),
@@ -638,19 +639,72 @@ test('the printed commit holds what setup wrote, and names every other change in
   );
   git('config', 'core.autocrlf', 'false');
   // The configuration goes along as a whole, so other changes in it get a sentence.
-  changed = await startOver();
+  assert.ok((await startOver()).includes('temrax.config.json'));
   swap('temrax.config.json', '"single-user"', '"single-user" ');
   const [first, second] = [
     await apply(project, ...review, '--writers', 'claude'),
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
   ];
   for (const answer of [first, second]) assert.match(answer, more);
-  assert.ok(changed.includes('temrax.config.json'));
-  const [, line] = /\n {2}(git add .*)\n/u.exec(second)!;
-  runPrinted(folder, line!);
+  // So does each state in which these commands would replace what somebody staged, or commit other bytes.
+  const own = 'temrax.config.json';
+  const staged = (text: string) => {
+    const ours = read(own);
+    writeFileSync(at(own), text);
+    stage(own);
+    writeFileSync(at(own), ours);
+  };
+  for (const change of [
+    () => staged('{}\n'),
+    () => (stage(own), git('update-index', '--chmod=+x', own)),
+    () => swap(own, '\n', '\r\n'),
+    () => {
+      const ours = read(own);
+      rmSync(at(own));
+      git('mv', 'notes.txt', own);
+      writeFileSync(at(own), ours);
+    },
+    () => {
+      const ours = read(own);
+      rmSync(at(own));
+      mkdirSync(at(own));
+      writeFileSync(at(`${own}/inside.txt`), 'Mine.\n');
+      stage(own);
+      rmSync(at(own), { recursive: true });
+      writeFileSync(at(own), ours);
+    },
+  ]) {
+    await startOver();
+    change();
+    assert.match(await apply(project, ...review, '--writers', 'claude'), more, String(change));
+  }
+  // A file of setup below a name that is a file in the index or in the last commit.
+  await startOver();
+  renameSync(at('.agents'), at('kept'));
+  writeFileSync(at('.agents'), 'Mine.\n');
+  stage('.agents');
+  rmSync(at('.agents'));
+  renameSync(at('kept'), at('.agents'));
+  assert.match(
+    await apply(project, ...review, '--writers', 'claude'),
+    /Check: A change that is not from temrax init is in \.agents\/skills\/temrax-spec\/SKILL\.md, \.agents/u,
+  );
+  // Git ignores everything of the setup. A commit without names would take what is staged.
+  await startOver();
+  writeFileSync(at('.git/info/exclude'), 'temrax.config.json\n');
+  const nothing = await apply(project, ...review, '--writers', 'claude');
+  assert.doesNotMatch(nothing, /git (?:add|commit|push)/u);
+  assert.match(
+    nothing,
+    /Not in effect yet\. Git ignores temrax\.config\.json, so it cannot come to /u,
+  );
+  writeFileSync(at('.git/info/exclude'), '');
+  await startOver();
+  assert.doesNotMatch(await apply(project, ...review, '--writers', 'claude'), more);
+  stage('temrax.config.json');
   git('commit', '--quiet', '--message', 'Set up Temrax');
-  assert.doesNotMatch(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:xhigh'), more);
-  assert.match(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'), more);
+  assert.doesNotMatch(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'), more);
+  assert.match(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:medium'), more);
 });
 
 test('the end of the QA plans gives an agent by hand nothing, whatever its name is', async (t) => {

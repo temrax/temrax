@@ -17,7 +17,7 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
-import { CLAUDE_SETTINGS, foreignChangesIn, holdsMoreThanSetup, setupFilesIn } from '../init.ts';
+import { CLAUDE_SETTINGS, foreignChangesIn, setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
@@ -58,7 +58,7 @@ const APPLY_OPTIONS = {
  * What `temrax init` left here: what Git takes, and what it ignores. File by file, because a folder
  * can hold what somebody else put there.
  */
-function setupFilesFor(
+async function setupFilesFor(
   root: string,
   git: string,
   host: Host,
@@ -80,12 +80,11 @@ function setupFilesFor(
   const safe = kept.filter((path) => !unsafe.includes(path));
   // Settings that setup cannot read are no file of it, unless somebody broke them since.
   const settings = existsSync(join(root, CLAUDE_SETTINGS)) && !present.includes(CLAUDE_SETTINGS);
-  const looked = [
-    ...safe.filter((name) => name !== OWN_FILE),
-    ...(settings ? [CLAUDE_SETTINGS] : []),
-  ];
-  const foreign = foreignChangesIn(host, root, files, looked, commands);
-  return { taken: safe.filter((path) => !foreign.includes(path)), ignored, unsafe, foreign };
+  const looked = settings ? [...safe, CLAUDE_SETTINGS] : safe;
+  const foreign = await foreignChangesIn(host, root, files, looked, commands);
+  // The commands are there for the configuration, so it goes along with a word about the change.
+  const taken = safe.filter((path) => path === OWN_FILE || !foreign.includes(path));
+  return { taken, ignored, unsafe, foreign };
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -460,11 +459,12 @@ export async function changeAgents(
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const setup = isFirst
-    ? setupFilesFor(root, git, host, await projectFiles(host, root), commands)
-    : null;
-  const { ignored: left = [], unsafe = [], foreign = [] } = setup ?? {};
-  const isMore = await holdsMoreThanSetup(host, root, text, isFirst);
+  const files = await projectFiles(host, root);
+  const setup = isFirst ? await setupFilesFor(root, git, host, files, commands) : null;
+  const { ignored: left = [], unsafe = [] } = setup ?? {};
+  const changed =
+    setup?.foreign ?? (await foreignChangesIn(host, root, files, [OWN_FILE], commands));
+  const foreign = changed.filter((path) => path !== OWN_FILE);
   const branch = await freeBranch(root, git);
 
   if (changes.length > 0) replaceFile(root, text, edited);
@@ -482,11 +482,11 @@ export async function changeAgents(
               },
             ]
           : []),
-        ...(isMore
+        ...(foreign.length < changed.length
           ? [
               {
                 check: false,
-                text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself. The commands below commit the whole file, so look at it first.`,
+                text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself, or another version of it is staged. The commands below commit the whole file as it is in the folder, so look at it first.`,
               },
             ]
           : []),

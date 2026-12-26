@@ -276,6 +276,7 @@ function prepareConfiguration(
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
+const CONFIGURATION = 'temrax.config.json';
 export const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
@@ -503,19 +504,21 @@ export function setupFilesIn(
  * working copy is the committed version or exactly what setup makes of it, and nothing else is staged. Setup itself
  * does the work, in a folder of its own. Where it cannot, the file is one of them.
  */
-export function foreignChangesIn(
+export async function foreignChangesIn(
   host: Host,
   root: string,
   files: Parameters<typeof detectProjectStyle>[2],
   names: readonly string[],
   commands: readonly TestCommandConfig[],
-): readonly string[] {
+): Promise<readonly string[]> {
+  const own = names.includes(CONFIGURATION) ? await ownSettings(host, root) : null;
   const { eol, licenceHeader } = detectProjectStyle(host, root, files);
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   const git = (...args: string[]) => runGit(host, root, args);
   const toolLines = newToolLines(host, root, files.paths, textIn(root)).toSorted();
   const makes = new Map<string, () => PreparedChange | string | null>([
+    [CONFIGURATION, () => own && prepareConfiguration(trial, own.settings, own.stack, eol)],
     [agents, () => prepareProcedure(trial, agents, eol, licenceHeader)],
     [CLAUDE_SETTINGS, () => prepareSettings(trial, eol)],
     [GITIGNORE, () => ignoreChange(trial, toolLines, eol, false)],
@@ -538,8 +541,10 @@ export function foreignChangesIn(
         /^(\d+) (?:\w+ )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]+)$/u.exec(entry) ?? [];
       return name === undefined ? [] : [{ name, mode: mode!, id: id! }];
     });
-  const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names));
-  const staged = entriesOf(git('ls-files', '--stage', '-z', '--', ...names));
+  // A folder above a file can be a file in the last commit or in the index, and a file a folder.
+  const above = [...new Set(names.flatMap((name) => foldersAbove(name)))];
+  const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names, ...above));
+  const staged = entriesOf(git('ls-files', '--stage', '-z', '--', ...names, ...above));
   const regular = names.filter((name) =>
     lstatSync(join(root, name), { throwIfNoEntry: false })?.isFile(),
   );
@@ -574,6 +579,9 @@ export function foreignChangesIn(
   const isForeign = (name: string) => {
     const now = stored[regular.indexOf(name)];
     if (!now) return true;
+    const isAbove = (entry: { name: string }) => foldersAbove(name).includes(entry.name);
+    if (committed.some((entry) => isAbove(entry) && entry.mode !== '040000')) return true;
+    if (staged.some((entry) => isAbove(entry) || entry.name.startsWith(`${name}/`))) return true;
     const old = committed.find((entry) => entry.name === name);
     const waiting = staged.filter((entry) => entry.name === name);
     const mode = old?.mode ?? '100644';
@@ -595,18 +603,22 @@ export function foreignChangesIn(
   }
 }
 
-/** Whether the configuration holds more than setup writes by itself, or than the last commit has. */
-export async function holdsMoreThanSetup(host: Host, root: string, text: string, isFirst: boolean) {
-  if (!isFirst)
-    return lines(runGit(host, root, ['show', `HEAD:./temrax.config.json`]) ?? '') !== lines(text);
+/** The configuration that setup writes here without options, or `null` where it stops. */
+async function ownSettings(host: Host, root: string) {
   try {
-    const { settings } = await stackSettings(host, root, parseOptions([], COMMAND_OPTIONS), true);
-    return lines(settings) !== lines(text);
+    return await stackSettings(host, root, parseOptions([], COMMAND_OPTIONS), true);
   } catch (error) {
-    if (error instanceof CliRefusal) return true;
+    if (error instanceof CliRefusal) return null;
     throw error;
   }
 }
+
+/** `a` and `a/b` for `a/b/c`. */
+const foldersAbove = (name: string) =>
+  name
+    .split('/')
+    .slice(0, -1)
+    .map((_, at, parts) => parts.slice(0, at + 1).join('/'));
 
 function stackOf(root: string) {
   const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
