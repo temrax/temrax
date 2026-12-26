@@ -415,6 +415,13 @@ function validateProjectVenv(
   const binDir = join(cursor, platform === 'win32' ? 'Scripts' : 'bin');
   const binStat = lstatSync(binDir, { throwIfNoEntry: false });
   if (!binStat || binStat.isSymbolicLink() || !binStat.isDirectory()) return invalidCfg();
+  // Python can consult a configuration beside the executable before the one we bound.
+  if (lstatSync(join(binDir, 'pyvenv.cfg'), { throwIfNoEntry: false })) {
+    throw new CliRefusal(
+      'python_env_unsafe_home',
+      `The Python environment in "${relFolder}/" has a second pyvenv.cfg beside the interpreter. Recreate the environment with a single configuration at its root or activate an external environment.`,
+    );
+  }
   const names =
     platform === 'win32' ? ['python.exe'] : [...new Set([toolName, 'python', 'python3'])];
   let executable: string | null = null;
@@ -515,6 +522,25 @@ function discoverProjectVenvs(searchRoot: string): readonly string[] {
   return found.sort();
 }
 
+/** Try the other spelling only when the requested entry is absent. Never skip a failed check. */
+function activeInterpreter(
+  folder: string,
+  platform: string,
+  allowFlagHint: boolean,
+  toolName: 'python' | 'python3' = 'python',
+): string {
+  if (!isAbsolute(folder)) missingPython(platform, allowFlagHint);
+  const program = (name: string) =>
+    platform === 'win32' ? join(folder, 'Scripts', name + '.exe') : join(folder, 'bin', name);
+  const preferred = program(toolName);
+  try {
+    if (lstatSync(preferred, { throwIfNoEntry: false })) return preferred;
+  } catch {
+    missingPython(platform, allowFlagHint);
+  }
+  return program(toolName === 'python3' ? 'python' : 'python3');
+}
+
 function resolveCondaPython(
   root: string,
   condaPrefix: string,
@@ -571,7 +597,7 @@ export function resolveOptionalPythonEnvironment(
     if (isAbsolute(VIRTUAL_ENV) && isStrictlyInsideRoot(root, VIRTUAL_ENV, platform)) {
       return validateProjectVenv(candidate, VIRTUAL_ENV, platform, head, toolName);
     }
-    const program = join(VIRTUAL_ENV, platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    const program = activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint, toolName);
     return checkedPythonEnvironment(root, program, platform, allowFlagHint);
   }
 
@@ -617,9 +643,19 @@ export function isLinkedWorktree(
     '--git-dir',
     '--git-common-dir',
   ]);
-  if (out === null) return false;
-  const [gitDir, commonDir] = out.trim().split(/\r?\n/u);
-  if (!gitDir || !commonDir) return false;
+  const [gitDir, commonDir, extra] = out?.replace(/\r?\n$/u, '').split(/\r?\n/u) ?? [];
+  if (
+    !gitDir ||
+    !commonDir ||
+    extra !== undefined ||
+    !isAbsolute(gitDir) ||
+    !isAbsolute(commonDir)
+  ) {
+    throw new CliRefusal(
+      'missing_python',
+      'Git could not determine whether this checkout is a linked worktree. Check git rev-parse --git-common-dir or activate a trusted Python virtual environment.',
+    );
+  }
   return normalizePath(resolve(gitDir), platform) !== normalizePath(resolve(commonDir), platform);
 }
 
@@ -652,8 +688,7 @@ export function environmentPython(
 ): CheckedPythonEnvironment {
   const { TEMRAX_PYTHON, VIRTUAL_ENV } = environment;
   const program =
-    TEMRAX_PYTHON ??
-    (VIRTUAL_ENV && join(VIRTUAL_ENV, platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
+    TEMRAX_PYTHON ?? (VIRTUAL_ENV && activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint));
   return checkedPythonEnvironment(root, program, platform, allowFlagHint);
 }
 
