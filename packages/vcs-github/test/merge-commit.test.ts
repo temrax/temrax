@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,6 +16,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
+import { answeredCall } from '../../verify/test/support/broken-input.ts';
 import { environment, records } from './support/world.ts';
 
 test('the merge commit has base and head as parents and the merge tree, and is the same each time', async (t) => {
@@ -116,7 +116,6 @@ test('local attributes or an own merge driver of the records repository are refu
 });
 
 test('a checkout is refused and taken away when Git gives no answer on its links', async (t) => {
-  if (process.platform === 'win32') return t.skip('a stand-in for Git needs a program there');
   const world = records(t);
   const work = join(world.root, 'plain');
   const git = (...args: string[]) =>
@@ -130,20 +129,17 @@ test('a checkout is refused and taken away when Git gives no answer on its links
   git('add', 'a.txt');
   git('-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'a');
   const head = git('rev-parse', 'HEAD');
+  // Only this question gets another answer, every other call reaches Git.
+  const asked = answeredCall(t, (args) => args.at(-1) === 'core.symlinks');
   // 1 is a setting that nobody made and 128 one that is no boolean, as confirmation reads them.
   for (const [code, stands] of [
     [1, true],
     [128, true],
     [3, false],
   ] as const) {
-    const stand = join(world.root, `git-${code}`);
-    writeFileSync(
-      stand,
-      `#!/bin/sh\ncase "$*" in *core.symlinks) exit ${code};; esac\nexec '${world.local.git}' "$@"\n`,
-    );
-    chmodSync(stand, 0o755);
+    asked.answer(code);
     const folder = join(world.root, `checkout-${code}`);
-    const local = { repository: work, git: stand };
+    const local = { repository: work, git: world.local.git };
     if (stands) {
       await addCheckout(local, head, folder);
       assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'a\n');
@@ -151,6 +147,7 @@ test('a checkout is refused and taken away when Git gives no answer on its links
     } else await assert.rejects(addCheckout(local, head, folder), LocalGitFailure);
     assert.equal(existsSync(folder), false);
     assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gmu)!.length, 1);
+    assert.equal(asked.count(), 1, String(code));
   }
 });
 

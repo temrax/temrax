@@ -30,3 +30,33 @@ export function brokenInput(t: TestContext) {
     ended: () => Promise.all(ends),
   };
 }
+
+/**
+ * Every program started from now on for which `matches` holds ends with the exit code that `answer`
+ * names and writes nothing. Every other one starts as it is. This needs no program in place of Git,
+ * which Windows would want compiled.
+ */
+export function answeredCall(t: TestContext, matches: (args: readonly string[]) => boolean) {
+  const original = childProcess.execFile;
+  let code = 0;
+  let count = 0;
+  childProcess.execFile = ((...call: Parameters<typeof original>) => {
+    if (!matches(call[1] as readonly string[])) return original(...call);
+    count += 1;
+    const [, , ...rest] = call;
+    return original(process.execPath, ['-e', `process.exitCode = ${code}`], ...rest);
+  }) as typeof original;
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.execFile = original;
+    syncBuiltinESMExports();
+  });
+  return {
+    answer: (next: number) => {
+      code = next;
+      count = 0;
+    },
+    /** How often it was asked since the last `answer`. */
+    count: () => count,
+  };
+}

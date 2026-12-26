@@ -10,6 +10,7 @@ import test from 'node:test';
 import { executePlan, loadJournal } from '../src/index.ts';
 import { ends, executionWorld } from './support/execution.ts';
 import { bytes } from './support/execution-cases.ts';
+import { linksToFiles } from './support/links.ts';
 import { buildStep, toyGroups } from './support/world.ts';
 import {
   allGreen,
@@ -136,6 +137,7 @@ test('a checkout without a link text, an empty folder or a name that is no text 
 });
 
 test('ignored files and outputs are bound in the order of their paths, a link by its target', async (t) => {
+  if (!linksToFiles(t)) return;
   const groups = toyGroups().map((group) =>
     group.group === 'toy-build'
       ? { ...group, steps: [buildStep({ outputs: ['toy-build-output/app/'] })] }
@@ -144,14 +146,12 @@ test('ignored files and outputs are bound in the order of their paths, a link by
   const world = await executionWorld(t, { groups });
   const { toy } = world.world;
   const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-  // A link to a file needs a right of its own on Windows, so there the first one is a file as well.
   const lay = (folder: string) => {
     toy.write({ [`${folder}/z.txt`]: `${folder}\n` });
-    if (process.platform === 'win32') toy.write({ [`${folder}/a.txt`]: 'a\n' });
-    else symlinkSync('z.txt', join(toy.repository, folder, 'a.txt'));
+    symlinkSync('z.txt', join(toy.repository, folder, 'a.txt'));
   };
   const pairs = (folder: string) => [
-    [`${folder}/a.txt`, process.platform === 'win32' ? sha256('a\n') : 'link:z.txt'],
+    [`${folder}/a.txt`, 'link:z.txt'],
     [`${folder}/z.txt`, sha256(`${folder}\n`)],
   ];
   lay('toy-build-output/shared');

@@ -27,6 +27,7 @@ import { workingTreeDifference } from '../../verify/src/git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { confirm } from '../src/verify-confirm.ts';
+import { linksToFiles } from '../../verify/test/support/links.ts';
 import { adapter } from './support/queue-world.ts';
 import { APPROVE, CONTRACT, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
@@ -579,9 +580,7 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
 });
 
 test('with settings of the user that Git cannot parse both checkouts write links in the way of Git', async (t) => {
-  // Without a setting Git tries real links on Windows, too, which needs a right of its own there.
-  if (process.platform === 'win32')
-    return t.skip('a link to a file needs a right of its own there');
+  if (!linksToFiles(t)) return;
   const world = teamWorld(t);
   symlinkSync('README.md', join(world.repository, 'link.md'));
   git(world, 'add', 'link.md');
@@ -593,13 +592,22 @@ test('with settings of the user that Git cannot parse both checkouts write links
     else process.env.GIT_CONFIG_GLOBAL = saved;
   });
   const user = join(world.root, 'broken.gitconfig');
+  const isLink = (checkout: string) => lstatSync(join(checkout, 'link.md')).isSymbolicLink();
+  // The way of Git is what it writes by itself when the user has set nothing: a link, on Windows the text.
+  writeFileSync(user, '');
+  process.env.GIT_CONFIG_GLOBAL = user;
+  const plain = join(world.root, 'plain-checkout');
+  git(world, 'worktree', 'add', '--quiet', '--detach', plain, head);
+  const wayOfGit = isLink(plain);
+  if (process.platform !== 'win32') assert.ok(wayOfGit);
+  git(world, 'worktree', 'remove', '--force', plain);
   // The value would be another one if it could be read.
   writeFileSync(user, '[core]\n\tsymlinks = false\n[core\n');
-  process.env.GIT_CONFIG_GLOBAL = user;
   const holds = async (checkout: string, commit: string) => {
-    assert.ok(lstatSync(join(checkout, 'link.md')).isSymbolicLink());
+    assert.equal(isLink(checkout), wayOfGit);
     const target = { repository: checkout, git: gitPath() };
-    assert.equal(await workingTreeDifference(target, commit), null);
+    // The text of a link is clean only where the setting for it can be read.
+    assert.equal(await workingTreeDifference(target, commit), wayOfGit ? null : 'dirty_tree');
   };
   let confirmed = '';
   const exit = await confirm(world.host, request(world, head), async (_host, checkout, merge) => {

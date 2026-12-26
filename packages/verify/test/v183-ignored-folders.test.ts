@@ -366,6 +366,33 @@ test('a rule covers the parent only for the commits that hold it', async (t) => 
   assert.equal(await workingTreeDifference(toy, later), 'dirty_tree');
 });
 
+test('a rule of the commit counts whatever its bytes are, a negated one as well', async (t) => {
+  // The second one is in plain ASCII, the first one is no UTF-8. Both match `a.pyc` alone.
+  for (const letters of [Buffer.from([0x61, 0xff]), Buffer.from('ab')])
+    for (const [before, difference] of [
+      ['cache/[', null],
+      ['cache/*.pyc\n!cache/[', 'dirty_tree'],
+    ] as const) {
+      const world = await toyWorld(t);
+      const { toy } = world;
+      const rules = [Buffer.from(`toy-build-output/\n${before}`), letters, Buffer.from('].pyc\n')];
+      writeFileSync(join(toy.repository, '.gitignore'), Buffer.concat(rules));
+      toy.run('add', '--', '.gitignore');
+      toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy rule');
+      const head = toy.run('rev-parse', 'HEAD');
+      toy.write({ 'cache/a.pyc': 'x' });
+      const what = `${before}${letters.toString('hex')}`;
+      const status = toy.run('status', '--porcelain', '--untracked-files=all');
+      assert.equal(status, difference === null ? '' : '?? cache/a.pyc', what);
+      assert.deepEqual(
+        await untrackedAdditions(toy, head),
+        difference === null ? [] : ['cache/'],
+        what,
+      );
+      assert.equal(await workingTreeDifference(toy, head), difference, what);
+    }
+});
+
 test('an ignored file at a limit is clean, and one beyond it makes its folder a change', async (t) => {
   const { toy, head } = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },

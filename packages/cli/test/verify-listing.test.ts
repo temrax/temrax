@@ -9,6 +9,7 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
+import { linksToFiles } from '../../verify/test/support/links.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -68,8 +69,7 @@ for (const [what, when, code, before, expected] of [
   ['adds one only as a step', 'run', write('src/.gitignore', HIDING) + helper, null, 'stale_plan'],
 ] as const)
   test(`listing and ignore files: a test file ${what}`, async (t) => {
-    if (before === 'link' && process.platform === 'win32')
-      return t.skip('a link to a file needs a right of its own there');
+    if (before === 'link' && !linksToFiles(t)) return;
     const root = what.includes('the root');
     // Without rules of the commit in the root the packages are tracked files.
     const rules = `node_modules/\nout/\n${before === 'link' ? 'src/.gitignore\n' : ''}`;

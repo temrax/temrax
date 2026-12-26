@@ -707,17 +707,14 @@ async function ignoredByCommit(
   );
   const ignored = new Set<string>();
   if (answer.code !== 0) return ignored;
-  // Four fields for each path: the file of the rule, its line, the rule and the path.
-  const fields = decodeText(answer.stdout).split('\0');
+  // Four fields for each path: the file of the rule, its line, the rule and the path. A rule need not
+  // be UTF-8, and only its first character counts here, so the fields are taken apart as bytes.
+  const fields = Buffer.from(answer.stdout).toString('latin1').split('\0');
+  const text = (field: string) => decodeText(Buffer.from(field, 'latin1'));
   for (let index = 0; index + 3 < fields.length; index += 4) {
-    const [source, , rule, path] = fields.slice(index, index + 4) as [
-      string,
-      string,
-      string,
-      string,
-    ];
-    if (isIgnoreFile(source) && committed.has(source) && !rule.startsWith('!'))
-      ignored.add(path.replace(/^\.\//u, ''));
+    const source = text(fields[index]!);
+    if (isIgnoreFile(source) && committed.has(source) && !fields[index + 2]!.startsWith('!'))
+      ignored.add(text(fields[index + 3]!).replace(/^\.\//u, ''));
   }
   return ignored;
 }

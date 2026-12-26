@@ -32,6 +32,7 @@ import {
   result,
   helperFailure,
 } from './support/execution-cases.ts';
+import { linksToFiles } from './support/links.ts';
 
 test('a hold the slot API refuses to release blocks the run and stays locked with its cause', async (t) => {
   const world = await executionWorld(t);
@@ -632,8 +633,7 @@ test('an untracked ignore file that was there stays as it was, also as the decla
 });
 
 test('a step that puts an ignore file in place of a link to its bytes changes the tree', async (t) => {
-  if (process.platform === 'win32')
-    return t.skip('a link to a file needs a right of its own there');
+  if (!linksToFiles(t)) return;
   const rules = '.gitignore\nplanted.test.ts\n';
   for (const [replaces, expected] of [
     [true, 'tree_changed'],
@@ -661,8 +661,7 @@ test('a step that puts an ignore file in place of a link to its bytes changes th
 });
 
 test('a step that changes nothing but the form of an ignore file changes the tree', async (t) => {
-  if (process.platform === 'win32')
-    return t.skip('a link to a file needs a right of its own there');
+  if (!linksToFiles(t)) return;
   const rules = '.gitignore\n';
   for (const [before, after] of [
     ['file', 'link'],
