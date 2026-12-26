@@ -19,6 +19,7 @@ import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import {
+  checkedPathPython,
   isLinkedWorktree,
   resolveOptionalPythonEnvironment,
   resolvePythonEnvironment,
@@ -145,6 +146,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
     let start: string;
     let file: string | null;
     let boundFiles: readonly string[] = [];
+    let pythonConfigFiles: readonly string[] = [];
     if (pythonTool !== null) {
       const checked = resolveOptionalPythonEnvironment(candidate, host.environment, host.platform, {
         allowFlagHint: false,
@@ -156,6 +158,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
       if (checked !== null) {
         start = checked.executable;
         file = realpathSync.native(checked.executable);
+        pythonConfigFiles = checked.files;
         boundFiles = [...new Set([...checked.files, file])];
         if (checked.projectEnvironment !== undefined) {
           pythonEnvironments.add(checked.projectEnvironment);
@@ -184,8 +187,11 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
             tool,
             hint: cures.notOnPath(tool),
           });
-        start = program.found;
+        const validated = checkedPathPython(candidate.repository, program.found, host.platform);
+        start = validated.executable;
         file = program.file;
+        pythonConfigFiles = validated.files;
+        boundFiles = validated.files.length > 0 ? [...new Set([...validated.files, file])] : [];
       }
     } else {
       const program = tool.startsWith('./')
@@ -214,6 +220,15 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
       args: [runnerProgram(), JSON.stringify(runnable), ...(file === null ? [] : [file])],
       ...(boundFiles.length > 0 ? { files: boundFiles } : {}),
     });
+    if (pythonTool !== null) {
+      // Bind the selected Python launcher itself (including symlink target and resolved path) so
+      // retargeting the launcher before or during any dispatch invalidates the profile digest.
+      tools.set(`python:${name}`, {
+        executable: start,
+        args: [],
+        ...(pythonConfigFiles.length > 0 ? { files: pythonConfigFiles } : {}),
+      });
+    }
   }
   return {
     environment,

@@ -21,7 +21,11 @@ function checkDetails(
   context: 'normal' | 'failed run' | 'case detail' = 'normal',
 ): void {
   for (const child of children) {
-    if (/Result$|^(?:Results|ResultSummary|Counters|TestRun|InnerResults)$/u.test(child.name))
+    if (
+      /Result$|^(?:Results|ResultSummary|Counters|TestRun|InnerResults|TestResultAggregation)$/u.test(
+        child.name,
+      )
+    )
       refuse(`unexpected ${child.name}`);
     if (child.name === 'ErrorInfo' && context === 'normal') refuse('unexpected error');
     const outcome = child.attributes.get('outcome');

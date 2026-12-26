@@ -43,6 +43,9 @@ pass. For a data-driven MSTest result, each row counts once. The enclosing
 result adds no test. Its outcome must agree with the rows, and the summary
 must agree with the row and ordinary test counts. Repeated display names are
 allowed. Repeated execution IDs or inconsistent results make a report unreadable.
+If VSTest fails before running any test (failed summary with zero results and all counters zero),
+the reader reports that the run failed without test results and points to the test host and target
+runtime without quoting private output.
 
 ## .NET Framework on Windows
 

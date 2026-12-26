@@ -217,7 +217,7 @@ const placeOf = ({ preset, folder }: FoundProject) =>
   `${preset.title} in ${folder === '.' ? 'the repository root' : `"${folder}"`}`;
 
 const IGNORED_COUNT_DIRS =
-  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
+  /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;
 
 const UNTRACKED_PYTHON_TEST_IGNORED =
   /(?:^|\/)(?:\.git|\.github|node_modules|vendor|_vendored|deps|third_party|fixtures|examples?|samples?|docs|testdata|\.?venv|target|build|dist|bin|obj)\//iu;

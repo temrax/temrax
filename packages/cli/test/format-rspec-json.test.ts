@@ -249,9 +249,33 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
     { examples: [], summary: null },
     { examples: [], summary: [] },
     { examples: [], summary: 42 },
-    { examples: null, summary: { example_count: 0, failure_count: 0, pending_count: 0 } },
-    { examples: [null], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
-    { examples: [{}], summary: { example_count: 1, failure_count: 0, pending_count: 0 } },
+    {
+      examples: null,
+      summary: {
+        example_count: 0,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    {
+      examples: [null],
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
+    {
+      examples: [{}],
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
+    },
     {
       examples: [{ full_description: 'ok', status: 'weird' }],
       summary: {

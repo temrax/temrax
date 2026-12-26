@@ -1027,10 +1027,17 @@ async function stackSettings(
     const existing = { ...standard, stack: COMMAND_STACK, settings: kept, files };
     // Presets cannot replace an explicit command or veto an otherwise valid custom setup.
     try {
-      const { setup, notRun } = recognize(root, paths, null);
+      const { setup, notes: presetNotes, notRun } = recognize(root, paths, null);
       const configured = commandsOf(evidenceSettings(resolveConfig({ project: kept })).stack);
-      if (options.flag('--json') && setup && isDeepStrictEqual(configured, setup.commands))
-        return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
+      if (setup && isDeepStrictEqual(configured, setup.commands)) {
+        if (options.flag('--json'))
+          return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
+        return {
+          ...existing,
+          presetNotes,
+          coverageNote: unmatchedSuites(setup, configured),
+        };
+      }
       return { ...existing, coverageNote: unmatchedSuites(setup, configured) };
     } catch (error) {
       if (!(error instanceof CliRefusal)) throw error;

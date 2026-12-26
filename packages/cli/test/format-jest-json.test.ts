@@ -538,11 +538,12 @@ test('V1.115 F1: Jest 30 skipped suites omitting skipped-suite assertions from t
   wrongTotal['numTotalTests'] = 4;
   assert.throws(() => jestJson(Buffer.from(JSON.stringify(wrongTotal))), UnreadableReport);
 
-  // Refusal twin 2: skipped suite with a passed assertion still refuses.
+  // Refusal twin 2: skipped suite with a passed assertion (with valid invocations: 1) still refuses.
   const passedInSkipped = JSON.parse(new TextDecoder().decode(skippedSuites)) as {
-    testResults: { assertionResults: { status: string }[] }[];
+    testResults: { assertionResults: { status: string; invocations: number }[] }[];
   };
   passedInSkipped.testResults[1]!.assertionResults[0]!.status = 'passed';
+  passedInSkipped.testResults[1]!.assertionResults[0]!.invocations = 1;
   assert.throws(() => jestJson(Buffer.from(JSON.stringify(passedInSkipped))), UnreadableReport);
 
   // Refusal twin 3: asymmetric deltas (lowering only numTotalTests or only numPendingTests) refuse.

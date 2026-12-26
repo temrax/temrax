@@ -63,6 +63,8 @@ MSTest data rows in `InnerResults`. Each execution needs a unique ID. Repeated
 display names are fine. Count the rows and ordinary tests once, excluding the
 parent from the totals. A failed row makes the command red. If the parent
 disagrees with its rows or the summary disagrees with the cases, the report is unreadable.
+A failed run with zero results and all counters zero reports that the run failed without test
+results and points to the test host and target runtime without quoting host output.
 
 ```json
 {

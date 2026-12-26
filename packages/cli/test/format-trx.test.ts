@@ -84,8 +84,10 @@ test('a failed host with zero counters cannot stand in for an empty completed ru
   const failed = fixture('host-failed').toString();
   const withEmptyResults = failed.replace('<ResultSummary', '<Results/><ResultSummary');
   const withPrivateSentinels = failed
-    .replace('Example host output.', 'PRIVATE_SENTINEL_OUTPUT missing runtime net99.0')
-    .replace('Example host error.', 'PRIVATE_SENTINEL_RUNINFO');
+    .replace('Test Run Aborted.', 'PRIVATE_SENTINEL_OUTPUT missing runtime net99.0')
+    .replace('Example host could not start', 'PRIVATE_SENTINEL_RUNINFO');
+  assert.ok(withPrivateSentinels.includes('PRIVATE_SENTINEL_OUTPUT'));
+  assert.ok(withPrivateSentinels.includes('PRIVATE_SENTINEL_RUNINFO'));
   for (const report of [failed, withEmptyResults, withPrivateSentinels]) {
     refuse(report);
     const problem = judge(Buffer.from(report)).problems[0]!;

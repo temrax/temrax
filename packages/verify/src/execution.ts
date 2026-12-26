@@ -359,7 +359,10 @@ export function environmentProfileDigest(
 ): string {
   const toolDigests = [...tools.keys()]
     .sort()
-    .map((name) => [name, toolDigest(tools.get(name)!, name === 'python')]);
+    .map((name) => [
+      name,
+      toolDigest(tools.get(name)!, name === 'python' || name.startsWith('python:')),
+    ]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
 

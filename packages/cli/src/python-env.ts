@@ -76,7 +76,9 @@ function checkHopsOutsideRoot(
   targetPath: string,
   platform: string,
   onInside: () => never = () => missingPython(platform),
+  depth = 0,
 ): void {
+  if (depth >= MAXIMUM_SYMLINK_HOPS) onInside();
   const normalizedRoot = normalizePath(realRoot, platform);
   const resolved = resolve(targetPath);
   if (isWithinOrEqual(normalizedRoot, normalizePath(resolved, platform))) onInside();
@@ -88,9 +90,22 @@ function checkHopsOutsideRoot(
     const part = parts[index]!;
     prefix = join(parent, part);
     if (isWithinOrEqual(normalizedRoot, normalizePath(prefix, platform))) onInside();
-    lstatSync(prefix);
     const physical = join(realpathSync.native(parent), part);
     if (isWithinOrEqual(normalizedRoot, normalizePath(physical, platform))) onInside();
+    const status = lstatSync(physical);
+    if (status.isSymbolicLink()) {
+      const next = resolve(dirname(physical), readlinkSync(physical));
+      checkHopsOutsideRoot(realRoot, next, platform, onInside, depth + 1);
+      let hopTarget = next;
+      for (let hop = depth + 1; hop < MAXIMUM_SYMLINK_HOPS; hop += 1) {
+        if (isWithinOrEqual(normalizedRoot, normalizePath(hopTarget, platform))) onInside();
+        const hopStat = lstatSync(hopTarget);
+        if (!hopStat.isSymbolicLink()) break;
+        const hopNext = resolve(realpathSync.native(dirname(hopTarget)), readlinkSync(hopTarget));
+        checkHopsOutsideRoot(realRoot, hopNext, platform, onInside, hop + 1);
+        hopTarget = hopNext;
+      }
+    }
     const realPrefix = realpathSync.native(prefix);
     if (isWithinOrEqual(normalizedRoot, normalizePath(realPrefix, platform))) onInside();
   }
@@ -203,22 +218,23 @@ function checkPyvenvConfig(
     return;
   }
   if (!statSync(home).isDirectory()) fail();
+  checkHopsOutsideRoot(realpathSync.native(root), home, platform, fail);
   checkProvenance(root, [{ role: 'adapter', location: home }]);
 }
 
 function runGitQuery(candidate: GitRepository, args: readonly string[]): string | null {
   try {
-    return execFileSync(
+    const raw = execFileSync(
       candidate.git,
       ['-C', candidate.repository, '-c', 'core.fsmonitor=false', ...args],
       {
         env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-        encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 16 * 1024 * 1024,
         windowsHide: true,
       },
     );
+    return typeof raw === 'string' ? raw : new TextDecoder('utf-8', { fatal: true }).decode(raw);
   } catch {
     return null;
   }
@@ -423,7 +439,9 @@ function validateProjectVenv(
     );
   }
   const names =
-    platform === 'win32' ? ['python.exe'] : [...new Set([toolName, 'python', 'python3'])];
+    platform === 'win32'
+      ? [...new Set([`${toolName}.exe`, 'python.exe', 'python3.exe'])]
+      : [...new Set([toolName, 'python', 'python3'])];
   let executable: string | null = null;
   for (const name of names) {
     const candidateExe = join(binDir, name);
@@ -490,7 +508,7 @@ function validateProjectVenv(
       }
       current = resolve(parent, readlinkSync(current));
     }
-    if (!resolvedOutside) return unsafeHome();
+    if (!resolvedOutside) return invalidCfg();
   } else if (!exeStat.isFile()) {
     return invalidCfg();
   }
@@ -554,9 +572,10 @@ function resolveCondaPython(
     isWithinOrEqual(normRoot, normalizePath(resolve(condaPrefix), platform))
   )
     return null;
+  const winNames = [...new Set([`${toolName}.exe`, 'python.exe', 'python3.exe'])];
   const candidates =
     platform === 'win32'
-      ? [join(condaPrefix, 'python.exe'), join(condaPrefix, 'Scripts', 'python.exe')]
+      ? winNames.flatMap((name) => [join(condaPrefix, name), join(condaPrefix, 'Scripts', name)])
       : [...new Set([toolName, 'python', 'python3'])].map((name) => join(condaPrefix, 'bin', name));
   for (const candidate of candidates) {
     try {
@@ -712,6 +731,9 @@ export function checkedPythonEnvironment(
     const isSymlink = status.isSymbolicLink();
     if (!isRegular && !isSymlink) missingPython(platform, allowFlagHint);
     if (platform !== 'win32') accessSync(program, constants.X_OK);
+    checkHopsOutsideRoot(realpathSync.native(root), program, platform, () =>
+      missingPython(platform, allowFlagHint),
+    );
     checkProvenance(root, [
       { role: 'adapter', location: dirname(program) },
       { role: 'adapter', location: program },
@@ -734,5 +756,47 @@ export function checkedPythonEnvironment(
     if (error instanceof CliRefusal) throw error;
     // Do not disclose local paths.
     missingPython(platform, allowFlagHint);
+  }
+}
+
+/**
+ * Validates a Python interpreter found on `PATH` in a confirmed main checkout. System interpreters
+ * on POSIX may be symlinks without a `pyvenv.cfg`; whenever an adjacent `pyvenv.cfg` exists, it is
+ * validated strictly and bound into the profile.
+ */
+export function checkedPathPython(
+  root: string,
+  program: string,
+  platform: string,
+): CheckedPythonEnvironment {
+  if (!root || !isAbsolute(root) || !program || !isAbsolute(program))
+    missingPython(platform, false);
+  try {
+    lstatSync(root);
+    const status = lstatSync(program);
+    const isRegular = status.isFile();
+    const isSymlink = status.isSymbolicLink();
+    if (!isRegular && !isSymlink) missingPython(platform, false);
+    if (platform !== 'win32') accessSync(program, constants.X_OK);
+    checkHopsOutsideRoot(realpathSync.native(root), program, platform, () =>
+      missingPython(platform, false),
+    );
+    checkProvenance(root, [
+      { role: 'adapter', location: dirname(program) },
+      { role: 'adapter', location: program },
+    ]);
+    if (isSymlink) {
+      checkSymlinkHops(root, program, platform, false);
+      const real = realpathSync.native(program);
+      if (!lstatSync(real).isFile()) missingPython(platform, false);
+      if (platform !== 'win32') accessSync(real, constants.X_OK);
+    }
+    const configPath = findPyvenvConfig(program);
+    if (configPath === null) return { executable: program, files: [] };
+    checkPyvenvConfig(root, configPath, isSymlink, platform, false);
+    return { executable: program, files: [configPath] };
+  } catch (error) {
+    if (error instanceof CliRefusal) throw error;
+    missingPython(platform, false);
   }
 }
