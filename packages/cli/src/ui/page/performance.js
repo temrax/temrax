@@ -420,8 +420,7 @@ addArea({
       },
     },
   ],
-  table:
-    'One row for each change. Select a row to see every role that worked on it, with its times, and what else took time.',
+  table: 'Select a row to see how much time each role and each step took.',
   inside: performanceInside,
   panels: ({ outcomes, ...rest }, view, change) => [
     performanceFigures(outcomes),
