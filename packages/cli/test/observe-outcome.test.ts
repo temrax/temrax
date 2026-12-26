@@ -1413,6 +1413,34 @@ test('the fetch itself asks no other remote, where plain Git starts the program 
   assert.ok(!existsSync(ran));
 });
 
+test('the fetch for a project on GitHub asks no other address for a missing object either', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  // As a proxy it lets nobody through, so no call leaves this computer.
+  const proxied: (string | undefined)[] = [];
+  const server = createServer().on('connect', ({ url }, socket) => {
+    proxied.push(url);
+    socket.on('error', () => {}).end('HTTP/1.1 403 Forbidden\r\n\r\n');
+  });
+  t.after(() => server.close());
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  // Git asks the GitHub CLI for the password of a proxy that names a user, and starts it with its own
+  // environment. There stands whether it would ask the remotes of the project for an object.
+  process.env.HTTPS_PROXY = `http://toy@127.0.0.1:${port}`;
+  t.after(() => delete process.env.HTTPS_PROXY);
+  const told = join(world.root, 'told');
+  const lines = ['#!/bin/sh', `echo "$GIT_NO_LAZY_FETCH" > "${told.replaceAll('\\', '/')}"`];
+  const gh = put(
+    join(world.root, 'gh'),
+    [...lines, "printf 'username=toy\\npassword=example\\n'", ''].join('\n'),
+  );
+  chmodSync(gh, 0o755);
+  const programs = { git: gitPath(), gh: gh.replaceAll('\\', '/') };
+  await fetchMain(repository, 'refs/remotes/origin/main', programs, 'toy-org/toy-repo');
+  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  assert.equal(readFileSync(told, 'utf8').trim(), '1');
+});
+
 test('a mark counts for its own project only, not for a fork with the same commit', async (t) => {
   const { world, repository, worktree } = project(t, 'tests', false);
   const origin = (owner: string) => `https://github.com/${owner}/toy-repo.git`;

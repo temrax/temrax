@@ -380,6 +380,8 @@ function followPrefixHop(
 function unsupportedOrchestrator(words: readonly string[]): string | null {
   const inner = stripExecutor(words);
   if (inner[0] === 'nx') return 'nx';
+  if (inner[0] === 'lerna') return 'lerna';
+  if (inner[0] === 'rush') return 'rush';
   if (words[0] === 'yarn' && (words[1] === 'workspace' || words[1] === 'workspaces')) {
     return `yarn ${words[1]}`;
   }
@@ -974,7 +976,10 @@ function expandTaskRunner(
   }
   const matched = filterMembers(ctx.members, spec.filters);
   if (typeof matched === 'string') {
-    return refuse(`Script "${key}" in ${file} uses dynamic filter "${matched}".`);
+    return (
+      `Script "${key}" in ${file} uses dynamic filter "${matched}", whose package set depends on the workspace graph or Git history. ` +
+      "Check which workspace packages that filter selects and each package's test script, then pass --test-command, --test-reports and --test-folder for each package with tests."
+    );
   }
   const targets: PlannedTarget[] = [];
   const nextPassthrough = [...spec.passthrough, ...passthrough];
@@ -1630,8 +1635,21 @@ function resolveSingleLink(
   if (parsed.kind === 'shell') return fail('uses shell syntax.');
   if (parsed.kind === 'unsupported')
     return refuse(`Temrax has no preset for ${parsed.runner} yet.`);
-  if (parsed.kind === 'orchestrator')
+  if (parsed.kind === 'orchestrator') {
+    if (parsed.tool === 'lerna') {
+      return (
+        `Script "${key}" in ${manifestPath(scope)} uses "lerna", which Temrax does not expand. ` +
+        'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+      );
+    }
+    if (parsed.tool === 'rush') {
+      return (
+        `Script "${key}" in ${manifestPath(scope)} uses "rush", which Temrax does not expand. ` +
+        'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+      );
+    }
     return fail(`uses "${parsed.tool}", which Temrax does not expand.`);
+  }
   if (parsed.kind === 'check') return fail(`includes build or check step "${parsed.label}".`);
   if (parsed.kind === 'task') {
     if (parsed.wrapped) {
@@ -2075,6 +2093,13 @@ export function resolveScript(
     (entry) => entry.result === null && !isPureCheckLink(entry.raw, key, scripts, 0, localVisited),
   );
   if (nonCheckLink) {
+    if (nonCheckLink.linkHop) {
+      const target = nonCheckLink.linkHop.value.trim().replace(/\s+/gu, ' ').replaceAll('"', "'");
+      const shown = target.length > 80 ? `${target.slice(0, 77)}...` : target;
+      return fail(
+        `includes "${nonCheckLink.raw}" (script "${nonCheckLink.linkHop.key}" runs "${shown}"), which is not a recognized test runner. Check whether that command can write JUnit XML reports.`,
+      );
+    }
     return fail(`includes "${nonCheckLink.raw}", which is not a recognized test runner.`);
   }
   const firstError = resolved.find((entry) => typeof entry.result === 'string');

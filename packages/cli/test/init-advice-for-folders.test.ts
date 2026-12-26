@@ -1,40 +1,15 @@
 // What `temrax init` says to somebody who has to do the next step: the printed example works as it is typed
 // in the root, and a file that Git would leave out of the setup commit is named. Every project is invented.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
-import { resolveConfig } from '@temrax/core/config';
-import { evidenceSettings } from '@temrax/core/evidence';
-import { run } from '../src/cli.ts';
+import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
 import { inFolder } from '../src/presets/index.ts';
 import { git } from './support/gate-world.ts';
-import { commitAll, type Files } from './support/test-command.ts';
-import { makeHost } from './support/world.ts';
-
-function project(t: TestContext, files: Files) {
-  const { root, host, lines } = makeHost(t);
-  const folder = join(root, 'project');
-  mkdirSync(folder);
-  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
-  commitAll(folder, files);
-  const shown: string[] = [];
-  const terminal = () => ({ show: (text: string) => shown.push(text), ask: async () => '' });
-  return {
-    folder,
-    shown: () => shown.splice(0).join('\n'),
-    async init(...options: string[]) {
-      const exit = await run(['init', '--repository', folder, ...options], { ...host, terminal });
-      return { exit, answer: JSON.parse(lines.at(-1)!) };
-    },
-    commands: () =>
-      evidenceSettings(
-        resolveConfig({ project: readFileSync(join(folder, 'temrax.config.json'), 'utf8') }),
-      ).stack.commands ?? [],
-  };
-}
+import { project } from './support/init-project.ts';
+import type { Files } from './support/test-command.ts';
 
 const node = (scripts: object, runner: string): Files => ({
   'web/package.json': JSON.stringify({
