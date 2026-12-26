@@ -350,9 +350,8 @@ function toolDigest(tool: ToolCommand, allowSymlink = false): string {
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
  * every tool with the digest of its executable (regular file, or for Python a verified symlink
  * with its link and resolved target bytes), of each absolute file among its arguments and of any
- * bound auxiliary files, read now. The binding's `profile` must be this digest before every
- * dispatch: a plan approved for one profile never runs with another, and a tool file or link
- * changed during the run stops it.
+ * bound auxiliary files, read now. The digest must match the binding both before and
+ * after every dispatch, including the final command.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
@@ -840,22 +839,21 @@ interface RunContext {
  * `entries` keeps the check's own list of every untracked entry once it was read.
  */
 interface Moment {
-  readonly when: 'before' | 'after';
   readonly index: CommitIndex;
   entries: readonly string[] | null;
 }
 
 /** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
-function openMoment(context: RunContext, when: Moment['when']): Moment {
-  return { when, index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+function openMoment(context: RunContext): Moment {
+  return { index: commitIndex(context.input.checkout, context.binding.head), entries: null };
 }
 
 /**
  * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
  * start the working tree must be exactly clean (as at admission); before and after each dispatch it
  * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
- * reports of obligations already dispatched. Before the start and before each dispatch the
- * environment and the tools, read again, must give the bound profile digest.
+ * reports of obligations already dispatched. At each of these checks, read the environment
+ * and the tools again to compare them with the bound profile digest.
  */
 async function boundState(
   context: RunContext,
@@ -863,15 +861,11 @@ async function boundState(
 ): Promise<'tree_changed' | 'profile_changed' | null> {
   const { input, binding } = context;
   const checkout = input.checkout;
-  const moment = at === 'start' ? at : at.when;
-  if (moment !== 'after') {
-    let profile: string;
-    try {
-      profile = environmentProfileDigest(input.environment, input.tools);
-    } catch {
+  try {
+    if (environmentProfileDigest(input.environment, input.tools) !== binding.profile)
       return 'profile_changed';
-    }
-    if (profile !== binding.profile) return 'profile_changed';
+  } catch {
+    return 'profile_changed';
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
@@ -1121,7 +1115,7 @@ async function dispatchOnce(
   if (step.needs.window && context.hold?.window !== true)
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
-  const checkBefore = openMoment(context, 'before');
+  const checkBefore = openMoment(context);
   let entriesBefore: readonly string[];
   try {
     const before = await boundState(context, checkBefore);
@@ -1208,23 +1202,27 @@ async function dispatchOnce(
     context.locked.push(hold.acquisition);
     context.hold = null;
   }
-  const checkAfter = openMoment(context, 'after');
-  let tree: ExecutionRecordV2['tree'];
+  const checkAfter = openMoment(context);
+  let mismatch: Awaited<ReturnType<typeof boundState>>;
   let entriesAfter: readonly string[] | null;
   try {
-    tree = ended
-      ? (await boundState(context, checkAfter)) === null
-        ? 'intact'
-        : 'changed'
-      : 'unknown';
+    mismatch = ended ? await boundState(context, checkAfter) : null;
     // Nothing is written between the check's list of the untracked entries and the inputs below,
     // so the check's own list serves.
-    entriesAfter = ended
-      ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
-      : null;
+    entriesAfter =
+      ended && mismatch !== 'profile_changed'
+        ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
+        : null;
   } finally {
     await checkAfter.index.close();
   }
+  // The profile check precedes the tree check. An unexamined tree cannot support reuse.
+  const tree: ExecutionRecordV2['tree'] =
+    !ended || mismatch === 'profile_changed'
+      ? 'unknown'
+      : mismatch === 'tree_changed'
+        ? 'changed'
+        : 'intact';
   // The inputs right after the command, beside those right before it: an original whose inputs
   // moved while it ran is never taken over. The files are read once the moment's index is gone.
   const after =
@@ -1360,9 +1358,7 @@ async function dispatchOnce(
   });
   const done = attemptOf(recordDigestValue);
   ran(passed && tree === 'intact');
-  // A command that changed the bound tree leaves nothing to trust after it.
-  if (tree !== 'intact')
-    return { kind: 'blocked', attempt: done, reason: 'tree_changed', stop: true };
+  if (mismatch !== null) return { kind: 'blocked', attempt: done, reason: mismatch, stop: true };
   if (refusal && exit === 0) return { kind: 'blocked', attempt: done, reason: refusal, stop: true };
   if (passed) return { kind: 'passed', attempt: done, cases, evidence };
   // Red evidence: the command failed or its report names failed cases.
@@ -1416,7 +1412,7 @@ async function reuseOriginal(
   if (step.resources.length > 0) return fresh('inputs_changed');
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   if (!args || (external && !safe())) return fresh('outputs_changed');
-  const check = openMoment(context, 'before');
+  const check = openMoment(context);
   let index: Awaited<ReturnType<typeof indexJournals>>;
   let entries: readonly string[];
   try {
