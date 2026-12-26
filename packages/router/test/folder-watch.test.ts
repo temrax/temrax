@@ -195,20 +195,27 @@ async function smallView() {
 test('what a client does with its folder for temporary files does not touch the view', async (t) => {
   for (const played of [undefined, system({})]) {
     const checkout = await openCheckout(await smallView(), ownFolder(t), played?.watch);
-    const temporary = temporaryFolder(checkout.path);
-    writeFileSync(join(temporary, 'a'), 'one');
-    writeFileSync(join(temporary, 'a'), 'another');
-    renameSync(join(temporary, 'a'), join(temporary, 'b'));
-    await rm(temporary, { recursive: true });
-    mkdirSync(temporary);
-    played?.beside(checkout.path, 'rename', basename(temporary));
-    // Time for the real system to report it.
-    if (!played) await delay(500);
-    assert.equal(await checkout.intact(), true);
-    // A change in the view beside it still counts.
-    writeFileSync(join(checkout.path, 'candidate', 'added.txt'), 'from the client');
-    assert.equal(await checkout.intact(), false);
-    await checkout.remove();
+    try {
+      const temporary = temporaryFolder(checkout.path);
+      writeFileSync(join(temporary, 'a'), 'one');
+      writeFileSync(join(temporary, 'a'), 'another');
+      renameSync(join(temporary, 'a'), join(temporary, 'b'));
+      await rm(temporary, { recursive: true });
+      mkdirSync(temporary);
+      played?.beside(checkout.path, 'rename', basename(temporary));
+      // Time for the real system to report it.
+      if (!played) await delay(500);
+      assert.equal(await checkout.intact(), true);
+      // A change in the view beside it still counts. The view is there to be read only.
+      const folder = join(checkout.path, 'candidate');
+      chmodSync(folder, 0o755);
+      writeFileSync(join(folder, 'added.txt'), 'from the client');
+      chmodSync(folder, 0o555);
+      assert.equal(await checkout.intact(), false);
+    } finally {
+      // An open watch would keep the process of a failed test alive.
+      await checkout.remove();
+    }
   }
 });
 
