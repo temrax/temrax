@@ -115,6 +115,30 @@ test('a refused review request is placed in the prompt file or in the QA plan of
     inFile,
     `The prompt file holds text that looks like ${KIND}, line 2. Remove it from that file.`,
   );
+  // B12 priority: when both prompt file and a QA plan match, prompt file is checked and named first.
+  const bothDirty = reviewRefusal(
+    review,
+    request(dirtyFile, plan(`| B14c | ${address} |`)),
+    dirtyFile,
+    [{ role: 'qa-engineer', body: plan(`| B14c | ${address} |`) }],
+  );
+  assert.equal(bothDirty, inFile);
+  // B12 second-plan single line: clean prompt + clean first plan -> names second role and counts line inside second plan.
+  const secondPlanBody = `first\nsecond\n| R2 | ${address} |`;
+  const secondPlanReq = [
+    cleanFile,
+    'QA plan for qa-first (evidence only)',
+    plan('| B14c | words |'),
+    'QA plan for qa-second (evidence only)',
+    secondPlanBody,
+  ].join('\n\n');
+  assert.equal(
+    reviewRefusal(review, secondPlanReq, cleanFile, [
+      { role: 'qa-first', body: plan('| B14c | words |') },
+      { role: 'qa-second', body: secondPlanBody },
+    ]),
+    `The QA plan for qa-second holds text that looks like ${KIND}, line 3 of the plan. Run temrax qa again for a plan without it.`,
+  );
   // Outside both: the request is named, with its own line, and no new plan is asked for.
   const elsewhere = [cleanFile, `inventory ${address}`].join('\n\n');
   assert.equal(

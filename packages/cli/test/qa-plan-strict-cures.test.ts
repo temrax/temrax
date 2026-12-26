@@ -3,11 +3,16 @@
 // 4. Blocking QA reports (`owner_needed`, `blocked`) are never auto-corrected into `finished`.
 // 5. Unusable `state_missing` answers are checked against configured patterns before display.
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { buildView, type ReviewView } from '@temrax/router';
+import { governanceRecordDigest } from '@temrax/schema/governance';
+import { localReport } from '@temrax/vcs-local';
 import { memoryObjects } from '../../router/test/support/objects.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import {
   correctionNote,
   orderRefusal,
@@ -210,38 +215,61 @@ test(
     const diffHeader = ['diff', '--git a/x b/x'].join(' ');
     for (const state of ['owner_needed', 'blocked'] as const) {
       const w = await setup(t);
+      const rawReport = `${state}\n${diffHeader}`;
       w.stub.behave({
         billing: 'subscription',
-        answer: `${state}\n${diffHeader}`,
+        answer: rawReport,
         corrected: 'finished\nNotes',
       });
       const { exit, line } = await w.invoke('qa');
       assert.equal(exit, EXIT.domainBlocked);
       assert.equal(line.results.length, 1);
       assert.equal(line.results[0].state, state);
+      assert.equal(line.results[0].plan, rawReport);
       assert.equal(w.calls().length, 1, `${state} must not trigger automatic correction`);
       const records = await w.records();
       assert.deepEqual(
         records.map((r) => r.state),
         [state],
       );
+      assert.equal(
+        await localReport(join(w.work, '.git'), w.row.number, governanceRecordDigest(records[0]!)),
+        rawReport,
+      );
       await w.judge(`result_${state}`);
     }
-    // Control: a finished plan with a diff header still gets one correction and records finished.
+    // Control (B5): a finished plan with a diff header still gets one correction, preserves view
+    // digest, keeps both job records, returns exact corrected output, and records finished.
     const w = await setup(t);
+    const cleaned = 'finished\nClean plan';
     w.stub.behave({
       billing: 'subscription',
       answer: `finished\n${diffHeader}`,
-      corrected: 'finished\nClean plan',
+      corrected: cleaned,
     });
     const { exit, line } = await w.invoke('qa');
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
+    assert.equal(line.results[0].plan, cleaned);
     assert.equal(w.calls().length, 2);
+    const viewHash1 = /QA view ([0-9a-f]{64})/u.exec(w.calls()[0]!.input)?.[1];
+    const viewHash2 = /QA view ([0-9a-f]{64})/u.exec(w.calls()[1]!.input)?.[1];
+    assert.ok(viewHash1 && viewHash1 === viewHash2, 'retry must preserve exact view digest');
+    const jobs = readdirSync(placesOf(w.world.home).routerResults);
+    assert.equal(jobs.length, 2, 'both planning jobs must leave job records');
+    for (const job of jobs) {
+      const resultFile = join(placesOf(w.world.home).routerResults, job, 'result.json');
+      assert.ok(readFileSync(resultFile, 'utf8').includes('"status":"finished"'));
+    }
     assert.ok(!w.calls()[1]!.input.includes(diffHeader));
     assert.ok(!JSON.stringify(line).includes(diffHeader));
+    const records = await w.records();
     assert.deepEqual(
-      (await w.records()).map((r) => r.state),
+      records.map((r) => r.state),
       ['finished'],
+    );
+    assert.equal(
+      await localReport(join(w.work, '.git'), w.row.number, governanceRecordDigest(records[0]!)),
+      cleaned,
     );
     await w.judge();
   },

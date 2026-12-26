@@ -1,18 +1,21 @@
 // Plan-row and pre-round cure assertions for #653 (V1.121b + V1.124 + V1.206):
 // covers all 7 pre-round product cures (#2, #3, #6, #8, #9, #10, C5 WSL underControls) and every
-// gap named against the pinned QA plan (c65869bd). Sensitive fixtures are assembled dynamically so
+// gap named against the pinned QA plans (c65869bd, 21969e03). Sensitive fixtures are assembled dynamically so
 // no test file contains literal secrets or diff headers.
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import crypto, { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -109,7 +112,8 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 import { injected } from '../../supervisor/test/support/inject.ts';
 import { plantedHost } from '../../supervisor/test/support/planted-host.ts';
 import { setup as setupQa } from './support/qa-world.ts';
-import { gitPath, makeDoctorWorld, makeHost } from './support/world.ts';
+import { compileStarter } from './support/stub-cli.ts';
+import { gitPath, makeDoctorWorld, makeHost, makeWorld, RELEASE } from './support/world.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
@@ -327,102 +331,94 @@ test(
   },
 );
 
-test(
-  'Part A — Cure #8 (A8/A11): darwinBuilder.verify throws a verify HelperFailure (timeout 5000 ms) cached in-process by provisionHelper',
-  supported,
-  (t) => {
-    freshHelperStore(t);
-    const arch = process.arch === 'arm64' || process.arch === 'x64' ? process.arch : null;
-    if (arch === null) return;
-    const expectedPin = darwinKeepers[arch];
-    let codesignCalls = 0;
-    let codesignTimeout: number | undefined;
-    let failCodesign = true;
-    let builds = 0;
+test('Part A — Cure #8 (A8/A11): darwinBuilder.verify throws a verify HelperFailure (timeout 5000 ms) cached in-process by provisionHelper', (t) => {
+  freshHelperStore(t);
+  const arch = process.arch === 'arm64' || process.arch === 'x64' ? process.arch : null;
+  if (arch === null) return;
+  const expectedPin = darwinKeepers[arch];
+  let codesignCalls = 0;
+  let codesignTimeout: number | undefined;
+  let failCodesign = true;
+  let builds = 0;
 
-    const origSpawnSync = childProcess.spawnSync;
-    const origCreateHash = crypto.createHash;
-    const targetCp = childProcess as unknown as Record<string, unknown>;
-    const targetCrypto = crypto as unknown as Record<string, unknown>;
-    targetCp['spawnSync'] = (
-      file: string,
-      args: readonly string[],
-      opts?: { timeout?: number },
-    ) => {
-      if (file === '/usr/bin/codesign') {
-        codesignCalls++;
-        codesignTimeout = opts?.timeout;
-        return {
-          pid: 0,
-          output: [null, '', ''],
-          stdout: '',
-          stderr: '',
-          status: failCodesign ? 1 : 0,
-          signal: null,
-        };
-      }
-      return origSpawnSync(file, args, opts as never);
-    };
-    targetCrypto['createHash'] = (alg: string) => {
-      const real = origCreateHash(alg);
-      let sawKeeper = false;
+  const origSpawnSync = childProcess.spawnSync;
+  const origCreateHash = crypto.createHash;
+  const targetCp = childProcess as unknown as Record<string, unknown>;
+  const targetCrypto = crypto as unknown as Record<string, unknown>;
+  targetCp['spawnSync'] = (file: string, args: readonly string[], opts?: { timeout?: number }) => {
+    if (file === '/usr/bin/codesign') {
+      codesignCalls++;
+      codesignTimeout = opts?.timeout;
       return {
-        update(data: unknown, ...rest: unknown[]) {
-          if (Buffer.isBuffer(data) && data.toString('utf8') === 'DARWIN-KEEPER-STUB')
-            sawKeeper = true;
-          real.update(data as never, ...(rest as []));
-          return this;
-        },
-        digest(enc?: crypto.BinaryToTextEncoding) {
-          return sawKeeper && enc === 'hex' ? expectedPin : real.digest(enc as never);
-        },
+        pid: 0,
+        output: [null, '', ''],
+        stdout: '',
+        stderr: '',
+        status: failCodesign ? 1 : 0,
+        signal: null,
       };
-    };
-    syncBuiltinESMExports();
-    try {
-      const cure8Id = 'cure8-' + randomUUID();
-      const builder: HelperBuilder = {
-        ...darwinBuilder,
-        variant: 'darwin-cure8-' + arch,
-        identity: () => cure8Id,
-        createFolder: windows ? createOwnedFolder : posixBuilder.createFolder,
-        ownFolder: windows ? ownFolder : posixBuilder.ownFolder,
-        checkFolder: windows ? checkOwnedFolder : checkPrivateFolder,
-        build(dir) {
-          builds++;
-          const file = join(dir, 'keeper');
-          writeFileSync(file, 'DARWIN-KEEPER-STUB');
-          return file;
-        },
-      };
-      let firstFailure: unknown;
-      try {
-        provisionHelper(builder);
-        assert.fail('expected verify HelperFailure');
-      } catch (error) {
-        firstFailure = error;
-      }
-      assert.ok(firstFailure instanceof HelperFailure);
-      assert.equal(firstFailure.record.cause.call, 'verify');
-      assert.equal(firstFailure.record.cause.detail, 'macos-signature-invalid');
-      assert.equal(codesignTimeout, 5000);
-      assert.deepEqual(readdirSync(variantFolder(builder)), []);
-
-      failCodesign = false;
-      assert.throws(
-        () => provisionHelper(builder),
-        (error) => error === firstFailure,
-      );
-      assert.equal(builds, 1);
-      assert.equal(codesignCalls, 1);
-      assert.deepEqual(readdirSync(variantFolder(builder)), []);
-    } finally {
-      targetCp['spawnSync'] = origSpawnSync;
-      targetCrypto['createHash'] = origCreateHash;
-      syncBuiltinESMExports();
     }
-  },
-);
+    return origSpawnSync(file, args, opts as never);
+  };
+  targetCrypto['createHash'] = (alg: string) => {
+    const real = origCreateHash(alg);
+    let sawKeeper = false;
+    return {
+      update(data: unknown, ...rest: unknown[]) {
+        if (Buffer.isBuffer(data) && data.toString('utf8') === 'DARWIN-KEEPER-STUB')
+          sawKeeper = true;
+        real.update(data as never, ...(rest as []));
+        return this;
+      },
+      digest(enc?: crypto.BinaryToTextEncoding) {
+        return sawKeeper && enc === 'hex' ? expectedPin : real.digest(enc as never);
+      },
+    };
+  };
+  syncBuiltinESMExports();
+  try {
+    const cure8Id = 'cure8-' + randomUUID();
+    const builder: HelperBuilder = {
+      ...darwinBuilder,
+      variant: 'darwin-cure8-' + arch,
+      identity: () => cure8Id,
+      createFolder: windows ? createOwnedFolder : posixBuilder.createFolder,
+      ownFolder: windows ? ownFolder : posixBuilder.ownFolder,
+      checkFolder: windows ? checkOwnedFolder : checkPrivateFolder,
+      build(dir) {
+        builds++;
+        const file = join(dir, 'keeper');
+        writeFileSync(file, 'DARWIN-KEEPER-STUB');
+        return file;
+      },
+    };
+    let firstFailure: unknown;
+    try {
+      provisionHelper(builder);
+      assert.fail('expected verify HelperFailure');
+    } catch (error) {
+      firstFailure = error;
+    }
+    assert.ok(firstFailure instanceof HelperFailure);
+    assert.equal(firstFailure.record.cause.call, 'verify');
+    assert.equal(firstFailure.record.cause.detail, 'macos-signature-invalid');
+    assert.equal(codesignTimeout, 5000);
+    assert.deepEqual(readdirSync(variantFolder(builder)), []);
+
+    failCodesign = false;
+    assert.throws(
+      () => provisionHelper(builder),
+      (error) => error === firstFailure,
+    );
+    assert.equal(builds, 1);
+    assert.equal(codesignCalls, 1);
+    assert.deepEqual(readdirSync(variantFolder(builder)), []);
+  } finally {
+    targetCp['spawnSync'] = origSpawnSync;
+    targetCrypto['createHash'] = origCreateHash;
+    syncBuiltinESMExports();
+  }
+});
 
 test('Part A — Cure #10 (A6): doctor forwards native.launcher reserve reservation-held failures (including real Windows start) and keeps plain reserve general', async (t) => {
   const folder = 'X:\\invented\\jobs\\attempt-cure10';
@@ -448,10 +444,10 @@ test('Part A — Cure #10 (A6): doctor forwards native.launcher reserve reservat
 
   const held = await runWithLauncherFailure(heldDetail);
   assert.equal(held.exit, EXIT.domainBlocked);
-  assert.ok(
-    held.report.operatorSteps.includes(
-      `Another program, probably a virus scanner, holds the new files in ${folder}. Start the command again. No process was started.`,
-    ),
+  const expectedHeldStep = `Another program, probably a virus scanner, holds the new files in ${folder}. Start the command again. No process was started.`;
+  assert.equal(
+    held.report.operatorSteps.filter((step) => step === expectedHeldStep).length,
+    1,
     JSON.stringify(held.report.operatorSteps),
   );
 
@@ -502,10 +498,10 @@ test('Part A — Cure #10 (A6): doctor forwards native.launcher reserve reservat
     assert.equal(exit, EXIT.domainBlocked);
     assert.ok(realSlot.endsWith('launcher'));
     assert.ok(realAttempt.startsWith('attempt-'), `missing attempt folder in ${realSlot}`);
-    assert.ok(
-      rep.operatorSteps.includes(
-        `Another program, probably a virus scanner, holds the new files in ${join(realSlot, realAttempt)}. Start the command again. No process was started.`,
-      ),
+    const expectedRealHeldStep = `Another program, probably a virus scanner, holds the new files in ${join(realSlot, realAttempt)}. Start the command again. No process was started.`;
+    assert.equal(
+      rep.operatorSteps.filter((step) => step === expectedRealHeldStep).length,
+      1,
       JSON.stringify(rep.operatorSteps),
     );
   }
@@ -567,6 +563,12 @@ test(
     const exactAt = new Date(T - PRUNE_AGE_MS);
     const oneMsAfter = new Date(T - (PRUNE_AGE_MS - 1));
     for (const p of [exactOldDir, notes, file]) utimesSync(p, exactAt, exactAt);
+    try {
+      lutimesSync(linkDir, exactAt, exactAt);
+    } catch {
+      // Some Windows junction setups ignore lutimesSync; target stays aged too.
+    }
+    utimesSync(outsideTarget, exactAt, exactAt);
     // Add 0.25 ms to avoid float-seconds rounding down to exactAt on Linux ext4/overlayfs.
     const youngSeconds = (oneMsAfter.getTime() + 0.25) / 1000;
     utimesSync(oneMsYoung, youngSeconds, youngSeconds);
@@ -575,6 +577,7 @@ test(
     assert.deepEqual(pruneHelpers(v5, firstArtifact.key, b5, PRUNE_AGE_MS, T), []);
     assert.equal(existsSync(exactOldDir), false);
     assert.equal(existsSync(oneMsYoung), true);
+    assert.equal(lstatSync(linkDir).isSymbolicLink(), true);
     assert.equal(readFileSync(join(notes, 'keep.txt'), 'utf8'), 'notes-bytes');
     assert.equal(readFileSync(file, 'utf8'), 'file-bytes');
     assert.equal(readFileSync(outsideFile, 'utf8'), 'outside-bytes');
@@ -752,6 +755,7 @@ test('Part A — A12: unexpected TypeError emits exactly one JSON line with exit
     ['EACCES', true],
     ['ENOSPC', false],
     ['OTHER_CODE', false],
+    ['EPERM extra free text', false],
     [undefined, false],
   ];
   for (const [code, keep] of cases) {
@@ -792,9 +796,11 @@ test('Part A — A14 unit: publishVersion 250ms [100,100,50] and fractional ceil
   };
   const r250 = runLimit(250);
   assert.equal(r250.outcome, 'held');
+  assert.equal(r250.seen.renames, 3);
   assert.deepEqual(r250.seen.pauses, [100, 100, 50]);
   const rFrac = runLimit(100.2);
   assert.equal(rFrac.outcome, 'held');
+  assert.equal(rFrac.seen.renames, 2);
   assert.deepEqual(rFrac.seen.pauses, [100, 1]);
 });
 
@@ -1019,11 +1025,126 @@ test(
         },
       );
       assert.equal(launches, 0);
+      assert.equal(existsSync(join(s.dir, 'generation-1', 'root')), false);
       const reqLines = readFileSync(join(s.dir, 'generation-1', 'request'), 'utf8').split('\n');
       assert.equal(
         inspect({ slot: s.dir, generation: 1, token: reqLines[1]! }).state,
         'launch-failed',
       );
+    }
+
+    // A14 retry after `taken` (relative timeoutMs = 2000): first publication spends 10 pauses
+    // (1000 ms), then finds an ended generation-1 there; the retry on generation-2 gets ONLY the
+    // remaining 1000 ms (both exhausted at 10 more pauses and succeeding after 3 pauses -> 700 ms).
+    {
+      // Prepare one real ended generation folder we can drop into `generation-1` at pause 10.
+      const donor = slot();
+      const donorTicket = await start(donor.dir, donor.cmd, randomUUID());
+      await ended(donorTicket);
+      const donorGen = join(donor.dir, 'generation-1');
+
+      // Subcase 1: retry spends its remaining 1000 ms (10 more pauses -> 20 total) and refuses.
+      {
+        const s = slot();
+        let pauseCount = 0;
+        let nowMs = 0;
+        let renames = 0;
+        const pauses: number[] = [];
+        const host: PublishHost = {
+          platform: 'win32',
+          now: () => nowMs,
+          pause(ms) {
+            pauseCount += 1;
+            pauses.push(ms);
+            nowMs += ms;
+            if (pauseCount === 10) renameSync(donorGen, join(s.dir, 'generation-1'));
+          },
+          rename(_from, to) {
+            renames += 1;
+            if (to.endsWith('generation-1') && pauseCount >= 10) {
+              const err = Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+              throw err;
+            }
+            const err = Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            throw err;
+          },
+        };
+        let launches = 0;
+        await injected(
+          {
+            spawn: (orig, file, args, opts) => {
+              launches++;
+              return orig(file as never, args as never, opts as never);
+            },
+          },
+          async () => {
+            await assert.rejects(
+              start(s.dir, { ...s.cmd, timeoutMs: 2000 }, randomUUID(), host),
+              (error: unknown) =>
+                error instanceof HelperFailure &&
+                error.record.outcome === 'helper_start_failed' &&
+                error.record.cause.call === 'reserve' &&
+                error.record.cause.detail?.startsWith(RESERVATION_HELD + ':') === true,
+            );
+          },
+        );
+        assert.equal(pauses.length, 20, `expected 10+10 pauses, got ${pauses.length}`);
+        assert.equal(nowMs, 2000);
+        assert.equal(renames, 20);
+        assert.equal(launches, 0);
+        assert.deepEqual(s.gens(), ['generation-1']);
+      }
+
+      // Subcase 2: retry succeeds after 3 pauses on generation-2 -> keeper receives remaining 700 ms.
+      {
+        const donor2 = slot();
+        const donorTicket2 = await start(donor2.dir, donor2.cmd, randomUUID());
+        await ended(donorTicket2);
+        const s = slot();
+        let pauseCount = 0;
+        let nowMs = 0;
+        let gen2Fails = 0;
+        const host: PublishHost = {
+          platform: 'win32',
+          now: () => nowMs,
+          pause(ms) {
+            pauseCount += 1;
+            nowMs += ms;
+            if (pauseCount === 10)
+              renameSync(join(donor2.dir, 'generation-1'), join(s.dir, 'generation-1'));
+          },
+          rename(from, to) {
+            if (to.endsWith('generation-1')) {
+              const code = pauseCount >= 10 ? 'EEXIST' : 'EBUSY';
+              throw Object.assign(new Error(code), { code });
+            }
+            if (gen2Fails < 3) {
+              gen2Fails += 1;
+              throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            }
+            renameSync(from, to);
+          },
+        };
+        let capturedTimeoutArg: string | undefined;
+        let ticket!: Ticket;
+        await injected(
+          {
+            spawn: (orig, file, args, opts) => {
+              const list = args as readonly string[];
+              const cwdIndex = list.lastIndexOf(s.dir);
+              if (cwdIndex !== -1) capturedTimeoutArg = list[cwdIndex + 1];
+              return orig(file as never, args as never, opts as never);
+            },
+          },
+          async () => {
+            ticket = await start(s.dir, { ...s.cmd, timeoutMs: 2000 }, randomUUID(), host);
+          },
+        );
+        assert.equal(ticket.generation, 2);
+        assert.equal(pauseCount, 13);
+        assert.equal(capturedTimeoutArg, '700');
+        await ended(ticket);
+      }
     }
   },
 );
@@ -1393,6 +1514,66 @@ test(
       const qaRec = twoRecs.find((r) => r.binding.assignment.role === 'qa')!;
       assert.equal(await readStoredReport(wTwo, qaRec), 'finished\nPLAN-TWO-CLEAN');
 
+      // B6 role isolation in ONE call: `qa` is refused twice (`plan_refused`, 2 calls, 0 records)
+      // while `qa-two` stays clean in the same invocation (1 call, stored at round 1).
+      const wIso = await setupQa(
+        t,
+        false,
+        2,
+        ['src/'],
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        ['END-EDGE\\s+QA plan for qa-two \\(evidence only\\)'],
+      );
+      const isoConfig = {
+        ...wIso.config,
+        router: {
+          ...wIso.config.router,
+          assignments: [
+            ...wIso.config.router.assignments,
+            { role: 'qa-two', profiles: ['claude-review'] },
+          ],
+        },
+        qa: {
+          required: [
+            { role: 'qa', paths: ['src/'] },
+            { role: 'qa-two', paths: ['src/'] },
+          ],
+        },
+      };
+      wIso.local('checkout', '-b', 'iso-base', wIso.row.base);
+      writeFileSync(join(wIso.work, 'temrax.config.json'), JSON.stringify(isoConfig));
+      wIso.local('add', 'temrax.config.json');
+      wIso.local('commit', '-qm', 'two qa roles for B6 isolation');
+      const isoBase = wIso.local('rev-parse', 'HEAD').trim();
+      wIso.local('checkout', 'feature');
+      wIso.local('merge', '--no-edit', '-X', 'ours', isoBase);
+      wIso.row.base = isoBase;
+      wIso.row.head = wIso.local('rev-parse', 'HEAD').trim();
+      const isoPlan = 'finished\nPLAN-ISO\nEND-EDGE';
+      wIso.stub.behave({ billing: 'subscription', answer: isoPlan });
+      const rIso = await wIso.invoke('qa');
+      assert.equal(rIso.exit, EXIT.jobBlocked);
+      assert.equal(wIso.calls().length, 3);
+      assert.equal(rIso.line.results.length, 2);
+      assert.equal(rIso.line.results[0].role, 'qa');
+      assert.equal(rIso.line.results[0].state, 'blocked');
+      assert.equal(rIso.line.results[0].cause, 'plan_refused');
+      assert.equal(rIso.line.results[1].role, 'qa-two');
+      assert.equal(rIso.line.results[1].state, 'finished');
+      assert.equal(rIso.line.results[1].plan, isoPlan);
+      const isoRecs = await wIso.records();
+      assert.deepEqual(
+        isoRecs.map((r) => [r.binding.assignment.role, r.binding.assignment.round]),
+        [['qa-two', 1]],
+      );
+      assert.equal(await readStoredReport(wIso, isoRecs[0]!), isoPlan);
+
       // Fixed-text-only rule: stored in 1 call with 0 corrections.
       const wFixed = await setupQa(
         t,
@@ -1609,6 +1790,16 @@ test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, d
   });
   const baseEntries = filesystemEntries(baseArgs);
   const withEntries = filesystemEntries(withArgs);
+  // C1 independent exact filesystem table (minimal grant, glob depth, workspace roots + denyNames,
+  // executable read grant, then both explicit deny paths, and nothing else).
+  assert.deepEqual(withEntries, [
+    '":minimal"="read"',
+    '"glob_scan_max_depth"=32',
+    '":workspace_roots"={"."="read","**/.git"="deny","**/.git/**"="deny"}',
+    '"/opt/codex-bin/codex"="read"',
+    '"/srv/repo"="deny"',
+    '"/srv/home/.codex"="deny"',
+  ]);
   assert.equal(withEntries.length, baseEntries.length + 1);
   const binEntry = `${JSON.stringify(bin)}="read"`;
   const binIdx = withEntries.indexOf(binEntry);
@@ -1640,10 +1831,15 @@ test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, d
   assert.equal(armScoped.length, 12);
   assert.equal(x64Unscoped.length, 8);
   assert.equal(armUnscoped.length, 8);
-  for (const [list, triplePrefix] of [
-    [x64Scoped, 'x86_64-unknown-linux'],
-    [armScoped, 'aarch64-unknown-linux'],
+  for (const [list, triplePrefix, expectedCount] of [
+    [x64Scoped, 'x86_64-unknown-linux', 12],
+    [armScoped, 'aarch64-unknown-linux', 12],
+    [x64Unscoped, 'x86_64-unknown-linux', 8],
+    [armUnscoped, 'aarch64-unknown-linux', 8],
   ] as const) {
+    assert.equal(new Set(list).size, expectedCount);
+    const shapeRe = new RegExp(`^/srv/.+/vendor/${triplePrefix}-(?:musl|gnu)/(?:bin|codex)/codex$`);
+    for (const candidate of list) assert.match(candidate, shapeRe, candidate);
     assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-musl/bin/codex`)));
     assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-musl/codex/codex`)));
     assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-gnu/bin/codex`)));
@@ -1678,6 +1874,15 @@ test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, d
     const fifo = join(dir, 'named-pipe');
     execFileSync('mkfifo', [fifo]);
     assert.equal(await resolveLinuxCodexBinary(fifo), null);
+
+    // C4 alias of forbidden root itself: symlink `aliasRoot -> realForbidden` still blocks ELF inside `realForbidden`.
+    const realForbidden = join(dir, 'real-forbidden-root');
+    const aliasForbidden = join(dir, 'alias-forbidden-root');
+    mkdirSync(realForbidden);
+    symlinkSync(realForbidden, aliasForbidden, 'dir');
+    const hiddenElf = join(realForbidden, 'codex');
+    writeFileSync(hiddenElf, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+    assert.equal(await resolveLinuxCodexBinary(hiddenElf, { forbidden: [aliasForbidden] }), null);
   }
 });
 
@@ -1738,6 +1943,53 @@ test('Part C — Cure C5: stalled WSL resolveExecutable underControls, wslLaunch
   });
   assert.equal(expired.outcome, 'limit_exceeded');
   assert.equal(stalledDeadline.commands.length, 0);
+
+  // Forbidden resolver result inside explicit `deny` path is omitted; login status + exec run (2 calls).
+  const baseRel = releaseFor(WORKDIR);
+  const denyRelease = {
+    ...baseRel,
+    profiles: {
+      ...baseRel.profiles,
+      codex: {
+        ...baseRel.profiles.codex!,
+        deny: [...baseRel.profiles.codex!.deny, '/srv/explicit-deny'],
+      },
+    },
+  };
+  const explicitDeny = makeWsl(
+    [ran('Logged in using ChatGPT'), ran(codexStream('success'))],
+    async () => '/srv/explicit-deny/codex',
+  );
+  const denyRes = await explicitDeny.adapter.attempt({
+    operation: 'review',
+    model: openaiPrimary.model,
+    effort: openaiPrimary.effort,
+    prompt: 'Review this.',
+    credential: null,
+    release: denyRelease,
+  });
+  assert.equal(denyRes.outcome, 'completed');
+  assert.equal(explicitDeny.commands.length, 2);
+  assert.ok(
+    !explicitDeny.commands[1]!.args.join(' ').includes('"/srv/explicit-deny/codex"="read"'),
+  );
+
+  // Explicit `null` resolver result runs strict launch cleanly without any added executable grant (2 calls).
+  const nullResolved = makeWsl(
+    [ran('Logged in using ChatGPT'), ran(codexStream('success'))],
+    async () => null,
+  );
+  const nullRes = await nullResolved.adapter.attempt({
+    operation: 'review',
+    model: openaiPrimary.model,
+    effort: openaiPrimary.effort,
+    prompt: 'Review this.',
+    credential: null,
+    release: releaseFor(WORKDIR),
+  });
+  assert.equal(nullRes.outcome, 'completed');
+  assert.equal(nullResolved.commands.length, 2);
+  assert.ok(!nullResolved.commands[1]!.args.join(' ').includes(`"${EXECUTABLE}"="read"`));
 
   // Forbidden resolver result is omitted; login status + exec run (2 calls).
   const forbidden = makeWsl(
@@ -2152,3 +2404,96 @@ test('Part C — C7/C8/C9: 5 auth markers x 3 sources with fixed detail, not-sta
   assert.equal(probeTracePasses(noTemp), false);
   assert.equal(probeTracePasses(noOutside), false);
 });
+
+test(
+  'Part C — C8 CLI command case: printed subscription-only route result carries codex login advice',
+  compiledToyOptions(),
+  async (t) => {
+    const w = makeWorld(t, {
+      config: {
+        schemaVersion: 6,
+        router: {
+          route: 'subscription-only',
+          assignments: [{ role: 'reviewer', profiles: ['openai-review'] }],
+          maxBudgetUsd: 2,
+          timeoutMs: 120000,
+        },
+        models: [
+          {
+            id: 'openai-review',
+            provider: 'openai',
+            family: 'gpt',
+            model: 'gpt-6.1-sol',
+            effort: 'xhigh',
+          },
+        ],
+        credentials: { names: [] },
+        security: { providerData: RELEASE },
+      },
+    });
+    const installDir = join(w.root, 'codex-auth-stub');
+    mkdirSync(installDir, { recursive: true });
+    const scriptBody = [
+      'const args = process.argv.slice(2);',
+      'if (args[0] === "--version") { process.stdout.write("codex-cli 0.167.1\\n"); process.exit(0); }',
+      'if (args[0] === "login") { process.stdout.write("Logged in using ChatGPT\\n"); process.exit(0); }',
+      `process.stdout.write(${JSON.stringify(
+        lines([
+          { type: 'thread.started', thread_id: THREAD },
+          {
+            type: 'turn.failed',
+            error: { message: 'unexpected status 401 Unauthorized: token refresh failed' },
+          },
+        ]) + '\n',
+      )});`,
+      'process.exit(1);',
+    ].join('\n');
+    let fakeCodex: string;
+    if (windows) {
+      const jsFile = join(installDir, 'codex-stub.js');
+      writeFileSync(jsFile, scriptBody);
+      fakeCodex = join(installDir, 'codex-stub.exe');
+      compileStarter(fakeCodex, jsFile);
+    } else {
+      fakeCodex = join(installDir, 'codex-stub');
+      writeFileSync(fakeCodex, `#!${process.execPath}\n${scriptBody}\n`);
+      chmodSync(fakeCodex, 0o700);
+    }
+    const codexHome = join(w.home, '.codex');
+    mkdirSync(codexHome, { recursive: true });
+    const promptFile = w.file('prompt-c8.txt', 'Review this cleanly.');
+    const resultFile = join(w.root, 'result-c8.json');
+    const exit = await run(
+      [
+        'route',
+        '--repository',
+        w.repository,
+        '--base',
+        w.base,
+        '--candidate',
+        w.candidate,
+        '--role',
+        'reviewer',
+        '--prompt-file',
+        promptFile,
+        '--result',
+        resultFile,
+        '--codex',
+        fakeCodex,
+        '--codex-launcher',
+        'native',
+        '--git',
+        gitPath(),
+      ],
+      w.host,
+    );
+    assert.equal(exit, EXIT.jobBlocked, w.lines.join('\n'));
+    const printed = JSON.parse(w.lines.at(-1)!) as {
+      status?: string;
+      cause?: string;
+      message?: string;
+    };
+    assert.equal(printed.cause, 'probe_failed', JSON.stringify(printed));
+    assert.match(printed.message ?? '', /sign in again with codex login/u, JSON.stringify(printed));
+  },
+);
