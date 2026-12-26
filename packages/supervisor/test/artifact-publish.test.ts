@@ -5,14 +5,18 @@
 // of the build folder to the version's name. The store's folders are real. Paths are the test's own.
 import { freshHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -20,13 +24,17 @@ import test from 'node:test';
 import {
   helperStore,
   provisionHelper,
+  PRUNE_AGE_MS,
+  pruneHelpers,
   PUBLISH_PAUSE_MS,
   PUBLISH_WAIT_MS,
   variantFolder,
   versionKey,
 } from '../src/artifact.ts';
 import type { HelperArtifact, HelperBuilder, PublishHost } from '../src/artifact.ts';
-import { HelperFailure } from '../src/helper.ts';
+import { HelperFailure, recordFirstCause } from '../src/helper.ts';
+import { injected } from './support/inject.ts';
+import { FIRST_START_MS, windowsBuilder } from '../src/windows/provision.ts';
 import type { HelperFailureRecord } from '../src/helper.ts';
 import { checkOwnedFolder, createOwnedFolder, ownFolder } from '../src/windows/folders.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
@@ -336,3 +344,172 @@ for (const [platform, code] of [
       assert.deepEqual(readdirSync(variant), []);
     },
   );
+
+test(
+  'a pruning removes a build folder older than the pruning age and keeps a young one and every other entry',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const { builder } = invented();
+    const current = provisionHelper(builder);
+    const variant = variantFolder(builder);
+    // Two folders as a build leaves them, and one whose name no build gives.
+    const now = Date.now();
+    const old = new Date(now - PRUNE_AGE_MS - 60_000);
+    for (const [name, time] of [
+      ['build-Old001', old],
+      ['build-New002', new Date(now - PRUNE_AGE_MS + 60_000)],
+      ['build-notes', old],
+    ] as const) {
+      mkdirSync(join(variant, name));
+      writeFileSync(join(variant, name, 'helper.bin'), 'left behind');
+      utimesSync(join(variant, name), time, time);
+    }
+    // An ordinary file with the name of a build folder, as old as the folder that goes.
+    writeFileSync(join(variant, 'build-Old004'), 'a file, not a build');
+    utimesSync(join(variant, 'build-Old004'), old, old);
+    // No version was removed, so the answer names none.
+    assert.deepEqual(pruneHelpers(variant, current.key, builder, PRUNE_AGE_MS, now), []);
+    assert.deepEqual(
+      readdirSync(variant).sort(),
+      ['build-New002', 'build-Old004', 'build-notes', current.key].sort(),
+    );
+    assert.equal(readFileSync(join(variant, 'build-Old004'), 'utf8'), 'a file, not a build');
+    assert.equal(PRUNE_AGE_MS, 7 * 24 * 60 * 60 * 1000);
+  },
+);
+
+// A helper that comes ready from the installation: its check fails while `refusing` says so.
+function prebuilt(refusing: () => boolean) {
+  const { builder, counts } = invented();
+  const refusal = new HelperFailure({
+    outcome: 'helper_start_failed',
+    cause: {
+      call: 'verify',
+      executable: 'invented-helper',
+      code: 'UNKNOWN',
+      errno: -4094,
+      status: null,
+      signal: null,
+      detail: null,
+    },
+    evidence: 'no_record',
+    policy: null,
+  });
+  const checked: HelperBuilder = {
+    ...builder,
+    prebuilt: true,
+    verify() {
+      if (refusing()) throw refusal;
+    },
+  };
+  return { builder: checked, counts, refusal };
+}
+
+test(
+  'a prebuilt helper whose first check fails keeps no failure in the store and is tried once for each start',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    let refusing = true;
+    const { builder, counts, refusal } = prebuilt(() => refusing);
+    const variant = variantFolder(builder);
+    assert.throws(
+      () => provisionHelper(builder),
+      (error) => error === refusal,
+    );
+    // Neither a kept failure nor the build folder stays.
+    assert.deepEqual(readdirSync(variant), []);
+    // The same start of Temrax asks again, also after the cause is gone: no second try.
+    refusing = false;
+    assert.throws(
+      () => provisionHelper(builder),
+      (error) => error === refusal,
+    );
+    assert.equal(counts.build, 1);
+    assert.deepEqual(readdirSync(variant), []);
+  },
+);
+
+test(
+  'the next start of Temrax tries a prebuilt helper again and publishes it once its check passes',
+  supported,
+  (t) => {
+    const store = freshHelperStore(t);
+    const refusing = join(store, 'refusing');
+    writeFileSync(refusing, '');
+    const source = (file: string) => JSON.stringify(new URL(file, import.meta.url).href);
+    // One start of Temrax: a process of its own that provisions once and says how it ended.
+    const program = [
+      `const { provisionHelper } = await import(${source('../src/artifact.ts')});`,
+      `const { HelperFailure } = await import(${source('../src/helper.ts')});`,
+      `const { checkOwnedFolder, createOwnedFolder, ownFolder } = await import(${source('../src/windows/folders.ts')});`,
+      `const { checkPrivateFolder, posixBuilder } = await import(${source('../src/posix/compiler.ts')});`,
+      `const fs = await import('node:fs'); const path = await import('node:path');`,
+      `const windows = process.platform === 'win32';`,
+      `const cause = { call: 'verify', executable: 'invented-helper', code: 'UNKNOWN', errno: -4094, status: null, signal: null, detail: null };`,
+      `const builder = { variant: 'invented-x64', executable: 'helper.bin', identity: () => 'invented source', prebuilt: true,`,
+      ` createFolder: windows ? createOwnedFolder : posixBuilder.createFolder,`,
+      ` ownFolder: windows ? ownFolder : posixBuilder.ownFolder,`,
+      ` checkFolder: windows ? checkOwnedFolder : checkPrivateFolder,`,
+      ` build(folder) { const file = path.join(folder, 'helper.bin'); fs.writeFileSync(file, 'invented helper'); return file; },`,
+      ` verify() { if (fs.existsSync(process.argv[1])) throw new HelperFailure({ outcome: 'helper_start_failed', cause, evidence: 'no_record', policy: null }); } };`,
+      `try { process.stdout.write('published ' + provisionHelper(builder).key); }`,
+      `catch (error) { process.stdout.write('refused ' + (error instanceof HelperFailure ? error.record.cause.call : String(error))); }`,
+    ].join('\n');
+    const start = () =>
+      execFileSync(process.execPath, ['--input-type=module', '-e', program, refusing], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+    const variant = join(store, 'invented-x64');
+    assert.equal(start(), 'refused verify');
+    assert.deepEqual(readdirSync(variant), []);
+    // Still refused at the next start, and still nothing kept.
+    assert.equal(start(), 'refused verify');
+    assert.deepEqual(readdirSync(variant), []);
+    // What refused it is gone: the next start publishes, without anybody removing a folder.
+    rmSync(refusing);
+    const [said, key] = start().split(' ');
+    assert.equal(said, 'published');
+    assert.deepEqual(readdirSync(variant), [key]);
+  },
+);
+
+test(
+  'a failure that an earlier version kept for a prebuilt helper holds nobody back, one for a compiled helper still does',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const { builder } = prebuilt(() => false);
+    const variant = variantFolder(builder);
+    const kept = join(variant, 'failed-' + versionKey(builder));
+    const leave = () => {
+      mkdirSync(kept);
+      recordFirstCause(kept, prebuilt(() => true).refusal.record);
+    };
+    leave();
+    const artifact = provisionHelper(builder);
+    assert.deepEqual(readdirSync(variant), [artifact.key]);
+    // The same folder for a helper that is compiled here answers before the version does.
+    leave();
+    const { prebuilt: _prebuilt, ...compiled } = builder;
+    assert.throws(() => provisionHelper(compiled), HelperFailure);
+    assert.ok(existsSync(kept));
+  },
+);
+
+test('the first start of a new Windows keeper gets fifteen seconds', async () => {
+  assert.equal(FIRST_START_MS, 15_000);
+  let given: unknown;
+  await injected(
+    {
+      spawnSync: (_original, _file, ...rest) => {
+        given = (rest.at(-1) as { timeout?: number }).timeout;
+        return { status: 0, signal: null, stdout: '1'.repeat(17), stderr: '' };
+      },
+    },
+    () => windowsBuilder.verify('X:\\invented\\python.exe'),
+  );
+  assert.equal(given, 15_000);
+});

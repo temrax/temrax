@@ -343,6 +343,11 @@ test(
       JSON.stringify(line),
       /request_refused.*diff headers or key-like strings.*pull request text/u,
     );
+    // The answer names the kind and the line in the title and body, never the text.
+    assert.equal(
+      line.results[0].message,
+      'Remove diff headers or key-like strings from the pull request text. Found: a diff header, line 4 of that text.',
+    );
     assert.deepEqual(w.stub.calls(), []);
     assert.deepEqual(
       (await w.records()).map((r) => r.state),

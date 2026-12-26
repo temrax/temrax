@@ -56,6 +56,12 @@ function platformFiles(): Map<string, string> {
   return files;
 }
 
+/**
+ * How long the first start of a new copy may take. A scanner can send a program it has never seen
+ * to be checked elsewhere before it lets it run, which takes longer than a start does otherwise.
+ */
+export const FIRST_START_MS = 15_000;
+
 /** The Windows keeper: `keeper.py` and the pinned runtime, copied into the helper store. */
 export const windowsBuilder: HelperBuilder = {
   variant: 'win32-x64-python',
@@ -65,6 +71,7 @@ export const windowsBuilder: HelperBuilder = {
   createFolder: createOwnedFolder,
   ownFolder,
   checkFolder: checkOwnedFolder,
+  prebuilt: true,
   files: pinned.map((file) => file.name),
   authorised: [manifestDigest(pinned)],
   build(temporary) {
@@ -81,7 +88,7 @@ export const windowsBuilder: HelperBuilder = {
     const since = Date.now();
     const result = spawnSync(file, keeperArguments(file, ['birth', String(process.pid)]), {
       windowsHide: true,
-      timeout: 5000,
+      timeout: FIRST_START_MS,
       encoding: 'utf8',
     });
     if (result.error !== undefined || result.status !== 0)
