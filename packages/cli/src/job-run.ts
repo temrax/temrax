@@ -295,6 +295,37 @@ export interface JobRunInput {
   readonly personalHost: PersonalHostAllowance | null;
 }
 
+const CODEX_SIGN_IN_MESSAGE =
+  'The Codex CLI subscription sign-in has expired or is missing; sign in again with codex login.';
+
+// The operator-facing message for a blocked job: preserves any message supplied by the router, and
+// adds the Codex sign-in cure ONLY when a Codex CLI subscription probe or attempt failed with
+// `authentication_failed` (leaving read failures such as `view_unread` distinct).
+export function jobFailureMessage(
+  job: {
+    readonly result: { readonly status: string; readonly cause?: string | null };
+    readonly attempts?: JobResult['attempts'];
+    readonly message?: string | null;
+  },
+  probes: readonly Pick<JobProbeEntry, 'channel' | 'passed' | 'outcome'>[],
+): string | null {
+  if (job.message != null) return job.message;
+  if (job.result.status !== 'blocked') return null;
+  if (job.result.cause === 'probe_failed') {
+    const failed = probes.at(-1);
+    if (
+      failed !== undefined &&
+      !failed.passed &&
+      failed.channel === 'codex-cli' &&
+      failed.outcome === 'authentication_failed'
+    )
+      return CODEX_SIGN_IN_MESSAGE;
+  }
+  if (job.result.cause === 'authentication_failed' && job.attempts?.at(-1)?.channel === 'codex-cli')
+    return CODEX_SIGN_IN_MESSAGE;
+  return null;
+}
+
 // Runs the bound job on the configured adapters: the credentials, the native slot, the profile
 // probes and the job itself. A refused binding is its blocked result; nothing is sent.
 export async function runBoundJob(
@@ -536,7 +567,10 @@ export async function runBoundJob(
       })),
       deny,
       readProfile: jobReadProfile(job.result, adapters),
-      message: job.message == null ? null : scrub(job.message),
+      message: (() => {
+        const text = jobFailureMessage(job, probes);
+        return text === null ? null : scrub(text);
+      })(),
     };
   } finally {
     rmSync(probeRoot, { recursive: true, force: true });

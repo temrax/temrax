@@ -72,7 +72,17 @@ export async function withinPathControls<T>(
 export interface Launcher {
   readonly launch: ProcessLauncher;
   readonly location: 'native' | 'wsl';
+  readonly codexHome?: string | undefined;
   readonly resolvePath: (path: string, controls?: PathControls) => Promise<string>;
+  // Resolves the single canonical Linux ELF executable that a strict Codex sandbox re-execs on
+  // Linux, excluding every forbidden root before opening any file.
+  readonly resolveExecutable?:
+    | ((
+        executable: string,
+        forbidden: readonly string[],
+        controls?: PathControls,
+      ) => Promise<string | null>)
+    | undefined;
   // The job's controls stop the lookup: a stopped lookup throws `PathResolutionStopped`.
   readonly modelEvidence: (
     thread: string,
@@ -100,6 +110,7 @@ export function nativeLauncher(options: {
     throw new Error('invalid-launcher-path');
   const binding: Launcher = {
     location: 'native',
+    codexHome: options.codexHome,
     resolvePath: async (path, controls = {}) => {
       checkPathControls(controls);
       return path;
@@ -131,6 +142,7 @@ export function wslLauncher(
     throw new Error('invalid-launcher-path');
   const binding: Launcher = {
     location: 'wsl',
+    codexHome: options.codexHome,
     async resolvePath(path, controls = {}) {
       checkPathControls(controls);
       if (!isPathText(path) || path.includes('\0')) throw new Error('invalid-path');
@@ -139,6 +151,8 @@ export function wslLauncher(
       if (posix.isAbsolute(path) && !windowsRoot.startsWith('\\\\')) return path;
       return wslPath(options, path, controls);
     },
+    resolveExecutable: (executable, forbidden, controls = {}) =>
+      wslCodexBinary(options, executable, forbidden, controls),
     launch: wslExecution(options, { CODEX_HOME: options.codexHome }),
     async modelEvidence(thread, controls = {}) {
       checkPathControls(controls);
@@ -204,4 +218,59 @@ export async function wslPath(
   if (!isPathText(linux) || !posix.isAbsolute(linux) || normalized(roundtrip) !== normalized(path))
     throw new Error('lossy-path');
   return linux;
+}
+
+const WSL_CODEX_BINARY_SCRIPT = [
+  'const fs=require("node:fs"),p=require("node:path").posix;',
+  'const exe=process.argv[1];if(!exe||!p.isAbsolute(exe))process.exit(0);',
+  'const norm=v=>v.length>1?v.replace(/\\/+$/u,""):v;',
+  'const within=(t,r)=>{const b=norm(r);return b==="/"||t===b||t.startsWith(b+"/");};',
+  'const forb=new Set();',
+  'for(const raw of process.argv.slice(2)){if(!p.isAbsolute(raw))continue;forb.add(norm(raw));try{forb.add(norm(fs.realpathSync(raw)));}catch{}}',
+  'const blocked=t=>[...forb].some(r=>within(t,r)||within(r,t));',
+  'const arch=process.arch==="arm64"?{pkg:"codex-linux-arm64",triples:["aarch64-unknown-linux-musl","aarch64-unknown-linux-gnu"]}:process.arch==="x64"?{pkg:"codex-linux-x64",triples:["x86_64-unknown-linux-musl","x86_64-unknown-linux-gnu"]}:null;',
+  'let real;try{real=fs.realpathSync(exe);}catch{process.exit(0);}',
+  'const list=[real];',
+  'if(arch&&real.endsWith("/bin/codex.js")){const root=p.dirname(p.dirname(real)),parent=p.dirname(root);for(const tr of arch.triples){for(const tail of ["bin/codex","codex/codex"]){list.push(p.join(root,"node_modules","@openai",arch.pkg,"vendor",tr,tail));if(p.basename(parent)==="@openai")list.push(p.join(parent,arch.pkg,"vendor",tr,tail));list.push(p.join(root,"vendor",tr,tail));}}}',
+  'for(const c of list){if(blocked(c))continue;let r;try{r=fs.realpathSync(c);}catch{continue;}if(!p.isAbsolute(r)||r==="/"||r.endsWith("/")||blocked(r))continue;let fd;try{if(!fs.lstatSync(r).isFile())continue;fd=fs.openSync(r,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW??0)|(fs.constants.O_NONBLOCK??0));if(!fs.fstatSync(fd).isFile())continue;const b=Buffer.alloc(4);if(fs.readSync(fd,b,0,4,0)===4&&b[0]===0x7f&&b[1]===0x45&&b[2]===0x4c&&b[3]===0x46){process.stdout.write(r+"\\n");process.exit(0);}}catch{}finally{if(fd!==undefined)try{fs.closeSync(fd);}catch{}}}',
+].join('\n');
+
+async function wslCodexBinary(
+  options: WslOptions,
+  executable: string,
+  forbidden: readonly string[],
+  controls: PathControls = {},
+): Promise<string | null> {
+  checkPathControls(controls);
+  if (!isPathText(executable) || !posix.isAbsolute(executable) || executable.includes('\0'))
+    return null;
+  const cleanForbidden = forbidden.filter(
+    (path) => isPathText(path) && posix.isAbsolute(path) && !path.includes('\0'),
+  );
+  const execute = wslExecution(options);
+  const result = await execute({
+    executable: options.node,
+    cwd: '/',
+    args: ['-e', WSL_CODEX_BINARY_SCRIPT, executable, ...cleanForbidden],
+    env: { PATH: '/usr/bin:/bin' },
+    input: '',
+    signal: controls.signal,
+    deadline: Math.min(Date.now() + 15_000, controls.deadline ?? Infinity),
+  });
+  if (result.aborted) throw new PathResolutionStopped('aborted');
+  if (result.expired) throw new PathResolutionStopped('deadline');
+  checkPathControls(controls);
+  if (result.code !== 0 || !result.stdout.endsWith('\n')) return null;
+  const candidate = result.stdout.slice(0, -1);
+  if (
+    !isPathText(candidate) ||
+    !posix.isAbsolute(candidate) ||
+    candidate === '/' ||
+    candidate.endsWith('/') ||
+    candidate.includes('\0') ||
+    candidate.includes('//') ||
+    candidate.split('/').some((part) => part === '.' || part === '..')
+  )
+    return null;
+  return candidate;
 }
