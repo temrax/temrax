@@ -367,10 +367,14 @@ test('a folder may hold 100,000 ignored files and not one more', async (t) => {
     await Promise.all(
       Array.from({ length: 500 }, (_, at) => writeFile(join(folder, `${first + at}.pyc`), '')),
     );
+  assert.deepEqual(await untrackedAdditions(toy, head), []);
   assert.equal(await workingTreeDifference(toy, head), null);
-  writeFileSync(join(folder, '100000.pyc'), '');
+  const last = join(folder, '100000.pyc');
+  writeFileSync(last, '');
   assert.deepEqual(await untrackedAdditions(toy, head), ['many/']);
   assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
+  rmSync(last);
+  assert.equal(await workingTreeDifference(toy, head), null);
 });
 
 test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {
