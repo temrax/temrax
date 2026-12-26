@@ -3445,7 +3445,10 @@ test(
   },
 );
 
-const realPython = process.env['TEMRAX_PYTHON'];
+const realPython =
+  process.env['TEMRAX_PYTHON'] && existsSync(process.env['TEMRAX_PYTHON'])
+    ? process.env['TEMRAX_PYTHON']
+    : undefined;
 test(
   'G32: a fresh verification imports changed code from an ignored environment',
   { skip: !realPython ? 'needs a Python installation' : false },
