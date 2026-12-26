@@ -41,7 +41,8 @@ export function passedOnSecond(retried: readonly RedStep[]): string {
 }
 
 const isMissingPhpDependencies = (problem: string) =>
-  /^Could not open input file: [^"\s]+[/\\](?:phpunit|pest|simple-phpunit)$/iu.test(problem);
+  /^Could not open input file: [^"\s]+[/\\](?:phpunit|pest|simple-phpunit)$/iu.test(problem) ||
+  /^Unable to find the `simple-phpunit` script in `[^`\r\n]+`\.\r?$/mu.test(problem);
 
 export const cures = {
   noChange:
@@ -96,8 +97,12 @@ export const cures = {
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
+  redMissingNextest:
+    'Cargo could not find nextest. Run "cargo install cargo-nextest --locked", then run Temrax again.',
+  redMissingRSpec:
+    'Bundler could not find RSpec. Run "bundle install" in the folder with the Gemfile, then run Temrax again.',
   redMissingPytest:
-    'A test command failed because Python could not find pytest in this checkout\'s environment. Install the project dependencies in this checkout or worktree (for example "uv sync", "poetry install", or activating an environment with pytest), then run Temrax again.',
+    'A test command failed because Python could not find pytest in this checkout\'s environment. Install the project dependencies in this checkout or worktree (for example "uv sync", "poetry install", or activating an environment with pytest). Check "python -m pytest --version" in that environment, then run Temrax again.',
   redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   missingCommandTool: (hasOutput: boolean) =>
     hasOutput
@@ -175,6 +180,15 @@ export function runCure(
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPytestProblem))
       )
         return cures.redMissingPytest;
+      for (const { exit, problems } of commands) {
+        if (exit === 0) continue;
+        for (const problem of problems) {
+          if (/^error: no such command: `nextest`\r?$/mu.test(problem))
+            return cures.redMissingNextest;
+          if (/^bundler: command not found: rspec\r?$/mu.test(problem))
+            return cures.redMissingRSpec;
+        }
+      }
       const hasOutput = commands.some(({ exit, output }) => exit !== 0 && output !== undefined);
       if (missingCommandTool(commands)) return cures.missingCommandTool(hasOutput);
       return hasOutput ? cures.redCommand : cures.silentCommand;
