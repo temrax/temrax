@@ -86,7 +86,12 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
 test('each stop at the base names what is wrong there, and an unknown one nothing', () => {
   for (const [stop, detail, expected] of [
     ['configuration_refused', { code: 'source_unavailable' }, /has no temrax\.config\.json/u],
-    ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)/u],
+    [
+      'configuration_refused',
+      { code: 'unsupported_version' },
+      /does not support the schemaVersion.*\(unsupported_version\)\. Upgrade Temrax/u,
+    ],
+    ['configuration_refused', { code: 'schema' }, /cannot use .* \(schema\)\. Correct it/u],
     ['checks_unsupported', {}, /does not know \(checks_unsupported\)/u],
     ['format_unknown', {}, /does not know \(format_unknown\)/u],
     ['base_unresolved', {}, /no commit with the ID/u],
@@ -97,6 +102,10 @@ test('each stop at the base names what is wrong there, and an unknown one nothin
     ],
   ] as const)
     assert.match(baseCure(stop, detail) ?? '', expected, stop);
+  assert.doesNotMatch(
+    baseCure('configuration_refused', { code: 'unsupported_version' }) ?? '',
+    /Correct it on the default branch first/u,
+  );
   assert.equal(baseCure('head_unresolved', {}), null);
 });
 

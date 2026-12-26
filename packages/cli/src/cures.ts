@@ -97,9 +97,11 @@ export const cures = {
 export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
   switch (stop) {
     case 'configuration_refused':
-      return detail['code'] === 'source_unavailable'
-        ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
-        : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
+      if (detail['code'] === 'source_unavailable')
+        return 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.';
+      if (detail['code'] === 'unsupported_version')
+        return 'This version of Temrax does not support the schemaVersion of temrax.config.json on the base commit (unsupported_version). Upgrade Temrax to the version this repository uses, or check temrax.config.json on the default branch.';
+      return `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
     case 'base_unresolved':
       return 'This repository has no commit with the ID given to --base. Fetch the base and pass its full ID.';
     case 'unsafe_git_configuration':

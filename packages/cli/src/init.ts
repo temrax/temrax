@@ -16,7 +16,12 @@ import {
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
-import { resolveConfig } from '@temrax/core/config';
+import {
+  ConfigRefusal,
+  mergeGovernanceSettings,
+  operationSettings,
+  resolveConfig,
+} from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { PresetAnswer } from './presets/types.ts';
@@ -31,6 +36,7 @@ import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
 import { ignoreChange, toolFolders, toolNotes } from './tool-folders.ts';
+import { nonExecutableWrapperNotes } from './wrapper-mode-note.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -529,11 +535,60 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
 }
 
 /**
+ * Refuses an existing `temrax.config.json` written for a newer `schemaVersion` before stack
+ * discovery runs, so colleagues on an older Temrax are told to upgrade instead of seeing
+ * `stack_unknown` or being told to edit or delete the team's configuration.
+ */
+function checkExistingConfigVersion(root: string): void {
+  const file = join(root, 'temrax.config.json');
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1) return;
+  try {
+    resolveConfig({ project: readFileSync(file, 'utf8') });
+  } catch (error) {
+    if (error instanceof ConfigRefusal && error.code === 'unsupported_version') {
+      conflict(
+        'temrax.config.json',
+        'this version of Temrax does not support its schemaVersion; upgrade Temrax to the version this repository uses instead of editing or deleting the file',
+      );
+    }
+  }
+}
+
+/**
+ * The project's configuration when it already uses the root's built-in adapter (`node` or `python`)
+ * with single-user required verification and gate (for example a `schemaVersion: 9` setup from
+ * Temrax 1.0.0). Repeat `temrax init` without `--test-command` leaves that configuration alone,
+ * matching `ownCommands`.
+ */
+function ownBuiltIn(root: string, adapter: 'node' | 'python' | null): string | null {
+  if (adapter === null) return null;
+  const file = join(root, 'temrax.config.json');
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1) return null;
+  const text = readFileSync(file, 'utf8');
+  try {
+    const config = resolveConfig({ project: text });
+    const { stack, verify } = evidenceSettings(config);
+    return stack.adapter === adapter &&
+      operationSettings(config).mode === 'single-user' &&
+      verify.effectLevel === 'required' &&
+      mergeGovernanceSettings(config).gate.effectLevel === 'required'
+      ? text
+      : null;
+  } catch (error) {
+    if (error instanceof ConfigRefusal) return null;
+    throw error;
+  }
+}
+
+/**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
  */
 async function stackSettings(host: Host, root: string, options: ParsedOptions) {
+  checkExistingConfigVersion(root);
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -565,12 +620,8 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
   const kept = ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
   const { setup, notCovered, notRun } = recognized(root, paths, adapter);
-  const file = join(root, 'temrax.config.json');
-  const isSetUp =
-    adapter !== null &&
-    lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
-    lines(readFileSync(file, 'utf8')) === lines(standard.settings);
-  if (setup && !isSetUp) {
+  const keptBuiltIn = ownBuiltIn(root, adapter);
+  if (setup && keptBuiltIn === null) {
     return {
       ...withCommands(setup),
       profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
@@ -580,6 +631,8 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
       files,
     };
   }
+  if (keptBuiltIn !== null)
+    return { ...standard, settings: keptBuiltIn, notCovered, notRun, files };
   if (committed && own === 'unknown') throw unknownProject(paths);
   return { ...standard, notCovered, notRun, files };
 }
@@ -852,6 +905,7 @@ export async function init(argv: readonly string[], host: Host) {
       : []),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
+    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
