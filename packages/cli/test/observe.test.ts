@@ -472,9 +472,16 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     );
     assert.equal(last(world).refusal, code, JSON.stringify(config));
     if (code === 'config_refused') {
+      const isUnsupportedVersion =
+        typeof config === 'object' &&
+        config !== null &&
+        'schemaVersion' in config &&
+        config.schemaVersion === 11;
       assert.match(
         String(last(world).message),
-        /^Could not read temrax\.config\.json from --config-dir \([^)]+\)\. Check the file syntax and settings, or omit --config-dir to use the default branch\.$/u,
+        isUnsupportedVersion
+          ? /^Could not read temrax\.config\.json from --config-dir: unsupported_version(?: \([^)]+\))?\. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir\.$/u
+          : /^Could not read temrax\.config\.json from --config-dir \([^)]+\)\. Check the file syntax and settings, or omit --config-dir to use the default branch\.$/u,
       );
     }
     assert.ok(!existsSync(join(project.repository, '.temrax')));

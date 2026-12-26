@@ -633,14 +633,21 @@ async function observeSettings(
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
       const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
+      const layer = error.layer ? ` (${error.layer})` : '';
+      const fromDir = base.configDir !== null;
+      const target = options.value('--main') === undefined ? 'the default branch' : base.main;
       const message =
-        base.configDir !== null
-          ? error.code === 'source_unavailable'
-            ? `Could not find temrax.config.json in --config-dir (${detail}). Check the folder path, or omit --config-dir to use the default branch.`
-            : `Could not read temrax.config.json from --config-dir (${detail}). Check the file syntax and settings, or omit --config-dir to use the default branch.`
-          : error.code === 'source_unavailable'
-            ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
-            : `Could not read temrax.config.json on the default branch (${detail}). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.`;
+        error.code === 'unsupported_version'
+          ? fromDir
+            ? `Could not read temrax.config.json from --config-dir: ${error.code}${layer}. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir.`
+            : `Could not read temrax.config.json on ${target}: ${error.code}${layer}. Upgrade Temrax to the version this repository uses, or check temrax.config.json on ${target}.`
+          : fromDir
+            ? error.code === 'source_unavailable'
+              ? `Could not find temrax.config.json in --config-dir (${detail}). Check the folder path, or omit --config-dir to use the default branch.`
+              : `Could not read temrax.config.json from --config-dir (${detail}). Check the file syntax and settings, or omit --config-dir to use the default branch.`
+            : error.code === 'source_unavailable'
+              ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
+              : `Could not read temrax.config.json on the default branch (${detail}). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.`;
       throw new Refusal('config_refused', message);
     }
     throw error;

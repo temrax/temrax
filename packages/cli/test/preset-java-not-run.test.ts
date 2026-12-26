@@ -23,6 +23,96 @@ const child = (inside = '', relative = '') =>
 const root = (inside = '') => `<project><artifactId>root</artifactId>${inside}</project>`;
 const unit = { 'api/pom.xml': child(), 'api/src/test/java/InvoiceTest.java': it };
 
+const build = (plugins: string) => `<build><plugins>${plugins}</plugins></build>`;
+const failsafe = (goals: string, settings = '') =>
+  plugin(
+    'failsafe',
+    `<executions><execution><goals>${goals}</goals>${settings}</execution></executions>`,
+  );
+const verify = '<goal>integration-test</goal><goal>verify</goal>';
+
+test('Maven names integration classes without a matching execution', () => {
+  const tests = {
+    'src/test/java/CartTest.java': it,
+    'src/test/java/shop/CartIT.java': `package shop; class CartIT { ${it} }`,
+  };
+  const files = (xml: string) => ({ 'pom.xml': root(xml), ...tests });
+  const active = build(failsafe(verify));
+  const commands = answerOf({ 'pom.xml': root(), 'src/test/java/CartTest.java': it }).commands;
+  assert.deepEqual(notRun(files(active)), []);
+  assert.deepEqual(answerOf(files(active)).commands, commands);
+  const activation = '<activation><activeByDefault>true</activeByDefault></activation>';
+  assert.deepEqual(
+    notRun(files(`<profiles><profile>${activation}${active}</profile></profiles>`)),
+    [],
+  );
+  for (const xml of [
+    '',
+    build(plugin('failsafe', '')),
+    build(failsafe('<goal>verify</goal>')),
+    build(failsafe(verify, '<phase>install</phase>')),
+    build(failsafe(verify, config('<includes><include>**/OtherIT.java</include></includes>'))),
+    build(failsafe(verify, config('<excludes><exclude>**/CartIT.java</exclude></excludes>'))),
+    `<!-- ${active} -->`,
+    `<profiles><profile>${active}</profile></profiles>`,
+    `<build><pluginManagement><plugins>${failsafe(verify)}</plugins></pluginManagement></build>`,
+  ]) {
+    const missing = notRun(files(xml));
+    assert.equal(missing.length, 1, xml);
+    assert.deepEqual(missing[0]!.slice(0, 2), ['.', 'pom.xml']);
+    assert.match(missing[0]![2]!, /CartIT.*Failsafe/u);
+    assert.deepEqual(answerOf(files(xml)).commands, commands);
+  }
+  const include = config(
+    '<includes><include>**/*IT.java</include><include>**/*Test.java</include></includes>',
+  );
+  assert.deepEqual(notRun(files(build(plugin('surefire', include)))), []);
+  assert.deepEqual(
+    notRun({ ...files(''), 'src/test/java/shop/CartIT.java': '// class CartIT { @Test }' }),
+    [],
+  );
+});
+
+test('Maven accepts integration tests alone and requires their reports', () => {
+  const tests = {
+    'api/pom.xml': child(),
+    'api/src/test/java/ITCart.java': `class ITCart { ${it} }`,
+    'api/src/test/kotlin/OrderITCase.kt': 'class OrderITCase { @Test fun works() {} }',
+  };
+  const files = (xml: string) => ({
+    'pom.xml': root('<modules><module>api</module></modules>' + build(xml)),
+    ...tests,
+  });
+  const active = files(failsafe(verify, '<phase>verify</phase>'));
+  const answer = answerOf(active);
+  assert.equal(answer.commands.length, 1);
+  assert.deepEqual(notRun(active), []);
+  const command = answer.commands[0]!;
+  assert.equal(command.tool, 'mvn');
+  assert.deepEqual(command.args, answerOf({ ...active, ...unit }).commands[0]!.args);
+  assert.ok(command.reports !== 'stdout');
+  assert.ok(
+    command.reports.some(
+      ({ files, optional }) => files.includes('/failsafe-reports/') && !optional,
+    ),
+  );
+  assert.ok(
+    !command.reports.some(
+      ({ files, optional }) => files.includes('/surefire-reports/') && !optional,
+    ),
+  );
+  for (const xml of [
+    '',
+    plugin('failsafe', ''),
+    failsafe(verify, '<inherited>false</inherited>'),
+    failsafe(verify, '<phase>${unknown}</phase>'),
+    failsafe(verify, config('<skipITs>true</skipITs>')),
+  ]) {
+    assert.deepEqual(answerOf(files(xml)).commands, []);
+    assert.ok(notRun(files(xml)).length > 0);
+  }
+});
+
 test('Maven: end-to-end tests behind a property of their own are named', () => {
   // The build of a real project with ten such tests, reduced to what decides.
   const e2e = (value: string) => ({
@@ -157,6 +247,55 @@ const gradle = {
   'api/src/test/java/InvoiceTest.java': it,
 };
 
+test('Gradle names excluded JUnit tags only in the affected tests', () => {
+  const sources = {
+    'settings.gradle': "include 'api'",
+    'build.gradle': '',
+    'api/src/test/java/InvoiceTest.java': it,
+    'api/src/test/kotlin/CartTest.kt':
+      '@Tag("integration") class CartTest { @Test fun works() {} }',
+    'api/src/test/java/OtherTest.java': `/* @Tag("slow") */ class OtherTest { ${it} }`,
+  };
+  const exclusion = 'tasks.test { useJUnitPlatform { excludeTags("slow", "integration") } }';
+  const kotlin = { ...sources, 'api/build.gradle.kts': exclusion };
+  const missing = notRun(kotlin);
+  assert.equal(missing.length, 1);
+  assert.deepEqual(missing[0]!.slice(0, 2), ['api', 'api/build.gradle.kts']);
+  assert.match(missing[0]![2]!, /integration.*excludeTags/u);
+  assert.deepEqual(answerOf(kotlin).commands, answerOf(sources).commands);
+  const groovy = "test { useJUnitPlatform { excludeTags 'integration' } }";
+  const shared = {
+    ...gradle,
+    'api/src/test/java/InvoiceTest.java': `class InvoiceTest { @org.junit.jupiter.api.Tag("integration") ${it} }`,
+    'build.gradle': `subprojects { ${groovy} }`,
+  };
+  assert.deepEqual(
+    notRun(shared).map(([folder, file]) => [folder, file]),
+    [['api', 'build.gradle']],
+  );
+  for (const text of [
+    exclusion.replace('integration', 'fast'),
+    exclusion.replace('excludeTags', 'includeTags'),
+    exclusion.replace('tasks.test', 'tasks.integrationTest'),
+    `plugins { java } // ${exclusion}`,
+  ])
+    assert.deepEqual(notRun({ ...sources, 'api/build.gradle': text }), []);
+  assert.deepEqual(notRun({ ...sources, 'build.gradle': groovy }), []);
+  const all = exclusion.replace('tasks.test', 'tasks.withType<Test>().configureEach');
+  assert.deepEqual(notRun({ ...sources, 'api/build.gradle.kts': all }), missing);
+  const extra = `${exclusion}\ntasks.register<Test>("slowTest") { useJUnitPlatform { includeTags("integration") } }`;
+  assert.deepEqual(notRun({ ...sources, 'api/build.gradle.kts': extra }), missing);
+  assert.deepEqual(
+    notRun({ ...sources, 'api/build.gradle.kts': extra + '\ncheck.dependsOn("slowTest")' }),
+    [],
+  );
+  const dynamic = exclusion.replace('"slow", "integration"', 'excluded');
+  assert.match(
+    notRun({ ...sources, 'api/build.gradle.kts': dynamic })[0]![2]!,
+    /check excludeTags/u,
+  );
+});
+
 test('Gradle: the tests of an included build are named, those of a module are not', () => {
   const tests = { 'codegen/src/functionalTest/java/PluginTest.java': it };
   const wired = (text: string, build = '') =>
@@ -247,4 +386,40 @@ test('Gradle: a further test folder is named until the build adds it to check', 
     assert.deepEqual(named(files), [], JSON.stringify(files));
   const helpers = { 'api/src/testFixtures/java/FakeTest.java': it };
   assert.deepEqual(notRun({ ...gradle, ...helpers }), []);
+});
+
+test('Maven reports the unit class missed by an integration-only Surefire selection', () => {
+  const missing = (more: string) =>
+    notRun({
+      'pom.xml': root(
+        build(
+          plugin(
+            'surefire',
+            config('<includes><include>**/*IT.java</include>' + more + '</includes>'),
+          ),
+        ),
+      ),
+      'src/test/java/shop/CartTest.java': 'package shop; class CartTest { @Test void works() {} }',
+      'src/test/java/shop/CartIT.java': 'package shop; class CartIT { @Test void works() {} }',
+    });
+  assert.deepEqual(missing('<include>**/*Test.java</include>'), []);
+  assert.match(missing('')[0]?.[2] ?? '', /CartTest.*Surefire/u);
+});
+
+test('A wired Gradle task must select both the tag and its class', () => {
+  const missing = (excluded: string) =>
+    notRun({
+      'settings.gradle': '',
+      'src/test/java/shop/CartTest.java':
+        'package shop; @Tag("integration") class CartTest { @Test void works() {} }',
+      'build.gradle.kts': [
+        'tasks.test { useJUnitPlatform { excludeTags("integration") } }',
+        'tasks.register<Test>("slowTest") { useJUnitPlatform { includeTags("integration") }; exclude("' +
+          excluded +
+          '") }',
+        'check.dependsOn("slowTest")',
+      ].join('\n'),
+    });
+  assert.deepEqual(missing('**/OtherTest.class'), []);
+  assert.match(missing('**/CartTest.class')[0]?.[2] ?? '', /integration.*excludeTags/u);
 });

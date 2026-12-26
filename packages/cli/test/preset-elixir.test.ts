@@ -78,6 +78,10 @@ test('standalone Elixir repository stops in init with notRun reason', async (t) 
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /mix\.exs.*junit_formatter/u);
+  assert.match(answer.message, /mix deps\.get.*mix\.lock.*temrax init/u);
+  assert.doesNotMatch(answer.message, /\.\.$/u);
+  assert.doesNotMatch(answer.message, /but no test|Add a test/u);
+  assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
 });
 
 test('mixed repository: Node root beside an Elixir subfolder configures Node and names Elixir in notRun', async (t) => {

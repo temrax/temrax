@@ -645,7 +645,7 @@ function withoutCTest(project: PresetProject, paths: readonly string[]): PresetA
   const code = paths.find((path) => testCode.test(path));
   if (code === undefined) return nothingToTest;
   return paths.includes('CMakeLists.txt')
-    ? `Found test code such as ${code}, but no test is registered with CTest. Register it with add_test or gtest_discover_tests. Or name another test command with --test-command and its reports with --test-reports.`
+    ? `Found test code such as ${code}, but no test is registered with CTest. Find the test executable target in add_executable. Enable testing with include(CTest) in the top-level CMakeLists.txt. For a target named checks, put add_test(NAME checks COMMAND checks) after its definition, or use gtest_discover_tests for GoogleTest. Then run temrax init again. Or name another test command with --test-command and its reports with --test-reports.`
     : `Found test code such as ${code}, but no meson.build registers a test. ${NAME_IT}`;
 }
 

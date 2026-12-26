@@ -1,6 +1,6 @@
 // Why the adapter of a language finds no tests to plan, for the user: the protocol answers only
 // `unavailable`. It reads the files as the adapter reads them and decides nothing.
-import { checkSteps, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
+import { checkSteps, projectLockfile, projectWorkspaces, type CheckKind } from '@temrax/stack-node';
 import { cures } from './cures.ts';
 import { languageRunners, type LanguageStack } from './stacks.ts';
 
@@ -36,5 +36,18 @@ export function checkProblem(root: string, required: readonly CheckKind[]) {
   const answer = checkSteps({ root, required, workspaces: projectWorkspaces(root) });
   if (answer.outcome !== 'refused') return null;
   const { reason, target } = answer;
+  if (reason === 'launcher_unknown') {
+    const lock = projectLockfile(root);
+    if (lock.outcome === 'unknown' && lock.gap === 'mixed_lockfiles') {
+      const files =
+        lock.file === 'npm-shrinkwrap.json'
+          ? 'package-lock.json and npm-shrinkwrap.json'
+          : 'package-lock.json and pnpm-lock.yaml or pnpm-workspace.yaml';
+      return {
+        checks: { reason, target },
+        hint: `Node verification cannot choose between ${files} (launcher_unknown). Remove the obsolete package manager files, commit the change and run temrax init again.`,
+      };
+    }
+  }
   return { checks: { reason, target }, hint: cures.checksUnread(reason, target) };
 }

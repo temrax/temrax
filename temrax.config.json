@@ -492,7 +492,7 @@
         ]
       }
     ],
-    "rounds": 12,
+    "rounds": 20,
     "shortCheck": true,
     "fixLevels": ["blocker", "major"]
   },

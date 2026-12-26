@@ -110,8 +110,14 @@ export function inFolder(text: string, folder: string): string {
       at++;
       continue;
     }
-    if (!options.some(({ name }) => name === '--test-folder'))
-      options.push({ name: '--test-folder', value: '.' });
+    if (!options.some(({ name }) => name === '--test-folder')) {
+      // Keep the folder with the last stdout report, before the shared environment.
+      const last = options.findLastIndex(({ name }) => name !== '--test-environment');
+      const report = options[last];
+      const atFolder =
+        report?.name === '--test-reports' && report.value === 'stdout' ? last + 1 : options.length;
+      options.splice(atFolder, 0, { name: '--test-folder', value: '.' });
+    }
     const typed: PrintedOption[] = [];
     for (const option of options) {
       if (option.name !== '--test-folder') {

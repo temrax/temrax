@@ -7,7 +7,7 @@ import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
-import { gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
+import { excludedTagTests, gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
@@ -193,9 +193,11 @@ function testsOf(project: PresetProject, tool: BuildTool) {
           unitModules,
           settings.excludedModules,
         )
-      : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[] };
+      : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[], excludedTags: [] };
+    const tagged =
+      reportCheck.kind === 'ok' ? excludedTagTests(project, reportCheck.excludedTags) : [];
     return {
-      notRun: distinctNotRun([...buildNotRun, ...settings.notRun]),
+      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged]),
       excludedModules: settings.excludedModules,
       gradleSplits:
         reportCheck.kind === 'ok' ? reportCheck.splits : ([] as readonly GradleSplitTask[]),
@@ -301,9 +303,8 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     customTestDirs: analysis.customTestDirs,
     customKotlinDirs: analysis.customKotlinDirs,
     refusal: null as string | null,
-    runs:
-      (found || analysis.customTestDirs.length > 0) &&
-      (analysis.runs || analysis.notRun.length === 0),
+    failsafeOnly: analysis.failsafeOnly,
+    runs: analysis.runs || (found && analysis.notRun.length === 0),
   };
 }
 
@@ -484,6 +485,7 @@ export function commands(project: PresetProject): PresetAnswer {
     notRun,
     excludedModules,
     gradleSplits = [],
+    failsafeOnly,
     optionalProfileModules,
     customTestDirs,
     customKotlinDirs,
@@ -495,7 +497,12 @@ export function commands(project: PresetProject): PresetAnswer {
   if (!runs) return { commands: [], environment: [], ...left };
   const wrapper = scriptOf(tool, project.paths) && wrapperOf(tool, project.paths);
   let reports: readonly ReportPlace[] = tool.reports;
-  if (tool === gradle && excludedModules.length > 0) {
+  if (failsafeOnly) {
+    reports = [
+      { files: maven.reports[1].files },
+      { files: maven.reports[0].files, optional: true },
+    ];
+  } else if (tool === gradle && excludedModules.length > 0) {
     reports = [
       { ...gradle.reports[0], modules: [...gradle.reports[0].modules, ...excludedModules] },
       gradle.reports[1],
