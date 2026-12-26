@@ -7,6 +7,7 @@ import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.t
 import {
   isWithin,
   outermostProjects,
+  projectUsesSwift,
   requiredExternalVariables,
   standaloneFolders,
   testsPerFolder,
@@ -451,7 +452,8 @@ function chooseBuild(
   own: readonly CMakeFile[],
   registered: readonly CMakeFile[],
 ): { readonly build: TestBuild; readonly notRun: readonly NotRun[] } | string {
-  const presets = readPresets(read, COMMON_GENERATOR);
+  const generator = projectUsesSwift(read('CMakeLists.txt') ?? '') ? 'Ninja' : COMMON_GENERATOR;
+  const presets = readPresets(read, generator);
   if (typeof presets === 'string')
     return `Temrax cannot read ${presets} of the CMake presets among the tracked files. ${NAME_IT}`;
   const { usable, misnamed, untested, needToolchain } = presets;
@@ -489,7 +491,7 @@ function chooseBuild(
   }
   const { deciding, other, notRun } = testOptions(own, registered);
   const on = (names: readonly string[]) => commonBuild(...names.map((name) => `-D${name}=ON`));
-  const build = on(deciding);
+  const build = { ...on(deciding), generator };
   if (other.length > 0)
     return (
       `These options are off, and tests may depend on them: ${other.join(', ')}. ` +

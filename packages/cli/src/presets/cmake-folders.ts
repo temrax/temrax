@@ -123,6 +123,19 @@ function parseCalls(text: string): readonly ParsedCall[] {
   return calls;
 }
 
+/** Unix Makefiles cannot configure a Swift project. The first argument is the project name. */
+export function projectUsesSwift(text: string): boolean {
+  const project = parseCalls(text).find(({ name }) => name === 'project');
+  if (!project) return false;
+  const args = project.words.slice(1).map(stripQuotes);
+  const languages = args.indexOf('LANGUAGES');
+  for (const arg of args.slice(languages + 1)) {
+    if (/^(?:VERSION|DESCRIPTION|HOMEPAGE_URL|COMPAT_VERSION|SPDX_LICENSE)$/u.test(arg)) break;
+    if (arg.split(';').includes('Swift')) return true;
+  }
+  return false;
+}
+
 /**
  * External path variables that a CMake project unconditionally expects from a caller (for example
  * `-DFOO_DIR=...` prepared by Gradle or another outer build) and never defines itself. Only scans
