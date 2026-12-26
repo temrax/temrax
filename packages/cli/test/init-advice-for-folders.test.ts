@@ -1,7 +1,7 @@
 // What `temrax init` says to somebody who has to do the next step: the printed example works as it is typed
 // in the root, and a file that Git would leave out of the setup commit is named. Every project is invented.
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
@@ -67,12 +67,33 @@ test('an example for a project in a folder works as it is printed, typed in the 
   // Without an example the folder is named, and a suite that is left out says where it runs.
   const own = await project(t, node({ test: './run.sh jest' }, 'jest')).init();
   assert.match(own.answer.message, /Add --test-folder with "web"/u);
-  const left = await project(t, {
+  const goFiles = {
     'svc/go.mod': 'module example.org/x\n',
     'svc/x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
     'svc/test/e2e/y_test.go': 'package e2e\n\nimport "testing"\n\nfunc TestY(t *testing.T) {}\n',
-  }).init();
+  };
+  const left = await project(t, goFiles).init();
   assert.match(JSON.stringify(left.answer.notRun), /--test-reports stdout --test-folder svc/u);
+  const printed = left.answer.notRun[0].reason.split('`')[1];
+  const fresh = project(t, goFiles);
+  const configured = await fresh.init(...commandWords(printed)!);
+  assert.equal(configured.exit, EXIT.passed, JSON.stringify(configured.answer));
+  assert.deepEqual(
+    fresh.commands().map(({ cwd, args }) => [cwd, args?.at(-1)]),
+    [
+      ['svc', './test/e2e/...'],
+      ['svc', '.'],
+    ],
+  );
+  const saved = JSON.parse(readFileSync(join(fresh.folder, 'temrax.config.json'), 'utf8'));
+  assert.deepEqual(saved.evidence.stack.environment, [
+    'GOPATH',
+    'GOMODCACHE',
+    'GOCACHE',
+    'GOPRIVATE',
+    'XDG_CACHE_HOME',
+    'APPDATA',
+  ]);
 });
 
 test('a folder that an example names already counts from the project, whatever its place', () => {
