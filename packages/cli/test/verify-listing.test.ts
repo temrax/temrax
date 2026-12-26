@@ -3,7 +3,7 @@
 // commit says nothing. The project, its runner and its reports are invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -39,6 +39,7 @@ const write = (file: string, text: string) => `writeFileSync('${file}', ${JSON.s
 
 const helper = write('src/helper.mjs', 'export const price = 1;\n');
 const own = '.gitignore\n';
+const unlinked = `rmSync('src/.gitignore');${write('src/.gitignore', HIDING)}`;
 // What the test file does while it is listed or run, the ignore file that is there before, and the stop.
 for (const [what, when, code, before, expected] of [
   ['adds one that hides a file', 'list', write('src/.gitignore', HIDING) + helper, null, 'list'],
@@ -54,16 +55,23 @@ for (const [what, when, code, before, expected] of [
     null,
   ],
   ['writes nothing', 'never', '', own, null],
+  // Git reads no rules through a link, so the file with the same bytes hides what the link did not.
+  ['puts a file in place of a link to its bytes', 'list', unlinked + helper, 'link', 'list'],
+  ['leaves the link and adds a file', 'list', helper, 'link', 'dirty_tree'],
   ['adds a file alone', 'list', helper, null, 'dirty_tree'],
   ['adds one that everybody sees', 'list', write('src/.gitignore', 'x\n'), null, 'dirty_tree'],
   ['adds one only as a step', 'run', write('src/.gitignore', HIDING) + helper, null, 'stale_plan'],
 ] as const)
   test(`listing and ignore files: a test file ${what}`, async (t) => {
+    if (before === 'link' && process.platform === 'win32')
+      return t.skip('a link to a file needs a right of its own there');
     const w = verifyWorld(
       t,
       { schemaVersion: 7, evidence: { verify: { effectLevel: 'required' } } },
       {
-        '.gitignore': 'node_modules/\nout/\n',
+        // The commit ignores the link itself, or its presence would be a change.
+        '.gitignore': `node_modules/\nout/\n${before === 'link' ? 'src/.gitignore\n' : ''}`,
+        'src/rules.txt': HIDING,
         'package.json': JSON.stringify({ private: true, devDependencies: { vitest: '5.1.2' } }),
         'src/view.test.mjs': `import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 mkdirSync('out', { recursive: true });
@@ -85,7 +93,8 @@ if (process.env.MODE === '${when}') { ${code} }
     const author = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
     git(...author, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy folder');
     const ignoring = join(w.repository, 'src/.gitignore');
-    if (before !== null) writeFileSync(ignoring, before);
+    if (before === 'link') symlinkSync('rules.txt', ignoring);
+    else if (before !== null) writeFileSync(ignoring, before);
     const command = ['verify', 'run', '--repository', w.repository, '--base', w.base];
     const exit = await run([...command, '--git', gitPath()], w.host);
     const { reason, hint } = w.line();

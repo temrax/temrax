@@ -631,6 +631,35 @@ test('an untracked ignore file that was there stays as it was, also as the decla
   }
 });
 
+test('a step that puts an ignore file in place of a link to its bytes changes the tree', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const rules = '.gitignore\nplanted.test.ts\n';
+  for (const [replaces, expected] of [
+    [true, 'tree_changed'],
+    [false, 'passed'],
+  ] as const) {
+    // The commit ignores the link itself, or its presence would be a change.
+    const baseFiles = { '.gitignore': 'toy/.gitignore\n', 'toy/rules.txt': rules };
+    const world = await executionWorld(t, { baseFiles });
+    const { toy } = world.world;
+    const link = join(toy.repository, 'toy/.gitignore');
+    symlinkSync('rules.txt', link);
+    const build = ends(0, undefined, () => {
+      if (!replaces) return;
+      rmSync(link);
+      // Git reads no rules through a link. From now on they hide the second file.
+      toy.write({ 'toy/.gitignore': rules, 'toy/planted.test.ts': 'planted\n' });
+    });
+    const run = executed(await executePlan(world.input({ ...allGreen, build })));
+    if (expected === 'passed') assert.equal(run.verdict, 'passed');
+    else {
+      const step = result(run, world, 'build');
+      assert.ok(step.outcome === 'blocked' && step.reason === expected);
+    }
+  }
+});
+
 test("a new folder that the tree's own rules ignore whole may hold an ignore file of its own", async (t) => {
   // As a test runner's cache folder with its own ignore file, in a folder the tree ignores.
   const world = await executionWorld(t);

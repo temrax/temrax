@@ -63,7 +63,8 @@ commit holds, in the root or beside tracked files, was added, changed or taken a
 the first and the end of the last listing: a runner loads the test files to list them, and such a file
 could hide what one of them wrote. What `git status` shows is `dirty_tree` as before. Two listings of
 which the second undoes the first are not noticed, nor is one that takes the ignore file out of a folder
-of its own. The checkout then holds the commit, at most with an empty folder, and the tests run on it.
+of its own. The checkout then holds the commit, at most with an empty folder and with what an ignore file
+that was there before the run hides, also when that came later, and the tests run on it.
 
 **State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
 `verify/journal/<store key>` (one journal folder per approval store: the repository's common Git

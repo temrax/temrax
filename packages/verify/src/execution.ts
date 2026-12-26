@@ -398,11 +398,15 @@ function ignoringFolders(checkout: string, entry: string): string[] | null {
   }
 }
 
-/** The digest of an untracked ignore file, `null` for any other entry and for one that cannot be read. */
+/**
+ * The digest of an untracked ignore file, `null` for any other entry and for one that cannot be read. Git
+ * reads no rules through a link, so a link answers as one and never as the file it leads to.
+ */
 function ignoreFileDigest(checkout: string, entry: string): string | null {
   if (entry.endsWith('/') || !isIgnoreFile(entry)) return null;
   try {
-    return sha256(readFileSync(local(checkout, entry)));
+    const path = local(checkout, entry);
+    return lstatSync(path).isSymbolicLink() ? 'link' : sha256(readFileSync(path));
   } catch {
     return null;
   }
@@ -414,7 +418,8 @@ function ignoreFileDigest(checkout: string, entry: string): string | null {
  * ignores as a whole. A folder with one of its own counts as a change by itself (`contentsOf` in
  * `git.ts`), so it is not read here. The planning compares once before the first and once after the last
  * listing. When a listing takes the ignore file out of a folder of its own, or a second one undoes what
- * the first did, the two texts are equal: what is left is the commit, at most with an empty folder.
+ * the first did, the two texts are equal: what is left is the commit, at most with an empty folder and
+ * with what an ignore file that was there before hides, also when that came later.
  */
 export async function hidingIgnoreFiles(checkout: GitRepository, commit: string): Promise<string> {
   const index = commitIndex(checkout, commit);
