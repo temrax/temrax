@@ -286,6 +286,12 @@ temrax init --test-command "mvn --batch-mode verify" \
   --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
 
+After setup, the terminal and the JSON result show the first 20 entries across `notCovered` and
+`notRun`, in that order. When more remain, `omitted` gives their count. Use `temrax init --json`
+to get both lists in full on stdout without terminal notes. You can repeat this on the same
+checkout while its configuration still matches the preset. Explicit test commands keep their own
+configuration.
+
 Repeat both options in pairs for several commands. Three more are optional:
 
 - `--test-folder`: the folder a command runs in, once for all commands or once for each

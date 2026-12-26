@@ -778,7 +778,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
     return { dir, client, lines, shown };
   };
 
-  // 1. Unrelated dirty + untracked files: proceed and warn in one sentence.
+  // 1. Unrelated dirty + untracked files: proceed and explain what verification needs.
   {
     const { dir, client, lines, shown } = makeRepo('unrelated-dirty');
     writeFileSync(join(dir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
@@ -791,6 +791,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
       answer.note,
       /^Other uncommitted changes are in this folder; commit only these setup files:/u,
     );
+    assert.match(answer.note, /Before verification,.*git status.*\.gitignore/u);
     assert.ok(shown.join('\n').includes(answer.note));
     // Second run with unrelated edits still present: already set up, no refusal, no files touched.
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
