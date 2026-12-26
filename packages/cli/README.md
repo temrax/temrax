@@ -432,8 +432,11 @@ looked up on the search path and no place comes from the environment: `--git` as
 platform's usual place. On Windows that is the real program below `C:\Program Files\Git`,
 `ucrt64\bin\git.exe` (Git for Windows 2.56 and later) or `mingw64\bin\git.exe` (earlier), else the
 launcher `cmd\git.exe`, which starts the real one as a child and so costs a second process per
-call; elsewhere it is `/usr/bin/git`. With none of them present
-the command refuses and asks for `--git`.
+call; elsewhere it is `/usr/bin/git`. After that folder come the two in the user's account where
+Git lands without administrator rights, with the same three files in each:
+`AppData\Local\Programs\Git` (Git for Windows) and `scoop\apps\git\current` (Scoop). The
+account folder is the one Windows names, not a variable. With none of them present the command
+refuses and names the places; `init` and `deliver` take no `--git`.
 
 ### Subscription work
 

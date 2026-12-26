@@ -16,7 +16,7 @@ import {
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { installedGit, usualGitPlaces } from '../src/git-program.ts';
+import { accountGitPlaces, installedGit, usualGitPlaces } from '../src/git-program.ts';
 import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 
 const GIT_SOURCE = new URL('../src/git.ts', import.meta.url).href;
@@ -41,6 +41,40 @@ test('the installed Git is the first usual place that exists, and no other place
       '/usr/bin/git',
     );
   }
+});
+
+test('a Git in the account is found after the usual places, on Windows alone', () => {
+  const account = () => 'X:\\people\\dev';
+  const places = accountGitPlaces('win32', account);
+  assert.deepEqual(
+    places.map((place) => place.replace('X:\\people\\dev\\', '')),
+    [
+      'AppData\\Local\\Programs\\Git\\ucrt64\\bin\\git.exe',
+      'AppData\\Local\\Programs\\Git\\mingw64\\bin\\git.exe',
+      'AppData\\Local\\Programs\\Git\\cmd\\git.exe',
+      'scoop\\apps\\git\\current\\ucrt64\\bin\\git.exe',
+      'scoop\\apps\\git\\current\\mingw64\\bin\\git.exe',
+      'scoop\\apps\\git\\current\\cmd\\git.exe',
+    ],
+  );
+  const [usual] = usualGitPlaces('win32');
+  const own = places[2]!;
+  assert.equal(
+    installedGit('win32', (place) => place === own, account),
+    own,
+  );
+  assert.equal(
+    installedGit('win32', (place) => [usual, own].includes(place), account),
+    usual,
+  );
+  // A folder that is no path on a drive, or none at all, gives no place; neither does another system.
+  for (const folder of ['\\\\server\\home\\dev', 'dev', '', undefined])
+    assert.deepEqual(
+      accountGitPlaces('win32', () => folder),
+      [],
+    );
+  for (const platform of ['linux', 'darwin'] as const)
+    assert.deepEqual(accountGitPlaces(platform, account), []);
 });
 
 test(
