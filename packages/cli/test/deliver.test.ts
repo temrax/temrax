@@ -731,13 +731,19 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     'git@github.com:' + NAME + '.git',
   ]);
 
-  // 7. Non-GitHub origin (must not echo URL)
-  git(world.work, ['remote', 'set-url', 'origin', 'https://token@gitlab.example.com/org/repo.git']);
+  // 7. Non-GitHub origin (must not echo URL, credentials, or host path)
+  git(world.work, [
+    'remote',
+    'set-url',
+    'origin',
+    'https://secret-user:secret-pass@gitlab.example.com/org/repo.git',
+  ]);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
     assert.match(msg, /not a GitHub repository.*temrax verify run/u);
-    assert.doesNotMatch(msg, /gitlab\.example\.com|token/u);
+    assert.doesNotMatch(msg, /gitlab\.example\.com|secret-user|secret-pass/u);
+    assert.equal(msg.includes(world.work), false);
     return true;
   });
 

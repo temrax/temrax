@@ -250,6 +250,10 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
   assert.equal(primary.failure, 'rate_limit');
   assert.equal(primary.retryAfter, '2026-12-25T13:00:00Z');
   assert.equal(new TextDecoder().decode(primary.stdout).includes('CANARY-SECRET'), false);
+  assert.equal(new TextDecoder().decode(primary.stdout).includes('CANARY-STDERR'), false);
+  assert.equal(JSON.stringify(primary).includes('CANARY-SECRET'), false);
+  assert.equal(JSON.stringify(primary).includes('CANARY-STDERR'), false);
+  assert.equal('stderr' in primary, false);
 
   // GraphQL HTTP 200 exit 0 with RATE_LIMITED + --include headers.
   const gql = await runMode('graphql200').run(['api', 'graphql', '--include'], null, 256);
@@ -263,6 +267,9 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
   assert.equal(noisy.failure, 'rate_limit');
   assert.equal(noisy.retryAfter, '2026-12-25T13:00:00Z');
   assert.equal(new TextDecoder().decode(noisy.stdout).includes('CANARY-SECRET'), false);
+  assert.equal(new TextDecoder().decode(noisy.stdout).includes('CANARY-STDERR'), false);
+  assert.equal(JSON.stringify(noisy).includes('CANARY-SECRET'), false);
+  assert.equal(JSON.stringify(noisy).includes('CANARY-STDERR'), false);
   assert.equal('stderr' in noisy, false);
 
   // Refusals: oversized headers or oversized body settle as no answer (exit: null).

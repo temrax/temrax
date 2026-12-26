@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -184,33 +185,69 @@ test('G6: an interrupted partial removal without a maker note preserves age so t
   const parent = parentOf(t);
   const now = Date.now();
   const folder = join(parent, 'merge-held02');
-  mkdirSync(join(folder, 'src'), { recursive: true });
+  mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, '.git'), 'gitdir: /invented/repository/worktrees/merge-held02\n');
-  writeFileSync(join(folder, 'a.txt'), 'removed before held subfolder\n');
-  writeFileSync(join(folder, 'src', 'b.txt'), 'held open\n');
   const old = new Date(Math.floor((now - DEAD_AFTER_MS - MINUTE) / 1000) * 1000);
-  utimesSync(folder, old, old);
-  const before = statSync(folder);
+  let removedEntry: string;
 
-  const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-    cwd: join(folder, 'src'),
-    stdio: 'ignore',
-  });
-  await once(inside, 'spawn');
-  try {
-    removeDeadCheckouts(parent, null, now);
-  } finally {
-    inside.kill();
-    await once(inside, 'exit');
+  if (process.platform === 'win32') {
+    mkdirSync(join(folder, 'src'), { recursive: true });
+    removedEntry = join(folder, 'a.txt');
+    writeFileSync(removedEntry, 'removed before held subfolder\n');
+    writeFileSync(join(folder, 'src', 'b.txt'), 'held open\n');
+    utimesSync(folder, old, old);
+    const before = statSync(folder);
+
+    const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      cwd: join(folder, 'src'),
+      stdio: 'ignore',
+    });
+    await once(inside, 'spawn');
+    try {
+      removeDeadCheckouts(parent, null, now);
+    } finally {
+      inside.kill();
+      await once(inside, 'exit');
+    }
+    const after = statSync(folder);
+    assert.equal(existsSync(removedEntry), false, 'partial removal removed sibling entry');
+    assert.equal(existsSync(join(folder, '.git')), true, 'pointer file stayed until last');
+    assert.equal(after.mtimeMs, before.mtimeMs, 'folder mtime restored to original');
+    assert.equal(after.atimeMs, before.atimeMs, 'folder atime restored to original');
+  } else {
+    if (process.getuid?.() === 0) {
+      return t.skip('root can remove files inside read-only directories');
+    }
+    mkdirSync(join(folder, 'alpha'));
+    writeFileSync(join(folder, 'alpha', 'a.txt'), 'a\n');
+    mkdirSync(join(folder, 'beta'));
+    writeFileSync(join(folder, 'beta', 'b.txt'), 'b\n');
+    const [first, second] = readdirSync(folder).filter((name) => name !== '.git');
+    assert.ok(first && second);
+    removedEntry = join(folder, first);
+    const blockedDir = join(folder, second);
+    t.after(() => {
+      try {
+        chmodSync(blockedDir, 0o755);
+      } catch {
+        // Already removed.
+      }
+    });
+    chmodSync(blockedDir, 0o555);
+    utimesSync(folder, old, old);
+    const before = statSync(folder);
+    try {
+      removeDeadCheckouts(parent, null, now);
+    } finally {
+      chmodSync(blockedDir, 0o755);
+    }
+    const after = statSync(folder);
+    assert.equal(existsSync(removedEntry), false, 'partial removal removed sibling entry');
+    assert.equal(existsSync(join(folder, '.git')), true, 'pointer file stayed until last');
+    assert.equal(after.mtimeMs, before.mtimeMs, 'folder mtime restored to original');
+    assert.equal(after.atimeMs, before.atimeMs, 'folder atime restored to original');
   }
-  if (!existsSync(folder)) {
-    return t.skip('this operating system allows removing a directory while a process stands in it');
-  }
-  const after = statSync(folder);
-  assert.equal(existsSync(join(folder, 'a.txt')), false, 'partial removal removed sibling entry');
-  assert.equal(existsSync(join(folder, '.git')), true, 'pointer file stayed until last');
-  assert.equal(after.mtimeMs, before.mtimeMs, 'folder mtime restored to original');
-  assert.equal(after.atimeMs, before.atimeMs, 'folder atime restored to original');
+
   // Calling again immediately (same timestamp `now`, no maker note) must finish removal instead of
   // waiting another full day due to a renewed folder mtime.
   removeDeadCheckouts(parent, null, now);

@@ -14,6 +14,7 @@ const LAUNCHER = 'C:\\Program Files\\Git\\cmd\\git.exe';
 const LINUX = '/usr/bin/git';
 const windows = { platform: 'win32' as const };
 const linux = { platform: 'linux' as const };
+const darwin = { platform: 'darwin' as const };
 
 // A file check that knows only the given files and records every path it is asked about.
 function files(...present: string[]): { exists: (path: string) => boolean; asked: string[] } {
@@ -119,8 +120,14 @@ test('Windows finds a Git in the account after the usual places', () => {
   assert.deepEqual(both.asked, [REAL, EARLIER, LAUNCHER]);
 });
 
-test('an account folder that is no path on a drive gives no place, and Linux has none', () => {
-  for (const folder of ['\\\\server\\home\\dev', 'relative\\dev', ''] as const) {
+test('an account folder that is no path on a drive gives no place, and Linux/macOS have none', () => {
+  for (const folder of [
+    '\\\\server\\home\\dev',
+    '\\people\\dev',
+    '/people/dev',
+    'relative\\dev',
+    '',
+  ] as const) {
     const check = files(OWN_INSTALL);
     assert.throws(
       () => gitExecutable(windows, none, check.exists, () => folder),
@@ -128,9 +135,11 @@ test('an account folder that is no path on a drive gives no place, and Linux has
     );
     assert.deepEqual(check.asked, [REAL, EARLIER, LAUNCHER]);
   }
-  const linuxOnly = files(OWN_INSTALL);
-  assert.throws(() => gitExecutable(linux, none, linuxOnly.exists, account));
-  assert.deepEqual(linuxOnly.asked, [LINUX]);
+  for (const platform of [linux, darwin] as const) {
+    const nonWin = files(OWN_INSTALL);
+    assert.throws(() => gitExecutable(platform, none, nonWin.exists, account));
+    assert.deepEqual(nonWin.asked, [LINUX]);
+    assert.doesNotMatch(gitNotFound(platform.platform), /account/u);
+  }
   assert.match(gitNotFound('win32'), /Git for Windows or Scoop in your account/u);
-  assert.doesNotMatch(gitNotFound('linux'), /account/u);
 });
