@@ -116,6 +116,15 @@ Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it do
 has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
 `GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
 `context.fileName`, stay as they are.
+Some tools fill a folder anew and hide it with a `.gitignore` of its own: Husky writes `.husky/_/` at every
+`npm install`, pytest, Hypothesis, ruff and mypy keep a cache, and uv makes `.venv/`. `git status` shows
+none of them, but a verification stops there, because it counts only what a `.gitignore` of the project ignores. Where
+the project uses such a tool, or its folder lies there, setup adds the missing line to the `.gitignore` in the root.
+`gitignore` names the lines. When setup cannot add them, because the file is a link, has uncommitted changes or
+cannot be written, `written` is `false` there and the output says what to add. A line that would cover a tracked file or help nowhere is never added.
+`open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or
+Husky has no committed hook yet. Git lists `.husky/` as a whole then, and a line for it would hide every hook to come, so commit
+the first hook before the first verification.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
@@ -168,7 +177,9 @@ from the start mark to the end mark, and run setup again. A different configurat
 settings or uncommitted changes in a file setup wants to write stop it the same way before any file
 changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
 unrelated files do not stop setup; the output notes that only the listed setup files belong in the
-setup commit.
+setup commit. A file of the setup that a rule in `.gitignore` covers stands under `ignored`, and setup prints
+the `git add --force` command that commits it. Without `temrax.config.json` or a helper file beside it, the tests cannot run in
+any other checkout.
 
 To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
 and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
@@ -1293,8 +1304,10 @@ the report then shows what the journal held; 3 for a refused command line or con
 The report's sections, states and gaps are fixed English identifiers; the observer package's
 README lists them. A display per locale is a later phase.
 
-Git runs only the observer's read-only forms (no transport, no user or system configuration); unlike
-`route`, `observe` takes the `git` the search path names, as the observer package does.
+The observer uses read-only Git commands without transport, user or system configuration.
+It checks the usual installation first, then absolute search path entries outside the checkout.
+It skips `node_modules` folders, including those above the checkout. Use `--git` to specify
+a trusted executable for the reads that accept it.
 
 ## `temrax ui`
 
@@ -1355,7 +1368,12 @@ experimental.
   nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
   without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
   example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
-  Windows uses.
+  Windows uses. Windows opens the page with `explorer.exe` from the Windows folder.
+  On Windows and WSL, `opened: true` means the page existed and Explorer started.
+  Explorer exited with code 0 or 1 or was still running after three seconds.
+  The command cannot confirm that the browser displayed the page.
+  WSL passes the path from `wslpath -w` to `explorer.exe`. WSL and Linux skip relative
+  search path entries, the checkout and `node_modules` when looking for desktop programs.
 - **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
   your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody

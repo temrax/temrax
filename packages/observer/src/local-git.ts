@@ -99,10 +99,13 @@ function runBuffer(
     const child = execFile(
       program,
       [
-        // Neither a watcher of files nor the program that checks signatures starts here.
-        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
-          (setting) => ['-c', setting],
-        ),
+        // No project hooks, file watcher or signature helper during a read.
+        ...[
+          'protocol.allow=never',
+          `core.hooksPath=${join(import.meta.filename, 'hooks')}`,
+          'core.fsmonitor=false',
+          'log.showSignature=false',
+        ].flatMap((setting) => ['-c', setting]),
         ...args,
       ],
       {
@@ -505,7 +508,16 @@ export async function changedFiles(
   const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
   if (commits.length === 0) return files;
   // A renamed file counts with both names.
-  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const args = [
+    'diff-tree',
+    '--stdin',
+    '--root',
+    '-r',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+  ];
   const input = commits
     .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
     .join('');

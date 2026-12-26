@@ -10,6 +10,11 @@ const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
 const OWN_COMMAND =
   'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
 
+/** What an operating system writes into a folder by itself. */
+const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
+const OWN_LIST =
+  'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
+
 const ENVIRONMENT_FAILURE =
   /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
 
@@ -97,8 +102,14 @@ export const cures = {
     'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
-  untracked: (paths: readonly string[]) =>
-    `The checkout holds what is neither committed nor ignored: ${someOf(paths)}. Commit what belongs to your change, and add what a command left behind to .gitignore. Git status does not show an empty folder.`,
+  untracked: (paths: readonly string[]) => {
+    const found = `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`;
+    // An entry that ends in "/" is a folder and has no name here.
+    const names = [...new Set(paths.map((path) => path.slice(path.lastIndexOf('/') + 1)))];
+    return names.every((name) => SYSTEM_FILE.test(name))
+      ? `${found} The operating system writes such files by itself. Add the ${names.length === 1 ? 'line' : 'lines'} ${someOf(names)} to .gitignore and commit it. ${OWN_LIST}`
+      : `${found} Commit what belongs to your change, and add what a command left behind to .gitignore. ${OWN_LIST} Git status does not show an empty folder.`;
+  },
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:

@@ -1,26 +1,25 @@
 // The Git processes verification starts, counted: the binding check before and after a dispatch
-// and the read of a stored record. Every start of the Git executable goes through `execFile`; the
-// counter below wraps it for the toy repository's Git path while the work runs and keeps each
-// start's subcommand and temporary index. On Windows a Git start costs tens of milliseconds, so
+// and the read of a stored record. The counter is in support/git-starts.ts. On Windows a Git start costs tens of milliseconds, so
 // these counts are product cost; the same checks still run at the same moments (execution tests
 // and the claim 3 and 18 oracles).
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
 import { dirname } from 'node:path';
 import test from 'node:test';
 import {
   canonicalText,
   executePlan,
   gitMarkerStore,
+  indexJournals,
   readApproval,
   readStoredRecord,
   recordDigest,
 } from '../src/index.ts';
 import { approvalOf, toyWorld } from './support/approved.ts';
+import { earlierRuns } from './support/earlier-runs.ts';
 import { executionWorld } from './support/execution.ts';
 import { allGreen, executed } from './support/execution-cases.ts';
+import { countGitStarts, subcommands, type GitStart } from './support/git-starts.ts';
 
 const marker = canonicalText({
   schemaVersion: 1,
@@ -31,47 +30,6 @@ const marker = canonicalText({
   updatedAt: '2026-12-04T10:00:00Z',
 });
 
-interface GitStart {
-  /** The subcommand and its arguments, after the options every call puts first. */
-  readonly args: readonly string[];
-  /** The temporary index the start reads in place of the repository's own, or `null`. */
-  readonly index: string | null;
-  /** How many commands the scripted slots had been handed when Git started. */
-  readonly commands: number;
-}
-
-/** The Git starts with the executable `git` while `work` runs, in order. */
-async function countGitStarts<T>(
-  git: string,
-  work: () => Promise<T>,
-  commands: () => number = () => 0,
-): Promise<{ readonly result: T; readonly starts: GitStart[] }> {
-  const starts: GitStart[] = [];
-  const target = childProcess as unknown as Record<'execFile', (...args: unknown[]) => unknown>;
-  const original = target.execFile;
-  target.execFile = function counting(this: unknown, ...call: unknown[]) {
-    const [file, args, options] = call as [string, string[], { env?: NodeJS.ProcessEnv }];
-    if (file === git) {
-      let first = 0;
-      while (args[first] === '-c') first += 2;
-      starts.push({
-        args: args.slice(first),
-        index: options.env?.GIT_INDEX_FILE ?? null,
-        commands: commands(),
-      });
-    }
-    return Reflect.apply(original, this, call);
-  };
-  syncBuiltinESMExports();
-  try {
-    return { result: await work(), starts };
-  } finally {
-    target.execFile = original;
-    syncBuiltinESMExports();
-  }
-}
-
-const subcommands = (starts: readonly GitStart[]) => starts.map((start) => start.args[0]);
 // Each moment of the check starts by resolving `HEAD`.
 const resolvesHead = (start: GitStart) =>
   start.args[0] === 'rev-parse' && start.args.includes('HEAD^{commit}');
@@ -151,6 +109,25 @@ test('a record read starts 4 Git processes; the ref name is checked once per sto
   const none = await countGitStarts(world.toy.git, () => readApproval(absent, digest));
   assert.equal(none.result, null);
   assert.deepEqual(subcommands(none.starts), ['check-ref-format', 'for-each-ref', 'symbolic-ref']);
+});
+
+test('the plans of 5 earlier runs start as many Git processes as the plan of 1 (was 4 for each)', async (t) => {
+  const readings: unknown[] = [];
+  for (const versions of [[1], [1, 2, 3, 4, 5]]) {
+    const world = await toyWorld(t);
+    const { evidence, journal } = await earlierRuns(t, world, versions.length);
+    // A store object of its own: the name of the ref is checked once for each.
+    const { result, starts } = await countGitStarts(world.toy.git, () =>
+      indexJournals(journal, '', evidence, { ...world.store }),
+    );
+    assert.deepEqual(
+      result?.map((entry) => entry.adapter.version),
+      versions,
+    );
+    assert.equal(starts.length, 5);
+    readings.push(subcommands(starts));
+  }
+  assert.deepEqual(readings[1], readings[0]);
 });
 
 test('a marker read starts 3 Git processes after the first (was 7)', async (t) => {
