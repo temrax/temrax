@@ -98,7 +98,7 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
   switch (stop) {
     case 'configuration_refused':
       return detail['code'] === 'source_unavailable'
-        ? 'The base commit has no temrax.config.json. Run temrax init, commit its files to the default branch and start again.'
+        ? 'The base commit has no temrax.config.json. If the file is missing, run temrax init. If it exists, run "git check-ignore -v -- temrax.config.json" in the project root to see the rule. If Git ignores it, review the file and run "git add -f temrax.config.json" or add "!temrax.config.json" at the end of .gitignore and stage both files. Commit the setup on the default branch and retry with the new base.'
         : `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
     case 'base_unresolved':
       return 'This repository has no commit with the ID given to --base. Fetch the base and pass its full ID.';

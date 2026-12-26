@@ -58,7 +58,7 @@ test('a base without a usable setup says what is missing and where to change it'
   assert.equal(await run([...verify, base], host), EXIT.refused);
   const missing = JSON.parse(lines.at(-1)!);
   assert.equal(missing.refusal, 'configuration_refused');
-  assert.match(missing.message, /has no temrax\.config\.json\. Run temrax init, /u);
+  assert.match(missing.message, /has no temrax\.config\.json\..*default branch/u);
   // Planning alone keeps its own exit code and says the same.
   const plan = ['verify', 'plan', '--repository', repository, '--base', base];
   assert.equal(await run(plan, host), EXIT.domainBlocked);
@@ -71,6 +71,52 @@ test('a base without a usable setup says what is missing and where to change it'
   assert.equal(await run([...plan.slice(0, -1), 'a'.repeat(40)], host), EXIT.domainBlocked);
   const nowhere = JSON.parse(lines.at(-1)!);
   assert.deepEqual([nowhere.reason, nowhere.detail.hint], [unknown.refusal, unknown.message]);
+});
+
+for (const remedy of ['force-add', 'exception']) {
+  test(`verify explains how to commit an ignored setup file by ${remedy}`, async (t) => {
+    const file = 'temrax.config.json';
+    const rules = '*.config.json\ntarget/\n.temrax/\n';
+    const { repository, host, lines, base } = commandWorld(
+      t,
+      { ...GREEN, '.gitignore': rules },
+      configuration([command()]),
+    );
+    assert.equal(git(repository, ['status', '--porcelain']), '');
+    const verify = ['verify', 'run', '--repository', repository, '--base'];
+    assert.equal(await run([...verify, base], host), EXIT.refused);
+    const { refusal, message } = JSON.parse(lines.at(-1)!);
+    assert.equal(refusal, 'configuration_refused');
+    assert.match(message, /git check-ignore -v -- temrax\.config\.json/u);
+    assert.match(
+      git(repository, ['check-ignore', '-v', '--', file]),
+      /^\.gitignore:1:\*\.config\.json\t/u,
+    );
+    if (remedy === 'force-add') {
+      assert.match(message, /git add -f temrax\.config\.json/u);
+      git(repository, ['add', '-f', file]);
+    } else {
+      assert.match(message, /!temrax\.config\.json/u);
+      writeFileSync(join(repository, '.gitignore'), rules + '!temrax.config.json\n');
+    }
+    const fixed = commitAll(repository, {});
+    assert.equal(git(repository, ['ls-tree', '--name-only', fixed, '--', file]), file);
+    commitAll(repository, { 'src/value.txt': 'next change\n' });
+    assert.equal(await run([...verify, fixed], host), EXIT.passed, lines.at(-1));
+  });
+}
+
+test('verify tells a project without a setup file when to run init', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, GREEN);
+  const base = git(repository, ['rev-parse', 'HEAD']);
+  assert.equal(
+    await run(['verify', 'run', '--repository', repository, '--base', base], host),
+    EXIT.refused,
+  );
+  const { refusal, message } = JSON.parse(lines.at(-1)!);
+  assert.equal(refusal, 'configuration_refused');
+  assert.match(message, /If the file is missing, run temrax init\./u);
 });
 
 test('a plan that cannot run says why before anything starts', async (t) => {
