@@ -488,7 +488,7 @@ async function startAttempt(
   // the job's own time limit.
   const waitBudget = deadlineAt !== undefined ? deadlineAt - host.now() : timeout - waitedMs;
   if (waitBudget <= 0) {
-    releaseArtifact(artifact, ticket.token);
+    releaseArtifact(artifact, ticket.token, host);
     throw new Error('launch-timeout');
   }
   const waitStarted = deadlineAt === undefined ? host.now() : 0;
@@ -496,13 +496,13 @@ async function startAttempt(
   try {
     placed = publishVersion(staged, folder, host, waitBudget);
   } catch (error) {
-    releaseArtifact(artifact, ticket.token);
+    releaseArtifact(artifact, ticket.token, host);
     throw error;
   }
   const totalWaited =
     deadlineAt === undefined ? waitedMs + Math.max(0, host.now() - waitStarted) : waitedMs;
   if (placed !== 'published') {
-    releaseArtifact(artifact, ticket.token);
+    releaseArtifact(artifact, ticket.token, host);
     // Held for the whole wait: nothing was reserved, so the job is proven not started.
     if (placed === 'held')
       throw classifyHelper(

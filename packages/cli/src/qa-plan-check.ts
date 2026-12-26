@@ -92,11 +92,22 @@ const AROUND =
 
 /** A plan between the fixed lines that stand around it in a review request. */
 const between = (role: string, body: string, next: string): string =>
-  // The scope follows as `scopedPrompt` joins it; another plan's heading after an empty line.
-  `${planHeading(role)}\n\n${body}${next === SCOPE_HEADING && body.endsWith('\n') ? '' : '\n'}\n${next}`;
+  // The scope follows as `scopedPrompt` + `scopeBlock` join it (including the newline after
+  // `## Review scope`); another plan's heading follows after an empty line.
+  `${planHeading(role)}\n\n${body}${next === SCOPE_HEADING && body.endsWith('\n') ? '' : '\n'}\n${next}${next === SCOPE_HEADING ? '\n' : ''}`;
 
-// The objection that only this plan brings to its place: the fixed lines with a harmless plan
-// between them have none.
+// Whether the fixed lines around a plan already trigger an objection without any plan text
+// (never inserting an arbitrary placeholder character such as `-` that a project pattern might match).
+function fixedLinesObject(view: ReviewView, role: string, next: string): boolean {
+  const tail = next === SCOPE_HEADING ? `${next}\n` : next;
+  return (
+    requestObjection(view, `${planHeading(role)}\n\n`) !== null ||
+    requestObjection(view, `\n\n${tail}`) !== null ||
+    requestObjection(view, between(role, '', next)) !== null
+  );
+}
+
+// The objection that only this plan brings to its place: the fixed lines alone have none.
 function meeting(
   view: ReviewView,
   role: string,
@@ -104,7 +115,7 @@ function meeting(
   next: string,
 ): PlacedObjection | null {
   const objection = requestObjection(view, between(role, body, next));
-  if (objection === null || requestObjection(view, between(role, '-', next)) !== null) return null;
+  if (objection === null || fixedLinesObject(view, role, next)) return null;
   return { objection, place: AROUND };
 }
 
@@ -128,10 +139,10 @@ export function planObjection(
   return null;
 }
 
-/** A plan as a review request holds it, in the order of the request. */
+/** A plan slot as a review request holds it, in the order of the request (`body: null` when missing). */
 export interface PlacedPlan {
   readonly role: string;
-  readonly body: string;
+  readonly body: string | null;
 }
 
 /**
@@ -152,6 +163,7 @@ export function reviewRefusal(
   if (inFile !== null)
     return `The prompt file holds ${found(inFile)}, ${inFile.place}. Remove it from that file.`;
   for (const { role, body } of plans) {
+    if (body === null) continue;
     const inPlan = placedObjection(view, body);
     if (inPlan !== null)
       return (
@@ -160,6 +172,7 @@ export function reviewRefusal(
       );
   }
   for (const [index, { role, body }] of plans.entries()) {
+    if (body === null) continue;
     const next = plans[index + 1];
     const atEdge = meeting(view, role, body, next ? planHeading(next.role) : SCOPE_HEADING);
     if (atEdge !== null)

@@ -708,6 +708,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       explainNewSlot(steps, work.slot('launcher'), failure, elevation);
       const step = helperStep(failure);
       if (!steps.includes(step)) steps.push(step);
+    } else if (
+      failure?.cause.call === 'reserve' &&
+      failure.cause.detail?.startsWith('reservation-held:')
+    ) {
+      const step = helperStep(failure);
+      if (!steps.includes(step)) steps.push(step);
     }
     const nativePassed = nativeCheck.status === 'passed';
 

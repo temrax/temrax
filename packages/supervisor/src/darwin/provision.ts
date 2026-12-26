@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkedHelper, provisionHelper, provisionRefusal } from '../artifact.ts';
 import type { ArtifactRecord, HelperBuilder } from '../artifact.ts';
+import { callCause, classifyHelper } from '../helper.ts';
 import { checkPrivateFolder } from '../posix/compiler.ts';
 import { darwinKeepers } from './pins.ts';
 
@@ -71,12 +72,14 @@ export const darwinBuilder: HelperBuilder = {
   verify(file) {
     if (!pin || createHash('sha256').update(readFileSync(file)).digest('hex') !== pin)
       throw new Error('macos-keeper-changed');
+    const since = Date.now();
     const result = spawnSync('/usr/bin/codesign', ['--verify', '--strict', file], {
       stdio: 'ignore',
       timeout: 5000,
       env: environment,
     });
-    if (result.error || result.status !== 0) throw new Error('macos-signature-invalid');
+    if (result.error || result.status !== 0)
+      throw classifyHelper(callCause('verify', file, result, 'macos-signature-invalid'), since);
   },
 };
 

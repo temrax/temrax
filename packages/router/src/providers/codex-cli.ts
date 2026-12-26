@@ -678,7 +678,9 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
           binding.location === 'wsl'
             ? binding.resolveExecutable === undefined
               ? null
-              : await binding.resolveExecutable(options.executable, forbidden, request)
+              : await underControls(request, () =>
+                  binding.resolveExecutable!(options.executable, forbidden, request),
+                )
             : process.platform === 'linux'
               ? await underControls(request, () =>
                   resolveLinuxCodexBinary(options.executable, { forbidden }),

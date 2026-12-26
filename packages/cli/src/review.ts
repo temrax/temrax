@@ -1103,7 +1103,7 @@ async function withQa(
     parts.push(planHeading(role));
     const plan = body && sha256(body) === current?.record.binding.diff ? body : null;
     parts.push(plan ?? missing);
-    if (plan !== null) plans.push({ role, body: plan });
+    plans.push({ role, body: plan });
   }
   return { text: parts.join('\n\n'), plans };
 }

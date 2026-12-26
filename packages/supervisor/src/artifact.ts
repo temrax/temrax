@@ -304,6 +304,8 @@ export interface PublishHost {
   readonly platform: NodeJS.Platform;
   /** Renames a folder as `renameSync` does. */
   rename(from: string, to: string): void;
+  /** Removes a reference entry; defaults to recursive filesystem removal. */
+  remove?(path: string): void;
   /** Blocks this thread for the given milliseconds. */
   pause(milliseconds: number): void;
   /** Milliseconds of a clock that only moves forward. */
@@ -563,9 +565,29 @@ export function useArtifact(
   }
 }
 
-/** Removes the reference of a start that did not reserve its generation. */
-export function releaseArtifact(artifact: HelperArtifact, token: string): void {
-  removeQuietly(referenceOf(artifact, token));
+/** Removes the reference of a start that did not reserve its generation, retrying transient Windows holds. */
+export function releaseArtifact(
+  artifact: HelperArtifact,
+  token: string,
+  host: PublishHost = publishHost,
+): void {
+  const file = referenceOf(artifact, token);
+  const remove = host.remove ?? ((path: string) => removeEntry(path, { recursive: true }));
+  const waiting = host.platform === 'win32';
+  const refusals = ['EPERM', 'EACCES', 'EBUSY'];
+  let giveUpAt: number | undefined;
+  for (;;) {
+    try {
+      remove(file);
+      return;
+    } catch (error) {
+      if (!waiting || !refusals.includes(code(error) ?? '')) return;
+    }
+    giveUpAt ??= host.now() + PUBLISH_WAIT_MS;
+    const remaining = giveUpAt - host.now();
+    if (remaining <= 0) return;
+    host.pause(Math.min(PUBLISH_PAUSE_MS, Math.ceil(remaining)));
+  }
 }
 
 const tokenName = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -585,6 +607,8 @@ function referenceEnded(token: string, job: string): boolean {
   } catch (error) {
     return absent(error);
   }
+  const current = reservedToken(job);
+  if (current !== undefined && current !== token) return true;
   const next = reservedToken(join(directory, 'generation-' + (Number(generation) + 1)));
   return next !== undefined && next !== token;
 }
