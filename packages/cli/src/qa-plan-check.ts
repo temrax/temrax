@@ -11,6 +11,35 @@ export interface PlacedObjection {
 }
 
 const ROW_ID = /^\s*\|\s*([A-Za-z0-9][A-Za-z0-9._-]{0,15})\s*\|/u;
+const ROW_CELL_WITH_SPACE = /^\s*\|\s*[A-Za-z0-9][A-Za-z0-9._-]{0,15}\s*\|\s*/u;
+
+// Name the row only when its first cell cannot be part of the match in context.
+function safeRowId(view: ReviewView, line: string, objection: RequestObjection): string | null {
+  const match = ROW_ID.exec(line);
+  if (match === null) return null;
+  const [cell, row] = match;
+  if (row === undefined) return null;
+  const cellWithSpace = ROW_CELL_WITH_SPACE.exec(line)?.[0] ?? cell;
+  if (
+    requestObjection(view, row) !== null ||
+    requestObjection(view, cell) !== null ||
+    (cellWithSpace !== cell && requestObjection(view, cellWithSpace) !== null)
+  )
+    return null;
+  const tail = line.slice(cell.length - 1);
+  const inTail = requestObjection(view, tail);
+  if (inTail === null || inTail.reason !== objection.reason || inTail.kind !== objection.kind)
+    return null;
+  for (let at = line.indexOf('|', cell.length); at !== -1; at = line.indexOf('|', at + 1)) {
+    const headTail = line.slice(cell.length - 1, at + 1);
+    if (
+      requestObjection(view, headTail) === null &&
+      requestObjection(view, line.slice(0, at + 1)) !== null
+    )
+      return null;
+  }
+  return row;
+}
 
 /** The router's objection to `text` as part of a request bound to `view`, placed; null without one. */
 export function placedObjection(view: ReviewView, text: string): PlacedObjection | null {
@@ -18,12 +47,10 @@ export function placedObjection(view: ReviewView, text: string): PlacedObjection
   if (objection === null) return null;
   if (objection.line === null) return { objection, place: 'several lines together' };
   const line = text.split(/\r\n|[\n\r\u0085\u2028\u2029]/u)[objection.line - 1] ?? '';
-  // The first cell of a table line names the row, unless the match stands in that cell.
-  const row = ROW_ID.exec(line)?.[1];
-  const named = row !== undefined && requestObjection(view, row) === null;
+  const row = safeRowId(view, line, objection);
   return {
     objection,
-    place: named ? `row ${row} (line ${objection.line})` : `line ${objection.line}`,
+    place: row !== null ? `row ${row} (line ${objection.line})` : `line ${objection.line}`,
   };
 }
 

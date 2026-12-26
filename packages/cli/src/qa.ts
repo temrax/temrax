@@ -283,11 +283,18 @@ async function plan(
     warnings.push(...(run.job?.job?.warnings ?? []), ...kept);
     const view = run.read && 'view' in run.read ? run.read.view : null;
     const body = run.result.status === 'finished' && run.job?.text ? run.job.text : null;
+    // Only a `finished` plan is ever sent to a review; blocking decisions (`owner_needed`,
+    // `blocked`) are recorded as returned and never auto-corrected.
+    const finished =
+      run.result.status === 'finished' &&
+      'reportState' in run.result &&
+      run.result.reportState === 'finished';
     // The plan goes to every review of this pull request as part of the request: the router's own
     // rule for a request is asked about it before it is recorded, alone and between the fixed
     // lines that will stand around it there.
     const others = required.map((item) => item.role).filter((other) => other !== role);
-    const caught = view !== null && body !== null ? planObjection(view, role, body, others) : null;
+    const caught =
+      finished && view !== null && body !== null ? planObjection(view, role, body, others) : null;
     return { ...run, text, view, body, caught, kept };
   };
   let attempt = await planned(null);
@@ -360,8 +367,13 @@ async function plan(
     digest,
     warnings,
     ...(result.status === 'blocked' ? { cause: result.cause } : { plan: body }),
-    // The answer was paid for. It is shown and never counts as a plan.
-    ...(result.status === 'blocked' && result.cause === 'state_missing' && job?.text
+    // The answer was paid for. It is shown only when clean under the router's request rule and
+    // never counts as a plan.
+    ...(result.status === 'blocked' &&
+    result.cause === 'state_missing' &&
+    job?.text &&
+    view !== null &&
+    placedObjection(view, job.text) === null
       ? { unusableAnswer: job.text }
       : {}),
     ...(result.status === 'blocked' && result.cause === 'request_refused'
