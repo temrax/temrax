@@ -490,14 +490,19 @@ export function classifyPackageManager(
     ignoredLockfiles.push({
       folder: '.',
       file: extra,
-      reason: `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
+      reason:
+        has('package-lock.json') &&
+        has('pnpm-lock.yaml') &&
+        (extra === 'package-lock.json' || extra === 'pnpm-lock.yaml')
+          ? 'is a competing lockfile. Keep only the lockfile for the package manager you use'
+          : `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
     });
   }
   if (pm === 'npm' && has('package-lock.json') && has('npm-shrinkwrap.json')) {
     ignoredLockfiles.push({
       folder: '.',
       file: 'npm-shrinkwrap.json',
-      reason: 'is a competing lockfile ignored because Temrax uses npm with package-lock.json',
+      reason: 'is a competing lockfile. Keep only one of npm-shrinkwrap.json and package-lock.json',
     });
   }
   for (const member of members) {
