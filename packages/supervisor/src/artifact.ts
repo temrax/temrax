@@ -222,6 +222,11 @@ export function provisionRefusal(error: unknown): HelperFailure {
   return classifyHelper(callCause('provision', store, {}, message), Date.now());
 }
 
+/** Where a failed build of this builder's current version is recorded. */
+export function failedBuildFolder(builder: HelperBuilder): string {
+  return join(variantFolder(builder), 'failed-' + versionKey(builder));
+}
+
 // The failed checks of prebuilt helpers in this process, by the place a kept failure would have.
 const failedHere = new Map<string, HelperFailure>();
 
@@ -229,7 +234,7 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
-  const failed = join(variant, 'failed-' + key);
+  const failed = failedBuildFolder(builder);
   if (builder.prebuilt) {
     // One try for each start of Temrax: a failure of this process answers its later provisions.
     const earlier = failedHere.get(failed);

@@ -42,6 +42,7 @@ import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
 import {
   disposableFolder,
+  currentFailedBuild,
   exerciseHelper,
   HELPER_STORE_VARIABLE,
   helperStore,
@@ -296,20 +297,6 @@ const storeName = () => {
   }
 };
 
-/** Whether the helper store holds the record of a failed build, in any of its variants. */
-function failedBuildRecorded(): boolean {
-  try {
-    const store = helperStore();
-    return readdirSync(store, { withFileTypes: true }).some(
-      (variant) =>
-        variant.isDirectory() &&
-        readdirSync(join(store, variant.name)).some((name) => name.startsWith('failed-')),
-    );
-  } catch {
-    return false;
-  }
-}
-
 const administratorAdvice =
   'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
 
@@ -411,10 +398,11 @@ async function helperCheck(
   explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own. A
-  // helper that comes ready with the installation keeps no record: the next command checks it anew.
+  // helper that comes ready with the installation keeps no record: the next command checks it
+  // anew. Only the record of the version refused just now counts, not what else the store holds.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
     steps.push(
-      failedBuildRecorded()
+      currentFailedBuild() !== null
         ? `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`
         : 'The check of the helper that comes with the installation failed. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew.',
     );

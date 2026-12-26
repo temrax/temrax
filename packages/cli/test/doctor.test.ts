@@ -962,8 +962,10 @@ test(
   { skip: process.platform === 'darwin' },
   async (t) => {
     const world = makeWorld(t);
-    // An empty helper store: the refusal meets the check of a version that was never there.
+    // A helper store without the current version: the refusal meets the check of a version that
+    // was never there. A failed build of another variant lies in it and concerns nobody.
     const store = freshHelperStore(t);
+    mkdirSync(join(store, 'older-variant', 'failed-' + 'a'.repeat(64)), { recursive: true });
     const refused = (file: string, args?: readonly string[]) =>
       process.platform === 'win32'
         ? basename(file) === 'python.exe' && args?.[4] === 'birth'
@@ -993,8 +995,8 @@ test(
       failure: { cause: { call: string } };
     }[];
     assert.equal(disposable?.failure.cause.call, 'verify');
-    const kept = readdirSync(store, { recursive: true, encoding: 'utf8' }).filter((name) =>
-      basename(name).startsWith('failed-'),
+    const kept = readdirSync(store, { recursive: true, encoding: 'utf8' }).filter(
+      (name) => basename(name).startsWith('failed-') && !name.startsWith('older-variant'),
     );
     const steps = result.operatorSteps.join(' ');
     // The helper of Windows comes ready with the installation and keeps no failure; a compiled
