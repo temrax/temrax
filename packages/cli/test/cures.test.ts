@@ -45,7 +45,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       /dependencies are not installed.*worktree.*under "output" shows/u,
     ],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
-    // V1.192: missing PHP vendor/bin launcher in a fresh worktree names composer install directly.
+    // V1.192: missing PHP runner launcher (including custom Composer bin-dir) names composer install cautiously.
     [
       'red_evidence',
       [],
@@ -55,7 +55,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
           problems: ['Could not open input file: vendor/bin/pest'],
         },
       ],
-      /PHP dependencies are not installed.*composer install/u,
+      /could not open its PHP test runner.*composer install/u,
     ],
     [
       'red_evidence',
@@ -66,7 +66,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
           problems: ['Could not open input file: tools\\bin\\phpunit'],
         },
       ],
-      /PHP dependencies are not installed.*composer install/u,
+      /could not open its PHP test runner.*composer install/u,
     ],
     [
       'red_evidence',
@@ -77,9 +77,53 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
           problems: ['Could not open input file: bin/phpunit'],
         },
       ],
-      /PHP dependencies are not installed.*composer install/u,
+      /could not open its PHP test runner.*composer install/u,
     ],
-    // Refusal twins: non-launcher PHP files stay redCommand, green neighbour never bleeds, and failed tests win.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: tools/phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: tools/commands/phpunit'],
+        },
+      ],
+      /could not open its PHP test runner.*composer install/u,
+    ],
+    // Refusal twins: PHARs, helper scripts, non-launcher PHP files stay redCommand; green neighbour never bleeds; failed tests win.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: bin/phpunit.phar'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: bin/pest-check.php'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
     [
       'red_evidence',
       [],

@@ -39,9 +39,7 @@ export function passedOnSecond(retried: readonly RedStep[]): string {
 }
 
 const isMissingPhpDependencies = (problem: string) =>
-  /^Could not open input file: (?:[^"\s]+[/\\])?bin[/\\](?:phpunit|pest|simple-phpunit)\b/iu.test(
-    problem,
-  );
+  /^Could not open input file: [^"\s]+[/\\](?:phpunit|pest|simple-phpunit)$/iu.test(problem);
 
 export const cures = {
   noChange:
@@ -95,7 +93,7 @@ export const cures = {
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
   redMissingPhpDependencies:
-    'A test command failed because PHP dependencies are not installed in this checkout (such as in a fresh worktree). Run "composer install" in this checkout and run Temrax again.',
+    'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
