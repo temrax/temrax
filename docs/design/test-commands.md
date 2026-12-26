@@ -58,9 +58,11 @@ A Maven back end with a web front end:
 
 For a restored C# test project, use one command per project and target framework.
 Choose `--test-format trx` at setup or use the following command in the configuration.
-The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform. Each execution
-needs a unique ID. Repeated display names are fine. A failed test makes the command red.
-If the summary disagrees with the cases, the report is unreadable.
+The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform and
+MSTest data rows in `InnerResults`. Each execution needs a unique ID. Repeated
+display names are fine. Count the rows and ordinary tests once, excluding the
+parent from the totals. A failed row makes the command red. If the parent
+disagrees with its rows or the summary disagrees with the cases, the report is unreadable.
 
 ```json
 {

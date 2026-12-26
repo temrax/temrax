@@ -1,6 +1,6 @@
-// The flat TRX reports written by VSTest and Microsoft.Testing.Platform. Only
-// UnitTestResult records count as cases. TestDefinitions and TestEntries describe
-// the same executions, and display names can repeat.
+// TRX from VSTest and Microsoft.Testing.Platform. Count the individual executions,
+// not their parent or the TestDefinitions and TestEntries that describe them.
+// Display names can repeat.
 import { UnreadableReport, type ReportCase } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
@@ -67,6 +67,53 @@ function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
   }
 }
 
+// Only a top-level data-driven test may group rows. All other nesting
+// still goes through the ordinary detail checks.
+function resultCases(result: XmlElement, executions: Set<string>): readonly ReportCase[] {
+  const inner = result.children.find((child) => child.name === 'InnerResults');
+  const type = result.attributes.get('resultType');
+  if (
+    type === 'DataDrivenDataRow' ||
+    result.attributes.has('parentExecutionId') ||
+    result.attributes.has('dataRowInfo')
+  )
+    refuse('orphan data row');
+  if (!inner) {
+    if (type === 'DataDrivenTest') refuse('missing data rows');
+    return [resultCase(result, executions)];
+  }
+  if (type !== 'DataDrivenTest' || inner.attributes.size || !inner.children.length)
+    refuse('invalid InnerResults');
+  const parent = resultCase(
+    { ...result, children: result.children.filter((child) => child !== inner) },
+    executions,
+  );
+  const execution = result.attributes.get('executionId')!.toLowerCase();
+  const testId = result.attributes.get('testId')?.toLowerCase();
+  const numbers = new Set<string>();
+  const rows = inner.children.map((child) => {
+    const number = child.attributes.get('dataRowInfo') ?? '';
+    if (
+      child.attributes.get('resultType') !== 'DataDrivenDataRow' ||
+      child.attributes.get('parentExecutionId')?.toLowerCase() !== execution ||
+      child.attributes.get('testId')?.toLowerCase() !== testId ||
+      !/^[1-9][0-9]*$/u.test(number) ||
+      Number(number) > inner.children.length ||
+      numbers.has(number)
+    )
+      refuse('invalid data row');
+    numbers.add(number);
+    return resultCase(child, executions);
+  });
+  const outcome = rows.some((row) => row.outcome === 'failed')
+    ? 'failed'
+    : rows.some((row) => row.outcome === 'passed')
+      ? 'passed'
+      : 'skipped';
+  if (parent.outcome !== outcome) refuse('aggregate disagrees with rows');
+  return rows;
+}
+
 function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
   const counters = only(summary, 'Counters');
   const passed = cases.filter((entry) => entry.outcome === 'passed').length;
@@ -118,7 +165,7 @@ export function trx(bytes: Uint8Array): readonly ReportCase[] {
     refuse('unexpected run outcome');
   checkDetails(root.children.filter((child) => child !== summary && child !== results[0]));
   const executions = new Set<string>();
-  const cases = (results[0]?.children ?? []).map((result) => resultCase(result, executions));
+  const cases = (results[0]?.children ?? []).flatMap((result) => resultCases(result, executions));
   checkSummary(summary, cases);
   return cases;
 }

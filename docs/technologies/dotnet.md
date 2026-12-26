@@ -39,8 +39,10 @@ or environment variables. Project code still has the user's file access.
 
 A command needs exit code zero, a complete report and at least one passing test.
 A failed test is red even with exit code zero. A skipped test contributes no
-pass. Repeated display names are allowed. A repeated execution ID, inconsistent
-summary or unsupported result such as nested test results makes a report unreadable.
+pass. For a data-driven MSTest result, each row counts once. The enclosing
+result adds no test. Its outcome must agree with the rows, and the summary
+must agree with the row and ordinary test counts. Repeated display names are
+allowed. Repeated execution IDs or inconsistent results make a report unreadable.
 
 ## .NET Framework on Windows
 
