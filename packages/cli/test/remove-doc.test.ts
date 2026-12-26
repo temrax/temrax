@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const REMOVE_MD_PATH = join(REPO_ROOT, 'docs/delivery/remove.md');
@@ -80,7 +81,8 @@ function runDocScript(t: test.TestContext, script: string, files: Record<string,
   }
   const scriptFile = join(dir, 'remove-temrax-sections.cjs');
   writeFileSync(scriptFile, script);
-  execFileSync(process.execPath, [scriptFile], { cwd: dir, stdio: 'pipe' });
+  // These fixtures model imports that the setup diff confirms.
+  execFileSync(process.execPath, [scriptFile, ...Object.keys(files)], { cwd: dir, stdio: 'pipe' });
   rmSync(scriptFile, { force: true });
   return {
     dir,
@@ -88,6 +90,31 @@ function runDocScript(t: test.TestContext, script: string, files: Record<string,
     read: (name: string) => readFileSync(join(dir, name), 'utf8'),
   };
 }
+
+test('removal preserves unconfirmed imports', () => {
+  const script = extractRemovalScript(readRemoveMd());
+  const files = new Map([
+    ['CLAUDE.md', '@AGENTS.md\n'],
+    ['GEMINI.md', '# Rules\r\n\r\n@./AGENTS.md\r\n'],
+  ]);
+  const fs = {
+    lstatSync: (file: string) => ({ isFile: () => files.has(file) }),
+    readFileSync: (file: string) => files.get(file),
+    writeFileSync: (file: string, text: string) => files.set(file, text),
+    rmSync: (file: string) => files.delete(file),
+  };
+  const remove = (...names: string[]) =>
+    runInNewContext(script, { require: () => fs, process: { argv: ['node', 'script', ...names] } });
+
+  const original = new Map(files);
+  remove();
+  assert.deepEqual(files, original);
+  remove('GEMINI.md');
+  assert.equal(files.get('CLAUDE.md'), original.get('CLAUDE.md'));
+  assert.equal(files.get('GEMINI.md'), '# Rules\r\n');
+  remove('CLAUDE.md');
+  assert.equal(files.has('CLAUDE.md'), false);
+});
 
 test('remove.md script removes standalone import lines without corrupting mid-line or line-start prose', (t) => {
   const script = extractRemovalScript(readRemoveMd());
@@ -193,7 +220,7 @@ test('remove.md script preserves CRLF and does not break or follow tracked symli
   if (linked) {
     const scriptFile = join(dir, 'remove-temrax-sections.cjs');
     writeFileSync(scriptFile, script);
-    execFileSync(process.execPath, [scriptFile], { cwd: dir, stdio: 'pipe' });
+    execFileSync(process.execPath, [scriptFile, 'CLAUDE.md'], { cwd: dir, stdio: 'pipe' });
     rmSync(scriptFile, { force: true });
     // The standalone `@AGENTS.md` inside AGENTS.md proves CLAUDE.md -> AGENTS.md was skipped.
     assert.equal(readFileSync(join(dir, 'AGENTS.md'), 'utf8'), '# Shared\n\n@AGENTS.md\n');

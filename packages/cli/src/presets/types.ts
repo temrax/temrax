@@ -8,6 +8,12 @@ export interface PresetProject {
   readonly paths: readonly string[];
   /** The text of a tracked file, or `null` when it cannot be read. */
   readonly read: (path: string) => string | null;
+  /** For a project in a folder of its own: where it stands, and the tracked files around it. */
+  readonly repository?: {
+    readonly folder: string;
+    readonly paths: readonly string[];
+    readonly read: (path: string) => string | null;
+  };
 }
 
 /** A command relative to the project folder; `init` adds `cwd` (or prefixes an existing one) and the folder of `wrapper`. */

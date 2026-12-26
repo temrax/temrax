@@ -9,6 +9,7 @@ import { CliRefusal } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { changeAgents, invalid, itemsOf, unitOf, WRITE_OPTIONS } from './apply.ts';
 import { authorId, authorLabel, providerOf, PROVIDERS } from './computer.ts';
+import { SECOND_REVIEW } from './hints.ts';
 import type { Author, Pairing } from './matrix.ts';
 import { reviewerOf, reviewRoleOf, secondRoleOf, withReviewers } from './template.ts';
 import type { ConfigFile, Reviewers, Unit } from './template.ts';
@@ -153,7 +154,7 @@ function noticesOf(
       ? [
           {
             check: false,
-            text: 'Nothing asks for a second review yet. Name the risks that need one in review.second.tags.',
+            text: `Nothing asks for a second review yet. ${SECOND_REVIEW.cause} ${SECOND_REVIEW.next}`,
           },
         ]
       : []),

@@ -211,7 +211,31 @@ test('V1.192 Step B: refuses unignored, self-hiding-only, info/exclude-only, and
   const dirtyVenv = makeVenv(join(dirtyIgnore.repository, '.venv'), base);
   assert.throws(
     () => resolvePythonEnvironment(dirtyIgnore, { VIRTUAL_ENV: dirtyVenv.dir }, process.platform),
-    { code: 'python_env_unignored' },
+    {
+      code: 'python_env_unignored',
+      message: /ignored by "\.gitignore", which has uncommitted changes.*Commit "\.gitignore"/u,
+    },
+  );
+
+  // Case 4 (V1.211): .venv/ is already committed in .gitignore, but init added another rule and .gitignore is uncommitted.
+  const initEdited = makeRepo(root, 'init-edited', { '.gitignore': '.venv/\n' });
+  writeFileSync(
+    join(initEdited.repository, '.gitignore'),
+    '.venv/\n**/.claude/settings.local.json\n',
+  );
+  const initVenv = makeVenv(join(initEdited.repository, '.venv'), base);
+  assert.throws(
+    () => resolvePythonEnvironment(initEdited, { VIRTUAL_ENV: initVenv.dir }, process.platform),
+    (error: unknown) => {
+      assert.equal((error as { code?: unknown }).code, 'python_env_unignored');
+      const msg = (error as Error).message;
+      assert.match(
+        msg,
+        /ignored by "\.gitignore", which has uncommitted changes.*Commit "\.gitignore"/u,
+      );
+      assert.doesNotMatch(msg, /Add "\.venv\/" to \.gitignore/u);
+      return true;
+    },
   );
 });
 

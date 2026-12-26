@@ -26,13 +26,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   requires that check, so it does not support project test commands yet.
 - **Output of a red test command.** The answer names the failed cases and the file with what the
   command printed. It does not show the text itself, and Temrax never deletes that file.
-- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
-  automatic preset setup for Jest, Yarn and Bun is still pending. See the
-  [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
-  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
-  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
-  checks, but no Yarn or Bun project is qualified yet.
+- **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
+  Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
+  and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)
+  for other limits, including Bun settings that override the report path.
 
 ## Qualification
 

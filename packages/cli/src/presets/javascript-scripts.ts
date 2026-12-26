@@ -174,12 +174,17 @@ function isDirectOrEnvRunner(tokens: readonly string[]): boolean {
   );
 }
 
+function managerName(tool: string): string {
+  return /^p?npm\.cmd$/iu.test(tool) ? tool.slice(0, -4).toLowerCase() : tool;
+}
+
 function unwrapCommand(words: readonly string[]) {
   let index = 0;
   while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
   let wrapped = index > 0;
   let rest = words.slice(index);
   for (let step = 0; step < 3; step += 1) {
+    if (rest.length) rest[0] = managerName(rest[0]!);
     const inner = stripExecutor(rest);
     if (inner[0] === 'cross-env-shell') return { rest: [] as string[], wrapped: true, shell: true };
     if (inner[0] === 'cross-env') {
@@ -210,15 +215,16 @@ function followScriptHopWords(
   scripts: Readonly<Record<string, string>>,
 ) {
   if (words.length < 2) return null;
-  const [first, second, third] = words;
+  const [, second, third] = words;
+  const first = managerName(words[0]!);
   const isRun =
     (first === 'node' && second === '--run') ||
-    (/^(?:npm|pnpm|yarn|bun)$/u.test(first!) && second === 'run');
+    (/^(?:npm|pnpm|yarn|bun)$/u.test(first) && second === 'run');
   const key = isRun
     ? third
-    : second === 'test' && /^(?:npm|pnpm|yarn)$/u.test(first!)
+    : second === 'test' && /^(?:npm|pnpm|yarn)$/u.test(first)
       ? 'test'
-      : /^(?:pnpm|yarn|bun)$/u.test(first!)
+      : /^(?:pnpm|yarn|bun)$/u.test(first)
         ? second
         : undefined;
   if (
@@ -245,7 +251,7 @@ function followScriptHopWords(
     key,
     value: scripts[key]!,
     extra: rest[0] === '--' ? rest.slice(1) : rest,
-    pm: first!,
+    pm: first,
     hasDashDash,
   };
 }
@@ -285,7 +291,7 @@ function followWorkspaceRootHop(
 ): { readonly key: string; readonly value: string; readonly extra: readonly string[] } | null {
   if (scope === '.') return null;
   const words = commandWords(link);
-  if (!words || words[0] !== 'pnpm') return null;
+  if (!words || managerName(words[0] ?? '') !== 'pnpm') return null;
   let index = 1;
   let hasRootFlag = false;
   while (index < words.length && words[index]!.startsWith('-')) {
@@ -325,8 +331,9 @@ function followPrefixHop(
 } | null {
   if (!ctx.read || !ctx.paths) return null;
   const words = commandWords(link);
-  if (!words || (words[0] !== 'npm' && words[0] !== 'pnpm' && words[0] !== 'bun')) return null;
-  const pm = words[0];
+  if (!words) return null;
+  const pm = managerName(words[0] ?? '');
+  if (pm !== 'npm' && pm !== 'pnpm' && pm !== 'bun') return null;
   let prefix: string | null = null;
   const remaining: string[] = [];
   for (let index = 1; index < words.length; index += 1) {

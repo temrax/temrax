@@ -3445,59 +3445,53 @@ test(
   },
 );
 
-const realPython =
-  process.env['TEMRAX_PYTHON'] && existsSync(process.env['TEMRAX_PYTHON'])
-    ? process.env['TEMRAX_PYTHON']
-    : undefined;
-test(
-  'G32: a fresh verification imports changed code from an ignored environment',
-  { skip: !realPython ? 'needs a Python installation' : false },
-  async (t) => {
-    const runner = command({
-      tool: 'python',
-      args: ['-B', 'check.py', '{reports}'],
-      reports: [{ files: '{reports}/r.xml' }],
-    });
-    const w = commandWorld(
-      t,
-      {
-        '.gitignore': '.venv/\n.temrax/\n',
-        'check.py': [
-          'from pathlib import Path',
-          'import sys, local_example',
-          'error = "" if local_example.value == 1 else "<failure/>"',
-          'report = f\'<testsuite name="sum"><testcase name="one">{error}</testcase></testsuite>\'',
-          '(Path(sys.argv[1]) / "r.xml").write_text(report)',
-        ].join('\n'),
-      },
-      configuration([runner]),
+test('G32: a fresh verification imports changed code from an ignored environment', async (t) => {
+  const runner = command({
+    tool: 'python',
+    args: ['-B', 'check.py', '{reports}'],
+    reports: [{ files: '{reports}/r.xml' }],
+  });
+  const w = commandWorld(
+    t,
+    {
+      '.gitignore': '.venv/\n.temrax/\n',
+      'check.py': [
+        'from pathlib import Path',
+        'import sys, local_example',
+        'error = "" if local_example.value == 1 else "<failure/>"',
+        'report = f\'<testsuite name="sum"><testcase name="one">{error}</testcase></testsuite>\'',
+        '(Path(sys.argv[1]) / "r.xml").write_text(report)',
+      ].join('\n'),
+    },
+    configuration([runner]),
+  );
+  const python = resolveHostPython(w.repository);
+  assert.ok(python !== null, 'G32 requires an external Python 3 executable');
+  const root = join(w.repository, '.venv');
+  execFileSync(python, ['-I', '-m', 'venv', '--without-pip', '--copies', root]);
+  const program = join(root, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+  const site = execFileSync(
+    program,
+    ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+    { encoding: 'utf8' },
+  ).trim();
+  assert.ok(site.startsWith(root + (process.platform === 'win32' ? '\\' : '/')));
+  const file = join(site, 'local_example.py');
+  const before = [readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))];
+  for (const value of [1, 2]) {
+    writeFileSync(file, 'value = ' + value + '\n');
+    const result = await w.verify({ TEMRAX_PYTHON: '', VIRTUAL_ENV: '', CONDA_PREFIX: '' });
+    assert.equal(
+      result.exit,
+      value === 1 ? EXIT.passed : EXIT.domainBlocked,
+      JSON.stringify(result.line),
     );
-    const root = join(w.repository, '.venv');
-    execFileSync(realPython!, ['-I', '-m', 'venv', '--without-pip', '--copies', root]);
-    const program = join(root, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-    const site = execFileSync(
-      program,
-      ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
-      { encoding: 'utf8' },
-    ).trim();
-    assert.ok(site.startsWith(root + (process.platform === 'win32' ? '\\' : '/')));
-    const file = join(site, 'local_example.py');
-    const before = [readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))];
-    for (const value of [1, 2]) {
-      writeFileSync(file, 'value = ' + value + '\n');
-      const result = await w.verify({ TEMRAX_PYTHON: '', VIRTUAL_ENV: '', CONDA_PREFIX: '' });
-      assert.equal(
-        result.exit,
-        value === 1 ? EXIT.passed : EXIT.domainBlocked,
-        JSON.stringify(result.line),
-      );
-      assert.equal(result.line.reason, value === 1 ? null : 'red_evidence');
-      assert.equal(result.line.pythonEnvironment, '.venv/');
-      assert.deepEqual([readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))], before);
-      assert.equal(git(w.repository, ['ls-files', '--', '.venv']), '');
-    }
-  },
-);
+    assert.equal(result.line.reason, value === 1 ? null : 'red_evidence');
+    assert.equal(result.line.pythonEnvironment, '.venv/');
+    assert.deepEqual([readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))], before);
+    assert.equal(git(w.repository, ['ls-files', '--', '.venv']), '');
+  }
+});
 
 function resolveHostPython(repository: string): string | null {
   const pathEnv = process.env['PATH'] ?? '';

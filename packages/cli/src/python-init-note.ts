@@ -2,7 +2,9 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { programOnPath } from './commands/profile.ts';
 import type { Host } from './host.ts';
+import { stepEnvironment } from './verify-plan.ts';
 
 const PYTHON_TOOLS = new Set(['python', 'python3']);
 const VENV_DIRS = ['.venv', 'venv'] as const;
@@ -90,13 +92,24 @@ export function pythonInProjectVenvNote(
   }
 
   if (inProject === null) return null;
+  let instruction = 'Use';
+  if (host.platform === 'win32') {
+    const environment = stepEnvironment(host.platform, host.environment);
+    const path = environment?.['PATH'];
+    if (environment && path === undefined) instruction = 'Once python is on PATH, use';
+    else if (!programOnPath(host.platform, path, 'python', root)) {
+      if (programOnPath(host.platform, path, 'py.exe', root))
+        return `Create a Python environment outside this checkout with "py -m venv --copies ..\\venv" because verification cannot use ${inProject}/.`;
+      return `Activate a Python environment outside this checkout because verification cannot use ${inProject}/.`;
+    }
+  }
   const [python, destination, activate] =
     host.platform === 'win32'
       ? ['python', '..\\venv', '..\\venv\\Scripts\\activate']
       : ['python3', '../venv', 'source ../venv/bin/activate'];
   return (
     `Python verification does not run a virtual environment inside this checkout (${inProject}/). ` +
-    `Use "${python} -m venv --copies ${destination}" in place of the first command in the usual pair ` +
+    `${instruction} "${python} -m venv --copies ${destination}" in place of the first command in the usual pair ` +
     `"${python} -m venv ${destination}" and "${activate}" to avoid interpreter links, then install the project dependencies and pytest.`
   );
 }

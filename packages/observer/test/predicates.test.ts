@@ -12,7 +12,7 @@ import {
   withQueueDecisions,
   type DeliveryFacts,
 } from '../src/index.ts';
-import { event, journal, sha256 } from './support/events.ts';
+import { event, journal, reviewRound, sha256 } from './support/events.ts';
 
 // Hand-classified examples (REQ-OBS-004). Delivery TOY.1 merged at 10:00; every time is invented.
 const facts: DeliveryFacts = {
@@ -249,6 +249,38 @@ function stored(
     }),
   );
 }
+
+test('a squash needs tests and approval for the landed files', () => {
+  const delivery = '7';
+  const merge = { ...facts.merges[0]!, delivery, pullRequest: 7, base: '1'.repeat(40) };
+  const landed = { delivery, merges: [merge] };
+  const run = (candidate: string, tree: string) =>
+    readObserverEvent(
+      JSON.stringify({
+        ...green,
+        eventId: sha256(candidate),
+        schemaVersion: 2,
+        source: { ...green.source, clientVersion: null },
+        context: { delivery, client: 'verify' },
+        payload: { ...green.payload, candidate, tree, base: merge.base, mode: 'required' },
+      }),
+    );
+  const earlier = '2'.repeat(40);
+  const head = '4'.repeat(40);
+  const stale = run(earlier, '3'.repeat(40));
+  const current = run(head, merge.tree);
+  const previous = reviewRound(2, delivery, green.observedAt, merge.base, earlier);
+  const approved = reviewRound(3, delivery, green.observedAt, merge.base, head);
+  assert.equal(judge([stale, ...previous], landed).checked, false);
+  assert.equal(judge([stale, ...approved], landed).checked, false);
+  assert.equal(judge([current, ...previous], landed).checked, false);
+  assert.equal(judge([current, approved[0]!], landed).checked, false);
+  const interim = mergedWithRouterApprovalPredicate;
+  assert.equal(interim.judge(landed, [current, ...previous]).checked, false);
+  assert.equal(interim.judge(landed, [current, ...approved]).checked, true);
+  assert.equal(judge([stale, ...previous, current, ...approved], landed).checked, true);
+  assert.equal(judge([current, approved[1]!], landed).checked, true);
+});
 
 test('a version 1 journal keeps its answer when the same reviews reach the store later', () => {
   const changes = review('request_changes', '2026-01-02T09:15:00Z');

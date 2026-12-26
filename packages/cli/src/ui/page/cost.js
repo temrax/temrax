@@ -1,12 +1,42 @@
 // The area "Cost per verified outcome": the key figures, which setup delivers, and what costs most.
 const UNBOUND = 'work that belongs to no outcome, such as work before a change began';
+const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
+
+function unboundWarning(total, entries) {
+  if (total.sure) return null;
+  const models = [...new Set(entries.flatMap((entry) => entry.unpricedModels))];
+  const missing = gapsOf(total).map((reason) =>
+    reason === 'model_not_in_catalog' && models.length > 0
+      ? `no list price for ${models.join(', ')}`
+      : unpriced([reason]),
+  );
+  return outside(
+    `Check the provider’s usage report for missing unassigned costs (${missing.join(', ')}).`,
+  );
+}
+
+function unboundPanel({ unbound }) {
+  if (unbound.length === 0) return null;
+  const total = unboundTotal(unbound);
+  return h(
+    'dl',
+    { class: 'tx-panel' },
+    moneyFigure(
+      'Spent without a verified outcome',
+      total,
+      `Cost of ${UNBOUND}.`,
+      unboundWarning(total, unbound),
+    ),
+  );
+}
 
 function keyFigures(figures, all) {
   const { verified, priced, landed, open, refused, allIn, direct, lost, unbound, recorded } =
     figures;
   const { partial, unknown: none, measured } = figures;
   const count = all.outcomes.length;
-  const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
+  const amount =
+    unbound.valued === 0 ? null : `${money(unbound)} USD${unbound.sure ? '' : ' recorded'}`;
   const hero =
     verified === 0
       ? keyFigure(
@@ -34,9 +64,7 @@ function keyFigures(figures, all) {
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
             : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
-          unbound.valued === 0
-            ? null
-            : outside(`Another ${money(unbound)} USD went into ${UNBOUND}.`),
+          amount === null ? null : outside(`Another ${amount} went into ${UNBOUND}.`),
           unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
   hero.classList.add('ui-hero');
@@ -103,7 +131,8 @@ function keyFigures(figures, all) {
             lost,
             share === null ? null : `${share} of the recorded cost. `,
             'Outcomes not verified, refused or still open',
-            unbound.valued === 0 ? '.' : `, and ${money(unbound)} USD of ${UNBOUND}.`,
+            amount === null ? '.' : `, and ${amount} of ${UNBOUND}.`,
+            unboundWarning(unbound, all.unbound),
           ),
     ),
   );
@@ -271,5 +300,6 @@ addArea({
   table: 'Select a row to see the cost of each role and the evidence for this change.',
   columns: COST_COLUMNS,
   inside: costInside,
+  unbound: unboundPanel,
   panels: costPanels,
 });

@@ -1167,6 +1167,13 @@ function extractWorkflowRunLines(rawLines: readonly string[]): readonly string[]
   return out;
 }
 
+// A Windows path keeps its separators, including the one before a closing quote.
+function doubleQuotedEscape(text: string, at: number): boolean {
+  if (text[at] !== '\\') return false;
+  const next = text[at + 1];
+  return next === '\\' || (next === '"' && /[^\s;&|]/u.test(text[at + 2] ?? ''));
+}
+
 /** Splits a shell line into command segments separated by `&&`, `||`, `;`, or `|` outside quotes. */
 function splitShellCommands(line: string): readonly string[] {
   const segments: string[] = [];
@@ -1175,7 +1182,7 @@ function splitShellCommands(line: string): readonly string[] {
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
     if (quote !== null) {
-      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+      if (quote === '"' && doubleQuotedEscape(line, i)) {
         current += ch + line[i + 1]!;
         i += 1;
         continue;
@@ -1272,7 +1279,7 @@ function tokenizeShellArgs(rest: string): readonly string[] {
   for (let i = 0; i < rest.length; i += 1) {
     const ch = rest[i]!;
     if (quote !== null) {
-      if (quote === '"' && ch === '\\' && i + 1 < rest.length) {
+      if (quote === '"' && doubleQuotedEscape(rest, i)) {
         current += rest[i + 1]!;
         i += 1;
         continue;
@@ -1553,8 +1560,9 @@ export function commands(
           message:
             'Classic .NET test project "' +
             file +
-            '" needs a Windows build and test command. Commit test-framework.cmd in the repository root ' +
-            'to rebuild and run VSTest into tests.trx in its first argument. For this project alone use ' +
+            '" needs a Windows build and test command. Commit test-framework.cmd in the test folder ' +
+            'shown below, or at the repository root if none is specified. The script must rebuild and ' +
+            'run VSTest, writing tests.trx in the folder passed as its first argument. For this project alone use ' +
             'temrax init --test-command "./test-framework.cmd {reports}" --test-format trx --test-reports "{reports}/tests.trx"',
         });
         continue;

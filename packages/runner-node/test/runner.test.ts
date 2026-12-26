@@ -125,6 +125,23 @@ test('the test script is read by its grammar; any other shape is unknown, never 
     assert.deepEqual(readNodeTestScript(script), { outcome: 'other' }, String(script));
 });
 
+test('Node options never turn their arguments into test files', (t) => {
+  const root = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test --import ./setup.js' } }),
+    'setup.js': '',
+    'cart.test.js': oneTest,
+  });
+  assert.deepEqual(nodeRunner({ root }).tests(), { outcome: 'unknown', reason: 'script_unread' });
+  for (const options of ['-r ./setup.js', '"--require" setup.js', '--import', '--watch']) {
+    assert.deepEqual(readNodeTestScript('node --test ' + options), { outcome: 'unknown' });
+  }
+  assert.deepEqual(readNodeTestScript('node --test --'), readNodeTestScript('node --test'));
+  assert.deepEqual(readNodeTestScript('node --test -- "test/*.test.js"'), {
+    outcome: 'read',
+    patterns: ['test/*.test.js'],
+  });
+});
+
 /** Ask the authority: the files Node itself runs in `root` for `node --test <patterns…>`. */
 function filesNodeRuns(root: string, patterns: readonly string[]): readonly string[] {
   const env = { ...process.env };

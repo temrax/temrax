@@ -11,12 +11,15 @@ Configuration version 10 adds `evidence.stack.commands` and `evidence.stack.envi
 belong to the adapter `command`. Temrax reads them from the base commit only. A pull request that
 changes them is still judged by the commands of its base.
 
-A Maven back end with a web front end:
+A single-user project with a Maven back end and a web front end requires both verification
+and the gate for `temrax deliver`.
 
 ```json
 {
   "schemaVersion": 10,
+  "operation": { "mode": "single-user" },
   "evidence": {
+    "verify": { "effectLevel": "required" },
     "stack": {
       "adapter": "command",
       "commands": [
@@ -52,6 +55,9 @@ A Maven back end with a web front end:
       ],
       "environment": ["JAVA_HOME", "MAVEN_OPTS"]
     }
+  },
+  "mergeGovernance": {
+    "gate": { "effectLevel": "required" }
   }
 }
 ```

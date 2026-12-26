@@ -7,6 +7,7 @@ import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { isAbsolute, join } from 'node:path';
 import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
+import { deriveRequired } from '@temrax/gate';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
 import { enforcingCovers, resolveCommit } from '@temrax/verify';
@@ -38,7 +39,7 @@ import {
 } from './template.ts';
 import type { Choice, ConfigFile, Unit } from './template.ts';
 import { appliedText } from './text.ts';
-import type { Notice } from './text.ts';
+import type { Applied, Notice } from './text.ts';
 
 /** The options of a command that writes the file. */
 export const WRITE_OPTIONS = {
@@ -326,28 +327,29 @@ function lostScope(old: Scope, now: Scope): string | null {
 }
 type Scope = RequiredReview['paths'] | null;
 
+// As the file asks for it, also while no agent is there for it.
+function scopeIn(config: EffectiveConfig, wanted: 'review' | 'qa'): Scope {
+  const required =
+    wanted === 'review'
+      ? reviewSettings(config).required
+      : fromVersion8(config)
+        ? (config.qa?.required ?? [])
+        : [];
+  if (required.length === 0) return null;
+  // A file or a folder can have this name, too, and then it stands in a list.
+  return required.some(({ paths }) => paths === 'repository')
+    ? 'repository'
+    : required.flatMap(({ paths }) => paths);
+}
+
 function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
-  // As the file asks for it, also while no agent is there for it.
-  const scopeIn = ({ config }: State, wanted: 'review' | 'qa'): Scope => {
-    const required =
-      wanted === 'review'
-        ? reviewSettings(config).required
-        : fromVersion8(config)
-          ? (config.qa?.required ?? [])
-          : [];
-    if (required.length === 0) return null;
-    // A file or a folder can have this name, too, and then it stands in a list.
-    return required.some(({ paths }) => paths === 'repository')
-      ? 'repository'
-      : required.flatMap(({ paths }) => paths);
-  };
   const parts = [
     ['review', 'Review turns off'],
     ['qa', 'The QA plan turns off'],
   ] as const;
   return [
     ...parts.flatMap(([part, off]) => {
-      const lost = lostScope(scopeIn(before, part), scopeIn(after, part));
+      const lost = lostScope(scopeIn(before.config, part), scopeIn(after.config, part));
       return lost === null ? [] : [{ check: true, text: `${off} for ${lost}.` }];
     }),
     ...(unknown.length > 0
@@ -401,16 +403,18 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
   const [paid, pays] = [before, after].map(({ matrix }) =>
     matrix.agents.some(({ access }) => access.payments[0] === 'api'),
   );
+  const review = scopeIn(after.config, 'review');
+  const qa = scopeIn(after.config, 'qa');
   return [
     ...turned(
       'review',
       'Review turns off. Changes then merge on tests and the merge gate alone.',
-      'Review turns on. A change merges only after a model of another family has reviewed it.',
+      `Review turns on. A change${Array.isArray(review) ? ` to ${review.join(', ')}` : ''} merges only after a model of another family has reviewed it.`,
     ),
     ...turned(
       'qa',
       'The QA plan turns off.',
-      'The QA plan turns on. Run temrax qa on each pull request before the work starts.',
+      `The QA plan turns on. Run temrax qa on ${Array.isArray(qa) ? `pull requests that change ${qa.join(', ')}` : 'each pull request'} before the work starts.`,
     ),
     ...scopeNotices(before, after, unknown),
     ...shares,
@@ -512,6 +516,12 @@ export async function changeAgents(
   const main = await readMain(root, git);
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
+  // The rules on the base also cover a local setup that has not been committed yet.
+  const base = main.file;
+  const canDeliver = base.state === 'read';
+  const assignments = canDeliver
+    ? deriveRequired({ config: base.config, changed: [OWN_FILE], contract: null }).assignments
+    : [];
   const commands = plan.next.evidence?.stack?.commands ?? [];
   const files = await projectFiles(host, root);
   /** What this command makes of another version of the file, or `null` when it refuses that one. */
@@ -526,12 +536,26 @@ export async function changeAgents(
     }
   };
   const own = { edited, edit };
-  const setup = isFirst ? await setupFilesFor(root, git, host, files, commands, own) : null;
+  const setup =
+    isFirst && (main.file.state === 'missing' || (canDeliver && assignments.length === 0))
+      ? await setupFilesFor(root, git, host, files, commands, own)
+      : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
   const changed =
-    setup?.foreign ?? (await foreignChangesIn(host, root, files, [OWN_FILE], commands, own));
+    setup?.foreign ??
+    (canDeliver ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
   const foreign = changed.filter((path) => path !== OWN_FILE);
-  const branch = await freeBranch(root, git);
+  let next: Applied['next'];
+  if (setup) next = { kind: 'setup', files: setup.taken };
+  else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
+  else {
+    next = {
+      kind: 'pr',
+      branch: await freeBranch(root, git),
+      isReviewed: assignments.some(({ qa }) => qa !== 'only'),
+      needsQa: assignments.some(({ qa }) => qa !== undefined),
+    };
+  }
 
   if (changes.length > 0) replaceFile(root, text, edited);
   host.write(
@@ -577,15 +601,7 @@ export async function changeAgents(
       fingerprint: fingerprintOf(edited),
       main: main.branch,
       inEffect: main.file.state === 'read' && main.file.fingerprint === fingerprintOf(edited),
-      branch,
-      // Until the file is on the main branch the rules there decide, also about this change.
-      isReviewed:
-        main.file.state === 'read' &&
-        reviewSettings(main.file.config).required.some(
-          ({ paths }) =>
-            paths === 'repository' || paths.some((path) => enforcingCovers(path, OWN_FILE)),
-        ),
-      setupFiles: setup?.taken ?? null,
+      next,
     }),
   );
   return EXIT.passed;
