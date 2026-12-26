@@ -1,6 +1,10 @@
 // The plan and the gate of ci.yml: which jobs a run owes, and when `ci-gate` is green. The GitHub
 // answers are invented; no network, no Git. The workflow itself: ci-workflow.test.ts.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import {
@@ -267,6 +271,182 @@ test('plan: beside the queue verifier a merge group runs the secret scan, and al
     assert.deepEqual(requiredJobs(contract), ['static', ...BESIDE_VERIFIER], checks.join());
     assert.equal(contract.typecheck, true);
     assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
+  }
+});
+
+test('plan and gate: a change of the test side alone runs the tests that read it on Windows, the measured times none', async () => {
+  const TOY_TEST = 'packages/toy/test/toy.test.ts';
+  const TIMES = 'scripts/ci/windows-times.json';
+  const group = (changes: readonly string[], base: string | undefined = baseConfiguration()) =>
+    plan(mergeGroupEvent(), sources({ changes, ...(base === undefined ? {} : { base }) }));
+
+  const selected = await group([TOY_TEST, 'docs/glossary.md', TIMES]);
+  assert.deepEqual(requiredJobs(selected), ['secrets', 'windows-test-part']);
+  assert.equal(selected.windowsSelected, true);
+  assert.deepEqual(selected.windowsParts, [[TOY_TEST]]);
+  assert.ok(outputLines(selected).includes('windows-selected=true'));
+  assert.match(selected.reasons.join(), /Windows runs 1 test file\(s\) that read the change/);
+  assert.deepEqual(gate(needsOf(selected), 'merge_group').problems, []);
+  // Without the verifier CI still owes all of Linux; Windows follows the change alone.
+  const alone = await plan(mergeGroupEvent(), sources({ changes: [TOY_TEST] }));
+  assert.deepEqual(requiredJobs(alone), [...NOT_WINDOWS, 'windows-test-part']);
+  assert.deepEqual(alone.linuxParts?.flat().sort(), LINUX_SUITE);
+  assert.deepEqual(gate(needsOf(alone), 'merge_group').problems, []);
+  // The mark relaxes nothing on Linux: its runner still refuses a list short of the checkout.
+  assert.equal(alone.windowsSelected, true);
+  assert.throws(
+    () => linuxFiles({ ...alone, linuxParts: [[LINUX_SUITE[0]!]] }, 1, LINUX_SUITE),
+    /in no part/,
+  );
+  // The selected files are dealt by their measured times: one long file and three short ones
+  // share a part, where the same four unmeasured take two.
+  const measured = (changes: readonly string[], added: readonly string[], times: object) =>
+    plan(mergeGroupEvent(), {
+      ...sources({ changes, base: baseConfiguration() }),
+      tree: () => ({
+        files: [...TREE.files, ...added, TIMES],
+        read: (path) => (path === TIMES ? JSON.stringify(times) : (TEXTS[path] ?? '')),
+      }),
+    });
+  const four = Array.from({ length: 4 }, (_, at) => `packages/toy/test/dealt-${at}.test.ts`);
+  const heavy = Object.fromEntries(four.map((file, at) => [file, at === 0 ? 300_000 : 1_000]));
+  assert.deepEqual((await measured(four, four, heavy)).windowsParts, [four]);
+  assert.equal((await measured(four, four, {})).windowsParts?.length, 2);
+
+  const times = await group([TIMES, 'scripts/ci/linux-times.json']);
+  assert.deepEqual(requiredJobs(times), ['secrets']);
+  assert.equal(times.windowsParts, null);
+  assert.equal(times.windowsSelected, undefined);
+  assert.match(times.reasons.join(), /No Windows: only the measured test times changed/);
+  assert.ok(!outputLines(times).some((line) => line.startsWith('windows-selected')));
+  assert.deepEqual(gate(needsOf(times), 'merge_group').problems, []);
+  // Without the verifier the measured times still owe the whole Linux share, and no Windows.
+  const timesAlone = await plan(mergeGroupEvent(), sources({ changes: [TIMES] }));
+  assert.deepEqual(requiredJobs(timesAlone), NOT_WINDOWS);
+  assert.deepEqual(timesAlone.linuxParts?.flat().sort(), LINUX_SUITE);
+  assert.deepEqual(gate(needsOf(timesAlone), 'merge_group').problems, []);
+
+  // A product path beside the test side, or another file of scripts/ci/, keeps the full suite.
+  for (const changes of [
+    [TOY_TEST, ...PRODUCT],
+    [TIMES, 'scripts/ci/test-parts.ts'],
+    [TOY_TEST, 'mystery.bin'],
+  ]) {
+    const full = await group(changes);
+    assert.deepEqual(requiredJobs(full), BESIDE_VERIFIER, changes.join());
+    assert.equal(full.windowsSelected, undefined);
+    assert.deepEqual(full.windowsParts?.flat().sort(), WINDOWS_SUITE);
+    assert.match(full.reasons.join(), /Full Windows suite: /);
+  }
+  const product = await group(PRODUCT);
+  assert.match(
+    product.reasons.join(),
+    /The change reaches 1 of 2 test files, 50 % of the measured time/,
+  );
+  // The share follows the measured times, and the measurement changes nothing that runs.
+  const weighed = await measured(PRODUCT, [], {
+    'packages/toy/test/toy.test.ts': 300,
+    'packages/far/test/far.test.ts': 100,
+  });
+  assert.match(
+    weighed.reasons.join(),
+    /The change reaches 1 of 2 test files, 75 % of the measured/,
+  );
+  assert.deepEqual(requiredJobs(weighed), BESIDE_VERIFIER);
+  assert.deepEqual(weighed.windowsParts?.flat().sort(), WINDOWS_SUITE);
+
+  // The gate holds a selection to its form: a merge group, the test parts, no proof, and the output.
+  const red = (contract: Contract, event = 'merge_group') =>
+    gate(needsOf(contract), event).problems.join('\n');
+  const withProof = { ...selected, jobs: { ...selected.jobs, 'windows-proof': true } };
+  assert.match(red(withProof), /selects its Windows tests, and then without the proof/);
+  const unmarked: Contract = { ...selected };
+  delete (unmarked as { windowsSelected?: true }).windowsSelected;
+  assert.match(red(unmarked), /both Windows jobs or neither/);
+  const noParts = {
+    ...selected,
+    windowsParts: null,
+    jobs: { ...selected.jobs, 'windows-test-part': false },
+  };
+  assert.match(red(noParts), /selects its Windows tests/);
+  assert.match(red({ ...product, windowsSelected: true }), /selects its Windows tests/);
+  const pullRequest = await plan(
+    pullRequestEvent(),
+    sources({ changes: ['packages/toy/src/windows/job.ts'] }),
+  );
+  assert.match(
+    red({ ...pullRequest, windowsSelected: true }, 'pull_request'),
+    /only a merge group selects/,
+  );
+  const silent = needsOf(selected);
+  delete (silent.plan as { outputs: Record<string, string> }).outputs['windows-selected'];
+  assert.match(gate(silent, 'merge_group').problems.join(), /windows-selected disagrees/);
+  const loud = needsOf(product);
+  (loud.plan as { outputs: Record<string, string> }).outputs['windows-selected'] = 'true';
+  assert.match(gate(loud, 'merge_group').problems.join(), /windows-selected disagrees/);
+  assert.match(
+    readContract(JSON.stringify({ ...selected, windowsSelected: false })) as string,
+    /exactly the contract fields/,
+  );
+});
+
+test('plan to runner: the part script takes a selection only from a plan that marks it, and a short full plan never', async () => {
+  // The outputs of a real plan, handed to the part script as ci.yml maps them.
+  const outputOf = (contract: Contract, name: string) =>
+    outputLines(contract)
+      .find((line) => line.startsWith(name + '='))
+      ?.slice(name.length + 1) ?? '';
+  const folder = mkdtempSync(path.join(tmpdir(), 'plan-to-runner-'));
+  try {
+    for (const file of WINDOWS_SUITE) {
+      mkdirSync(path.join(folder, path.dirname(file)), { recursive: true });
+      writeFileSync(path.join(folder, file), '');
+    }
+    const script = path.resolve(import.meta.dirname, '..', 'ci', 'windows-parts.ts');
+    const part = (parts: string, selected: string) =>
+      spawnSync(process.execPath, [script, 'part', '1'], {
+        cwd: folder,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_EVENT_NAME: 'merge_group',
+          WINDOWS_PARTS: parts,
+          WINDOWS_SELECTED: selected,
+        },
+      });
+    const toy = 'packages/toy/test/toy.test.ts';
+    const selected = await plan(
+      mergeGroupEvent(),
+      sources({ changes: [toy], base: baseConfiguration() }),
+    );
+    const ran = part(outputOf(selected, 'windows-parts'), outputOf(selected, 'windows-selected'));
+    assert.deepEqual([ran.status, ran.stdout], [0, toy + '\n']);
+    // The same list without the mark of its plan is a short full plan.
+    const unmarked = part(outputOf(selected, 'windows-parts'), '');
+    assert.notEqual(unmarked.status, 0);
+    assert.match(unmarked.stderr, /in no part/);
+    // A full plan runs as it is, and with one file removed from its list it does not.
+    const full = await plan(
+      mergeGroupEvent(),
+      sources({ changes: PRODUCT, base: baseConfiguration() }),
+    );
+    assert.equal(outputOf(full, 'windows-selected'), '');
+    assert.equal(part(outputOf(full, 'windows-parts'), '').status, 0);
+    const short = (JSON.parse(outputOf(full, 'windows-parts')) as string[][])
+      .map((files) => files.filter((file) => file !== toy))
+      .filter((files) => files.length > 0);
+    const lost = part(JSON.stringify(short), outputOf(full, 'windows-selected'));
+    assert.notEqual(lost.status, 0);
+    assert.match(lost.stderr, /in no part/);
+    // A marked list is still held to its files: one that is missing, one in two parts.
+    const missing = part(JSON.stringify([['packages/toy/test/gone.test.ts']]), 'true');
+    assert.notEqual(missing.status, 0);
+    assert.match(missing.stderr, /is not a test file of the suite/);
+    const twice = part(JSON.stringify([[toy], [toy]]), 'true');
+    assert.notEqual(twice.status, 0);
+    assert.match(twice.stderr, /is in parts 1 and 2/);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });
 
@@ -825,6 +1005,11 @@ for (const [eventName, lines] of [
     assertPartition(full.windowsParts!, WINDOWS_SUITE);
     assert.deepEqual(JSON.parse(testMatrixOutput(full)).line, lines);
     assert.equal(gate(needsOf(full), eventName).passed, true);
+    // The mark of a selection belongs to a merge group alone.
+    assert.match(
+      gate(needsOf({ ...full, windowsSelected: true }), eventName).problems.join(),
+      /only a merge group selects/,
+    );
     for (const job of owed) {
       for (const result of ['failure', 'skipped', 'cancelled'])
         assert.equal(gate(needsOf(full, { [job]: result }), eventName).passed, false);

@@ -99,6 +99,7 @@ const PLAN_OUTPUTS = [
   'windows-matrix',
   'typecheck',
   'version-only',
+  'windows-selected',
   'linux-runner',
 ];
 
@@ -549,6 +550,17 @@ test('run: a plan output GitHub did not pass on skips its job, and the gate is r
     const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
     assert.equal(results['ci-gate'], 'failure', name);
   }
+  // A selection that GitHub did not pass on would make each part demand the whole suite.
+  const selected = {
+    eventName: 'merge_group',
+    verified: true,
+    changes: ['packages/toy/test/toy.test.ts'],
+  } as const;
+  assert.equal((await run(selected))['ci-gate'], 'success');
+  assert.equal(
+    (await run({ ...selected, dropOutputs: ['windows-selected'] }))['ci-gate'],
+    'failure',
+  );
 });
 
 test('run: without the queue verifier a merge group runs its whole share; a failed job turns the gate red', async () => {
@@ -587,6 +599,9 @@ test('run: beside the queue verifier a merge group runs the secret scan, and Win
     [[], BESIDE_VERIFIER],
     [['docs/glossary.md'], ['secrets']],
     [['scripts/checked-gh.ts'], ['secrets']],
+    // The test side alone: its tests on Windows without the proof. The measured times: nothing.
+    [['packages/toy/test/toy.test.ts'], ['secrets', 'windows-test-part']],
+    [['scripts/ci/windows-times.json'], ['secrets']],
   ] as const) {
     const group = { eventName: 'merge_group', verified: true, changes } as const;
     const results = await run(group);
@@ -860,7 +875,13 @@ test('ci.yml: windows-test-part runs the parts of the plan at the concurrency th
       `      matrix: \${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[0],"parts":[0]}') }}\n`,
     ),
   );
-  assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
+  assert.ok(
+    part.includes(
+      '          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n          WINDOWS_SELECTED: ${{ needs.plan.outputs.windows-selected }}\n',
+    ),
+  );
+  // The plan output is read by this step alone.
+  assert.equal(CI.split('needs.plan.outputs.windows-selected').length - 1, 1);
   // The spec reporter keeps the console readable and a failing test visible; the second reporter
   // adds one line per test file, which scripts/ci/windows-times.ts reads back.
   assert.ok(

@@ -14,6 +14,7 @@ import {
   affectsWindows,
   referencesOf,
   select,
+  windowsChoice,
   windowsTests,
   type RepositoryTree,
 } from '../ci/select.ts';
@@ -77,6 +78,22 @@ const FILES: Readonly<Record<string, string>> = {
   // Product code naming a document of the project it is given, not of this repository.
   'packages/near/src/reader.ts': "read(root, 'docs/notes.md');\n",
   'packages/near/test/reader.test.ts': "import '../src/reader.ts'; const own = 'docs/notes.md';\n",
+  // The test side alone: data below a folder a test names, a file nothing names, data that product
+  // code reads, and support that the proof imports.
+  'packages/toy/test/fixtures/one.json': '{}\n',
+  'packages/toy/test/fixture.test.ts': "read(new URL('./fixtures/', import.meta.url));\n",
+  'packages/toy/test/support/orphan.ts': 'export const orphan = 1;\n',
+  'packages/near/test/samples/one.json': '{}\n',
+  'packages/near/src/sample.ts': "read(new URL('../test/samples/one.json', import.meta.url));\n",
+  'packages/toy/test/support/job.ts': 'export const job = 1;\n',
+  'packages/toy/test/proof.test.ts': "import './support/job.ts';\n",
+  'scripts/windows-proof/adapter.ts': "import '../../packages/toy/test/support/job.ts';\n",
+  // Test-side code that one test imports and another reaches only through the name of its folder,
+  // and support that only a test outside the packages names.
+  'packages/toy/test/fixtures/plugin.ts': 'export const plugin = 1;\n',
+  'packages/toy/test/plugin.test.ts': "import './fixtures/plugin.ts';\n",
+  'packages/toy/test/support/shared.ts': 'export const shared = 1;\n',
+  'scripts/test/shared.test.ts': "import '../../packages/toy/test/support/shared.ts';\n",
 };
 
 const TOY: RepositoryTree = {
@@ -203,6 +220,162 @@ test('rules: a merge group leaves Windows out only for a change that cannot alte
     'scripts/report.ts',
   ])
     assert.equal(affectsWindows([change], TOY), undefined, change);
+});
+
+test('rules: a merge group runs on Windows only the tests that read a change of the test side alone', () => {
+  const TIMES = ['scripts/ci/linux-times.json', 'scripts/ci/windows-times.json'];
+  const NOTE = 'docs/notes.md';
+  // The measured times start nothing, alone or beside a change that starts nothing.
+  for (const changes of [TIMES, [TIMES[1]!], [TIMES[0]!, NOTE]])
+    assert.equal(windowsChoice(changes, TOY).kind, 'none', changes.join());
+  // Changed tests run themselves; support and data run every test that reads them.
+  for (const [changes, tests] of [
+    [['packages/toy/test/toy.test.ts'], ['packages/toy/test/toy.test.ts']],
+    [['packages/toy/test/support/world.ts'], ['packages/near/test/world.test.ts']],
+    [['packages/near/test/support/world.ts'], ['packages/near/test/world.test.ts']],
+    [['packages/toy/test/fixtures/one.json'], ['packages/toy/test/fixture.test.ts']],
+    // Code below a folder counts as read by the test that names the folder.
+    [
+      ['packages/toy/test/fixtures/plugin.ts'],
+      ['packages/toy/test/fixture.test.ts', 'packages/toy/test/plugin.test.ts'],
+    ],
+    [
+      ['packages/toy/test/job.test.ts', 'packages/toy/test/support/world.ts', NOTE, TIMES[1]!],
+      ['packages/near/test/world.test.ts', 'packages/toy/test/job.test.ts'],
+    ],
+  ] as const) {
+    const choice = windowsChoice(changes, TOY);
+    assert.deepEqual([choice.kind, choice.kind === 'tests' && choice.tests], ['tests', tests]);
+  }
+  // Any doubt keeps the full suite, and so does every change beyond the test side. A removed
+  // path that no package test names is a doubt: nobody can say what it took along.
+  for (const [changes, why] of [
+    [
+      ['packages/toy/test/gone.test.ts'],
+      'packages/toy/test/gone.test.ts, removed, which no package test names',
+    ],
+    [
+      ['packages/toy/test/toy.test.ts', 'packages/toy/test/support/gone.ts'],
+      'packages/toy/test/support/gone.ts, removed, which no package test names',
+    ],
+    [
+      ['packages/toy/test/support/orphan.ts'],
+      'packages/toy/test/support/orphan.ts, which no package test names',
+    ],
+    [
+      ['packages/near/test/samples/one.json'],
+      'packages/near/test/samples/one.json, read by packages/near/src/sample.ts',
+    ],
+    [
+      ['packages/toy/test/support/job.ts'],
+      'packages/toy/test/support/job.ts, read by scripts/windows-proof/adapter.ts',
+    ],
+    [
+      ['packages/toy/test/support/shared.ts'],
+      'packages/toy/test/support/shared.ts, which no package test names',
+    ],
+    [['packages/toy/test/tsconfig.json'], 'packages/toy/test/tsconfig.json'],
+    [['packages/toy/test/tsconfig.build.json'], 'packages/toy/test/tsconfig.build.json'],
+    // A test folder below the source of a package is product code.
+    [['packages/toy/src/test/helper.ts'], 'packages/toy/src/test/helper.ts'],
+    // The tool beside the measured times is code of CI, whatever its name shares with them.
+    [['scripts/ci/windows-times.ts'], 'scripts/ci/windows-times.ts'],
+    [['packages/toy/test/toy.test.ts', 'packages/toy/src/toy.ts'], 'packages/toy/src/toy.ts'],
+    [['packages/toy/test/toy.test.ts', 'pnpm-lock.yaml'], 'pnpm-lock.yaml'],
+    [['packages/toy/test/toy.test.ts', 'scripts/ci/plan.ts'], 'scripts/ci/plan.ts'],
+    [[TIMES[1]!, 'scripts/ci/test-parts.ts'], 'scripts/ci/test-parts.ts'],
+    [[TIMES[1]!, 'packages/toy/src/toy.ts'], 'packages/toy/src/toy.ts'],
+    [['packages/toy/test/toy.test.ts', 'mystery.bin'], 'mystery.bin'],
+  ] as const) {
+    const choice = windowsChoice(changes, TOY);
+    assert.deepEqual([choice.kind, choice.why], ['full', why]);
+  }
+  // Where the full suite runs, the plan still learns what the change reaches.
+  const product = windowsChoice(['packages/toy/src/toy.ts'], TOY);
+  assert.deepEqual(product.kind === 'full' && product.reach, [
+    'packages/near/test/near.test.ts',
+    'packages/near/test/public.test.ts',
+    'packages/near/test/world.test.ts',
+    'packages/toy/test/toy.test.ts',
+  ]);
+  assert.deepEqual(windowsChoice([], TOY), {
+    kind: 'full',
+    why: 'the change set is empty',
+    reach: null,
+  });
+  // Every other change answers as affectsWindows does.
+  for (const change of ['docs/notes.md', 'scripts/guard.ts', 'scripts/clock.ts', 'pnpm-lock.yaml'])
+    assert.equal(
+      windowsChoice([change], TOY).kind,
+      affectsWindows([change], TOY) === undefined ? 'none' : 'full',
+      change,
+    );
+  // A selection also runs the whole-tree tests among the package tests, where the tree holds them.
+  const VIEW = 'packages/router/test/own-view.test.ts';
+  assert.ok(WHOLE_TREE_TESTS.includes(VIEW));
+  const WITH_VIEW: RepositoryTree = {
+    files: [...TOY.files, VIEW].sort(),
+    read: (file) => FILES[file] ?? '',
+  };
+  const viewed = windowsChoice(['packages/toy/test/toy.test.ts'], WITH_VIEW);
+  assert.deepEqual(viewed.kind === 'tests' && viewed.tests, [
+    VIEW,
+    'packages/toy/test/toy.test.ts',
+  ]);
+  assert.equal(windowsChoice(TIMES, WITH_VIEW).kind, 'none');
+  // A removed file is judged by who still names it: the proof, product code, or a test.
+  const without = (gone: string): RepositoryTree => ({
+    files: TOY.files.filter((file) => file !== gone),
+    read: TOY.read,
+  });
+  for (const [gone, answer] of [
+    [
+      'packages/toy/test/support/job.ts',
+      ['full', 'packages/toy/test/support/job.ts, read by scripts/windows-proof/adapter.ts'],
+    ],
+    [
+      'packages/near/test/samples/one.json',
+      ['full', 'packages/near/test/samples/one.json, read by packages/near/src/sample.ts'],
+    ],
+    [
+      'packages/toy/test/fixtures/one.json',
+      ['tests', 'only the test side of the packages changed'],
+    ],
+  ] as const) {
+    const choice = windowsChoice([gone], without(gone));
+    assert.deepEqual([choice.kind, choice.why], answer, gone);
+  }
+  // A dot file acts by where it lies, whoever names it: also one a test names, and a folder.
+  const dotted: RepositoryTree = {
+    files: [...TOY.files, 'packages/toy/test/.gitattributes', 'packages/toy/test/.cache/one.json'],
+    read: (file) =>
+      file === 'packages/toy/test/toy.test.ts'
+        ? FILES[file] + "read('./.gitattributes'); read('./.cache/');\n"
+        : (FILES[file] ?? ''),
+  };
+  for (const change of ['packages/toy/test/.gitattributes', 'packages/toy/test/.cache/one.json']) {
+    const choice = windowsChoice([change], dotted);
+    assert.deepEqual([choice.kind, choice.why], ['full', change]);
+  }
+  // The times start nothing only while the planner alone names them.
+  for (const [reader, text] of [
+    [
+      'packages/toy/test/weights.test.ts',
+      "read(new URL('../../../scripts/ci/windows-times.json', import.meta.url));\n",
+    ],
+    ['scripts/windows-proof/weights.ts', "read('scripts/ci/windows-times.json');\n"],
+  ] as const) {
+    const named: RepositoryTree = {
+      files: [...TOY.files, reader, 'scripts/ci/windows-times.json'].sort(),
+      read: (file) => (file === reader ? text : (FILES[file] ?? '')),
+    };
+    const choice = windowsChoice(['scripts/ci/windows-times.json'], named);
+    assert.deepEqual(
+      [choice.kind, choice.why],
+      ['full', `scripts/ci/windows-times.json, read by ${reader}`],
+    );
+    assert.equal(windowsChoice(['scripts/ci/linux-times.json'], named).kind, 'none');
+  }
 });
 
 test('rules: only a change of Markdown alone leaves out the type check', () => {

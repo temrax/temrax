@@ -185,19 +185,20 @@ test('partition proof: 24 parts are the most, and none of them may lose or repea
   assert.equal(problem(repeated, most), `${most[0]} is in parts 1 and 24`);
 });
 
-test('runner: only a pull request part runs when the plan misses a test file of the checkout', () => {
+test('runner: only a pull request part or a selected merge group part runs when the plan misses a test file of the checkout', () => {
   const folder = mkdtempSync(path.join(tmpdir(), 'windows-parts-'));
   try {
     mkdirSync(path.join(folder, 'packages/a/test'), { recursive: true });
     for (const name of ['a', 'b'])
       writeFileSync(path.join(folder, `packages/a/test/${name}.test.ts`), '');
-    const run = (event: string, names: readonly string[]) =>
+    const run = (event: string, names: readonly string[], selected?: string) =>
       spawnSync(process.execPath, [path.join(ROOT, 'scripts/ci/windows-parts.ts'), 'part', '1'], {
         cwd: folder,
         encoding: 'utf8',
         env: {
           ...process.env,
           GITHUB_EVENT_NAME: event,
+          WINDOWS_SELECTED: selected ?? '',
           WINDOWS_PARTS: JSON.stringify([names.map((name) => `packages/a/test/${name}.test.ts`)]),
         },
       });
@@ -208,6 +209,15 @@ test('runner: only a pull request part runs when the plan misses a test file of 
       assert.match(short.stderr, /in no part/, event);
       assert.equal(run(event, ['a', 'b']).status, 0, event);
     }
+    // A merge group whose plan selected its tests is checked as a pull request is: the files
+    // exist and none runs twice. Only the exact word counts, and only in a merge group.
+    assert.equal(run('merge_group', ['a'], 'true').stdout, 'packages/a/test/a.test.ts\n');
+    assert.match(run('merge_group', ['a', 'a'], 'true').stderr, /is in parts|not a partition/);
+    assert.match(run('merge_group', ['gone'], 'true').stderr, /not a test file of the suite/);
+    for (const word of ['false', 'TRUE', '1'])
+      assert.match(run('merge_group', ['a'], word).stderr, /in no part/, word);
+    for (const event of ['schedule', 'workflow_dispatch'])
+      assert.match(run(event, ['a'], 'true').stderr, /in no part/, event);
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
