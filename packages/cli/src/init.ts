@@ -26,7 +26,8 @@ import {
   resolveConfig,
 } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
-import type { TestCommandConfig } from '@temrax/schema/config';
+import { parseConfig, type TestCommandConfig } from '@temrax/schema/config';
+import { projectTools } from '@temrax/stack-node';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -36,9 +37,9 @@ import { checkLauncher } from './doctor.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
-import { skillFilesFor } from './skills.ts';
-import { languageRunners } from './stacks.ts';
-import { suiteProblem } from './suite-problem.ts';
+import { isEarlierSkill, skillFilesFor } from './skills.ts';
+import { isInstalledStack, languageRunners } from './stacks.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { setupHint } from './setup-hint.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import { pythonInProjectVenvNote } from './python-init-note.ts';
@@ -81,9 +82,10 @@ import {
   reportsInCheckout,
   type CommandSetup,
 } from './commands/setup.ts';
-import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
+import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
 import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
 import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
 
@@ -134,12 +136,12 @@ const pythonDefaultSettings = json({
   evidence: { ...configuration.evidence, stack: { adapter: 'python' } },
 });
 
-function sameJsonText(left: string, right: string): boolean {
-  if (lines(left) === lines(right)) return true;
+function sameConfiguration(left: string, right: string): boolean {
   try {
-    return isDeepStrictEqual(JSON.parse(left), JSON.parse(right));
-  } catch {
-    return false;
+    return isDeepStrictEqual(parseConfig(left), parseConfig(right));
+  } catch (error) {
+    if (error instanceof ConfigRefusal) return false;
+    throw error;
   }
 }
 
@@ -259,7 +261,11 @@ function prepare(
       (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines) ||
       (name.endsWith('/agents/openai.yaml') &&
         normalizeYamlText(prevLines) === normalizeYamlText(nextLines));
-    if (!same) conflict(name);
+    if (!same) {
+      if (!isEarlierSkill(name, previous)) conflict(name);
+      const write = applyLineEnding(content, existingLineEnding(previous, eol));
+      return { name, file, previous, stat, write, whole: true };
+    }
   }
   const write = append
     ? addition(name, previous, content, eol, header)
@@ -285,6 +291,15 @@ function prepareProcedure(
   return { name, file, previous, stat, write, whole: false };
 }
 
+function hasReviewOrQa(text: string): boolean {
+  try {
+    const settings = parseConfig(text);
+    return 'review' in settings || 'qa' in settings;
+  } catch {
+    return true;
+  }
+}
+
 function prepareConfiguration(
   root: string,
   settings: string,
@@ -292,16 +307,20 @@ function prepareConfiguration(
   eol: LineEnding = '\n',
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
-  if (previous !== undefined && !sameJsonText(previous, settings)) {
+  if (previous !== undefined && !sameConfiguration(previous, settings)) {
     const untouchedDefault =
-      sameJsonText(previous, nodeDefaultSettings) || sameJsonText(previous, pythonDefaultSettings);
+      sameConfiguration(previous, nodeDefaultSettings) ||
+      sameConfiguration(previous, pythonDefaultSettings);
     if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
     }
     conflict(
       'temrax.config.json',
-      'to change the test commands, edit "evidence.stack" in it on the default branch, or delete the file and run temrax init again with --test-command and --test-reports',
+      'to change test commands, edit "evidence.stack" on the default branch and keep all other settings.' +
+        (hasReviewOrQa(previous)
+          ? ''
+          : ' Only if you intend to discard all existing settings, delete the file and run temrax init again with --test-command and --test-reports.'),
     );
   }
   const write = previous === undefined ? applyLineEnding(settings, eol) : '';
@@ -836,21 +855,59 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
 }
 
 /**
- * Refuses an existing `temrax.config.json` written for a newer `schemaVersion` before stack
- * discovery runs, so colleagues on an older Temrax are told to upgrade instead of seeing
- * `stack_unknown` or being told to edit or delete the team's configuration.
+ * Check the saved project before discovery or explicit commands can select a replacement.
+ * Keep the upgrade advice for colleagues whose Temrax cannot read the team's version.
  */
-function checkExistingConfigVersion(root: string): void {
-  const file = join(root, 'temrax.config.json');
-  const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.nlink !== 1) return;
+function checkExistingConfiguration(root: string): void {
+  const { previous } = checkDestination(root, CONFIGURATION);
+  if (previous === undefined) return;
+  let config;
   try {
-    resolveConfig({ project: readFileSync(file, 'utf8') });
+    config = resolveConfig({ project: previous });
   } catch (error) {
-    if (error instanceof ConfigRefusal && error.code === 'unsupported_version') {
+    if (!(error instanceof ConfigRefusal)) throw error;
+    if (error.code === 'unsupported_version') {
       conflict(
-        'temrax.config.json',
+        CONFIGURATION,
         'this version of Temrax does not support its schemaVersion; upgrade Temrax to the version this repository uses instead of editing or deleting the file',
+      );
+    }
+    const advice = error.code === 'invalid_document' ? ' Check for duplicate JSON keys.' : '';
+    conflict(CONFIGURATION, `Correct the configuration (${error.code}) and retry.${advice}`);
+  }
+
+  // The same settings checks as checkedBase, applied to the working copy before any writes.
+  const { store, stack } = evidenceSettings(config);
+  if (store.destination !== 'local')
+    conflict(CONFIGURATION, 'store_unsupported. Set evidence.store.destination to "local".');
+  if (!isInstalledStack(stack.adapter))
+    conflict(CONFIGURATION, 'adapter_unknown. Choose an installed evidence.stack.adapter.');
+  const checks = stack.checks ?? [];
+  if (stack.adapter !== 'node' && checks.length > 0)
+    conflict(
+      CONFIGURATION,
+      'checks_unsupported. Only the node adapter supports evidence.stack.checks.',
+    );
+  const problem = settingsProblem(stack);
+  if (problem) {
+    const advice =
+      problem.stop === 'format_unknown'
+        ? 'Choose a supported report format in evidence.stack.commands.'
+        : stack.adapter === COMMAND_STACK
+          ? 'Add a test command to evidence.stack.commands.'
+          : 'Use evidence.stack.commands and environment only with the command adapter.';
+    conflict(CONFIGURATION, `${problem.stop}. ${advice}`);
+  }
+  if (checks.length > 0) {
+    const unavailable = checkProblem(root, checks);
+    if (unavailable) {
+      const required = checks.map((kind) => {
+        const tool = projectTools[kind === 'lint' || kind === 'format' ? kind : 'compiler'];
+        return `${kind} (${tool.package})`;
+      });
+      conflict(
+        CONFIGURATION,
+        `Required checks unavailable for ${required.join(', ')}. ${unavailable.hint}`,
       );
     }
   }
@@ -917,7 +974,7 @@ async function stackSettings(
   /** As if no configuration were there. */
   isFresh = false,
 ) {
-  if (!isFresh) checkExistingConfigVersion(root);
+  if (!isFresh) checkExistingConfiguration(root);
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -953,7 +1010,7 @@ async function stackSettings(
     try {
       const { setup, notRun } = recognized(root, paths, null);
       const configured = commandsOf(evidenceSettings(resolveConfig({ project: kept })).stack);
-      if (options.flag('--json') && setup && sameJsonText(json(configured), json(setup.commands)))
+      if (options.flag('--json') && setup && isDeepStrictEqual(configured, setup.commands))
         return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
       return { ...existing, coverageNote: unmatchedSuites(setup, configured) };
     } catch (error) {
@@ -968,7 +1025,7 @@ async function stackSettings(
   const upgradeJest =
     adapter === 'node' &&
     keptBuiltIn !== null &&
-    sameJsonText(keptBuiltIn, nodeDefaultSettings) &&
+    sameConfiguration(keptBuiltIn, nodeDefaultSettings) &&
     setup?.commands.some((command) => command.format === 'jest-json') &&
     earlier.includes(
       sectionOf(
@@ -1074,7 +1131,7 @@ export async function init(argv: readonly string[], host: Host) {
   const selected = await stackSettings(host, root, options);
   const { stack, settings, commands, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
-  const externalNote = 'externalNote' in selected ? selected.externalNote : null;
+
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const full = options.flag('--json');
   const allNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
@@ -1192,13 +1249,9 @@ export async function init(argv: readonly string[], host: Host) {
         `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running temrax init.`,
       );
   }
-  const hasOtherUncommitted =
-    dirty !== null && changes.length > 0 && (dirty.files.size > 0 || dirty.dirs.size > 0);
-
-  const personalNote =
-    dirty !== null && changes.length > 0 && !hasOtherUncommitted
-      ? personalIgnoreNote(host, root)
-      : null;
+  const clean = dirty !== null && dirty.files.size === 0 && dirty.dirs.size === 0;
+  const hasOtherUncommitted = dirty !== null && !clean && changes.length > 0;
+  const personalNote = clean ? personalIgnoreNote(host, root) : null;
   for (const change of changes) {
     try {
       writeChange(change);
@@ -1211,8 +1264,13 @@ export async function init(argv: readonly string[], host: Host) {
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
-  const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const saved = evidenceSettings(resolveConfig({ project: settings })).stack;
+  const configured = commandsOf(saved);
   const needed = [CONFIGURATION, ...helpersOf(configured)];
+  const externalNote =
+    'externalNote' in selected
+      ? selected.externalNote
+      : goSetupNotes(configured, files.paths, textIn(root)).join('\n');
   // Only the required files and skills whose contents we checked belong on the list on a rerun.
   const shared = new Set([...changed, ...needed, ...skills.files.map(({ target }) => target)]);
   const ignored = ignoredFiles(
@@ -1220,7 +1278,11 @@ export async function init(argv: readonly string[], host: Host) {
     root,
     setupFilesIn(host, root, files.paths, configured).filter((name) => shared.has(name)),
   );
-  const hint = setupHint(host, root, stack, configured);
+  const hint = setupHint(host, root, stack, configured, saved.checks ?? []);
+  const pendingChecks =
+    changes.length === 0 && saved.checks?.length && hint
+      ? 'Resolve the required checks before verification.'
+      : null;
   const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
@@ -1247,7 +1309,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(coverageNote
         ? { message: coverageNote }
         : changes.length === 0
-          ? { message: 'Already set up.' }
+          ? { message: pendingChecks ?? 'Already set up.' }
           : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
@@ -1272,12 +1334,14 @@ export async function init(argv: readonly string[], host: Host) {
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const notes = [
-    ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
+    ...(hint === null
+      ? []
+      : [pendingChecks ? hint : `Setup wrote its files. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. To cover all, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? 'To replace these defaults, delete temrax.config.json and run temrax init again with every test command of the project in --test-command and --test-reports.' : 'Add all project test commands to evidence.stack in temrax.config.json on the default branch. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRun.map(notRunText),
@@ -1320,6 +1384,7 @@ export async function init(argv: readonly string[], host: Host) {
         ]
       : []),
     coverageNote ??
+      pendingChecks ??
       (changes.length
         ? 'Next, review the setup files with your client before committing them.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.'),

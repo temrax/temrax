@@ -1,6 +1,6 @@
 // What `temrax init` says at once when the project cannot be verified as it stands. It is a hint:
 // setup writes its files all the same.
-import type { TestCommandConfig } from '@temrax/schema/config';
+import type { CheckKind, TestCommandConfig } from '@temrax/schema/config';
 import { bindLaunchers } from '@temrax/stack-node';
 import { programOnPath } from './commands/profile.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
@@ -11,8 +11,8 @@ import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { stepEnvironment } from './verify-plan.ts';
 
 /** The packages of the planned test tools that are not installed in the checkout at `root`. */
-function uninstalled(root: string): string[] {
-  const stack = composeStack('node', root);
+function uninstalled(root: string, required: readonly CheckKind[]): string[] {
+  const stack = composeStack('node', root, required);
   const request = { protocol: 'temrax-stack', version: 1, tree: '0'.repeat(40) } as const;
   const described = stack.answer({ ...request, operation: 'describe', input: {} });
   const checks = described.outcome === 'answered' ? described.output.fixed : [];
@@ -35,6 +35,7 @@ export function setupHint(
   root: string,
   stack: string,
   commands: readonly TestCommandConfig[],
+  required: readonly CheckKind[],
 ): string | null {
   if (stack === COMMAND_STACK) {
     const path = stepEnvironment(host.platform, host.environment)?.['PATH'];
@@ -46,8 +47,8 @@ export function setupHint(
   const problem = suiteProblem(stack === 'python' ? 'python' : 'node', root);
   if (problem) return problem.hint;
   if (stack === 'python') return null;
-  const unread = checkProblem(root, []);
+  const unread = checkProblem(root, required);
   if (unread) return unread.hint;
-  const tools = uninstalled(root);
+  const tools = uninstalled(root, required);
   return tools.length > 0 ? cures.notInstalled(tools) : null;
 }

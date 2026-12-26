@@ -49,9 +49,8 @@ test('notCovered and notRun share the twenty slots in their original order', asy
   const p = project(t, {
     ...files(19),
     'other_test.go': 'package shop\nimport "testing"\nfunc TestOther(t *testing.T) {}\n',
-    'side-rb/Gemfile': 'source "https://rubygems.org"\n',
-    'side-rb/test/rb_test.rb': 'require "minitest/autorun"\n',
-    'side-py/tests/test_app.py': 'def test_app(): pass\n',
+    'test/bench/cart_test.go': 'package cart\nfunc TestBenchmark(t *testing.T) {}\n',
+    'test/e2e/cart_test.go': 'package cart\nfunc TestCheckout(t *testing.T) {}\n',
   });
   const { answer } = await p.init();
   assert.equal(answer.notCovered?.length, 19);
@@ -77,13 +76,13 @@ test('--json never attributes a different preset to explicit commands', async (t
   assert.equal(p.commands()[0]?.tool, 'make');
 });
 
-test('an existing team setting does not hide the full list for unchanged commands', async (t) => {
+test('a required review does not hide the full list for unchanged commands', async (t) => {
   const p = project(t, files(21));
   const initial = await p.init();
   assert.equal(initial.answer.omitted, 1);
   const path = join(p.folder, 'temrax.config.json');
   const settings = JSON.parse(readFileSync(path, 'utf8'));
-  settings.teamCheck = 'workflow-pr';
+  settings.review = { required: [{ role: 'code-review', paths: 'repository' }] };
   const text = JSON.stringify(settings, null, 2) + '\n';
   writeFileSync(path, text);
   const full = await p.init('--json');

@@ -604,7 +604,7 @@ async function observeSettings(
           ? ''
           : fromDir
             ? '. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir.'
-            : '. Upgrade Temrax to the version this repository uses, or check temrax.config.json on the default branch.';
+            : `. Upgrade Temrax to the version this repository uses, or check temrax.config.json on ${options.value('--main') === undefined ? 'the default branch' : base.main}.`;
       throw new Refusal(
         'config_refused',
         `the configuration was refused: ${error.code}${layer}${guidance}`,

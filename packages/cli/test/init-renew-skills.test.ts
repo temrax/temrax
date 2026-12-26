@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { EXIT } from '../src/outcome.ts';
+import { skillFiles } from '../src/skills.ts';
+import { project } from './support/init-project.ts';
+import { commitAll } from './support/test-command.ts';
+
+const files = {
+  'package.json': '{"scripts":{"test":"node --test"}}',
+  'cart.test.js': 'require("node:test")("cart", () => {});\n',
+};
+
+// The complete generated file from 89739bca, independent of the current templates.
+const ship = `---
+name: temrax-ship
+description: Deliver one package with Temrax, checked and merged. Runs only when the user calls it.
+disable-model-invocation: true
+---
+
+# SHIP: deliver one package
+
+If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow its SHIP section for the
+order given with this command. If the package already has a draft pull request, continue there. If
+the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
+
+First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
+a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
+Then go on, whatever it answers.
+
+If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
+the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
+package's own line; change other lines of the plan only for a split. A package is delivered when
+its pull request is merged. Where the plan and \`main\` disagree about what is delivered or how the
+product behaves today, \`main\` is right.
+
+\`temrax deliver\` runs the project's tests and prints nothing until it ends. Give the command as
+long as the tests take, and do not end it early.
+
+In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
+request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
+in the background:
+\`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
+Then go on, whatever it answers.
+`;
+const claude = '.claude/skills/temrax-ship/SKILL.md';
+const agents = '.agents/skills/temrax-ship/SKILL.md';
+
+test('init renews both untouched SHIP files once and keeps their line endings', async (t) => {
+  const p = project(t, {
+    ...files,
+    '.gitattributes': '*.md -text\n',
+    [claude]: ship,
+    [agents]: ship.replaceAll('\n', '\r\n'),
+  });
+  const { exit, answer } = await p.init();
+  assert.equal(exit, EXIT.passed);
+  for (const name of [claude, agents]) {
+    assert.ok(answer.changed.includes(name));
+    const current = skillFiles.find((file) => file.name === name)!.text;
+    const expected = name === agents ? current.replaceAll('\n', '\r\n') : current;
+    assert.equal(readFileSync(join(p.folder, name), 'utf8'), expected);
+  }
+  const again = await p.init();
+  assert.equal(again.exit, EXIT.passed);
+  assert.deepEqual(again.answer.changed, []);
+});
+
+for (const name of [claude, agents]) {
+  test(`init refuses a one-character edit in ${name} before renewing either copy`, async (t) => {
+    const edited = ship.replace('checked and merged.', 'checked and merged!');
+    const old = { [claude]: ship, [agents]: ship, [name]: edited };
+    const p = project(t, { ...files, ...old });
+    const { exit, answer } = await p.init();
+    assert.equal(exit, EXIT.refused);
+    assert.equal(answer.refusal, 'init_conflict');
+    assert.ok(answer.message.includes(name));
+    for (const [path, text] of Object.entries(old))
+      assert.equal(readFileSync(join(p.folder, path), 'utf8'), text);
+    assert.ok(!existsSync(join(p.folder, 'temrax.config.json')));
+  });
+}
+
+test('init refuses an untouched SHIP file in place of SPEC', async (t) => {
+  const name = '.agents/skills/temrax-spec/SKILL.md';
+  const p = project(t, { ...files, [name]: ship });
+  const { exit, answer } = await p.init();
+  assert.equal(exit, EXIT.refused);
+  assert.equal(answer.refusal, 'init_conflict');
+  assert.ok(answer.message.includes(name));
+  assert.equal(readFileSync(join(p.folder, name), 'utf8'), ship);
+});
+
+for (const source of ['personal', 'project', 'visible']) {
+  test(`repeat init checks for files hidden by personal exclusions (${source})`, async (t) => {
+    const p = project(t, {
+      ...files,
+      ...(source === 'project' ? { '.gitignore': '/editor.tmp\n' } : {}),
+    });
+    if (source === 'personal') writeFileSync(join(p.folder, '.git/info/exclude'), '/editor.tmp\n');
+    const extra = join(p.folder, 'editor.tmp');
+    if (source !== 'visible') writeFileSync(extra, 'private');
+    const first = await p.init();
+    assert.equal(first.exit, EXIT.passed);
+    if (source === 'personal') assert.match(first.answer.note, /verification sees extra files/u);
+    commitAll(p.folder, {});
+    p.shown();
+    if (source === 'visible') writeFileSync(extra, 'private');
+    const { exit, answer } = await p.init();
+    assert.equal(exit, EXIT.passed);
+    assert.deepEqual(answer.changed, []);
+    for (const output of [answer.note ?? '', p.shown()]) {
+      assert.equal(output.includes('verification sees extra files'), source === 'personal');
+      assert.ok(!output.includes('editor.tmp'));
+    }
+  });
+}
