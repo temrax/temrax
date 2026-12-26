@@ -242,12 +242,50 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
       },
       ['android/.kotlin'],
     ],
-    [{ 'pom.xml': '<artifactId>io.quarkus.platform</artifactId>\n' }, ['.quarkus']],
+    [{ 'pom.xml': '<artifactId>quarkus-maven-plugin</artifactId>\n' }, ['.quarkus']],
+    [{ 'buildSrc/build.gradle.kts': 'plugins {\n  `kotlin-dsl`\n}\n' }, ['buildSrc/.kotlin']],
+    [{ 'build.gradle': "apply plugin: 'kotlin-android'\n" }, ['.kotlin']],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0"\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'exclude "**/*.x"\nplugins { id "io.quarkus" }\nexclude "a*/"\n' },
+      ['.quarkus'],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nq = "io.quarkus:3.1" # used\n' }, ['.quarkus']],
     [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
     // The plugin for Maven leaves nothing, and neither does a comment.
     [{ 'pom.xml': '<groupId>org.jetbrains.kotlin</groupId>\n<!-- io.quarkus -->\n' }, []],
     [{ 'build.gradle': '// kotlin("jvm")\n/* io.quarkus */\nurl "https://x.example"\n' }, []],
-    [{ 'gradle/libs.versions.toml': '# org.jetbrains.kotlin\n' }, []],
+    // A comment behind a line, a library, and a helper for libraries that has the name of the plugin.
+    [
+      {
+        'gradle/libs.versions.toml':
+          '[versions]\ns = "2.1" # org.jetbrains.kotlin.jvm or io.quarkus later\n',
+      },
+      [],
+    ],
+    [
+      {
+        'gradle/libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-stdlib:1.9"\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle':
+          'dependencies { implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.23" }\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { java }\ndependencies { implementation(kotlin("stdlib")) }\n',
+      },
+      [],
+    ],
+    [{ 'pom.xml': '<groupId>io.quarkus</groupId><artifactId>quarkus-core</artifactId>\n' }, []],
   ] as [Record<string, string>, string[]][]) {
     const paths = new Set(Object.keys(files));
     const found = [...paths].flatMap((path) =>
