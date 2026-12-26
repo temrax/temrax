@@ -271,7 +271,8 @@ export function windowEdge(
     occurredAt: at,
     observedAt: input.observedAt,
     stream: input.stream,
-    source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
+    // From version 2 a new window uses today's naming even for sessions first read before the upgrade.
+    source: { adapter: ADAPTER, adapterVersion: 2, formatVersion: '1' },
     context: {
       ...(delivery === undefined ? {} : { delivery }),
       session: place.session,

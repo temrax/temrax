@@ -33,6 +33,7 @@ export function previousCosts(entries: readonly (JournalEntry | null)[], names: 
     const window =
       event.kind === 'time_span' &&
       event.source.adapter === 'git-work-window' &&
+      event.source.adapterVersion === 1 &&
       session !== undefined &&
       sessions.has(session);
     // A router call can carry its own delivery instead of inheriting the session window.

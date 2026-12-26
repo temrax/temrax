@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -26,7 +26,8 @@ async function history(
     legacy = true,
     overlap,
     numeric = false,
-  }: { legacy?: boolean; overlap?: string; numeric?: boolean } = {},
+    unplaced = false,
+  }: { legacy?: boolean; overlap?: string; numeric?: boolean; unplaced?: boolean } = {},
 ) {
   const world = makeWorld(t);
   const { repository, store: root } = observed(world, { schemaVersion: 2 });
@@ -62,11 +63,20 @@ async function history(
       'Another thing (#7)',
     );
   }
-  const original = await collect(source, '--delivery-pattern', numeric ? '^7$' : PATTERN);
-  assert.equal(original.deliveries[0]!.cost.valued, 2);
+  const original = await collect(
+    source,
+    '--delivery-pattern',
+    unplaced ? '^UNUSED$' : numeric ? '^7$' : PATTERN,
+  );
+  if (unplaced) assert.equal(original.figures.unattributed.valued, 2);
+  else assert.equal(original.deliveries[0]!.cost.valued, 2);
   // Recreate the client versions and first-word windows of the original journal.
   const prior = await readJournal(store(source));
   const events = prior.entries.map(({ event }) => {
+    if (legacy && event.source.adapter === 'git-work-window')
+      return readObserverEvent(
+        JSON.stringify({ ...event, source: { ...event.source, adapterVersion: 1 } }),
+      );
     if (!legacy || !['claude-transcript', 'codex-rollout'].includes(event.source.adapter))
       return event;
     return readObserverEvent(
@@ -161,6 +171,46 @@ test('a selected pattern and a current journal keep their own naming', async (t)
     ]),
     [['TOY.1', 2]],
   );
+});
+
+test('new numbered windows place old unbound usage even if a later title starts with that number', async (t) => {
+  for (const legacy of [false, true]) {
+    const h = await history(t, { legacy, unplaced: true });
+    const at = '2030-01-03T00:00:00Z';
+    git(
+      h.repository,
+      at,
+      'commit',
+      '--quiet',
+      '--amend',
+      '--no-gpg-sign',
+      '-m',
+      'TOY.1 First change (#7)',
+    );
+    writeFileSync(join(h.repository, 'second.txt'), 'second\n');
+    git(h.repository, null, 'add', '--', 'second.txt');
+    git(
+      h.repository,
+      '2030-01-04T00:00:00Z',
+      'commit',
+      '--quiet',
+      '--no-gpg-sign',
+      '-m',
+      '7 More things (#11)',
+    );
+    for (const report of [await h.collect(), await h.collect()]) {
+      assert.equal(report.deliveries.find((row) => row.delivery === '7')?.cost.valued, 2);
+      assert.equal(report.deliveries.find((row) => row.delivery === '11')?.cost.valued, 0);
+      assert.equal(report.figures.unattributed.valued, 0);
+      assert.equal(h.last().deliveryHint, undefined);
+    }
+    const page = await h.page();
+    assert.equal(page.outcomes.find((row) => row.id === '7')?.cost.valued, 2);
+    assert.deepEqual(
+      (await Array.fromAsync(h.destination.lines())).slice(0, h.lines.length),
+      h.lines,
+    );
+  }
 });
 
 test('an old numeric name never charges an unrelated pull request with that number', async (t) => {
