@@ -119,6 +119,9 @@ Some tools fill a folder anew and hide it with a `.gitignore` of its own: Husky 
 `npm install`, pytest, Hypothesis, ruff and mypy keep a cache, and uv makes `.venv/`. `git status` shows
 none of them, but a verification stops there, because it counts only what a `.gitignore` of the project ignores. Where
 the project uses such a tool, or its folder lies there, setup adds the missing line to the `.gitignore` in the root.
+The same holds for `.kotlin/` and `.quarkus/` of a build and for the build folder of Meson that lies there. Every project gets
+`**/.claude/settings.local.json`: Claude Code writes that file when somebody allows a command for good, and ignores it only in the list of
+that one person.
 `gitignore` names the lines. When setup cannot add them, because the file is a link, has uncommitted changes or
 cannot be written, `written` is `false` there and the output says what to add. A line that would cover a tracked file or help nowhere is never added.
 `open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or

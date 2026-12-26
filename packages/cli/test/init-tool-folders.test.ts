@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { untrackedAdditions } from '@temrax/verify';
+import { buildFolders } from '../src/jvm-tools.ts';
 import { EXIT } from '../src/outcome.ts';
 import { declaredFolders } from '../src/python-tools.ts';
 import { git } from './support/gate-world.ts';
@@ -25,10 +26,12 @@ import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof project>;
 
-const go: Files = {
+const plain: Files = {
   'go.mod': 'module example.org/x\n',
   'x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
 };
+/** A project that has decided about the file of Claude Code already. */
+const go: Files = { ...plain, '.claude/.gitignore': 'settings.local.json\n' };
 const husky = (scripts: object, more: Files = {}): Files => ({
   ...go,
   'package.json': JSON.stringify({ name: 'x', scripts, devDependencies: { husky: '9.0.0' } }),
@@ -57,7 +60,7 @@ test('the first verification of a project with Husky finds nothing beside the co
     assert.equal(exit, EXIT.passed);
     assert.deepEqual(answer.gitignore, { lines: ['.husky/_/'], written: true });
     assert.ok(answer.changed.includes('.gitignore'));
-    assert.match(one.shown(), /Temrax added to \.gitignore: \.husky\/_\/\. A tool fills/u);
+    assert.match(one.shown(), /Temrax added to \.gitignore: \.husky\/_\/\. Tools leave/u);
     assert.equal(rules(one), '.husky/_/\n');
     commitAll(one.folder, {});
     leave(one, '.husky/_');
@@ -185,6 +188,101 @@ test('a tool counts where a project declares it, not where a text mentions it', 
     ['.pre-commit-config.yaml', 'repos:\n  - repo: x # ruff\n    hooks:\n      - id: mypy\n', mypy],
   ] as [string, string, string[]][])
     assert.deepEqual([...declaredFolders(path, () => text)].sort(), lines, text);
+});
+
+test('a permission that somebody saves in Claude Code does not stop the first verification', async (t) => {
+  const line = '**/.claude/settings.local.json';
+  const save = ({ folder }: Project, below: string) => {
+    mkdirSync(join(folder, below, '.claude'), { recursive: true });
+    writeFileSync(join(folder, below, '.claude', 'settings.local.json'), '{}\n');
+  };
+  const one = project(t, { ...plain, 'web/index.js': '' });
+  // Setup commits its own files in `.claude/`, so nothing stays open there.
+  assert.deepEqual((await one.init()).answer.gitignore, { lines: [line], written: true });
+  commitAll(one.folder, {});
+  save(one, '.');
+  assert.deepEqual(await beside(one), []);
+  // Git lists a folder without anything committed as a whole, also when a rule covers all in it.
+  save(one, 'web');
+  assert.deepEqual(await beside(one), ['web/.claude/']);
+  commitAll(one.folder, { 'web/.claude/settings.json': '{}\n' });
+  assert.deepEqual(await beside(one), []);
+  assert.deepEqual((await one.init()).answer.changed, []);
+  // The rule that Claude Code writes for one person is none of the project.
+  writeFileSync(join(one.folder, '.gitignore'), '');
+  writeFileSync(join(one.folder, '.git', 'info', 'exclude'), `${line}\n`);
+  assert.equal(git(one.folder, ['status', '--porcelain', '--', '.claude', 'web']), '');
+  assert.deepEqual(await beside(one), [
+    '.claude/settings.local.json',
+    'web/.claude/settings.local.json',
+  ]);
+  // Also where the project has files for Claude Code already.
+  const used = project(t, { ...plain, '.claude/commands/ship.md': '' });
+  assert.deepEqual((await used.init()).answer.gitignore, { lines: [line], written: true });
+  // The project may ignore the whole folder, or keep the file.
+  const rule = { '.gitignore': '.claude/*\n!.claude/settings.json\n!.claude/skills/\n' };
+  assert.equal((await project(t, { ...plain, ...rule }).init()).answer.gitignore, undefined);
+  const kept = project(t, plain);
+  save(kept, '.');
+  // The person who runs this test may use Claude Code and ignore the file.
+  git(kept.folder, ['add', '--force', '.claude/settings.local.json']);
+  commitAll(kept.folder, {});
+  assert.equal((await kept.init()).answer.gitignore, undefined);
+});
+
+test('setup adds the folders that plugins of a build leave', async (t) => {
+  const kotlin = 'plugins { kotlin("jvm") version "2.0.21" }\n';
+  for (const [files, places] of [
+    [{ 'settings.gradle.kts': '', 'app/build.gradle.kts': kotlin }, ['.kotlin']],
+    [{ 'build.gradle': "plugins { id 'org.jetbrains.kotlin.android' }\n" }, ['.kotlin']],
+    [
+      {
+        'android/settings.gradle': '',
+        'android/gradle/libs.versions.toml': '[plugins]\nk = { id = "org.jetbrains.kotlin.jvm" }\n',
+      },
+      ['android/.kotlin'],
+    ],
+    [{ 'pom.xml': '<artifactId>io.quarkus.platform</artifactId>\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
+    // The plugin for Maven leaves nothing, and neither does a comment.
+    [{ 'pom.xml': '<groupId>org.jetbrains.kotlin</groupId>\n<!-- io.quarkus -->\n' }, []],
+    [{ 'build.gradle': '// kotlin("jvm")\n/* io.quarkus */\nurl "https://x.example"\n' }, []],
+    [{ 'gradle/libs.versions.toml': '# org.jetbrains.kotlin\n' }, []],
+  ] as [Record<string, string>, string[]][]) {
+    const paths = new Set(Object.keys(files));
+    const found = [...paths].flatMap((path) =>
+      buildFolders(path, paths, (at) => files[at] ?? null),
+    );
+    assert.deepEqual(found, places, JSON.stringify(files));
+  }
+  const one = project(t, { ...go, 'app/build.gradle.kts': kotlin, 'settings.gradle.kts': '' });
+  assert.deepEqual(
+    (
+      await one.init(
+        '--test-command',
+        'go test -json ./...',
+        '--test-format',
+        'go-json',
+        '--test-reports',
+        'stdout',
+      )
+    ).answer.gitignore.lines,
+    ['.kotlin/'],
+  );
+  commitAll(one.folder, {});
+  // Git shows nothing of an empty folder, and a verification lists it.
+  mkdirSync(join(one.folder, '.kotlin', 'sessions'), { recursive: true });
+  assert.deepEqual(await beside(one), []);
+  // A build folder of Meson has the name that somebody gave it. A line for it holds in the root only.
+  const meson = project(t, { ...go, 'sub/x.c': '' });
+  for (const folder of ['out', 'sub/build dir']) {
+    leave(meson, folder);
+    mkdirSync(join(meson.folder, folder, 'meson-private'));
+    writeFileSync(join(meson.folder, folder, 'meson-private', 'coredata.dat'), '');
+  }
+  assert.deepEqual((await meson.init()).answer.gitignore.lines, ['/out/', 'sub/build dir/']);
+  commitAll(meson.folder, {});
+  assert.deepEqual(await beside(meson), []);
 });
 
 test('nothing is added that the project has decided already', async (t) => {
