@@ -29,8 +29,10 @@ import {
   applyTemplate,
   exceedsSetups,
   OWN_FILE,
+  qaRoleOf,
   reviewRoleOf,
   sameUnit,
+  secondRoleOf,
   SETUPS,
   writersIn,
 } from './template.ts';
@@ -149,6 +151,8 @@ function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] 
   const takes = 'repository, or paths in the project separated by commas and without wildcards';
   const items = listOf(options, '--scope', takes);
   if (items?.length === 1 && items[0] === 'repository') return 'repository';
+  // The whole project and a part of it. A folder of that name is `./repository`.
+  if (items?.includes('repository')) throw invalid('--scope', takes);
   return items?.map((item) => {
     const path = item.replaceAll('\\', '/').replace(/^\.\//u, '');
     const segments = path.replace(/\/$/u, '').split('/');
@@ -262,6 +266,7 @@ export interface Plan {
 function checkSetup(
   { agents, pairings, hints }: AgentMatrix,
   { next, isAuthor, option, named }: Plan,
+  before: AgentMatrix,
 ) {
   // Without a review nothing has to start. What an agent by hand lacks was so before.
   if ((next.review?.required?.length ?? 0) === 0) return;
@@ -281,12 +286,17 @@ function checkSetup(
         ? `${fault.cause} ${fault.next} Nothing was written.`
         : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${unserved.agent === role ? option : '--second'}.`} Nothing was written.`,
     );
-  // One further back in a list never starts either, and its vendor would get project data for nothing.
+  // One further back in a list never starts either, and its vendor would get project data for nothing. What the
+  // file had before without being named stays.
   const refused = agents.find(
     (entry) =>
-      entry.duty !== 'work' &&
+      [role, secondRoleOf(next), qaRoleOf(next)].includes(entry.agent) &&
       entry.refusal !== null &&
-      named.some((unit) => sameUnit(unit, entry)),
+      (named.some((unit) => sameUnit(unit, entry)) ||
+        !before.agents.some(
+          ({ agent, id, refusal }) =>
+            agent === entry.agent && id === entry.id && refusal === entry.refusal,
+        )),
   );
   const stop =
     hints.find(({ level }) => level === 'blocking') ??
@@ -322,8 +332,10 @@ function scopeNotices(before: State, after: State, unknown: readonly string[]): 
           ? (config.qa?.required ?? [])
           : [];
     if (required.length === 0) return null;
-    const paths = required.flatMap((entry) => entry.paths);
-    return paths.includes('repository') ? 'repository' : paths;
+    // A file or a folder can have this name, too, and then it stands in a list.
+    return required.some(({ paths }) => paths === 'repository')
+      ? 'repository'
+      : required.flatMap(({ paths }) => paths);
   };
   const parts = [
     ['review', 'Review turns off'],
@@ -486,7 +498,7 @@ export async function changeAgents(
   const computer = readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer) };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
-  checkSetup(after.matrix, plan);
+  checkSetup(after.matrix, plan, before.matrix);
   const { scope } = plan;
   const unknown =
     scope === undefined || scope === 'repository'
@@ -584,6 +596,12 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
         'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
       );
     const choice = choiceOf(options, file, config, root);
+    const plans = choice.setup === 'review-and-qa' || (file.qa?.required.length ?? 0) > 0;
+    if (choice.setup !== 'verify' && plans && reviewRoleOf(file) === qaRoleOf(file))
+      throw new CliRefusal(
+        'agents_unsupported',
+        `The agent ${reviewRoleOf(file)} would review and write the QA plans. Give one of the two another name by hand. Nothing was written.`,
+      );
     return {
       next: applyTemplate(file, choice),
       isAuthor: ({ family }, agent) =>

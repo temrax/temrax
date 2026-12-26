@@ -172,7 +172,7 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       );
       throw new CliRefusal(
         'role_unassigned',
-        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
       );
     }
     if (length > 1)

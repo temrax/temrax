@@ -67,7 +67,7 @@ const isAuthorName = ({ id, family }: ModelProfile) =>
 export const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
 export const secondRoleOf = (file: ConfigFile) =>
   file.review?.second?.role ?? reviewDefaults.second.role;
-const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
+export const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
 /** The agent whose plans the file requires. Another one may have its usual name. */
 const plannersOf = (file: ConfigFile) => (file.qa?.required ?? []).map(({ role }) => role);
 
@@ -84,7 +84,11 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
     .map((id) => file.models!.find((profile) => profile.id === id)!);
 
 /** The one that writes the plans. `temrax qa` never starts the others of the list. */
-const plannerIn = (file: ConfigFile, role: string) => profilesOf(file, role).slice(0, 1);
+const plannerIn = (file: ConfigFile, role: string) =>
+  profilesOf(file, role)
+    .slice(0, 1)
+    // `temrax qa` starts no other one.
+    .filter(({ provider }) => provider === 'anthropic');
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
@@ -233,6 +237,17 @@ function withoutOtherWriters(file: ConfigFile, writers: readonly string[]): Conf
   };
 }
 
+/** The ids for the units of one list, in their order. Of two profiles with one model the first of the list stays. */
+function profilesFor(
+  models: ModelProfile[],
+  units: readonly Unit[],
+  agent: { role: string; job: string; list: readonly string[] },
+  file: ConfigFile,
+  writers: readonly string[],
+): string[] {
+  return [...new Set(units.map((unit) => profileFor(models, unit, agent, file, writers)))];
+}
+
 /** The id of the profile that runs this unit. A new one joins `models`. */
 function profileFor(
   models: ModelProfile[],
@@ -253,7 +268,7 @@ function profileFor(
   const own = new Set(allProfilesOf(file, role).map(({ id }) => id));
   const used = usedProfiles(file);
   const known =
-    same.find(({ id }) => list.includes(id)) ??
+    list.flatMap((id) => same.find((profile) => profile.id === id) ?? [])[0] ??
     same.find(({ id }) => own.has(id)) ??
     same.find(({ id }) => used.has(id)) ??
     same[0];
@@ -320,10 +335,9 @@ function withProfiles(
   let changed = file.router?.assignments;
   for (const [role, entry] of roles) {
     const list = profilesOf(file, role).map(({ id }) => id);
-    const ids = (entry?.units ?? []).map((unit) =>
-      profileFor(models, unit, { role, job: entry!.job, list }, file, writers),
-    );
-    changed = withRole(changed, role, entry && { role, profiles: [...new Set(ids)] });
+    const job = { role, job: entry?.job ?? '', list };
+    const ids = profilesFor(models, entry?.units ?? [], job, file, writers);
+    changed = withRole(changed, role, entry && { role, profiles: ids });
   }
   const listed = new Set((changed ?? []).flatMap(({ profiles }) => profiles));
   const isDropped = (profile: ModelProfile) => {
@@ -654,9 +668,7 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
         entry.role === role && entry.family === author.family && entry.model === author.model,
     );
     const job = { role, job: 'review', list: entries[at]?.profiles ?? [] };
-    const profiles = [
-      ...new Set(units.map((unit) => profileFor(models, unit, job, file, writers))),
-    ];
+    const profiles = profilesFor(models, units, job, file, writers);
     entries = entries.toSpliced(at < 0 ? entries.length : at, 1, { role, ...author, profiles });
     return profiles;
   };

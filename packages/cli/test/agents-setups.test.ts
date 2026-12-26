@@ -655,6 +655,13 @@ test('of two profiles with one model each list keeps the one it has', async (t) 
   await reviewed(project, '--written-by', 'google', '--by', 'gpt-6.1-sol:xhigh');
   assert.deepEqual(lists(), before);
   assert.ok(ids(project).includes('for-google') && ids(project).includes('openai-review'));
+  // Of two of them in one list the first one stays, wherever it stands in `models`.
+  const double = projectWith(t, (file) => {
+    file.models = [{ ...file.models[0], id: 'spare' }, ...file.models];
+    file.router.assignments[0].profiles = ['openai-review', 'spare'];
+  });
+  await apply(double, 'review');
+  assert.deepEqual(listOf(double, 'review'), ['openai-review']);
 });
 
 test('a named reviewer that never starts is refused, also behind one that does', async (t) => {
@@ -666,6 +673,25 @@ test('a named reviewer that never starts is refused, also behind one that does',
     const names = ['--writers', 'claude', '--reviewers', `gpt-6.1-sol:xhigh,${bad}`, ...more];
     assert.equal(await refused(project, 'apply', '--setup', 'review', ...names), code);
   }
+  // One of the file that this call makes useless, and one of an agent that it has no part in.
+  const elsewhere = { ...fable, endpoint: 'https://models.example.invalid/v1' };
+  const switched = projectWith(t, (file) => {
+    file.models.push(elsewhere);
+    file.router.assignments[0].profiles.push('fable');
+  });
+  const byKey = ['--setup', 'review', '--pay', 'api'];
+  assert.equal(await refused(switched, 'apply', ...byKey), 'endpoint_mismatch');
+  const beside = projectWith(t, (file) => {
+    file.models.push({
+      ...elsewhere,
+      ...file.models[0],
+      id: 'other',
+      endpoint: elsewhere.endpoint,
+    });
+    file.router.assignments.push({ role: 'audit', profiles: ['other'] });
+    file.review.familyPolicy.push({ role: 'audit', policy: 'any' });
+  });
+  await apply(beside, 'review', '--pay', 'api', '--reviewers', 'gpt-6.1-sol:xhigh');
   const twin = 'gpt-6.1-sol:xhigh,gemini-4-neon:high';
   await apply(project, 'review', '--writers', 'claude', '--reviewers', twin);
   const by = ['--written-by', 'anthropic', '--by', 'gpt-6.1-sol:xhigh,gemini-not-real:high'];
@@ -681,6 +707,40 @@ test('what the file asks for counts without an agent, and what no setup covers i
   assert.match(
     await apply(waiting, 'review', '--writers', 'claude', '--scope', 'src/'),
     /\n {2}Check: Review turns off for lib\/\.\n/u,
+  );
+  // A file with the name of the setting for the whole project.
+  const named = makeProject(t, {
+    ...verifyOnly,
+    review: { required: [{ role: 'review', paths: ['lib/', 'repository'] }] },
+  });
+  writeFileSync(join(named.folder, 'repository'), '');
+  const both = ['--setup', 'review', '--writers', 'claude', '--scope', 'repository,src/'];
+  assert.equal(await refused(named, 'apply', ...both), 'invalid_option');
+  assert.match(
+    await apply(named, 'review', '--writers', 'claude', '--scope', './repository,src/'),
+    /\n {2}Check: Review turns off for lib\/\.\n/u,
+  );
+  // One agent cannot do both jobs, and only a model of Anthropic plans.
+  const same = projectWith(t, (file) => {
+    file.router.assignments[0].role = 'qa-engineer';
+    file.review.familyPolicy = [{ role: 'qa-engineer', policy: 'other-family' }];
+    file.review.required = [{ role: 'qa-engineer', paths: 'repository' }];
+  });
+  assert.equal(await refused(same, 'apply', '--setup', 'review-and-qa'), 'agents_unsupported');
+  await apply(same, 'review', '--reviewers', 'gpt-6.1-sol:high');
+  const planners = projectWith(t, (file) => {
+    file.schemaVersion = 10;
+    file.models.push(fable, profile('neon', 'google', 'gemini', 'gemini-4-neon'));
+    file.router.assignments.push(
+      { role: 'plan', profiles: ['fable'] },
+      { role: 'plan-too', profiles: ['neon'] },
+    );
+    file.qa = { required: ['plan', 'plan-too'].map((role) => ({ role, paths: 'repository' })) };
+  });
+  await reviewed(planners, '--written-by', 'anthropic', '--by', 'openai');
+  assert.ok(
+    !releases(planners).some((line: string) => line.startsWith('google')),
+    releases(planners).join(),
   );
   const oneFamily = projectWith(t, (file) => {
     file.review.familyMode = 'single-family';
