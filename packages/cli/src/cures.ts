@@ -120,7 +120,7 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
 }
 
 const MISSING_COMMAND_TOOL =
-  /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run|could not open input file:\s*vendor\/bin\/|\bno module named ['"]?pytest\b)/iu;
+  /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\berror Command "[^"\n]+" not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run)/iu;
 
 function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
   return commands.some(

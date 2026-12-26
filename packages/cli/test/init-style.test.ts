@@ -441,13 +441,16 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     );
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
-    // Refusal counterpart: changing an actual setting still refuses with init_conflict.
-    writeFileSync(
-      join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'),
+    // Refusal counterparts: broken YAML nesting, illegal tab indent, or changed value still refuse with init_conflict.
+    for (const invalid of [
+      'policy:\nallow_implicit_invocation: false\n',
+      'policy:\n\tallow_implicit_invocation: false\n',
       'policy:\n  allow_implicit_invocation: true\n',
-    );
-    assert.equal(await run(['init', '--repository', dir], client), EXIT.refused);
-    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'init_conflict');
+    ]) {
+      writeFileSync(join(dir, '.agents/skills/temrax-ship/agents/openai.yaml'), invalid);
+      assert.equal(await run(['init', '--repository', dir], client), EXIT.refused);
+      assert.equal(JSON.parse(lines.at(-1)!).refusal, 'init_conflict');
+    }
   }
 
   // 3. YAML .prettierrc.yml, JS/TS Prettier variants, package.json#prettier, biome.jsonc (with comments & string commas), .editorconfig, and untracked counterpart.
@@ -488,10 +491,10 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     const jsVarExportRepo = makeRepo(t, 'prettier-js-const-export', {
       'package.json': '{"name":"demo"}\n',
       'prettier.config.ts': [
-        'const config: Record<string, unknown> = {',
+        'const config: Record<string, unknown> = defineConfig({',
         "  'useTabs': true,",
         '  tabWidth: 4,',
-        '};',
+        '});',
         'export default config;',
         '',
       ].join('\n'),

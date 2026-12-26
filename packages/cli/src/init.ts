@@ -132,7 +132,7 @@ function sameJsonText(left: string, right: string): boolean {
 function normalizeYamlText(text: string): string {
   return lines(text)
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => line.replace(/^ +/u, '  ').trimEnd())
     .filter((line) => line !== '')
     .join('\n');
 }

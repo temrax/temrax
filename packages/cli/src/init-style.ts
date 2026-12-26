@@ -199,7 +199,7 @@ function findExportedObjectStart(clean: string): number {
   if (!named) return -1;
   const escapedName = named[1]!.replaceAll('$', '\\$');
   const decl = new RegExp(
-    `\\b(?:const|let|var)\\s+${escapedName}\\b(?:\\s*:\\s*[^=;]+)?\\s*=\\s*\\(?\\s*\\{`,
+    `\\b(?:const|let|var)\\s+${escapedName}\\b(?:\\s*:\\s*[^=;]+)?\\s*=\\s*(?:[A-Za-z_$][\\w$]*\\s*)?\\(?\\s*\\{`,
     'u',
   ).exec(clean);
   return decl ? decl.index + decl[0].length - 1 : -1;

@@ -89,7 +89,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       [
         command([], '/state/output', {
           exit: 1,
-          problems: ['Could not open input file: vendor/bin/pest'],
+          problems: ['error Command "vitest" not found.'],
         }),
       ],
       /could not find its tool.*Install the project dependencies/u,
@@ -100,7 +100,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       [
         command([], '/state/output', {
           exit: 1,
-          problems: ['python: No module named pytest'],
+          problems: ['npm error could not determine executable to run'],
         }),
       ],
       /could not find its tool.*Install the project dependencies/u,
