@@ -204,7 +204,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
 - **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
   end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
   73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
-  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  trees instead of rescanning all paths per project, lists all refusals largest-first, and
   follows or reports tracked `.claude/skills` links.
 - **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
   full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
@@ -214,7 +214,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
   checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
   `lfs.repositoryformatversion` into `.git/config`.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+- **More than 64 test commands and very long histories:** Automatic setup stops above 64 test
   commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
   in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
   windowed history collection lands.

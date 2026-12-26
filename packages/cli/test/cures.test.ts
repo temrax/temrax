@@ -452,6 +452,23 @@ test('a project that cannot be planned hears what to add or to change', () => {
   );
 });
 
+test('foreign_case names the first unmatched test and sanitizes control characters', () => {
+  const bell = String.fromCharCode(7);
+  const escape = String.fromCharCode(0x9b);
+  assert.equal(
+    runCure('no_results', [], undefined, [], [], null, 'tests.test_x test_other'),
+    'Tests ran, but their names were not in the listing, starting with "tests.test_x test_other".',
+  );
+  assert.equal(
+    runCure('no_results', [], undefined, [], ['secret.py'], null, 'tests.test_x test_other'),
+    cures.unread(['secret.py']),
+  );
+  assert.equal(
+    cures.foreignCase(`tests.test_x bad${escape}31m${bell}`),
+    'Tests ran, but their names were not in the listing, starting with "tests.test_x bad?31m\\u0007".',
+  );
+});
+
 test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
   assert.equal(
     deliveryMergedMessage({

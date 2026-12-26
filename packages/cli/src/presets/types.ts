@@ -32,9 +32,13 @@ export type PresetAnswer =
        * Defaults to `true` when omitted; set `false` when the preset's commands take over.
        */
       readonly keepAdapter?: boolean;
+      /** Optional notes printed by `temrax init` without changing the written configuration. */
+      readonly notes?: readonly string[];
       /** Project-relative folders left out because they have no tests. */
       readonly withoutTests?: readonly string[];
       readonly notRun?: readonly NotRun[];
+      /** Number of test files this preset actually represents when it knows better than generic filename heuristics. */
+      readonly testFiles?: number;
     }
   | string;
 
@@ -45,6 +49,8 @@ export interface Preset {
   readonly markers: readonly string[];
   /** Whether `test/` or `tests/` can hold the only project, as for a C++ library of headers. */
   readonly onlyInTests?: boolean;
+  /** Optional count of test files when `commands` returns a refusal string. */
+  readonly refusedTestFiles?: (project: PresetProject) => number;
   readonly commands: (project: PresetProject) => PresetAnswer;
 }
 

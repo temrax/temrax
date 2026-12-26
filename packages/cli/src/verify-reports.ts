@@ -76,5 +76,28 @@ export function reportArguments(
       return null;
     bound[index] = flag + '=' + join(root, prefix, file);
   }
+  if (step.runner === 'pytest') {
+    const cacheDir = join(root, ...report.path.replace(/\.xml$/u, '.cache').split('/'));
+    bound.push('-o', `cache_dir=${cacheDir}`);
+  }
   return bound;
+}
+
+/**
+ * Bind per-step external state for a listing command so listing and execution share the same
+ * private pytest cache outside the checkout.
+ */
+export function listingArguments(
+  root: string,
+  step: Obligation['step'],
+  listing: { readonly args: readonly string[] },
+): readonly string[] {
+  if (step.runner !== 'pytest' || step.outputs.length !== 1) return listing.args;
+  const reportPath = step.outputs[0]!;
+  const prefix = step.command.cwd === '.' ? '' : step.command.cwd + '/';
+  if (!reportPath.startsWith(prefix)) return listing.args;
+  const name = reportPath.slice(prefix.length);
+  if (!/^\.temrax\/reports\/[a-z][a-z0-9_-]{0,63}\.xml$/u.test(name)) return listing.args;
+  const cacheDir = join(root, ...reportPath.replace(/\.xml$/u, '.cache').split('/'));
+  return [...listing.args, '-o', `cache_dir=${cacheDir}`];
 }

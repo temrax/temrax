@@ -489,6 +489,8 @@ for (const [index, digest] of [
           updated.includes(`.agents/skills/temrax-spec/SKILL.md`),
           'updated to current block',
         );
+        assert.ok(updated.includes('`python3 -m venv`'), 'advises plain python3 -m venv');
+        assert.ok(!updated.includes('venv --copies'), 'drops broken venv --copies advice');
         if (eol === '\r\n') assert.ok(updated.includes('\r\n## SHIP\r\n'), 'preserved CRLF');
         // Second run is idempotent and reports already set up.
         assert.equal(await p.init(), EXIT.passed);

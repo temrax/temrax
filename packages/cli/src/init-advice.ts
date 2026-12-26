@@ -9,6 +9,10 @@ import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
 import { shellWord } from './shell-word.ts';
 
+export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
+export const PYTHON_TEST_COMMAND =
+  'python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml';
+
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
@@ -18,8 +22,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
-  Python:
-    'Name the test command, for example: temrax init --test-command "python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+  Python: `Name the test command, for example: temrax init --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml".`,
   PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
   Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
   'C or C++':
@@ -37,7 +40,6 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 export const GENERAL_COMMAND_HINT =
   'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
-const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;

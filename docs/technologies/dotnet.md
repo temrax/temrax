@@ -39,8 +39,13 @@ or environment variables. Project code still has the user's file access.
 
 A command needs exit code zero, a complete report and at least one passing test.
 A failed test is red even with exit code zero. A skipped test contributes no
-pass. Repeated display names are allowed. A repeated execution ID, inconsistent
-summary or unsupported result such as nested test results makes a report unreadable.
+pass. For a data-driven MSTest result, each row counts once. The enclosing
+result adds no test. Its outcome must agree with the rows, and the summary
+must agree with the row and ordinary test counts. Repeated display names are
+allowed. Repeated execution IDs or inconsistent results make a report unreadable.
+If VSTest fails before running any test (failed summary with zero results and all counters zero),
+the reader reports that the run failed without test results and points to the test host and target
+runtime without quoting private output.
 
 ## .NET Framework on Windows
 
@@ -109,7 +114,7 @@ needs an explicit `<IsTestProject>true</IsTestProject>` if it also hosts tests.
 
 Check the commands printed
 by setup when adding or removing test projects or targets. Existing command
-configurations stay in place. The limit is 32 commands across the repository.
+configurations stay in place. The limit is 64 commands across the repository.
 
 In mixed solutions, setup checks SDK-style F# and Visual Basic test projects
 with the same rules as C#. Each needs its own test run and report.

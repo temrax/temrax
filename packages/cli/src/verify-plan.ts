@@ -46,6 +46,7 @@ import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
+import { listingArguments } from './verify-reports.ts';
 
 /** Where verify keeps its state below the CLI's state folder. */
 export interface VerifyPlaces {
@@ -670,7 +671,7 @@ export async function countInventory(
     const result = await execution({
       executable: tool.executable,
       cwd: cwd === '' ? checkout : join(checkout, ...cwd.split('/')),
-      args: [...tool.args, ...listing.args],
+      args: [...tool.args, ...listingArguments(root, step, listing)],
       env: { ...profile.environment },
       input: '',
     });

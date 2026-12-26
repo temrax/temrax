@@ -8,6 +8,7 @@ import {
   membersCollide,
   readPytestEvidence,
   readPytestListing,
+  stripMemoryAddress,
 } from '@temrax/runner-pytest';
 import {
   bytes,
@@ -188,6 +189,52 @@ test('the suite counts must be pytest\u2019s own tally of the written entries', 
   const evidence = (counts: string) =>
     readPytestEvidence({ members, report: bytes(one(counts)), listing, exit: 0 });
   assert.equal(evidence('errors="0" failures="0" skipped="0" tests="1"').outcome, 'read');
+  // V1.115 F4b: pytest 9 subtests increment tests above testcase count on both green and red runs,
+  // while missing/extra/mismatched failure counts still refuse.
+  assert.equal(evidence('errors="0" failures="0" skipped="0" tests="5"').outcome, 'read');
+  const redWithSubtests =
+    '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+    '<testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5" time="0.001">' +
+    '<testcase classname="tests.sub.test_deep" name="test_one" time="0.001"><failure message="boom">trace</failure></testcase>' +
+    '</testsuite></testsuites>';
+  const redResult = readPytestEvidence({
+    members,
+    report: bytes(redWithSubtests),
+    listing,
+    exit: 1,
+    exact: true,
+  });
+  assert.equal(redResult.outcome, 'read');
+  assert.deepEqual(redResult.outcome === 'read' && redResult.cases, {
+    total: 1,
+    passed: 0,
+    failed: 1,
+    skipped: 0,
+  });
+  assert.equal(redResult.outcome === 'read' && redResult.files[0]?.detail?.[0]?.outcome, 'failed');
+  const fewerTests = evidence('errors="0" failures="0" skipped="0" tests="0"');
+  assert.equal(fewerTests.outcome === 'refused' && fewerTests.reason, 'unreadable_report');
+  const missingTests = evidence('errors="0" failures="0" skipped="0"');
+  assert.equal(missingTests.outcome === 'refused' && missingTests.reason, 'inconsistent_report');
+  const missingListed = readPytestEvidence({
+    members,
+    report: bytes(one('errors="0" failures="0" skipped="0" tests="5"')),
+    listing: bytes(
+      listingWith(['tests/sub/test_deep.py::test_one', 'tests/sub/test_deep.py::test_two']),
+    ),
+    exit: 0,
+  });
+  assert.equal(missingListed.outcome === 'refused' && missingListed.reason, 'missing_case');
+  const extraFailureCount = evidence('errors="0" failures="1" skipped="0" tests="5"');
+  assert.equal(
+    extraFailureCount.outcome === 'refused' && extraFailureCount.reason,
+    'unreadable_report',
+  );
+  const extraErrorCount = evidence('errors="1" failures="0" skipped="0" tests="5"');
+  assert.equal(
+    extraErrorCount.outcome === 'refused' && extraErrorCount.reason,
+    'unreadable_report',
+  );
   const contradicting = evidence('errors="0" failures="0" skipped="1" tests="1"');
   assert.equal(contradicting.outcome === 'refused' && contradicting.reason, 'inconsistent_report');
 });
@@ -398,4 +445,266 @@ test('the listing is read exactly', () => {
   refused(listingWith([...kettleIds.slice(1), '::test_one']));
   refused(listingWith([...kettleIds.slice(1), 'tests/other.py::test_one']), 'foreign_case');
   refused(new Uint8Array(maximumListingBytes + 1));
+});
+
+test('stripMemoryAddress removes per-process Python repr addresses inside parameter brackets only', () => {
+  assert.equal(
+    stripMemoryAddress(
+      'tests/test_parse_parameters.py::test_optimistic_encoding_detection[<function <lambda> at 0x7f0ac8a514e0>-kwargs0]',
+    ),
+    'tests/test_parse_parameters.py::test_optimistic_encoding_detection[<function <lambda>>-kwargs0]',
+  );
+  assert.equal(
+    stripMemoryAddress(
+      'test_bound[<bound method Parser.run of <Parser object at 0x000001A2B3C4D5E0>>-<object object at 0x104a8c3a0>]',
+    ),
+    'test_bound[<bound method Parser.run of <Parser object>>-<object object>]',
+  );
+  assert.equal(
+    stripMemoryAddress('test_cell[<cell at 0x7f112233: str object at 0x7f445566>]'),
+    'test_cell[<cell: str object>]',
+  );
+  // Outside parameter brackets or outside angle brackets, hex literals stay untouched.
+  assert.equal(
+    stripMemoryAddress('tests/test_a.py::test_at_0x1234'),
+    'tests/test_a.py::test_at_0x1234',
+  );
+  assert.equal(
+    stripMemoryAddress('test_plain[value at 0x7f0ac8a514e0]'),
+    'test_plain[value at 0x7f0ac8a514e0]',
+  );
+  assert.equal(stripMemoryAddress('test_short[<item at 0x12>]'), 'test_short[<item at 0x12>]');
+  assert.equal(
+    stripMemoryAddress('test_cmp[a < b at 0x7f0ac8a514e0 > c]'),
+    'test_cmp[a < b at 0x7f0ac8a514e0 > c]',
+  );
+});
+
+test('parametrized lambda cases with changing memory addresses match by multiplicity and never drop cases', () => {
+  const members = ['tests/test_lambdas.py'];
+  const twoLambdasListing = listingWith([
+    'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f0ac8a514e0>]',
+    'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f0ac8a51580>]',
+  ]);
+  const xmlLambda = (addr: string, body = '') =>
+    body === ''
+      ? `<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt; at ${addr}&gt;]" time="0.001" />`
+      : `<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt; at ${addr}&gt;]" time="0.001">${body}</testcase>`;
+
+  // Green: both lambdas ran with different ASLR addresses in Process 2.
+  const green = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(pytestReport([xmlLambda('0x7fea611f5440'), xmlLambda('0x7fea611f54e0')])),
+    exit: 0,
+  });
+  assert.equal(green.outcome, 'read');
+  assert.deepEqual(green.cases, { total: 2, passed: 2, failed: 0, skipped: 0 });
+
+  // Red: second lambda fails (including failed call + failed teardown on one address).
+  const red = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0', '<failure message="boom">err</failure>'),
+        xmlLambda('0x7fea611f54e0', '<error message="teardown">err</error>'),
+      ]),
+    ),
+    exit: 1,
+  });
+  assert.equal(red.outcome, 'read');
+  assert.deepEqual(red.cases, { total: 2, passed: 1, failed: 1, skipped: 0 });
+
+  // Missing one of the two lambdas is still refused as missing_case.
+  const missing = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(pytestReport([xmlLambda('0x7fea611f5440')])),
+    exit: 0,
+  });
+  assert.deepEqual(missing, { outcome: 'refused', reason: 'missing_case' });
+
+  // A third lambda beyond the two listed is refused as foreign_case with address-free name,
+  // even when another unmatched test appears later in the report; putting that other test first names it instead.
+  const laterUnknown = '<testcase classname="tests.test_lambdas" name="test_later" time="0.001" />';
+  const extra = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0'),
+        xmlLambda('0x7fea611f5580'),
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(extra, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  const extraBeforeLater = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0'),
+        xmlLambda('0x7fea611f5580', '<failure message="boom">err</failure>'),
+        laterUnknown,
+        xmlLambda('0x7fea611f5580', '<error message="teardown">err</error>'),
+      ]),
+    ),
+    exit: 1,
+  });
+  assert.deepEqual(extraBeforeLater, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  const laterBeforeExtra = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        laterUnknown,
+        xmlLambda('0x7fea611f5440'),
+        xmlLambda('0x7fea611f54e0'),
+        xmlLambda('0x7fea611f5580'),
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(laterBeforeExtra, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_later',
+  });
+
+  // One listed lambda with two reported plus a later unknown test still names the second lambda first.
+  const oneListedExtraBeforeLater = readPytestEvidence({
+    members,
+    listing: bytes(
+      listingWith(['tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f0ac8a514e0>]']),
+    ),
+    report: bytes(
+      pytestReport([xmlLambda('0x7fea611f5440'), xmlLambda('0x7fea611f54e0'), laterUnknown]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(oneListedExtraBeforeLater, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  // Duplicate exact raw address with two passes is refused as repeated_case, never folded into 2 cases.
+  const repeated = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(pytestReport([xmlLambda('0x7fea611f5440'), xmlLambda('0x7fea611f5440')])),
+    exit: 0,
+  });
+  assert.deepEqual(repeated, { outcome: 'refused', reason: 'repeated_case' });
+
+  // Address-bearing and literal address-free names never match each other.
+  const literalVsAddr = readPytestEvidence({
+    members,
+    listing: bytes(twoLambdasListing),
+    report: bytes(
+      pytestReport([
+        xmlLambda('0x7fea611f5440'),
+        '<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt;&gt;]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(literalVsAddr, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[<function <lambda>>]',
+  });
+
+  // Plain text "at 0x..." outside angle brackets is never address-folded.
+  const plainAtHex = readPytestEvidence({
+    members,
+    listing: bytes(listingWith(['tests/test_lambdas.py::test_fn[plain at 0x111111]'])),
+    report: bytes(
+      pytestReport([
+        '<testcase classname="tests.test_lambdas" name="test_fn[plain at 0x222222]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.deepEqual(plainAtHex, {
+    outcome: 'refused',
+    reason: 'foreign_case',
+    firstForeign: 'tests.test_lambdas test_fn[plain at 0x222222]',
+  });
+
+  // feedparser shape: 6 lambdas in one list across 2 kwargs variants (12 cases).
+  const feedListing = listingWith([
+    ...['0x7f010001', '0x7f010002', '0x7f010003', '0x7f010004', '0x7f010005', '0x7f010006'].map(
+      (a) => `tests/test_lambdas.py::test_opt[<function <lambda> at ${a}>-kwargs0]`,
+    ),
+    ...['0x7f010001', '0x7f010002', '0x7f010003', '0x7f010004', '0x7f010005', '0x7f010006'].map(
+      (a) => `tests/test_lambdas.py::test_opt[<function <lambda> at ${a}>-kwargs1]`,
+    ),
+  ]);
+  const feedReport = pytestReport([
+    ...['0x7fea0001', '0x7fea0002', '0x7fea0003', '0x7fea0004', '0x7fea0005', '0x7fea0006'].map(
+      (a) =>
+        `<testcase classname="tests.test_lambdas" name="test_opt[&lt;function &lt;lambda&gt; at ${a}&gt;-kwargs0]" time="0.001" />`,
+    ),
+    ...['0x7fea0001', '0x7fea0002', '0x7fea0003', '0x7fea0004', '0x7fea0005', '0x7fea0006'].map(
+      (a) =>
+        `<testcase classname="tests.test_lambdas" name="test_opt[&lt;function &lt;lambda&gt; at ${a}&gt;-kwargs1]" time="0.001" />`,
+    ),
+  ]);
+  const feedGreen = readPytestEvidence({
+    members,
+    listing: bytes(feedListing),
+    report: bytes(feedReport),
+    exit: 0,
+  });
+  assert.equal(feedGreen.outcome, 'read');
+  assert.deepEqual(feedGreen.cases, { total: 12, passed: 12, failed: 0, skipped: 0 });
+
+  // Deterministic exact IDs across runs: the same single case listed/reported with different
+  // hex addresses produces the identical exact case ID (and unmatched `>` without `<` stays raw).
+  assert.equal(
+    stripMemoryAddress('test_x[value at 0x7f0ac8a514e0>]'),
+    'test_x[value at 0x7f0ac8a514e0>]',
+  );
+  const run1 = readPytestEvidence({
+    exact: true,
+    members,
+    listing: bytes(listingWith(['tests/test_lambdas.py::test_single[<Obj at 0x7f0ac8a514e0>]'])),
+    report: bytes(
+      pytestReport([
+        '<testcase classname="tests.test_lambdas" name="test_single[&lt;Obj at 0x7f0ac8b99999&gt;]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  const run2 = readPytestEvidence({
+    exact: true,
+    members,
+    listing: bytes(listingWith(['tests/test_lambdas.py::test_single[<Obj at 0x7f0ac8c11111>]'])),
+    report: bytes(
+      pytestReport([
+        '<testcase classname="tests.test_lambdas" name="test_single[&lt;Obj at 0x7f0ac8d22222&gt;]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.equal(run1.outcome, 'read');
+  assert.equal(run2.outcome, 'read');
+  assert.equal(run1.files[0]?.detail?.[0]?.id, run2.files[0]?.detail?.[0]?.id);
+  assert.ok(!run1.files[0]?.detail?.[0]?.id.includes('0x7f0ac8'));
 });

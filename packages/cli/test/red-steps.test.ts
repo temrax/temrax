@@ -1,13 +1,17 @@
 // What the answer names of a red step in a project of one language: its failed tests, or for a step
 // without tests the step alone. Every package is invented, and nothing is installed or fetched.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { identifyStep } from '@temrax/core/evidence';
+import { pytestCommand } from '@temrax/runner-pytest';
+import { canonicalJson, localEvidenceStore, type Verification } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { cures } from '../src/cures.ts';
 import { EXIT } from '../src/outcome.ts';
-import { failedCases } from '../src/red-steps.ts';
+import { failedCases, unmatchedPytestCase } from '../src/red-steps.ts';
 import { git } from './support/gate-world.ts';
 import { commitAll, writeFiles, type Files } from './support/test-command.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -73,12 +77,24 @@ test('a failed test is named as its tool shows it, and a report of another form 
   const pytest = report(
     '<testcase classname="tests.test_sum" name="test_adds"/>' +
       '<testcase classname="tests.test_sum" name="test_keeps"><failure message="no"/></testcase>' +
-      '<testcase classname="tests.test_sum" name="test_loads"><error message="no"/></testcase>',
+      '<testcase classname="tests.test_sum" name="test_loads"><error message="no"/></testcase>' +
+      '<testcase classname="tests.test_sum" name="test_fn[&lt;function &lt;lambda&gt; at 0x7f0ac8a514e0&gt;-kwargs0]"><failure message="no"/></testcase>',
   );
   assert.deepEqual(failedCases('pytest', pytest), [
     'tests.test_sum test_keeps',
     'tests.test_sum test_loads',
+    'tests.test_sum test_fn[<function <lambda>>-kwargs0]',
   ]);
+  // pytest 9 subtests increment `tests` on the suite without extra `<testcase>` elements.
+  const pytestSubtests = Buffer.from(
+    '<testsuites><testsuite name="pytest" tests="5" errors="0" failures="1" skipped="0">' +
+      '<testcase classname="tests.test_iso" name="test_ok"/>' +
+      '<testcase classname="tests.test_iso" name="test_disabled"><failure message="no"/></testcase>' +
+      '</testsuite></testsuites>',
+  );
+  assert.deepEqual(failedCases('pytest', pytestSubtests), ['tests.test_iso test_disabled']);
+  // Other JUnit runners keep strict suite count matching.
+  assert.deepEqual(failedCases('node', pytestSubtests), []);
   const suites = report(
     '<testsuite name="sums"><testcase name="adds"><failure message="no"/></testcase></testsuite>',
   );
@@ -119,4 +135,82 @@ test('a red type check is named alone, with the way to its message', async (t) =
   assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
   assert.deepEqual(line.failures, [{ step: 'typecheck', failed: [] }]);
   assert.deepEqual([line.reason, line.hint], ['red_evidence', cures.redStep(['typecheck'])]);
+});
+
+test('unmatchedPytestCase returns the first foreign test name without memory address, and null otherwise', async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-red-steps-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const evidence = join(root, 'evidence');
+  const reportRoot = join(root, 'reports');
+  mkdirSync(join(reportRoot, '.temrax', 'reports'), { recursive: true });
+  writeFileSync(
+    join(reportRoot, '.temrax', 'reports', 'pytest.list.txt'),
+    'tests/test_a.py::test_listed\n\n1 test collected in 0.01s\n',
+  );
+  const step = identifyStep({
+    label: 'pytest',
+    class: 'test',
+    testKind: 'pytest',
+    runner: 'pytest',
+    members: ['tests/test_a.py'],
+    command: pytestCommand('.temrax/reports/pytest.xml'),
+    inputs: 'repository',
+    outputs: ['.temrax/reports/pytest.xml'],
+    resources: [],
+    needs: { window: false, capture: false },
+    fixed: false,
+    risks: [],
+    criteria: [],
+  });
+  const store = localEvidenceStore(evidence);
+  const putCase = async (xml: string) => {
+    const reportDigest = await store.put(Buffer.from(xml));
+    const stepRecord = canonicalJson({
+      schemaVersion: 1,
+      kind: 'step-record',
+      run: '0'.repeat(32),
+      step: step.id,
+      class: 'test',
+      attempt: 1,
+      outcome: 'failed',
+      origin: 'fresh',
+      receipt: {
+        dispatch: 'a'.repeat(64),
+        endedAt: '2026-12-25T21:00:00.000Z',
+        exit: 0,
+        report: reportDigest,
+        cases: null,
+        outputs: null,
+      },
+      original: null,
+    });
+    const recordDigest = await store.put(Buffer.from(stepRecord));
+    return {
+      execution: {
+        outcome: 'executed',
+        obligations: [
+          {
+            step: step.id,
+            outcome: 'blocked',
+            reason: 'no_results',
+            attempts: [{ record: recordDigest }],
+          },
+        ],
+      },
+    } as unknown as Verification;
+  };
+  const foreignVerification = await putCase(
+    '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="1" errors="0" failures="0" skipped="0">' +
+      '<testcase classname="tests.test_a" name="test_renamed[&lt;object object at 0x7f123456&gt;]" time="0.001" />' +
+      '</testsuite></testsuites>',
+  );
+  assert.equal(
+    await unmatchedPytestCase(foreignVerification, [step], evidence, reportRoot),
+    'tests.test_a test_renamed[<object object>]',
+  );
+  // Missing case (empty suite matching listing): not a foreign_case, returns null.
+  const emptyVerification = await putCase(
+    '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="0" errors="0" failures="0" skipped="0" /></testsuites>',
+  );
+  assert.equal(await unmatchedPytestCase(emptyVerification, [step], evidence, reportRoot), null);
 });
