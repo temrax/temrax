@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
+import { mergeCommit } from '@temrax/vcs-github';
+import { baseChangeImpact, localEvidenceStore, recheck } from '@temrax/verify';
 import { defaultBranchAnswer, landingAnswer } from '../../vcs-github/test/support/world.ts';
 import {
   configured,
@@ -16,17 +18,20 @@ import {
   repositoryAnswer,
   rulesAnswer,
 } from '../../vcs-github/test/support/settings-answers.ts';
+import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import { rememberDefaultBranch } from '../src/collection.ts';
 import { cures } from '../src/cures.ts';
 import { checkDefaultBranch, checkoutPull, deliverProject, project } from '../src/deliver.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
-import { staleBaseHint } from '../src/gate.ts';
+import { decisionSummary, staleBaseHint } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
 import { baseBranchMessage } from '../src/init-advice.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { redEnvironmentHint } from '../src/red-steps.ts';
+import { journalFolder } from '../src/verify-marker.ts';
+import { checkedBase, installedAdapter, stepEnvironment } from '../src/verify-plan.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { setup } from './support/delivery.ts';
 import { commitAll } from './support/test-command.ts';
@@ -589,8 +594,50 @@ test('Round 2 Finding 13: protected non-main default branch advice names that br
 });
 
 test('QA Row C3: verify_stale sets decision.message only for the five base-move reasons and omits it on adapter_refused and broken receipt', async (t) => {
+  // Unit 5+2 table directly on decisionSummary: covers all 5 positive BASE_MOVED_REASONS
+  // (including defense-in-depth configuration_changed) and both negative reasons.
+  const unitRows: ReadonlyArray<{ readonly reason: string; readonly expectMessage: boolean }> = [
+    { reason: 'base_not_ancestor', expectMessage: true },
+    { reason: 'moved_own_path', expectMessage: true },
+    { reason: 'rule_path_moved', expectMessage: true },
+    { reason: 'configuration_changed', expectMessage: true },
+    { reason: 'test_impact', expectMessage: true },
+    { reason: 'adapter_refused', expectMessage: false },
+    { reason: 'receipt_broken', expectMessage: false },
+  ];
+  for (const row of unitRows) {
+    const decided = {
+      status: 'decided',
+      digest: 'a'.repeat(64),
+      repeated: false,
+      current: true,
+      recheckReason: row.reason,
+      judgement: { required: { assignments: [] } },
+      decision: {
+        decision: 'block',
+        effectLevel: 'required',
+        reasons: [{ code: 'verify_stale' }],
+        disclosures: [],
+        required: [],
+      },
+    } as unknown as Parameters<typeof decisionSummary>[0];
+    assert.equal(
+      decisionSummary(decided, 'develop').message,
+      row.expectMessage ? staleBaseHint('develop') : undefined,
+      `unit(develop): ${row.reason}`,
+    );
+    assert.equal(
+      decisionSummary(decided).message,
+      row.expectMessage ? staleBaseHint() : undefined,
+      `unit(default): ${row.reason}`,
+    );
+  }
+
+  // End-to-end CLI table via real `temrax gate` AND independent `recheck()` reason assertion so
+  // every case proves it actually reaches its distinct recheckReason (not a different stale reason).
   type Case = {
-    readonly reason: string;
+    readonly expectedReason:
+      'base_not_ancestor' | 'moved_own_path' | 'rule_path_moved' | 'test_impact' | 'receipt_broken';
     readonly expectMessage: boolean;
     readonly prepare: (
       world: Awaited<ReturnType<typeof setup>>['world'],
@@ -602,15 +649,19 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
 
   const cases: readonly Case[] = [
     {
-      reason: 'base_not_ancestor',
+      expectedReason: 'base_not_ancestor',
       expectMessage: true,
       prepare: (world, row) => {
-        const root = git(world.work, ['rev-list', '--max-parents=0', world.base]);
-        row.base = world.commitOn(root, { 'unrelated.txt': 'sibling\n' }, 'Sibling base');
+        // True sibling of verifyBase (both descend from world.base, neither is ancestor of the other).
+        row.base = world.commitOn(
+          world.base,
+          { 'docs/sibling.md': 'rewritten base\n' },
+          'Sibling rewritten base',
+        );
       },
     },
     {
-      reason: 'moved_own_path',
+      expectedReason: 'moved_own_path',
       expectMessage: true,
       prepare: (world, row) => {
         row.base = world.commitOn(
@@ -621,27 +672,14 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
       },
     },
     {
-      reason: 'rule_path_moved',
+      expectedReason: 'rule_path_moved',
       expectMessage: true,
       prepare: (world, row) => {
         row.base = world.commitOn(row.base, { 'AGENTS.md': '# Updated rules\n' }, 'Move rule path');
       },
     },
     {
-      reason: 'configuration_changed',
-      expectMessage: true,
-      prepare: (world, row) => {
-        const cfg = JSON.parse(git(world.work, ['show', `${row.base}:temrax.config.json`]));
-        cfg.observation = { namespace: 'changed-cfg' };
-        row.base = world.commitOn(
-          row.base,
-          { 'temrax.config.json': JSON.stringify(cfg, null, 2) + '\n' },
-          'Change config',
-        );
-      },
-    },
-    {
-      reason: 'test_impact',
+      expectedReason: 'test_impact',
       expectMessage: true,
       prepare: (world, row) => {
         row.base = world.commitOn(
@@ -652,7 +690,7 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
       },
     },
     {
-      reason: 'removed_receipt',
+      expectedReason: 'receipt_broken',
       expectMessage: false,
       prepare: (world, row, green, home) => {
         row.base = world.commitOn(row.base, { 'docs/other.md': 'unrelated\n' }, 'Move docs');
@@ -669,7 +707,15 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
   for (const entry of cases) {
     const { world, target, row, hostFor } = await setup(t, 'counted', true);
     let verifyBase = world.base;
-    if (entry.reason === 'moved_own_path') {
+    if (entry.expectedReason === 'base_not_ancestor') {
+      // Advance verifyBase by one commit off world.base and branch candidate there so a sibling
+      // commit off world.base later is genuinely NOT a descendant of verifyBase.
+      verifyBase = world.commitOn(world.base, { 'docs/v1.md': 'v1\n' }, 'Advance verifyBase');
+      row.base = verifyBase;
+      git(world.work, ['checkout', '--quiet', '-B', row.branch, verifyBase]);
+      commitAll(world.work, { 'docs/candidate.md': 'candidate\n' });
+      row.head = git(world.work, ['rev-parse', 'HEAD']);
+    } else if (entry.expectedReason === 'moved_own_path') {
       // Seed a multi-line file on base, branch candidate editing the bottom line so base moving the
       // top line merges cleanly without conflict while triggering moved_own_path in recheck.
       verifyBase = world.commitOn(
@@ -690,13 +736,58 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
         hostFor([row]),
       ),
       EXIT.passed,
-      entry.reason,
+      entry.expectedReason,
     );
     const green = world.last().green as string;
-    assert.ok(typeof green === 'string' && green.length === 64, entry.reason);
+    assert.ok(typeof green === 'string' && green.length === 64, entry.expectedReason);
 
     entry.prepare(world, row, green, world.world.home);
     git(world.work, ['checkout', '--quiet', row.branch]);
+
+    // Prove independently that `recheck()` hits the exact expected reason for this fixture.
+    const repo = { repository: world.work, git: gitPath() };
+    const cfg = await checkedBase(repo, row.base);
+    const merged = await mergeCommit(repo, row.base, row.head);
+    assert.ok(!('conflict' in merged), entry.expectedReason);
+    const checkHost = hostFor([row]);
+    const env = stepEnvironment(checkHost.platform, checkHost.environment)!;
+    const directRecheck = await ownCheckout(checkHost, world.work, async (owned) => {
+      const adapter = installedAdapter(checkHost, repo, cfg, merged.tree, {
+        profile: { environment: env },
+        places: owned,
+      });
+      const journal = await journalFolder(repo, cfg.settings.git.approvalRef, owned);
+      return await recheck({
+        repository: repo,
+        store: { ...repo, ref: cfg.settings.git.approvalRef },
+        evidence: localEvidenceStore(owned.evidence),
+        journal,
+        green,
+        candidate: merged.commit,
+        base: row.base,
+        adapter,
+      });
+    });
+    assert.equal(directRecheck.outcome, 'stale', entry.expectedReason);
+    assert.equal(directRecheck.reason, entry.expectedReason, entry.expectedReason);
+
+    // Also prove baseChangeImpact hits configuration_changed directly when configuration digest differs.
+    if (entry.expectedReason === 'rule_path_moved') {
+      const cfgDiff = await baseChangeImpact(
+        {
+          repository: repo,
+          base: row.base,
+          adapter: {
+            layout: async () => assert.fail('must stop before layout'),
+            affected: async () => assert.fail('must stop before affected'),
+          } as unknown as Parameters<typeof baseChangeImpact>[0]['adapter'],
+        },
+        ['docs/non-rule.md'],
+        '0'.repeat(64),
+      );
+      assert.equal(cfgDiff?.outcome, 'stale');
+      assert.equal(cfgDiff?.reason, 'configuration_changed');
+    }
 
     const exit = await run(
       [
@@ -718,17 +809,17 @@ test('QA Row C3: verify_stale sets decision.message only for the five base-move 
       ],
       hostFor([row]),
     );
-    assert.equal(exit, EXIT.domainBlocked, entry.reason);
+    assert.equal(exit, EXIT.domainBlocked, entry.expectedReason);
     const out = world.last();
-    assert.equal(out.outcome, 'blocked', entry.reason);
+    assert.equal(out.outcome, 'blocked', entry.expectedReason);
     assert.ok(
       out.decision.reasons.some((r: { code: string }) => r.code === 'verify_stale'),
-      `${entry.reason}: ${JSON.stringify(out.decision.reasons)}`,
+      `${entry.expectedReason}: ${JSON.stringify(out.decision.reasons)}`,
     );
     if (entry.expectMessage) {
-      assert.equal(out.decision.message, staleBaseHint(), entry.reason);
+      assert.equal(out.decision.message, staleBaseHint(), entry.expectedReason);
     } else {
-      assert.equal(out.decision.message, undefined, entry.reason);
+      assert.equal(out.decision.message, undefined, entry.expectedReason);
     }
   }
 });

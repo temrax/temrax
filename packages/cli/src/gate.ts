@@ -327,7 +327,7 @@ export function staleBaseHint(main?: string): string {
   return 'The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
 }
 
-function decisionSummary(answer: Decided, main?: string) {
+export function decisionSummary(answer: Decided, main?: string) {
   const { decision } = answer;
   const qaMessage = answer.judgement.required.assignments.some(
     (assignment) =>
