@@ -36,15 +36,21 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 export const GENERAL_COMMAND_HINT =
   'Pass the command that runs your tests with --test-command and the path to its JUnit XML files with --test-reports. If it prints only text, enable a test reporter first.';
 
+const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
-/** `paths` are the files of the project. Tests for pytest say what the finished line has to be. */
+const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;
+
+/** A name alone cannot establish which program collects tests or produces reports. */
 export function unknownProject(paths: readonly string[]): CliRefusal {
-  const test = paths.find((path) => PYTHON_TEST.test(path));
-  const hint =
-    test === undefined
-      ? GENERAL_COMMAND_HINT
-      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+  const python = paths.find((path) => PYTHON_TEST.test(path));
+  const shell = paths.find((path) => SHELL_TEST.test(path));
+  let hint = GENERAL_COMMAND_HINT;
+  if (python !== undefined) {
+    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. If pytest collects your tests, ${lowercaseFirst(TECHNOLOGY_HINTS['Python']!)}`;
+  } else if (shell !== undefined) {
+    hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${GENERAL_COMMAND_HINT}`;
+  }
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
 
