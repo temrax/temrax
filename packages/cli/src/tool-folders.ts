@@ -198,7 +198,10 @@ export function toolFolders(
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
   if (gitDir === undefined) return { lines: [], open: [] };
   // What stands there now may hide a folder already.
-  const listing = rules === undefined ? BESIDE : BESIDE.slice(0, -1);
+  const listing =
+    rules === undefined
+      ? BESIDE
+      : BESIDE.filter((arg) => !arg.startsWith('--exclude-per-directory='));
   const { lines: lineAt, hidden } = leftovers(host, root, paths, read, listing);
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
