@@ -1,6 +1,7 @@
 // Which folders of a repository are CMake projects of their own. CTest runs the tests of one build
 // only, so the tests of a project that no other one adds would be left out without a word.
 import { posix } from 'node:path';
+import type { PresetProject } from './types.ts';
 
 export interface CMakeFile {
   readonly path: string;
@@ -121,6 +122,58 @@ function parseCalls(text: string): readonly ParsedCall[] {
     }
   }
   return calls;
+}
+
+// An unknown call or a file we cannot inspect may register tests. Keep CTest in that case.
+const setupCalls = new Set(
+  (
+    'project cmake_minimum_required cmake_policy option set unset list string message return ' +
+    'function endfunction macro endmacro foreach endforeach if elseif else endif ' +
+    'add_library add_executable add_compile_definitions add_compile_options add_dependencies ' +
+    'target_sources target_compile_options target_compile_definitions target_link_libraries ' +
+    'target_include_directories target_compile_features get_property get_target_property ' +
+    'set_property set_target_properties mark_as_advanced install export configure_file execute_process'
+  ).split(' '),
+);
+
+/** In a mixed project, loading the CTest module alone is not a test registration. */
+export function onlyCTestModule({ paths, read }: PresetProject): boolean {
+  const files = paths.filter((path) => /(?:^|\/)CMakeLists\.txt$|\.cmake(?:\.in)?$/iu.test(path));
+  const calls: ParsedCall[] = [];
+  const known = new Set(setupCalls);
+  for (const file of files) {
+    const text = read(file);
+    if (text === null) return false;
+    for (const call of parseCalls(text)) {
+      if (!file.endsWith('.cmake.in') && (call.name === 'macro' || call.name === 'function'))
+        known.add(stripQuotes(call.words[0] ?? '').toLowerCase());
+      // Installed package templates can include their generated exports. They are not
+      // executed at setup. A registration written in a template still counts.
+      if (!file.endsWith('.cmake.in') || /(?:add|discover)_g?tests?$/u.test(call.name))
+        calls.push(call);
+    }
+  }
+  let loaded = false;
+  for (const { name, words } of calls) {
+    const first = stripQuotes(words[0] ?? '');
+    if (name === 'include') {
+      if (first === 'CTest') loaded = true;
+      else if (
+        first !== 'GNUInstallDirs' &&
+        !files.some((path) => path === first || posix.basename(path) === first + '.cmake')
+      )
+        return false;
+    } else if (name === 'add_subdirectory') {
+      if (
+        !files.some(
+          (path) =>
+            path === first + '/CMakeLists.txt' || path.endsWith('/' + first + '/CMakeLists.txt'),
+        )
+      )
+        return false;
+    } else if (!known.has(name) || /(?:add|discover)_g?tests?$/u.test(name)) return false;
+  }
+  return loaded;
 }
 
 /** Unix Makefiles cannot configure a Swift project. The first argument is the project name. */
