@@ -674,4 +674,37 @@ test('parametrized lambda cases with changing memory addresses match by multipli
   });
   assert.equal(feedGreen.outcome, 'read');
   assert.deepEqual(feedGreen.cases, { total: 12, passed: 12, failed: 0, skipped: 0 });
+
+  // Deterministic exact IDs across runs: the same single case listed/reported with different
+  // hex addresses produces the identical exact case ID (and unmatched `>` without `<` stays raw).
+  assert.equal(
+    stripMemoryAddress('test_x[value at 0x7f0ac8a514e0>]'),
+    'test_x[value at 0x7f0ac8a514e0>]',
+  );
+  const run1 = readPytestEvidence({
+    exact: true,
+    members,
+    listing: bytes(listingWith(['tests/test_lambdas.py::test_single[<Obj at 0x7f0ac8a514e0>]'])),
+    report: bytes(
+      pytestReport([
+        '<testcase classname="tests.test_lambdas" name="test_single[&lt;Obj at 0x7f0ac8b99999&gt;]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  const run2 = readPytestEvidence({
+    exact: true,
+    members,
+    listing: bytes(listingWith(['tests/test_lambdas.py::test_single[<Obj at 0x7f0ac8c11111>]'])),
+    report: bytes(
+      pytestReport([
+        '<testcase classname="tests.test_lambdas" name="test_single[&lt;Obj at 0x7f0ac8d22222&gt;]" time="0.001" />',
+      ]),
+    ),
+    exit: 0,
+  });
+  assert.equal(run1.outcome, 'read');
+  assert.equal(run2.outcome, 'read');
+  assert.equal(run1.files[0]?.detail?.[0]?.id, run2.files[0]?.detail?.[0]?.id);
+  assert.ok(!run1.files[0]?.detail?.[0]?.id.includes('0x7f0ac8'));
 });

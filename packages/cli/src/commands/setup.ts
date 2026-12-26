@@ -14,6 +14,7 @@ import { resolveCommit, treePaths } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { parseOptions, type OptionSpec, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
+import { PYTHON_PROJECT_FILES, PYTHON_TEST_COMMAND } from '../init-advice.ts';
 import { findProjects, type FoundProject, type TestsNotRun } from '../presets/index.ts';
 import { gitExecutable } from '../settings.ts';
 import { commandWords } from './command-line.ts';
@@ -229,8 +230,8 @@ function isTestFileForTechnology(
     case 'TypeScript':
       return (
         !/\.d\.[cm]?ts$/iu.test(relPath) &&
-        (/\.(?:test|spec)\.[cm]?[jt]sx?$/iu.test(relPath) ||
-          /(?:^|\/)(?:__tests__|tests?)\/.*\.[cm]?[jt]sx?$/iu.test(relPath))
+        (/(?:[._-](?:test|spec)|(?:^|\/)(?:test[-_][^/]*|test))\.[cm]?[jt]sx?$/iu.test(relPath) ||
+          /(?:^|\/)(?:__tests__|tests?|specs?)\/.*\.[cm]?[jt]sx?$/iu.test(relPath))
       );
     case 'Python':
       return (
@@ -427,7 +428,9 @@ export function recognizedCommands(
       refused.reduce((sum, item) => sum + item.testFiles, 0) +
       markerlessPython.reduce((sum, item) => sum + item.testFiles, 0);
     const coveredWins =
-      activeCovered.size > 0 && coveredTestFiles > 0 && coveredTestFiles >= refusedTestFiles;
+      activeCovered.size > 0 &&
+      ((coveredTestFiles > 0 && coveredTestFiles >= refusedTestFiles) ||
+        (kept !== undefined && coveredTestFiles === 0 && refused.length === 0));
     if (!coveredWins) {
       const refusalEntries: {
         readonly testFiles: number;
@@ -442,7 +445,10 @@ export function recognizedCommands(
         ...markerlessPython.map(({ folder, file, testFiles }, index) => ({
           testFiles,
           order: found.length + index,
-          message: `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file or name the command with --test-command "python -m pytest --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".`,
+          message:
+            activeCovered.size > 0
+              ? `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file (${PYTHON_PROJECT_FILES}), or name every test command of the repository with --test-command and --test-reports.`
+              : `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file (${PYTHON_PROJECT_FILES}) or name the command with --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml".`,
         })),
       ];
       const ordered = refusalEntries.sort((a, b) => b.testFiles - a.testFiles || a.order - b.order);
@@ -461,8 +467,7 @@ export function recognizedCommands(
         technology: 'Python',
         folder,
         file,
-        reason:
-          'has Python test files without a Python project file (pyproject.toml, pytest.ini, requirements.txt, or setup.py)',
+        reason: `has Python test files without a Python project file (${PYTHON_PROJECT_FILES})`,
       });
     }
   }

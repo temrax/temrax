@@ -310,59 +310,124 @@ test('rspecJson refuses malformed input, unknown statuses, passed exceptions and
     ),
     {
       examples: [{ full_description: 'ok', status: 'skipped' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 1 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 1,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'PASSED' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [
         { full_description: 'ok', status: 'passed', exception: { class: 'RuntimeError' } },
       ],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [
         { full_description: 'ok', status: 'passed', pending_message: 'not yet implemented' },
       ],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed', pending_message: '' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],
-      summary: { example_count: 2, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 2,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],
-      summary: { example_count: 0, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 0,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],
-      summary: { example_count: 1, failure_count: 1, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 1,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'bad', status: 'failed' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 1 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 1,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'later', status: 'pending' }],
-      summary: { example_count: 1, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 1,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [],
-      summary: { example_count: 0.5, failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: 0.5,
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [],
-      summary: { example_count: '0', failure_count: 0, pending_count: 0 },
+      summary: {
+        example_count: '0',
+        failure_count: 0,
+        pending_count: 0,
+        errors_outside_of_examples_count: 0,
+      },
     },
     {
       examples: [{ full_description: 'ok', status: 'passed' }],

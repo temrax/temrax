@@ -1840,3 +1840,52 @@ test('init prints the finished pytest line for a project with Python tests only'
   const plain = project(t, { 'latest.py': 'A = 1\n', 'contest_data.py': 'B = 1\n' });
   assert.match((await plain.init()).answer.message, /--test-command.*--test-reports/u);
 });
+
+test('#542 reading faults 1 & 3: covered Node suites keep setting up beside stray Python tests, and markerless Python prints -B -p no:cacheprovider', async (t) => {
+  // Fault 1: Node projects using *-test.js, *_test.js, or spec/*Spec.js stay on adapter `node`
+  // with stray markerless Python files named under `notRun` (never refused whole).
+  const fault1Cases: readonly Readonly<Record<string, string>>[] = [
+    {
+      'package.json': JSON.stringify({ name: 'shop', scripts: { test: 'node --test' } }),
+      'lib/cart-test.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'lib/sum-test.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'lib/tax_test.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'tools/test_gen.py': 'def test_gen():\n    pass\n',
+    },
+    {
+      'package.json': JSON.stringify({ name: 'shop', scripts: { test: 'node --test' } }),
+      'spec/cartSpec.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'spec/sumSpec.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'ci/test_release.py': 'def test_release():\n    pass\n',
+    },
+    {
+      // Even a custom Node test filename outside heuristic counts keeps the root Node adapter.
+      'package.json': JSON.stringify({ name: 'shop', scripts: { test: 'node --test' } }),
+      'checks/verify.js': 'import test from "node:test"; test("ok", () => {});\n',
+      'tools/test_gen.py': 'def test_gen():\n    pass\n',
+    },
+  ];
+  for (const files of fault1Cases) {
+    const world = project(t, files);
+    const { exit, answer } = await world.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.stack, 'node');
+    assert.equal(answer.notRun?.length, 1, JSON.stringify(answer.notRun));
+  }
+
+  // Fault 3: when markerless Python outnumbers another stack, the refusal never prints a bare
+  // Python command that drops the covered stack, and any printed Python example uses `-B -p no:cacheprovider`.
+  const goAndManyPy = project(t, {
+    'go.mod': 'module example.com/app\n\ngo 1.22\n',
+    'sum_test.go': 'package app\nimport "testing"\nfunc TestSum(t *testing.T) {}\n',
+    'scripts/test_a.py': 'def test_a(): pass\n',
+    'scripts/test_b.py': 'def test_b(): pass\n',
+  });
+  const goPyRes = await goAndManyPy.init();
+  assert.equal(goPyRes.exit, EXIT.refused, JSON.stringify(goPyRes.answer));
+  assert.doesNotMatch(String(goPyRes.answer.message), /--test-command "python -m pytest/u);
+  assert.match(
+    String(goPyRes.answer.message),
+    /pyproject\.toml, pytest\.ini, requirements\.txt, or setup\.py/u,
+  );
+});

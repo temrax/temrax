@@ -7,6 +7,10 @@ import { CliRefusal } from './outcome.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
 
+export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
+export const PYTHON_TEST_COMMAND =
+  'python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml';
+
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
@@ -16,8 +20,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
-  Python:
-    'Name the test command, for example: temrax init --test-command "python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+  Python: `Name the test command, for example: temrax init --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml".`,
   PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
   Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
   'C or C++':
@@ -43,7 +46,7 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
   const hint =
     test === undefined
       ? GENERAL_COMMAND_HINT
-      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+      : `It has a Python test (${JSON.stringify(test)}), but no ${PYTHON_PROJECT_FILES}. ${TECHNOLOGY_HINTS['Python']}`;
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
 
