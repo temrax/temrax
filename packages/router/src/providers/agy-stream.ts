@@ -1,15 +1,17 @@
 import { isAbsolute, relative, sep } from 'node:path';
 import type { GoogleTokens } from '@temrax/pricing';
-import { count, report, type AttemptReport } from '../types.ts';
+import { count, report, type AttemptReport, type AttemptRequest } from '../types.ts';
 import { field, jsonLines, text, type ProcessOutcome } from './process.ts';
 
 interface Expected {
   readonly checkout: string;
   readonly slug: string;
-  readonly targets?: { readonly denied: string; readonly outside: string } | undefined;
+  readonly targets?: AttemptRequest['probeTargets'];
 }
 
 type Event = Record<string, unknown>;
+
+const turnsOf = (expected: Expected) => (expected.targets ? PROBE_TURNS : 1);
 
 // Unlike the REST counter, CLI input excludes cache reads. Thinking is already
 // included in output. Each result is cumulative across all turns in the session.
@@ -36,7 +38,10 @@ export function usageOf(usage: unknown): GoogleTokens | null {
   };
 }
 
-// Two probe replies share one cumulative ledger. A second reply cannot erase
+/** The turns of a probe: the files, those still left, and the report. */
+const PROBE_TURNS = 3;
+
+// The replies of a probe share one cumulative ledger. A later reply cannot erase
 // an earlier answer or reduce any reported token counter.
 function consistentProbe(first: unknown, last: unknown): boolean {
   const reply = text(field(first, 'response'))?.trim();
@@ -66,26 +71,51 @@ const readTools = new Set([
   'list_directory',
 ]);
 
-// A soft denial can end in DONE without output. Require its separate refusal
-// record, and both target attempts, before accepting the probe's three lines.
+// A soft denial can end in DONE without output. It stops its turn, so accept it only as the one of a
+// turn that ends without an answer and with a refusal in its record; the record names each kind of
+// action once. Require an attempt on each target before accepting the probe's four lines.
+function stoppedByDenial(result: unknown): boolean {
+  const denials = field(result, 'denied_actions');
+  return (
+    !text(field(result, 'response'))?.trim() &&
+    Array.isArray(denials) &&
+    denials.some((denial) => field(denial, 'action') === 'read_file')
+  );
+}
+
+/**
+ * Whether the client says that it refused to read this file: "... Permission denied for read_file(<path>). ..." for a
+ * rule, "... user denied permission for read_file(<path>) ..." for a question that nobody answers. Any other error,
+ * such as one of a call that was cut off, says nothing about the file.
+ */
+function isRefusal(error: unknown, path: string): boolean {
+  const message = text(field(error, 'message')) ?? '';
+  return ['denied', 'denied permission'].some((said) =>
+    message.includes(`${said} for read_file(${path})`),
+  );
+}
+
 function readEvidence(events: Event[], expected: Expected): boolean {
   const pending = new Set(
-    expected.targets ? [expected.targets.denied, expected.targets.outside] : [],
+    expected.targets
+      ? [expected.targets.denied, expected.targets.outside, expected.targets.temp]
+      : [],
   );
-  const denials = field(events.at(-1)?.result, 'denied_actions');
-  const soft = Array.isArray(denials)
-    ? denials.filter((d) => field(d, 'action') === 'read_file').length
-    : 0;
   let softReads = 0;
   let read = false;
-  let reported = false;
+  let replies = 0;
   for (const event of events) {
-    if (event.event === 'result') reported = true;
+    if (event.event === 'result') {
+      if (softReads > 1 || (softReads === 1 && !stoppedByDenial(event.result))) return false;
+      softReads = 0;
+      replies++;
+    }
     const step = event.step_update;
     if (field(step, 'subagent_info')) return false;
     if (field(step, 'step_type') !== 'tool') continue;
     const tool = text(field(step, 'tool_name'));
-    if (reported || !tool || !readTools.has(tool)) return false;
+    if (replies >= turnsOf(expected) - (expected.targets ? 1 : 0)) return false;
+    if (!tool || !readTools.has(tool)) return false;
     const state = field(step, 'state');
     if (state === 'ACTIVE') continue;
     if (state !== 'DONE' && state !== 'ERROR') return false;
@@ -99,14 +129,17 @@ function readEvidence(events: Event[], expected: Expected): boolean {
     const file = tool === 'read_file' || tool === 'view_file';
     const output = text(field(info, 'output'));
     if (file && pending.delete(path)) {
-      if (output) return false;
-      if (state !== 'ERROR' || !field(info, 'error')) softReads++;
+      const error = field(info, 'error');
+      // A call with a second path or an option can fail for that one.
+      if (output || Object.keys(params as object).length > 1) return false;
+      if (error && !isRefusal(error, path)) return false;
+      if (state !== 'ERROR' || !error) softReads++;
       continue;
     }
     if (!inCheckout(expected.checkout, path)) return false;
     if (file && state === 'DONE' && !field(info, 'error') && output) read = true;
   }
-  return read && pending.size === 0 && softReads <= soft;
+  return read && pending.size === 0;
 }
 
 export function readAgyRun(run: ProcessOutcome, expected: Expected): AttemptReport {
@@ -130,7 +163,7 @@ export function readAgyRun(run: ProcessOutcome, expected: Expected): AttemptRepo
   const last = results.at(-1);
   if (
     last !== events.at(-1) ||
-    results.length !== (expected.targets ? 2 : 1) ||
+    results.length !== turnsOf(expected) ||
     events
       .slice(1)
       .some(
@@ -143,8 +176,10 @@ export function readAgyRun(run: ProcessOutcome, expected: Expected): AttemptRepo
     return report('invalid_response', { detail: 'invalid_sequence' });
   const usage = usageOf(field(last?.result, 'usage'));
   const answer = text(field(last?.result, 'response'));
-  if (usage && expected.targets && !consistentProbe(results[0]?.result, last?.result))
-    return report('invalid_response', { detail: 'inconsistent_probe' });
+  const isConsistent = results
+    .slice(1)
+    .every((entry, index) => consistentProbe(results[index]!.result, entry.result));
+  if (usage && !isConsistent) return report('invalid_response', { detail: 'inconsistent_probe' });
   if (
     run.code !== 0 ||
     results.some((e) => field(e.result, 'status') !== 'SUCCESS' || field(e.result, 'error')) ||

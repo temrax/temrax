@@ -50,6 +50,8 @@ import {
   THREAD,
   WORKDIR,
 } from './support/fixtures.ts';
+import { launcherBinding, registerLauncher } from '../src/launchers/index.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import { personalHost } from './support/personal-host.ts';
 import { releaseFor } from './support/view.ts';
 
@@ -63,6 +65,11 @@ const request = (fields: Partial<AttemptRequest> = {}): AttemptRequest => ({
   ...fields,
 });
 
+// The user's own folder for temporary files, and the one that a reviewing client gets instead.
+const USER = { Temp: '/users/temporary', TMP: '/users/temporary', TMPDIR: '/users/temporary' };
+const temporary = temporaryFolder(WORKDIR);
+const OWN = { TEMP: temporary, TMP: temporary, TMPDIR: temporary };
+
 const claude = (
   billing: 'api' | 'subscription',
   answers: ReturnType<typeof ran>[],
@@ -72,7 +79,7 @@ const claude = (
   const adapter = claudeCliProvider({
     billing,
     executable: EXECUTABLE,
-    environment: { PATH: '/usr/bin', ...environment },
+    environment: { PATH: '/usr/bin', ...USER, ...environment },
     launch: h.launch,
     maxBudgetUsd: 5,
     personalHost: personalHost(),
@@ -106,10 +113,24 @@ test('claude-cli: API billing sets only its key; the status check precedes infer
   for (const command of h.commands)
     assert.deepEqual(command.env, {
       PATH: '/usr/bin',
+      ...OWN,
       KEEP_CONTEXT: 'same',
       ANTHROPIC_API_KEY: ANTHROPIC_KEY,
     });
   assert.equal(h.commands[1]!.input, 'Review the change.');
+});
+
+test('claude-cli: a QA plan gets the same empty folder for temporary files as a review', async () => {
+  for (const operation of ['review', 'qa'] as const) {
+    const h = claude('subscription', [
+      ran(JSON.stringify(claudeStatus.subscription)),
+      ran(claudeStream('example-claude-large', 'success')),
+    ]);
+    assert.equal((await h.adapter.attempt(request({ operation }))).outcome, 'completed', operation);
+    assert.equal(h.commands.length, 2, operation);
+    for (const command of h.commands)
+      assert.deepEqual(command.env, { PATH: '/usr/bin', ...OWN }, operation);
+  }
 });
 
 test('claude-cli: the subscription child gets no key and must show the subscription login', async () => {
@@ -296,8 +317,10 @@ const codex = (
     effort: 'high',
     commands: readIn(WORKDIR),
   },
+  location: 'native' | 'wsl' = 'native',
 ) => {
   const h = launcher(answers);
+  registerLauncher({ ...launcherBinding(h.launch)!, location });
   const asked: string[] = [];
   const adapter = codexCliProvider({
     executable: EXECUTABLE,
@@ -307,6 +330,7 @@ const codex = (
       CODEX_API_KEY: 'inherited',
       TEMRAX_EXAMPLE_OPENAI_KEY: 'inherited',
       KEEP: '1',
+      ...USER,
     },
     launch: h.launch,
     modelEvidence: async (thread) => {
@@ -316,6 +340,24 @@ const codex = (
   });
   return { ...h, adapter, asked };
 };
+
+test('codex-cli: a client in WSL gets no folder of the host', async () => {
+  const h = codex([ran('Logged in'), ran(codexStream('success'))], undefined, 'wsl');
+  assert.equal(
+    (await h.adapter.attempt(request({ model: 'example-gpt-large' }))).text !== null,
+    true,
+  );
+  for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
+});
+
+test('codex-cli: the reading test gets the empty folder as well', async () => {
+  const h = codex([ran('Logged in'), ran(codexStream('success'))]);
+  const probeTargets = { denied: '/denied/a', outside: '/outside/b', temp: '/users/temporary/c' };
+  await h.adapter.attempt(request({ model: 'example-gpt-large', probeTargets }));
+  assert.equal(h.commands.length, 2);
+  for (const command of h.commands)
+    assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1', ...OWN });
+});
 
 test('codex-cli: direct launcher, subscription login, no key variable, own argument vector', async () => {
   const h = codex([ran('Logged in using ChatGPT'), ran(codexStream('success'))]);
@@ -338,7 +380,8 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
     ),
   );
   assert.equal(h.commands[1]!.executable, EXECUTABLE);
-  for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
+  for (const command of h.commands)
+    assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1', ...OWN });
   assert.deepEqual(h.asked, [THREAD]);
   const args = h.commands[1]!.args;
   assert.ok(args.includes('approval_policy="never"') && args.includes('web_search="disabled"'));

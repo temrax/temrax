@@ -88,7 +88,7 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
 const lineOf = (folder: string) =>
   folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
 
-const GITIGNORE = '.gitignore';
+export const GITIGNORE = '.gitignore';
 const NAMED_FOLDERS: ReadonlySet<string> = new Set([...TOOL_FOLDERS, ...JVM_FOLDERS]);
 const OTHERS = ['ls-files', '-z', '--others', `--exclude-per-directory=${GITIGNORE}`];
 /** As a verification lists what lies beside the commit. */
@@ -105,7 +105,13 @@ const FILES: ReadonlySet<string> = new Set([CLAUDE_FILE, ...OWN_FILES]);
 const EGG_INFO = /\.egg-info$/u;
 
 /** Each folder or file that a tool leaves in the project, there already or still to come, with its line. */
-function leftovers(host: Host, root: string, paths: readonly string[], read: Read) {
+function leftovers(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+  beside: readonly string[],
+) {
   const own = paths.filter((path) => !FOREIGN.test(path));
   const all = new Set(own);
   // Setup installs its part for Claude Code in every project. A session can start in a folder below.
@@ -123,7 +129,6 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
   for (const folder of OWN_FOLDERS)
     if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
       lines.set(folder, lineOf(folder));
-  const beside = (runGit(host, root, BESIDE) ?? '').split('\0');
   for (const entry of beside) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
@@ -136,21 +141,33 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
     )
       lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
   }
-  const known = [...lines.keys()];
-  const hidden = beside.flatMap((entry) => {
+  return lines;
+}
+
+/** The folders that hide themselves and whose tool setup does not know. */
+function hiddenFolders(
+  host: Host,
+  root: string,
+  known: readonly string[],
+  beside: readonly string[],
+): readonly string[] {
+  return beside.flatMap((entry) => {
     if (!entry.endsWith('/') || !isFile(join(root, entry, GITIGNORE))) return [];
     if (known.some((path) => `${path}/`.startsWith(entry))) return [];
     // A linked worktree stands in this list by itself.
     const files = runGit(host, root, [...OTHERS, '--', `:(literal)${entry}`]);
     return files === '' ? [entry.slice(0, -1)] : [];
   });
-  return { lines, hidden };
 }
 
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
-/** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
-function lay(root: string, trial: string, places: Iterable<string>): void {
+/**
+ * Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. `rules` stand
+ * for the one in the root.
+ */
+function lay(root: string, trial: string, places: Iterable<string>, rules?: string): void {
+  if (rules !== undefined) writeFileSync(join(trial, GITIGNORE), rules);
   for (const place of places) {
     const file = FILES.has(place);
     mkdirSync(join(trial, file ? posix.dirname(place) : place), { recursive: true });
@@ -173,7 +190,8 @@ export interface ToolFolders {
 
 /**
  * The lines for the folders of the project's tools. Git judges them itself, in a folder of our own with the index of the
- * project: its rules are too many to reckon here, and a tool may not have run yet.
+ * project: its rules are too many to reckon here, and a tool may not have run yet. With `rules` they are the lines that
+ * a `.gitignore` of this text in the root lacks, whatever stands there now.
  */
 export function toolFolders(
   host: Host,
@@ -182,13 +200,19 @@ export function toolFolders(
   read: Read,
   /** The files that setup writes. A folder of theirs is committed with them. */
   setup: readonly string[] = [],
+  rules?: string,
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
   if (gitDir === undefined) return { lines: [], open: [] };
-  const { lines: lineAt, hidden } = leftovers(host, root, paths, read);
+  // What stands there now may hide a folder already.
+  const listing =
+    rules === undefined ? BESIDE : BESIDE.filter((option) => !option.startsWith('--exclude'));
+  const beside = (runGit(host, root, listing) ?? '').split('\0');
+  const lineAt = leftovers(host, root, paths, read, beside);
+  const hidden = rules === undefined ? hiddenFolders(host, root, [...lineAt.keys()], beside) : [];
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
-    lay(root, trial, [...lineAt.keys(), ...hidden]);
+    lay(root, trial, [...lineAt.keys(), ...hidden], rules);
     const git = (...args: string[]) =>
       runGit(host, trial, [
         ...['-c', 'core.longpaths=true', '-c', 'core.quotePath=false'],
@@ -230,8 +254,8 @@ export function toolFolders(
       (line) =>
         runGit(host, root, ['ls-files', '--cached', '--ignored', `--exclude=${line}`]) === '',
     );
-    const rules = join(trial, GITIGNORE);
-    if (wanted.length > 0) appendFileSync(rules, `\n${wanted.join('\n')}\n`);
+    const inTrial = join(trial, GITIGNORE);
+    if (wanted.length > 0) appendFileSync(inTrial, `\n${wanted.join('\n')}\n`);
     const after = stops(hidden);
     const left = new Set(lacking(after));
     const helped = before
@@ -298,6 +322,24 @@ export function ignoreChange(
   const gap = previous === undefined || previous === '' || previous.endsWith('\n') ? '' : end;
   const write = gap + lines.map((line) => line + end).join('');
   return { name: GITIGNORE, file, previous, stat, write, whole: false };
+}
+
+/** The lines of the `.gitignore` in the root that the committed one lacks and that setup adds to that one here. */
+export function newToolLines(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+): readonly string[] {
+  const file = join(root, GITIGNORE);
+  if (!isFile(file)) return [];
+  const linesOf = (text: string) => text.split(/\r?\n/u);
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '';
+  const committed = linesOf(rules);
+  const added = linesOf(readFileSync(file, 'utf8')).filter((line) => !committed.includes(line));
+  if (added.length === 0) return [];
+  const { lines } = toolFolders(host, root, paths, read, [], rules);
+  return lines.filter((line) => added.includes(line));
 }
 
 /** What setup says about them. `reason` is there when it has not written the lines. */
