@@ -1156,9 +1156,12 @@ test(
       (name) => basename(name).startsWith('failed-') && !name.startsWith('older-variant'),
     );
     const steps = result.operatorSteps.join(' ');
-    // The helper of Windows comes ready with the installation and keeps no failure; a compiled
-    // one keeps it. The advice names the folder to remove only when there is one.
-    if (process.platform === 'win32') {
+    // Prebuilt helpers (Windows, and packed Linux installs) keep no failure; a helper compiled on
+    // this computer keeps it. The advice names the folder to remove only when there is one.
+    const prebuilt =
+      process.platform === 'win32' ||
+      !import.meta.resolve('@temrax/supervisor/posix').endsWith('.ts');
+    if (prebuilt) {
       assert.deepEqual(kept, []);
       assert.doesNotMatch(steps, /failed-|Remove that folder/u);
       assert.match(

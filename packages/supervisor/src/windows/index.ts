@@ -40,6 +40,8 @@ export interface Ticket {
 }
 export interface Command extends CommandIO {
   readonly timeoutMs?: number;
+  /** Optional absolute epoch deadline (ms): all elapsed time before keeper dispatch counts against it. */
+  readonly deadline?: number;
   readonly executable: string;
   readonly cwd: string;
   readonly args: readonly string[];
@@ -404,7 +406,14 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
-  return startAttempt(slot, command, requestId, host, timeout, host.now() + timeout);
+  // An explicit absolute `deadline` (such as `executionWith`) bounds all elapsed time until keeper
+  // dispatch, including provisioning, `birth`, reservation waits and `exe.checked()`. Without one,
+  // `timeoutMs` is the relative keeper timeout and only reservation wait time counts against it.
+  const deadlineAt =
+    command.deadline !== undefined && Number.isFinite(command.deadline)
+      ? host.now() + Math.min(timeout, Math.max(0, command.deadline - Date.now()))
+      : undefined;
+  return startAttempt(slot, command, requestId, host, timeout, deadlineAt, 0);
 }
 
 async function startAttempt(
@@ -413,7 +422,8 @@ async function startAttempt(
   requestId: string,
   host: PublishHost,
   timeout: number,
-  deadlineAt: number,
+  deadlineAt: number | undefined,
+  waitedMs: number,
 ): Promise<Ticket> {
   // The job directory is checked as before; an earlier start of this request answers with its
   // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
@@ -475,12 +485,13 @@ async function startAttempt(
   useArtifact(artifact, folder, ticket.token, windowsBuilder);
   // The reservation is new files in a new folder, as a helper version is: the rename waits while
   // another program holds them and no reservation stands at the name, bounded by what remains of
-  // the job's own time limit (including time already spent before publishVersion).
-  const waitBudget = deadlineAt - host.now();
+  // the job's own time limit.
+  const waitBudget = deadlineAt !== undefined ? deadlineAt - host.now() : timeout - waitedMs;
   if (waitBudget <= 0) {
     releaseArtifact(artifact, ticket.token);
     throw new Error('launch-timeout');
   }
+  const waitStarted = deadlineAt === undefined ? host.now() : 0;
   let placed: ReturnType<typeof publishVersion>;
   try {
     placed = publishVersion(staged, folder, host, waitBudget);
@@ -488,6 +499,8 @@ async function startAttempt(
     releaseArtifact(artifact, ticket.token);
     throw error;
   }
+  const totalWaited =
+    deadlineAt === undefined ? waitedMs + Math.max(0, host.now() - waitStarted) : waitedMs;
   if (placed !== 'published') {
     releaseArtifact(artifact, ticket.token);
     // Held for the whole wait: nothing was reserved, so the job is proven not started.
@@ -498,10 +511,12 @@ async function startAttempt(
       );
     // Another start reserved this generation first; the request is judged against it anew.
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
-    return startAttempt(slot, command, requestId, host, timeout, deadlineAt);
+    return startAttempt(slot, command, requestId, host, timeout, deadlineAt, totalWaited);
   }
-  const postPublish = Math.ceil(deadlineAt - host.now());
-  if (postPublish <= 0) {
+  const remaining = Math.ceil(
+    deadlineAt !== undefined ? deadlineAt - host.now() : timeout - totalWaited,
+  );
+  if (remaining <= 0) {
     // Rename itself finished only after the job's time limit had elapsed; retire the unbound
     // reservation without launching the keeper.
     try {
@@ -514,7 +529,7 @@ async function startAttempt(
     throw new LaunchUnconfirmed(ticket, failure);
   }
   try {
-    return await launchReserved(exe, ticket, attempt, command, deadlineAt, host);
+    return await launchReserved(exe, ticket, attempt, command, remaining, deadlineAt, host);
   } catch (error) {
     if (
       error instanceof Error &&
@@ -531,7 +546,8 @@ async function launchReserved(
   ticket: Ticket,
   attempt: string,
   command: Command,
-  deadlineAt: number,
+  remainingTimeout: number,
+  deadlineAt: number | undefined,
   host: PublishHost,
 ): Promise<Ticket> {
   const folder = directory(ticket);
@@ -564,8 +580,8 @@ async function launchReserved(
   // The version passes the one check immediately before the launch; a refusal leaves the
   // reservation to the job's state.
   const path = exe.checked();
-  // Re-judge the job's time limit right at dispatch to the keeper, after every intervening check.
-  const timeout = Math.ceil(deadlineAt - host.now());
+  // Re-judge an absolute deadline right at dispatch to the keeper, after every intervening check.
+  const timeout = deadlineAt !== undefined ? Math.ceil(deadlineAt - host.now()) : remainingTimeout;
   if (timeout <= 0) {
     retireUnbound();
     throw new Error('launch-timeout');

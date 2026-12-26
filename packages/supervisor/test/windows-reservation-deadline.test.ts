@@ -224,7 +224,7 @@ test(
 );
 
 test(
-  'Windows start counts time elapsed before publishVersion (such as birth/provisioning) against timeoutMs',
+  'Windows start with an explicit deadline counts time elapsed before publishVersion (such as birth/provisioning)',
   onWindows,
   async (t) => {
     // Advance host.now() by 200 ms after the entry read (simulating 200 ms spent in provision/birth
@@ -242,8 +242,8 @@ test(
       return { host, seen: base.seen };
     };
 
-    // 200 ms before rename + 18 or 19 EBUSY pauses at timeoutMs=2000 -> held at 2,000 ms (18 pauses),
-    // never spawning the keeper.
+    // 200 ms before rename + 18 or 19 EBUSY pauses at a 2,000 ms deadline -> held at 2,000 ms
+    // (18 pauses), never spawning the keeper.
     for (const refusals of [18, 19]) {
       const { folder, references, generations } = windowsWorld(t);
       const marker = join(folder, 'late.txt');
@@ -256,6 +256,7 @@ test(
             cwd: folder,
             args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
             timeoutMs: 2000,
+            deadline: Date.now() + 2000,
           },
           randomUUID(),
           host,
@@ -289,6 +290,7 @@ test(
             `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 1500)`,
           ],
           timeoutMs: 2000,
+          deadline: Date.now() + 2000,
         },
         randomUUID(),
         host,
@@ -304,11 +306,11 @@ test(
 );
 
 test(
-  'Windows start re-checks remaining time right before spawning the keeper after exe.checked()',
+  'Windows start with an explicit deadline re-checks remaining time right before spawning the keeper after exe.checked()',
   onWindows,
   async (t) => {
     // 200 ms before publishVersion + 17 EBUSY pauses (1,900 ms) + 120 ms spent in exe.checked()
-    // right before spawn = 2,020 ms (> 2,000 ms timeoutMs). Must NOT spawn the workload.
+    // right before spawn = 2,020 ms (> 2,000 ms deadline). Must NOT spawn the workload.
     const { folder, ended } = windowsWorld(t);
     const marker = join(folder, 'after-checked.txt');
     const base = plantedHost(repeat(17));
@@ -339,6 +341,7 @@ test(
           cwd: folder,
           args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
           timeoutMs: 2000,
+          deadline: Date.now() + 2000,
         },
         randomUUID(),
         host,

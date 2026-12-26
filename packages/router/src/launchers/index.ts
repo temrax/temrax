@@ -221,7 +221,8 @@ export async function wslPath(
 }
 
 const WSL_CODEX_BINARY_SCRIPT = [
-  'const fs=require("node:fs"),p=require("node:path").posix;',
+  'import fs from "node:fs";',
+  'import { posix as p } from "node:path";',
   'const exe=process.argv[1];if(!exe||!p.isAbsolute(exe))process.exit(0);',
   'const norm=v=>v.length>1?v.replace(/\\/+$/u,""):v;',
   'const within=(t,r)=>{const b=norm(r);return b==="/"||t===b||t.startsWith(b+"/");};',
@@ -251,7 +252,7 @@ async function wslCodexBinary(
   const result = await execute({
     executable: options.node,
     cwd: '/',
-    args: ['-e', WSL_CODEX_BINARY_SCRIPT, executable, ...cleanForbidden],
+    args: ['--input-type=module', '-e', WSL_CODEX_BINARY_SCRIPT, executable, ...cleanForbidden],
     env: { PATH: '/usr/bin:/bin' },
     input: '',
     signal: controls.signal,
