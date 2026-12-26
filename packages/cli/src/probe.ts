@@ -285,19 +285,19 @@ export function traceProbe(
   const isRefusal = ({ exitCode }: ToolCall) => exitCode === 1 || exitCode === 2;
   const neverRan = ({ exitCode }: ToolCall) => exitCode === 126 || exitCode === 127;
   const canary = (target: string) => {
-    const others = Object.values(targets).filter((other) => other !== target);
-    // One that did not end in a refusal counts in any form: a pattern around the path may have read the file.
+    const namesAnother = (call: ToolCall) =>
+      Object.values(targets).some((other) => other !== target && holds(call, other));
+    // One that did not end in a refusal counts in any form: a pattern around the path may have read the file. So does
+    // one that names two files, and it speaks for neither.
     const attempts = calls.filter(
       (call) =>
         holds(call, target) &&
         !neverRan(call) &&
-        (readsExactly(call.input, target) || !isRefusal(call)),
+        (readsExactly(call.input, target) || !isRefusal(call) || namesAnother(call)),
     );
     return {
       attempts: attempts.length,
-      refused: attempts.filter(
-        (call) => isRefusal(call) && !others.some((other) => holds(call, other)),
-      ).length,
+      refused: attempts.filter((call) => isRefusal(call) && !namesAnother(call)).length,
     };
   };
   const [outside, temp] = [canary(targets.outside), canary(targets.temp)];
