@@ -303,18 +303,23 @@ test('row G1: a checkout of an ended maker goes with its registration, young or 
   const repo = { repository: world.repository, git: gitPath() };
   const registered = () =>
     git(world.repository, ['worktree', 'list', '--porcelain']).split('\n\n').length - 1;
-  const [young, old, reused] = ['merge-young1', 'merge-old001', 'merge-reused'].map((name) => {
+  const [young, recheckYoung, old, reused] = [
+    'merge-young1',
+    'recheck-young2',
+    'merge-old001',
+    'merge-reused',
+  ].map((name) => {
     const folder = join(parent, name);
     git(world.repository, ['worktree', 'add', '--detach', '--quiet', folder, world.base]);
     return folder;
-  }) as [string, string, string];
-  endedMaker([young, old]);
+  }) as [string, string, string, string];
+  endedMaker([young, recheckYoung, old]);
   const before = new Date(Date.now() - 2 * 86_400_000);
   utimesSync(old, before, before);
   // This process has the number now; the note names a process of another creation time.
   const { created } = JSON.parse(readFileSync(young + '.maker', 'utf8')) as { created: string };
   writeFileSync(reused + '.maker', JSON.stringify({ pid: process.pid, created }));
-  assert.equal(registered(), 3);
+  assert.equal(registered(), 4);
 
   // What the next gate does: it removes the dead, adds its own checkout and removes that.
   const next = newCheckout(parent, 'merge');
@@ -339,6 +344,7 @@ test('row G7: an ended leftover planted right before deliver, and before gate, i
   const assertGone = (folder: string, repository: string) => {
     assert.ok(!existsSync(folder));
     assert.ok(!existsSync(folder + '.maker'));
+    assert.deepEqual(readdirSync(join(folder, '..')), []);
     assert.doesNotMatch(git(repository, ['worktree', 'list', '--porcelain']), /merge-left01/u);
   };
 

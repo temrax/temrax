@@ -8,7 +8,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -78,6 +80,11 @@ test('a checkout whose maker lives stays at any age', (t) => {
   checkout(parent, 'merge-bbbbbb', 3 * DEAD_AFTER_MS, JSON.stringify(LIVING));
   removeDeadCheckouts(parent, probe, NOW);
   assert.deepEqual(readdirSync(parent), ['merge-bbbbbb', 'merge-bbbbbb.maker']);
+  assert.equal(readFileSync(join(parent, 'merge-bbbbbb', 'file.txt'), 'utf8'), 'content\n');
+  assert.equal(
+    readFileSync(join(parent, 'merge-bbbbbb', '.git'), 'utf8'),
+    'gitdir: /invented/repository/worktrees/merge-bbbbbb\n',
+  );
 });
 
 test('where no note proves anything the day decides, to the minute', (t) => {
@@ -181,8 +188,9 @@ test('G6: an interrupted partial removal without a maker note preserves age so t
   writeFileSync(join(folder, '.git'), 'gitdir: /invented/repository/worktrees/merge-held02\n');
   writeFileSync(join(folder, 'a.txt'), 'removed before held subfolder\n');
   writeFileSync(join(folder, 'src', 'b.txt'), 'held open\n');
-  const old = new Date(now - DEAD_AFTER_MS - MINUTE);
+  const old = new Date(Math.floor((now - DEAD_AFTER_MS - MINUTE) / 1000) * 1000);
   utimesSync(folder, old, old);
+  const before = statSync(folder);
 
   const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     cwd: join(folder, 'src'),
@@ -198,8 +206,11 @@ test('G6: an interrupted partial removal without a maker note preserves age so t
   if (!existsSync(folder)) {
     return t.skip('this operating system allows removing a directory while a process stands in it');
   }
+  const after = statSync(folder);
   assert.equal(existsSync(join(folder, 'a.txt')), false, 'partial removal removed sibling entry');
   assert.equal(existsSync(join(folder, '.git')), true, 'pointer file stayed until last');
+  assert.equal(after.mtimeMs, before.mtimeMs, 'folder mtime restored to original');
+  assert.equal(after.atimeMs, before.atimeMs, 'folder atime restored to original');
   // Calling again immediately (same timestamp `now`, no maker note) must finish removal instead of
   // waiting another full day due to a renewed folder mtime.
   removeDeadCheckouts(parent, null, now);

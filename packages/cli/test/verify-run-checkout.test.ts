@@ -4,7 +4,15 @@
 // value is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
@@ -338,6 +346,38 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   execFileSync(gitPath(), ['-C', w.repository, 'status', '--porcelain'], { encoding: 'utf8' });
   assert.equal(existsSync(monitorWitness), true, 'unisolated git status must trigger sentinel');
   rmSync(monitorWitness, { force: true });
+
+  // Also plant a checkout hook (.git/hooks/fsmonitor-watchman) referenced via global core.fsmonitor
+  // and confirm dirty_tree listing never runs the checkout hook either.
+  const hookWitness = join(w.root, 'hook-ran');
+  const hookScript = join(w.root, 'hook.mjs');
+  writeFileSync(
+    hookScript,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(hookWitness)}, '1');\n`,
+  );
+  const hooksDir = join(w.repository, '.git', 'hooks');
+  mkdirSync(hooksDir, { recursive: true });
+  const watchmanHook = join(hooksDir, 'fsmonitor-watchman');
+  writeFileSync(
+    watchmanHook,
+    `#!/bin/sh\n"${forward(process.execPath)}" "${forward(hookScript)}"\n`,
+  );
+  if (process.platform !== 'win32') chmodSync(watchmanHook, 0o755);
+  const hookCfg = join(w.root, 'poisoned-hook.gitconfig');
+  writeFileSync(hookCfg, `[core]\n\tfsmonitor = "'${forward(watchmanHook)}'"\n`);
+  process.env.GIT_CONFIG_GLOBAL = hookCfg;
+  const hookHost = {
+    ...w.host,
+    environment: { ...w.host.environment, GIT_CONFIG_GLOBAL: hookCfg },
+  };
+  const hookExit = await run(['verify', 'run', ...w.shared(), '--approval', approval], hookHost);
+  assert.equal(hookExit, EXIT.domainBlocked);
+  assert.equal(w.line().reason, 'dirty_tree');
+  assert.equal(existsSync(hookWitness), false, 'checkout fsmonitor hook must never run');
+  // Control: unisolated git status invokes the planted checkout hook.
+  execFileSync(gitPath(), ['-C', w.repository, 'status', '--porcelain'], { encoding: 'utf8' });
+  assert.equal(existsSync(hookWitness), true, 'unisolated git status must trigger checkout hook');
+  rmSync(hookWitness, { force: true });
 
   // Staged additions (A ) and staged renames (R ) with zero untracked files MUST use dirtyTreeHint
   // (3-path cap, "and 1 more", git status, temrax verify run), NEVER untrackedCure (.gitignore).

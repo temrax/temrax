@@ -1006,7 +1006,40 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
       },
     );
   }
-  assert.equal(world.world.lines.length >= 0, true);
+  // PG-4: run `deliverProject` with a marker title and an invalid branch name; neither may appear
+  // in the refusal message, stdout (`lines`), or terminal/stderr (`shown`).
+  const shown: string[] = [];
+  const startLines = world.world.lines.length;
+  const titleMarker = 'SECRET-PR-TITLE-CANARY-PG4';
+  const badBranchMarker = 'bad\x07branch-PG4';
+  const baseHost = hostFor([{ ...row, number: 9, ref: badBranchMarker, title: titleMarker }]);
+  const streamHost: Host = {
+    ...baseHost,
+    terminal: () => ({
+      show: (text: string) => shown.push(text),
+      ask: async () => '',
+    }),
+  };
+  await assert.rejects(deliverProject(streamHost, target), (err: unknown) => {
+    assert.ok(err instanceof Error && 'code' in err && err.code === 'pull_refused');
+    assert.equal(err.message.includes(titleMarker), false, 'PR title leaked into refusal message');
+    assert.equal(
+      err.message.includes(badBranchMarker),
+      false,
+      'invalid branch leaked into refusal message',
+    );
+    return true;
+  });
+  const emittedStdout = world.world.lines.slice(startLines).join('\n');
+  const emittedTerminal = shown.join('\n');
+  for (const stream of [emittedStdout, emittedTerminal]) {
+    assert.equal(stream.includes(titleMarker), false, 'PR title leaked into output stream');
+    assert.equal(
+      stream.includes(badBranchMarker),
+      false,
+      'invalid branch leaked into output stream',
+    );
+  }
 });
 
 test('T28 & T29: github_unavailable separates auth vs network vs uncertain and never prints raw gh output', async (t) => {
