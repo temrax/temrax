@@ -537,8 +537,61 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.deepEqual(detectFormatterIndentation(ecRepo.dir, ['package.json', '.editorconfig']), {
       jsonIndent: '\t',
       yamlIndent: '    ',
-      jsonPrintWidth: null,
+      jsonPrintWidth: 80,
     });
+
+    // Combined EditorConfig glob [*.{json,yml,yaml}] applies to both JSON and YAML, and passes Prettier.
+    const ecCombined = makeRepo(t, 'editorconfig-combined-glob', {
+      'package.json':
+        JSON.stringify(
+          {
+            name: 'demo',
+            scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
+            devDependencies: { vitest: '^3.0.0', '@playwright/test': '^1.50.0' },
+          },
+          null,
+          4,
+        ) + '\n',
+      'package-lock.json':
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
+      'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
+      '.prettierrc': '{}\n',
+      '.editorconfig': 'root = true\n[*.{json,yml,yaml}]\nindent_style = space\nindent_size = 4\n',
+    });
+    assert.equal(
+      await run(['init', '--repository', ecCombined.dir], ecCombined.client),
+      EXIT.passed,
+      ecCombined.lines.at(-1),
+    );
+    checkPrettier(ecCombined.dir, JSON.parse(ecCombined.lines.at(-1)!).changed);
+
+    // EditorConfig alone (no .prettierrc) still keeps short JSON arrays inline and passes Prettier.
+    const ecAlone = makeRepo(t, 'editorconfig-alone-playwright', {
+      'package.json':
+        JSON.stringify(
+          {
+            name: 'demo',
+            scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
+            devDependencies: { vitest: '^3.0.0', '@playwright/test': '^1.50.0' },
+          },
+          null,
+          4,
+        ) + '\n',
+      'package-lock.json':
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
+      'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
+      '.editorconfig': 'root = true\n[*]\nindent_size = 4\n',
+    });
+    assert.equal(
+      await run(['init', '--repository', ecAlone.dir], ecAlone.client),
+      EXIT.passed,
+      ecAlone.lines.at(-1),
+    );
+    checkPrettier(ecAlone.dir, JSON.parse(ecAlone.lines.at(-1)!).changed);
 
     // Untracked .prettierrc is ignored (stays default 2-space indent, no formatter printWidth).
     const untracked = makeRepo(t, 'untracked-prettierrc', {

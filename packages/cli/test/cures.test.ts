@@ -46,17 +46,23 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
     // Missing tool / fresh worktree before installing dependencies names dependency installation instead of compile/commit.
+    // Exit 127 alone (with only generic report problem, no stderr pattern) triggers missingCommandTool.
     [
       'red_evidence',
       [],
-      [command([], '/state/output', { exit: 127, problems: ['sh: 1: vitest: not found'] })],
+      [
+        command([], '/state/output', {
+          exit: 127,
+          problems: ['The report "(standard output)" is unreadable: not well formed.'],
+        }),
+      ],
       /could not find its tool.*Install the project dependencies.*under "output" shows the cause\.$/u,
     ],
     // Without an output file, missingCommandTool does not promise an "output" log.
     [
       'red_evidence',
       [],
-      [command([], undefined, { exit: 127, problems: ['sh: 1: vitest: not found'] })],
+      [command([], undefined, { exit: 127, problems: ['No report at "{reports}/vitest.xml".'] })],
       /^A test command could not find its tool.*Install the project dependencies and run Temrax again\.$/u,
     ],
     [

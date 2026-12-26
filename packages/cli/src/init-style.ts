@@ -323,7 +323,9 @@ function parseEditorConfig(text: string): {
   readonly json: IndentPreference;
   readonly yaml: IndentPreference;
 } {
-  let section: 'none' | 'all' | 'json' | 'yaml' = 'none';
+  let matchAll = false;
+  let matchJson = false;
+  let matchYaml = false;
   let all: IndentPreference = {};
   let json: IndentPreference = {};
   let yaml: IndentPreference = {};
@@ -333,6 +335,8 @@ function parseEditorConfig(text: string): {
       if (val === 'space') return { ...target, useTabs: false };
     } else if (key === 'indent_size' && /^[1-8]$/u.test(val)) {
       return { ...target, tabWidth: Number(val) };
+    } else if (key === 'max_line_length' && /^\d{2,3}$/u.test(val)) {
+      return { ...target, printWidth: validPrintWidth(Number(val)) };
     }
     return target;
   };
@@ -341,32 +345,34 @@ function parseEditorConfig(text: string): {
     if (!line || line.startsWith('#') || line.startsWith(';')) continue;
     if (line.startsWith('[') && line.endsWith(']')) {
       const header = line.slice(1, -1).trim();
-      if (header === '*') section = 'all';
-      else if (header === '*.json' || /^\*\.\{[^}]*\bjson\b[^}]*\}$/u.test(header))
-        section = 'json';
-      else if (
-        header === '*.yaml' ||
-        header === '*.yml' ||
-        /^\*\.\{[^}]*\bya?ml\b[^}]*\}$/u.test(header)
-      )
-        section = 'yaml';
-      else section = 'none';
+      matchAll = header === '*';
+      matchJson = header === '*.json' || /^\*\.\{[^}]*\bjson\b[^}]*\}$/u.test(header);
+      matchYaml =
+        header === '*.yaml' || header === '*.yml' || /^\*\.\{[^}]*\bya?ml\b[^}]*\}$/u.test(header);
       continue;
     }
     const eq = line.indexOf('=');
-    if (eq === -1 || section === 'none') continue;
+    if (eq === -1 || (!matchAll && !matchJson && !matchYaml)) continue;
     const key = line.slice(0, eq).trim().toLowerCase();
     const val = line
       .slice(eq + 1)
       .trim()
       .toLowerCase();
-    if (section === 'all') all = apply(all, key, val);
-    else if (section === 'json') json = apply(json, key, val);
-    else if (section === 'yaml') yaml = apply(yaml, key, val);
+    if (matchAll) all = apply(all, key, val);
+    if (matchJson) json = apply(json, key, val);
+    if (matchYaml) yaml = apply(yaml, key, val);
   }
   return {
-    json: { useTabs: json.useTabs ?? all.useTabs, tabWidth: json.tabWidth ?? all.tabWidth },
-    yaml: { useTabs: yaml.useTabs ?? all.useTabs, tabWidth: yaml.tabWidth ?? all.tabWidth },
+    json: {
+      useTabs: json.useTabs ?? all.useTabs,
+      tabWidth: json.tabWidth ?? all.tabWidth,
+      printWidth: json.printWidth ?? all.printWidth,
+    },
+    yaml: {
+      useTabs: yaml.useTabs ?? all.useTabs,
+      tabWidth: yaml.tabWidth ?? all.tabWidth,
+      printWidth: yaml.printWidth ?? all.printWidth,
+    },
   };
 }
 
@@ -453,8 +459,10 @@ export function detectFormatterIndentation(
   const jsonUseTabs = prettier?.useTabs ?? biome?.useTabs ?? editor?.json.useTabs ?? false;
   const jsonWidth = prettier?.tabWidth ?? biome?.tabWidth ?? editor?.json.tabWidth ?? 2;
   const yamlWidth = prettier?.tabWidth ?? biome?.tabWidth ?? editor?.yaml.tabWidth ?? 2;
-  const hasFormatter = prettier !== null || biome !== null;
-  const jsonPrintWidth = hasFormatter ? (prettier?.printWidth ?? biome?.printWidth ?? 80) : null;
+  const hasFormatter = prettier !== null || biome !== null || editor !== null;
+  const jsonPrintWidth = hasFormatter
+    ? (prettier?.printWidth ?? biome?.printWidth ?? editor?.json.printWidth ?? 80)
+    : null;
 
   return {
     jsonIndent: jsonUseTabs ? '\t' : ' '.repeat(jsonWidth),
