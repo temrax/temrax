@@ -5,6 +5,62 @@ import { commands } from '../src/presets/go.ts';
 import { javaSetupNotes } from '../src/presets/java-gradle-settings.ts';
 import { commands as javascript } from '../src/presets/javascript.ts';
 
+import { ignoredNote } from '../src/init-advice.ts';
+import { commands as dart } from '../src/presets/dart.ts';
+import { commands as elixir } from '../src/presets/elixir.ts';
+import { inFolder } from '../src/presets/index.ts';
+import { folderExample } from '../src/presets/javascript-project.ts';
+
+test('an ignored setup file is one Git argument or the message names it without a command', () => {
+  const note = (name: string) => ignoredNote([{ name, rule: '.gitignore:2' }], [name]);
+  assert.match(note('app & tools/setup'), /git add --force "app & tools\/setup"/u);
+  for (const name of ['$app/setup', '-n', 'a"b', 'x%y', 'app!/setup']) {
+    assert.ok(note(name).includes(name));
+    assert.doesNotMatch(note(name), /git add/u);
+  }
+});
+
+test('a nested example joins both parts before printing or declining the folder', () => {
+  const line = 'Run `temrax init --test-command "mix test" --test-folder "test app"`.';
+  assert.match(inFolder(line, 'tools'), /--test-folder "tools\/test app"/u);
+  for (const folder of ['-tools', 'a$dir', 'a"b', 'x%y', 'app!']) {
+    const advice = inFolder(line, folder);
+    assert.ok(advice.includes(folder + '/test app'));
+    assert.doesNotMatch(advice, /temrax init|--test-command "/u);
+  }
+});
+
+test('a JavaScript folder is a single word even in cmd or named without an example', () => {
+  assert.match(folderExample('jest', 'my app'), /--test-folder "my app"/u);
+  for (const name of ['x$y', '-app', 'a"b', 'x%y']) {
+    const advice = folderExample('jest', name);
+    assert.ok(advice.includes(name));
+    assert.doesNotMatch(advice, /--test-command "/u);
+  }
+});
+
+for (const [preset, files] of [
+  [dart, ['pubspec.yaml', 'test/app_test.dart']],
+  [elixir, ['mix.exs', 'test/app_test.exs']],
+] as const) {
+  test(`${files[0]} gives cmd a usable example or names the folder`, () => {
+    const note = (folder: string) => {
+      const answer = preset({ paths: files.map((p) => folder + '/' + p), read: () => '' });
+      if (typeof answer === 'string') assert.fail(answer);
+      return answer.notRun![0]!.reason;
+    };
+    assert.match(
+      note('my app'),
+      /temrax init --test-folder "my app" --test-command "[^"]+" --test-reports "/u,
+    );
+    for (const name of ['x$y', '-app', 'a"b', 'x%y']) {
+      const advice = note(name);
+      assert.ok(advice.includes(name));
+      assert.doesNotMatch(advice, /temrax init/u);
+    }
+  });
+}
+
 function turboAdvice(name: string, test = 'turbo run test') {
   const files: Record<string, string> = {
     'package.json': JSON.stringify({

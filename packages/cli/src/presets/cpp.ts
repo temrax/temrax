@@ -3,6 +3,7 @@
 // files and `CMakePresets.json` alone and starts no process.
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { shellWord } from '../shell-word.ts';
 import { readPresets, type TestBuild, type TestPresets } from './cmake-presets.ts';
 import {
   isWithin,
@@ -272,21 +273,25 @@ function ctestArgumentsOf({
 /** What a word inside the quoted command of a printed line cannot hold. */
 const needsQuotes = /[\s"'|&;<>$`()]/u;
 
-/**
- * A line to copy, with one command for each folder. A refusal is printed as JSON, which would escape
- * double quotes, so a generator with a blank in its name becomes Ninja, and a filter that needs
- * quotes is left out: more tests run then, never fewer.
- */
+/** The shell sees a single command value. Setup splits its words a second time. */
 function setupLine(builds: readonly TestBuild[], folders: readonly string[] = []): string {
-  const commands = builds.map((build) => {
+  const options: string[] = [];
+  for (const build of builds) {
     const filter = build.filter.some((word) => needsQuotes.test(word)) ? [] : build.filter;
     const words = ctestArgumentsOf({ ...build, filter }).map((word) =>
       word === build.generator && needsQuotes.test(word) ? 'Ninja' : word,
     );
-    return `--test-command 'ctest ${words.join(' ')}' --test-reports '${REPORT}'`;
-  });
-  const places = folders.map((folder) => `--test-folder '${folder}'`);
-  return `\`temrax init ${[...commands, ...places].join(' ')}\``;
+    const command = shellWord(`ctest ${words.join(' ')}`);
+    if (!command || words.some((word) => needsQuotes.test(word)))
+      return `the CTest command with each of these arguments in order: ${words.join(', ')}`;
+    options.push(`--test-command ${command} --test-reports "${REPORT}"`);
+  }
+  for (const folder of folders) {
+    const word = shellWord(folder);
+    if (!word) return `a separate CTest command for each folder, including ${folder}`;
+    options.push(`--test-folder ${word}`);
+  }
+  return `\`temrax init ${options.join(' ')}\``;
 }
 
 const LINE_HELP =
@@ -567,7 +572,7 @@ interface OtherBuild {
 
 /** A line for a script of the project. It gets a new folder for each run. */
 const scriptLine = (folder: string, reports: string) =>
-  `Then run \`temrax init --test-command './test.sh ${folder}' --test-reports '${reports}'\`.`;
+  `Then run \`temrax init --test-command "./test.sh ${folder}" --test-reports "${reports}"\`.`;
 
 const MESON_ADVICE =
   'On Linux or macOS, commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +

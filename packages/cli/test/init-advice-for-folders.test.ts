@@ -135,8 +135,8 @@ test('a folder that an example names already counts from the project, whatever i
     assert.equal(inFolder(text, '.'), text);
   }
   assert.equal(
-    inFolder("--test-command 'mix test'", 'my app'),
-    "--test-command 'mix test' --test-folder 'my app'",
+    inFolder('--test-command "mix test"', 'my app'),
+    '--test-command "mix test" --test-folder "my app"',
   );
 });
 
