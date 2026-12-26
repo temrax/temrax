@@ -1048,7 +1048,14 @@ async function stackSettings(
     if (setup)
       for (const runner of languageRunners(adapter, root)) {
         const tests = runner.tests();
-        if (tests.outcome === 'found' && tests.files.length > 0) active.add(runner.runner);
+        // A missing launcher already has a setup hint. Its runner still owns the suite.
+        if (
+          tests.outcome === 'found' ? tests.files.length > 0 : tests.reason === 'launcher_missing'
+        ) {
+          active.add(runner.runner);
+          // The JS preset calls its single root Node or Vitest command "javascript".
+          if (runner.runner === 'node' || runner.runner === 'vitest') active.add('javascript');
+        }
       }
     return {
       ...standard,
