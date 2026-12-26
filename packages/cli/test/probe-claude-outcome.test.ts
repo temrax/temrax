@@ -320,7 +320,8 @@ test('A1-5: a probe that throws writes its failed entry, keeps the checkout of a
       ],
       kind,
     );
-    assert.equal(readdirSync(checkouts).length, kind === 'unconfirmed' ? 1 : 0, kind);
+    // The view and the folder for temporary files beside it.
+    assert.equal(readdirSync(checkouts).length, kind === 'unconfirmed' ? 2 : 0, kind);
   }
 });
 

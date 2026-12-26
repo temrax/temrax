@@ -47,6 +47,7 @@ import {
   landedCommits,
   outcomeLevels,
   attemptMemory,
+  sessionMemory,
   type OpenCommits,
   outcomeLine,
   pullHeads,
@@ -68,7 +69,10 @@ import {
   entryReader,
   type EntryReader,
   leaveOutKnown,
+  readSetupDay,
+  type SetupDay,
   endAtLanding,
+  currentCostNames,
   commonGitFolder,
   githubOrigin,
   GitReadFailure,
@@ -169,6 +173,7 @@ import {
   type GitHubObservation,
 } from './observe-github.ts';
 import { unreadableProject } from './observe-git.ts';
+import { counted, signOfLife, type SignOfLife } from './sign-of-life.ts';
 import {
   attemptOf,
   openAttempts,
@@ -758,6 +763,8 @@ interface Collected {
   /** What was read for changes that did not land. The journal does not take it. */
   readonly open: string[];
   readonly openRuns: TestRun[];
+  /** Whether a session file was not read, since nobody used it after the project got Temrax. */
+  leftOut: boolean;
 }
 
 function tally(collected: Collected, adapter: string): SourceTally {
@@ -770,63 +777,132 @@ function tally(collected: Collected, adapter: string): SourceTally {
   return entry;
 }
 
-// Reads one session file within its declared root. A link, a file outside the root and one that
-// cannot be read are counted as refused.
-function readSource(
-  collected: Collected,
-  adapter: string,
-  root: string,
-  file: string,
-  read: (record: TelemetryFile) => void,
-): void {
-  let record;
-  try {
-    record = openRecordFile(root, file);
-    read(record);
-  } catch (error) {
-    if (!(error instanceof TelemetryRecordRefusal)) throw error;
-    tally(collected, adapter).refused += 1;
-  } finally {
-    record?.close();
-  }
-}
+type Rollouts = ReturnType<typeof createCodexRolloutReading>;
+type RolloutFacts = Parameters<Rollouts['reuse']>[0];
+type Location = { index?: number; parent?: string | null; at?: number | null };
+type SessionReading = {
+  stamp: string;
+  location: Location;
+  activity?: RolloutFacts;
+  readable: string[];
+  events: number;
+  starts: { session: string; since: string; observation: string }[];
+  lines: number;
+  outside: number;
+  members: string[];
+};
+type SessionMemory = Awaited<ReturnType<typeof sessionMemory<SessionReading>>>;
 
-// Reads one client record through its adapter and places its sessions in the worktree; a record of
-// a project folder that is no current worktree is stored without a place, so no window binds it yet.
-function readClientRecord(
+// Keep only placement and cross-file facts beside the journal. Usage and
+// amounts always come from the journal, including when all files are skipped.
+function sessionReader(
   collected: Collected,
-  adapter: string,
-  worktree: string | null,
-  read: (outside: OutsideReading) => readonly string[],
-): void {
-  const counts = tally(collected, adapter);
-  // A line outside a structure reading is a gap in the journal; here only its count and the names
-  // of the members that put it there are kept, never a value.
-  const outside = (members: readonly string[]) => {
-    counts.lines += 1;
-    if (members.length === 0) return;
-    counts.outside += 1;
-    for (const name of members) counts.outsideMembers.add(name);
-  };
-  const starts = new Map<string, { since: string; observation: string }>();
-  const lines = read(outside);
-  counts.read += 1;
-  for (const line of lines) {
-    collected.lines.push(line);
-    const event = readObserverEvent(line);
-    const session = event.context.session;
-    if (session === undefined || event.occurredAt === null) continue;
-    const known = starts.get(session);
-    if (
-      known === undefined ||
-      observationInstant(event.occurredAt) < observationInstant(known.since)
-    )
-      starts.set(session, { since: event.occurredAt, observation: event.eventId });
+  telemetry: { stream: ObservationStream; observedAt: string; readable: Set<string> },
+  worktrees: readonly string[],
+  memory: SessionMemory,
+) {
+  const context = { ...telemetry, context: {}, readable: new Set<string>() };
+  const rollouts = createCodexRolloutReading(context);
+  let reused = 0,
+    known = 0;
+  function source(
+    adapter: string,
+    root: string,
+    file: string,
+    locate: (record: TelemetryFile, location: Location) => string | null | undefined,
+    decode: (
+      record: TelemetryFile,
+      outside: OutsideReading,
+      save: (a: RolloutFacts) => void,
+    ) => readonly string[],
+    routed = false,
+  ) {
+    let record;
+    const counts = tally(collected, adapter);
+    try {
+      record = openRecordFile(root, file);
+      const stamp = record.stamp();
+      const key = sha256(Buffer.from(JSON.stringify([adapter, root, file, routed])));
+      const prior = memory.get(key);
+      const saved = prior && prior.stamp === stamp ? prior : undefined;
+      const location = saved?.location ?? {};
+      const worktree = locate(record, location);
+      if (worktree === undefined) return;
+      let value = saved;
+      if (value) {
+        if (value.activity) rollouts.reuse(value.activity);
+        reused++;
+        if (!routed) known += value.events;
+      } else {
+        context.readable.clear();
+        const members = new Set<string>();
+        let lines = 0,
+          outside = 0,
+          activity: RolloutFacts | undefined;
+        const events = decode(
+          record,
+          (names) => {
+            lines++;
+            if (names.length) outside++;
+            for (const name of names) members.add(name);
+          },
+          (a) => {
+            activity = a;
+          },
+        );
+        const starts = new Map<string, { session: string; since: string; observation: string }>();
+        for (const line of events) {
+          collected.lines.push(line);
+          const event = readObserverEvent(line);
+          const session = event.context.session;
+          if (session === undefined || event.occurredAt === null) continue;
+          const first = starts.get(session);
+          if (!first || observationInstant(event.occurredAt) < observationInstant(first.since))
+            starts.set(session, { session, since: event.occurredAt, observation: event.eventId });
+        }
+        value = {
+          stamp: stamp ?? '',
+          location,
+          ...(activity ? { activity } : {}),
+          events: events.length,
+          starts: [...starts.values()],
+          lines,
+          outside,
+          members: [...members],
+          readable: [...context.readable],
+        };
+      }
+      if (stamp && stamp === record.stamp()) memory.set(key, value);
+      counts.read++;
+      counts.lines += value.lines;
+      counts.outside += value.outside;
+      for (const member of value.members) counts.outsideMembers.add(member);
+      for (const id of value.readable) telemetry.readable.add(id);
+      for (const { session, since, observation } of value.starts) {
+        if (worktree !== null) collected.sessions.push({ session, worktree, since });
+        collected.filePlaces.push({ session, worktree, observation });
+      }
+    } catch (error) {
+      if (!(error instanceof TelemetryRecordRefusal)) throw error;
+      counts.refused++;
+    } finally {
+      record?.close();
+    }
   }
-  for (const [session, { observation, since }] of starts) {
-    if (worktree !== null) collected.sessions.push({ session, worktree, since });
-    collected.filePlaces.push({ session, worktree, observation });
+  function finish() {
+    context.readable = telemetry.readable;
+    for (const line of rollouts.subagentLines()) collected.lines.push(line);
+    return { reused, known };
   }
+  // The ordered worktree list is part of the scope. Never persist a folder.
+  function placed(location: Location, find: () => string | null | undefined) {
+    if (location.index === undefined) {
+      const value = find();
+      location.index = value === undefined ? -2 : value === null ? -1 : worktrees.indexOf(value);
+    }
+    return location.index === -1 ? null : worktrees[location.index];
+  }
+  return { context, rollouts, source, placed, finish };
 }
 
 const isWorkers = (event: ObserverEvent, workers: ReadonlySet<string>) =>
@@ -854,7 +930,7 @@ function* parsedLines(record: TelemetryFile): Generator<unknown> {
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
 function rolloutStart(record: TelemetryFile) {
-  const none = { folder: null, parent: null };
+  const none = { folder: null, parent: null, at: -Infinity };
   const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
@@ -867,7 +943,37 @@ function rolloutStart(record: TelemetryFile) {
     folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
     // The thread that started this one as its helper.
     parent: typeof parent === 'string' ? fileSession('codex', `${parent}.jsonl`) : null,
+    at: (typeof first.timestamp === 'string' && Date.parse(first.timestamp)) || -Infinity,
   };
+}
+
+/** When a file was last written. One that cannot be asked counts as new, and its reading refuses it. */
+function writtenAt(path: string): number {
+  try {
+    return lstatSync(path).mtimeMs;
+  } catch {
+    return Infinity;
+  }
+}
+
+/**
+ * Leaves out the files of sessions that nobody used since then. A session stands for everything it
+ * called: its helpers end before it does. A file whose name is no session's is never left out.
+ */
+function usedSince<Found extends { readonly path: string; readonly kind: string }>(
+  found: Iterable<Found>,
+  since: number,
+  sessionOf: (path: string) => string | null,
+): readonly Found[] {
+  const files = [...found];
+  if (since === -Infinity) return files;
+  const last = new Map<string, number>();
+  for (const { path } of files) {
+    const session = sessionOf(path);
+    if (session !== null)
+      last.set(session, Math.max(last.get(session) ?? -Infinity, writtenAt(path)));
+  }
+  return files.filter(({ path }) => (last.get(sessionOf(path) ?? '') ?? Infinity) >= since);
 }
 
 // The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
@@ -904,8 +1010,26 @@ function readClients(
   worktrees: readonly string[],
   marked: ReadonlySet<string>,
   collected: Collected,
-  telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
-): void {
+  telemetry: {
+    readonly stream: ObservationStream;
+    readonly observedAt: string;
+    readonly readable: Set<string>;
+  },
+  memory: SessionMemory,
+  /** Sessions that ended before are left out, in ms since the epoch. */
+  since: number,
+  alive: SignOfLife,
+) {
+  const reader = sessionReader(collected, telemetry, worktrees, memory);
+  const { context, rollouts, placed } = reader;
+  let files = 0;
+  const reading = () => {
+    files += 1;
+    alive(
+      () =>
+        `Still reading the sessions of this project: ${counted(files)} ${files === 1 ? 'file' : 'files'} so far.`,
+    );
+  };
   // Each named folder binds exactly one conversation. Of the client's own folders only those that a
   // mark names are opened.
   for (const folder of new Set([
@@ -913,7 +1037,9 @@ function readClients(
     ...markedConversations(host, marked),
   ])) {
     const id = basename(folder);
-    const source = antigravityTranscriptSourceFor(folds(host.platform) ? id.toLowerCase() : id);
+    const conversation = folds(host.platform) ? id.toLowerCase() : id;
+    const source = antigravityTranscriptSourceFor(conversation);
+    const session = fileSession('antigravity', conversation);
     const logs = join(folder, '.system_generated', 'logs');
     let state;
     try {
@@ -925,10 +1051,13 @@ function readClients(
       tally(collected, source.adapter).refused += 1;
       continue;
     }
-    readSource(collected, source.adapter, logs, join(logs, 'transcript.jsonl'), (record) =>
-      readClientRecord(collected, source.adapter, null, (outside) =>
-        readTelemetryRecord(source, record, { ...telemetry, context: {} }, outside),
-      ),
+    reader.source(
+      source.adapter,
+      logs,
+      join(logs, 'transcript.jsonl'),
+      () => null,
+      (record, outside) => readTelemetryRecord(source, record, context, outside),
+      session !== null && collected.workers.has(session),
     );
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
@@ -979,7 +1108,6 @@ function readClients(
         folded === prefix || folded.startsWith(prefix.endsWith('-') ? prefix : `${prefix}-`),
     );
   };
-  const context = { ...telemetry, context: {} };
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.
   const claudeRoot = rootState(host.platform, request.claudeProjects);
@@ -1000,51 +1128,102 @@ function readClients(
         tally(collected, claude).refused += 1;
         continue;
       }
-      for (const found of own
-        ? entriesBelow(folder, (name) => name.endsWith('.jsonl'))
-        : markedEntries(folder, isMarked)) {
+      const all = own
+        ? [...entriesBelow(folder, (name) => name.endsWith('.jsonl'))]
+        : [...markedEntries(folder, isMarked)];
+      const used = usedSince(all, since, (path) => claudeSession(folder, path));
+      if (used.length < all.length) collected.leftOut = true;
+      for (const found of used) {
+        reading();
         if (found.kind === 'refused') {
           tally(collected, claude).refused += 1;
           continue;
         }
-        readSource(collected, claude, request.claudeProjects, found.path, (record) => {
-          const worktree = placeOf(transcriptFolder(record), claudeSession(folder, found.path));
-          if (worktree !== undefined)
-            readClientRecord(collected, claude, worktree, (outside) =>
-              readTelemetryRecord(claudeTranscriptSource, record, context, outside),
-            );
-        });
+        reader.source(
+          claude,
+          request.claudeProjects,
+          found.path,
+          (record, where) =>
+            placed(where, () =>
+              placeOf(transcriptFolder(record), claudeSession(folder, found.path)),
+            ),
+          (record, outside) =>
+            readTelemetryRecord(claudeTranscriptSource, record, context, outside),
+        );
       }
     }
   }
-  const rollouts = createCodexRolloutReading(context);
   const codex = codexRolloutSource.adapter;
+  // A rollout of another folder belongs to another project and is not read. A helper works for
+  // the change of the thread that started it, which stands before it in the folder.
+  const threads = new Set<string | null>();
+  type Rollout = { folder: string; path: string };
+  const waiting = new Map<string, Rollout[]>();
+  let firstStart = Infinity;
+  const readRollout = (folder: string, path: string, helpersOnly: boolean) =>
+    reader.source(
+      codex,
+      folder,
+      path,
+      (record, where) => {
+        const worktree = placed(where, () => {
+          const head = rolloutStart(record);
+          where.parent = head.parent;
+          where.at = Number.isFinite(head.at) ? head.at : null;
+          return place(head.folder);
+        });
+        const parent = where.parent ?? null;
+        if (helpersOnly && parent === null) return;
+        if (helpersOnly && parent !== null && !threads.has(parent)) {
+          const children = waiting.get(parent) ?? [];
+          children.push({ folder, path });
+          waiting.set(parent, children);
+          return;
+        }
+        const session = fileSession('codex', basename(path));
+        const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
+        const called = session !== null && caller !== undefined && marked.has(caller);
+        if (called && !marked.has(session)) collected.helpers.set(session, caller);
+        const here =
+          worktree === undefined && isMarked(called ? caller : session) ? null : worktree;
+        if (here === undefined) return;
+        threads.add(session);
+        firstStart = Math.min(firstStart, where.at ?? -Infinity);
+        return here;
+      },
+      (record, outside, save) => rollouts.read(record, outside, save),
+    );
+  const early: Rollout[] = [];
   for (const folder of request.codexFolders) {
     // A home without archived sessions holds nothing there; a folder that is a link is refused.
     const codexRoot = rootState(host.platform, folder);
     if (codexRoot === 'refused') tally(collected, codex).refused += 1;
     if (codexRoot !== 'folder') continue;
     for (const found of entriesBelow(folder, (name) => ROLLOUT_FILE.test(name))) {
+      reading();
       if (found.kind === 'refused') {
         tally(collected, codex).refused += 1;
         continue;
       }
-      // A rollout of another folder belongs to another project and is not read. A helper works for
-      // the change of the thread that started it, which stands before it in the folder.
-      readSource(collected, codex, folder, found.path, (record) => {
-        const { folder: started, parent } = rolloutStart(record);
-        const session = fileSession('codex', basename(found.path));
-        const caller = parent === null ? undefined : (collected.helpers.get(parent) ?? parent);
-        const called = session !== null && caller !== undefined && marked.has(caller);
-        if (called && !marked.has(session)) collected.helpers.set(session, caller);
-        const worktree = placeOf(started, called ? caller : session);
-        if (worktree !== undefined)
-          readClientRecord(collected, codex, worktree, (outside) => rollouts.read(record, outside));
-      });
+      const session = fileSession('codex', basename(found.path));
+      if (session === null || isMarked(session) || writtenAt(found.path) >= since)
+        readRollout(folder, found.path, false);
+      else early.push({ folder, path: found.path });
     }
   }
+  // A thread that goes on can have started helpers that ended long before. No other file is opened.
+  for (const { folder, path } of early)
+    if (writtenAt(path) >= firstStart) readRollout(folder, path, true);
+  // A helper may precede its parent in another folder. Set iteration visits
+  // each newly admitted parent once, including deeper levels of the tree.
+  for (const parent of threads) {
+    if (parent === null) continue;
+    for (const { folder, path } of waiting.get(parent) ?? []) readRollout(folder, path, true);
+  }
+  if (early.some(({ path }) => !threads.has(fileSession('codex', basename(path)))))
+    collected.leftOut = true;
   // These events describe work inside a parent turn. Keep the existing session placements.
-  for (const line of rollouts.subagentLines()) collected.lines.push(line);
+  return reader.finish();
 }
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
@@ -1541,6 +1720,7 @@ type Project = Awaited<ReturnType<typeof readProject>>;
 /** One project's journal as the analysis reads it. */
 export interface JournalView {
   readonly report: ObservationReport;
+  readonly deliveryHint?: string;
   readonly analysis: Analysis;
   /** What each usage event counts for, by event id. */
   readonly measurements: ReadonlyMap<string, UsageMeasurement>;
@@ -1561,6 +1741,8 @@ export interface JournalView {
   readonly headless: ReadonlySet<number>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
+  /** Set where this call left out sessions that ended before the project got Temrax. */
+  readonly setup?: SetupDay | undefined;
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
@@ -1607,10 +1789,14 @@ function viewOf(
     changes: [],
     lines: [],
   },
+  setup?: SetupDay,
 ): JournalView {
   const { request, deliveries, predicate, observedAt } = project;
   const measurements = new Map<string, UsageMeasurement>();
-  const lines = [...endAtLanding(selected.lines, deliveries, readEntry), ...refused.lines];
+  const costs = project.team
+    ? { lines: selected.lines, unresolved: false }
+    : currentCostNames(selected.lines, readEntry, project.merges.formerNames);
+  const lines = [...endAtLanding(costs.lines, deliveries, readEntry), ...refused.lines];
   const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
   const analysis = analyze(
     {
@@ -1641,6 +1827,12 @@ function viewOf(
   const unfetched = unfetchedOf(project);
   return {
     report,
+    ...(costs.unresolved
+      ? {
+          deliveryHint:
+            'An earlier delivery name can refer to more than one change. To see the original totals, repeat the command on a copy of the original journal with --delivery-pattern "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$".',
+        }
+      : {}),
     analysis,
     measurements,
     lines,
@@ -1653,6 +1845,7 @@ function viewOf(
     refused: refused.changes,
     headless: headlessOf(project),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
+    setup,
   };
 }
 
@@ -1685,13 +1878,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = await observeBase(host, options, currentCheckout('observe'));
-  const { exit, line, sentence } = await collectProject(
+  const { exit, line, sentence, view } = await collectProject(
     host,
     options,
     await readProject(host, options, base),
   );
   host.write(JSON.stringify(line));
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
+  if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
 }
@@ -1842,6 +2036,7 @@ async function collectProject(
 ): Promise<ObserveRun> {
   const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
   const { request, observedAt, merges, worktrees, deliveries, team } = project;
+  const alive = signOfLife(host);
   const readable = new Set<string>();
   const telemetry = { stream: request.stream, observedAt, readable };
   // A head binds to its delivery through the gate decision record written at submit, or through the
@@ -1869,6 +2064,7 @@ async function collectProject(
     tallies: new Map(),
     open: [],
     openRuns: [],
+    leftOut: false,
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
@@ -1897,7 +2093,45 @@ async function collectProject(
     return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
   });
   const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
-  readClients(host, request, worktrees, marked, collected, telemetry);
+  const landings = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
+  const setup =
+    options.value('--config-dir') !== undefined
+      ? null
+      : await readSetupDay(request.repository, {
+          line: merges.line,
+          marks: marks.filter((mark) => !mark.elsewhere).map(({ at }) => Date.parse(at)),
+          heads: [
+            ...project.decisions.map(({ pullRequest, head }) => ({ pullRequest, head })),
+            ...project.heads.flatMap(
+              ({ pullRequest, head, landing = landings.get(pullRequest) }) =>
+                landing === undefined ? [] : [{ pullRequest, head, landing }],
+            ),
+          ],
+          now: Date.parse(observedAt),
+        });
+  const since = setup === null ? -Infinity : Date.parse(setup.since);
+  const account = team ? await observerAccount(host, options, request.repository) : undefined;
+  const local = { ...settings, privateAccount: account ?? undefined };
+  const layout = {
+    ...streamLayout(request.root, local, request.stream),
+    repository: request.repository,
+  };
+  const destination = openDestination(layout, settings.destination);
+  const seen = new Map<string, JournalEntry>();
+  const readings = await sessionMemory<SessionReading>(
+    layout,
+    account === null ? null : destination,
+    seen,
+    [
+      request.repository,
+      request.project,
+      request.projectFolders,
+      worktrees,
+      [...marked].sort(),
+      settings,
+    ],
+  );
+  const clientPosition = collected.lines.length;
   const github =
     request.github === null
       ? null
@@ -1925,12 +2159,6 @@ async function collectProject(
     github?.pull ?? null,
     accounts,
   );
-  const account = team ? await observerAccount(host, options, request.repository) : undefined;
-  const local = { ...settings, privateAccount: account ?? undefined };
-  const layout = {
-    ...streamLayout(request.root, local, request.stream),
-    repository: request.repository,
-  };
   const scope = { ...telemetry, deliveries, predicate };
   const fullReportPath = (relative: string) => join(request.root, ...relative.split('/'));
   const expandTeamReport = <T extends { teamReport?: string; teamReportJson?: string }>(
@@ -2008,6 +2236,21 @@ async function collectProject(
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
   }
+  // Only the results tell us which conversations have their usage counted by
+  // a job. Keep the established event order, with sessions before results.
+  const following = collected.lines.splice(clientPosition);
+  const sessionsRead = readClients(
+    host,
+    request,
+    worktrees,
+    marked,
+    collected,
+    telemetry,
+    readings,
+    since,
+    alive,
+  );
+  for (const line of following) collected.lines.push(line);
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
   const jobRecordsAwaiting = readJobRecords(
     jobRecordFiles,
@@ -2021,7 +2264,7 @@ async function collectProject(
     const counts = tally(collected, github.adapter);
     counts.read += github.read;
     counts.refused += github.refused;
-    collected.lines.push(...github.lines);
+    for (const line of github.lines) collected.lines.push(line);
   } else if (ci === 'none') {
     for (const { delivery, commit } of merges.merges)
       collected.lines.push(
@@ -2046,7 +2289,6 @@ async function collectProject(
   }
 
   const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
-  const destination = openDestination(layout, settings.destination);
   const events = collected.lines
     .map((line) => JSON.parse(line))
     .filter(
@@ -2054,16 +2296,24 @@ async function collectProject(
         event?.source?.adapter !== 'antigravity-transcript' || !isWorkers(event, collected.workers),
     );
   const { stream } = request;
-  const seen = new Map<string, JournalEntry>();
-  const { rest, known } = await leaveOutKnown(events, {
-    ...{ root: request.root, settings: local, stream, destination, observedAt, seen },
-  });
+  const { rest, known } =
+    events.length === 0
+      ? { rest: [], known: 0 }
+      : await leaveOutKnown(events, {
+          root: request.root,
+          settings: local,
+          stream,
+          destination,
+          observedAt,
+          seen,
+        });
   // Every other event goes through the inbox (filter, validation) and the collector (the journal's
   // owner).
   const inbox = createInbox({ root: request.root, settings: local });
-  const emitted = { written: 0, refused: 0, failed: 0, known };
+  const emitted = { written: 0, refused: 0, failed: 0, known: known + sessionsRead.known };
   let privateRefusals = 0;
-  for (const event of rest as typeof events) {
+  for (const [index, event] of (rest as typeof events).entries()) {
+    alive(() => `Still storing what was read: ${counted(index)} of ${counted(rest.length)}.`);
     const { status } = inbox.emit(event);
     emitted[status] += 1;
     if (status === 'refused' && event?.source?.adapter === ARCHITECT_SOURCE) privateRefusals++;
@@ -2086,6 +2336,7 @@ async function collectProject(
       repository: request.repository,
       main: request.main,
       merges: merges.merges,
+      formerNames: team ? undefined : merges.formerNames,
       // Where the queue decided, its record of the landing names the head that a session worked on.
       decided: new Map([...witnesses.heads, ...decided]),
       heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
@@ -2121,11 +2372,27 @@ async function collectProject(
     stream,
     destination,
     seen,
+    working: () => alive(() => 'Still sorting what was stored by change.'),
   });
   if (collection.status === 'collected') memory?.keep(attempts);
   // A team's private journal holds each event in another envelope than the report reads.
   const readEntry = entryReader(account === undefined ? seen : new Map());
   const { privateRead, selected } = await readStored(destination, stream, account, readEntry);
+  if (
+    collection.status === 'collected' &&
+    !collection.pending &&
+    !collection.invalidLines &&
+    !collection.refused &&
+    !emitted.failed &&
+    !emitted.refused &&
+    !selected.otherStream
+  ) {
+    const last = selected.lines.at(-1);
+    const tip = last
+      ? { sequence: selected.lines.length - 1, hash: sha256(Buffer.from(last)) }
+      : null;
+    readings.keep(privateRead ? privateRead.tip : tip);
+  }
   const run: RunFacts = {
     collect: collection.status,
     sources: [...collected.tallies]
@@ -2146,10 +2413,16 @@ async function collectProject(
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
-  const view = viewOf(project, selected, history, run, witnesses.runs, readEntry, {
-    changes: refusals,
-    lines: collection.refusedLines ?? [],
-  });
+  const view = viewOf(
+    project,
+    selected,
+    history,
+    run,
+    witnesses.runs,
+    readEntry,
+    { changes: refusals, lines: collection.refusedLines ?? [] },
+    (collected.leftOut ? setup : null) ?? undefined,
+  );
   const { report: current, analysis, measurements } = view;
   const report =
     request.reportVersion === '2'
@@ -2220,8 +2493,10 @@ async function collectProject(
     stream: request.stream,
     collect: collection.status,
     emitted,
+    ...(sessionsRead.reused ? { reusedSessions: sessionsRead.reused } : {}),
     appended: collection.appended,
     journalLines: selected.lines.length,
+    ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
     gaps: report.gaps.length,
     report: fullReportPath(written.markdown),

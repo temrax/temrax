@@ -46,13 +46,16 @@ test('an example for a project in a folder works as it is printed, typed in the 
     // A build server that outlives the command keeps the run from ending.
     assert.equal(command!.args!.includes('--disable-build-servers'), tool === 'dotnet');
   }
-  // Rust prints its example in other quotes.
+  // Rust prints its example in double quotes (V1.189).
   const apart = '[workspace]\nmembers = ["../elsewhere"]\n';
   const rust = await project(t, {
     'lib/Cargo.toml': apart,
     'lib/src/lib.rs': '#[test]\nfn x() {}\n',
   });
-  assert.match((await rust.init()).answer.message, /--test-reports '[^']*' --test-folder lib`/u);
+  assert.match(
+    (await rust.init()).answer.message,
+    /--test-reports "target\/nextest\/ci\/junit\.xml" --test-folder lib`/u,
+  );
   // The same project in the root needs none.
   const root = Object.fromEntries(
     Object.entries(node({ test: 'jest && echo done' }, 'jest')).map(([name, text]) => [
@@ -110,8 +113,8 @@ test('a folder that an example names already counts from the project, whatever i
     assert.equal(inFolder(text, '.'), text);
   }
   assert.equal(
-    inFolder("--test-command 'mix test'", 'my app'),
-    "--test-command 'mix test' --test-folder 'my app'",
+    inFolder('--test-command "mix test"', 'my app'),
+    '--test-command "mix test" --test-folder "my app"',
   );
 });
 

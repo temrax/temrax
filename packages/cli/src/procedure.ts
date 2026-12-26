@@ -151,18 +151,71 @@ export const previousProcedures = [
   planningProcedure,
 ];
 
-// A delivery lands on the default branch, whatever its name. The earlier texts called it main.
-const delivery = firstStable
-  .slice(0, firstStable.indexOf('## SPEC'))
-  .replace(
-    'only those files to unprotected main.',
-    'only those files to the unprotected default branch.',
-  )
-  .replace('include current main.', 'include its base.')
-  .replace(
+// Each package adds its own pairs. The whole text keeps to 500 words, so new sentences are paid for with
+// shorter ones.
+export const procedure = [
+  [
+    'In a team, start with the authorized contract.\n',
+    `In a team, start with the authorized contract.
+Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
+`,
+  ],
+  [
+    'Open a draft pull request with the package ID first in the title.',
+    // GitHub has no drafts in a private repository of a Free or Pro account.
+    'Open a PR, draft where available, from an empty commit, package ID first.',
+  ],
+  [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
+  [
+    'State who needs the change and how to tell it works.',
+    'Identify users and acceptance criteria.',
+  ],
+  ['the matching valid case', 'its valid counterpart'],
+  ['Run the affected\ntests.', 'Run affected\ntests.'],
+  ['from a different family than the authors', 'from another family than the authors'],
+  ['Limit any follow-up', 'Limit follow-up'],
+  ['Obtain any required acceptance', 'Obtain required acceptance'],
+  ['only those files to unprotected main.', 'only those files to the unprotected default branch.'],
+  ['include current main.', 'include its base.'],
+  [
     'If the base or head changes, refresh both and verify again.',
     'Verify again if base or head changes.',
-  )
-  .replace('the checks on main.', 'later checks.');
-
-export const procedure = delivery + planning;
+  ],
+  [
+    'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
+  ],
+  [
+    `For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
+`,
+    `For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
+milestones. Cut milestones along the domain, each with a named user, a usable result and its
+prerequisite. Account for every promise through a milestone, existing behavior or a visible
+remainder. Have the owner confirm the milestones.
+`,
+  ],
+  ['A delivery ticks its own package', 'A delivery ticks its package'],
+  // The worktree lies beside the project folder: inside it, a test tool run in the main checkout counts its
+  // tests too, and a verification there stops at the folder. A client that has a place of its own keeps it.
+  [
+    'Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.',
+    `Give one delivery its own branch and worktree beside the project folder:
+\`git worktree add ../<name> -b <branch>\`. Inside it, test tools count its tests and Temrax stops.
+Without write access beside it, use a branch here. Stay in a worktree your client gave you.
+Keep the main checkout clean.`,
+  ],
+  [
+    'from another family than the authors.',
+    'from another family than the authors, its files outside the checkout.',
+  ],
+  // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
+  [
+    ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',
+    '',
+  ],
+  [' Defining\na package may still split it. For a public', '\nFor a public'],
+  ['A delivery ticks its package in the plan.\n', ''],
+].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

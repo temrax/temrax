@@ -7,6 +7,7 @@ import {
   type ObservedPreset,
   type RefusedPreset,
 } from './account.ts';
+import { onlyCTestModule } from './cmake-folders.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -20,7 +21,8 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
-import { folderWord, type NotRun, type Preset, type PresetCommand } from './types.ts';
+import { shellWord } from '../shell-word.ts';
+import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 export const presets: readonly Preset[] = [
   java,
@@ -104,23 +106,24 @@ export function inFolder(text: string, folder: string): string {
   for (let at = text.indexOf('--test-'); at >= 0; at = text.indexOf('--test-', at)) {
     const { options, end } = printedOptions(text, at);
     // Without a command in quotes the sentence speaks about the options.
-    const quote = options.find(
-      ({ name, value }) => name === '--test-command' && /^["']/u.test(value),
-    )?.value[0];
-    if (quote === undefined) {
+    if (!options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value))) {
       at++;
       continue;
     }
-    const place = (below: string) => ({
-      name: '--test-folder',
-      value: folderWord(posix.join(folder, below), quote),
-    });
-    const typed = options.map((option) =>
-      option.name === '--test-folder'
-        ? place(option.value.replace(/^(["'])(.*)\1$/u, '$2'))
-        : option,
-    );
-    if (!options.some(({ name }) => name === '--test-folder')) typed.push(place('.'));
+    if (!options.some(({ name }) => name === '--test-folder'))
+      options.push({ name: '--test-folder', value: '.' });
+    const typed: PrintedOption[] = [];
+    for (const option of options) {
+      if (option.name !== '--test-folder') {
+        typed.push(option);
+        continue;
+      }
+      const path = posix.join(folder, option.value.replace(/^(["'])(.*)\1$/u, '$2'));
+      const value = shellWord(path);
+      if (value === null)
+        return `Name the test command and reports for ${path} and give its path with --test-folder.`;
+      typed.push({ name: option.name, value });
+    }
     said += text.slice(from, at) + typed.map(({ name, value }) => `${name} ${value}`).join(' ');
     from = end;
     at = end;
@@ -270,6 +273,34 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
     }
   }
-  metadataByFound.set(found, { paths, standaloneOnly });
-  return found;
+  const projects = found.map((entry): FoundProject => {
+    if (entry.preset !== cpp) return entry;
+    const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
+    if (!others.length) return entry;
+    const commands: Preset['commands'] = (project) => {
+      const answer = cpp.commands(project);
+      if (
+        typeof answer === 'string' ||
+        answer.commands.length !== 1 ||
+        answer.commands[0]?.name !== 'ctest' ||
+        answer.commands[0].cwd ||
+        !onlyCTestModule(project)
+      )
+        return answer;
+      const tested = others.some(({ preset }) => {
+        const other = preset.commands(project);
+        return typeof other !== 'string' && other.commands.length > 0;
+      });
+      if (!tested) return answer;
+      const note = {
+        folder: '.',
+        file: 'CMakeLists.txt',
+        reason: 'includes CTest but no tracked CMake file registers a test',
+      };
+      return { commands: [], environment: [], notRun: [...(answer.notRun ?? []), note] };
+    };
+    return { folder: entry.folder, preset: { ...cpp, commands } };
+  });
+  metadataByFound.set(projects, { paths, standaloneOnly });
+  return projects;
 }

@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { untrackedAdditions } from '@temrax/verify';
+import { buildFolders } from '../src/jvm-tools.ts';
 import { EXIT } from '../src/outcome.ts';
 import { declaredFolders } from '../src/python-tools.ts';
 import { git } from './support/gate-world.ts';
@@ -25,10 +26,12 @@ import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof project>;
 
-const go: Files = {
+const plain: Files = {
   'go.mod': 'module example.org/x\n',
   'x_test.go': 'package x\n\nimport "testing"\n\nfunc TestX(t *testing.T) {}\n',
 };
+/** A project that has decided about the file of Claude Code already. */
+const go: Files = { ...plain, '.claude/.gitignore': 'settings.local.json\n' };
 const husky = (scripts: object, more: Files = {}): Files => ({
   ...go,
   'package.json': JSON.stringify({ name: 'x', scripts, devDependencies: { husky: '9.0.0' } }),
@@ -57,7 +60,7 @@ test('the first verification of a project with Husky finds nothing beside the co
     assert.equal(exit, EXIT.passed);
     assert.deepEqual(answer.gitignore, { lines: ['.husky/_/'], written: true });
     assert.ok(answer.changed.includes('.gitignore'));
-    assert.match(one.shown(), /Temrax added to \.gitignore: \.husky\/_\/\. A tool fills/u);
+    assert.match(one.shown(), /Temrax added to \.gitignore: \.husky\/_\/\. Tools leave/u);
     assert.equal(rules(one), '.husky/_/\n');
     commitAll(one.folder, {});
     leave(one, '.husky/_');
@@ -185,6 +188,255 @@ test('a tool counts where a project declares it, not where a text mentions it', 
     ['.pre-commit-config.yaml', 'repos:\n  - repo: x # ruff\n    hooks:\n      - id: mypy\n', mypy],
   ] as [string, string, string[]][])
     assert.deepEqual([...declaredFolders(path, () => text)].sort(), lines, text);
+});
+
+test('a permission that somebody saves in Claude Code does not stop the first verification', async (t) => {
+  const line = '**/.claude/settings.local.json';
+  const save = ({ folder }: Project, below: string) => {
+    mkdirSync(join(folder, below, '.claude'), { recursive: true });
+    writeFileSync(join(folder, below, '.claude', 'settings.local.json'), '{}\n');
+  };
+  const one = project(t, { ...plain, 'web/index.js': '' });
+  // Setup commits its own files in `.claude/`, so nothing stays open there.
+  assert.deepEqual((await one.init()).answer.gitignore, { lines: [line], written: true });
+  commitAll(one.folder, {});
+  save(one, '.');
+  assert.deepEqual(await beside(one), []);
+  // A session can start in a folder below.
+  save(one, 'web');
+  commitAll(one.folder, { 'web/.claude/settings.json': '{}\n' });
+  assert.deepEqual(await beside(one), []);
+  assert.deepEqual((await one.init()).answer.changed, []);
+  // The rule that Claude Code writes for one person is none of the project.
+  writeFileSync(join(one.folder, '.gitignore'), '');
+  writeFileSync(join(one.folder, '.git', 'info', 'exclude'), `${line}\n`);
+  assert.equal(git(one.folder, ['status', '--porcelain', '--', '.claude', 'web']), '');
+  assert.deepEqual(await beside(one), [
+    '.claude/settings.local.json',
+    'web/.claude/settings.local.json',
+  ]);
+  // Also where the project has files for Claude Code already.
+  const used = project(t, { ...plain, '.claude/commands/ship.md': '' });
+  assert.deepEqual((await used.init()).answer.gitignore, { lines: [line], written: true });
+  // The project may ignore the whole folder, or keep the file.
+  const rule = { '.gitignore': '.claude/*\n!.claude/settings.json\n!.claude/skills/\n' };
+  assert.equal((await project(t, { ...plain, ...rule }).init()).answer.gitignore, undefined);
+  const kept = project(t, plain);
+  save(kept, '.');
+  // The person who runs this test may use Claude Code and ignore the file.
+  git(kept.folder, ['add', '--force', '.claude/settings.local.json']);
+  commitAll(kept.folder, {});
+  assert.equal((await kept.init()).answer.gitignore, undefined);
+});
+
+test('setup adds the folders that plugins of a build leave', async (t) => {
+  const kotlin = 'plugins { kotlin("jvm") version "2.0.21" }\n';
+  for (const [files, places] of [
+    [{ 'settings.gradle.kts': '', 'app/build.gradle.kts': kotlin }, ['.kotlin']],
+    [{ 'build.gradle': "plugins { id 'org.jetbrains.kotlin.android' }\n" }, ['.kotlin']],
+    [{ 'build.gradle': 'plugins { id ("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'build.gradle': 'plugins { id "io.quarkus" version "${quarkusPluginVersion}" }\n' },
+      ['.quarkus'],
+    ],
+    [
+      {
+        'build.gradle':
+          'plugins {\n  id "org.jetbrains.kotlin.jvm" version "2.1.0"\n' +
+          '  id "org.springframework.boot" version "${springBootVersion}"\n}\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { kotlin("jvm") version "${property("kotlinVersion")}" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [{ 'settings.gradle': 'pluginManagement { plugins { id "io.quarkus" } }\n' }, ['.quarkus']],
+    [
+      {
+        'android/settings.gradle': '',
+        'android/gradle/libs.versions.toml': '[plugins]\nk = { id = "org.jetbrains.kotlin.jvm" }\n',
+      },
+      ['android/.kotlin'],
+    ],
+    [{ 'pom.xml': '<artifactId>quarkus-maven-plugin</artifactId>\n' }, ['.quarkus']],
+    [{ 'buildSrc/build.gradle.kts': 'plugins {\n  `kotlin-dsl`\n}\n' }, ['buildSrc/.kotlin']],
+    [{ 'build.gradle': "apply plugin: 'kotlin-android'\n" }, ['.kotlin']],
+    [{ 'build.gradle.kts': 'apply(plugin = "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'apply { plugin("io.quarkus") }\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'plugins.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'pluginManager.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply(plugin: "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply { plugin "io.quarkus" }\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'project.plugins.apply "io.quarkus"\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'classpath(kotlin("gradle-plugin"))\n' }, ['.kotlin']],
+    [
+      { 'build.gradle.kts': 'classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion"\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0"\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'exclude "**/*.x"\nplugins { id "io.quarkus" }\nexclude "a*/"\n' },
+      ['.quarkus'],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nq = "io.quarkus:3.1" # used\n' }, ['.quarkus']],
+    [
+      {
+        'libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1"\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version.ref = "kotlin" }\n' },
+      [],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version = "kotlin" }\n' }, []],
+    [{ 'build.gradle': 'plugins { id "org.jetbrains.kotlin.${target}" }\n' }, []],
+    [{ 'build.gradle': 'pluginManager.apply("org.jetbrains.kotlin." + target)\n' }, []],
+    [{ 'build.gradle.kts': 'plugins { java }\nval name = kotlin("stdlib")\n' }, []],
+    [{ 'build.gradle': 'plugins { /* id "io.quarkus" */ java }\n' }, []],
+    [{ 'build.gradle': `println 'plugins { id "io.quarkus" }'\n` }, []],
+    [{ 'settings.gradle.kts': 'plugins { configure { id("io.quarkus") } }\n' }, []],
+    [
+      { 'build.gradle.kts': 'compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin-api:2.1")\n' },
+      [],
+    ],
+    // The plugin for Maven leaves nothing, and neither does a comment.
+    [
+      {
+        'pom.xml':
+          '<groupId>org.jetbrains.kotlin</groupId>\n<!-- <artifactId>quarkus-maven-plugin</artifactId> -->\n',
+      },
+      [],
+    ],
+    [{ 'build.gradle': '// kotlin("jvm")\n/* io.quarkus */\nurl "https://x.example"\n' }, []],
+    // A comment behind a line, a library, and a helper for libraries that has the name of the plugin.
+    [
+      {
+        'gradle/libs.versions.toml':
+          '[versions]\ns = "2.1" # org.jetbrains.kotlin.jvm or io.quarkus later\n',
+      },
+      [],
+    ],
+    [
+      {
+        'gradle/libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-stdlib:1.9"\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle':
+          'dependencies { implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.23" }\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { java }\ndependencies { implementation(kotlin("stdlib")) }\n',
+      },
+      [],
+    ],
+    [{ 'pom.xml': '<groupId>io.quarkus</groupId><artifactId>quarkus-core</artifactId>\n' }, []],
+  ] as [Record<string, string>, string[]][]) {
+    const paths = new Set(Object.keys(files));
+    const found = [...paths].flatMap((path) =>
+      buildFolders(path, paths, (at) => files[at] ?? null),
+    );
+    assert.deepEqual(found, places, JSON.stringify(files));
+  }
+  const one = project(t, { ...go, 'app/build.gradle.kts': kotlin, 'settings.gradle.kts': '' });
+  assert.deepEqual(
+    (
+      await one.init(
+        '--test-command',
+        'go test -json ./...',
+        '--test-format',
+        'go-json',
+        '--test-reports',
+        'stdout',
+      )
+    ).answer.gitignore.lines,
+    ['.kotlin/'],
+  );
+  commitAll(one.folder, {});
+  // Git shows nothing of an empty folder, and a verification lists it.
+  mkdirSync(join(one.folder, '.kotlin', 'sessions'), { recursive: true });
+  assert.deepEqual(await beside(one), []);
+  // A build folder of Meson has the name that somebody gave it. A line for it holds in the root only.
+  const meson = project(t, { ...go, 'sub/x.c': '' });
+  for (const folder of ['out', 'sub/build dir']) {
+    leave(meson, folder);
+    mkdirSync(join(meson.folder, folder, 'meson-private'));
+    writeFileSync(join(meson.folder, folder, 'meson-private', 'coredata.dat'), '');
+  }
+  assert.deepEqual((await meson.init()).answer.gitignore.lines, ['/out/', 'sub/build dir/']);
+  commitAll(meson.folder, {});
+  assert.deepEqual(await beside(meson), []);
+});
+
+test('what belongs to one person or one computer gets a line where it lies', async (t) => {
+  const one = project(t, { ...plain, 'py/src/a.py': '', 'vendor/assets/a.css': '' });
+  const add = (path: string) => {
+    mkdirSync(dirname(join(one.folder, path)), { recursive: true });
+    writeFileSync(join(one.folder, path), 'x\n');
+  };
+  const lying = [
+    '.bundle/config',
+    '.claude/agent-memory-local/a.md',
+    '.claude/scheduled_tasks.lock',
+    'CLAUDE.local.md',
+    'py/src/a.egg-info/PKG-INFO',
+    'vendor/bundle/ruby/a.rb',
+  ];
+  for (const path of lying) add(path);
+  assert.deepEqual((await one.init()).answer.gitignore, {
+    lines: [
+      '**/.claude/settings.local.json',
+      '*.egg-info/',
+      '.bundle/',
+      '.claude/agent-memory-local/',
+      '.claude/scheduled_tasks.lock',
+      'CLAUDE.local.md',
+      'vendor/bundle/',
+    ],
+    written: true,
+  });
+  commitAll(one.folder, {});
+  assert.deepEqual(await beside(one), []);
+  // Without anything else in `vendor/` Git lists it as a whole. A line for all of it would hide what is to come.
+  const gem = project(t, go);
+  mkdirSync(join(gem.folder, 'vendor', 'bundle'), { recursive: true });
+  writeFileSync(join(gem.folder, 'vendor', 'bundle', 'a.rb'), '');
+  const { lines, open } = (await gem.init()).answer.gitignore;
+  assert.deepEqual([lines, open[0].folder], [['vendor/bundle/'], 'vendor/']);
+  // A committed one is the decision of the project.
+  const kept = project(t, { ...go, '.bundle/config': 'x\n', 'vendor/bundle/a.rb': '' });
+  assert.equal((await kept.init()).answer.gitignore, undefined);
 });
 
 test('nothing is added that the project has decided already', async (t) => {
@@ -358,4 +610,40 @@ test('an unusual .gitignore stays whole, or somebody gets the line to add', asyn
       writeFileSync(join(dirname(file), 'rules'), 'a\n');
       symlinkSync('rules', file);
     }, /it is a link/u);
+});
+
+test('setup names a folder that hides itself but adds no line for an unknown tool', async (t) => {
+  const one = project(t, { ...go, 'api/main.go': '', '.gitignore': 'covered/\n' });
+  const hidden = ['.toolcache', 'api/cache privé'];
+  leave(one, ...hidden, '.pytest_cache', 'covered', '.bundle', 'vendor', 'vendor/bundle');
+  mkdirSync(join(one.folder, 'empty'));
+  mkdirSync(join(one.folder, 'work'));
+  writeFileSync(join(one.folder, 'work', '.gitignore'), '.gitignore\n');
+  writeFileSync(join(one.folder, 'work', 'draft'), '');
+  git(one.folder, ['worktree', 'add', '--quiet', '--detach', 'linked', 'HEAD']);
+  writeFileSync(join(one.folder, 'linked', '.gitignore'), '*\n');
+
+  const { exit, answer } = await one.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(answer.gitignore, {
+    lines: ['.bundle/', '.pytest_cache/'],
+    written: true,
+    open: [
+      { folder: 'vendor/', reason: 'nothing in it is committed yet, so Git lists it as a whole' },
+      ...hidden.map((name) => ({
+        folder: name + '/',
+        reason: 'it hides itself with a .gitignore of its own',
+      })),
+    ],
+  });
+  assert.equal(rules(one), 'covered/\n.bundle/\n.pytest_cache/\n');
+  const warning = one
+    .shown()
+    .split('\n')
+    .filter((line) => line.includes('hides itself'));
+  assert.deepEqual(warning, [
+    'A verification stops at .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
+  ]);
+  const listed = await beside(one);
+  for (const name of hidden) assert.ok(listed.includes(name + '/'));
 });

@@ -12,6 +12,7 @@ import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
+import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { makeRepository } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -40,9 +41,14 @@ function refusalOf(files: Files) {
   assert.ok(typeof answer === 'string', 'expected a refusal');
   return answer;
 }
-/** The words of every printed line, copied from the JSON a refusal is printed as. */
+/** The words of every printed line, copied from the refusal message after decoding the CLI's JSON. */
 function linesOf(refusal: string) {
-  const lines = JSON.stringify(refusal).match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  const lines = refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  for (const line of lines)
+    assert.match(
+      line,
+      /^temrax init --test-command "ctest [^"]+" --test-reports "\{reports\}\/ctest\.xml"$/u,
+    );
   return lines.map((line) => {
     const [, , option, command, ...rest] = commandWords(line)!;
     assert.equal(option, '--test-command');
@@ -75,6 +81,36 @@ const scriptWith = (
   ...END,
 ];
 
+test('Swift in the CMake project needs Ninja unless the preset chooses a generator', () => {
+  const files = (declaration: string) => ({
+    'CMakeLists.txt': `${declaration}\ninclude(CTest)\nadd_test(NAME version COMMAND swift --version)\n`,
+  });
+  const swift = files('project(Shop VERSION 1.0 LANGUAGES C\n  Swift)');
+  assert.deepEqual(commandOf(swift).args, scriptWith('Ninja'));
+  assert.deepEqual(commandOf(files('project(Shop Swift)')).args, scriptWith('Ninja'));
+  for (const line of [
+    'project(Swift CXX)',
+    'project(Shop DESCRIPTION "Swift" LANGUAGES C)',
+    'project(Shop LANGUAGES C DESCRIPTION "Swift")',
+    '# project(Shop Swift)\nproject(Shop C)',
+  ])
+    assert.deepEqual(commandOf(files(line)).args, scriptWith('Unix Makefiles'));
+  const preset = (generator?: string) =>
+    presetFile({
+      version: 3,
+      configurePresets: [{ name: 'ci', generator }],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    });
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset() }).args,
+    scriptWith('Ninja', [], ['--preset=ci']),
+  );
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset('Xcode') }).args,
+    scriptWith(null, ['--config', 'Debug'], ['--preset=ci']),
+  );
+});
+
 test('a CMake project is built in a new folder outside the checkout and then tested', () => {
   const { environment, ...command } = commandOf(shop);
   assert.deepEqual(command, {
@@ -86,6 +122,52 @@ test('a CMake project is built in a new folder outside the checkout and then tes
   });
   for (const name of ['CC', 'CXX', 'CMAKE_BUILD_PARALLEL_LEVEL', 'VCPKG_ROOT', 'GNUMAKEFLAGS'])
     assert.ok(environment.includes(name), name);
+});
+
+test('a vcpkg manifest beside a CMake preset gets the Windows install steps in its own folder', () => {
+  const command = commandOf({
+    ...shop,
+    ...presetFile({
+      version: 3,
+      configurePresets: [
+        {
+          name: 'debug',
+          generator: 'Ninja',
+          cacheVariables: {
+            CMAKE_TOOLCHAIN_FILE: '$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake',
+          },
+        },
+      ],
+      testPresets: [{ name: 'debug', configurePreset: 'debug' }],
+    }),
+  });
+  for (const cwd of ['.', 'native shop']) {
+    const suite = { ...command, cwd };
+    const manifest = cwd === '.' ? 'vcpkg.json' : cwd + '/vcpkg.json';
+    const presets = cwd === '.' ? 'CMakePresets.json' : cwd + '/CMakePresets.json';
+    const note = javascriptExternalNote([suite, suite], [manifest, presets], () => null) ?? '';
+    assert.ok(note.includes(manifest), note);
+    assert.equal(note.match(/`vcpkg install`/gu)?.length, 1);
+    assert.match(note, /Visual Studio.*worktree.*dependenc/u);
+    assert.match(note, /VCPKG_MANIFEST_INSTALL.*OFF/u);
+    assert.ok(
+      note.includes('VCPKG_INSTALLED_DIR') && note.includes('${sourceDir}/vcpkg_installed'),
+    );
+    for (const paths of [[presets, 'other/vcpkg.json'], [manifest]]) {
+      assert.doesNotMatch(
+        javascriptExternalNote([suite], paths, () => null) ?? '',
+        /vcpkg install/u,
+      );
+    }
+    assert.doesNotMatch(
+      javascriptExternalNote(
+        [{ ...suite, args: ['--build', '.'] }],
+        [manifest, presets],
+        () => null,
+      ) ?? '',
+      /vcpkg install/u,
+    );
+  }
 });
 
 test('the only test preset gives the generator, the configuration, job limits and the choice of tests', () => {
@@ -831,13 +913,31 @@ test('a CMake project of its own beside larger tests at the root is named and st
   }
 });
 
+test('a CMake folder with a space stays whole and an unsuitable one has no partial setup line', () => {
+  const refusal = (folder: string) =>
+    refusalOf({
+      ...shop,
+      [folder + '/CMakeLists.txt']: TOP + 'enable_testing()\nadd_test(NAME a COMMAND a)\n',
+      [folder + '/a_test.cpp']: '',
+      [folder + '/b_test.cpp']: '',
+    });
+  assert.match(
+    refusal('my tools'),
+    /temrax init --test-command "ctest [^"]+".*--test-folder "my tools"/u,
+  );
+  for (const name of ['app$tools', '-app', 'build%tools']) {
+    assert.ok(refusal(name).includes(name));
+    assert.doesNotMatch(refusal(name), /temrax init/u);
+  }
+});
+
 test('CMake projects with more tests than the root each get a printed command', () => {
   const plain = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
-  const one = `--test-command '${plain}' --test-reports '{reports}/ctest.xml'`;
+  const one = `--test-command "${plain}" --test-reports "{reports}/ctest.xml"`;
   assert.match(
     refusalOf({ ...shop, ...pack, 'tools/pack/test/pack_test.cpp': '' }),
     new RegExp(
-      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder '.' --test-folder 'tools/pack'`)}`,
+      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder . --test-folder tools/pack`)}`,
       'u',
     ),
   );
@@ -880,6 +980,7 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
     );
     if (tool === 'Meson') {
       assert.match(refusal, /On Linux or macOS, commit an executable test\.sh/u);
+      assert.match(refusal, /build folder.*project.*\.gitignore.*Meson/u);
       assert.ok(
         refusal.includes(
           'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"`',
@@ -891,10 +992,9 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
     } else assert.doesNotMatch(refusal, /meson setup/u);
     if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
     else
-      assert.deepEqual(
-        commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0]),
-        [...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports]],
-      );
+      assert.deepEqual(commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(refusal)![0]), [
+        ...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports],
+      ]);
   }
 });
 

@@ -330,7 +330,8 @@ test('no printed Rust line holds a placeholder', () => {
     setup({ ...workspace, 'tax/Cargo.toml': '[package]' }),
   ].map(String);
   for (const refusal of refusals) {
-    const line = /(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0];
+    const line = /(?<=`)temrax init [^`]+(?=`)/u.exec(refusal)![0];
+    assert.match(line, /--test-command "[^"]+" --test-reports "[^"]+"/u);
     assert.deepEqual(commandWords(line), [
       ...['temrax', 'init', '--test-command', 'cargo nextest run --profile ci --workspace'],
       ...['--test-reports', 'target/nextest/ci/junit.xml'],
@@ -421,6 +422,22 @@ const waits = (features: string, options = features.replaceAll(' ', '')) =>
   `has tests that wait for features which are off by default: ${features} (--features ${options} turns them on)`;
 const onlyIgnored = 'has only tests marked #[ignore] (--run-ignored all runs them)';
 
+test('feature names from the code stay in prose if a shell or Cargo would change the argument', () => {
+  const note = (name: string) => {
+    const answer = setup({
+      ...files,
+      'src/lib.rs': `#[test]\nfn total() {}\n#[test]\n#[cfg(feature = "${name}")]\nfn other() {}\n`,
+    });
+    if (typeof answer === 'string') assert.fail(answer);
+    return answer.notRun![0]!.reason;
+  };
+  for (const name of ['-help', 'x$y', 'x%y', 'x,y', 'x y', 'x;y']) {
+    assert.ok(note(name).includes(name));
+    assert.doesNotMatch(note(name), /--features/u);
+  }
+  assert.match(note('café'), /--features "café"/u);
+});
+
 test('tests that wait for a feature are named and get no command of their own', () => {
   const manifest =
     pkg('sheets') +
@@ -467,7 +484,7 @@ test('tests that wait for a feature are named and get no command of their own', 
       'for both',
       { 'src/lib.rs': runs + picture + picture.replaceAll('picture', 'chrono') },
       true,
-      [waits('chrono, picture')],
+      [waits('chrono, picture', '"chrono,picture"')],
     ],
     [
       'on by default',

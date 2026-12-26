@@ -6,6 +6,7 @@ import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
+import { shellWord } from './shell-word.ts';
 
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
@@ -195,10 +196,12 @@ export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly st
     vital.length > 0
       ? `Without ${vital.join(' and ')} the tests cannot run in any other checkout.`
       : 'Nobody else would get what stands in there.';
-  const words = ignored.map(({ name }) => (/^[\w@./-]+$/u.test(name) ? name : `"${name}"`));
+  const words = ignored.map(({ name }) => shellWord(name));
   return [
     'Git ignores files of this setup and would leave them out of the commit:',
     ...ignored.map(({ name, rule }) => `  ${name} (${rule})`),
-    `${missed} Add them with: git add --force ${words.join(' ')}`,
+    words.includes(null)
+      ? `${missed} Force Git to add the listed files to the commit.`
+      : `${missed} Add them with: git add --force ${words.join(' ')}`,
   ].join('\n');
 }

@@ -3,7 +3,7 @@
 // file below the test's own folder.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,6 +27,13 @@ test(
     );
     assert.equal(stub.exec().length, 2);
     assert.ok(stub.exec()[0]!.args.some((arg) => arg.startsWith('permissions.temrax_review=')));
+    // The reading test and the review each start with an empty folder of their own for temporary files.
+    for (const { temporary, found } of stub.exec()) {
+      assert.match(temporary[0]!, /-temp$/u);
+      assert.deepEqual([new Set(temporary).size, found], [1, []]);
+      assert.equal(existsSync(temporary[0]!), false, 'removed with the view');
+    }
+    assert.notEqual(...(stub.exec().map(({ temporary }) => temporary[0]) as [string, string]));
     assert.equal(stored(world).length, 1);
     const second = await route();
     assert.equal(second.exit, EXIT.passed);
