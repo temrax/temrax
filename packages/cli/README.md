@@ -60,8 +60,8 @@ Use `temrax <command> --help` to see a command's usage without starting it.
 
 ## Places
 
-Every place derives from the home folder of the user who runs the CLI. No option, environment
-variable or repository file moves them.
+The places in this table derive from the home folder of the user who runs the CLI, which the system
+takes from `HOME` or `USERPROFILE`. No option and no repository file moves them.
 
 | Place                                 | Content                                                                              |
 | ------------------------------------- | ------------------------------------------------------------------------------------ |
@@ -77,6 +77,11 @@ variable or repository file moves them.
 The personal-host mark (`temrax host`) is the one place outside the home folder on Windows: the
 local, non-roaming application data folder, `Temrax\host\personal-host.json`; elsewhere it is
 `<home>/.temrax/state/host/personal-host.json`.
+
+The table names the places this page refers to. [What Temrax needs and what it does](../../docs/delivery/needs.md#what-temrax-writes-and-reads-on-the-computer)
+lists every place that Temrax writes. Two of them can be moved: the folder of the keeper by
+`TEMRAX_HELPER_STORE`, and the store of `temrax observe` by `--root` or by a `TEMRAX_OBS_…` variable,
+as the section of that command says.
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
 write; the supervisor refuses a job directory that others can write. A job directory is the folder

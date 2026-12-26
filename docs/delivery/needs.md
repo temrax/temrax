@@ -1,0 +1,239 @@
+# What Temrax needs and what it does
+
+Temrax tests a code change on the developer's computer, can have an AI model review it, and then
+merges it on GitHub. It is made for work with AI coding agents such as Claude Code, Codex and
+Antigravity. This page is for the person who approves Temrax in a company. It describes version
+1.1.0: first the ordinary mode for one user, then the modes that may do more.
+
+## In short
+
+- Temrax is a command line. It starts only when someone calls it, with the rights of that person.
+  One process outlives a command: after `temrax deliver` it collects the cost figures of that
+  delivery and ends by itself.
+- It installs no service and no autostart, needs no administrator rights, opens no network port
+  itself and sends nothing to us: there is no Temrax server, no telemetry and no update check.
+- It talks to GitHub through `git` and `gh` and runs the tests of the project. `temrax deliver`
+  changes the main branch on GitHub, with the developer's own `gh` sign-in.
+- To count tokens it reads the local session files of Claude Code, Codex and Antigravity. They hold
+  whole conversations; Temrax keeps only figures and a few short text fields, and sends nothing.
+- A review by an AI model is off until the project releases files for a provider. The model then
+  reads a copy of the released files and nothing else. Where a client such as Codex does the
+  reading, its own sandbox or permission rules hold it to that copy, and Temrax tests this first.
+- Everything beyond that is off until someone switches it on in the configuration of the project:
+  see [Modes that may do more](#modes-that-may-do-more).
+
+## What Temrax does not protect
+
+- The tests of a project run with your rights. Temrax is no sandbox. In a repository that you do
+  not trust, the commands in [this table](#which-commands-run-code-of-the-project) run its code, as
+  `npm test` does.
+- Without a protection rule on GitHub, Temrax binds only what lands through Temrax.
+- Every program with your rights can write the records under `refs/temrax/*`.
+- A review is the verdict of a model about text. The mechanics bind what it judges, not how well.
+  More stands in [Guarantees and exclusions](guarantees.md) and [Known gaps](gaps.md).
+
+## Before you approve
+
+- **Who makes it.** Temrax is open source under the Apache-2.0 licence, maintained by one person,
+  Bruno Persi, with no company behind it. It costs nothing and has no support contract. Questions
+  and faults go to the issues of the repository; [SECURITY.md](../../SECURITY.md) says how to
+  report a vulnerability and how we warn about one. Fixes land in the newest release only; older
+  versions get a deprecation notice on npm when a vulnerability affects them.
+- **Not yet:** a central lock above the configuration of a project, a list of components for each
+  release, and a security test by an outside party. Until then your rules for the main branch on
+  GitHub decide who can release files to a provider, and every package carries a provenance
+  statement.
+- **What we advise.** Approve one version and install it from the registry you trust with
+  `npm install --global temrax@<version>`: with `npx temrax`, a repository can start its own copy
+  instead of the approved one. Leave the non-strict read profile, the routed worker and a resource
+  that needs Docker switched off until somebody has approved each of them.
+- **Old reports.** Temrax never deletes the records of verification runs, which hold test reports
+  and the output of failed test commands. Delete the folder `~/.temrax/state/verify` yourself while
+  no command runs; the next delivery finds no earlier record and verifies again.
+- **Taking it out.** [Remove Temrax from a project](remove.md) names the commands for the
+  repository, the refs and `~/.temrax`. Then `npm uninstall --global temrax` or clear the cache of
+  `npx`, and on Windows delete `%LOCALAPPDATA%\Temrax`.
+
+## What it needs
+
+- Node.js 24.12 or later (24.x or 26.x) with npm, and Git and GitHub CLI (`gh`) in their standard
+  locations, with `gh` signed in. No administrator rights and no compiler.
+- A repository on github.com. GitHub Enterprise Server is not supported yet.
+- Windows 11 x64, Linux x64 or arm64, WSL2 with Windows interop disabled, or macOS with a logged-in
+  desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
+  and [Known gaps](gaps.md) what was not.
+- On Windows, allow `cscript.exe` to run `check-storage.js` from the installation folder. It reads
+  the owner and the access list of Temrax's own folders; without it no test run and no review
+  starts. Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or name another
+  folder with `TEMRAX_HELPER_STORE`. Under application control every program in
+  [the table below](#which-programs-temrax-starts) needs a rule, the `sh.exe` of Git included.
+
+## What gets installed
+
+- A release is 25 npm packages, `temrax` and 24 named `@temrax/*`, all ours and all of one version.
+  A computer gets only those for its system, and a mirror needs the names that the lock file lists.
+- No package has an install script: `npm install --ignore-scripts` changes nothing. Every package
+  carries a provenance statement (a named workflow of the public repository built it from a tag on
+  `main`), which `npm audit signatures` checks.
+- Four packages contain native programs. Each of these files is pinned by its SHA-256 in the
+  installation and checked before every start. Windows x64: the embeddable Python runtime 3.15.2
+  from python.org, 39 unchanged files with 26.5 MB in all, whose programs and libraries carry the
+  signature of their publisher, and beside it our script `keeper.py`. Linux x64 and arm64: one
+  helper of our own for each, built statically with Zig 0.15.2 and musl as
+  [the release page](releasing.md#build-req-dist-001) describes, not signed. macOS: one helper of
+  our own for each processor, signed ad hoc and not notarized.
+
+## Which commands run code of the project
+
+<!-- prettier-ignore -->
+| Command | Does it run code of the project? |
+| --- | --- |
+| `verify run`, `deliver` | Yes. They list the tests and run them. |
+| `gate` | Yes, when it is called for one user with GitHub and no green record exists yet. It then verifies the whole selection in a temporary work tree. |
+| `verify plan`, `verify approve`, `verify confirm` | Yes. Listing the tests already loads code of the project. |
+| `slot run`, `route --operation work` | Yes. `slot run` runs the command that you name, and the routed worker runs commands of its own in a work tree. |
+| `qa`, `review run` | Temrax does not. The reviewing client gets read tools only: Codex runs with hooks and plugins switched off, Claude Code with one rule that allows the copy. In two trials with Antigravity a start hook that lay in the project did not run. That no client ever acts on a setting inside the released files is not verified; see [Known gaps](gaps.md#qualification). |
+| `init`, `observe`, `ui`, `doctor`, `host` | No. Temrax starts nothing from the project. The one exception is `doctor --verify-repository`. |
+
+## Which programs Temrax starts
+
+A test run must leave nothing behind, so Temrax starts each run through a small program, the
+keeper, which watches the process tree of the run and ends it. Temrax starts each program below
+from its standard location or its system folder. Where it has to look on the search path of your
+terminal, for a client and on Linux for `xdg-open`, it skips every folder of the project. Apart
+from the test tools of the project, no program comes from the project folder or from a
+`node_modules` folder, under `npx` as well.
+
+<!-- prettier-ignore -->
+| Program | When | What for | Environment and sign-in |
+| --- | --- | --- | --- |
+| `git`, `gh` | `git` in nearly every command; `gh` in `init`, `deliver`, `qa`, `doctor`, and in `observe` with GitHub | Read the state of the repository and write Temrax's own records to `refs/temrax/*`; ask the GitHub API; land the change | The caller's environment. `gh` runs without `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG` and uses its own sign-in. The checking calls of `git` run without hooks and without the configuration of the user and the system |
+| The test tools of the project | See the table above | The tests, as the configuration on the main branch names them | A short fixed list of variables and the names that the project lists; no tokens |
+| `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
+| The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py`, on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run | No sign-in |
+| Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | Every supervised run; when a folder is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
+| Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind | Read the state of Smart App Control, which goes into the record; name the processes that were left | Reading only |
+| Windows: `tasklist.exe`, `explorer.exe`; `taskkill.exe`; `cmd.exe /d /s /c` | `temrax ui`; only when the fetch in the background hangs; only when the test command is a `.cmd` file | Open the page in the browser; end exactly this fetch; start this file | None; `cmd.exe` as the tests |
+| Linux: `xdg-mime`, `xdg-open`. WSL: `/usr/bin/wslpath`; where Windows interop is on, which the supervised commands refuse, also `tasklist.exe` and `explorer.exe` of Windows | `temrax ui` | Open the page in the browser of the user, or name the file where no browser can be reached | None |
+| macOS: `launchctl`, `codesign --verify`, `xattr`, `sw_vers`, `/bin/ps`, `/bin/chmod`, `open` | Supervised runs; `temrax ui` | The keeper runs as a one-time job in the session of the user, with no entry under `LaunchAgents`. `codesign` checks the signature of our helper. `xattr` only reads its attributes: a helper that carries the quarantine mark is refused, and the mark is never removed. `/bin/chmod` keeps a folder of Temrax private, `open` shows the page | None |
+| `claude`, `codex`, `agy` | Only with reviews, with QA, or with `doctor --probe-profiles`, which probes Claude Code and Codex; Antigravity is probed in every job | The reviewing client | A short fixed list of variables, and an empty folder of its own for temporary files in each attempt in place of the user's. Under API billing the client also gets the one key of its provider |
+| `docker`; `wsl.exe` with `/bin/sh -s` | With a resource that needs Docker; when you ask with `--launcher wsl` for the reviewing client to run inside a WSL distribution | A database for tests; the client inside WSL. No content of the project passes through this shell | See [Modes that may do more](#modes-that-may-do-more) |
+
+Temrax does not start a compiler, `npm` or `npx` (unless the project names them as its test
+command), an installer, or anything with raised rights.
+
+## Network
+
+<!-- prettier-ignore -->
+| Address | Who connects | When |
+| --- | --- | --- |
+| `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
+| `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API |
+| `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API |
+| `api.anthropic.com` | The Claude Code client, with the key that Temrax hands it | Only with a review or QA that is billed over an Anthropic API key. Temrax refuses the job when the environment names another address |
+| The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
+| The npm registry or your mirror | `npm` | When you install, and with `npx` |
+
+Nothing else, and a gateway of your own is not supported yet. `temrax ui` writes one file that the
+browser opens, and the content policy of the page forbids every request. Temrax itself opens no
+network port: on macOS the keeper uses a local socket in a folder that only the user can read, and
+with a resource that needs Docker it is Docker that publishes a database on `127.0.0.1`.
+
+**Behind a proxy.** `gh` and `git` see the proxy variables of the terminal. For Temrax's own
+connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy opens connections, its
+certificate in `NODE_EXTRA_CA_CERTS`; we have not tried this. A reviewing client that Temrax starts
+does not get the proxy and certificate variables today.
+
+## What leaves the computer
+
+- **To GitHub.** With the sign-in of `gh`, `temrax deliver` moves the main branch forward to the
+  verified commit, never by force; with a merge queue it puts the pull request into the queue
+  instead. These are its only two writing calls. It reads the repository, its main branch, the
+  rules and rulesets, the open pull requests of this branch with their title and text (for QA), and
+  the runs and jobs of Actions (for times). It creates no pull request, writes no comment, sets no
+  status, creates no tag and changes no setting; the agent pushes the branch and opens the pull
+  request with `git` and `gh`. The rights this takes, read from the code and not tried one by one:
+  read on the repository, on pull requests and on Actions; write on the contents.
+- **In queue and team mode** the caller also pushes five stores of records, exactly the tips that
+  `gate records` names: verdicts, role results, contract choices, contract heads and plan
+  approvals. Temrax itself pushes nothing.
+- **To a model provider, only when the project switches on reviews or QA:** the files of the change
+  and of its base, in the view that `security.providerData` on the main branch releases for exactly
+  this provider; the order text; and the QA plan where there is one. Without a release nothing is
+  sent. An excluded path stays behind, and so does every file whose name or content looks like a
+  secret; a request whose own text looks like one is not sent. These checks know paths and the
+  forms of keys, not meaning: if someone copies text from an excluded file into a released file or
+  into the pull request, it is sent.
+- **Never:** keys (except as the sign-in at their own provider), session files of the clients, cost
+  figures, the test reports and the output of test commands. Review reports with their findings
+  stay in the clone.
+
+## What Temrax writes and reads on the computer
+
+<!-- prettier-ignore -->
+| Place | Content | Is it deleted? |
+| --- | --- | --- |
+| `~/.temrax/helpers/` | The keeper, one folder for each version | Older versions after seven days, when no run needs them |
+| `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
+| `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
+| `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
+| Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the page of `temrax ui`. On Linux with a browser that is installed as a snap, a copy of that page lies in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
+| `~/.temrax/state/host/personal-host.json`; on Windows `%LOCALAPPDATA%\Temrax\host\personal-host.json` | The mark "this computer is personal" | With `temrax host unmark` |
+| In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/`. `init` creates and extends files and replaces only what it wrote itself | No. They are files of the project |
+| In the Git folder of the clone | Refs under `refs/temrax/*`: verification records, verdicts, decisions and review reports | No. For one user they are never pushed |
+
+Folders that Temrax creates under `~/.temrax` belong to the user alone: mode `0700` on Linux and
+macOS, an access list of their own on Windows. A folder that exists already keeps its rights, and
+the keeper checks it before every start. In the work tree Temrax creates and changes files only
+during `init`. Before a check runs, a verification run removes there the report and output paths
+that the configuration names for this check, and never a path that holds a checked-in file. Temrax
+writes nothing into system folders and nothing into the registry. An exclusion in a virus scanner
+is not needed and not recommended.
+
+Outside the repository Temrax reads the session files of the clients (next section); the key file
+`~/.temrax/keys.env`, only when a review is billed over an API key (it is plain text, so give it
+to yourself alone, or hand the key over as a variable `TEMRAX_<NAME>` from your secret store); on
+Windows one value of the registry (`…\CI\Policy`) and the log of code integrity, on Linux
+`/proc`; and for the probe of the strict read profile every file of the Codex installation, to
+form its digest. It does not read the sign-in files of `gh`, Git, npm or the clients, the keychain
+of the system, or the data of a browser.
+
+## Cost figures: what is opened, processed and kept
+
+<!-- prettier-ignore -->
+| | |
+| --- | --- |
+| Opened | Session files of the clients: under `~/.claude/projects/` the folders whose name fits this project; under `~/.codex/sessions` and `archived_sessions` every file, read from its start in pieces of up to 1 MiB; `~/.gemini/antigravity/` and `~/.gemini/antigravity-cli/`. These files hold whole conversations |
+| Processed | Sessions whose first entry names a folder of this project, and sessions that began elsewhere and called a Temrax command for this project. Every line passes a fixed list of allowed fields |
+| Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
+| Sent | Nothing |
+
+After `temrax deliver`, one `node` process does this in the background: it fetches the landed state
+(`git fetch`, 35 seconds at most), asks GitHub for the times of this one pull request, reads the
+figures and ends. `"observation": { "collectAfterDelivery": false }` turns off only this run. No
+setting stops the reading altogether: `temrax observe` and `temrax ui` read these files when
+somebody calls them, and `verify run`, `review run`, `qa` and `deliver` note which session called
+them.
+
+## Modes that may do more
+
+<!-- prettier-ignore -->
+| Mode | How it is switched on | What more it may do | What holds |
+| --- | --- | --- | --- |
+| Reviews and QA by a model | Configuration on the main branch, with a data release for each provider | Sends the released files and the order text to this provider; starts its client or calls its API | A release for each provider and each side; the strict read profile with its probe; a verdict counts only in its fixed lines. The QA plan is text for the agent that writes the tests: it names checks and allows no other step |
+| Non-strict read profile | Explicitly on the main branch (`router.readConfinement`). `review.acceptNonStrict` decides whether such a verdict counts | The Codex client reads the whole file system | A fixed list of denied sign-in files, as far as it goes; no writing, no network; no probe. Refusing a verdict afterwards does not undo a read |
+| Routed worker (`temrax route --operation work`) | A release of its own for work, on the main branch | A writing client in a work tree. Commands in its sandbox can read folders outside the user's profile, and hooks of the project can run | It needs a computer, an account and a client installation that you trust. Git notices changes to protected files at the check points, not between them |
+| Merge queue and team | A protection rule and a queue on GitHub; in team mode a contract for each change | The caller pushes the five stores of records to GitHub. With a GitHub App an installation of the App makes the two writing calls, and Temrax then talks to GitHub itself and reads the key file of the App | GitHub checks the merge group; admitting a pull request does not replace that. A real merge through the App has not been shown yet |
+| A resource that needs Docker (`slot run`) | A resource `postgres-docker` in the configuration that the caller names | Needs the Docker client and access to the Docker service, which is a far-reaching right. Docker publishes a database on `127.0.0.1`. The command gets the caller's environment and the settings of the resource | The calls run under the keeper |
+
+## What a scanner may report, and why
+
+On 24 December 2026 Microsoft Defender and ClamAV scanned the 25 packages of version 1.0.0 on
+demand, on hosted runners, and reported nothing.
+
+<!-- prettier-ignore -->
+| What may be reported | Why | What it means |
+| --- | --- | --- |
+| `python.exe` in a folder of the user; Python, OpenSSL and SQLite in an inventory | On Windows the keeper is a script on the unchanged runtime from python.org | Application control lets it run only with a rule |
+| Advisories for Python 3.15.2 and SQLite 3.53.4 from a scanner that reads the Windows libraries | They name parts of the runtime: archives, HTTP, mail, name lookup, TLS and SQL | `keeper.py` imports `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`, and nothing else. It never loads OpenSSL or SQLite, opens no network connection, unpacks no archive and reads no database |
+| A `node` process keeps running after the command and reads `~/.claude`, `~/.codex`, `~/.gemini` | The cost figures | It ends by itself and can be switched off. None of it leaves the computer |
