@@ -98,45 +98,31 @@ export function membersCollide(members: readonly string[]): boolean {
 }
 
 const ADDRESS_PLACEHOLDER = '\u0000';
-const addressPattern = /^ at 0x[0-9a-fA-F]{4,}(?=[>:;])/u;
+// Only complete repr forms can identify a process-local address. In particular,
+// a comparison sign or a colon in user-supplied text never opens an address span.
+const identifier = String.raw`[_\p{ID_Start}]\p{ID_Continue}*`;
+const qualifier = `(?:(?:${identifier}|<locals>)\\.)*`;
+const typeName = qualifier + identifier;
+const functionName = `${qualifier}(?:${identifier}|<lambda>)`;
+const className = qualifier + String.raw`[\p{Lu}\p{Lt}]\p{ID_Continue}*`;
+const address = / at 0x[0-9a-fA-F]{4,}/gu;
+const representation = new RegExp(
+  [
+    `<function ${functionName}${address.source}>`,
+    `<(?:${typeName} object|${className})${address.source}>`,
+    `<cell${address.source}: (?:empty|${typeName} object${address.source})>`,
+  ].join('|'),
+  'gu',
+);
 
-/**
- * Replaces Python `repr()` memory addresses (` at 0x...` inside `<...>` angle brackets in a
- * pytest `[...]` parameter suffix) with `replacement`. Tracks nested `<...>` depth so names like
- * `<function <lambda> at 0x7f...>` and `<bound method C.f of <C object at 0x7f...>>` normalize
- * without altering plain text outside `<...>` or before `[`.
- */
 function replaceMemoryAddresses(text: string, replacement: string): string {
   const bracket = text.indexOf('[');
-  if (bracket < 0 || !text.includes(' at 0x', bracket)) return text;
-  let out = text.slice(0, bracket);
-  let depth = 0;
-  for (let index = bracket; index < text.length;) {
-    const ch = text[index]!;
-    if (ch === '<') {
-      depth += 1;
-      out += ch;
-      index += 1;
-      continue;
-    }
-    if (ch === '>') {
-      if (depth > 0) depth -= 1;
-      out += ch;
-      index += 1;
-      continue;
-    }
-    if (depth > 0 && text.startsWith(' at 0x', index)) {
-      const match = addressPattern.exec(text.slice(index));
-      if (match !== null) {
-        out += replacement;
-        index += match[0].length;
-        continue;
-      }
-    }
-    out += ch;
-    index += 1;
-  }
-  return out;
+  if (bracket < 0 || !text.endsWith(']') || !text.includes(' at 0x', bracket)) return text;
+  const parameters = text.slice(bracket);
+  return (
+    text.slice(0, bracket) +
+    parameters.replace(representation, (repr) => repr.replace(address, replacement))
+  );
 }
 
 /** Removes per-process Python memory addresses from a pytest node ID or JUnit case name. */
