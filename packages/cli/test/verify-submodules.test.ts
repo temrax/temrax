@@ -238,15 +238,27 @@ test('verify plan accepts a candidate that removes a base gitlink and keeps .git
   assert.ok(adapterCalls() > 0, 'planned twin must exercise the stack adapter');
 });
 
-test('a test command whose folder or tool is missing is answered before the submodule (S1)', async (t) => {
+test('a fault of a test command itself is answered before the submodule (S1)', async (t) => {
   const plan = { 'plan.json': JSON.stringify({ write: { 'target/a.xml': PASSED } }) };
+  const start = '#!/bin/sh\nexec node "$(dirname "$0")/tool.mjs" "$@"\n';
+  const files = {
+    ...plan,
+    'reports/a.xml': PASSED,
+    mvnw: start,
+    'mvnw.cmd': '@node "%~dp0tool.mjs" %*\r\n',
+  };
+  const wrapper = { tool: './mvnw', wrapper: ['mvnw', 'mvnw.cmd'], args: ['plan.json'] };
+  // The change of the invented project holds a file of the wrapper and another one.
+  const mixed = { mvnw: `${start}# more\n` };
   for (const [change, reason, detail] of [
     [{ cwd: 'libs/module/tests' }, 'folder_missing', { folder: 'libs/module/tests' }],
     [{ tool: 'invented-tool' }, 'tool_missing', { tool: 'invented-tool' }],
+    [{ reports: [{ files: 'reports/*.xml' }] }, 'report_tracked', { path: 'reports/a.xml' }],
+    [wrapper, 'wrapper_changed', { wrapper: ['mvnw'] }],
     // The twin: the same project with a command that can run.
     [{}, 'unsupported_submodule', { submodules: ['libs/module'] }],
   ] as const) {
-    const world = commandWorld(t, plan, configuration([command(change)]));
+    const world = commandWorld(t, files, configuration([command(change)]), mixed);
     addGitlink(world.repository, world.base, 'libs/module', 'Add a submodule');
     for (const operation of ['plan', 'run'] as const) {
       const started: string[] = [];

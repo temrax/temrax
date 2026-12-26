@@ -719,8 +719,8 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
   writeFileSync(cfgPath, origCfg);
 
-  // K2: Eleven unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the eleven keys in order.
-  // The six other `lfs` variables stand in the manual of Git LFS, git-lfs-config(5).
+  // K2: Twelve unsafe keys set together alongside lfs.repositoryformatversion=0 return exactly the twelve keys in order.
+  // The seven other `lfs` variables stand in the manual of Git LFS, git-lfs-config(5).
   const combinedUnsafe: readonly (readonly [string, string])[] = [
     ['filter.lfs.clean', 'git-lfs clean -- %f'],
     ['filter.lfs.process', 'git-lfs filter-process'],
@@ -729,6 +729,7 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     ['lfs.concurrenttransfers', '8'],
     ['lfs.customtransfer.toy.path', '/bin/sh'],
     ['lfs.fetchexclude', '*'],
+    ['lfs.https://example.invalid/toy.access', 'basic'],
     ['lfs.https://example.invalid/toy.repositoryformatversion', '0'],
     ['lfs.pushurl', 'https://example.invalid/lfs'],
     ['lfs.storage', './lfs'],
@@ -743,6 +744,7 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     'lfs.concurrenttransfers',
     'lfs.customtransfer.toy.path',
     'lfs.fetchexclude',
+    'lfs.https://example.invalid/toy.access',
     'lfs.https://example.invalid/toy.repositoryformatversion',
     'lfs.pushurl',
     'lfs.storage',

@@ -578,6 +578,45 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
     }
 });
 
+test('with settings of the user that Git cannot parse both checkouts write links in the way of Git', async (t) => {
+  // Without a setting Git tries real links on Windows, too, which needs a right of its own there.
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const world = teamWorld(t);
+  symlinkSync('README.md', join(world.repository, 'link.md'));
+  git(world, 'add', 'link.md');
+  git(world, ...author, 'commit', '--quiet', '-m', 'add a tracked link');
+  const head = headOf(world);
+  const saved = process.env.GIT_CONFIG_GLOBAL;
+  t.after(() => {
+    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = saved;
+  });
+  const user = join(world.root, 'broken.gitconfig');
+  // The value would be another one if it could be read.
+  writeFileSync(user, '[core]\n\tsymlinks = false\n[core\n');
+  process.env.GIT_CONFIG_GLOBAL = user;
+  const holds = async (checkout: string, commit: string) => {
+    assert.ok(lstatSync(join(checkout, 'link.md')).isSymbolicLink());
+    const target = { repository: checkout, git: gitPath() };
+    assert.equal(await workingTreeDifference(target, commit), null);
+  };
+  let confirmed = '';
+  const exit = await confirm(world.host, request(world, head), async (_host, checkout, merge) => {
+    confirmed = checkout.repository;
+    await holds(confirmed, merge.commit);
+    return EXIT.passed;
+  });
+  assert.equal(exit, EXIT.passed);
+  assert.ok(confirmed !== '' && !existsSync(confirmed));
+  const gate = join(world.root, 'gate-checkout');
+  const repository = { repository: world.repository, git: gitPath() };
+  await addCheckout(repository, head, gate);
+  await holds(gate, head);
+  await removeCheckout(repository, gate);
+  assert.equal(existsSync(gate), false);
+});
+
 test('no program of the user or the repository starts while a checkout is made, though plain Git starts each', async (t) => {
   const world = teamWorld(t);
   const repository = { repository: world.repository, git: gitPath() };

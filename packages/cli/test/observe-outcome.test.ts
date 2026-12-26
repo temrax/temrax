@@ -1423,6 +1423,41 @@ test('the fetch itself asks no other remote, where plain Git starts the program 
   assert.ok(!existsSync(ran));
 });
 
+test('the collection fetches nothing while any setting of the closed list is there', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const origin = join(world.root, 'origin');
+  git(repository, null, 'clone', '--quiet', repository, origin);
+  const local = join(world.root, 'local');
+  git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
+  commit(origin, '2030-01-02T04:00:00Z', 'next.txt', 'Next.');
+  const known = git(local, null, 'rev-parse', main);
+  const own = join(local, '.git', 'config');
+  const before = readFileSync(own, 'utf8');
+  // One key of each point: H1 with its six, H2, H3, H4 with its three, H5 with its two.
+  for (const key of [
+    ...['uploadpack', 'receivepack', 'vcs', 'proxy', 'proxyAuthMethod', 'serverOption'].map(
+      (name) => `remote.origin.${name}`,
+    ),
+    'remote.a/b.url',
+    'remote.example',
+    'branch.main.mergeOptions',
+    'branch..remote',
+    'branch.example',
+    'lfs.url',
+    'filter.example.clean',
+  ]) {
+    git(local, null, 'config', key, 'x');
+    await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+    assert.equal(git(local, null, 'rev-parse', main), known, key);
+    writeFileSync(own, before);
+  }
+  // Without them the same call brings the new commit.
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.equal(git(local, null, 'rev-parse', main), git(origin, null, 'rev-parse', 'HEAD'));
+  assert.notEqual(git(local, null, 'rev-parse', main), known);
+});
+
 test('the fetch for a project on GitHub asks no other address for a missing object either', async (t) => {
   const { world, repository } = project(t, 'tests', false);
   // As a proxy it lets nobody through, so no call leaves this computer.
