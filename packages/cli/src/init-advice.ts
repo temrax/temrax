@@ -209,3 +209,15 @@ export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly st
     `${missed} Add them with: git add --force ${words.join(' ')}`,
   ].join('\n');
 }
+
+/** The submodules that the project has registered. Git holds each as an entry of its own mode. */
+export function submodulesOf(host: Host, root: string): readonly string[] {
+  return (runGit(host, root, ['ls-files', '--stage', '-z']) ?? '')
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
+}
+
+/** Setup writes its files also in such a project, but no verification starts there. */
+export const submoduleNote = (submodules: readonly string[]): string =>
+  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "temrax verify run" will stop with "unsupported_submodule".`;

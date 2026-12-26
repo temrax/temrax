@@ -61,6 +61,8 @@ import {
   hintForTechnology,
   ignoredFiles,
   ignoredNote,
+  submoduleNote,
+  submodulesOf,
   isBelowRepositoryRoot,
   lowercaseFirst,
   personalIgnoreNote,
@@ -885,6 +887,7 @@ export async function init(argv: readonly string[], host: Host) {
     ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
+  const submodules = submodulesOf(host, root);
   const dirty = uncommittedPaths(host, root);
   const tools = toolFolders(
     host,
@@ -973,6 +976,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
+      ...(submodules.length > 0 ? { submodules } : {}),
       ...(ignored.length > 0 ? { ignored: ignored.map(({ name }) => name) } : {}),
       ...(tools.lines.length + tools.open.length === 0
         ? {}
@@ -1026,6 +1030,7 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
+    ...(submodules.length > 0 ? [submoduleNote(submodules)] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0
       ? [ignoredNote(ignored, ['temrax.config.json', ...helpersOf(configured)])]
