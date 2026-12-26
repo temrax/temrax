@@ -198,7 +198,16 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
           : agent === secondRoleOf(file) && !!row?.second;
       },
       option: '--by',
-      named: rows.flatMap(({ by, second }) => [...by, ...(second ?? [])]),
+      named: ({ agent, writtenBy }) => {
+        const row = writtenBy === null ? undefined : rowOf({ ...writtenBy, named: false });
+        return (
+          (agent === reviewRoleOf(file)
+            ? row?.by
+            : agent === secondRoleOf(file)
+              ? row?.second
+              : null) ?? []
+        );
+      },
       notices: ({ pairings }) => [
         ...rows.flatMap((row) => unknownModel(row, config)),
         ...noticesOf(file, rowOf, pairings),

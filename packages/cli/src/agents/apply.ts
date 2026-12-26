@@ -23,7 +23,7 @@ import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
-import type { AgentMatrix, Author } from './matrix.ts';
+import type { AgentEntry, AgentMatrix, Author } from './matrix.ts';
 import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
 import {
   applyTemplate,
@@ -32,7 +32,7 @@ import {
   qaRoleOf,
   reviewRoleOf,
   sameUnit,
-  secondRoleOf,
+  secondRolesOf,
   SETUPS,
   writersIn,
 } from './template.ts';
@@ -254,8 +254,8 @@ export interface Plan {
   readonly isAuthor: (author: Author, agent: string) => boolean;
   /** The option that names a reviewer. */
   readonly option: string;
-  /** The models that the call names for a job. */
-  readonly named: readonly Unit[];
+  /** The models that the call names for the list in which this one stands. */
+  readonly named: (entry: AgentEntry) => readonly Unit[];
   /** The chosen paths of the review. */
   readonly scope?: RequiredReview['paths'] | undefined;
   /** What to say about it beside the notices of every change. */
@@ -286,17 +286,21 @@ function checkSetup(
         ? `${fault.cause} ${fault.next} Nothing was written.`
         : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${unserved.agent === role ? option : '--second'}.`} Nothing was written.`,
     );
-  // One further back in a list never starts either, and its vendor would get project data for nothing. What the
-  // file had before without being named stays.
+  // One further back in a list never starts either, and its vendor would get project data for nothing. So neither
+  // this call puts such a one into a list, nor does it make one of a list useless. What was so before stays.
+  const active = [
+    role,
+    ...secondRolesOf(next),
+    ...(next.qa?.required.length ? [qaRoleOf(next)] : []),
+  ];
+  const placeOf = ({ agent, writtenBy, id, refusal }: AgentEntry) =>
+    JSON.stringify([agent, writtenBy, id, refusal]);
+  const known = new Set(before.agents.map(placeOf));
   const refused = agents.find(
     (entry) =>
-      [role, secondRoleOf(next), qaRoleOf(next)].includes(entry.agent) &&
       entry.refusal !== null &&
-      (named.some((unit) => sameUnit(unit, entry)) ||
-        !before.agents.some(
-          ({ agent, id, refusal }) =>
-            agent === entry.agent && id === entry.id && refusal === entry.refusal,
-        )),
+      ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
+        named(entry).some((unit) => sameUnit(unit, entry))),
   );
   const stop =
     hints.find(({ level }) => level === 'blocking') ??
@@ -607,7 +611,14 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
       isAuthor: ({ family }, agent) =>
         agent === reviewRoleOf(file) && choice.writers.includes(family),
       option: '--reviewers',
-      named: [...(choice.reviewers ?? []), ...(choice.qa ? [choice.qa] : [])],
+      named: ({ agent, writtenBy }) =>
+        writtenBy !== null
+          ? []
+          : agent === reviewRoleOf(file)
+            ? (choice.reviewers ?? [])
+            : agent === qaRoleOf(file) && choice.qa
+              ? [choice.qa]
+              : [],
       scope: choice.scope,
     };
   });

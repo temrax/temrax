@@ -93,7 +93,7 @@ const plannerIn = (file: ConfigFile, role: string) =>
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
 /** The second review, if there is one: a review by hand may have its name, and its policy says so. */
-function secondRolesOf(file: ConfigFile): readonly string[] {
+export function secondRolesOf(file: ConfigFile): readonly string[] {
   const second = secondRoleOf(file);
   const rule = file.review?.familyPolicy?.find(({ role }) => role === second);
   const isSecond = rule

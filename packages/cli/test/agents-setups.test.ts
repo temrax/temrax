@@ -692,6 +692,26 @@ test('a named reviewer that never starts is refused, also behind one that does',
     file.review.familyPolicy.push({ role: 'audit', policy: 'any' });
   });
   await apply(beside, 'review', '--pay', 'api', '--reviewers', 'gpt-6.1-sol:xhigh');
+  // An agent by hand with the usual name of a job that nobody asks for.
+  for (const role of ['qa-engineer', 'second-review']) {
+    const byHand = projectWith(t, (file) => {
+      file.models.push({ ...fable, id: 'by-hand' });
+      file.router.assignments.push({ role, profiles: ['by-hand'] });
+      file.review.familyPolicy.push({ role, policy: 'any' });
+    });
+    await apply(byHand, 'review', '--pay', 'api');
+  }
+  // The list for another author has the same model at another address, and had it before.
+  const other = projectWith(t, (file) => {
+    file.schemaVersion = 10;
+    file.router.route = 'api-first';
+    file.router.maxBudgetUsd = 10;
+    file.credentials = { names: [{ provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' }] };
+    file.models.push({ ...file.models[0], id: 'far', endpoint: elsewhere.endpoint });
+    file.models.push(profile('neon', 'google', 'gemini', 'gemini-4-neon'));
+    file.review.writtenBy = [{ role: 'review', family: 'gemini', profiles: ['far'] }];
+  });
+  await reviewed(other, '--written-by', 'anthropic', '--by', 'openai');
   const twin = 'gpt-6.1-sol:xhigh,gemini-4-neon:high';
   await apply(project, 'review', '--writers', 'claude', '--reviewers', twin);
   const by = ['--written-by', 'anthropic', '--by', 'gpt-6.1-sol:xhigh,gemini-not-real:high'];
