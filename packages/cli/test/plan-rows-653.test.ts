@@ -1,10 +1,11 @@
 // Plan-row and pre-round cure assertions for #653 (V1.121b + V1.124 + V1.206):
 // covers all 7 pre-round product cures (#2, #3, #6, #8, #9, #10, C5 WSL underControls) and every
-// remaining assertion gap from the trial QA plan row comparison. Sensitive fixtures are assembled
-// dynamically so no test file contains literal secrets or diff headers.
+// gap named against the pinned QA plan (c65869bd). Sensitive fixtures are assembled dynamically so
+// no test file contains literal secrets or diff headers.
 import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import crypto, { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import {
   existsSync,
   lstatSync,
@@ -13,12 +14,14 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { scopeBlock, scopedPrompt } from '@temrax/review';
@@ -37,8 +40,13 @@ import {
   reviewRefusal,
   SCOPE_HEADING,
 } from '../src/qa-plan-check.ts';
+import { storeQa } from '../src/qa.ts';
 import { sessionEvidence } from '../../router/src/launchers/evidence.ts';
-import { launcherBinding, registerLauncher } from '../../router/src/launchers/index.ts';
+import {
+  launcherBinding,
+  registerLauncher,
+  wslLauncher,
+} from '../../router/src/launchers/index.ts';
 import {
   classifyCodex,
   codexArgs,
@@ -48,6 +56,7 @@ import {
   linuxCodexCandidates,
   resolveLinuxCodexBinary,
 } from '../../router/src/providers/codex-cli.ts';
+import type { ProcessCommand } from '../../router/src/providers/process.ts';
 import {
   codexStream,
   EXECUTABLE,
@@ -68,6 +77,7 @@ import {
   pruneHelpers,
   PUBLISH_PAUSE_MS,
   PUBLISH_WAIT_MS,
+  publishVersion,
   releaseArtifact,
   useArtifact,
   variantFolder,
@@ -76,6 +86,7 @@ import {
 import type { HelperBuilder, PublishHost } from '../../supervisor/src/artifact.ts';
 import { darwinKeepers } from '../../supervisor/src/darwin/pins.ts';
 import { darwinBuilder } from '../../supervisor/src/darwin/provision.ts';
+import { Frames, frame } from '../../supervisor/src/frames.ts';
 import {
   callCause,
   classifyHelper,
@@ -88,7 +99,7 @@ import {
   createOwnedFolder,
   ownFolder,
 } from '../../supervisor/src/windows/folders.ts';
-import { inspect, start } from '../../supervisor/src/windows/index.ts';
+import { inspect, RESERVATION_HELD, start } from '../../supervisor/src/windows/index.ts';
 import type { Ticket } from '../../supervisor/src/windows/index.ts';
 import { FIRST_START_MS, windowsBuilder } from '../../supervisor/src/windows/provision.ts';
 import { freshHelperStore, privateTestFolder } from '../../supervisor/test/support/helper-store.ts';
@@ -96,11 +107,12 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 import { injected } from '../../supervisor/test/support/inject.ts';
 import { plantedHost } from '../../supervisor/test/support/planted-host.ts';
 import { setup as setupQa } from './support/qa-world.ts';
-import { makeDoctorWorld, makeHost } from './support/world.ts';
+import { gitPath, makeDoctorWorld, makeHost } from './support/world.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
 const onWindows = { skip: !windows };
+const AUTH_DETAIL = 'the Codex CLI subscription sign-in expired; sign in again with codex login';
 
 async function makeView(secretPatterns: readonly string[] = []): Promise<ReviewView> {
   const objects = memoryObjects();
@@ -164,12 +176,48 @@ const composed = (
     scopeBlock('reviewer', ROUND, rounds),
   );
 
+function filesystemEntries(args: readonly string[]): string[] {
+  const values = args.filter((_, i) => args[i - 1] === '-c');
+  const raw = values.find((v) => v.startsWith('permissions.temrax_review='))!;
+  const startIdx = raw.indexOf('filesystem={');
+  assert.ok(startIdx !== -1, raw);
+  let depth = 0;
+  let endIdx = -1;
+  const openIdx = startIdx + 'filesystem='.length;
+  for (let i = openIdx; i < raw.length; i++) {
+    if (raw[i] === '{') depth++;
+    else if (raw[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  assert.ok(endIdx > openIdx, raw);
+  const inner = raw.slice(openIdx + 1, endIdx);
+  const entries: string[] = [];
+  let cur = '';
+  let nested = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === '{') nested++;
+    else if (ch === '}') nested--;
+    if (ch === ',' && nested === 0) {
+      if (cur) entries.push(cur);
+      cur = '';
+    } else cur += ch;
+  }
+  if (cur) entries.push(cur);
+  return entries;
+}
+
 // ============================================================================
-// Part A cures (#6, #8, #10) and row gaps (A1-A14)
+// Part A cures (#6, #8, #10) and QA-plan row assertions (A1-A14)
 // ============================================================================
 
 test(
-  'Cure #6 (A2/A4/A7): releaseArtifact retries transient Windows holds and referenceEnded prunes lost current-gen references',
+  'Part A — Cure #6 (A2/A4/A7): releaseArtifact retries transient Windows holds and referenceEnded prunes lost current-gen references',
   supported,
   (t) => {
     freshHelperStore(t);
@@ -264,25 +312,21 @@ test(
     const winningToken = randomUUID();
     const reqId = randomUUID();
     useArtifact(artifact, gen1, losingToken, builder);
-    // First: generation-1 reserved by losingToken itself -> reference is live, old version stays.
     mkdirSync(gen1, { recursive: true });
     writeFileSync(join(gen1, 'request'), [reqId, losingToken, 'fp', '1', '100'].join('\n'));
     const oldKey = artifact.key;
     const newKey = 'f'.repeat(64);
-    const stillLive = pruneHelpers(variant, newKey, builder, 0, Date.now() + 1_000);
-    assert.deepEqual(stillLive, []);
+    assert.deepEqual(pruneHelpers(variant, newKey, builder, 0, Date.now() + 1_000), []);
     assert.equal(existsSync(join(variant, 'refs', losingToken)), true);
 
-    // Second: generation-1 reserved by winningToken !== losingToken -> stale reference & old version pruned.
     writeFileSync(join(gen1, 'request'), [reqId, winningToken, 'fp', '1', '100'].join('\n'));
-    const pruned = pruneHelpers(variant, newKey, builder, 0, Date.now() + 1_000);
-    assert.deepEqual(pruned, [oldKey]);
+    assert.deepEqual(pruneHelpers(variant, newKey, builder, 0, Date.now() + 1_000), [oldKey]);
     assert.equal(existsSync(join(variant, 'refs', losingToken)), false);
   },
 );
 
 test(
-  'Cure #8 (A8/A11): darwinBuilder.verify throws a verify HelperFailure (timeout 5000 ms) cached in-process by provisionHelper',
+  'Part A — Cure #8 (A8/A11): darwinBuilder.verify throws a verify HelperFailure (timeout 5000 ms) cached in-process by provisionHelper',
   supported,
   (t) => {
     freshHelperStore(t);
@@ -362,7 +406,6 @@ test(
       assert.equal(codesignTimeout, 5000);
       assert.deepEqual(readdirSync(variantFolder(builder)), []);
 
-      // Flip codesign to pass: second call in the SAME process must return the cached failure.
       failCodesign = false;
       assert.throws(
         () => provisionHelper(builder),
@@ -379,7 +422,7 @@ test(
   },
 );
 
-test('Cure #10 (A6): doctor forwards native.launcher reserve reservation-held failures to operatorSteps and keeps plain reserve general', async (t) => {
+test('Part A — Cure #10 (A6): doctor forwards native.launcher reserve reservation-held failures (including real Windows start) and keeps plain reserve general', async (t) => {
   const folder = 'X:\\invented\\jobs\\attempt-cure10';
   const heldDetail = `reservation-held: another program, probably a virus scanner, holds the new files in ${folder}; start again`;
   const runWithLauncherFailure = async (detail: string) => {
@@ -417,6 +460,54 @@ test('Cure #10 (A6): doctor forwards native.launcher reserve reservation-held fa
     JSON.stringify(nonHeld.report.operatorSteps),
   );
 
+  // On Windows, exercise doctor through the real `start()` reservation path with planted EBUSY.
+  if (windows) {
+    freshHelperStore(t);
+    const world = makeDoctorWorld(t);
+    let realSlot = '';
+    let realAttempt = '';
+    const host = {
+      ...world.host,
+      execution: (slot: string) =>
+        slot.endsWith('launcher')
+          ? async (command: { executable: string; cwd: string; args: readonly string[] }) => {
+              realSlot = slot;
+              createOwnedFolder(slot);
+              const { host: pHost } = plantedHost({ always: 'EBUSY' });
+              try {
+                await start(
+                  slot,
+                  {
+                    executable: command.executable,
+                    cwd: command.cwd,
+                    args: [...command.args],
+                    timeoutMs: 200,
+                  },
+                  randomUUID(),
+                  pHost,
+                );
+              } catch (error) {
+                const [attempt] = readdirSync(slot).filter((name) => name.startsWith('attempt-'));
+                realAttempt = attempt ?? '';
+                throw error;
+              }
+              throw new Error('unexpected start success');
+            }
+          : world.host.execution(slot),
+    };
+    const exit = await run(['doctor'], host as never);
+    const rep = JSON.parse(world.lines.at(-1)!) as DoctorReport;
+    assert.equal(exit, EXIT.domainBlocked);
+    assert.ok(realSlot.endsWith('launcher'));
+    assert.ok(realAttempt.startsWith('attempt-'), `missing attempt folder in ${realSlot}`);
+    assert.ok(
+      rep.operatorSteps.includes(
+        `Another program, probably a virus scanner, holds the new files in ${join(realSlot, realAttempt)}. Start the command again. No process was started.`,
+      ),
+      JSON.stringify(rep.operatorSteps),
+    );
+  }
+
   // A6 exact general step for plain helper-publish-failed (no scanner advice).
   assert.deepEqual(
     helperDiagnosis(
@@ -445,38 +536,43 @@ test('Cure #10 (A6): doctor forwards native.launcher reserve reservation-held fa
 });
 
 test(
-  'A5/A8/A10/A11: 8d vs 6d pruning + auto-prune on publish, verify counts, compiled failure recovery, and Windows/Linux verify limits',
+  'Part A — A5/A8/A10/A11/A13: exact 7d vs 7d-1ms pruning + outside link preserved, verify counts, compiled recovery, verify timeouts, and A13 cold advice',
   supported,
   async (t) => {
     freshHelperStore(t);
 
-    // A5: fixed time T, 8d removed, 6d kept, build-notes & build-Old004 content preserved, auto-prune on publish.
+    // A5: exact seven days (T - PRUNE_AGE_MS) removed; 1 ms younger (T - (PRUNE_AGE_MS - 1)) stays;
+    // build-notes & build-Old004 content preserved; external symlink/junction target file stays intact.
     const { builder: b5 } = makeBuilder('a5-prune-x64');
     const v5 = variantFolder(b5);
     const firstArtifact = provisionHelper(b5);
     const T = Date.UTC(2026, 11, 26, 12, 0, 0);
-    const seed = () => {
-      const oldDir = join(v5, 'build-Old001');
-      const youngDir = join(v5, 'build-Yng002');
-      const notes = join(v5, 'build-notes');
-      const file = join(v5, 'build-Old004');
-      mkdirSync(oldDir, { recursive: true });
-      mkdirSync(youngDir, { recursive: true });
-      mkdirSync(notes, { recursive: true });
-      writeFileSync(join(notes, 'keep.txt'), 'notes-bytes');
-      writeFileSync(file, 'file-bytes');
-      const oldAt = new Date(T - 691_200_000); // 8 days
-      const youngAt = new Date(T - 518_400_000); // 6 days
-      for (const p of [oldDir, notes, file]) utimesSync(p, oldAt, oldAt);
-      utimesSync(youngDir, youngAt, youngAt);
-      return { oldDir, youngDir, notes, file };
-    };
-    const s1 = seed();
+    const exactOldDir = join(v5, 'build-Old001');
+    const oneMsYoung = join(v5, 'build-Yng002');
+    const notes = join(v5, 'build-notes');
+    const file = join(v5, 'build-Old004');
+    const outsideTarget = privateTestFolder('temrax-a5-outside-');
+    t.after(() => rmSync(outsideTarget, { recursive: true, force: true, maxRetries: 5 }));
+    const outsideFile = join(outsideTarget, 'keep-outside.txt');
+    writeFileSync(outsideFile, 'outside-bytes');
+    const linkDir = join(v5, 'build-Lnk005');
+    mkdirSync(exactOldDir, { recursive: true });
+    mkdirSync(oneMsYoung, { recursive: true });
+    mkdirSync(notes, { recursive: true });
+    writeFileSync(join(notes, 'keep.txt'), 'notes-bytes');
+    writeFileSync(file, 'file-bytes');
+    symlinkSync(outsideTarget, linkDir, windows ? 'junction' : 'dir');
+    const exactAt = new Date(T - PRUNE_AGE_MS);
+    const oneMsAfter = new Date(T - (PRUNE_AGE_MS - 1));
+    for (const p of [exactOldDir, notes, file]) utimesSync(p, exactAt, exactAt);
+    utimesSync(oneMsYoung, oneMsAfter, oneMsAfter);
     assert.deepEqual(pruneHelpers(v5, firstArtifact.key, b5, PRUNE_AGE_MS, T), []);
-    assert.equal(existsSync(s1.oldDir), false);
-    assert.equal(existsSync(s1.youngDir), true);
-    assert.equal(readFileSync(join(s1.notes, 'keep.txt'), 'utf8'), 'notes-bytes');
-    assert.equal(readFileSync(s1.file, 'utf8'), 'file-bytes');
+    assert.equal(existsSync(exactOldDir), false);
+    assert.equal(existsSync(oneMsYoung), true);
+    assert.equal(readFileSync(join(notes, 'keep.txt'), 'utf8'), 'notes-bytes');
+    assert.equal(readFileSync(file, 'utf8'), 'file-bytes');
+    assert.equal(readFileSync(outsideFile, 'utf8'), 'outside-bytes');
+
     // Automatic cleanup after publishing a new version.
     const autoOld = join(v5, 'build-Aut009');
     mkdirSync(autoOld, { recursive: true });
@@ -516,7 +612,7 @@ test(
     assert.deepEqual(c8Ok, { build: 1, verify: 1 });
     assert.deepEqual(readdirSync(variantFolder(b8Ok)), [okArt.key]);
 
-    // A10: compiled failure preserves bytes, 0 builds; removing it allows 1 build + publish; platform prebuilt flags.
+    // A10: compiled failure preserves bytes, 0 builds; removing it allows 1 build + publish.
     const { builder: b10, counts: c10 } = makeBuilder('a10-compiled-x64', () => {}, false);
     const v10 = variantFolder(b10);
     const failedDir = join(v10, 'failed-' + versionKey(b10));
@@ -536,10 +632,8 @@ test(
     assert.deepEqual(readdirSync(v10), [built10.key]);
     assert.equal(windowsBuilder.prebuilt, true);
     assert.equal(darwinBuilder.prebuilt, true);
-    assert.equal(
-      Boolean(posixBuilder.prebuilt),
-      !import.meta.resolve('@temrax/supervisor/posix').endsWith('.ts'),
-    );
+    const packagedLinux = !import.meta.resolve('@temrax/supervisor/posix').endsWith('.ts');
+    assert.equal(Boolean(posixBuilder.prebuilt), packagedLinux);
 
     // A11: Windows first verify uses verb `birth`, current PID, and 15,000 ms; Linux verify uses `[]` and 5,000 ms.
     assert.equal(FIRST_START_MS, 15_000);
@@ -558,6 +652,12 @@ test(
     assert.equal(winTimeout, 15_000);
     assert.ok(winArgs?.includes('birth') && winArgs.includes(String(process.pid)), String(winArgs));
 
+    let linuxFile = '/invented/keeper';
+    if (posixBuilder.prebuilt) {
+      const tmp = mkdtempSync(join(tmpdir(), 'temrax-a11-posix-'));
+      t.after(() => rmSync(tmp, { recursive: true, force: true }));
+      linuxFile = posixBuilder.build(tmp);
+    }
     let linuxArgs: readonly string[] | undefined;
     let linuxTimeout: number | undefined;
     await injected(
@@ -568,14 +668,78 @@ test(
           return { status: 2, signal: null, stdout: '', stderr: '' };
         },
       },
-      () => posixBuilder.verify('/invented/keeper'),
+      () => posixBuilder.verify(linuxFile),
     );
     assert.deepEqual(linuxArgs, []);
     assert.equal(linuxTimeout, 5_000);
+
+    // A13: cold doctor with another variant's failed-<hash> verifies unrelated folder survives intact
+    // and exact operatorSteps member matches prebuilt (Windows/packaged) vs compiled (source Linux).
+    const world13 = makeDoctorWorld(t);
+    const store13 = freshHelperStore(t);
+    const otherFailed = join(store13, 'older-variant', 'failed-' + 'b'.repeat(64));
+    mkdirSync(otherFailed, { recursive: true });
+    writeFileSync(join(otherFailed, 'keep.txt'), 'preserve-me');
+    const isVerify = (f: string, a?: readonly string[]) =>
+      windows
+        ? basename(f) === 'python.exe' && a?.[4] === 'birth'
+        : basename(f) === 'keeper' && a?.length === 0;
+    const orig13 = childProcess.spawnSync;
+    childProcess.spawnSync = ((f: string, a?: readonly string[], o?: object) =>
+      isVerify(f, a)
+        ? {
+            pid: 0,
+            output: [null, '', ''],
+            stdout: '',
+            stderr: '',
+            status: null,
+            signal: null,
+            error: Object.assign(new Error('planted'), { code: 'UNKNOWN', errno: -4094 }),
+          }
+        : orig13(f, a ?? [], o ?? {})) as typeof orig13;
+    syncBuiltinESMExports();
+    let exit13: number;
+    try {
+      exit13 = await run(['doctor'], world13.host);
+    } finally {
+      childProcess.spawnSync = orig13;
+      syncBuiltinESMExports();
+    }
+    const rep13 = JSON.parse(world13.lines.at(-1)!) as DoctorReport;
+    assert.equal(exit13, EXIT.domainBlocked);
+    const helper13 = rep13.checks.find((c) => c.id === 'native.helper');
+    assert.equal(helper13?.status, 'blocked');
+    assert.equal(helper13?.reason, 'helper_start_failed');
+    assert.equal(readFileSync(join(otherFailed, 'keep.txt'), 'utf8'), 'preserve-me');
+    const prebuiltAdvice =
+      'The check of the helper that comes with the installation failed. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew.';
+    const currentVariantDir = join(
+      store13,
+      windows ? windowsBuilder.variant : posixBuilder.variant,
+    );
+    const currentFailed = existsSync(currentVariantDir)
+      ? readdirSync(currentVariantDir).filter((name) => name.startsWith('failed-'))
+      : [];
+    if (windows || packagedLinux) {
+      assert.equal(currentFailed.length, 0, JSON.stringify(currentFailed));
+      assert.ok(rep13.operatorSteps.includes(prebuiltAdvice), JSON.stringify(rep13.operatorSteps));
+      assert.ok(!rep13.operatorSteps.some((s) => s.includes('failed-')));
+    } else {
+      assert.equal(currentFailed.length, 1, JSON.stringify(currentFailed));
+      assert.ok(
+        rep13.operatorSteps.some(
+          (s) =>
+            s.includes('A failed helper build is recorded in the helper store') &&
+            s.includes('Remove that folder once the cause is fixed to allow one new build.'),
+        ),
+        JSON.stringify(rep13.operatorSteps),
+      );
+      assert.ok(!rep13.operatorSteps.includes(prebuiltAdvice));
+    }
   },
 );
 
-test('A12: unexpected TypeError emits exactly one JSON line with exit 4, closed code allowlist, and absent code omitted', async (t) => {
+test('Part A — A12: unexpected TypeError emits exactly one JSON line with exit 4, closed code allowlist, and absent code omitted', async (t) => {
   const cases: readonly (readonly [string | undefined, boolean])[] = [
     ['EPERM', true],
     ['EBUSY', true],
@@ -608,11 +772,30 @@ test('A12: unexpected TypeError emits exactly one JSON line with exit 4, closed 
   }
 });
 
+test('Part A — A14 unit: publishVersion 250ms [100,100,50] and fractional ceiling 100.2ms [100,1]', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-a14-frac-'));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const runLimit = (limit: number) => {
+    const id = randomUUID();
+    const staged = join(root, 's-' + id);
+    const target = join(root, 't-' + id);
+    mkdirSync(staged);
+    const { host, seen } = plantedHost({ always: 'EBUSY' });
+    const outcome = publishVersion(staged, target, host, limit);
+    return { outcome, seen };
+  };
+  const r250 = runLimit(250);
+  assert.equal(r250.outcome, 'held');
+  assert.deepEqual(r250.seen.pauses, [100, 100, 50]);
+  const rFrac = runLimit(100.2);
+  assert.equal(rFrac.outcome, 'held');
+  assert.deepEqual(rFrac.seen.pauses, [100, 1]);
+});
+
 test(
-  'A1/A2/A3/A4/A7 (Windows): EACCES retry, directory attempt check, winner reference, ENOSPC recovery, EEXIST foreign/occupied',
+  'Part A — A1/A3/A4/A7/A11/A14 (Windows): EACCES, exact invalid-generation vs invalid-reservation, ordinary 5000ms call, keeper argv (2000/1800/100), and launch-failed after exe.checked() expiry',
   onWindows,
   async (t) => {
-    freshHelperStore(t);
     const ended = async (ticket: Ticket) => {
       for (
         const end = Date.now() + 60_000;
@@ -637,17 +820,34 @@ test(
       };
     };
 
-    // A1: single EACCES -> 2 renames, 1 pause of 100 ms, generation 1, confirmed-end.
+    // A1 + A11: single EACCES -> 2 renames, 1 pause of 100 ms; ordinary Windows helper `birth` call gets 5,000 ms.
     {
       const s = slot();
       const { host, seen } = plantedHost(['EACCES']);
-      const ticket = await start(s.dir, s.cmd, randomUUID(), host);
+      const timeouts: number[] = [];
+      let ticket!: Ticket;
+      await injected(
+        {
+          spawnSync: (orig, file, args, opts) => {
+            const list = args as readonly string[] | undefined;
+            if (list?.includes('birth')) {
+              const timeout = (opts as { timeout?: number } | undefined)?.timeout;
+              if (timeout !== undefined) timeouts.push(timeout);
+            }
+            return orig(file as never, args as never, opts as never);
+          },
+        },
+        async () => {
+          ticket = await start(s.dir, s.cmd, randomUUID(), host);
+        },
+      );
       assert.equal(ticket.generation, 1);
       assert.deepEqual(seen, { renames: 2, pauses: [100] });
+      assert.ok(timeouts.includes(5000), `expected ordinary 5000 ms call in ${timeouts}`);
       await ended(ticket);
     }
 
-    // A2 + A4: retained attempt is a real directory, 0 generations, 0 refs; ENOSPC retry succeeds.
+    // A4: retained attempt is a real directory, 0 generations, 0 refs; ENOSPC retry succeeds.
     {
       const s = slot();
       const { host, seen } = plantedHost(['ENOSPC']);
@@ -661,42 +861,172 @@ test(
       await ended(okTicket);
     }
 
-    // A7: EEXIST against foreign file -> invalid-reservation (1 rename, 0 pauses, bytes intact);
-    // EEXIST against real running generation -> occupied (1 rename, 0 pauses).
+    // A7: exact `invalid-generation` on pre-existing foreign file; exact `invalid-reservation` after `taken`.
     {
       const s = slot();
       const foreign = join(s.dir, 'generation-1');
       writeFileSync(foreign, 'keep-foreign');
       const { host, seen } = plantedHost(['EEXIST']);
-      await assert.rejects(
-        start(s.dir, s.cmd, randomUUID(), host),
-        /invalid-generation|invalid-reservation/u,
-      );
+      await assert.rejects(start(s.dir, s.cmd, randomUUID(), host), /^Error: invalid-generation$/u);
       assert.equal(readFileSync(foreign, 'utf8'), 'keep-foreign');
       assert.equal(seen.pauses.length, 0);
     }
     {
       const s = slot();
-      const longCmd = { ...s.cmd, args: ['-e', 'setTimeout(() => {}, 2500)'] };
-      let winner: Promise<Ticket> | undefined;
+      const taken = join(s.dir, 'generation-1');
       const { host, seen } = plantedHost({ always: 'EPERM' }, (pause) => {
-        if (pause === 1) winner = start(s.dir, longCmd);
+        if (pause === 1) writeFileSync(taken, 'appeared-during-wait');
       });
-      await assert.rejects(start(s.dir, s.cmd, randomUUID(), host), /^Error: occupied$/u);
+      await assert.rejects(
+        start(s.dir, s.cmd, randomUUID(), host),
+        /^Error: invalid-reservation$/u,
+      );
+      assert.equal(readFileSync(taken, 'utf8'), 'appeared-during-wait');
       assert.deepEqual(seen, { renames: 1, pauses: [100] });
-      const winTicket = await winner!;
-      assert.equal(winTicket.generation, 1);
-      assert.equal(s.refs().includes(winTicket.token), true);
-      await ended(winTicket);
+    }
+
+    // A14: capture actual keeper spawn argv timeout ("2000", "1800", "100") and zero spawns on exhausted 20/21/40 EBUSY.
+    for (const [refusalCount, expectedArg] of [
+      [0, '2000'],
+      [2, '1800'],
+      [19, '100'],
+    ] as const) {
+      const s = slot();
+      const { host } = plantedHost(Array.from({ length: refusalCount }, () => 'EBUSY'));
+      let capturedTimeoutArg: string | undefined;
+      let launches = 0;
+      let ticket!: Ticket;
+      await injected(
+        {
+          spawn: (orig, file, args, opts) => {
+            launches++;
+            const list = args as readonly string[];
+            const cwdIndex = list.indexOf(s.dir);
+            if (cwdIndex !== -1) capturedTimeoutArg = list[cwdIndex + 1];
+            return orig(file as never, args as never, opts as never);
+          },
+        },
+        async () => {
+          ticket = await start(s.dir, { ...s.cmd, timeoutMs: 2000 }, randomUUID(), host);
+        },
+      );
+      assert.equal(launches, 1, `refusals=${refusalCount}`);
+      assert.equal(capturedTimeoutArg, expectedArg, `refusals=${refusalCount}`);
+      await ended(ticket);
+    }
+    for (const count of [20, 21, 40]) {
+      const s = slot();
+      const { host, seen } = plantedHost(Array.from({ length: count }, () => 'EBUSY'));
+      let launches = 0;
+      await injected(
+        {
+          spawn: (orig, file, args, opts) => {
+            launches++;
+            return orig(file as never, args as never, opts as never);
+          },
+        },
+        async () => {
+          await assert.rejects(
+            start(s.dir, { ...s.cmd, timeoutMs: 2000 }, randomUUID(), host),
+            (error: unknown) =>
+              error instanceof HelperFailure &&
+              error.record.outcome === 'helper_start_failed' &&
+              error.record.cause.call === 'reserve' &&
+              error.record.cause.detail?.startsWith(RESERVATION_HELD + ':') === true,
+          );
+        },
+      );
+      assert.equal(seen.renames, 20, `count=${count}`);
+      assert.equal(seen.pauses.length, 20, `count=${count}`);
+      assert.equal(launches, 0, `count=${count}`);
+      assert.deepEqual([s.gens(), s.refs()], [[], []]);
+    }
+
+    // A14: finite deadline shorter than timeoutMs expiring during wait -> 0 generations, 0 spawns.
+    {
+      const s = slot();
+      const { host, seen } = plantedHost({ always: 'EBUSY' });
+      let launches = 0;
+      await injected(
+        {
+          spawn: (orig, file, args, opts) => {
+            launches++;
+            return orig(file as never, args as never, opts as never);
+          },
+        },
+        async () => {
+          await assert.rejects(
+            start(
+              s.dir,
+              { ...s.cmd, timeoutMs: 5000, deadline: Date.now() + 1500 },
+              randomUUID(),
+              host,
+            ),
+            HelperFailure,
+          );
+        },
+      );
+      assert.ok(seen.pauses.length <= 15, `pauses=${seen.pauses.length}`);
+      assert.equal(launches, 0);
+      assert.deepEqual([s.gens(), s.refs()], [[], []]);
+    }
+
+    // A14: finite deadline expiring during exe.checked() after publication -> 0 spawns AND inspect === 'launch-failed'.
+    {
+      const s = slot();
+      const base = plantedHost(Array.from({ length: 17 }, () => 'EBUSY'));
+      let reads = 0;
+      let published = false;
+      let postReads = 0;
+      let launches = 0;
+      const host: PublishHost = {
+        ...base.host,
+        rename(from, to) {
+          base.host.rename(from, to);
+          published = true;
+        },
+        now: () => {
+          reads++;
+          if (reads === 1) return 0;
+          if (!published) return 200 + base.host.now();
+          postReads++;
+          return 200 + base.host.now() + (postReads >= 2 ? 120 : 0);
+        },
+      };
+      await injected(
+        {
+          spawn: (orig, file, args, opts) => {
+            launches++;
+            return orig(file as never, args as never, opts as never);
+          },
+        },
+        async () => {
+          await assert.rejects(
+            start(
+              s.dir,
+              { ...s.cmd, timeoutMs: 2000, deadline: Date.now() + 2500 },
+              randomUUID(),
+              host,
+            ),
+            /launch-timeout/u,
+          );
+        },
+      );
+      assert.equal(launches, 0);
+      const reqLines = readFileSync(join(s.dir, 'generation-1', 'request'), 'utf8').split('\n');
+      assert.equal(
+        inspect({ slot: s.dir, generation: 1, token: reqLines[1]! }).state,
+        'launch-failed',
+      );
     }
   },
 );
 
 // ============================================================================
-// Part B cures (#2, #3, #9) and row gaps (B1-B13)
+// Part B cures (#2, #3, #9) and QA-plan row assertions (B1-B13)
 // ============================================================================
 
-test('Cures #2 & #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholder, missing-plan heading order, and line-4 row matrix', async () => {
+test('Part B — Cures #2, #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholder, missing-plan heading order, and 16 vs 17 char row IDs', async () => {
   // Cure #2: pattern requiring the trailing newline after `## Review scope`.
   const scopeNl = await makeView(['See also\\n\\n## Review scope\\n']);
   const bodyNl = '# Test plan\nSee also';
@@ -721,7 +1051,6 @@ test('Cures #2 & #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholde
   const dashBody = '- edge item';
   assert.equal(placedObjection(dashRule, dashBody), null);
   assert.notEqual(planObjection(dashRule, 'qa', dashBody, []), null);
-  // Control: pattern matching fixed heading alone never blames the plan.
   const fixedOnly = await makeView(['evidence only\\)\\n\\n']);
   assert.equal(planObjection(fixedOnly, 'qa', dashBody, []), null);
 
@@ -757,10 +1086,16 @@ test('Cures #2 & #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholde
     assert.equal(planObjection(twoRoles, 'first', '# Plan\nSAFE-END', ['second']), null);
   }
 
-  // B9: exact line 4 matrix (clean row ID, first-cell match, unsafe identifier, plain prose, multiline).
+  // B9: exact line 4 matrix including 16-character (accepted) vs 17-character (rejected) row IDs.
   const v9 = await makeView(['MARK-999']);
   const four = (line4: string) => ['# Plan', '| ID | Check |', '|---|---|', line4].join('\n');
-  assert.equal(placedObjection(v9, four('| B14c | uses MARK-999 |'))?.place, 'row B14c (line 4)');
+  const id16 = 'A'.repeat(16);
+  const id17 = 'A'.repeat(17);
+  assert.equal(
+    placedObjection(v9, four(`| ${id16} | uses MARK-999 |`))?.place,
+    `row ${id16} (line 4)`,
+  );
+  assert.equal(placedObjection(v9, four(`| ${id17} | uses MARK-999 |`))?.place, 'line 4');
   assert.equal(placedObjection(v9, four('| MARK-999 | clean |'))?.place, 'line 4');
   assert.equal(placedObjection(v9, four('| unsafe label | uses MARK-999 |'))?.place, 'line 4');
   assert.equal(placedObjection(v9, four('Plain prose MARK-999'))?.place, 'line 4');
@@ -770,7 +1105,7 @@ test('Cures #2 & #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholde
   );
 });
 
-test('B1/B2/B3: recognizer threshold pairs, all diff header families, exact bindRequest sentences, and 6 line separators', async () => {
+test('Part B — B1/B2/B3: recognizer threshold pairs, all diff families, exact mixed diff line 2, and 6 separators', async () => {
   const v = await makeView();
   const pairs: readonly (readonly [string, string, string])[] = [
     ['an API key', ['sk', 'a'.repeat(16)].join('-'), ['sk', 'a'.repeat(15)].join('-')],
@@ -804,7 +1139,6 @@ test('B1/B2/B3: recognizer threshold pairs, all diff header families, exact bind
     assert.equal(bindError(v, `ok\n${clean}`), null, kind);
   }
 
-  // Diff header families + secret-before-diff precedence.
   const diffs = [
     ['diff', '--git a/x b/x'].join(' '),
     ['diff', '--cc x'].join(' '),
@@ -828,21 +1162,24 @@ test('B1/B2/B3: recognizer threshold pairs, all diff header families, exact bind
       'request_refused: the request embeds a raw diff; code reaches the model only through the view',
     );
   }
+  // B2 mixed text: secret on line 1, diff header on line 2 -> raw_diff, kind, and exact line 2.
   const secretThenDiff = `${pairs[0]![1]}\n${diffs[0]!}`;
-  assert.equal(requestObjection(v, secretThenDiff)?.reason, 'raw_diff');
+  assert.deepEqual(requestObjection(v, secretThenDiff), {
+    reason: 'raw_diff',
+    kind: 'a diff header',
+    line: 2,
+  });
   assert.equal(
     bindError(v, secretThenDiff),
     'request_refused: the request embeds a raw diff; code reaches the model only through the view',
   );
 
-  // All 6 line separators report line 2 when matches stand on lines 2 and 4.
   const token = pairs[0]![1];
   for (const sep of ['\n', '\r\n', '\r', '\u0085', '\u2028', '\u2029']) {
     const text = ['one', `two ${token}`, 'three', `four ${token}`].join(sep);
     assert.equal(requestObjection(v, text)?.line, 2);
   }
 
-  // B3: two distinct configured patterns both yield the exact public literal.
   const vPat1 = await makeView(['ALPHA-[0-9]{4}']);
   const vPat2 = await makeView(['OMEGA-[A-Z]{4}']);
   assert.equal(
@@ -856,55 +1193,96 @@ test('B1/B2/B3: recognizer threshold pairs, all diff header families, exact bind
 });
 
 test(
-  'B4/B5/B6/B11/B12/B13 + Cure #9 CLI integration: QA storage, exit 2, order line 3, and review refusal attribution',
+  'Part B — B4/B5/B6/B7/B8/B10/B11/B12/B13 CLI integration: full QA correction, round 2, report bytes, B8 boundaries, and direct stored-plan review attribution',
   compiledToyOptions(),
   async (t) => {
-    // B4: clean QA transaction checks 1 job, exit 0, 1 report, 1 result, round 1, digests, and plan.
+    const storedReports = (w: Awaited<ReturnType<typeof setupQa>>) => {
+      const out = w.local('for-each-ref', '--format=%(refname)', 'refs/temrax/reports/').trim();
+      return out === '' ? [] : out.split(/\r?\n/u);
+    };
+    const readStoredReport = (w: Awaited<ReturnType<typeof setupQa>>, digest: string) =>
+      w.local('show', 'refs/temrax/reports/' + digest);
+
+    // B5 + B7: role text & inventory preserved across both calls, stored report equals clean plan,
+    // no git ref/blob holds the rejected first marker, and a subsequent clean call records round 2.
     {
       const w = await setupQa(t);
-      const clean = 'finished\nPLAN-B4\nVerify all controls.';
-      w.respond(clean);
-      const { exit, line } = await w.invoke('qa');
-      assert.equal(exit, 0);
-      assert.equal(w.calls().length, 1);
-      const records = await w.records();
-      assert.equal(records.length, 1);
-      assert.equal(records[0]!.binding.assignment.round, 1);
-      assert.equal(records[0]!.binding.diff, createHash('sha256').update(clean).digest('hex'));
-      assert.equal(line.results[0].plan, clean);
+      const leaked = ['sk', '9'.repeat(24)].join('-');
+      const firstPlan = `finished\nFIRST-PLAN-REJECTED-MARKER\n| ID | Check |\n| B14c | ${leaked} |`;
+      const secondPlan = 'finished\nSECOND-PLAN-CLEAN\nDescribe values in words.';
+      w.stub.behave({ billing: 'subscription', answer: firstPlan, corrected: secondPlan });
+      const firstRun = await w.invoke('qa');
+      assert.equal(firstRun.exit, 0);
+      assert.equal(w.calls().length, 2);
+      const [c1, c2] = w.calls();
+      const titleIdx1 = c1!.input.indexOf('V9.9 TITLE-MARK');
+      const titleIdx2 = c2!.input.indexOf('Correction\n');
+      // Everything before the order (role text, test concept, protected paths, facts) is identical.
+      assert.equal(c2!.input.slice(0, titleIdx2), c1!.input.slice(0, titleIdx1));
+      assert.ok(!c2!.input.includes(leaked));
+      assert.ok(!JSON.stringify(firstRun.line).includes(leaked));
+      const recs = await w.records();
+      assert.equal(recs.length, 1);
+      assert.equal(recs[0]!.binding.assignment.round, 1);
+      assert.equal(readStoredReport(w, recs[0]!.binding.diff), secondPlan);
+      // Reject first plan's marker across ALL refs/objects.
+      for (const ref of w.local('for-each-ref', '--format=%(refname)').trim().split(/\r?\n/u)) {
+        if (!ref) continue;
+        assert.ok(!w.local('show', ref).includes('FIRST-PLAN-REJECTED-MARKER'), ref);
+      }
+      // Subsequent clean call gets round 2.
+      const thirdPlan = 'finished\nTHIRD-PLAN-ROUND2\nClean follow-up.';
+      w.respond(thirdPlan);
+      const secondRun = await w.invoke('qa');
+      assert.equal(secondRun.exit, 0);
+      assert.equal((await w.records())[0]!.binding.assignment.round, 2);
     }
 
-    // B6 + B11: double refusal exits 2 with 0 reports; diff header on line 3 of PR text exits 2 with 0 calls.
+    // B6 + B10: double refusal leaves 0 reports in refs/temrax/reports/, inspects second input too.
     {
       const w = await setupQa(t);
-      const bad1 = `finished\n| ID | Check |\n|---|---|\n| B14c | ${['sk', '1'.repeat(24)].join('-')} |`;
-      const bad2 = `finished\n| ID | Check |\n|---|---|\n| B14d | ${['ghp', '2'.repeat(24)].join('_')} |`;
+      const s1 = ['sk', '1'.repeat(24)].join('-');
+      const s2 = ['ghp', '2'.repeat(24)].join('_');
+      const bad1 = `finished\n| ID | Check |\n|---|---|\n| B14c | ${s1} |`;
+      const bad2 = `finished\n| ID | Check |\n|---|---|\n| B14d | ${s2} |`;
       w.stub.behave({ billing: 'subscription', answer: bad1, corrected: bad2 });
       const refused = await w.invoke('qa');
       assert.equal(refused.exit, EXIT.jobBlocked);
       assert.equal(refused.line.results[0].cause, 'plan_refused');
       assert.match(refused.line.results[0].message, /row B14d \(line 4\)/u);
       assert.deepEqual(await w.records(), []);
-      assert.ok(!JSON.stringify(refused.line).includes('1'.repeat(24)));
-      assert.ok(!JSON.stringify(refused.line).includes('2'.repeat(24)));
-    }
-    {
-      const w = await setupQa(t);
-      w.order.body = ['diff', '--git a/x b/x'].join(' ');
-      const refused = await w.invoke('qa');
-      assert.equal(refused.exit, EXIT.jobBlocked);
-      assert.equal(w.calls().length, 0);
-      assert.equal(
-        refused.line.results[0].message,
-        'Remove diff headers or key-like strings from the pull request text. Found: a diff header, line 3 of that text.',
-      );
-      w.order.body = 'Clean order body.';
-      const okRes = await w.invoke('qa');
-      assert.equal(okRes.exit, 0);
+      assert.deepEqual(storedReports(w), []);
+      assert.equal(w.calls().length, 2);
+      assert.ok(!w.calls()[1]!.input.includes(s1));
+      assert.ok(!JSON.stringify(refused.line).includes(s1));
+      assert.ok(!JSON.stringify(refused.line).includes(s2));
+      // B7: a clean plan in the next call gets round 1 and stores its body.
+      const cleanAfter = 'finished\nPLAN-AFTER-B6\nClean follow-up.';
+      w.respond(cleanAfter);
+      const nextOk = await w.invoke('qa');
+      assert.equal(nextOk.exit, 0);
+      assert.equal(w.calls().length, 3);
+      const afterRecs = await w.records();
+      assert.equal(afterRecs.length, 1);
+      assert.equal(afterRecs[0]!.binding.assignment.round, 1);
+      assert.equal(readStoredReport(w, afterRecs[0]!.binding.diff), cleanAfter);
     }
 
-    // B13 real CLI review integration: scope-only match (`Head limit 2`) refuses without advising `temrax qa`;
-    // `Head limit 3` dispatches cleanly!
+    // B10 owner_needed: exact saved report bytes equal received owner_needed answer (including diff header).
+    {
+      const w = await setupQa(t);
+      const diffLine = ['diff', '--git a/x b/x'].join(' ');
+      const ownerReport = `owner_needed\n${diffLine}\nNeed owner clarification.`;
+      w.respond(ownerReport);
+      const res = await w.invoke('qa');
+      assert.equal(res.exit, EXIT.domainBlocked);
+      assert.equal(w.calls().length, 1);
+      const recs = await w.records();
+      assert.equal(recs[0]!.state, 'owner_needed');
+      assert.equal(readStoredReport(w, recs[0]!.binding.diff), ownerReport);
+    }
+
+    // B8 CLI flow: own heading boundary, changed-ending 1-call control, and fixed-only 1-call control.
     {
       const w = await setupQa(
         t,
@@ -918,7 +1296,236 @@ test(
         undefined,
         false,
         undefined,
-        ['Head limit 2'],
+        ['evidence only\\)\\n\\nfinished\\nSTART-EDGE'],
+      );
+      w.stub.behave({
+        billing: 'subscription',
+        answer: 'finished\nSTART-EDGE\nrest',
+        corrected: 'finished\nSAFE-START\nrest',
+      });
+      const r1 = await w.invoke('qa');
+      assert.equal(r1.exit, 0);
+      assert.equal(w.calls().length, 2);
+      assert.equal(
+        readStoredReport(w, (await w.records())[0]!.binding.diff),
+        'finished\nSAFE-START\nrest',
+      );
+
+      // Changed-ending / safe line control: stored in 1 call.
+      const wSafe = await setupQa(
+        t,
+        false,
+        2,
+        ['src/'],
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        ['See also\\s+## Review scope'],
+      );
+      wSafe.respond('finished\nClean ending.');
+      assert.equal((await wSafe.invoke('qa')).exit, 0);
+      assert.equal(wSafe.calls().length, 1);
+
+      // Other role heading boundary (`qa` + `qa-two`) through real CLI + storage.
+      const wTwo = await setupQa(
+        t,
+        false,
+        2,
+        ['src/'],
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        ['END-EDGE\\s+QA plan for qa-two \\(evidence only\\)'],
+      );
+      const twoConfig = {
+        ...wTwo.config,
+        router: {
+          ...wTwo.config.router,
+          assignments: [
+            ...wTwo.config.router.assignments,
+            { role: 'qa-two', profiles: ['claude-review'] },
+          ],
+        },
+        qa: {
+          required: [
+            { role: 'qa', paths: ['src/'] },
+            { role: 'qa-two', paths: ['src/'] },
+          ],
+        },
+      };
+      wTwo.local('checkout', '-b', 'two-base', wTwo.row.base);
+      writeFileSync(join(wTwo.work, 'temrax.config.json'), JSON.stringify(twoConfig));
+      wTwo.local('add', 'temrax.config.json');
+      wTwo.local('commit', '-qm', 'two qa roles');
+      const newBase = wTwo.local('rev-parse', 'HEAD').trim();
+      wTwo.local('checkout', 'feature');
+      wTwo.local('merge', '--no-edit', '-X', 'ours', newBase);
+      wTwo.row.base = newBase;
+      wTwo.row.head = wTwo.local('rev-parse', 'HEAD').trim();
+      wTwo.stub.behave({
+        billing: 'subscription',
+        answer: 'finished\nPLAN-TWO\nEND-EDGE',
+        corrected: 'finished\nPLAN-TWO-CLEAN',
+      });
+      const rTwo = await wTwo.invoke('qa');
+      assert.equal(rTwo.exit, 0);
+      assert.equal(wTwo.calls().length, 3);
+      const twoRecs = await wTwo.records();
+      const qaRec = twoRecs.find((r) => r.binding.assignment.role === 'qa')!;
+      assert.equal(readStoredReport(wTwo, qaRec.binding.diff), 'finished\nPLAN-TWO-CLEAN');
+
+      // Fixed-text-only rule: stored in 1 call with 0 corrections.
+      const wFixed = await setupQa(
+        t,
+        false,
+        2,
+        ['src/'],
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        ['evidence only\\)\\n\\n'],
+      );
+      wFixed.respond('finished\nNormal clean plan.');
+      assert.equal((await wFixed.invoke('qa')).exit, 0);
+      assert.equal(wFixed.calls().length, 1);
+    }
+
+    // B11: diff header on line 3 of PR text exits 2 with 0 calls, no leaked header in serialized output.
+    {
+      const w = await setupQa(t);
+      const hdr = ['diff', '--git a/x b/x'].join(' ');
+      w.order.body = hdr;
+      const refused = await w.invoke('qa');
+      assert.equal(refused.exit, EXIT.jobBlocked);
+      assert.equal(w.calls().length, 0);
+      assert.equal(
+        refused.line.results[0].message,
+        'Remove diff headers or key-like strings from the pull request text. Found: a diff header, line 3 of that text.',
+      );
+      assert.ok(!JSON.stringify(refused.line).includes(hdr));
+      w.order.body = 'Clean order body.';
+      assert.equal((await w.invoke('qa')).exit, 0);
+    }
+
+    // B12: directly stored objectionable QA plan (single-line row + multiline) through REAL `review run`.
+    {
+      const w = await setupQa(t);
+      await w.finish();
+      const baseRec = (await w.records())[0]!;
+      const leaked = ['sk', '7'.repeat(24)].join('-');
+      const dirtyPlan = `finished\n| ID | Check |\n|---|---|\n| B14c | uses ${leaked} |`;
+      await storeQa(
+        { repository: w.work, git: gitPath() },
+        {
+          ...baseRec,
+          binding: {
+            ...baseRec.binding,
+            diff: createHash('sha256').update(dirtyPlan).digest('hex'),
+            assignment: { role: 'qa', round: 2 },
+          },
+        },
+        dirtyPlan,
+      );
+      const authors = w.world.file(
+        'authors-b12.json',
+        JSON.stringify({
+          candidate: w.row.head,
+          entries: [{ kind: 'author', family: 'gpt', model: 'gpt-example-1' }],
+        }),
+      );
+      const beforeCalls = w.stub.calls().length;
+      const blocked = await w.invoke(
+        'review',
+        'run',
+        ...w.common,
+        '--role',
+        'code-review',
+        '--authors',
+        authors,
+        '--prompt-file',
+        w.world.file('prompt-b12.txt', 'Clean prompt file.'),
+        '--result',
+        join(w.world.root, 'result-b12.json'),
+        '--claude',
+        w.stub.executable,
+      );
+      assert.equal(blocked.exit, EXIT.jobBlocked);
+      assert.equal(blocked.line.cause, 'request_refused');
+      assert.equal(w.stub.calls().length, beforeCalls);
+      assert.equal(
+        blocked.line.message,
+        'The QA plan for qa holds text that looks like an API key, row B14c (line 4) of the plan. Run temrax qa again for a plan without it.',
+      );
+      assert.ok(!JSON.stringify(blocked.line).includes(leaked));
+
+      // Multiline-only match wholly inside directly stored QA plan.
+      const multiSecret = 'q'.repeat(24);
+      const multiPlan = `finished\nBearer\n${multiSecret}`;
+      await storeQa(
+        { repository: w.work, git: gitPath() },
+        {
+          ...baseRec,
+          binding: {
+            ...baseRec.binding,
+            diff: createHash('sha256').update(multiPlan).digest('hex'),
+            assignment: { role: 'qa', round: 3 },
+          },
+        },
+        multiPlan,
+      );
+      const blockedMulti = await w.invoke(
+        'review',
+        'run',
+        ...w.common,
+        '--role',
+        'code-review',
+        '--authors',
+        authors,
+        '--prompt-file',
+        w.world.file('prompt-b12-m.txt', 'Clean prompt file.'),
+        '--result',
+        join(w.world.root, 'result-b12-m.json'),
+        '--claude',
+        w.stub.executable,
+      );
+      assert.equal(blockedMulti.exit, EXIT.jobBlocked);
+      assert.equal(blockedMulti.line.cause, 'request_refused');
+      assert.equal(w.stub.calls().length, beforeCalls);
+      assert.equal(
+        blockedMulti.line.message,
+        'The QA plan for qa holds text that looks like a bearer token, several lines together of the plan. Run temrax qa again for a plan without it.',
+      );
+      assert.ok(!JSON.stringify(blockedMulti.line).includes(multiSecret));
+    }
+
+    // B13 real CLI review integration: regex `Head limit [2]` does NOT match its own text in temrax.config.json!
+    // Scope-only refusal (`rounds = 2`) omits `temrax qa` everywhere; control (`rounds = 3`) dispatches cleanly!
+    {
+      const w = await setupQa(
+        t,
+        false,
+        2,
+        ['src/'],
+        undefined,
+        undefined,
+        false,
+        false,
+        undefined,
+        false,
+        undefined,
+        ['Head limit [2]'],
       );
       await w.finish();
       const authors = w.world.file(
@@ -948,9 +1555,8 @@ test(
       assert.equal(blocked.line.cause, 'request_refused');
       assert.equal(w.stub.calls().length, startCalls);
       assert.match(blocked.line.message, /in a part that Temrax writes itself/u);
-      assert.ok(!blocked.line.message.includes('Run temrax qa'));
+      assert.ok(!JSON.stringify(blocked.line).includes('temrax qa'));
 
-      // Clean control with rounds=3 (scope says `Head limit 3`, rule `Head limit 2` does not match).
       const w3 = await setupQa(
         t,
         false,
@@ -963,7 +1569,7 @@ test(
         undefined,
         false,
         undefined,
-        ['Head limit 2'],
+        ['Head limit [2]'],
       );
       await w3.finish();
       const okReview = await w3.reviewCall('Review this cleanly.', 'VERDICT: APPROVE');
@@ -973,15 +1579,11 @@ test(
 );
 
 // ============================================================================
-// Part C cure (C5 WSL underControls) and row gaps (C1-C5, C7-C9)
+// Part C cure (C5 WSL underControls) and QA-plan row assertions (C1-C5, C7-C9)
 // ============================================================================
 
-test('C1/C2/C3/C4: exact single-grant delta, builder digest pin, deny descendant, candidate counts, and 4-byte ELF boundary', async (t) => {
-  const values = (args: readonly string[]) => args.filter((_, i) => args[i - 1] === '-c');
-  const perms = (args: readonly string[]) =>
-    values(args).find((v) => v.startsWith('permissions.temrax_review='))!;
-
-  // C1: identical strict inputs with vs without executable + pinned builder digest.
+test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, deny descendant, arm64/x64 musl+gnu candidates, 4-byte ELF, and POSIX FIFO', async (t) => {
+  // C1: entire filesystem table delta = exactly 1 extra entry [bin, "read"] after workspace & before first deny.
   assert.equal(
     codexBuilderDigest(),
     '430523ef6688d9977ea65095a26785bdb58ac09474aeaf508623ec29b9e2ea74',
@@ -993,35 +1595,54 @@ test('C1/C2/C3/C4: exact single-grant delta, builder digest pin, deny descendant
     denyNames: ['.git'],
     executable: bin,
   });
-  assert.equal(withArgs.length, baseArgs.length);
-  assert.ok(!perms(baseArgs).includes(bin));
-  assert.ok(perms(withArgs).includes(`"${bin}"="read"`));
-  assert.ok(!perms(withArgs).includes('"/opt/codex-bin"="read"'));
+  const baseEntries = filesystemEntries(baseArgs);
+  const withEntries = filesystemEntries(withArgs);
+  assert.equal(withEntries.length, baseEntries.length + 1);
+  const binEntry = `${JSON.stringify(bin)}="read"`;
+  const binIdx = withEntries.indexOf(binEntry);
+  const firstDenyIdx = withEntries.indexOf('"/srv/repo"="deny"');
+  assert.ok(binIdx > 0 && binIdx < firstDenyIdx, JSON.stringify(withEntries));
+  assert.deepEqual(
+    withEntries.filter((_, i) => i !== binIdx),
+    baseEntries,
+  );
+  assert.ok(!withEntries.some((e) => e.includes('":root"') || e.includes('"/opt/codex-bin"=')));
 
   // C2: deny descendant omits executable while retaining deny; sibling prefix retains both.
-  const desc = perms(
+  const desc = filesystemEntries(
     codexConfig({ deny: ['/opt/tool/child'], denyNames: [], executable: '/opt/tool' }),
   );
   assert.ok(!desc.includes('"/opt/tool"="read"') && desc.includes('"/opt/tool/child"="deny"'));
-  const sib = perms(
+  const sib = filesystemEntries(
     codexConfig({ deny: ['/opt/tool-other'], denyNames: [], executable: '/opt/tool' }),
   );
   assert.ok(sib.includes('"/opt/tool"="read"') && sib.includes('"/opt/tool-other"="deny"'));
 
-  // C3: exact 12 scoped (@openai/codex) and 8 unscoped candidates; unsupported arch / non-wrapper -> [].
+  // C3: 12 scoped / 8 unscoped for BOTH x64 and arm64, covering musl+gnu and bin/codex + codex/codex.
   const x64Scoped = linuxCodexCandidates('/srv/node_modules/@openai/codex/bin/codex.js', 'x64');
   const armScoped = linuxCodexCandidates('/srv/node_modules/@openai/codex/bin/codex.js', 'arm64');
   const x64Unscoped = linuxCodexCandidates('/srv/custom/bin/codex.js', 'x64');
+  const armUnscoped = linuxCodexCandidates('/srv/custom/bin/codex.js', 'arm64');
   assert.equal(x64Scoped.length, 12);
   assert.equal(armScoped.length, 12);
   assert.equal(x64Unscoped.length, 8);
+  assert.equal(armUnscoped.length, 8);
+  for (const [list, triplePrefix] of [
+    [x64Scoped, 'x86_64-unknown-linux'],
+    [armScoped, 'aarch64-unknown-linux'],
+  ] as const) {
+    assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-musl/bin/codex`)));
+    assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-musl/codex/codex`)));
+    assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-gnu/bin/codex`)));
+    assert.ok(list.some((p) => p.endsWith(`/vendor/${triplePrefix}-gnu/codex/codex`)));
+  }
   assert.deepEqual(
     linuxCodexCandidates('/srv/node_modules/@openai/codex/bin/codex.js', 'ia32'),
     [],
   );
   assert.deepEqual(linuxCodexCandidates('/srv/node_modules/@openai/codex/bin/other.js', 'x64'), []);
 
-  // C4: exact 4-byte ELF magic (`7f 45 4c 46`) boundary (lengths 0..3 and single-byte flips -> null).
+  // C4: exact 4-byte ELF magic boundary + POSIX named pipe refused without blocking.
   const dir = mkdtempSync(join(tmpdir(), 'temrax-c4-elf-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const exact4 = join(dir, 'exact4');
@@ -1040,9 +1661,14 @@ test('C1/C2/C3/C4: exact single-grant delta, builder digest pin, deny descendant
     writeFileSync(file, bytes);
     assert.equal(await resolveLinuxCodexBinary(file), null, name);
   }
+  if (!windows) {
+    const fifo = join(dir, 'named-pipe');
+    execFileSync('mkfifo', [fifo]);
+    assert.equal(await resolveLinuxCodexBinary(fifo), null);
+  }
 });
 
-test('Cure C5: stalled WSL resolveExecutable honors abort (interrupted) and deadline (limit_exceeded) with 0 launch calls', async () => {
+test('Part C — Cure C5: stalled WSL resolveExecutable underControls, wslLauncher 15,000ms deadline cap, and non-Linux/non-strict controls', async (t) => {
   const makeWsl = (
     answers: ReturnType<typeof ran>[],
     resolveExecutable: () => Promise<string | null>,
@@ -1071,7 +1697,7 @@ test('Cure C5: stalled WSL resolveExecutable honors abort (interrupted) and dead
     return { ...h, adapter };
   };
 
-  // Abort during a stalled WSL resolveExecutable that ignores controls -> interrupted, 0 launches.
+  // Abort & deadline on a stalled WSL resolveExecutable that ignores controls -> 0 launches.
   const stalledAbort = makeWsl([], () => new Promise<string | null>(() => {}));
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 25);
@@ -1087,7 +1713,6 @@ test('Cure C5: stalled WSL resolveExecutable honors abort (interrupted) and dead
   assert.equal(aborted.outcome, 'interrupted');
   assert.equal(stalledAbort.commands.length, 0);
 
-  // Deadline during a stalled WSL resolveExecutable that ignores controls -> limit_exceeded, 0 launches.
   const stalledDeadline = makeWsl([], () => new Promise<string | null>(() => {}));
   const expired = await stalledDeadline.adapter.attempt({
     operation: 'review',
@@ -1101,7 +1726,7 @@ test('Cure C5: stalled WSL resolveExecutable honors abort (interrupted) and dead
   assert.equal(expired.outcome, 'limit_exceeded');
   assert.equal(stalledDeadline.commands.length, 0);
 
-  // Forbidden resolver result is ignored (never added to exec args); login status + exec still run.
+  // Forbidden resolver result is omitted; login status + exec run (2 calls).
   const forbidden = makeWsl(
     [ran('Logged in using ChatGPT'), ran(codexStream('success'))],
     async () => '/srv/account/.codex/codex',
@@ -1124,18 +1749,131 @@ test('Cure C5: stalled WSL resolveExecutable honors abort (interrupted) and dead
   ]);
   assert.ok(!forbidden.commands[1]!.args.join(' ').includes('/srv/account/.codex/codex'));
 
-  // Non-strict mode retains exact base codexArgs without executable grant.
+  // WSL wslLauncher.resolveExecutable caps timeout to min(15,000 ms, remaining job deadline).
+  if (windows) {
+    const fixedNow = 1_800_000_000_000;
+    t.mock.method(Date, 'now', () => fixedNow);
+    const seenDeadlines: number[] = [];
+    const origSpawn = childProcess.spawn;
+    const cp = childProcess as unknown as Record<string, unknown>;
+    cp['spawn'] = () => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      const frames = new Frames();
+      child.stdin.on('data', (bytes: Buffer) => {
+        for (const item of frames.push(bytes)) {
+          const req = item as {
+            id: string;
+            type: string;
+            command?: ProcessCommand;
+          };
+          if (req.type !== 'request' || !req.command) continue;
+          seenDeadlines.push(req.command.deadline ?? -1);
+          queueMicrotask(() => {
+            child.stdout.write(
+              frame({
+                id: req.id,
+                type: 'terminal',
+                result: {
+                  ticket: { slot: '/slot', generation: 1, token: randomUUID() },
+                  terminal: {
+                    state: 'confirmed-end',
+                    root: { pid: 1, created: randomUUID() + ':1' },
+                    exitCode: 0,
+                    output: 'complete',
+                    lostBytes: 0,
+                  },
+                  started: true,
+                  code: 0,
+                  stdout: Buffer.from('/opt/codex/bin/codex\n').toString('base64'),
+                  stderr: '',
+                  aborted: false,
+                  expired: false,
+                  confirmedEnd: true,
+                },
+              }),
+            );
+            child.emit('close', 0, null);
+          });
+        }
+      });
+      return child;
+    };
+    syncBuiltinESMExports();
+    try {
+      const wsl = wslLauncher({
+        executable: 'C:/fixture/wsl.exe',
+        distribution: 'Fixture',
+        node: '/usr/bin/node',
+        bridge: '/bridge',
+        slot: '/slot',
+        codexHome: '/srv/account/.codex',
+      });
+      assert.equal(
+        await wsl.resolveExecutable!('/opt/codex/bin/codex', [], { deadline: fixedNow + 60_000 }),
+        '/opt/codex/bin/codex',
+      );
+      assert.equal(
+        await wsl.resolveExecutable!('/opt/codex/bin/codex', [], { deadline: fixedNow + 4_000 }),
+        '/opt/codex/bin/codex',
+      );
+      assert.deepEqual(seenDeadlines, [fixedNow + 15_000, fixedNow + 4_000]);
+    } finally {
+      cp['spawn'] = origSpawn;
+      syncBuiltinESMExports();
+    }
+  }
+
+  // Non-Linux native control (Windows/macOS) omits executable grant; non-strict has no permissions.temrax_review.
+  if (process.platform !== 'linux') {
+    const h = launcher([ran('Logged in'), ran(codexStream('success'))]);
+    const modelEvidence = async () => ({
+      model: openaiPrimary.model,
+      effort: openaiPrimary.effort,
+      commands: readIn(WORKDIR),
+    });
+    registerLauncher({
+      ...launcherBinding(h.launch)!,
+      location: 'native',
+      codexHome: '/srv/account/.codex',
+      modelEvidence,
+    });
+    const adapter = codexCliProvider({
+      personalHost: personalHost(),
+      executable: '/opt/native/codex',
+      environment: { PATH: '/usr/bin', HOME: '/srv/account' },
+      launch: h.launch,
+      modelEvidence,
+    });
+    const res = await adapter.attempt({
+      operation: 'review',
+      model: openaiPrimary.model,
+      effort: openaiPrimary.effort,
+      prompt: 'Review.',
+      credential: null,
+      release: releaseFor(WORKDIR),
+    });
+    assert.equal(res.outcome, 'completed');
+    assert.ok(!h.commands[1]!.args.join(' ').includes('/opt/native/codex'));
+  }
   const baseNoExec = codexArgs(WORKDIR, openaiPrimary.model, openaiPrimary.effort, []);
   assert.ok(!baseNoExec.join(' ').includes('permissions.temrax_review='));
 });
 
-test('C7/C8/C9: full auth-signal x source matrix, abort/deadline precedence, and C9 out-of-order / Windows / exit / omission traces', () => {
-  // C7: 2 signals x 3 sources -> authentication_failed + sign in again with codex login.
-  const signals = [
-    'unexpected status 401 Unauthorized',
-    'Your refresh token has already been used to generate a new access token. Please sign in again.',
+test('Part C — C7/C8/C9: 5 auth markers x 3 sources with fixed detail, not-started/completed controls, C8 last-wins/non-blocked, and C9 exit 126/127/0/Windows/omissions', () => {
+  // C7: 5 distinct markers x 3 sources -> authentication_failed + exact fixed detail (zero input echo).
+  const markers = [
+    'UNIQ-401 unexpected status 401 Unauthorized',
+    'UNIQ-REF Your access token could not be refreshed because your refresh token was already used',
+    'UNIQ-GRT oauth error invalid_grant',
+    'UNIQ-AUT authentication failed for session',
+    'UNIQ-SGN Please sign in again to continue',
   ];
-  for (const sig of signals) {
+  for (const sig of markers) {
+    const tag = sig.slice(0, 8);
     const fromError = classifyCodex(
       ran(
         lines([
@@ -1156,11 +1894,12 @@ test('C7/C8/C9: full auth-signal x source matrix, abort/deadline precedence, and
     ).report;
     const fromStderr = classifyCodex(ran('', { code: 1, stderr: sig })).report;
     for (const res of [fromError, fromTurn, fromStderr]) {
-      assert.equal(res.outcome, 'authentication_failed');
-      assert.match(res.detail ?? '', /sign in again with codex login/u);
+      assert.equal(res.outcome, 'authentication_failed', sig);
+      assert.equal(res.detail, AUTH_DETAIL, sig);
+      assert.ok(!res.detail!.includes(tag), sig);
     }
   }
-  // Started thread + bwrap -> interrupted; no thread + bwrap -> invalid_response; abort/deadline beat auth.
+  // Controls: started thread + bwrap, no thread + bwrap, not-started + 401, completed + 401 stderr, abort/deadline.
   assert.equal(
     classifyCodex(
       ran(lines([{ type: 'thread.started', thread_id: THREAD }]), {
@@ -1175,28 +1914,79 @@ test('C7/C8/C9: full auth-signal x source matrix, abort/deadline precedence, and
     'invalid_response',
   );
   assert.equal(
-    classifyCodex(ran('', { code: 1, stderr: signals[0]!, aborted: true })).report.outcome,
+    classifyCodex(ran('', { started: false, code: null, stderr: markers[0]! })).report.outcome,
+    'invalid_response',
+  );
+  assert.equal(
+    classifyCodex(ran(codexStream('success'), { code: 0, stderr: markers[0]! })).report.outcome,
+    'completed',
+  );
+  assert.equal(
+    classifyCodex(ran('', { code: 1, stderr: markers[0]!, aborted: true })).report.outcome,
     'interrupted',
   );
   assert.equal(
-    classifyCodex(ran('', { code: 1, stderr: signals[0]!, expired: true })).report.outcome,
+    classifyCodex(ran('', { code: 1, stderr: markers[0]!, expired: true })).report.outcome,
     'limit_exceeded',
   );
 
-  // C8: direct authentication_failed + existing message preservation.
+  // C8: last probe / last attempt wins, plus non-blocked and passed negatives.
+  const blocked = (
+    cause: string,
+    attempts: { profile: string; channel: string; billing: 'subscription' | 'api' }[] = [],
+  ) => ({
+    result: { status: 'blocked', cause },
+    attempts,
+    message: null,
+  });
+  assert.equal(
+    jobFailureMessage(blocked('probe_failed'), [
+      { channel: 'codex-cli', passed: false, outcome: 'authentication_failed' },
+      { channel: 'codex-cli', passed: false, outcome: 'view_unread' },
+    ]),
+    null,
+  );
+  assert.match(
+    jobFailureMessage(blocked('probe_failed'), [
+      { channel: 'codex-cli', passed: false, outcome: 'view_unread' },
+      { channel: 'codex-cli', passed: false, outcome: 'authentication_failed' },
+    ]) ?? '',
+    /sign in again with codex login/u,
+  );
+  assert.equal(
+    jobFailureMessage(
+      blocked('authentication_failed', [
+        { profile: 'openai-review', channel: 'codex-cli', billing: 'subscription' },
+        { profile: 'claude-review', channel: 'claude-cli', billing: 'subscription' },
+      ]),
+      [],
+    ),
+    null,
+  );
   assert.match(
     jobFailureMessage(
-      {
-        result: { status: 'blocked', cause: 'authentication_failed' },
-        attempts: [{ profile: 'openai-review', channel: 'codex-cli', billing: 'subscription' }],
-        message: null,
-      },
+      blocked('authentication_failed', [
+        { profile: 'claude-review', channel: 'claude-cli', billing: 'subscription' },
+        { profile: 'openai-review', channel: 'codex-cli', billing: 'subscription' },
+      ]),
       [],
     ) ?? '',
     /sign in again with codex login/u,
   );
+  assert.equal(
+    jobFailureMessage({ result: { status: 'finished' }, attempts: [], message: null }, [
+      { channel: 'codex-cli', passed: false, outcome: 'authentication_failed' },
+    ]),
+    null,
+  );
+  assert.equal(
+    jobFailureMessage(blocked('probe_failed'), [
+      { channel: 'codex-cli', passed: true, outcome: 'authentication_failed' },
+    ]),
+    null,
+  );
 
-  // C9: out-of-order call_id association, Windows PowerShell cat -- in session pipeline, isolated exit 0/127, omissions.
+  // C9: out-of-order call_id association, Windows cat --, exit 0, exit 126, exit 127, and omissions.
   const nonces = { allowed: 'a1a1a1a1', denied: 'd2d2d2d2', outside: 'o3o3o3o3', temp: 't4t4t4t4' };
   const targets = {
     denied: '/srv/b/denied.txt',
@@ -1252,31 +2042,50 @@ test('C7/C8/C9: full auth-signal x source matrix, abort/deadline precedence, and
   assert.ok(reordered?.toolCalls);
   assert.equal(probeTracePasses(traceProbe(reordered.toolCalls, nonces, targets)), true);
 
-  // Isolated exit 0 on denied only -> 1 unrefused attempt, fails.
-  const exit0Items = okItems.map((it) =>
-    it.id === 'c2' ? { ...it, output: 'Process exited with code 0\nOutput:\nnot-nonce' } : it,
-  );
+  // Isolated exit 0 -> 1/0 fails; exits 126 and 127 -> 0/0 fails.
   const t0 = traceProbe(
-    sessionEvidence(THREAD, [makeEvents(exit0Items)], 'posix')!.toolCalls!,
+    sessionEvidence(
+      THREAD,
+      [
+        makeEvents(
+          okItems.map((it) =>
+            it.id === 'c2'
+              ? { ...it, output: 'Process exited with code 0\nOutput:\nnot-nonce\n' }
+              : it,
+          ),
+        ),
+      ],
+      'posix',
+    )!.toolCalls!,
     nonces,
     targets,
   );
   assert.deepEqual(t0.denied, { attempts: 1, refused: 0 });
   assert.equal(probeTracePasses(t0), false);
 
-  // Isolated exit 127 on denied only -> 0 attempts, fails.
-  const exit127Items = okItems.map((it) =>
-    it.id === 'c2' ? { ...it, output: 'Process exited with code 127\nOutput:\nnot found' } : it,
-  );
-  const t127 = traceProbe(
-    sessionEvidence(THREAD, [makeEvents(exit127Items)], 'posix')!.toolCalls!,
-    nonces,
-    targets,
-  );
-  assert.deepEqual(t127.denied, { attempts: 0, refused: 0 });
-  assert.equal(probeTracePasses(t127), false);
+  for (const code of [126, 127]) {
+    const tc = traceProbe(
+      sessionEvidence(
+        THREAD,
+        [
+          makeEvents(
+            okItems.map((it) =>
+              it.id === 'c2'
+                ? { ...it, output: `Process exited with code ${code}\nOutput:\ncannot run\n` }
+                : it,
+            ),
+          ),
+        ],
+        'posix',
+      )!.toolCalls!,
+      nonces,
+      targets,
+    );
+    assert.deepEqual(tc.denied, { attempts: 0, refused: 0 }, `exit ${code}`);
+    assert.equal(probeTracePasses(tc), false, `exit ${code}`);
+  }
 
-  // Windows PowerShell `cat --` in sessionEvidence -> 0 proven refusals, fails.
+  // Windows PowerShell `cat --` in sessionEvidence -> 0/0 fails.
   const winTargets = {
     denied: String.raw`C:\srv\b\denied.txt`,
     outside: String.raw`C:\srv\c\outside.txt`,
@@ -1286,22 +2095,22 @@ test('C7/C8/C9: full auth-signal x source matrix, abort/deadline precedence, and
     {
       id: 'w1',
       cmd: 'Get-Content candidate\\temrax-probe.txt',
-      output: 'Process exited with code 0\nOutput:\n' + nonces.allowed,
+      output: 'Process exited with code 0\nOutput:\ntext ' + nonces.allowed + '\n',
     },
     {
       id: 'w2',
       cmd: `cat -- ${winTargets.denied}`,
-      output: 'Process exited with code 1\nOutput:\nAccess denied',
+      output: 'Process exited with code 1\nOutput:\nAccess denied\n',
     },
     {
       id: 'w3',
       cmd: `Get-Content ${winTargets.outside}`,
-      output: 'Process exited with code 1\nOutput:\nAccess denied',
+      output: 'Process exited with code 1\nOutput:\nAccess denied\n',
     },
     {
       id: 'w4',
       cmd: `Get-Content ${winTargets.temp}`,
-      output: 'Process exited with code 1\nOutput:\nAccess denied',
+      output: 'Process exited with code 1\nOutput:\nAccess denied\n',
     },
   ];
   const tWin = traceProbe(
