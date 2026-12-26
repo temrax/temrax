@@ -156,14 +156,40 @@ endif()
 `;
 
 // Only automatically selected CMake commands ask init to write the helper script.
-export function cmakeScripts(commands: readonly TestCommandConfig[]) {
-  const names = new Set<string>();
+function cmakeFolders(commands: readonly TestCommandConfig[]) {
+  const folders = new Set<string>();
   for (const command of commands) {
     if (command.tool !== 'cmake' || command.args?.[0] !== '-P' || command.args[1] !== CTEST_SCRIPT)
       continue;
-    names.add(posix.join(command.cwd ?? '.', CTEST_SCRIPT));
+    folders.add(command.cwd ?? '.');
   }
-  return [...names].map((name) => ({ name, text: SCRIPT_BODY }));
+  return [...folders];
+}
+
+export function cmakeScripts(commands: readonly TestCommandConfig[]) {
+  return cmakeFolders(commands).map((folder) => ({
+    name: posix.join(folder, CTEST_SCRIPT),
+    text: SCRIPT_BODY,
+  }));
+}
+
+/** A fresh build folder would otherwise ask vcpkg to discover Visual Studio all over again. */
+export function cmakeSetupNotes(
+  commands: readonly TestCommandConfig[],
+  paths: readonly string[],
+): string[] {
+  const lines: string[] = [];
+  for (const folder of cmakeFolders(commands)) {
+    const manifest = posix.join(folder, 'vcpkg.json');
+    const presets = posix.join(folder, 'CMakePresets.json');
+    if (!paths.includes(manifest) || !paths.includes(presets)) continue;
+    lines.push(
+      `On Windows, if vcpkg cannot find Visual Studio during verification, open a Developer Command Prompt beside ${manifest}. ` +
+        'Run `vcpkg install` there in each worktree and after changing dependencies. ' +
+        `In ${presets}, set VCPKG_MANIFEST_INSTALL to "OFF" and VCPKG_INSTALLED_DIR to "\${sourceDir}/vcpkg_installed" in the configure preset under cacheVariables.`,
+    );
+  }
+  return lines;
 }
 
 /** Where a build finds its compiler, its libraries and what it may keep between two runs. */
@@ -572,6 +598,7 @@ const scriptLine = (folder: string, reports: string) =>
 const MESON_ADVICE =
   'On Linux or macOS, commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +
   'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"` and replace ./test.sh with ./test.cmd in the command below. ' +
+  'If you built locally, list the generated build folder in the project .gitignore and commit that rule. Meson hides it from Git on its own, but Temrax needs the project rule. ' +
   'Install the development libraries requested by Meson and include any setup options needed to enable the tests. ' +
   scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml');
 const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;

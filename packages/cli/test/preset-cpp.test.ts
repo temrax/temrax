@@ -12,6 +12,7 @@ import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
+import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { makeRepository } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -86,6 +87,52 @@ test('a CMake project is built in a new folder outside the checkout and then tes
   });
   for (const name of ['CC', 'CXX', 'CMAKE_BUILD_PARALLEL_LEVEL', 'VCPKG_ROOT', 'GNUMAKEFLAGS'])
     assert.ok(environment.includes(name), name);
+});
+
+test('a vcpkg manifest beside a CMake preset gets the Windows install steps in its own folder', () => {
+  const command = commandOf({
+    ...shop,
+    ...presetFile({
+      version: 3,
+      configurePresets: [
+        {
+          name: 'debug',
+          generator: 'Ninja',
+          cacheVariables: {
+            CMAKE_TOOLCHAIN_FILE: '$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake',
+          },
+        },
+      ],
+      testPresets: [{ name: 'debug', configurePreset: 'debug' }],
+    }),
+  });
+  for (const cwd of ['.', 'native shop']) {
+    const suite = { ...command, cwd };
+    const manifest = cwd === '.' ? 'vcpkg.json' : cwd + '/vcpkg.json';
+    const presets = cwd === '.' ? 'CMakePresets.json' : cwd + '/CMakePresets.json';
+    const note = javascriptExternalNote([suite, suite], [manifest, presets], () => null) ?? '';
+    assert.ok(note.includes(manifest), note);
+    assert.equal(note.match(/`vcpkg install`/gu)?.length, 1);
+    assert.match(note, /Visual Studio.*worktree.*dependenc/u);
+    assert.match(note, /VCPKG_MANIFEST_INSTALL.*OFF/u);
+    assert.ok(
+      note.includes('VCPKG_INSTALLED_DIR') && note.includes('${sourceDir}/vcpkg_installed'),
+    );
+    for (const paths of [[presets, 'other/vcpkg.json'], [manifest]]) {
+      assert.doesNotMatch(
+        javascriptExternalNote([suite], paths, () => null) ?? '',
+        /vcpkg install/u,
+      );
+    }
+    assert.doesNotMatch(
+      javascriptExternalNote(
+        [{ ...suite, args: ['--build', '.'] }],
+        [manifest, presets],
+        () => null,
+      ) ?? '',
+      /vcpkg install/u,
+    );
+  }
 });
 
 test('the only test preset gives the generator, the configuration, job limits and the choice of tests', () => {
@@ -880,6 +927,7 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
     );
     if (tool === 'Meson') {
       assert.match(refusal, /On Linux or macOS, commit an executable test\.sh/u);
+      assert.match(refusal, /build folder.*project.*\.gitignore.*Meson/u);
       assert.ok(
         refusal.includes(
           'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"`',
