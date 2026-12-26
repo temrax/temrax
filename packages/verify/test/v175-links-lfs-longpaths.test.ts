@@ -520,6 +520,26 @@ test('the setting for links comes from the system, then the user, then the repos
   );
   writeFileSync(own, unset);
   assert.equal(await workingTreeDifference(world.toy, head), null);
+  // What a caller hands over in the environment is not read, in neither direction.
+  const handOver = (value: string) => {
+    process.env.GIT_CONFIG_COUNT = '1';
+    process.env.GIT_CONFIG_KEY_0 = 'core.symlinks';
+    process.env.GIT_CONFIG_VALUE_0 = value;
+  };
+  t.after(() => {
+    for (const name of ['COUNT', 'KEY_0', 'VALUE_0']) delete process.env[`GIT_CONFIG_${name}`];
+  });
+  for (const [inUser, handed, expected] of [
+    ['true', 'false', 'dirty_tree'],
+    ['false', 'true', null],
+  ] as const) {
+    writeFileSync(user, text(inUser));
+    handOver(handed);
+    const ask = ['-C', world.toy.repository, 'config', '--type=bool', 'core.symlinks'];
+    assert.equal(spawnSync(world.toy.git, ask, { encoding: 'utf8' }).stdout.trim(), handed);
+    assert.equal(await workingTreeDifference(world.toy, head), expected, handed);
+  }
+  for (const name of ['COUNT', 'KEY_0', 'VALUE_0']) delete process.env[`GIT_CONFIG_${name}`];
   // The configuration of the worktree comes last.
   writeFileSync(own, unset + text('false'));
   world.toy.run('config', '--worktree', 'core.symlinks', 'true');
@@ -856,7 +876,8 @@ test('Temrax scratch worktrees handle paths beyond 260 chars without touching re
 // --- Point 6: Bounded concurrency invariants + W2/W3 walk & pending call counts ---
 
 test('runBounded enforces concurrency limit deterministically and drains cleanly on error', async () => {
-  for (const [n, limit] of [...[0, 1, 3, 4, 5, 9].map((n) => [n, 4] as const), [10, 3] as const]) {
+  const sizes = [0, 1, 3, 4, 5, 9].map((n) => [n, 4] as const);
+  for (const [n, limit] of [...sizes, [10, 3], [5, 2], [4, 1]] as const) {
     const items = Array.from({ length: n }, (_, i) => i);
     const pending: { index: number; resolve: () => void }[] = [];
     const output: (number | undefined)[] = new Array(n);

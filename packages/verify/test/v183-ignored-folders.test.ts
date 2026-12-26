@@ -280,6 +280,55 @@ test('a rule that no commit holds covers no parent, though it names the folder i
   assert.deepEqual(await untrackedAdditions(back.toy, back.head), ['.husky/']);
 });
 
+test('a tracked rule file with another spelling frees no folder', async (t) => {
+  // Where the file system opens it as `.gitignore`, Git reads its rules. No commit holds that name.
+  for (const [name, difference] of [
+    ['.gitignore', null],
+    ['.GITIGNORE', 'dirty_tree'],
+  ] as const) {
+    const { toy } = await toyWorld(t);
+    toy.write({ [`toy/${name}`]: '*.pyc\n' });
+    toy.run('add', '--', `toy/${name}`);
+    toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy rules');
+    const head = toy.run('rev-parse', 'HEAD');
+    assert.equal(await workingTreeDifference(toy, head), null, name);
+    toy.write({ 'toy/cache/a.pyc': 'x' });
+    assert.equal(await workingTreeDifference(toy, head), difference, name);
+  }
+});
+
+test('folders without a file count up to the depth that Git can answer for', async (t) => {
+  const { toy, head } = await toyWorld(t);
+  mkdirSync(join(toy.repository, 'deep', ...new Array<string>(22).fill('d')), { recursive: true });
+  assert.deepEqual(await untrackedAdditions(toy, head), []);
+  assert.equal(await workingTreeDifference(toy, head), null);
+  mkdirSync(join(toy.repository, 'deep', ...new Array<string>(23).fill('d')));
+  assert.deepEqual(await untrackedAdditions(toy, head), ['deep/']);
+  assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
+});
+
+test('a tracked file or folder that nobody can read never counts as clean, nor does a line break in a name', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0)
+    return t.skip('here every file can be read, or no name holds a line break');
+  const { toy, head } = await toyWorld(t);
+  for (const path of ['toy/src/alpha.ts', 'toy/src', 'toy']) {
+    const place = join(toy.repository, path);
+    const mode = lstatSync(place).mode;
+    chmodSync(place, 0o000);
+    try {
+      const answer = await workingTreeDifference(toy, head).catch(() => 'an error');
+      assert.ok(answer === 'an error' || answer === 'dirty_tree', `${path}: ${answer}`);
+    } finally {
+      chmodSync(place, mode);
+    }
+    assert.equal(await workingTreeDifference(toy, head), null, path);
+  }
+  toy.write({ 'toy/one\ntwo.txt': 'x\n' });
+  toy.run('add', '--all', 'toy');
+  toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy line break');
+  assert.equal(await workingTreeDifference(toy, toy.run('rev-parse', 'HEAD')), 'dirty_tree');
+});
+
 test('a rule covers the parent only for the commits that hold it', async (t) => {
   const { toy, head } = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\n' },
