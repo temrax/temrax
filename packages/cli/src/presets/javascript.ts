@@ -434,6 +434,51 @@ function vitestProjectArgs(args: readonly string[]): string[] {
   return projects;
 }
 
+const SUITE_FILTER =
+  /^--(?:grep(?:-invert)?|test-(?:name|skip)-pattern|testPathIgnorePatterns|dir)$/u;
+
+function suiteFlag(flag: string): string {
+  if (flag === '-g') return '--grep';
+  if (flag === '--test-path-ignore-patterns') return '--testPathIgnorePatterns';
+  return flag.startsWith('--test') ? flag.replaceAll('_', '-') : flag;
+}
+
+function hasSuiteFilter(args: readonly string[]): boolean {
+  return args.some((arg) => SUITE_FILTER.test(suiteFlag(splitFlag(arg)[0])));
+}
+
+// Keep unknown options and repeated filters in order. Only execution flags can be ignored.
+function testSelection({ runner, args = [] }: PlannedTarget): string {
+  const selection: string[] = [];
+  for (const [index, arg] of args.entries()) {
+    if (arg === '--') {
+      selection.push(...args.slice(index));
+      break;
+    }
+    if (runner === 'jest' && /^(?:--ci|--runInBand|-i|--coverage(?:=true)?)$/u.test(arg)) continue;
+    if (runner === 'vitest' && /^(?:--run|--watch=false|--coverage(?:=true)?)$/u.test(arg))
+      continue;
+    const [name, value] = splitFlag(arg);
+    const flag = suiteFlag(name);
+    if (SUITE_FILTER.test(flag) || /^--(?:projects?|selectProjects)$/u.test(flag)) {
+      selection.push(flag);
+      if (value !== undefined) selection.push(value);
+    } else {
+      selection.push(arg);
+    }
+  }
+  return selection.join('\0');
+}
+
+function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): boolean {
+  return (
+    existing.runner === target.runner &&
+    existing.scope === target.scope &&
+    !existing.projects &&
+    testSelection(existing) === testSelection(target)
+  );
+}
+
 function isTargetCovered(
   planned: readonly PlannedTarget[],
   allCoveredBy: ReadonlySet<TestRunner>,
@@ -483,6 +528,8 @@ function isTargetCovered(
     ),
   );
   const projects = runner === 'vitest' ? vitestProjectArgs(args) : [];
+  const target = { runner, scope, args };
+  const filtered = hasSuiteFilter(args);
   return planned.some((existing) => {
     if (existing.runner !== runner) return false;
     if (existing.scope !== scope && !(scope !== '.' && allCoveredBy.has(runner))) return false;
@@ -490,6 +537,10 @@ function isTargetCovered(
     if (runner === 'mocha') {
       return mochaCovers(existingArgs, existing.config, args);
     }
+    if (filtered || hasSuiteFilter(existingArgs)) {
+      return sameTestSelection(existing, target);
+    }
+    if (coverage && !sameTestSelection(existing, target)) return false;
     if (runner === 'vitest' && projects.length > 0) {
       const existingProjects = vitestProjectArgs(existingArgs);
       if (existingProjects.length > 0) {
@@ -875,7 +926,8 @@ function scanExtraScripts(
             if (syntheticIndex >= 0) {
               const targetRestricts =
                 target.runner !== 'mocha' &&
-                (hasRunnerPositionals(target.args ?? []) ||
+                (hasSuiteFilter(target.args ?? []) ||
+                  hasRunnerPositionals(target.args ?? []) ||
                   Boolean(configArgFrom(target.args ?? [])) ||
                   (target.args ?? []).some((arg) =>
                     /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
@@ -917,12 +969,7 @@ function scanExtraScripts(
             break;
           }
           const upgradeIndex = target.coverage
-            ? planned.findIndex(
-                (entry) =>
-                  entry.scope === target.scope &&
-                  entry.runner === target.runner &&
-                  configArgFrom(entry.args ?? []) === configArgFrom(target.args ?? []),
-              )
+            ? planned.findIndex((entry) => sameTestSelection(entry, target))
             : -1;
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
