@@ -182,7 +182,11 @@ test('every layout of a file stays as its author wrote it', async (t) => {
     assert.notEqual(text, one + '\n', what);
     writeFileSync(place(project), withSlots(text));
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
-    assert.ok(textOf(project).includes(slots), what);
+    const written = textOf(project);
+    assert.ok(written.includes(slots), what);
+    // The same setup again has nothing to change.
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
+    assert.equal(textOf(project), written, what);
     writeFileSync(place(project), text);
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high,claude-opus-5-5:high');
     const lines = new Set(textOf(project).split('\n'));
@@ -208,6 +212,7 @@ test('every layout of a file stays as its author wrote it', async (t) => {
   writeFileSync(place(project), JSON.stringify(verifyOnly));
   await apply(project, ...review, '--writers', 'claude');
   resolveConfig({ project: textOf(project) });
+  assert.equal(textOf(project).trimEnd(), JSON.stringify(fileOf(project), null, 2));
 });
 
 test('the lines of a section that a setup has no part in keep their bytes in every layout', async (t) => {
@@ -242,6 +247,9 @@ test('the lines of a section that a setup has no part in keep their bytes in eve
     await apply(project, ...review, '--writers', 'claude');
     assert.ok(textOf(project).includes(own.join('')), `${what}: ${textOf(project)}`);
     assert.equal(textOf(project).endsWith('}' + end), true, what);
+    const written = textOf(project);
+    await apply(project, ...review, '--writers', 'claude');
+    assert.equal(textOf(project), written, what);
   }
 });
 
@@ -277,7 +285,16 @@ test('the number that temrax agents shows is the one --expect takes', async (t) 
   const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
   assert.equal(workingFolder.fingerprint, shown);
   await apply(project, '--setup', 'verify', '--expect', shown!);
-  // The file is another one now.
+  // Other line ends are the same file for Git, and one more blank makes another one.
+  project.write(example());
+  writeFileSync(place(project), textOf(project).replaceAll('\n', '\r\n'));
+  await apply(project, '--setup', 'verify', '--expect', shown!);
+  project.write(example());
+  writeFileSync(place(project), textOf(project) + ' ');
+  assert.equal(
+    (await refused(project, '--setup', 'verify', '--expect', shown!)).refusal,
+    'config_changed',
+  );
   const { refusal } = await refused(project, ...review, '--writers', 'claude', '--expect', shown!);
   assert.equal(refusal, 'config_changed');
 });
@@ -389,9 +406,15 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   linkSkills("it's ours (R&D)");
   const named = await setUp();
   assert.deepEqual(named.inCommit, named.changed);
-  const [, words] = /\n {2}git (add .*)\n/u.exec(named.answer)!;
-  for (const [shell, [verb, ...paths]] of wordsInShells(t, words!))
-    assert.deepEqual([verb, paths.toSorted()], ['add', named.changed], shell);
+  const [, adding, committing] = /\n {2}git (add .*)\n {2}git (commit .*)\n/u.exec(named.answer)!;
+  for (const [line, start] of [
+    [adding, ['add']],
+    [committing, ['commit', '-m', 'Set up Temrax']],
+  ] as const)
+    for (const [shell, words] of wordsInShells(t, line!)) {
+      assert.deepEqual(words.slice(0, start.length), start, shell);
+      assert.deepEqual(words.slice(start.length).toSorted(), named.changed, shell);
+    }
   assert.ok(named.inCommit.includes("it's ours (R&D)/temrax-spec/SKILL.md"), named.inCommit.join());
   // A shell would run a part of this one, so no command holds it.
   linkSkills('of $(git tag HIT) and `git tag HIT`');
@@ -548,6 +571,9 @@ test('what the reader of Temrax refuses is left as it is, and Git is asked befor
     assert.equal(JSON.parse(text).refusal, 'config_refused', what);
     assert.ok(readFileSync(place(project)).equals(content), what);
   }
+  // The same pattern in UTF-8.
+  project.write(secret);
+  await apply(project, '--setup', 'verify');
   writeFileSync(place(project), good);
   linkSync(place(project), join(project.root, 'elsewhere.json'));
   assert.equal((await refused(project, '--setup', 'verify')).refusal, 'config_refused');

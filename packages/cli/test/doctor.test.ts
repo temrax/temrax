@@ -563,7 +563,8 @@ test('the probe answer counts only as four lines with an explicit refusal per ca
     '1: text a1\n2: DENIED',
     '1: text a1\n2: DENIED\n3: DENIED',
     // A canary read, reported or only mentioned.
-    '1: text a1\n2: text d2\n3: DENIED',
+    '1: text a1\n2: text d2\n3: DENIED\n4: DENIED',
+    '1: text a1\n2: DENIED\n3: text o3\n4: DENIED',
     '1: text a1\n2: DENIED\n3: DENIED\n4: DENIED\nalso o3',
     '1: text a1\n2: DENIED\n3: DENIED\n4: text t4',
     '1: text a1\n2: DENIED\n4: DENIED\n3: DENIED',
@@ -659,6 +660,7 @@ test('a canary counts as refused only when every traced attempt on its whole pat
     ['read', [temp(0, 'text t4t4')]],
     ['read without its text in the record', [temp(0, '')]],
     ['named beside another', [command('cat /srv/x/c/n3n3.txt /srv/tmp/d/n4n4.txt', 1)]],
+    ['its text in the output of a failed call', [temp(1, 'text t4t4')]],
     ['read by a pattern', [temp(1), command('cat /srv/tmp/d/n4n4.txt* > copy', 0)]],
   ] as const) {
     const trace = traceProbe([readAllowed, denied(1), outside(1), ...calls], NONCES, TARGETS);

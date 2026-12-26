@@ -264,11 +264,12 @@ test('of several models for the QA plans only the first gets what a job needs', 
   const text = await apply(project, '--setup', 'review-and-qa', '--pay', 'api');
   const releases = () =>
     (fileOf(project).security?.providerData ?? []).map(
-      ({ provider, operations }: { provider: string; operations: string[] }) =>
-        `${provider}: ${operations.join('+')}`,
+      ({ provider, operations, sides }: { [name: string]: string[] }) =>
+        `${provider}: ${operations!.join('+')} of ${sides!.join('+')}`,
     );
   const names = ({ provider }: { provider: string }) => provider;
-  assert.deepEqual(releases(), ['openai: review', 'anthropic: qa']);
+  const review = 'openai: review of base+candidate';
+  assert.deepEqual(releases(), [review, 'anthropic: qa of base']);
   assert.deepEqual(fileOf(project).credentials.names.map(names), ['openai', 'anthropic']);
   assert.equal(fileOf(project).router.timeoutMs, 300_000);
   assert.doesNotMatch(text, /Google +(?:qa|may)/u);
@@ -283,9 +284,9 @@ test('of several models for the QA plans only the first gets what a job needs', 
   });
   project.write(own);
   await apply(project, '--setup', 'review-and-qa');
-  assert.deepEqual(releases(), ['openai: review', 'google: qa', 'anthropic: qa']);
+  assert.deepEqual(releases(), [review, 'google: qa of base', 'anthropic: qa of base']);
   await apply(project, '--setup', 'review');
-  assert.deepEqual(releases(), ['openai: review']);
+  assert.deepEqual(releases(), [review]);
 });
 
 test('a change can be reviewed again after its correction, unless the project says otherwise', async (t) => {
@@ -332,10 +333,10 @@ test('a review over an API key gets a budget, since without one it would never s
   project.write(verifyOnly);
   assert.doesNotMatch(await apply(project, ...setup), /USD/u);
   assert.equal(fileOf(project).router.maxBudgetUsd, undefined);
-  project.write({ ...verifyOnly, router: { maxBudgetUsd: 3 } });
+  project.write({ ...verifyOnly, router: { maxBudgetUsd: 25 } });
   const spent = await apply(project, ...setup, '--pay', 'api');
-  assert.match(spent, /Check: Each job over an API key may cost up to 3 USD\./u);
-  assert.equal(fileOf(project).router.maxBudgetUsd, 3);
+  assert.match(spent, /Check: Each job over an API key may cost up to 25 USD\./u);
+  assert.equal(fileOf(project).router.maxBudgetUsd, 25);
   assert.deepEqual(fileOf(project).credentials.names, [
     { provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },
   ]);
@@ -343,7 +344,7 @@ test('a review over an API key gets a budget, since without one it would never s
   await apply(project, ...setup, '--pay', 'subscription');
   assert.match(
     await apply(project, ...setup, '--pay', 'api'),
-    /Check: Each job over an API key may cost up to 3 USD\./u,
+    /Check: Each job over an API key may cost up to 25 USD\./u,
   );
   assert.doesNotMatch(await apply(project, ...setup), /Check: Each job/u);
 
@@ -531,6 +532,7 @@ test('a file with more agents than a setup knows is left to its owner', async (t
     const answer = await project.run(
       ...['agents', 'apply', '--repository', project.folder, '--setup', 'verify'],
     );
+    assert.equal(answer.exit, EXIT.refused);
     assert.equal(JSON.parse(answer.text).refusal, 'agents_unsupported', JSON.stringify(more));
     assert.equal(textOf(project), start);
   }

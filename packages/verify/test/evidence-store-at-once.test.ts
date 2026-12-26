@@ -1,7 +1,7 @@
 // The local evidence store when another run puts an entry at the same moment. Windows refuses to rename
 // onto an entry that the other one is just writing; equal bytes are then no failure, all else is one.
 import assert from 'node:assert/strict';
-import fs, { lstatSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -61,20 +61,28 @@ test('after a refused rename an entry with other bytes stays a refusal and as it
 });
 
 test('after a refused rename a link is no entry, whatever it leads to', async (t) => {
-  for (const target of [bytes, 'forged report\n']) {
-    const put = await putBeside(t, bytes, (entry) => {
-      const outside = temporaryFolder(t, 'outside');
-      writeFileSync(join(outside, 'file'), target);
-      try {
-        symlinkSync(join(outside, 'file'), entry, 'file');
-      } catch (error) {
-        // Without a right of its own a user of Windows makes links to folders only.
-        if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
-        symlinkSync(outside, entry, 'junction');
-      }
+  for (const [name, target] of [
+    ['to a file with these bytes', bytes],
+    ['to a file with other bytes', 'forged report\n'],
+    ['to a folder', null],
+  ] as const)
+    await t.test(name, async (t) => {
+      let link: string | undefined;
+      const put = await putBeside(t, bytes, (entry) => {
+        const outside = temporaryFolder(t, 'outside');
+        if (target !== null) writeFileSync(join(outside, 'file'), target);
+        try {
+          if (target === null) symlinkSync(outside, entry, 'junction');
+          else symlinkSync(join(outside, 'file'), entry, 'file');
+          link = readlinkSync(entry);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        }
+      });
+      // Without a right of its own a user of Windows makes links to folders only.
+      if (link === undefined && target !== null) return t.skip('no right to make a link to a file');
+      assert.equal(put.answer, put.refusal);
+      assert.deepEqual(put.left, [put.digest]);
+      assert.equal(readlinkSync(put.entry), link);
     });
-    assert.equal(put.answer, put.refusal);
-    assert.deepEqual(put.left, [put.digest]);
-    assert.ok(lstatSync(put.entry).isSymbolicLink());
-  }
 });

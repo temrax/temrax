@@ -1,9 +1,10 @@
 // `temrax agents`: the reviewer it shows is the one `review run` chooses, it stops only for what
 // would block every review, and it neither writes nor shows a key.
 import assert from 'node:assert/strict';
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import childProcess, { execFileSync, type ChildProcess } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
 import { test } from 'node:test';
@@ -457,6 +458,19 @@ test('the table shows each client beside Temrax, and a file without such agents 
     /\n {2}Cross-model review\n {2}Work written by +Reviewed by +If unavailable\n/u,
   );
   assert.match(text, /\n {2}architect +claude-fable-5-2:high \(\+1\) +- +gemini-4-neon:high +-\n/u);
+  // The rows and the answer for programs stand in the order of the work.
+  const order = describe(file).matrix.map(({ agent }) => agent);
+  const rows = order.map((agent) => text.indexOf(`\n  ${agent} `));
+  assert.ok(rows[0]! > 0);
+  assert.deepEqual(
+    rows,
+    rows.toSorted((one, other) => one - other),
+  );
+  const inJson = JSON.parse((await project.show({}, '--json')).text).workingFolder;
+  assert.deepEqual(
+    inJson.matrix.matrix.map(({ agent }: { agent: string }) => agent),
+    order,
+  );
   assert.match(text, /\n {2}helper +model of the caller \(\+1\) +- +- +-\n/u);
   assert.match(text, /\n {2}review +- +- +- +gpt-6\.1-sol:xhigh \(\+1\)\n/u);
   assert.match(text, /Temrax neither starts nor checks it\./u);
@@ -608,6 +622,15 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     void children.push((event as { process: ChildProcess }).process);
   starts.subscribe(capture);
   t.after(() => starts.unsubscribe(capture));
+  // That channel does not see a start that waits for its end.
+  const waiting = (['spawnSync', 'execFileSync', 'execSync'] as const).map((name) =>
+    t.mock.method(childProcess, name),
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
   for (const options of [[], ['--all'], ['--json']]) {
     const { text } = await project.show(
       { PATH, TEMRAX_EXAMPLE_ONE: 'invented-shell-value-never-real' },
@@ -616,7 +639,14 @@ test('no value of a key and nothing from the key file is shown, and nothing is w
     assert.doesNotMatch(text, /never-real/u);
     assert.match(text, /TEMRAX_EXAMPLE_ONE/u);
   }
-  const programs = new Set(children.map(({ spawnfile }) => basename(spawnfile).toLowerCase()));
+  const started = waiting.flatMap(({ mock }) =>
+    mock.calls.map((call) => String(call.arguments[0])),
+  );
+  const programs = new Set(
+    [...children.map(({ spawnfile }) => spawnfile), ...started].map((program) =>
+      basename(program).toLowerCase(),
+    ),
+  );
   assert.deepEqual([...programs], [basename(gitPath()).toLowerCase()]);
   const { computer } = JSON.parse(project.lines.at(-1)!) as AgentsReport;
   assert.deepEqual(computer.keys, { TEMRAX_EXAMPLE_ONE: 'set', TEMRAX_EXAMPLE_TWO: 'unknown' });

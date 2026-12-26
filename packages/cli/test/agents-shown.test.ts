@@ -266,6 +266,15 @@ test('the text says STOPS for what ends every review, and Check for what another
   assert.match(checked.text, /\n {2}Check: .* \(unsupported_profile\)\n {4}Next: /u);
   assert.doesNotMatch(checked.text, /STOPS|delivery_mode/u);
 
+  // Nobody reviews the work of a second writer, and that of the first one still has its reviewer.
+  const second = example();
+  second.models.push({ ...second.models[0], id: 'codex-author' });
+  project.write(second);
+  const served = await project.show();
+  assert.equal(served.exit, EXIT.passed);
+  assert.match(served.text, /\n {2}Check: .* \(no_eligible_profile\)\n {4}Next: /u);
+  assert.doesNotMatch(served.text, /STOPS/u);
+
   // No agent can write a QA plan.
   file.models[0].effort = 'high';
   file.schemaVersion = 8;

@@ -333,6 +333,7 @@ test('the whole example of the order chooses the reviewers it names', () => {
     [alpha1, ['p-b2', 'p-g1'], ['gamma', 'gamma-1'], ['p-a1', 'p-b2', 'p-b3']],
     [beta1, ['p-a1', 'p-g1'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
     [author('beta', 'beta-2'), ['p-a1', 'p-a2', 'p-g1'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
+    [beta1, ['p-a1', 'p-g1'], ['alpha', 'alpha-2'], ['p-b2', 'p-a1', 'p-b3']],
     [gamma1, ['p-a1', 'p-a2'], ['alpha', 'alpha-2'], ['p-b2', 'p-a1', 'p-b3']],
     [gamma1, ['p-a1', 'p-a2'], ['alpha', 'alpha-1'], ['p-b2', 'p-b3']],
   ] as const) {
