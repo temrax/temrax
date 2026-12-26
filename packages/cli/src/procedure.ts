@@ -166,6 +166,10 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
     'Open a PR, draft where available, from an empty commit, package ID first.',
   ],
   [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
+  [
+    'State who needs the change and how to tell it works.',
+    'Identify users and acceptance criteria.',
+  ],
   ['the matching valid case', 'its valid counterpart'],
   ['Run the affected\ntests.', 'Run affected\ntests.'],
   ['from a different family than the authors', 'from another family than the authors'],
