@@ -1,0 +1,283 @@
+// Folders that a tool fills anew and hides with a `.gitignore` of its own, such as `.husky/_/` after `npm install`.
+// `git status` does not show them, but a verification does, since only a rule of the project counts there.
+// So `temrax init` adds the missing lines to the `.gitignore` of the project.
+import {
+  accessSync,
+  appendFileSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  type Stats,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, posix } from 'node:path';
+import { commandWords } from './commands/command-line.ts';
+import type { Host } from './host.ts';
+import { runGit } from './init-advice.ts';
+import { existingLineEnding, type LineEnding } from './init-style.ts';
+import { declaredFolders, TOOL_FOLDERS } from './python-tools.ts';
+
+type Read = (path: string) => string | null;
+
+/** Copies, samples and test data say nothing about the project itself. */
+const FOREIGN =
+  /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|templates?)\//u;
+
+/** What may stand before the program in a script. */
+const LAUNCHER = /^(?:npx|pnpx|bunx|npm|pnpm|yarn|bun|exec|dlx|x|cross-env|--?[\w-]*|\w+=.*)$/u;
+
+/** The folders for which a script of the package in `from` starts Husky. */
+function huskyCalls(script: string, from: string): readonly string[] {
+  const folders: string[] = [];
+  let at = from;
+  // The single commands. Where a message goes does not matter.
+  const parts = script
+    .replace(/\s\d?>{1,2}\s*(?:&\d|[^\s;&|]+)/gu, '')
+    .match(/(?:"[^"]*"|'[^']*'|[^"';&|\r\n])+/gu);
+  for (const part of parts ?? []) {
+    const words = commandWords(part.trim().replace(/^\(\s*|\s*\)$/gu, ''));
+    // Only a shell knows what a variable holds.
+    if (words === null) continue;
+    if (words[0] === 'cd') at = posix.join(at, words[1] ?? '');
+    const program = words.findIndex((word) => !LAUNCHER.test(word));
+    // Husky does nothing where `.git` is not.
+    if (at !== '.' || posix.basename(words[program] ?? '') !== 'husky') continue;
+    const given = words.slice(program + 1).filter((word) => !word.startsWith('-'));
+    if (given[0] === 'install') given.shift();
+    else if (/^(?:uninstall|init|add|set)$/u.test(given[0] ?? '')) continue;
+    folders.push(posix.join(given[0] ?? '.husky', '.').replace(/\/$/u, ''));
+  }
+  return folders;
+}
+
+/** The hook folders of Husky in this repository, also before anything is installed. */
+function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
+  const folders = new Set<string>();
+  let installed = false;
+  for (const path of paths) {
+    if (posix.basename(path) !== 'package.json') continue;
+    let manifest: { scripts?: unknown; dependencies?: unknown; devDependencies?: unknown } | null;
+    try {
+      manifest = JSON.parse(read(path) ?? 'null');
+    } catch {
+      continue;
+    }
+    if (typeof manifest !== 'object' || manifest === null) continue;
+    installed ||= [manifest.dependencies, manifest.devDependencies].some(
+      (list) => typeof list === 'object' && list !== null && 'husky' in list,
+    );
+    for (const script of Object.values(manifest.scripts ?? {}))
+      if (typeof script === 'string')
+        for (const folder of huskyCalls(script, posix.dirname(path))) folders.add(folder);
+  }
+  // Something else may start Husky, but its hooks are committed.
+  if (installed && folders.size === 0)
+    for (const path of paths) {
+      const folder = posix.dirname(path);
+      if (posix.basename(folder) === '.husky') folders.add(folder);
+    }
+  return [...folders].filter((folder) => !isAbsolute(folder) && !/^\.{1,2}(?:\/|$)/u.test(folder));
+}
+
+/** A path as a line of the `.gitignore` in the root. */
+const lineOf = (folder: string) =>
+  folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
+
+const GITIGNORE = '.gitignore';
+/** As a verification lists what lies beside the commit. */
+const BESIDE = [
+  'ls-files',
+  '-z',
+  '--others',
+  '--directory',
+  `--exclude-per-directory=${GITIGNORE}`,
+];
+
+/** Each folder that a tool of the project fills, there already or still to come, with its line. */
+function foldersOf(host: Host, root: string, paths: readonly string[], read: Read) {
+  const own = paths.filter((path) => !FOREIGN.test(path));
+  const lines = new Map<string, string>();
+  for (const hooks of huskyFolders(own, read)) lines.set(`${hooks}/_`, lineOf(`${hooks}/_`));
+  // A cache can lie in any folder of the project, so its line names no place.
+  for (const path of own)
+    for (const folder of declaredFolders(path, read))
+      lines.set(posix.join(posix.dirname(path), folder), lineOf(folder));
+  for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
+    const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
+    const name = posix.basename(folder);
+    if (TOOL_FOLDERS.includes(name)) lines.set(folder, lineOf(name));
+    else if (name === '_' && isFile(join(root, folder, 'husky.sh')))
+      lines.set(folder, lineOf(folder));
+  }
+  return lines;
+}
+
+const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+
+/** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
+function lay(root: string, trial: string, folders: Iterable<string>): void {
+  for (const folder of folders) {
+    mkdirSync(join(trial, folder), { recursive: true });
+    writeFileSync(join(trial, folder, GITIGNORE), '*\n');
+    for (let at = folder; at !== '.';) {
+      at = posix.dirname(at);
+      const [from, to] = [join(root, at, GITIGNORE), join(trial, at, GITIGNORE)];
+      // Written anew, since a copy would take the rights of the file along.
+      if (isFile(from) && !isFile(to)) writeFileSync(to, readFileSync(from));
+    }
+  }
+}
+
+export interface ToolFolders {
+  /** The lines that the `.gitignore` in the root lacks. */
+  readonly lines: readonly string[];
+  /** Where a verification stops also with these lines, and why. */
+  readonly open: readonly { readonly folder: string; readonly reason: string }[];
+}
+
+/**
+ * The lines for the folders of the project's tools. Git judges them itself, in a folder of our own with the index of the
+ * project: its rules are too many to reckon here, and a tool may not have run yet.
+ */
+export function toolFolders(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+): ToolFolders {
+  const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
+  const lineAt = gitDir === undefined ? new Map() : foldersOf(host, root, paths, read);
+  if (lineAt.size === 0) return { lines: [], open: [] };
+  const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  try {
+    lay(root, trial, lineAt.keys());
+    const git = (...args: string[]) =>
+      runGit(host, trial, [
+        ...['-c', 'core.longpaths=true', '-c', 'core.quotePath=false'],
+        ...[`--git-dir=${gitDir}`, `--work-tree=${trial}`],
+        ...args,
+      ]) ?? '';
+    /** The rule of the project for the folder itself. */
+    const ruleOf = (folder: string) => {
+      const said = /^(.+?):\d+:(.*)\t/u.exec(
+        git('check-ignore', '--verbose', '--non-matching', '--', folder),
+      );
+      const [, source, pattern] = said ?? [];
+      return source === undefined || isAbsolute(source) || posix.basename(source) !== GITIGNORE
+        ? null
+        : { source, again: pattern!.startsWith('!') };
+    };
+    /** At which entry a verification stops because of each folder. */
+    const stops = () => {
+      const entries = git(...BESIDE)
+        .split('\0')
+        .filter((entry) => entry.endsWith('/'));
+      return new Map(
+        [...lineAt.keys()].flatMap((folder) => {
+          const entry = entries.find((one) => `${folder}/`.startsWith(one));
+          return entry === undefined ? [] : [[folder, entry] as const];
+        }),
+      );
+    };
+    /** Git may list a folder above, which holds nothing tracked. The line then helps as soon as it does. */
+    const lacking = (at: ReadonlyMap<string, string>) =>
+      [...at].flatMap(([folder, entry]) => {
+        const rule = entry === `${folder}/` ? null : ruleOf(folder);
+        return rule !== null && !rule.again ? [] : [folder];
+      });
+    const before = lacking(stops());
+    // A line that would cover a tracked file is the project's own decision.
+    const wanted = [...new Set(before.map((folder) => lineAt.get(folder)!))].filter(
+      (line) =>
+        runGit(host, root, ['ls-files', '--cached', '--ignored', `--exclude=${line}`]) === '',
+    );
+    const rules = join(trial, GITIGNORE);
+    if (wanted.length > 0) appendFileSync(rules, `\n${wanted.join('\n')}\n`);
+    const after = stops();
+    const left = new Set(lacking(after));
+    const helped = before
+      .filter((folder) => !left.has(folder))
+      .map((folder) => lineAt.get(folder)!);
+    return {
+      lines: wanted.filter((line) => helped.includes(line)).sort(),
+      open: [...after].map(([folder, entry]) => {
+        if (entry !== `${folder}/`)
+          return {
+            folder: entry,
+            reason: 'nothing in it is committed yet, so Git lists it as a whole',
+          };
+        const rule = ruleOf(folder);
+        return {
+          folder: entry,
+          reason: rule?.again
+            ? `a rule in ${rule.source} takes it back in`
+            : 'the project tracks a file that the line would cover',
+        };
+      }),
+    };
+  } finally {
+    rmSync(trial, { recursive: true, force: true });
+  }
+}
+
+export interface IgnoreChange {
+  readonly name: string;
+  readonly file: string;
+  readonly previous: string | undefined;
+  readonly stat: Stats | undefined;
+  readonly write: string;
+  readonly whole: false;
+}
+
+/** The change that appends the lines, or the reason why somebody has to add them by hand. */
+export function ignoreChange(
+  root: string,
+  lines: readonly string[],
+  eol: LineEnding,
+  uncommitted: boolean,
+): IgnoreChange | string {
+  const file = join(root, GITIGNORE);
+  const stat = lstatSync(file, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) return 'it is a link, and Git reads no rules through one';
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) return 'it is no ordinary file';
+  if (uncommitted) return 'it has uncommitted changes';
+  let previous: string | undefined;
+  if (stat) {
+    try {
+      accessSync(file, constants.R_OK | constants.W_OK);
+      previous = readFileSync(file, 'utf8');
+    } catch {
+      return 'it cannot be written';
+    }
+    // An older PowerShell writes UTF-16, which Git does not read.
+    if (previous.includes('\0')) return 'Git cannot read its encoding';
+  }
+  const end = existingLineEnding(previous ?? '', eol);
+  const gap = previous === undefined || previous === '' || previous.endsWith('\n') ? '' : end;
+  const write = gap + lines.map((line) => line + end).join('');
+  return { name: GITIGNORE, file, previous, stat, write, whole: false };
+}
+
+/** What setup says about them. `reason` is there when it has not written the lines. */
+export function toolNotes({ lines, open }: ToolFolders, reason: string | null): readonly string[] {
+  const named = lines.join(', ');
+  const why =
+    'A tool fills such a folder anew and hides it from git status, but a verification counts only what a .gitignore of the project ignores.';
+  return [
+    ...(lines.length === 0
+      ? []
+      : reason === null
+        ? [`Temrax added to ${GITIGNORE}: ${named}. ${why}`]
+        : [
+            `Temrax left ${GITIGNORE} as it is, because ${reason}. Add there and commit: ${named}. ${why}`,
+          ]),
+    ...open.map(
+      ({ folder, reason: because }) =>
+        `A verification stops at ${folder} once its tool has run: ${because}. Settle that before the first one.`,
+    ),
+  ];
+}

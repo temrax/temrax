@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { shellWord } from '../shell-word.ts';
 import { holdsTest, nightlyFeatureFile, packageTests, type PackageTests } from './rust-tests.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
@@ -15,16 +16,16 @@ interface ReportProfile {
 const ownProfile: ReportProfile = { name: 'ci', report: 'target/nextest/ci/junit.xml' };
 const junitTable = '[profile.ci.junit]';
 const junitPath = "path = 'junit.xml'";
-// A refusal is printed as JSON, which would escape double quotes.
+
 const usage =
   `To name the command yourself, commit ${profile} with the line ${junitTable} and below it ${junitPath}, then run ` +
-  `\`temrax init --test-command 'cargo nextest run --profile ci --workspace' --test-reports '${ownProfile.report}'\`. ` +
+  `\`temrax init --test-command "cargo nextest run --profile ci --workspace" --test-reports "${ownProfile.report}"\`. ` +
   'Add --test-folder for a workspace below the repository root.';
 const environment = ['CARGO_HOME', 'RUSTUP_HOME', 'APPDATA', 'INCLUDE', 'LIB', 'LIBPATH'];
 
 // Keep multiline values opaque. A description may contain convincing table
 // headers or assignments. Neither comments nor quoted examples open a block.
-function declarations(text: string): string[] | null {
+export function declarations(text: string): string[] | null {
   const lines: string[] = [];
   let delimiter = '';
   for (const line of text.split(/\r?\n/u)) {
@@ -563,7 +564,10 @@ function leftOutOf(
   { ignoredFiles, features }: PackageTests,
   { folder, manifest, prefix }: Readonly<Record<'folder' | 'manifest' | 'prefix', string>>,
 ): readonly NotRun[] {
-  const options = features.map((feature) => prefix + feature).join(',');
+  const names = features.map((feature) => prefix + feature);
+  const options = names.every((name) => /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.+/-]*$/u.test(name))
+    ? shellWord(names.join(','))
+    : null;
   const [first, ...others] = ignoredFiles;
   const more = others.length === 0 ? '' : `, as in ${others.length} more of its files`;
   return [
@@ -573,7 +577,9 @@ function leftOutOf(
           {
             folder,
             file: manifest,
-            reason: `has tests that wait for features which are off by default: ${features.join(', ')} (--features ${options} turns them on)`,
+            reason:
+              `has tests that wait for features which are off by default: ${features.join(', ')}` +
+              (options ? ` (--features ${options} turns them on)` : ''),
           },
         ]),
     ...(first === undefined
