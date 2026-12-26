@@ -403,6 +403,36 @@ test('a file whose name only looks like the ignore file may come where a rule of
   assert.equal(run.verdict, 'passed');
 });
 
+test('a step may write beside a folder that the commit ignores whole, whatever ignore file lies in that', async (t) => {
+  const output = 'vendor/result.txt';
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build' ? { ...group, steps: [buildStep({ outputs: [output] })] } : group,
+  );
+  // What the step writes beside its output, and whether that may stand.
+  for (const [more, expected] of [
+    [null, 'passed'],
+    ['vendor/bundle/deep/.gitignore', 'passed'],
+    ['vendor/.gitignore', 'tree_changed'],
+    ['vendor/other/.gitignore', 'tree_changed'],
+  ] as const) {
+    const world = await executionWorld(t, {
+      groups,
+      baseFiles: { '.gitignore': 'vendor/bundle/\n' },
+    });
+    const { toy } = world.world;
+    toy.write({ 'vendor/bundle/.gitignore': '*\n', 'vendor/bundle/a.rb': 'x\n' });
+    const build = ends(0, undefined, () =>
+      toy.write({ [output]: 'ok\n', ...(more === null ? {} : { [more]: '*\n' }) }),
+    );
+    const run = executed(await executePlan(world.input({ ...allGreen, build })));
+    if (expected === 'passed') assert.equal(run.verdict, 'passed', String(more));
+    else {
+      const step = result(run, world, 'build');
+      assert.ok(step.outcome === 'blocked' && step.reason === expected, String(more));
+    }
+  }
+});
+
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
   // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
   const ignoreFile = (root: string, folder: string, text: string) =>
@@ -450,6 +480,11 @@ test('what was there before the run may change as a cache does, and may hide not
       },
     ],
     ['it is written again as it was', 'passed', (root) => ignoreFile(root, 'toy', '.gitignore\n')],
+    [
+      'the one that no commit holds is taken away',
+      'tree_changed',
+      (root) => rmSync(join(root, 'toy/.gitignore')),
+    ],
   ];
   for (const [what, expected, change] of rows) {
     const world = await executionWorld(t, { baseFiles: { '.gitignore': '*.pyc\n' } });

@@ -3,13 +3,21 @@
 // outputs and a reused report; claim-3-inputs-2.test.ts holds the output that binds later steps, the
 // step body and the adapter version.
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan } from '../src/index.ts';
 import { ends, executionWorld } from './support/execution.ts';
 import { buildStep, toyGroups } from './support/world.ts';
-import { allGreen, executed, reasonOf, reusedOf, callsOf, withReuse } from './support/reuse.ts';
+import {
+  allGreen,
+  executed,
+  reasonOf,
+  readmit,
+  reusedOf,
+  callsOf,
+  withReuse,
+} from './support/reuse.ts';
 
 test("an ignored file that a step may read refuses the original; the step's own outputs do not", async (t) => {
   const groups = toyGroups().map((group) =>
@@ -52,6 +60,88 @@ test('an empty folder counts for the original: made with it, it does not stand f
   const without = await again(3);
   for (const member of ['build', 'alpha', 'beta'])
     assert.equal(reasonOf(without, world, member), 'inputs_changed', member);
+});
+
+test('an empty output folder counts for the reuse of the step that made it', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { ...group, steps: [buildStep({ outputs: ['toy/static/dist/'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const parent = join(world.world.toy.repository, 'toy', 'static');
+  const build = ends(0, undefined, () => mkdirSync(join(parent, 'dist'), { recursive: true }));
+  const again = async (number: number) => {
+    const run = executed(await executePlan(withReuse(world, { ...allGreen, build }, number)));
+    assert.equal(run.verdict, 'passed');
+    return run;
+  };
+  await again(1);
+  assert.ok(reusedOf(await again(2), world, 'build'));
+  // The output alone, then the folder above it, which nothing else would notice.
+  for (const [number, gone] of [
+    [3, join(parent, 'dist')],
+    [4, parent],
+  ] as const) {
+    rmSync(gone, { recursive: true });
+    assert.equal(reasonOf(await again(number), world, 'build'), 'outputs_changed', gone);
+    assert.equal(callsOf(world, 'build'), number - 1);
+  }
+});
+
+test('a tracked link and the file with its text are two inputs', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const world = await executionWorld(t);
+  const { toy } = world.world;
+  const link = join(toy.repository, 'toy', 'current');
+  // With this setting both forms are clean.
+  toy.run('config', 'core.symlinks', 'false');
+  symlinkSync('src/alpha.ts', link);
+  const plan = await readmit(world, {});
+  assert.match(toy.run('ls-tree', 'HEAD', 'toy/current'), /^120000 /u);
+  const again = async (number: number) => {
+    const run = executed(await executePlan(withReuse(world, allGreen, number, {}, plan)));
+    assert.equal(run.verdict, 'passed');
+    return run;
+  };
+  await again(1);
+  assert.ok(
+    (await again(2)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
+  );
+  unlinkSync(link);
+  writeFileSync(link, 'src/alpha.ts');
+  const text = await again(3);
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(text, world, member), 'inputs_changed', member);
+  assert.ok(
+    (await again(4)).obligations.every((entry) => entry.outcome === 'passed' && entry.reused),
+  );
+});
+
+test('a file whose name is no text ends the reuse, as an input and as an output', async (t) => {
+  if (process.platform !== 'linux') return t.skip('only Linux holds such a name');
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { ...group, steps: [buildStep({ outputs: ['toy-build-output/app/'] })] }
+      : group,
+  );
+  for (const [folder, reason] of [
+    ['toy-build-output/cache/', 'inputs_unbound'],
+    ['toy-build-output/app/', 'outputs_changed'],
+  ] as const) {
+    const world = await executionWorld(t, { groups });
+    const root = world.world.toy.repository;
+    const build = ends(0, undefined, () => {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(Buffer.concat([Buffer.from(join(root, folder)), Buffer.from([0xff])]), 'x');
+    });
+    for (const number of [1, 2]) {
+      const run = executed(await executePlan(withReuse(world, { ...allGreen, build }, number)));
+      assert.equal(run.verdict, 'passed', folder);
+      if (number === 2) assert.equal(reasonOf(run, world, 'build'), reason, folder);
+    }
+  }
 });
 
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {

@@ -451,8 +451,9 @@ only untracked files that `.gitignore` does not ignore are the outputs and repor
 already dispatched (empty folders are not counted); no untracked entry added since the start is an
 ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included), or a
 folder holding one that rules from outside it do not already ignore whole (only the ignore files the
-run started with may hide a file; a cache folder the tree ignores may keep its own ignore file); an
-untracked ignore file that was there at the start still has the bytes it had then (one inside a cache
+run started with may hide a file; a cache folder the tree ignores may keep its own ignore file, also
+when a step writes beside it); an
+untracked ignore file that was there at the start is still there with the bytes it had then (one inside a cache
 folder that the tree ignores whole may change; on Windows a file in a folder whose name ends in a dot is
 not seen here); and, before the start and each dispatch, the environment and the tools read
 again give the bound profile digest. Before a dispatch it runs once the slot hold is acquired, right
@@ -574,12 +575,14 @@ taken:
   and one byte anywhere in the tree refuses the original. A step without a declared scope binds the
   same;
 - the step's input scope, with every tracked file and link within it by path, mode and object;
+- every tracked link that lies in the checkout as a file with its text (`core.symlinks=false`), by its
+  path: it is clean, but a step reads something else there than through the link;
 - every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
   output or report, a stale report of an obligation that has not run yet), each by path with the
   SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's own
   outputs and report and an empty folder that only leads to them. A link
   among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
-  (`inputs_unbound`).
+  (`inputs_unbound`). So does a file whose name is no UTF-8, since two such names can read the same.
 
 The inputs are bound right before and right after the command (execution record version 2). A change
 that is undone while the command runs is not seen: protection against a concurrent process of the
@@ -605,8 +608,9 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
 6. its effective inputs, environment and tool are identical (`inputs_changed`);
 7. its head and base are ancestors of the current ones (`not_ancestor`);
 8. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
-   report's bytes): every file by its SHA-256 and every link by its target; a link among them that
-   leads out of the checkout refuses (`outputs_changed`);
+   report's bytes): every file by its SHA-256, every link by its target and every empty folder by its
+   path; a link among them that leads out of the checkout refuses, and so does a name that is no UTF-8
+   (`outputs_changed`);
 9. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
    without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
    or open start (`newer_failure`). Obligations overlap when they are the same, or test steps of the

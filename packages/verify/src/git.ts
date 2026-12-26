@@ -794,6 +794,8 @@ export interface CommitIndex {
    * nothing tracked as one entry ending in `/` (so an ignored dependency folder is one entry).
    */
   untrackedEntries(): Promise<readonly string[]>;
+  /** Whether a rule of the commit ignores every one of these untracked folders as a whole. */
+  ignoresFolders(folders: readonly string[]): Promise<boolean>;
   /** Removes the temporary folder; a later listing refuses. */
   close(): Promise<void>;
 }
@@ -826,6 +828,13 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
     )
       .split('\0')
       .filter((path) => path.length > 0);
+  const ignoredPaths = async (paths: readonly string[]): Promise<ReadonlySet<string>> => {
+    if (paths.length === 0) return new Set();
+    const index = await indexFile();
+    const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
+    const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
+    return ignoredByCommit(target, `${index}-empty`, committed, paths);
+  };
   let knownUnignoredFiles: readonly string[] = [];
   return {
     untrackedFiles: async (folders = false) => {
@@ -852,16 +861,15 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
       }
       if (contents.size === 0) return raw;
       const paths = [...contents.values()].flat();
-      let ignored: ReadonlySet<string> = new Set();
-      if (paths.length > 0) {
-        const index = await indexFile();
-        const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
-        const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
-        ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
-      }
+      const ignored = await ignoredPaths(paths);
       return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),
+    async ignoresFolders(folders) {
+      if (folders.some((path) => path.split('/').length > MAXIMUM_IGNORED_FOLDERS)) return false;
+      const ignored = await ignoredPaths(folders);
+      return folders.every((path) => ignored.has(path));
+    },
     async close() {
       closed = true;
       const created = await folder?.catch(() => null);
