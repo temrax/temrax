@@ -1,6 +1,6 @@
 // Tests for the Dart and Flutter preset (`docs/technologies/dart.md`).
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -112,6 +112,40 @@ test('standalone Flutter repository stops in init with notRun reason', async (t)
   assert.doesNotMatch(answer.message, /\.\.$/u);
   assert.doesNotMatch(answer.message, /but no test|Add a test/u);
   assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
+});
+
+test('a Flutter plugin needs its host app, while a self-contained Android build keeps Gradle', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'plugin');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  const library = 'id("com.android.library")';
+  commitAll(folder, {
+    'pubspec.yaml':
+      'name: sample\ndependencies:\n  flutter:\n    sdk: flutter\nflutter:\n  plugin:\n    platforms:\n      android:\n        pluginClass: Sample\n',
+    'test/sample_test.dart': 'void main() {}',
+    'example/android/settings.gradle.kts': 'include(":app")',
+    'android/build.gradle.kts': 'plugins {\n  ' + library + '\n}\n',
+    'android/src/main/AndroidManifest.xml': '<manifest/>',
+    'android/src/test/kotlin/SampleTest.kt': 'class SampleTest {}',
+  });
+  const setup = () => run(['init', '--repository', folder], host);
+  assert.equal(await setup(), EXIT.refused, lines.at(-1));
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unsupported');
+  assert.match(answer.message, /example\/android.*Flutter tests only.*junitreport.*FLUTTER_ROOT/u);
+  assert.equal(existsSync(join(folder, 'temrax.config.json')), false);
+
+  commitAll(folder, {
+    'android/build.gradle.kts': 'plugins {\n  ' + library + ' version "9.0.0"\n}\n',
+  });
+  assert.equal(await setup(), EXIT.passed, lines.at(-1));
+  const ready = JSON.parse(lines.at(-1)!) as {
+    commands: { cwd: string; tool: string }[];
+    notRun: { file: string }[];
+  };
+  assert.ok(ready.commands.some(({ cwd, tool }) => cwd === 'android' && tool === 'gradle'));
+  assert.ok(ready.notRun.some(({ file }) => file === 'pubspec.yaml'));
 });
 
 test('mixed repository: Java Maven back end beside a Flutter app configures Maven and names Flutter in notRun', async (t) => {

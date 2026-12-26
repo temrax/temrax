@@ -17,6 +17,25 @@ const isFlutter = (text: string) => {
   return /^\s*sdk:\s*flutter\b/mu.test(clean) || /^flutter\s*:/mu.test(clean);
 };
 
+/** A generated Flutter plugin can rely on the example app for Android plugin resolution. */
+function needsAndroidHost({ paths, read }: PresetProject, folder: string): boolean {
+  const prefix = folder === '.' ? '' : folder + '/';
+  const android = prefix + 'android/';
+  const build = android + 'build.gradle.kts';
+  if (!paths.includes(build) || !paths.includes(prefix + 'example/android/settings.gradle.kts'))
+    return false;
+  if (!paths.some((file) => file.startsWith(android + 'src/test/') && /\.(kt|java)$/u.test(file)))
+    return false;
+  const pubspec = (read(prefix + 'pubspec.yaml') ?? '').replace(/#.*$/gmu, '');
+  if (!isFlutter(pubspec) || !/^\s+plugin:\s+platforms:\s/mu.test(pubspec)) return false;
+  if (!/^\s*id\("com\.android\.library"\)[ \t]*$/mu.test(read(build) ?? '')) return false;
+  for (const file of ['settings.gradle.kts', 'settings.gradle']) {
+    if (paths.includes(android + file) && /pluginManagement/u.test(read(android + file) ?? ''))
+      return false;
+  }
+  return true;
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const folders = paths
     .filter((path) => !ignored.test(path))
@@ -64,6 +83,14 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       };
     });
 
+  for (const item of notRun) {
+    if (unit.has(item.folder) && needsAndroidHost({ paths, read }, item.folder))
+      return (
+        `The Flutter plugin in "${item.folder}" has native tests. Gradle in android/ alone may fail to resolve com.android.library. ` +
+        'Run native tests through the host app in example/android and name all required commands together. ' +
+        `For Flutter tests only, excluding native tests, use this setup. ${item.reason}`
+      );
+  }
   return notRun.length > 0
     ? { commands: [], environment: [], notRun }
     : { commands: [], environment: [] };
