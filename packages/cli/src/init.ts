@@ -1137,7 +1137,14 @@ export async function init(argv: readonly string[], host: Host) {
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
-  const ignored = ignoredFiles(host, root, setupFilesIn(host, root, files.paths, configured));
+  const needed = [CONFIGURATION, ...helpersOf(configured)];
+  // Only the required files and skills whose contents we checked belong on the list on a rerun.
+  const shared = new Set([...changed, ...needed, ...skills.files.map(({ target }) => target)]);
+  const ignored = ignoredFiles(
+    host,
+    root,
+    setupFilesIn(host, root, files.paths, configured).filter((name) => shared.has(name)),
+  );
   const hint = setupHint(host, root, stack, configured);
   const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
@@ -1222,9 +1229,7 @@ export async function init(argv: readonly string[], host: Host) {
         ]),
     ...(submodules.length > 0 ? [submoduleNote(submodules)] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
-    ...(ignored.length > 0
-      ? [ignoredNote(ignored, ['temrax.config.json', ...helpersOf(configured)])]
-      : []),
+    ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(changed.includes(agents.name)
