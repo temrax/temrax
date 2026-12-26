@@ -66,8 +66,12 @@ export interface ScriptContext {
   readonly skippedRootScripts?: Set<string>;
 }
 
+const SCRIPT_REPORT_HINT =
+  'Follow the test script in package.json to the underlying runner. If it writes JUnit XML to results.xml, use --test-reports "results.xml". For plain text, enable the runner’s JUnit reporter first.';
+
 export const OWN_LAUNCHER_REFUSAL =
-  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
+  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one). ' +
+  SCRIPT_REPORT_HINT;
 
 export const MAX_COMMANDS = 32;
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -81,7 +85,8 @@ const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   mocha:
     'Name its test command, for example --test-command "npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml" --test-reports "{reports}/mocha.xml".',
 };
-export const GENERIC_EXAMPLE = 'Name its test command with --test-command and --test-reports.';
+export const GENERIC_EXAMPLE =
+  'Name its test command with --test-command and --test-reports. ' + SCRIPT_REPORT_HINT;
 const EXAMPLE = EXAMPLES.jest;
 export const refuse = (message: string) => `${message} ${EXAMPLE}`;
 export function fitRefusalAdvice(
@@ -266,7 +271,7 @@ export function workspaceFolders(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
-): string[] {
+): string[] | string {
   const patterns: string[] = [];
   const pnpmYaml = read('pnpm-workspace.yaml');
   if (pnpmYaml !== null) {
@@ -274,8 +279,19 @@ export function workspaceFolders(
     for (const line of pnpmYaml.split(/\r?\n/u)) {
       const clean = line.replace(/\s+#.*$/u, '').trimEnd();
       if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
-      if (!/^\s/u.test(clean)) inPackages = /^packages\s*:\s*$/u.test(clean);
-      else if (inPackages) {
+      if (!/^\s/u.test(clean)) {
+        inPackages = /^packages\s*:\s*$/u.test(clean);
+        if (/^packages\s*:\s*\[/u.test(clean)) {
+          const body = /^packages\s*:\s*\[(.*)\]\s*(?:#.*)?$/u.exec(line)?.[1];
+          const items = body === undefined ? null : splitTopLevelItems(body);
+          if (!items) {
+            return 'Temrax cannot read the inline packages list in pnpm-workspace.yaml, so put each pattern on its own line.';
+          }
+          for (const item of items) {
+            patterns.push(item.replace(/^(['"])(.*)\1$/u, '$2'));
+          }
+        }
+      } else if (inPackages) {
         const entry = /^\s+-\s+(.+)$/u
           .exec(clean)?.[1]
           ?.trim()
@@ -490,14 +506,19 @@ export function classifyPackageManager(
     ignoredLockfiles.push({
       folder: '.',
       file: extra,
-      reason: `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
+      reason:
+        has('package-lock.json') &&
+        has('pnpm-lock.yaml') &&
+        (extra === 'package-lock.json' || extra === 'pnpm-lock.yaml')
+          ? 'is a competing lockfile. Keep only the lockfile for the package manager you use'
+          : `is a competing lockfile ignored because Temrax uses ${pmLabel}`,
     });
   }
   if (pm === 'npm' && has('package-lock.json') && has('npm-shrinkwrap.json')) {
     ignoredLockfiles.push({
       folder: '.',
       file: 'npm-shrinkwrap.json',
-      reason: 'is a competing lockfile ignored because Temrax uses npm with package-lock.json',
+      reason: 'is a competing lockfile. Keep only one of npm-shrinkwrap.json and package-lock.json',
     });
   }
   for (const member of members) {
@@ -2198,6 +2219,16 @@ export function inspectNestedProjects(
     }
   }
 
+  // Configuration and lock files only affect their immediate package. Keep tree order.
+  const localFiles = new Map<string, string[]>();
+  for (const entry of paths) {
+    const dir = posix.dirname(entry);
+    if (!packageDirs.has(dir) && !githubPackageDirs.has(dir)) continue;
+    const list = localFiles.get(dir);
+    if (list) list.push(entry);
+    else localFiles.set(dir, [entry]);
+  }
+
   interface Candidate {
     readonly folder: string;
     readonly file: string;
@@ -2225,14 +2256,15 @@ export function inspectNestedProjects(
       }
       continue;
     }
-    if (isBarePackageMarker(manifest, paths, dir)) continue;
+    const files = localFiles.get(dir)!;
+    if (isBarePackageMarker(manifest, files, dir)) continue;
     const hasRealTest = isRealTestScript(scriptsOf(manifest)['test']);
     if (insideTests && !hasRealTest) continue;
     const hasConfig = Boolean(
-      findConfigFile(paths, dir, JEST_CONFIG) ||
-      findConfigFile(paths, dir, VITEST_CONFIG) ||
-      findConfigFile(paths, dir, PLAYWRIGHT_CONFIG) ||
-      paths.includes(`${dir}/bunfig.toml`),
+      findConfigFile(files, dir, JEST_CONFIG) ||
+      findConfigFile(files, dir, VITEST_CONFIG) ||
+      findConfigFile(files, dir, PLAYWRIGHT_CONFIG) ||
+      files.includes(`${dir}/bunfig.toml`),
     );
     candidates.set(dir, {
       folder: dir,
@@ -2292,7 +2324,7 @@ export function inspectNestedProjects(
     const testFiles = ownedCount.get(dir) ?? 0;
     if (candidate.kind === 'package') {
       if (testFiles === 0 && !candidate.hasRealTestScript && !candidate.hasConfig) continue;
-      const runner = detectNestedRunner(paths, dir, candidate.manifest!);
+      const runner = detectNestedRunner(localFiles.get(dir)!, dir, candidate.manifest!);
       const add = folderExample(runner, dir);
       const reason =
         !candidate.hasRealTestScript && !candidate.hasConfig
@@ -2359,7 +2391,7 @@ export function inspectNestedProjects(
   for (const dir of githubDirs) {
     if ((githubTestCount.get(dir) ?? 0) === 0) continue;
     const manifest = readManifest(read, `${dir}/package.json`);
-    const runner = manifest ? detectNestedRunner(paths, dir, manifest) : 'generic';
+    const runner = manifest ? detectNestedRunner(localFiles.get(dir)!, dir, manifest) : 'generic';
     githubNotRun.push({
       folder: dir,
       file: `${dir}/package.json`,

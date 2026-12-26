@@ -11,7 +11,7 @@ import { shellWord } from './shell-word.ts';
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+    'If "dotnet test" discovers your tests and supports the TRX logger, run temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx". For a standalone test program, configure it to write JUnit XML and pair its command with that report path instead.',
   'Java or Kotlin':
     'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
@@ -34,17 +34,23 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 };
 
 export const GENERAL_COMMAND_HINT =
-  'Pass the command that runs your tests with --test-command and the path to its JUnit XML files with --test-reports. If it prints only text, enable a test reporter first.';
+  'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
+const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
-/** `paths` are the files of the project. Tests for pytest say what the finished line has to be. */
+const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;
+
+/** A name alone cannot establish which program collects tests or produces reports. */
 export function unknownProject(paths: readonly string[]): CliRefusal {
-  const test = paths.find((path) => PYTHON_TEST.test(path));
-  const hint =
-    test === undefined
-      ? GENERAL_COMMAND_HINT
-      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+  const python = paths.find((path) => PYTHON_TEST.test(path));
+  const shell = paths.find((path) => SHELL_TEST.test(path));
+  let hint = GENERAL_COMMAND_HINT;
+  if (python !== undefined) {
+    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(TECHNOLOGY_HINTS['Python']!)}`;
+  } else if (shell !== undefined) {
+    hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${GENERAL_COMMAND_HINT}`;
+  }
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
 
@@ -100,6 +106,15 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   } catch {
     /* Fall through to remote check. */
   }
+  const status = runGit(host, root, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '--untracked-files=no',
+  ]);
+  if (status?.startsWith('# branch.oid (initial)'))
+    return 'Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "temrax init".';
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
     return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
@@ -116,7 +131,7 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
 export function baseBranchMessage(branch: string): string {
   return branch !== 'main'
     ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
+    : 'Local "main" differs from GitHub. Run "git fetch origin", then "git rev-list --left-right --count main...origin/main" (ahead, behind). If only behind, run "git pull --ff-only origin main". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.';
 }
 
 /** A clean status can hide files through personal rules that verification cannot rely on. */

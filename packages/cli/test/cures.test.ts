@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
+import { failedCases, reportedFailures } from '../src/red-steps.ts';
 
 const command = (
   failed: readonly string[],
@@ -15,6 +16,76 @@ const command = (
 });
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
+
+test('Node advice keeps explicit patterns when removing options', () => {
+  assert.match(cures.scriptUnread, /node --test" .*keep.*file patterns/iu);
+  assert.match(cures.scriptUnread, /drop|skip|miss/iu);
+  assert.doesNotMatch(cures.scriptUnread, /without options/u);
+});
+
+test('an earlier base must include the committed setup', () => {
+  assert.match(cures.noChange, /--base.*commit.*temrax\.config\.json/u);
+  assert.doesNotMatch(cures.noChange, /temrax init/u);
+});
+
+test('install advice depends on the lockfile and warns about mixed managers', () => {
+  const install = cures.notInstalled(['typescript']);
+  assert.match(install, /pnpm-lock\.yaml.*pnpm install --frozen-lockfile/u);
+  assert.match(install, /package-lock\.json.*npm ci/u);
+  for (const file of ['package-lock.json', 'npm-shrinkwrap.json']) {
+    const hint = cures.checksUnread('launcher_unknown', file);
+    assert.match(hint, /one package manager.*lockfile/iu);
+    assert.doesNotMatch(hint, /declare the tool/u);
+  }
+});
+
+test('Playwright names only unexpected cases, including nested browser projects', () => {
+  const spec = {
+    title: 'pays',
+    file: 'shop.spec.ts',
+    tests: [
+      { projectName: 'chromium', status: 'expected', results: [{ status: 'failed' }] },
+      { projectName: 'firefox', status: 'unexpected', results: [{ status: 'timedOut' }] },
+      { projectName: 'webkit', status: 'flaky' },
+      { projectName: 'mobile', status: 'skipped' },
+    ],
+  };
+  const suites = [{ title: spec.file, suites: [{ title: 'cart', specs: [spec] }] }];
+  const report = Buffer.from(JSON.stringify({ suites, errors: [] }));
+  assert.deepEqual(failedCases('playwright', report), ['[firefox] shop.spec.ts › cart › pays']);
+  assert.deepEqual(failedCases('playwright', Buffer.from('{')), []);
+  assert.deepEqual(failedCases('node', report), []);
+});
+
+test('a Playwright global setup error is not a failed test', () => {
+  const report = Buffer.from('{"suites":[],"errors":[{"message":"global setup failed"}]}');
+  const step = {
+    step: 'playwright',
+    ...reportedFailures('playwright', report),
+    details: 'report.json',
+  };
+  assert.deepEqual(step.failed, []);
+  const hint = runCure('red_evidence', [], undefined, [step])!;
+  assert.doesNotMatch(hint, /a test failed/iu);
+  assert.match(hint, /global setup failed.*details/iu);
+  const unknown = Buffer.from('{"suites":[],"errors":[{"message":"timeout"}]}');
+  const other = {
+    ...reportedFailures('playwright', unknown),
+    step: 'playwright-image',
+    details: 'report.json',
+  };
+  const advice = runCure('red_evidence', [], undefined, [other])!;
+  assert.doesNotMatch(advice, /global setup failed|a test failed/iu);
+  assert.match(advice, /details/u);
+});
+
+test('a quiet failed command points to its reports even when a neighbour printed output', () => {
+  const quiet = { ...command(['adds']), reports: ['result.xml'], exit: 0 };
+  const hint = runCure('red_evidence', [], [command([], 'log'), quiet])!;
+  assert.match(hint, /"failed".*"reports"/u);
+  assert.doesNotMatch(hint, /"output"/u);
+  assert.equal(runCure('red_evidence', [], [command(['adds'], 'log')]), cures.redTestOfCommand);
+});
 
 test('each stop of a run names its own cure, and an unknown one names none', () => {
   type Row = readonly [

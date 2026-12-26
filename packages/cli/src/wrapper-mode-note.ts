@@ -1,7 +1,8 @@
 // Setup warning for tracked POSIX wrapper scripts committed without execute permission (`100644`).
 // On Windows `temrax deliver` still passes via the `.cmd`/`.bat` twin, then Linux and macOS stop
 // with `tool_not_executable`.
-import { posix } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { Host } from './host.ts';
 import { runGit } from './init-advice.ts';
@@ -9,10 +10,7 @@ import { shellWord } from './shell-word.ts';
 
 const WINDOWS_SCRIPT = /\.(?:cmd|bat|exe)$/iu;
 
-/**
- * Notes for tracked POSIX wrapper scripts (`./mvnw`, `./gradlew`, or custom `./script`) whose Git
- * index mode is `100644` (non-executable) instead of `100755`.
- */
+/** Git's executable bit and the working file's permissions can differ after update-index. */
 export function nonExecutableWrapperNotes(
   host: Host,
   root: string,
@@ -41,22 +39,52 @@ export function nonExecutableWrapperNotes(
     ...wrapperPaths,
   ]);
   if (output === null || output === '') return [];
+  return wrapperModeNotes(host.platform, root, wrapperPaths, output);
+}
+
+function workingMode(file: string): number | null {
+  try {
+    const stats = lstatSync(file);
+    return stats.isFile() ? stats.mode : null;
+  } catch {
+    return null;
+  }
+}
+
+export function wrapperModeNotes(
+  platform: NodeJS.Platform,
+  root: string,
+  wrapperPaths: readonly string[],
+  output: string,
+): readonly string[] {
   const wanted = new Set(wrapperPaths);
-  const nonExec: string[] = [];
+  const modes = new Map<string, string>();
   for (const entry of output.split('\0')) {
     const tab = entry.indexOf('\t');
     if (tab < 0) continue;
     const meta = entry.slice(0, tab);
     const path = entry.slice(tab + 1);
     if (!wanted.has(path)) continue;
-    if (/^100644 [0-9a-f]+ 0$/u.test(meta)) nonExec.push(path);
+    if (/^100(?:644|755) [0-9a-f]+ 0$/u.test(meta)) modes.set(path, meta.slice(0, 6));
   }
-  return nonExec.sort().map((path) => {
+  return [...modes.keys()].sort().flatMap((path) => {
+    const indexed = modes.get(path) === '100755';
+    if (indexed && platform === 'win32') return [];
+    const mode = workingMode(join(root, path));
+    if (indexed && (mode === null || (mode & 0o111) !== 0)) return [];
     const word = shellWord(path);
+    const local =
+      word === null || mode === null
+        ? 'On Linux and macOS, make the wrapper executable in the working tree.'
+        : `On Linux and macOS, make the working tree file executable with chmod +x ${word}`;
+    if (indexed)
+      return [`Tracked wrapper "${path}" lacks execute permission in this checkout. ${local}`];
     const fix =
       word === null
         ? 'Mark that path executable in Git with git update-index --chmod=+x and commit it on the default branch.'
-        : `Run this and commit it on the default branch: git update-index --chmod=+x ${word}`;
-    return `Tracked wrapper "${path}" is committed without execute permission (mode 100644); verification on Linux and macOS stops with tool_not_executable. ${fix}`;
+        : `Run this and commit it on the default branch: git update-index --chmod=+x ${word} (index only).`;
+    return [
+      `Tracked wrapper "${path}" is committed without execute permission (mode 100644); verification on Linux and macOS stops with tool_not_executable. ${fix} ${local}`,
+    ];
   });
 }

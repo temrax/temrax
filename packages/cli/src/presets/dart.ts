@@ -3,7 +3,8 @@
 // JUnit XML, without `junitreport`. Tested packages are named in `notRun` with the `junitreport`
 // setup line so mixed repositories stay configurable while standalone repositories stop with it.
 import { shellWord } from '../shell-word.ts';
-import { tokenizeGradle } from './java-gradle-settings.ts';
+import { isAndroidDebugUnitSource } from './java-android.ts';
+import { inspectGradleSettings, tokenizeGradle } from './java-gradle-settings.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Dart or Flutter';
@@ -26,15 +27,34 @@ function needsAndroidHost({ paths, read }: PresetProject, folder: string): boole
   const build = android + 'build.gradle.kts';
   if (!paths.includes(build) || !paths.includes(prefix + 'example/android/settings.gradle.kts'))
     return false;
-  if (!paths.some((file) => file.startsWith(android + 'src/test/') && /\.(kt|java)$/u.test(file)))
+  if (
+    !paths.some(
+      (file) => file.startsWith(android) && isAndroidDebugUnitSource(file.slice(android.length)),
+    )
+  )
     return false;
   const pubspec = (read(prefix + 'pubspec.yaml') ?? '').replace(/#.*$/gmu, '');
   if (!isFlutter(pubspec) || !/^\s+plugin:\s+platforms:\s/mu.test(pubspec)) return false;
   if (androidLibrary(read(build) ?? '') !== 'unversioned') return false;
-  return !['settings.gradle.kts', 'settings.gradle'].some(
-    (file) =>
-      paths.includes(android + file) && androidLibrary(read(android + file) ?? '') === 'versioned',
-  );
+  // The Gradle command runs at the outermost build. A parent can supply the version
+  // only when its settings actually include this directory, possibly via projectDir.
+  const scripts = ['settings.gradle', 'settings.gradle.kts', 'build.gradle', 'build.gradle.kts'];
+  let root = '';
+  for (const part of android.split('/')) {
+    const files = scripts.filter((file) => paths.includes(root + file));
+    if (files.length === 0) {
+      root += part + '/';
+      continue;
+    }
+    const settings = inspectGradleSettings({ paths: files, read: (file) => read(root + file) });
+    if (!settings) return true;
+    if (root !== android && !settings.unconditionalDirs.has(android.slice(root.length, -1)))
+      return true;
+    if (androidLibrary(read(root + settings.file) ?? '') === 'versioned') return false;
+    const rootBuild = files.find((file) => file.startsWith('build.'));
+    return !rootBuild || androidLibrary(read(root + rootBuild) ?? '') !== 'versioned';
+  }
+  return true;
 }
 
 /** Look for a version on this plugin, not a repository list or a different plugin. */

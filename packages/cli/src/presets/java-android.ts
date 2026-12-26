@@ -31,9 +31,15 @@ const JVM_ENV = ['JAVA_HOME', 'GRADLE_USER_HOME'] as const;
 
 const BUILTIN_BUILD_TYPES = new Set(['debug', 'release', 'all', 'configureEach']);
 const DEVICE_TEST_SETS = new Set(['androidTest', 'androidInstrumentedTest', 'androidDeviceTest']);
+const DEBUG_UNIT_SETS = ['test', 'testDebug'];
 const KMP_HOST_TEST_SETS = new Set(['commonTest', 'jvmTest', 'androidUnitTest', 'androidHostTest']);
 const NON_JVM_KMP_TEST_SET =
   /^(?:ios|apple|macos|tvos|watchos|linux|mingw|native|js|wasm|wasmJs|wasmWasi|web|androidNative)\w*Test$/u;
+
+export function isAndroidDebugUnitSource(path: string): boolean {
+  const match = testSource.exec(path);
+  return match !== null && match[1] === undefined && DEBUG_UNIT_SETS.includes(match[2]!);
+}
 
 const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
 const capitalize = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word);
@@ -663,7 +669,7 @@ export function androidOrMultiplatformCommands(
   const jvmTaskModules = new Map<string, string[]>();
   const pureJvmModules: string[] = [];
   const notRun: NotRun[] = [];
-  const handledSets = new Set<string>(['test', 'testDebug', ...DEVICE_TEST_SETS]);
+  const handledSets = new Set<string>([...DEBUG_UNIT_SETS, ...DEVICE_TEST_SETS]);
 
   for (const mod of modules) {
     if (mod.androidTestOnly) {
@@ -762,7 +768,7 @@ export function androidOrMultiplatformCommands(
     if (mod.androidAppOrLib) {
       if (flavoredAllVariantsModules.has(mod.folder)) {
         androidFlavoredModules.push(mod.folder);
-      } else if (mod.testSets.has('test') || mod.testSets.has('testDebug')) {
+      } else if (DEBUG_UNIT_SETS.some((set) => mod.testSets.has(set))) {
         androidUnitModules.push(mod.folder);
       }
       continue;
@@ -865,7 +871,7 @@ export function androidOrMultiplatformCommands(
         '{module}/src/testDebug/java/**/*.kt',
         '{module}/src/testDebug/kotlin/**/*.kt',
       );
-      setsToCheck.push('test', 'testDebug');
+      setsToCheck.push(...DEBUG_UNIT_SETS);
     }
     if (kmpLegacyAndroidModules.length > 0) {
       patterns.push('{module}/src/commonTest/**/*.kt', '{module}/src/androidUnitTest/**/*.kt');

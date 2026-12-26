@@ -12,8 +12,10 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   watch,
@@ -92,6 +94,60 @@ test('two checkouts are owned at the same time, each with job directories of its
   });
   assert.deepEqual(folders(), []);
 });
+
+test(
+  'a later checkout can reuse an inode only after the earlier starter ended',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const { checkout, own, leave, jobRoot } = world(t);
+    const first = checkout('first');
+    await delay(25);
+    mkdirSync(join(first, '.git'));
+    const prior = await leave(first);
+    const next = checkout('next');
+    await delay(25);
+    mkdirSync(join(next, '.git'));
+    const a = lstatSync(first, { bigint: true });
+    const b = lstatSync(next, { bigint: true });
+    if (!(
+      a.birthtimeNs > 0n &&
+      a.birthtimeNs < a.ctimeNs &&
+      a.birthtimeNs < b.birthtimeNs &&
+      b.birthtimeNs < b.ctimeNs
+    )) {
+      t.skip('no distinct directory birth times');
+      return;
+    }
+    // Give the earlier record the same device and inode as the new checkout.
+    const [path, , run] = basename(prior).split('-');
+    const folder = await own(next, (jobs) => basename(jobs).split('-')[1]);
+    const earlier = join(jobRoot, `${path}-${folder}-${run}`);
+    renameSync(prior, earlier);
+    const refused = (where: string) =>
+      assert.rejects(
+        own(where, () => assert.fail('started')),
+        { code: 'end_unconfirmed' },
+      );
+    await refused(next);
+    const starter = join(earlier, 'starter');
+    const record = JSON.parse(readFileSync(starter, 'utf8'));
+    record.created = record.created.replace(/[0-9]$/u, (digit: string) =>
+      digit === '0' ? '1' : '0',
+    );
+    writeFileSync(starter, JSON.stringify(record));
+    assert.equal(await own(next, () => 'started'), 'started');
+    await refused(first);
+    const birth = join(earlier, 'checkout-birth');
+    assert.equal(readFileSync(birth, 'utf8'), `${a.birthtimeNs}\n`);
+    for (const note of [`${b.birthtimeNs}\n`, '1', 'wrong\n']) {
+      writeFileSync(birth, note);
+      await refused(next);
+    }
+    rmSync(birth);
+    await refused(next);
+    assert.ok(existsSync(join(earlier, 'adapter', 'generation-1')));
+  },
+);
 
 test('a second verification of the same checkout is refused, however the checkout is named', async (t) => {
   const { root, checkout, own } = world(t);
@@ -331,13 +387,27 @@ test('the note of a step goes when its slot has let it go, whatever that leaves 
     const hold = await noted.acquire({ request: 'load' }, { label: 'test' });
     // Records that prove no end, as a removal leaves them that another program disturbed.
     mkdirSync(records, { recursive: true });
-    // Beside the note of who started the verification.
-    const notes = () => readdirSync(places.jobs).filter((name) => name !== 'starter');
+    // Beside the note of who started the verification (and Linux birth-time metadata when known).
+    const real = realpathSync.native(path);
+    let top = real;
+    while (!existsSync(join(top, '.git')) && dirname(top) !== top) top = dirname(top);
+    const { birthtimeNs, ctimeNs } = statSync(existsSync(join(top, '.git')) ? top : real, {
+      bigint: true,
+    });
+    const hasBirth = process.platform === 'linux' && birthtimeNs > 0n && birthtimeNs < ctimeNs;
+    const expectedBase = hasBirth ? ['checkout-birth'] : [];
+    const notes = () =>
+      readdirSync(places.jobs)
+        .filter((name) => name !== 'starter')
+        .sort();
     await assert.rejects(hold.release());
-    assert.deepEqual(notes(), [`step-${acquisition}-default`]);
+    assert.deepEqual(notes(), [...expectedBase, `step-${acquisition}-default`].sort());
+    if (hasBirth) {
+      assert.equal(readFileSync(join(places.jobs, 'checkout-birth'), 'utf8'), `${birthtimeNs}\n`);
+    }
     confirmed = true;
     await hold.release();
-    assert.deepEqual(notes(), []);
+    assert.deepEqual(notes(), expectedBase);
   });
   assert.equal(await ownCheckout(host, path, async () => 'started'), 'started');
 });

@@ -8,7 +8,7 @@ import type { RedStep } from './red-steps.ts';
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit and run Temrax again.';
 const OWN_COMMAND =
-  'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
+  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 and the command adapter. Keep all review rules and other settings.';
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
@@ -46,10 +46,9 @@ const isMissingPhpDependencies = (problem: string) =>
 
 export const cures = {
   noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.',
   scriptUnread:
-    'Temrax cannot read the "test" script in package.json: use "node --test" without options, "vitest run" or "playwright test", ' +
-    OWN_COMMAND,
+    'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
   testsUnread:
     'Temrax cannot read which tests this project has: check the project file and the configuration of its test tool, ' +
     OWN_COMMAND,
@@ -58,11 +57,17 @@ export const cures = {
   noPythonTest:
     'Temrax found no test: add a test file that pytest finds, such as tests/test_example.py.',
   notInstalled: (tools: readonly string[]) =>
-    `The test tool ${tools.join(', ')} is not installed in this checkout: install the locked dependencies of the project, such as with "npm ci".`,
+    `The test tool ${tools.join(', ')} is not installed in this checkout. With only pnpm-lock.yaml run "pnpm install --frozen-lockfile", or with only package-lock.json run "npm ci".`,
   notFound: (tools: readonly string[]) =>
     `Temrax cannot find the test tool ${tools.join(', ')}: install the dependencies of the project. If it has a package-lock.json or pnpm-lock.yaml, that file has to name the tool as well.`,
   checksUnread: (reason: string, target: string | null) => {
     const what = target === null ? reason : `${reason} at "${target}"`;
+    if (
+      reason === 'mixed_lockfiles' ||
+      (reason === 'launcher_unknown' &&
+        (target === 'package-lock.json' || target === 'npm-shrinkwrap.json'))
+    )
+      return `Temrax cannot read the project's tools (${what}). Check for mixed lockfiles and use one package manager with a single root lockfile (package-lock.json or pnpm-lock.yaml) that lists the tool.`;
     return /_unavailable$|^launcher_unknown$/u.test(reason)
       ? `Temrax cannot tell which tool checks this project (${what}): declare the tool in package.json, such as "typescript" for a tsconfig.json, and commit a package-lock.json or pnpm-lock.yaml that names it.`
       : `Temrax cannot read the checks of this project (${what}): correct what is named there, ${OWN_COMMAND}`;
@@ -95,7 +100,7 @@ export const cures = {
   redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
+  redTestOfCommand: `A test failed: its name stands under "failed". Read its message in the files under "reports" if available. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:
@@ -168,10 +173,14 @@ export function runCure(
       if (unread.length > 0) return cures.unread(unread);
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
-      if (commands === undefined)
-        return failures.some(({ details }) => details !== undefined)
-          ? cures.redTest
-          : cures.redStep(failures.map(({ step }) => step));
+      if (commands === undefined) {
+        if (failures.some(({ failed }) => failed.length > 0)) return cures.redTest;
+        if (failures.some(({ globalSetup }) => globalSetup))
+          return 'Playwright global setup failed. Read the report named in "failures" under "details" for the cause.';
+        if (failures.some(({ step, details }) => step.startsWith('playwright') && details))
+          return 'Playwright named no failed test. Check the report named in "failures" under "details".';
+        return cures.redStep(failures.map(({ step }) => step));
+      }
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
       if (
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
