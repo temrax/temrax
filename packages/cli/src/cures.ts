@@ -38,6 +38,11 @@ export function passedOnSecond(retried: readonly RedStep[]): string {
   );
 }
 
+const isMissingPhpDependencies = (problem: string) =>
+  /^Could not open input file: (?:[^"\s]+[/\\])?bin[/\\](?:phpunit|pest|simple-phpunit)\b/iu.test(
+    problem,
+  );
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. "temrax verify" also takes an earlier commit under --base.',
@@ -89,7 +94,9 @@ export const cures = {
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
-  redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
+  redMissingPhpDependencies:
+    'A test command failed because PHP dependencies are not installed in this checkout (such as in a fresh worktree). Run "composer install" in this checkout and run Temrax again.',
+  redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
 
@@ -141,6 +148,10 @@ export function runCure(
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
       if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      if (
+        commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
+      )
+        return cures.redMissingPhpDependencies;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;

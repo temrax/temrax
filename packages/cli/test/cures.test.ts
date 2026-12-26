@@ -38,8 +38,84 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       [typecheck],
     ],
     ['red_evidence', [], [command([]), command(['adds'])], /its name stands under "failed"/u],
-    ['red_evidence', [], [command([], '/state/output')], /before .* under "output" shows/u],
+    [
+      'red_evidence',
+      [],
+      [command([], '/state/output')],
+      /dependencies are not installed.*worktree.*under "output" shows/u,
+    ],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
+    // V1.192: missing PHP vendor/bin launcher in a fresh worktree names composer install directly.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: vendor/bin/pest'],
+        },
+      ],
+      /PHP dependencies are not installed.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: ['Could not open input file: tools\\bin\\phpunit'],
+        },
+      ],
+      /PHP dependencies are not installed.*composer install/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: ['Could not open input file: bin/phpunit'],
+        },
+      ],
+      /PHP dependencies are not installed.*composer install/u,
+    ],
+    // Refusal twins: non-launcher PHP files stay redCommand, green neighbour never bleeds, and failed tests win.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: src/App.php'],
+        },
+      ],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          exit: 0,
+          problems: ['Could not open input file: vendor/bin/phpunit'],
+        },
+        command([]),
+      ],
+      /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: ['Could not open input file: vendor/bin/phpunit'],
+        },
+        command(['adds']),
+      ],
+      /its name stands under "failed"/u,
+    ],
     // What a green neighbour printed says nothing about the red one.
     [
       'red_evidence',
