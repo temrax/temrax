@@ -26,6 +26,7 @@ import { parseOptions } from './options.ts';
 import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
+import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, PlanStopped } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
@@ -43,30 +44,18 @@ export function installedProgram(paths: readonly string[]) {
   }
 }
 
-// The verifier hashes a regular file. Resolving an environment's link to its base
-// interpreter would run a different set of packages.
-export function pythonProgram(host: Host, root: string) {
-  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
-  const program =
-    TEMRAX_PYTHON ??
-    (VIRTUAL_ENV &&
-      join(VIRTUAL_ENV, host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'));
-  if (program && isAbsolute(program)) {
-    try {
-      checkProvenance(root, [
-        { role: 'adapter', location: dirname(program) },
-        { role: 'adapter', location: program },
-      ]);
-      accessSync(program, constants.X_OK);
-      if (lstatSync(program).isFile()) return program;
-    } catch {
-      // Do not disclose local paths.
-    }
-  }
-  throw new CliRefusal(
-    'missing_python',
-    'Activate a trusted external Python environment made with venv --copies. Use a regular interpreter file.',
-  );
+// Keep the virtual environment's own interpreter path so PEP 405 argv[0] selects its packages.
+export function pythonProgram(
+  host: Host,
+  root: string | { readonly repository: string; readonly git: string },
+): string {
+  const candidate =
+    typeof root === 'string'
+      ? { repository: root, git: gitExecutable(host, parseOptions([], {})) }
+      : root;
+  return resolvePythonEnvironment(candidate, host.environment, host.platform, {
+    allowFlagHint: false,
+  }).executable;
 }
 
 /** Every program that snap installed is a link to `snap`, which starts the one that it is called by. */
@@ -299,9 +288,15 @@ async function decide(
         'Include overlapping changes from main before delivery.',
       );
   }
-  const python =
+  const checkedPython =
     configuration.settings.stack.adapter === 'python'
-      ? pythonProgram(host, repo.repository)
+      ? resolvePythonEnvironment(repo, host.environment, host.platform, { allowFlagHint: false })
+      : undefined;
+  // Pass --python only for external interpreters; an in-project venv is resolved directly by
+  // verifyMerge under the same gitignored/untracked/external-home checks.
+  const python =
+    checkedPython !== undefined && checkedPython.projectEnvironment === undefined
+      ? checkedPython.executable
       : undefined;
   await checkLanding(host, target, base, python);
   configured(configuration.config, pull.number);
@@ -323,10 +318,12 @@ async function decide(
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const { stage, stopped, reason, detail, hint, failures, commands, retried, pythonEnvironment } =
+    JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),
+    ...(pythonEnvironment === undefined ? {} : { pythonEnvironment }),
   };
   const green =
     original ??

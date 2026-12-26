@@ -21,7 +21,7 @@ const isFlutter = (text: string) => {
 };
 
 /** A generated Flutter plugin can rely on the example app for Android plugin resolution. */
-function needsAndroidHost({ paths, read }: PresetProject, folder: string): boolean {
+export function needsAndroidHost({ paths, read }: PresetProject, folder: string): boolean {
   const prefix = folder === '.' ? '' : folder + '/';
   const android = prefix + 'android/';
   const build = android + 'build.gradle.kts';
@@ -85,6 +85,32 @@ function androidLibrary(source: string): 'versioned' | 'unversioned' | null {
       : 'unversioned';
   }
   return null;
+}
+
+export function refusedTestFiles({ paths, read }: PresetProject): number {
+  const folders = paths
+    .filter((path) => !ignored.test(path))
+    .map((path) => pubspecFile.exec(path))
+    .filter((match): match is RegExpExecArray => match !== null)
+    .map((match) => match[1] ?? '.')
+    .sort();
+  let count = 0;
+  for (const folder of folders) {
+    if (!needsAndroidHost({ paths, read }, folder)) continue;
+    const prefix = folder === '.' ? '' : `${folder}/`;
+    const android = `${prefix}android/`;
+    for (const path of paths) {
+      if (ignored.test(path)) continue;
+      if (path.startsWith(android) && isAndroidDebugUnitSource(path.slice(android.length))) {
+        count += 1;
+        continue;
+      }
+      if (prefix !== '' && !path.startsWith(prefix)) continue;
+      const local = path.slice(prefix.length);
+      if (unitTest.test(local) || integrationTest.test(local)) count += 1;
+    }
+  }
+  return count;
 }
 
 export function commands({ paths, read }: PresetProject): PresetAnswer {

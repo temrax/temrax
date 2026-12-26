@@ -82,10 +82,14 @@ import {
   type RunDispatch,
 } from './reuse.ts';
 
-/** How the core starts a step's `tool`: an absolute executable and its leading arguments. */
+/**
+ * How the core starts a step's `tool`: an absolute executable, its leading arguments, and any
+ * extra regular files whose bytes belong to the tool's identity (such as a Python `pyvenv.cfg`).
+ */
 export interface ToolCommand {
   readonly executable: string;
   readonly args: readonly string[];
+  readonly files?: readonly string[];
 }
 /** One admitted step with what the stack adapter's `steps` answer said about it. */
 export interface Obligation {
@@ -289,25 +293,76 @@ function fileDigest(path: string): string {
   return sha256(readFileSync(path));
 }
 
-function toolDigest(tool: ToolCommand): string {
+function executableDigest(path: string, allowSymlink: boolean): string {
+  const status = lstatSync(path);
+  if (status.isFile()) return sha256(readFileSync(path));
+  if (allowSymlink && status.isSymbolicLink()) {
+    const link = readlinkSync(path);
+    let real: string;
+    try {
+      real = realpathSync.native(path);
+    } catch {
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    }
+    if (!lstatSync(real).isFile())
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    return sha256(
+      canonicalJson({
+        kind: 'symlink',
+        link,
+        real,
+        target: sha256(readFileSync(real)),
+      }),
+    );
+  }
+  throw new TypeError(
+    allowSymlink
+      ? 'A tool executable must be a regular file or a symlink to one'
+      : 'A tool file must be a regular file',
+  );
+}
+
+function toolDigest(tool: ToolCommand, allowSymlink = false): string {
   if (!isAbsolute(tool.executable)) throw new TypeError('A tool executable must be absolute');
-  const files = tool.args.filter((arg) => isAbsolute(arg)).map((arg) => [arg, fileDigest(arg)]);
+  const seen = new Set<string>();
+  const argFiles = tool.args
+    .filter((arg) => isAbsolute(arg))
+    .map((arg) => {
+      seen.add(arg);
+      return [arg, fileDigest(arg)] as const;
+    });
+  const extraFiles = [...new Set(tool.files ?? [])].sort().flatMap((path) => {
+    if (!isAbsolute(path)) throw new TypeError('A tool file must be absolute');
+    const digest = fileDigest(path);
+    return seen.has(path) ? [] : ([[path, digest]] as const);
+  });
+  const files = [...argFiles, ...extraFiles];
   return sha256(
-    canonicalJson({ executable: fileDigest(tool.executable), args: [...tool.args], files }),
+    canonicalJson({
+      executable: executableDigest(tool.executable, allowSymlink),
+      args: [...tool.args],
+      files,
+    }),
   );
 }
 
 /**
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
- * every tool with the SHA-256 of its executable and of each absolute file among its arguments, read
- * now. The binding's `profile` must be this digest before every dispatch: a plan approved for one
- * profile never runs with another, and a tool file changed during the run stops it.
+ * every tool with the digest of its executable (regular file, or for Python a verified symlink
+ * with its link and resolved target bytes), of each absolute file among its arguments and of any
+ * bound auxiliary files, read now. The digest must match the binding both before and
+ * after every dispatch, including the final command.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
   tools: ReadonlyMap<string, ToolCommand>,
 ): string {
-  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
+  const toolDigests = [...tools.keys()]
+    .sort()
+    .map((name) => [
+      name,
+      toolDigest(tools.get(name)!, name === 'python' || name.startsWith('python:')),
+    ]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
 
@@ -787,22 +842,21 @@ interface RunContext {
  * `entries` keeps the check's own list of every untracked entry once it was read.
  */
 interface Moment {
-  readonly when: 'before' | 'after';
   readonly index: CommitIndex;
   entries: readonly string[] | null;
 }
 
 /** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
-function openMoment(context: RunContext, when: Moment['when']): Moment {
-  return { when, index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+function openMoment(context: RunContext): Moment {
+  return { index: commitIndex(context.input.checkout, context.binding.head), entries: null };
 }
 
 /**
  * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
  * start the working tree must be exactly clean (as at admission); before and after each dispatch it
  * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
- * reports of obligations already dispatched. Before the start and before each dispatch the
- * environment and the tools, read again, must give the bound profile digest.
+ * reports of obligations already dispatched. At each of these checks, read the environment
+ * and the tools again to compare them with the bound profile digest.
  */
 async function boundState(
   context: RunContext,
@@ -810,15 +864,11 @@ async function boundState(
 ): Promise<'tree_changed' | 'profile_changed' | null> {
   const { input, binding } = context;
   const checkout = input.checkout;
-  const moment = at === 'start' ? at : at.when;
-  if (moment !== 'after') {
-    let profile: string;
-    try {
-      profile = environmentProfileDigest(input.environment, input.tools);
-    } catch {
+  try {
+    if (environmentProfileDigest(input.environment, input.tools) !== binding.profile)
       return 'profile_changed';
-    }
-    if (profile !== binding.profile) return 'profile_changed';
+  } catch {
+    return 'profile_changed';
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
@@ -1068,7 +1118,7 @@ async function dispatchOnce(
   if (step.needs.window && context.hold?.window !== true)
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
-  const checkBefore = openMoment(context, 'before');
+  const checkBefore = openMoment(context);
   let entriesBefore: readonly string[];
   try {
     const before = await boundState(context, checkBefore);
@@ -1101,7 +1151,7 @@ async function dispatchOnce(
     effective: {
       inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest, series),
       environment: sha256(canonicalJson(sortedEntries(environment))),
-      tool: toolDigest(tool),
+      tool: toolDigest(tool, step.command.tool === 'python'),
     },
     acquisition: hold.acquisition,
     startedAt: context.now().toISOString(),
@@ -1155,23 +1205,27 @@ async function dispatchOnce(
     context.locked.push(hold.acquisition);
     context.hold = null;
   }
-  const checkAfter = openMoment(context, 'after');
-  let tree: ExecutionRecordV2['tree'];
+  const checkAfter = openMoment(context);
+  let mismatch: Awaited<ReturnType<typeof boundState>>;
   let entriesAfter: readonly string[] | null;
   try {
-    tree = ended
-      ? (await boundState(context, checkAfter)) === null
-        ? 'intact'
-        : 'changed'
-      : 'unknown';
+    mismatch = ended ? await boundState(context, checkAfter) : null;
     // Nothing is written between the check's list of the untracked entries and the inputs below,
     // so the check's own list serves.
-    entriesAfter = ended
-      ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
-      : null;
+    entriesAfter =
+      ended && mismatch !== 'profile_changed'
+        ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
+        : null;
   } finally {
     await checkAfter.index.close();
   }
+  // The profile check precedes the tree check. An unexamined tree cannot support reuse.
+  const tree: ExecutionRecordV2['tree'] =
+    !ended || mismatch === 'profile_changed'
+      ? 'unknown'
+      : mismatch === 'tree_changed'
+        ? 'changed'
+        : 'intact';
   // The inputs right after the command, beside those right before it: an original whose inputs
   // moved while it ran is never taken over. The files are read once the moment's index is gone.
   const after =
@@ -1307,9 +1361,7 @@ async function dispatchOnce(
   });
   const done = attemptOf(recordDigestValue);
   ran(passed && tree === 'intact');
-  // A command that changed the bound tree leaves nothing to trust after it.
-  if (tree !== 'intact')
-    return { kind: 'blocked', attempt: done, reason: 'tree_changed', stop: true };
+  if (mismatch !== null) return { kind: 'blocked', attempt: done, reason: mismatch, stop: true };
   if (refusal && exit === 0) return { kind: 'blocked', attempt: done, reason: refusal, stop: true };
   if (passed) return { kind: 'passed', attempt: done, cases, evidence };
   // Red evidence: the command failed or its report names failed cases.
@@ -1363,7 +1415,7 @@ async function reuseOriginal(
   if (step.resources.length > 0) return fresh('inputs_changed');
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   if (!args || (external && !safe())) return fresh('outputs_changed');
-  const check = openMoment(context, 'before');
+  const check = openMoment(context);
   let index: Awaited<ReturnType<typeof indexJournals>>;
   let entries: readonly string[];
   try {
@@ -1408,7 +1460,7 @@ async function reuseOriginal(
           commandSeries(input),
         ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
-        tool: toolDigest(tool),
+        tool: toolDigest(tool, step.command.tool === 'python'),
       },
       host: input.host.host,
       platform: input.host.platform,
@@ -1614,7 +1666,11 @@ export async function currentReceipts(
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
     const { effective } = original.dispatch;
-    if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
+    if (
+      effective.tool !== toolDigest(tool, step.command.tool === 'python') ||
+      effective.environment !== environment
+    )
+      return false;
     if (series) commands.push(original);
     else {
       const state = untrackedState(checkout, paths, entries);

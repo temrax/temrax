@@ -105,6 +105,11 @@ export const cures = {
     'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
+  foreignCase: (name: string) =>
+    `Tests ran, but their names were not in the listing, starting with ${JSON.stringify(name)}.`.replaceAll(
+      /\p{Cc}/gu,
+      '?',
+    ),
   untracked: (paths: readonly string[]) => {
     const found = `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`;
     // An entry that ends in "/" is a folder and has no name here.
@@ -224,6 +229,8 @@ export function runCure(
   unread: readonly string[] = [],
   /** The time a run may take, when this one used it up. */
   limitMs: number | null = null,
+  /** First reported test name that was not in the listing (`foreign_case`), when known. */
+  foreignCase: string | null = null,
 ): string | null {
   switch (reason) {
     case 'interrupted':
@@ -234,6 +241,7 @@ export function runCure(
       return reason === 'inventory_missing' ? cures.notListed : null;
     case 'no_results':
       if (unread.length > 0) return cures.unread(unread);
+      if (foreignCase !== null) return cures.foreignCase(foreignCase);
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {
