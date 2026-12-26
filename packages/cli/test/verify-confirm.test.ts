@@ -609,20 +609,39 @@ test('with settings of the user or the system that nobody can read both checkout
   // The value would be another one if it could be read.
   const unparsed = join(world.root, 'broken.settings');
   writeFileSync(unparsed, `[core]\n\tsymlinks = ${String(!wayOfGit)}\n[core\n`);
-  // No system reads a folder as a file.
+  // No system reads a folder as a file, and Windows answers as for a file without the right to read it.
   const folder = join(world.root, 'folder.settings');
   mkdirSync(folder);
+  const denied = join(world.root, 'denied.settings');
+  writeFileSync(denied, `[core]\n\tsymlinks = ${String(!wayOfGit)}\n`);
+  chmodSync(denied, 0o000);
+  const isDenied = process.platform !== 'win32' && process.getuid?.() !== 0;
+  if (isDenied) assert.throws(() => readFileSync(denied), { code: 'EACCES' });
+  const noBoolean = join(world.root, 'other.settings');
+  writeFileSync(noBoolean, '[core]\n\tsymlinks = maybe\n');
+  // What Git answers on the setting with this file in this place and nothing in the other one.
+  const answer = (scope: (typeof names)[number], file: string) => {
+    process.env.GIT_CONFIG_GLOBAL = empty;
+    process.env.GIT_CONFIG_SYSTEM = empty;
+    process.env[scope] = file;
+    const ask = ['-C', world.repository, 'config', '--type=bool', '--get', 'core.symlinks'];
+    const { status, stdout } = spawnSync(gitPath(), ask, { encoding: 'utf8' });
+    return [status, stdout];
+  };
   const repository = { repository: world.repository, git: gitPath() };
   for (const scope of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const)
-    for (const [file, ofText] of [
+    for (const [file, like, ofText] of [
       // The text of a link is clean only where Git answers on the setting for it. It gives no answer
-      // beside a file that it cannot parse, and the one of the repository beside a folder.
-      [unparsed, 'dirty_tree'],
-      [folder, null],
+      // beside a file that it cannot parse, and the one of the repository beside one that it cannot read.
+      [unparsed, noBoolean, 'dirty_tree'],
+      [folder, empty, null],
+      // Without the right to read it, Git goes on past the user's file and stops at the system's.
+      ...(isDenied
+        ? ([[denied, scope === 'GIT_CONFIG_GLOBAL' ? empty : noBoolean, null]] as const)
+        : []),
     ] as const) {
-      process.env.GIT_CONFIG_GLOBAL = empty;
-      process.env.GIT_CONFIG_SYSTEM = empty;
-      process.env[scope] = file;
+      const control = answer(scope, like);
+      assert.deepEqual(answer(scope, file), control, `${scope} ${file}`);
       const what = `${scope} ${file}`;
       const holds = async (checkout: string, commit: string) => {
         assert.equal(isLink(checkout), wayOfGit, what);
