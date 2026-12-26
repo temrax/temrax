@@ -428,12 +428,15 @@ test('what belongs to one person or one computer gets a line where it lies', asy
   });
   commitAll(one.folder, {});
   assert.deepEqual(await beside(one), []);
-  // Without anything else in `vendor/` Git lists it as a whole. A line for all of it would hide what is to come.
+  // Without anything else in `vendor/` Git lists it as a whole. The line for the folder in it is enough, and one
+  // for all of it would hide what is to come.
   const gem = project(t, go);
   mkdirSync(join(gem.folder, 'vendor', 'bundle'), { recursive: true });
   writeFileSync(join(gem.folder, 'vendor', 'bundle', 'a.rb'), '');
   const { lines, open } = (await gem.init()).answer.gitignore;
-  assert.deepEqual([lines, open[0].folder], [['vendor/bundle/'], 'vendor/']);
+  assert.deepEqual([lines, open], [['vendor/bundle/'], undefined]);
+  commitAll(gem.folder, {});
+  assert.deepEqual(await beside(gem), []);
   // A committed one is the decision of the project.
   const kept = project(t, { ...go, '.bundle/config': 'x\n', 'vendor/bundle/a.rb': '' });
   assert.equal((await kept.init()).answer.gitignore, undefined);
@@ -520,7 +523,7 @@ test('setup says where a verification stops also with the lines', async (t) => {
     written: false,
     open: [{ folder: 'api/.venv/', reason: 'the project tracks a file that the line would cover' }],
   });
-  // Before the first hook Git lists the whole folder. The line helps from the first hook on.
+  // Before the first hook Git lists the whole folder. The line helps all the same.
   const bare = project(t, husky({ prepare: 'husky' }));
   // The list of this clone is no rule of the project, also for a folder that Git does not list itself.
   writeFileSync(join(bare.folder, '.git', 'info', 'exclude'), '.husky/_/\n');
@@ -538,16 +541,13 @@ test('setup says where a verification stops also with the lines', async (t) => {
   rmSync(own, { recursive: true });
   assert.deepEqual(left, []);
   assert.deepEqual(first.lines, ['.husky/_/']);
-  assert.equal(first.open[0].folder, '.husky/');
-  assert.match(
-    bare.shown(),
-    /stops at \.husky\/ once its tool has run: nothing in it is committed yet/u,
-  );
+  assert.equal(first.open, undefined);
+  assert.doesNotMatch(bare.shown(), /stops at/u);
   commitAll(bare.folder, {});
   const second = (await bare.init()).answer;
-  assert.deepEqual([second.changed, second.gitignore.lines], [[], []]);
+  assert.deepEqual([second.changed, second.gitignore], [[], undefined]);
   leave(bare, '.husky/_');
-  assert.deepEqual(await beside(bare), ['.husky/']);
+  assert.deepEqual(await beside(bare), []);
   commitAll(bare.folder, { '.husky/pre-commit': '' });
   assert.deepEqual(await beside(bare), []);
 });
@@ -629,8 +629,7 @@ test('setup names a folder that hides itself but adds no line for an unknown too
     lines: ['.bundle/', '.pytest_cache/'],
     written: true,
     open: [
-      { folder: 'vendor/', reason: 'nothing in it is committed yet, so Git lists it as a whole' },
-      ...hidden.map((name) => ({
+      ...['vendor', ...hidden].map((name) => ({
         folder: name + '/',
         reason: 'it hides itself with a .gitignore of its own',
       })),
@@ -642,8 +641,8 @@ test('setup names a folder that hides itself but adds no line for an unknown too
     .split('\n')
     .filter((line) => line.includes('hides itself'));
   assert.deepEqual(warning, [
-    'A verification stops at .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
+    'A verification stops at vendor/, .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
   ]);
   const listed = await beside(one);
-  for (const name of hidden) assert.ok(listed.includes(name + '/'));
+  for (const name of ['vendor', ...hidden]) assert.ok(listed.includes(name + '/'));
 });
