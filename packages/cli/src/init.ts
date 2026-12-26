@@ -35,6 +35,7 @@ import {
   applyLineEnding,
   detectProjectStyle,
   existingLineEnding,
+  formatProjectJson,
   normalizeLines,
   stripLeadingLicenceHeader,
   type LineEnding,
@@ -377,10 +378,22 @@ function resolveSkillsFolder(
 }
 
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
-function prepareSettings(root: string, eol: LineEnding = '\n', jsonIndent = '  ') {
+function prepareSettings(
+  root: string,
+  eol: LineEnding = '\n',
+  jsonIndent = '  ',
+  jsonPrintWidth: number | null = null,
+  tabWidth = 2,
+) {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
   if (!stat)
-    return prepare(root, CLAUDE_SETTINGS, json({ permissions: { deny } }, jsonIndent), false, eol);
+    return prepare(
+      root,
+      CLAUDE_SETTINGS,
+      formatProjectJson({ permissions: { deny } }, jsonIndent, jsonPrintWidth, tabWidth),
+      false,
+      eol,
+    );
   if (!stat.isFile() || stat.nlink !== 1) return null;
   const file = join(root, CLAUDE_SETTINGS);
   const bytes = readFileSync(file);
@@ -672,7 +685,14 @@ export async function init(argv: readonly string[], host: Host) {
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
   const formattedSettings =
-    style.jsonIndent === '  ' ? settings : json(JSON.parse(settings), style.jsonIndent);
+    style.jsonIndent === '  ' && style.jsonPrintWidth === null
+      ? settings
+      : formatProjectJson(
+          JSON.parse(settings),
+          style.jsonIndent,
+          style.jsonPrintWidth,
+          style.yamlIndent.length,
+        );
   const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
@@ -710,7 +730,13 @@ export async function init(argv: readonly string[], host: Host) {
     style.licenceHeader,
   );
   const claude = instructionFile(host.platform, root, 'CLAUDE.md');
-  const restrictions = prepareSettings(root, style.eol, style.jsonIndent);
+  const restrictions = prepareSettings(
+    root,
+    style.eol,
+    style.jsonIndent,
+    style.jsonPrintWidth,
+    style.yamlIndent.length,
+  );
   const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
   if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
   const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);

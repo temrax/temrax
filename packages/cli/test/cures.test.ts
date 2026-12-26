@@ -50,7 +50,14 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       'red_evidence',
       [],
       [command([], '/state/output', { exit: 127, problems: ['sh: 1: vitest: not found'] })],
-      /could not find its tool.*Install the project dependencies/u,
+      /could not find its tool.*Install the project dependencies.*under "output" shows the cause\.$/u,
+    ],
+    // Without an output file, missingCommandTool does not promise an "output" log.
+    [
+      'red_evidence',
+      [],
+      [command([], undefined, { exit: 127, problems: ['sh: 1: vitest: not found'] })],
+      /^A test command could not find its tool.*Install the project dependencies and run Temrax again\.$/u,
     ],
     [
       'red_evidence',

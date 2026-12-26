@@ -11,6 +11,7 @@ import {
   detectCheckoutLineEnding,
   detectFormatterIndentation,
   extractLeadingLicenceHeader,
+  formatProjectJson,
   stripLeadingLicenceHeader,
 } from '../src/init-style.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -348,18 +349,24 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
-  // 1. Prettier tabWidth: 4 (Vite + Husky + lint-staged style): JSON and YAML use 4 spaces, all init files pass Prettier.
+  // 1. Prettier tabWidth: 4 with both Vitest + Playwright (inline "environment": ["PLAYWRIGHT_BROWSERS_PATH"]).
   {
-    const { dir, client, lines } = makeRepo(t, 'prettier-tab4', {
+    const { dir, client, lines } = makeRepo(t, 'prettier-tab4-playwright', {
       'package.json':
         JSON.stringify(
-          { name: 'demo', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^3.0.0' } },
+          {
+            name: 'demo',
+            scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
+            devDependencies: { vitest: '^3.0.0', '@playwright/test': '^1.50.0' },
+          },
           null,
           4,
         ) + '\n',
       'package-lock.json':
-        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0"}}}}\n',
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
       'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
       '.prettierrc':
         JSON.stringify(
           { singleQuote: true, semi: false, tabWidth: 4, trailingComma: 'none' },
@@ -369,9 +376,9 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     });
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     const initResult = JSON.parse(lines.at(-1)!);
-    assert.ok(
-      readFileSync(join(dir, 'temrax.config.json'), 'utf8').includes('\n    "schemaVersion":'),
-    );
+    const configText = readFileSync(join(dir, 'temrax.config.json'), 'utf8');
+    assert.ok(configText.includes('\n    "schemaVersion":'));
+    assert.ok(configText.includes('"environment": ["PLAYWRIGHT_BROWSERS_PATH"]'));
     assert.ok(
       readFileSync(join(dir, '.claude/settings.json'), 'utf8').includes('\n    "permissions":'),
     );
@@ -385,9 +392,9 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
   }
 
-  // 2. SvelteKit official Prettier ({ useTabs: true, printWidth: 100 }): JSON uses tabs, YAML stays spaces, passes Prettier.
+  // 2. SvelteKit official prettier.config.js (useTabs: true, printWidth: 100, overrides with nested tabWidth).
   {
-    const { dir, client, lines } = makeRepo(t, 'prettier-svelte-tabs', {
+    const { dir, client, lines } = makeRepo(t, 'prettier-svelte-js-config', {
       'package.json':
         JSON.stringify(
           { name: 'demo', scripts: { test: 'vitest run' }, devDependencies: { vitest: '^3.0.0' } },
@@ -397,12 +404,17 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
       'package-lock.json':
         '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0"}}}}\n',
       'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
-      '.prettierrc':
-        JSON.stringify(
-          { useTabs: true, singleQuote: true, trailingComma: 'none', printWidth: 100 },
-          null,
-          '\t',
-        ) + '\n',
+      'prettier.config.js': [
+        "/** @type {import('prettier').Config} */",
+        'export default {',
+        "\toverrides: [{ files: '*.md', options: { tabWidth: 4 } }],",
+        '\tuseTabs: true,',
+        '\tsingleQuote: true,',
+        "\ttrailingComma: 'none',",
+        '\tprintWidth: 100,',
+        '};',
+        '',
+      ].join('\n'),
     });
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     const initResult = JSON.parse(lines.at(-1)!);
@@ -438,17 +450,58 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'init_conflict');
   }
 
-  // 3. YAML .prettierrc.yml, package.json#prettier, biome.jsonc (with comments), .editorconfig, and untracked counterpart.
+  // 3. YAML .prettierrc.yml, JS/TS Prettier variants, package.json#prettier, biome.jsonc (with comments & string commas), .editorconfig, and untracked counterpart.
   {
     const yamlRepo = makeRepo(t, 'prettier-yaml', {
       'package.json': '{"name":"demo"}\n',
-      '.prettierrc.yml': '# format\ntabWidth: 3\n',
+      '.prettierrc.yml': '# format\ntabWidth: 3\nprintWidth: 100\n',
     });
     assert.deepEqual(
       detectFormatterIndentation(yamlRepo.dir, ['package.json', '.prettierrc.yml']),
       {
         jsonIndent: '   ',
         yamlIndent: '   ',
+        jsonPrintWidth: 100,
+      },
+    );
+
+    const jsHelperRepo = makeRepo(t, 'prettier-js-helper-ignored', {
+      'package.json': '{"name":"demo"}\n',
+      'prettier.config.mjs': [
+        'const helper = { tabWidth: 4, useTabs: true };',
+        'export default {',
+        "  url: 'https://prettier.io',",
+        '  printWidth: 100,',
+        '};',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(
+      detectFormatterIndentation(jsHelperRepo.dir, ['package.json', 'prettier.config.mjs']),
+      {
+        jsonIndent: '  ',
+        yamlIndent: '  ',
+        jsonPrintWidth: 100,
+      },
+    );
+
+    const jsVarExportRepo = makeRepo(t, 'prettier-js-const-export', {
+      'package.json': '{"name":"demo"}\n',
+      'prettier.config.ts': [
+        'const config: Record<string, unknown> = {',
+        "  'useTabs': true,",
+        '  tabWidth: 4,',
+        '};',
+        'export default config;',
+        '',
+      ].join('\n'),
+    });
+    assert.deepEqual(
+      detectFormatterIndentation(jsVarExportRepo.dir, ['package.json', 'prettier.config.ts']),
+      {
+        jsonIndent: '\t',
+        yamlIndent: '    ',
+        jsonPrintWidth: 80,
       },
     );
 
@@ -459,16 +512,18 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.deepEqual(detectFormatterIndentation(pkgPrettier.dir, ['package.json']), {
       jsonIndent: '\t',
       yamlIndent: '    ',
+      jsonPrintWidth: 80,
     });
 
     const biomeRepo = makeRepo(t, 'biome-jsonc', {
       'package.json': '{"name":"demo"}\n',
       'biome.jsonc':
-        '// Biome settings\n{\n  "formatter": { "indentStyle": "tab", "indentWidth": 4, },\n}\n',
+        '// Biome settings\n{\n  "files": { "includes": ["a, ]"] },\n  "formatter": { "indentStyle": "tab", "indentWidth": 4, "lineWidth": 100, },\n}\n',
     });
     assert.deepEqual(detectFormatterIndentation(biomeRepo.dir, ['package.json', 'biome.jsonc']), {
       jsonIndent: '\t',
       yamlIndent: '    ',
+      jsonPrintWidth: 100,
     });
 
     const ecRepo = makeRepo(t, 'editorconfig-only', {
@@ -479,9 +534,10 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.deepEqual(detectFormatterIndentation(ecRepo.dir, ['package.json', '.editorconfig']), {
       jsonIndent: '\t',
       yamlIndent: '    ',
+      jsonPrintWidth: null,
     });
 
-    // Untracked .prettierrc is ignored (stays default 2-space indent).
+    // Untracked .prettierrc is ignored (stays default 2-space indent, no formatter printWidth).
     const untracked = makeRepo(t, 'untracked-prettierrc', {
       'package.json': '{"name":"demo"}\n',
     });
@@ -489,6 +545,16 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     assert.deepEqual(detectFormatterIndentation(untracked.dir, ['package.json']), {
       jsonIndent: '  ',
       yamlIndent: '  ',
+      jsonPrintWidth: null,
     });
+
+    // formatProjectJson matches Prettier's exact printWidth boundary including trailing commas.
+    const boundary = makeRepo(t, 'prettier-boundary', { 'package.json': '{"name":"demo"}\n' });
+    for (const padLen of [65, 66, 67]) {
+      const sample = { arr: ['x'.repeat(padLen)], tail: true };
+      const formatted = formatProjectJson(sample, '  ', 80, 2);
+      writeFileSync(join(boundary.dir, 'sample.json'), formatted);
+      checkPrettier(boundary.dir, ['sample.json']);
+    }
   }
 });
