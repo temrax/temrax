@@ -30,7 +30,7 @@ test('single Dart package names itself under notRun with the junitreport line', 
   assert.equal(answer.notRun![0]!.file, 'pubspec.yaml');
   assert.match(
     answer.notRun![0]!.reason,
-    /`dart test`.*junitreport.*temrax init --test-command 'dart run tool\/test_junit\.dart \{reports\}\/junit\.xml' --test-reports '\{reports\}\/junit\.xml' --test-environment PUB_CACHE --test-environment DART_SDK/u,
+    /`dart test`.*junitreport.*temrax init --test-command "dart run tool\/test_junit\.dart \{reports\}\/junit\.xml" --test-reports "\{reports\}\/junit\.xml" --test-environment PUB_CACHE --test-environment DART_SDK/u,
   );
   assert.doesNotMatch(answer.notRun![0]!.reason, /FLUTTER_ROOT/u);
 });

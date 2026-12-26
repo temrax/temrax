@@ -243,7 +243,7 @@ function setupLine(
 ): string {
   const command = [base.tool, ...base.baseArgs, task].join(' ');
   const envFlags = environment.map((name) => ` --test-environment ${name}`).join('');
-  return `temrax init --test-command '${command}' --test-reports '${reports}'${envFlags}`;
+  return `temrax init --test-command "${command}" --test-reports "${reports}"${envFlags}`;
 }
 
 const kmpJvmTargetName = (text: string): string | null => {
