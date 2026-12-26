@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { SlotRefusal } from '@temrax/slots';
+import type { VerificationInput } from '@temrax/verify';
 import { EXIT } from '../src/outcome.ts';
+import { withVerificationSlots } from '../src/verify-slots.ts';
 import { capture, pool, until } from './support/verify-interrupt.ts';
 import { APPROVE, config, stateWorld } from './support/verify-state-dir.ts';
 
@@ -28,5 +31,34 @@ test('interrupting a verify wait removes only the contender', async (t) => {
   } finally {
     await held.release();
     await running;
+  }
+});
+
+test('an interrupt retries a failed state write once, only for the same hold', async (t) => {
+  const world = stateWorld(t, config({ stateDir: 'example-verify' }));
+  const slots = pool(world, 'example-verify');
+  const listeners = capture();
+  for (const code of ['state_unreadable', 'helper_start_failed'] as const) {
+    const asked: string[] = [];
+    const cancel = t.mock.method(slots, 'cancel', async (id: string) => {
+      asked.push(id);
+      throw new SlotRefusal(code);
+    });
+    const input = { execution: { slots } } as VerificationInput;
+    const { result, interrupted } = await withVerificationSlots(input, async ({ execution }) => {
+      const hold = await execution.slots.acquire({ request: 'load' }, { label: 'verify' });
+      try {
+        listeners.send('SIGINT');
+        listeners.send('SIGINT');
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return hold.acquisition;
+      } finally {
+        await hold.release();
+      }
+    });
+    assert.equal(interrupted, true);
+    assert.deepEqual(asked, code === 'state_unreadable' ? [result, result] : [result]);
+    cancel.mock.restore();
+    listeners.restored();
   }
 });

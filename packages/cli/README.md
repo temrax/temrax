@@ -1359,6 +1359,10 @@ sentence:
 Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (estimate at API list prices)
 ```
 
+- **What did not land verified**, such as a change whose delivery was refused, stands behind it with an
+  amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
+  outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
+  all-in.
 - **A verified outcome** is a change on the main line for which everything the project requires was
   green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
@@ -1385,6 +1389,12 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
   client can keep the note from being written. The answer then says `not_marked` and what to do. With
   another client, or when one client started the other, a session counts as before, by the worktree it began in.
+- **Work from before Temrax is not read.** A session that ended more than a day before the project got
+  Temrax belongs to no change that Temrax delivered. The setup is the commit that brought
+  `temrax.config.json` to the main line, or an earlier Temrax command here. A change that landed since and
+  began earlier moves this day back to its first commit. A session that went on afterwards is read whole,
+  with the helpers it called, and what the journal holds already stays. In a shallow clone, and with a
+  configuration outside the repository, the day is not known, so every session is read.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
@@ -1562,6 +1572,9 @@ here.
 A median or an average needs three known values. Below that the page says "too few". The command is
 experimental.
 
+- **The first page can take some minutes** when many sessions are there. The command says so on standard
+  error, and every ten seconds or so that it goes on. While another collection runs, such as the one after a
+  delivery, the page shows what was stored before and says that costs can be missing.
 - **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
   its content policy forbids every request. The page changes nothing. It shows commands to copy.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run

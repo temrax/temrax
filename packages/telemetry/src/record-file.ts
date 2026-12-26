@@ -55,7 +55,10 @@ const PIECE_BYTES = 1024 * 1024;
  * Opens one session file under the same rules, for a reading in pieces and so without a bound. What
  * the client writes after this moment belongs to the next reading. The caller closes the file.
  */
-export function openRecordFile(root: string, file: string): TelemetryFile & { close(): void } {
+export function openRecordFile(
+  root: string,
+  file: string,
+): TelemetryFile & { close(): void; stamp(): string | null } {
   const handle = refusing(() => openSync(checkedPath(root, file, Infinity), 'r'));
   const close = () => closeSync(handle);
   let size: number;
@@ -65,14 +68,41 @@ export function openRecordFile(root: string, file: string): TelemetryFile & { cl
     close();
     throw error;
   }
+  // A header probe can stop after one piece. Only a subsequent full pass
+  // certifies the file, even when an adapter turns a read failure into a gap.
+  let incomplete = false;
   function* pieces() {
     for (let at = 0; at < size;) {
+      incomplete = true;
       const piece = Buffer.allocUnsafeSlow(Math.min(PIECE_BYTES, size - at));
       const read = refusing(() => readSync(handle, piece, 0, piece.length, at));
       if (read === 0) return;
-      yield piece.subarray(0, read);
       at += read;
+      incomplete = at !== size;
+      yield piece.subarray(0, read);
     }
   }
-  return { pieces, close };
+  // Compare the opened file and the path independently. Nanoseconds and file
+  // identifiers must not be rounded to JavaScript numbers.
+  function stamp(): string | null {
+    if (incomplete) return null;
+    try {
+      const opened = fstatSync(handle, { bigint: true });
+      const current = lstatSync(file, { bigint: true });
+      if (
+        !current.isFile() ||
+        current.nlink !== 1n ||
+        opened.ino === 0n ||
+        opened.size !== BigInt(size)
+      )
+        return null;
+      const id = (s: typeof opened) =>
+        [s.dev, s.ino, s.birthtimeNs, s.ctimeNs, s.mtimeNs, s.size].join('/');
+      const stamp = id(opened);
+      return stamp === id(current) ? stamp : null;
+    } catch {
+      return null;
+    }
+  }
+  return { pieces, close, stamp };
 }

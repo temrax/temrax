@@ -349,7 +349,28 @@ export async function readMainLine(
   }
   /** All files that main held, also between the commits of one landing. */
   const trees = new Set(commits.map(({ tree }) => tree));
-  return { merges, unregistered, landings, heads, line, trees };
+  const formerNames = firstWords(matcher === null ? commits : [], merges);
+  return { merges, unregistered, landings, heads, line, trees, formerNames };
+}
+
+// The old reader used the first word of a numbered subject. A gate decision can identify
+// another change on that very commit, and different changes can share a word.
+function firstWords(commits: readonly LineCommit[], merges: readonly DeliveryMerge[]) {
+  const names = new Map<string, string | null>();
+  const current = new Map(merges.map(({ commit, delivery }) => [commit, delivery]));
+  const numbers = new Set(current.values());
+  for (const { commit, subject } of commits) {
+    const number = PULL_REQUEST_SUFFIX.exec(subject)?.[1];
+    const word = number && deliveryOf(subject, IDENTIFIER);
+    if (!number || !word) continue;
+    const previous = names.get(word);
+    const certain =
+      current.get(commit) === number &&
+      (previous === undefined || previous === number) &&
+      (word === number || !numbers.has(word));
+    names.set(word, certain ? number : null);
+  }
+  return names;
 }
 
 /**

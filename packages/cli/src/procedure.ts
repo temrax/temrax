@@ -162,9 +162,14 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ],
   [
     'Open a draft pull request with the package ID first in the title.',
-    'Open a draft PR from an empty commit, package ID first.',
+    // GitHub has no drafts in a private repository of a Free or Pro account.
+    'Open a PR, draft where available, from an empty commit, package ID first.',
   ],
   [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
+  [
+    'State who needs the change and how to tell it works.',
+    'Identify users and acceptance criteria.',
+  ],
   ['the matching valid case', 'its valid counterpart'],
   ['Run the affected\ntests.', 'Run affected\ntests.'],
   ['from a different family than the authors', 'from another family than the authors'],
@@ -191,4 +196,24 @@ remainder. Have the owner confirm the milestones.
 `,
   ],
   ['A delivery ticks its own package', 'A delivery ticks its package'],
+  // The worktree lies beside the project folder: inside it, a test tool run in the main checkout counts its
+  // tests too, and a verification there stops at the folder. A client that has a place of its own keeps it.
+  [
+    'Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.',
+    `Give one delivery its own branch and worktree beside the project folder:
+\`git worktree add ../<name> -b <branch>\`. Inside it, test tools count its tests and Temrax stops.
+Without write access beside it, use a branch here. Stay in a worktree your client gave you.
+Keep the main checkout clean.`,
+  ],
+  [
+    'from another family than the authors.',
+    'from another family than the authors, its files outside the checkout.',
+  ],
+  // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
+  [
+    ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',
+    '',
+  ],
+  [' Defining\na package may still split it. For a public', '\nFor a public'],
+  ['A delivery ticks its package in the plan.\n', ''],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

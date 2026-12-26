@@ -5,7 +5,16 @@
 import type { ObservationStream, ObserverEvent } from '@temrax/schema/observer-event';
 import type { DeliveryMerge, LandingDecision } from './deliveries.ts';
 import { pseudonym, sha256 } from './digest.ts';
-import { commitsOffMain, commitTime, GitReadFailure, reflog } from './local-git.ts';
+import {
+  commitsOffMain,
+  commitTime,
+  commitTimes,
+  GitReadFailure,
+  knownCommits,
+  rangeGraph,
+  reflog,
+  type CommitTimes,
+} from './local-git.ts';
 import { instant, visitSpan } from './visits.ts';
 import {
   folderKey,
@@ -23,32 +32,93 @@ export interface LandedLine {
   readonly committedAt: string;
 }
 
+const unread =
+  <T>(instead: T) =>
+  (error: unknown) => {
+    if (error instanceof GitReadFailure) return instead;
+    throw error;
+  };
+
+/**
+ * What `head` holds and `base` does not, as `git log head --not base` says it. The graph holds
+ * both, and each commit before its parents: once a commit is met, every way to it is known.
+ */
+function beyond(
+  graph: ReadonlyMap<string, readonly string[]>,
+  place: ReadonlyMap<string, number>,
+  { head, base }: LandingDecision,
+): Set<string> {
+  const own = new Set<string>();
+  // The commits still to meet, by their place: whether the base holds each of them, too.
+  const held = new Map([[place.get(head)!, { commit: head, byBase: false }]]);
+  const start = place.get(base);
+  if (start !== undefined) held.set(start, { commit: base, byBase: true });
+  while ([...held.values()].some(({ byBase }) => !byBase)) {
+    const next = Math.min(...held.keys());
+    const { commit, byBase } = held.get(next)!;
+    held.delete(next);
+    if (!byBase) own.add(commit);
+    for (const parent of graph.get(commit)!) {
+      const at = place.get(parent);
+      if (at !== undefined)
+        held.set(at, { commit: parent, byBase: byBase || Boolean(held.get(at)?.byBase) });
+    }
+  }
+  return own;
+}
+
 /** The pull request commits that the main line holds, for each merge a stored decision proves. */
 export async function readLandedLines(
   repository: string,
   merges: readonly DeliveryMerge[],
 ): Promise<readonly LandedLine[]> {
+  // A squashed head stays off the main line, and `readWorkWindows` binds it.
+  const decided = merges.flatMap((merge) =>
+    merge.decision?.headOnMain ? [{ ...merge, decision: merge.decision }] : [],
+  );
+  // Git no longer has a base: the merge stays, without a session.
+  const known = await knownCommits(repository, [
+    ...new Set(decided.map(({ decision }) => decision.base)),
+  ]);
+  const landed = decided.filter(({ decision }) => known.has(decision.base));
+  if (landed.length === 0) return [];
+  // One reading for all, from the last landing down to the first base. It says nothing about what
+  // lies below that, so it answers only for a base that stands on it.
+  const oldest = landed[0]!.decision.base;
+  const graph = await rangeGraph(repository, landed.at(-1)!.commit, [oldest]).catch(
+    unread(new Map<string, readonly string[]>()),
+  );
+  const place = new Map([...graph.keys()].map((commit, index) => [commit, index]));
+  const above = new Set([oldest]);
+  for (const [commit, parents] of [...graph].reverse())
+    if (parents.some((parent) => above.has(parent))) above.add(commit);
+  const answered = ({ base, head }: LandingDecision) => above.has(base) && graph.has(head);
+  const times = await commitTimes(
+    repository,
+    landed.filter(({ decision }) => answered(decision)).map(({ decision }) => decision.head),
+  ).catch(unread(new Map<string, CommitTimes>()));
   const lines: LandedLine[] = [];
-  for (const merge of merges) {
+  for (const merge of landed) {
     const { decision } = merge;
-    // A squashed head stays off the main line, and `readWorkWindows` binds it.
-    if (!decision?.headOnMain) continue;
-    try {
-      const own = (await commitsOffMain(repository, [decision.head], decision.base))
-        .split('\n')
-        .filter(Boolean)
-        .map((line) => line.split('\0'));
-      const seconds = own.find(([commit]) => commit === decision.head)?.[2];
-      if (seconds === undefined) continue;
-      lines.push({
-        merge: { ...merge, decision },
-        commits: new Set(own.map(([commit]) => commit!)),
-        committedAt: commitTime(seconds),
-      });
-    } catch (error) {
-      // Git no longer has the head, or its base: the merge stays, without a session.
-      if (!(error instanceof GitReadFailure)) throw error;
+    const time = times.get(decision.head);
+    if (time !== undefined && answered(decision)) {
+      const commits = beyond(graph, place, decision);
+      if (commits.has(decision.head)) lines.push({ merge, commits, committedAt: time.placed });
+      continue;
     }
+    // The reading does not tell. Git answers for this merge alone.
+    const own = (await commitsOffMain(repository, [decision.head], decision.base).catch(unread('')))
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => line.split('\0'));
+    const seconds = own.find(([commit]) => commit === decision.head)?.[2];
+    // Git no longer has the head, or the base held it already.
+    if (seconds === undefined) continue;
+    lines.push({
+      merge,
+      commits: new Set(own.map(([commit]) => commit!)),
+      committedAt: commitTime(seconds),
+    });
   }
   return lines.sort((a, b) => Date.parse(a.merge.mergedAt) - Date.parse(b.merge.mergedAt));
 }
