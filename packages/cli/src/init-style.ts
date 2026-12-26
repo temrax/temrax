@@ -347,8 +347,8 @@ function parseEditorConfig(text: string): {
       const header = line.slice(1, -1).trim();
       matchAll = header === '*';
       matchJson = header === '*.json' || /^\*\.\{[^}]*\bjson\b[^}]*\}$/u.test(header);
-      matchYaml =
-        header === '*.yaml' || header === '*.yml' || /^\*\.\{[^}]*\bya?ml\b[^}]*\}$/u.test(header);
+      const extensions = /^\*\.\{([^}]+)\}$/u.exec(header)?.[1]?.split(',') ?? [];
+      matchYaml = header === '*.yaml' || extensions.includes('yaml');
       continue;
     }
     const eq = line.indexOf('=');

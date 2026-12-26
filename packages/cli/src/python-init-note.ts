@@ -1,7 +1,4 @@
-// Setup note when a plain Python project (`stack: "python"` or `tool: "python"` / `"python3"`)
-// has its active `VIRTUAL_ENV` inside the checkout or an in-project `.venv/` / `venv/` without
-// an external environment active. Neither the adapter nor `commandProfile` runs an in-checkout
-// interpreter today, so setup tells the user up front with the two commands that work today.
+// Verification needs a regular interpreter outside the checkout, even for a virtual environment.
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
@@ -26,15 +23,14 @@ function realOrResolved(target: string): string {
   }
 }
 
-function isFile(path: string): boolean {
-  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+function inspect(path: string) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false });
+  } catch {
+    return undefined;
+  }
 }
 
-/**
- * Returns a one-sentence setup note with the two commands that work today when a plain Python
- * checkout has an in-project virtual environment, or `null` when an external environment is
- * active or no in-project environment is found.
- */
 export function pythonInProjectVenvNote(
   host: Pick<Host, 'platform' | 'environment'>,
   root: string,
@@ -51,15 +47,28 @@ export function pythonInProjectVenvNote(
     insideCheckout(lexicalRoot, resolve(target), host.platform) ??
     insideCheckout(realRoot, realOrResolved(target), host.platform);
 
-  const activeEnv = host.environment['VIRTUAL_ENV']?.trim();
-  const temraxPython = host.environment['TEMRAX_PYTHON']?.trim();
+  const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
+  if (TEMRAX_PYTHON !== undefined) {
+    if (
+      !isAbsolute(TEMRAX_PYTHON) ||
+      inside(TEMRAX_PYTHON) !== null ||
+      inspect(TEMRAX_PYTHON)?.isSymbolicLink()
+    )
+      return 'Set TEMRAX_PYTHON to the absolute path of a regular Python executable outside this checkout.';
+    return null;
+  }
   let inProject: string | null = null;
 
-  if (activeEnv) {
-    inProject = inside(activeEnv);
-    if (inProject === null) return null;
-  } else if (temraxPython && inside(temraxPython) === null) {
-    return null;
+  if (VIRTUAL_ENV) {
+    inProject = inside(VIRTUAL_ENV);
+    if (inProject === null) {
+      const python = join(
+        VIRTUAL_ENV,
+        host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
+      );
+      if (!inspect(python)?.isSymbolicLink()) return null;
+      return 'Activate an external environment made with venv --copies because verification cannot use the current interpreter link.';
+    }
   } else {
     const folders = new Set<string>(['.']);
     for (const command of commands) {
@@ -71,10 +80,7 @@ export function pythonInProjectVenvNote(
       const base = folder === '.' ? root : join(root, ...folder.split('/'));
       for (const name of VENV_DIRS) {
         const candidate = join(base, name);
-        if (
-          lstatSync(candidate, { throwIfNoEntry: false })?.isDirectory() &&
-          isFile(join(candidate, 'pyvenv.cfg'))
-        ) {
+        if (inspect(candidate)?.isDirectory() && inspect(join(candidate, 'pyvenv.cfg'))?.isFile()) {
           inProject = folder === '.' ? name : `${folder}/${name}`;
           break;
         }
@@ -84,9 +90,13 @@ export function pythonInProjectVenvNote(
   }
 
   if (inProject === null) return null;
-  const twoLines =
+  const [python, destination, activate] =
     host.platform === 'win32'
-      ? '"python -m venv ..\\venv" and "..\\venv\\Scripts\\activate"'
-      : '"python3 -m venv ../venv" and "source ../venv/bin/activate"';
-  return `Python verification does not run a virtual environment inside this checkout (${inProject}/). Create and activate one outside the checkout before running Temrax: ${twoLines} (then install the project dependencies and pytest).`;
+      ? ['python', '..\\venv', '..\\venv\\Scripts\\activate']
+      : ['python3', '../venv', 'source ../venv/bin/activate'];
+  return (
+    `Python verification does not run a virtual environment inside this checkout (${inProject}/). ` +
+    `Use "${python} -m venv --copies ${destination}" in place of the first command in the usual pair ` +
+    `"${python} -m venv ${destination}" and "${activate}" to avoid interpreter links, then install the project dependencies and pytest.`
+  );
 }
