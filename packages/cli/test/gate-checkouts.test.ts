@@ -214,12 +214,16 @@ test('what is no checkout of Git stays, old as it is', (t) => {
 test('only the exact name of a checkout is looked at', (t) => {
   const parent = parentOf(t);
   const names = [
+    'merge-aaaaa',
+    'merge-aaaaaaa',
     'merge-short',
     'merge-toolong1',
     'merge-with_x',
     'other-aaaaaa',
+    'probe-aaaaaa',
     'recheck-short',
     'recheckaaaaaa',
+    'view-aaaaaa',
     'xmerge-aaaaaa',
   ];
   for (const name of names) checkout(parent, name, 3 * DEAD_AFTER_MS, JSON.stringify(ENDED));

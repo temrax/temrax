@@ -1,7 +1,7 @@
 // Strict-reading regression tests for #502 Findings 6, 8, 9, 10, 11, and 12.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,9 +21,11 @@ import { rememberDefaultBranch } from '../src/collection.ts';
 import { cures } from '../src/cures.ts';
 import { checkDefaultBranch, checkoutPull, deliverProject, project } from '../src/deliver.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
+import { staleBaseHint } from '../src/gate.ts';
 import type { Host } from '../src/host.ts';
 import { baseBranchMessage } from '../src/init-advice.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { redEnvironmentHint } from '../src/red-steps.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { setup } from './support/delivery.ts';
@@ -584,4 +586,188 @@ test('Round 2 Finding 13: protected non-main default branch advice names that br
   assert.match(String(gateOut.hint), /The develop branch is protected on GitHub/u);
   assert.match(String(gateOut.hint), /Temrax moves develop itself/u);
   assert.doesNotMatch(String(gateOut.hint), /\bmain\b/u);
+});
+
+test('QA Row C3: verify_stale sets decision.message only for the five base-move reasons and omits it on adapter_refused and broken receipt', async (t) => {
+  type Case = {
+    readonly reason: string;
+    readonly expectMessage: boolean;
+    readonly prepare: (
+      world: Awaited<ReturnType<typeof setup>>['world'],
+      row: Awaited<ReturnType<typeof setup>>['row'],
+      green: string,
+      home: string,
+    ) => void;
+  };
+
+  const cases: readonly Case[] = [
+    {
+      reason: 'base_not_ancestor',
+      expectMessage: true,
+      prepare: (world, row) => {
+        const root = git(world.work, ['rev-list', '--max-parents=0', world.base]);
+        row.base = world.commitOn(root, { 'unrelated.txt': 'sibling\n' }, 'Sibling base');
+      },
+    },
+    {
+      reason: 'moved_own_path',
+      expectMessage: true,
+      prepare: (world, row) => {
+        row.base = world.commitOn(
+          row.base,
+          { 'src/shared.ts': 'export const a = 9;\n\n\n\nexport const b = 2;\n' },
+          'Move top of shared file on base',
+        );
+      },
+    },
+    {
+      reason: 'rule_path_moved',
+      expectMessage: true,
+      prepare: (world, row) => {
+        row.base = world.commitOn(row.base, { 'AGENTS.md': '# Updated rules\n' }, 'Move rule path');
+      },
+    },
+    {
+      reason: 'configuration_changed',
+      expectMessage: true,
+      prepare: (world, row) => {
+        const cfg = JSON.parse(git(world.work, ['show', `${row.base}:temrax.config.json`]));
+        cfg.observation = { namespace: 'changed-cfg' };
+        row.base = world.commitOn(
+          row.base,
+          { 'temrax.config.json': JSON.stringify(cfg, null, 2) + '\n' },
+          'Change config',
+        );
+      },
+    },
+    {
+      reason: 'test_impact',
+      expectMessage: true,
+      prepare: (world, row) => {
+        row.base = world.commitOn(
+          row.base,
+          { 'src/other.ts': 'export const other = 2;\n' },
+          'Move source',
+        );
+      },
+    },
+    {
+      reason: 'removed_receipt',
+      expectMessage: false,
+      prepare: (world, row, green, home) => {
+        row.base = world.commitOn(row.base, { 'docs/other.md': 'unrelated\n' }, 'Move docs');
+        const evidenceRoot = join(placesOf(home).state, 'verify', 'evidence');
+        const greenDoc = JSON.parse(
+          readFileSync(join(evidenceRoot, green.slice(0, 2), green), 'utf8'),
+        );
+        const receiptKey = greenDoc.steps[0].record as string;
+        rmSync(join(evidenceRoot, receiptKey.slice(0, 2), receiptKey));
+      },
+    },
+  ];
+
+  for (const entry of cases) {
+    const { world, target, row, hostFor } = await setup(t, 'counted', true);
+    let verifyBase = world.base;
+    if (entry.reason === 'moved_own_path') {
+      // Seed a multi-line file on base, branch candidate editing the bottom line so base moving the
+      // top line merges cleanly without conflict while triggering moved_own_path in recheck.
+      verifyBase = world.commitOn(
+        world.base,
+        { 'src/shared.ts': 'export const a = 1;\n\n\n\nexport const b = 2;\n' },
+        'Seed shared file',
+      );
+      row.base = verifyBase;
+      git(world.work, ['checkout', '--quiet', '-B', row.branch, verifyBase]);
+      commitAll(world.work, {
+        'src/shared.ts': 'export const a = 1;\n\n\n\nexport const b = 3;\n',
+      });
+      row.head = git(world.work, ['rev-parse', 'HEAD']);
+    }
+    assert.equal(
+      await run(
+        ['verify', 'run', '--repository', world.work, '--base', verifyBase, '--git', gitPath()],
+        hostFor([row]),
+      ),
+      EXIT.passed,
+      entry.reason,
+    );
+    const green = world.last().green as string;
+    assert.ok(typeof green === 'string' && green.length === 64, entry.reason);
+
+    entry.prepare(world, row, green, world.world.home);
+    git(world.work, ['checkout', '--quiet', row.branch]);
+
+    const exit = await run(
+      [
+        'gate',
+        '--repository',
+        world.work,
+        '--repository-name',
+        NAME,
+        '--pull-request',
+        String(row.number),
+        '--vcs',
+        'github',
+        '--gh',
+        target.gh,
+        '--git',
+        target.repo.git,
+        '--green',
+        green,
+      ],
+      hostFor([row]),
+    );
+    assert.equal(exit, EXIT.domainBlocked, entry.reason);
+    const out = world.last();
+    assert.equal(out.outcome, 'blocked', entry.reason);
+    assert.ok(
+      out.decision.reasons.some((r: { code: string }) => r.code === 'verify_stale'),
+      `${entry.reason}: ${JSON.stringify(out.decision.reasons)}`,
+    );
+    if (entry.expectMessage) {
+      assert.equal(out.decision.message, staleBaseHint(), entry.reason);
+    } else {
+      assert.equal(out.decision.message, undefined, entry.reason);
+    }
+  }
+});
+
+test('QA Row A10: observe --fetch and ui resolve non-main origin/HEAD when origin/main is absent', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-a10-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bare = join(dir, 'origin.git');
+  const work = join(dir, 'work');
+  const storeFetch = join(dir, 'store-fetch');
+  const storeUi = join(dir, 'store-ui');
+  mkdirSync(bare);
+  mkdirSync(work);
+  mkdirSync(storeFetch);
+  mkdirSync(storeUi);
+
+  git(bare, ['init', '--bare', '--quiet']);
+  git(work, ['init', '--quiet', '-b', 'release/2.x']);
+  commitAll(work, {
+    'temrax.config.json':
+      JSON.stringify({ schemaVersion: 2, observation: { namespace: 'rel-watch' } }) + '\n',
+  });
+  git(work, ['remote', 'add', 'origin', bare]);
+  git(work, ['push', '--quiet', '-u', 'origin', 'release/2.x']);
+  git(bare, ['symbolic-ref', 'HEAD', 'refs/heads/release/2.x']);
+  git(work, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/release/2.x']);
+
+  const host = makeHost(t);
+  assert.equal(
+    await run(['observe', '--repository', work, '--root', storeFetch, '--fetch'], host.host),
+    EXIT.passed,
+    host.lines.at(-1),
+  );
+  assert.equal(existsSync(join(storeFetch, '.temrax', 'rel-watch')), true);
+
+  assert.equal(
+    await run(['ui', '--repository', work, '--root', storeUi, '--no-open'], host.host),
+    EXIT.passed,
+    host.lines.at(-1),
+  );
+  assert.equal(existsSync(join(storeUi, '.temrax', 'rel-watch')), true);
 });

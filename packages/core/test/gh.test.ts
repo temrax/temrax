@@ -470,3 +470,76 @@ test('V1.192 company: classifyGhResult separates proxy HTTP 407 and organization
     );
   }
 });
+
+test('QA Row I2: exact retry time table from 10:00:00 UTC', () => {
+  const now10 = Date.parse('2026-12-25T10:00:00Z');
+  const epoch = (iso: string) => String(Date.parse(iso) / 1000);
+  const rows: ReadonlyArray<{
+    readonly label: string;
+    readonly now: number;
+    readonly headers: string;
+    readonly expected: ReturnType<typeof classifyGhResult>;
+  }> = [
+    {
+      label: 'reset 10:07:01 -> 10:08',
+      now: now10,
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${epoch('2026-12-25T10:07:01Z')}`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:08:00Z' },
+    },
+    {
+      label: 'reset 10:07:00 -> 10:07',
+      now: now10,
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${epoch('2026-12-25T10:07:00Z')}`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:07:00Z' },
+    },
+    {
+      label: 'Retry-After 90 -> 10:02',
+      now: now10,
+      headers: 'HTTP/2 429\r\nretry-after: 90',
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:02:00Z' },
+    },
+    {
+      label: 'both exhausted reset 10:07:01 and Retry-After 90 -> later (10:08)',
+      now: now10,
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${epoch('2026-12-25T10:07:01Z')}\r\nretry-after: 90`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:08:00Z' },
+    },
+    {
+      label: 'unexhausted reset ignored when secondary has Retry-After 90 -> 10:02',
+      now: now10,
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 4999\r\nx-ratelimit-reset: ${epoch('2026-12-25T10:07:01Z')}\r\nretry-after: 90`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:02:00Z' },
+    },
+    {
+      label: 'HTTP-date 10:15:20 -> 10:16',
+      now: now10,
+      headers: 'HTTP/2 429\r\nretry-after: Fri, 25 Dec 2026 10:15:20 GMT',
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T10:16:00Z' },
+    },
+    {
+      label: '23:59:30 -> 00:00 next day',
+      now: Date.parse('2026-12-25T23:55:00Z'),
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${epoch('2026-12-25T23:59:30Z')}`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-26T00:00:00Z' },
+    },
+    {
+      label: 'none -> no time',
+      now: now10,
+      headers: 'HTTP/2 429',
+      expected: { failure: 'rate_limit' },
+    },
+  ];
+  for (const row of rows) {
+    assert.deepEqual(
+      classifyGhResult(
+        1,
+        enc(JSON.stringify({ message: 'You have exceeded a secondary rate limit.' })),
+        enc('gh: rate limit (HTTP 429)\n'),
+        row.now,
+        row.headers,
+      ),
+      row.expected,
+      row.label,
+    );
+  }
+});
