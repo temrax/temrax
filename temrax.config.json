@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 9,
+  "schemaVersion": 10,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -492,7 +492,7 @@
         ]
       }
     ],
-    "rounds": 10,
+    "rounds": 12,
     "shortCheck": true,
     "fixLevels": ["blocker", "major"]
   },
