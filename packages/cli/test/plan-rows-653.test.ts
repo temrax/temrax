@@ -901,7 +901,7 @@ test(
           spawn: (orig, file, args, opts) => {
             launches++;
             const list = args as readonly string[];
-            const cwdIndex = list.indexOf(s.dir);
+            const cwdIndex = list.lastIndexOf(s.dir);
             if (cwdIndex !== -1) capturedTimeoutArg = list[cwdIndex + 1];
             return orig(file as never, args as never, opts as never);
           },
@@ -966,7 +966,7 @@ test(
           );
         },
       );
-      assert.ok(seen.pauses.length <= 15, `pauses=${seen.pauses.length}`);
+      assert.ok(seen.pauses.length > 0 && seen.pauses.length <= 15, `pauses=${seen.pauses.length}`);
       assert.equal(launches, 0);
       assert.deepEqual([s.gens(), s.refs()], [[], []]);
     }
@@ -1215,10 +1215,15 @@ test(
       assert.equal(firstRun.exit, 0);
       assert.equal(w.calls().length, 2);
       const [c1, c2] = w.calls();
-      const titleIdx1 = c1!.input.indexOf('V9.9 TITLE-MARK');
-      const titleIdx2 = c2!.input.indexOf('Correction\n');
-      // Everything before the order (role text, test concept, protected paths, facts) is identical.
-      assert.equal(c2!.input.slice(0, titleIdx2), c1!.input.slice(0, titleIdx1));
+      const baseInstr = 'Read only the base tree under base/.';
+      const idx1 = c1!.input.indexOf(baseInstr);
+      const corrIdx2 = c2!.input.indexOf('Correction\n');
+      const idx2 = c2!.input.indexOf(baseInstr);
+      assert.ok(idx1 > 0 && corrIdx2 > 0 && idx2 > corrIdx2);
+      // Role text, test concept, protected paths, and inventory before Correction are byte-identical;
+      // the base-only instruction, order, and state format after Correction are also byte-identical.
+      assert.equal(c2!.input.slice(0, corrIdx2), c1!.input.slice(0, idx1));
+      assert.equal(c2!.input.slice(idx2), c1!.input.slice(idx1));
       assert.ok(!c2!.input.includes(leaked));
       assert.ok(!JSON.stringify(firstRun.line).includes(leaked));
       const recs = await w.records();
@@ -1601,7 +1606,8 @@ test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, d
   const binEntry = `${JSON.stringify(bin)}="read"`;
   const binIdx = withEntries.indexOf(binEntry);
   const firstDenyIdx = withEntries.indexOf('"/srv/repo"="deny"');
-  assert.ok(binIdx > 0 && binIdx < firstDenyIdx, JSON.stringify(withEntries));
+  assert.equal(binIdx, firstDenyIdx - 1, JSON.stringify(withEntries));
+  assert.ok(binIdx > 0, JSON.stringify(withEntries));
   assert.deepEqual(
     withEntries.filter((_, i) => i !== binIdx),
     baseEntries,
