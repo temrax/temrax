@@ -37,6 +37,22 @@ test('including CTest alone adds no test to a mixed project with another suite',
     ['unread include', 'include(unavailable)', {}, true],
     ['computed call', 'cmake_language(CALL ${name})', {}, true],
     ['explicit enable', 'enable_testing()', {}, true],
+    [
+      'CTest loads an arbitrary script at test time',
+      'set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${CMAKE_CURRENT_SOURCE_DIR}/tests/check.ctest")',
+      { 'tests/check.ctest': 'add_test(registered cmake -E true)' },
+      true,
+    ],
+    [
+      'legacy test include',
+      'set_property(DIRECTORY PROPERTY "TEST_INCLUDE_FILE" check.inc)',
+      { 'check.inc': 'add_test(registered cmake -E true)' },
+      true,
+    ],
+    ['unresolved property', 'set_property(DIRECTORY PROPERTY ${prop} check.inc)', {}, true],
+    ['unresolved scope', 'set_property(${scope} PROPERTY TEST_INCLUDE_FILES missing)', {}, true],
+    ['other directory property', 'set_property(DIRECTORY PROPERTY LABELS shop)', {}, false],
+    ['target property', 'set_property(TARGET shop PROPERTY FOLDER tests)', {}, false],
   ];
   for (const [name, addition, files, ctest] of rows) {
     const p = project(t, { ...swift, 'CMakeLists.txt': root + addition, ...files });

@@ -136,6 +136,17 @@ const setupCalls = new Set(
   ).split(' '),
 );
 
+// CTest loads directory test scripts at test time, regardless of their suffix.
+// A computed property or scope can name the same hook.
+function mayLoadTestScript({ name, words }: ParsedCall): boolean {
+  if (name !== 'set_property') return false;
+  const scope = stripQuotes(words[0] ?? '');
+  if (bareCmakeId.test(scope) && scope !== 'DIRECTORY') return false;
+  const index = words.findIndex((word) => stripQuotes(word) === 'PROPERTY');
+  const property = index < 0 ? '' : stripQuotes(words[index + 1] ?? '');
+  return !bareCmakeId.test(property) || /^TEST_INCLUDE_FILES?$/u.test(property);
+}
+
 /** In a mixed project, loading the CTest module alone is not a test registration. */
 export function onlyCTestModule({ paths, read }: PresetProject): boolean {
   const files = paths.filter((path) => /(?:^|\/)CMakeLists\.txt$|\.cmake(?:\.in)?$/iu.test(path));
@@ -145,6 +156,7 @@ export function onlyCTestModule({ paths, read }: PresetProject): boolean {
     const text = read(file);
     if (text === null) return false;
     for (const call of parseCalls(text)) {
+      if (mayLoadTestScript(call)) return false;
       if (!file.endsWith('.cmake.in') && (call.name === 'macro' || call.name === 'function'))
         known.add(stripQuotes(call.words[0] ?? '').toLowerCase());
       // Installed package templates can include their generated exports. They are not
