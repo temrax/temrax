@@ -256,7 +256,13 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
     [{ 'libs.versions.toml': '[plugins]\nq = "io.quarkus:3.1" # used\n' }, ['.quarkus']],
     [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
     // The plugin for Maven leaves nothing, and neither does a comment.
-    [{ 'pom.xml': '<groupId>org.jetbrains.kotlin</groupId>\n<!-- io.quarkus -->\n' }, []],
+    [
+      {
+        'pom.xml':
+          '<groupId>org.jetbrains.kotlin</groupId>\n<!-- <artifactId>quarkus-maven-plugin</artifactId> -->\n',
+      },
+      [],
+    ],
     [{ 'build.gradle': '// kotlin("jvm")\n/* io.quarkus */\nurl "https://x.example"\n' }, []],
     // A comment behind a line, a library, and a helper for libraries that has the name of the plugin.
     [
