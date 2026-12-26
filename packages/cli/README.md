@@ -123,11 +123,17 @@ Some tools fill a folder anew and hide it with a `.gitignore` of its own: Husky 
 `npm install`, pytest, Hypothesis, ruff and mypy keep a cache, and uv makes `.venv/`. `git status` shows
 none of them, but a verification stops there, because it counts only what a `.gitignore` of the project ignores. Where
 the project uses such a tool, or its folder lies there, setup adds the missing line to the `.gitignore` in the root.
+The same holds for `.kotlin/` and `.quarkus/` of a build and for the build folder of Meson that lies there. Every project gets
+`**/.claude/settings.local.json`: Claude Code writes that file when somebody allows a command for good, and ignores it only in the list of
+that one person. `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/` and
+`*.egg-info/` get a line where they lie.
 `gitignore` names the lines. When setup cannot add them, because the file is a link, has uncommitted changes or
 cannot be written, `written` is `false` there and the output says what to add. A line that would cover a tracked file or help nowhere is never added.
 `open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or
 Husky has no committed hook yet. Git lists `.husky/` as a whole then, and a line for it would hide every hook to come, so commit
 the first hook before the first verification.
+`open` also names a folder that lies there and hides itself with a `.gitignore` of its own when setup does not know its tool. It
+adds no line for that one, since only you know whether the folder belongs to the project.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`

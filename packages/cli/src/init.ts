@@ -937,7 +937,13 @@ export async function init(argv: readonly string[], host: Host) {
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
   const dirty = uncommittedPaths(host, root);
-  const tools = toolFolders(host, root, files.paths, textIn(root));
+  const tools = toolFolders(
+    host,
+    root,
+    files.paths,
+    textIn(root),
+    wanted.map(({ name }) => name),
+  );
   const ignoring =
     tools.lines.length === 0
       ? null
