@@ -371,6 +371,62 @@ test('V1.192 company: classifyGhResult separates proxy HTTP 407 and organization
       expected: { failure: 'sso' },
     },
     {
+      label: 'GraphQL exit 0 FORBIDDEN with X-GitHub-SSO required header alone (generic message)',
+      exit: 0,
+      stdout: JSON.stringify({
+        errors: [
+          {
+            type: 'FORBIDDEN',
+            message: 'Resource not accessible by integration.',
+          },
+        ],
+      }),
+      stderr: '',
+      headers:
+        'HTTP/2 200\r\nx-github-sso: required; url=https://github.com/orgs/example/sso?authorization_request=CANARY',
+      expected: { failure: 'sso' },
+    },
+    {
+      label: 'control: GraphQL exit 0 FORBIDDEN without X-GitHub-SSO header stays unclassified',
+      exit: 0,
+      stdout: JSON.stringify({
+        errors: [
+          {
+            type: 'FORBIDDEN',
+            message: 'Resource not accessible by integration.',
+          },
+        ],
+      }),
+      stderr: '',
+      headers: 'HTTP/2 200',
+      expected: {},
+    },
+    {
+      label:
+        'control: GraphQL exit 0 successful data alone beside X-GitHub-SSO required stays clean',
+      exit: 0,
+      stdout: JSON.stringify({
+        data: { repository: { defaultBranchRef: { name: 'main' } } },
+      }),
+      stderr: '',
+      headers: 'HTTP/2 200\r\nx-github-sso: required; url=https://github.com/orgs/example/sso',
+      expected: {},
+    },
+    {
+      label:
+        'control: GraphQL exit 0 RATE_LIMITED beside FORBIDDEN + X-GitHub-SSO keeps rate_limit priority',
+      exit: 0,
+      stdout: JSON.stringify({
+        errors: [
+          { type: 'RATE_LIMITED', message: 'API rate limit exceeded' },
+          { type: 'FORBIDDEN', message: 'Resource not accessible by integration.' },
+        ],
+      }),
+      stderr: '',
+      headers: `HTTP/2 200\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${RESET_1300}\r\nx-github-sso: required; url=https://github.com/orgs/example/sso`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T13:00:00Z' },
+    },
+    {
       label: 'control: regular GitHub authentication required stays auth',
       exit: 1,
       stdout: '',

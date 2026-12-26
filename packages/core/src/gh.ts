@@ -45,7 +45,7 @@ const HEADER_LIMIT = 16_384;
 // Match the 1 MiB GraphQL answer cap so large responses with GraphQL errors stay classified.
 const STDOUT_INSPECT_LIMIT = 1024 * 1024;
 const PROXY_AUTH_STDERR = /\b(?:proxy authentication required|http 407)\b/iu;
-const SSO_HEADER = /(?:^|[\r\n])\s*x-github-sso\s*:/imu;
+const SSO_HEADER = /(?:^|[\r\n])\s*x-github-sso\s*:\s*required\b/imu;
 const SSO_TEXT = /\b(?:organization saml enforcement|saml sso|single sign-on)\b/iu;
 const AUTH_STDERR =
   /\b(?:not logged into|gh auth login|authentication required|bad credentials|http 401)\b/iu;
@@ -133,16 +133,15 @@ function isGraphQlRateLimited(parsed: Record<string, unknown>): boolean {
   );
 }
 
-function isGraphQlSso(parsed: Record<string, unknown>): boolean {
+function isGraphQlSso(parsed: Record<string, unknown>, hasSsoHeader: boolean): boolean {
   const errors = parsed['errors'];
-  if (!Array.isArray(errors)) return false;
-  return errors.some(
-    (entry) =>
-      typeof entry === 'object' &&
-      entry !== null &&
-      typeof (entry as Record<string, unknown>)['message'] === 'string' &&
-      SSO_TEXT.test((entry as Record<string, unknown>)['message'] as string),
-  );
+  if (!Array.isArray(errors) || errors.length === 0) return false;
+  return errors.some((entry) => {
+    if (typeof entry !== 'object' || entry === null) return false;
+    const record = entry as Record<string, unknown>;
+    if (typeof record['message'] === 'string' && SSO_TEXT.test(record['message'])) return true;
+    return hasSsoHeader && record['type'] === 'FORBIDDEN';
+  });
 }
 
 /** Splits an optional HTTP response header block emitted by `gh api --include` from the body. */
@@ -226,8 +225,9 @@ export function classifyGhResult(
   const primaryConstrained =
     remaining === 0 || (remaining === null && !/secondary rate limit/iu.test(combinedHeaders));
 
+  const hasSsoHeader = SSO_HEADER.test(headers);
   const graphQlLimited = parsed !== null && isGraphQlRateLimited(parsed);
-  const graphQlSso = parsed !== null && isGraphQlSso(parsed);
+  const graphQlSso = parsed !== null && isGraphQlSso(parsed, hasSsoHeader);
   if (exit === 0) {
     if (graphQlLimited) {
       const retryAfter = extractRetryAfter(combinedHeaders, parsed, nowMs, primaryConstrained);
@@ -268,7 +268,7 @@ export function classifyGhResult(
 
   // Test organization SAML/SSO refusal before generic 403 or auth checks so GitHub's own refusal is named.
   if (
-    SSO_HEADER.test(headers) ||
+    hasSsoHeader ||
     SSO_TEXT.test(errText) ||
     graphQlSso ||
     (parsed !== null && typeof parsed['message'] === 'string' && SSO_TEXT.test(parsed['message']))

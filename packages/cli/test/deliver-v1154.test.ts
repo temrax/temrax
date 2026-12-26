@@ -695,6 +695,33 @@ test('V1.192 company: init and deliver name proxy HTTP 407 and SSO 403 truthfull
       mustNotMatch: [/Cannot reach GitHub|gh auth login/iu],
     },
     {
+      label:
+        'GraphQL SSO 200 exit-0 FORBIDDEN with X-GitHub-SSO required header alone (generic message)',
+      spec: {
+        status: 200,
+        headers: {
+          'x-github-sso':
+            'required; url=https://github.com/orgs/example/sso?authorization_request=CANARY-AUTH-URL',
+        },
+        body: {
+          errors: [
+            {
+              type: 'FORBIDDEN',
+              message: 'Resource not accessible by integration.',
+            },
+          ],
+        },
+        stderr: '',
+        exit: 0,
+      },
+      mustMatch: [
+        /GitHub refused access/u,
+        /single sign-on \(SSO\)/u,
+        new RegExp(`gh repo view ${target.name.replace('/', '\\/')}`, 'u'),
+      ],
+      mustNotMatch: [/Cannot reach GitHub|gh auth login/iu],
+    },
+    {
       label: 'plain non-SSO 403 still names internet, sign-in, repository access, and gh repo view',
       spec: {
         status: 403,
