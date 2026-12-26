@@ -310,16 +310,34 @@ function fallbackEmbedTags(
     .map(([tag, pattern]) => ({ tag, pattern }));
 }
 
-/** The shell removes the outer quotes before setup reads the individual Go arguments. */
-function suiteAdvice(folder: string, root: string, kind: string): string {
+interface ExcludedSuite {
+  readonly folder: string;
+  readonly file: string;
+  readonly moduleFolder: string;
+  readonly root: string;
+  readonly kind: string;
+}
+
+/** Delimit arguments for the command parser, then quote the entire line for the shell. */
+function goOption(args: readonly string[]): string | null {
+  if ((args[0] === '-C' && args[1]?.startsWith('-')) || args.some((value) => /['{}]/u.test(value)))
+    return null;
+  const words = args.map((value) => (/[\s&;()]/u.test(value) ? `'${value}'` : value));
+  const line = shellWord(`go ${words.join(' ')}`);
+  return line === null
+    ? null
+    : `--test-command ${line} --test-format go-json --test-reports stdout`;
+}
+
+// Named commands replace the presets. Wait for every module before printing the options.
+function suiteAdvice(suite: ExcludedSuite, defaults: readonly (string | null)[]): string {
+  const { moduleFolder, root, kind } = suite;
   const why = `is left out because the folder is named ${kind}`;
-  // The inner delimiters are for Temrax's commandWords. Only the whole option goes to the shell.
-  const argument = (value: string) => (/[\s&;()]/u.test(value) ? `'${value}'` : value);
-  const change = folder === '.' ? '' : ` -C ${argument(folder)}`;
-  const line = shellWord(`go${change} test -json ${argument(`./${root}/...`)}`);
-  if (line === null || folder.startsWith('-') || /['{}]/u.test(folder + root))
-    return `${why}. To include ${JSON.stringify(posix.join(folder, root))}, name its Go test command and use go-json reports on stdout.`;
-  return `${why}; to run it too, add \`--test-command ${line} --test-format go-json --test-reports stdout\``;
+  const change = moduleFolder === '.' ? [] : ['-C', moduleFolder];
+  const extra = goOption([...change, 'test', '-json', `./${root}/...`]);
+  if (extra === null || defaults.includes(null))
+    return `${why}. To include ${JSON.stringify(suite.folder)}, name all project test commands and use go-json reports on stdout for Go.`;
+  return `${why}. To include it, keep all other project commands and use these Go options together \`${[extra, ...defaults].join(' ')}\``;
 }
 
 const excludedSuiteRootOf = (
@@ -391,7 +409,7 @@ interface ModuleSummary {
   readonly tags: readonly string[];
   readonly patterns: readonly string[];
   readonly tested: boolean;
-  readonly notRun: readonly NotRun[];
+  readonly notRun: readonly ExcludedSuite[];
   readonly customTags: ReadonlyMap<string, TagFolders>;
   readonly switchedOffTags: ReadonlyMap<string, SwitchedOffTagFolders>;
 }
@@ -431,7 +449,7 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       string,
       { readonly kind: 'e2e' | 'integration' | 'bench'; readonly files: string[] }
     >();
-    const notRun: NotRun[] = [];
+    const notRun: ExcludedSuite[] = [];
     const customTags = new Map<string, TagFolders>();
     const switchedOffTags = new Map<string, SwitchedOffTagFolders>();
 
@@ -482,7 +500,9 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
         notRun.push({
           folder: posix.join(folder, suiteRoot),
           file: list[0]!,
-          reason: suiteAdvice(folder, suiteRoot, kind),
+          moduleFolder: folder,
+          root: suiteRoot,
+          kind,
         });
       }
       summaries.push({
@@ -690,7 +710,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const workFiles = workFilesOf(project);
   const commands: PresetCommand[] = [];
   const untested: string[] = [];
-  const suiteNotRun: NotRun[] = [];
+  const suiteNotRun: (NotRun | ExcludedSuite)[] = [];
   const allCustomTags = new Map<string, TagFolders>();
   const allSwitchedOffTags = new Map<string, SwitchedOffTagFolders>();
   let needsDockerHost = false;
@@ -779,15 +799,30 @@ export function commands(project: PresetProject): PresetAnswer {
       reason: `requires build tag "${tag}"${extra}, which default go test does not set`,
     });
   }
-  notRun.push(...suiteNotRun);
+  const variables = commands.length
+    ? needsDockerHost
+      ? [...environment, 'DOCKER_HOST']
+      : environment
+    : [];
+  const defaults = [
+    ...commands.map((command) => goOption(command.args ?? [])),
+    ...variables.map((name) => `--test-environment ${name}`),
+  ];
+  for (const suite of suiteNotRun) {
+    notRun.push(
+      'reason' in suite
+        ? suite
+        : {
+            folder: suite.folder,
+            file: suite.file,
+            reason: suiteAdvice(suite, defaults),
+          },
+    );
+  }
 
   return {
     commands,
-    environment: commands.length
-      ? needsDockerHost
-        ? [...environment, 'DOCKER_HOST']
-        : environment
-      : [],
+    environment: variables,
     ...(untested.length ? { withoutTests: untested } : {}),
     ...(notRun.length ? { notRun } : {}),
   };

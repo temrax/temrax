@@ -37,6 +37,8 @@ import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFilesFor } from './skills.ts';
+import { languageRunners } from './stacks.ts';
+import { suiteProblem } from './suite-problem.ts';
 import { setupHint } from './setup-hint.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import { pythonInProjectVenvNote } from './python-init-note.ts';
@@ -881,6 +883,28 @@ function ownBuiltIn(root: string, adapter: 'node' | 'python' | null): string | n
   }
 }
 
+/** Compare invocations, not labels. A custom command may cover more than its name suggests. */
+function unmatchedSuites(
+  setup: CommandSetup | null,
+  configured: readonly TestCommandConfig[],
+  builtIn: ReadonlySet<string> = new Set(),
+): string | null {
+  if (!setup) return null;
+  const missing = setup.commands.filter(
+    ({ tool, args, cwd = '.', name }) =>
+      !(cwd === '.' && builtIn.has(name)) &&
+      !configured.some(
+        (command) =>
+          command.tool === tool &&
+          (command.cwd ?? '.') === cwd &&
+          isDeepStrictEqual(command.args ?? [], args ?? []),
+      ),
+  );
+  if (!missing.length) return null;
+  const names = missing.map(({ name, cwd }) => (cwd ? `${name} in "${cwd}"` : name));
+  return `No matching test command in the existing setup for ${names.join(', ')}. Check whether your commands run these tests. Add any missing commands to evidence.stack in temrax.config.json on the default branch.`;
+}
+
 /**
  * What setup writes as the configuration. A project with only Node or only Python keeps its own
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
@@ -923,10 +947,34 @@ async function stackSettings(
   const named = namedCommands(options, files);
   if (named) return { ...withCommands(named), files };
   const kept = isFresh ? null : ownCommands(root);
-  if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
+  if (kept) {
+    const existing = { ...standard, stack: COMMAND_STACK, settings: kept, files };
+    // Presets cannot replace an explicit command or veto an otherwise valid custom setup.
+    try {
+      const { setup } = recognized(root, paths, null);
+      const configured = commandsOf(evidenceSettings(resolveConfig({ project: kept })).stack);
+      return { ...existing, coverageNote: unmatchedSuites(setup, configured) };
+    } catch (error) {
+      if (!(error instanceof CliRefusal)) throw error;
+      return existing;
+    }
+  }
   const { setup, notCovered, notRun } = recognized(root, paths, adapter);
   const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter);
-  if (setup && keptBuiltIn === null) {
+  // Schema 7 alone does not date a setup. Only renew a known earlier installation
+  // whose untouched Node defaults cannot read its Jest script.
+  const upgradeJest =
+    adapter === 'node' &&
+    keptBuiltIn !== null &&
+    sameJsonText(keptBuiltIn, nodeDefaultSettings) &&
+    setup?.commands.some((command) => command.format === 'jest-json') &&
+    earlier.includes(
+      sectionOf(
+        checkDestination(root, instructionFile(host.platform, root, 'AGENTS.md')).previous ?? '',
+      )?.words ?? '',
+    ) &&
+    suiteProblem('node', root)?.runners.some((runner) => runner.reason === 'script_unread');
+  if (setup && (keptBuiltIn === null || upgradeJest)) {
     return {
       ...withCommands(setup),
       profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
@@ -936,8 +984,22 @@ async function stackSettings(
       files,
     };
   }
-  if (keptBuiltIn !== null)
-    return { ...standard, settings: keptBuiltIn, notCovered, notRun, files };
+  if (keptBuiltIn !== null && adapter !== null) {
+    const active = new Set<string>();
+    if (setup)
+      for (const runner of languageRunners(adapter, root)) {
+        const tests = runner.tests();
+        if (tests.outcome === 'found' && tests.files.length > 0) active.add(runner.runner);
+      }
+    return {
+      ...standard,
+      settings: keptBuiltIn,
+      notCovered,
+      notRun,
+      files,
+      coverageNote: unmatchedSuites(setup, [], active),
+    };
+  }
   if (committed && own === 'unknown') throw unknownProject(paths);
   return { ...standard, notCovered, notRun, files };
 }
@@ -1009,6 +1071,7 @@ export async function init(argv: readonly string[], host: Host) {
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
+  const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
   const style = detectProjectStyle(host, root, files);
   const formattedSettings =
     style.jsonIndent === '  ' && style.jsonPrintWidth === null
@@ -1157,11 +1220,15 @@ export async function init(argv: readonly string[], host: Host) {
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
-      ...(hint === null ? {} : { hint }),
+      ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote }),
       clients,
       hostChecked: arg === undefined,
       changed,
-      ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
+      ...(coverageNote
+        ? { message: coverageNote }
+        : changes.length === 0
+          ? { message: 'Already set up.' }
+          : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(submodules.length > 0 ? { submodules } : {}),
@@ -1232,9 +1299,10 @@ export async function init(argv: readonly string[], host: Host) {
           `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
         ]
       : []),
-    changes.length
-      ? 'Next, review the setup files with your client before committing them.'
-      : 'Already set up. Next, open the project in your client and ask it to deliver a change.',
+    coverageNote ??
+      (changes.length
+        ? 'Next, review the setup files with your client before committing them.'
+        : 'Already set up. Next, open the project in your client and ask it to deliver a change.'),
   ];
   host.terminal?.()?.show(notes.join('\n'));
   return EXIT.passed;
