@@ -2,6 +2,7 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
+import { posix } from 'node:path';
 import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
@@ -307,6 +308,63 @@ function testsOf(project: PresetProject, tool: BuildTool) {
   };
 }
 
+const stripXmlComments = (text: string) => text.replace(/<!--[\s\S]*?-->/gu, '');
+
+function stripTomlComments(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      let quote: string | null = null;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]!;
+        if (quote !== null) {
+          if (ch === '\\' && quote === '"') i += 1;
+          else if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '#') {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+const stripGradleOrTomlComments = (text: string, isToml: boolean) => {
+  if (isToml) return stripTomlComments(text);
+  return text
+    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*\/\/.*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
+    .join('\n');
+};
+
+const MAVEN_DOCKER_TEST =
+  /<groupId>\s*(?:org\.testcontainers|io\.quarkus(?:\.platform)?)\s*<\/groupId>|<artifactId>\s*(?:testcontainers|spring-boot-testcontainers)\s*<\/artifactId>/u;
+const GRADLE_DOCKER_TEST =
+  /["'](?:org\.testcontainers|io\.quarkus)(?:[:."']|$)|["']org\.springframework\.boot:spring-boot-testcontainers(?::|["'])|\bname\s*[:=]\s*["']spring-boot-testcontainers["']/u;
+
+/** Whether a Maven or Gradle project declares Testcontainers or Quarkus (Dev Services). */
+function usesDockerTesting(project: PresetProject, tool: BuildTool): boolean {
+  for (const path of project.paths) {
+    if (/(?:^|\/)src\//u.test(path)) continue;
+    const base = posix.basename(path);
+    if (tool === maven) {
+      if (base !== 'pom.xml') continue;
+      const raw = project.read(path);
+      if (raw !== null && MAVEN_DOCKER_TEST.test(stripXmlComments(raw))) return true;
+    } else {
+      const isToml = /^gradle\/[^/]+\.versions\.toml$/u.test(path);
+      if (!isToml && base !== 'build.gradle' && base !== 'build.gradle.kts') continue;
+      const raw = project.read(path);
+      if (raw !== null && GRADLE_DOCKER_TEST.test(stripGradleOrTomlComments(raw, isToml)))
+        return true;
+    }
+  }
+  return false;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
   if (typeof tool === 'string') return tool;
@@ -402,7 +460,9 @@ export function commands(project: PresetProject): PresetAnswer {
       },
       ...extraCommands,
     ],
-    environment: tool.environment,
+    environment: usesDockerTesting(project, tool)
+      ? [...tool.environment, 'DOCKER_HOST']
+      : tool.environment,
     ...left,
   };
 }

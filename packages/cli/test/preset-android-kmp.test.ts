@@ -327,15 +327,16 @@ test('V1.114 C6: flavored Android projects without variant test folders run test
   }
 
   // READING-597 S4: `init` prints a note explaining that `test` runs every variant and reports
-  // each test class once per variant.
+  // each test class once per variant (plus the Android worktree note when local.properties is untracked).
   const s4Notes = javaSetupNotes(
     applyFromAnswer.commands,
     Object.keys(applyFromFlavors),
     (path) => applyFromFlavors[path] ?? null,
   );
-  assert.equal(s4Notes.length, 1);
+  assert.equal(s4Notes.length, 2);
   assert.match(s4Notes[0]!, /every Android variant/u);
   assert.match(s4Notes[0]!, /--test-command/u);
+  assert.match(s4Notes[1]!, /ANDROID_HOME.*local\.properties/u);
 });
 
 test('Android project with only device tests or com.android.test returns no command and names notRun', () => {
