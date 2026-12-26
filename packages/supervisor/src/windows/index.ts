@@ -500,8 +500,8 @@ async function startAttempt(
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
     return startAttempt(slot, command, requestId, host, timeout, deadlineAt);
   }
-  const remaining = Math.ceil(deadlineAt - host.now());
-  if (remaining <= 0) {
+  const postPublish = Math.ceil(deadlineAt - host.now());
+  if (postPublish <= 0) {
     // Rename itself finished only after the job's time limit had elapsed; retire the unbound
     // reservation without launching the keeper.
     try {
@@ -509,16 +509,19 @@ async function startAttempt(
     } catch {
       // An unsealed reservation is settled via LaunchUnconfirmed below.
     }
-    const failure = classifyHelper(
-      callCause('reserve', slot, {}, heldDetail(RESERVATION_HELD, attempt)),
-      Date.now(),
-    );
+    const failure = new Error('launch-timeout');
     if (inspectRecorded(ticket).state === 'launch-failed') throw failure;
     throw new LaunchUnconfirmed(ticket, failure);
   }
   try {
-    return await launchReserved(exe, ticket, attempt, command, remaining);
+    return await launchReserved(exe, ticket, attempt, command, deadlineAt, host);
   } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === 'launch-timeout' &&
+      inspectRecorded(ticket).state === 'launch-failed'
+    )
+      throw error;
     throw new LaunchUnconfirmed(ticket, error);
   }
 }
@@ -528,7 +531,8 @@ async function launchReserved(
   ticket: Ticket,
   attempt: string,
   command: Command,
-  timeout: number,
+  deadlineAt: number,
+  host: PublishHost,
 ): Promise<Ticket> {
   const folder = directory(ticket);
   const verb = command.capture ? 'stream' : 'file';
@@ -560,6 +564,12 @@ async function launchReserved(
   // The version passes the one check immediately before the launch; a refusal leaves the
   // reservation to the job's state.
   const path = exe.checked();
+  // Re-judge the job's time limit right at dispatch to the keeper, after every intervening check.
+  const timeout = Math.ceil(deadlineAt - host.now());
+  if (timeout <= 0) {
+    retireUnbound();
+    throw new Error('launch-timeout');
+  }
   let child;
   try {
     child = spawn(

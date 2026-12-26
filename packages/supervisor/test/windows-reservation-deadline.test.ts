@@ -302,3 +302,61 @@ test(
     }
   },
 );
+
+test(
+  'Windows start re-checks remaining time right before spawning the keeper after exe.checked()',
+  onWindows,
+  async (t) => {
+    // 200 ms before publishVersion + 17 EBUSY pauses (1,900 ms) + 120 ms spent in exe.checked()
+    // right before spawn = 2,020 ms (> 2,000 ms timeoutMs). Must NOT spawn the workload.
+    const { folder, ended } = windowsWorld(t);
+    const marker = join(folder, 'after-checked.txt');
+    const base = plantedHost(repeat(17));
+    let reads = 0;
+    let published = false;
+    let postPublishReads = 0;
+    const host: typeof base.host = {
+      ...base.host,
+      rename(from, to) {
+        base.host.rename(from, to);
+        published = true;
+      },
+      now: () => {
+        reads += 1;
+        if (reads === 1) return 0;
+        if (!published) return 200 + base.host.now();
+        postPublishReads += 1;
+        // Post-publish read 1 (before exe.checked()): 1,900 ms (100 ms remaining).
+        // Post-publish read 2 (immediately after exe.checked(), before spawn): 2,020 ms (expired).
+        return 200 + base.host.now() + (postPublishReads >= 2 ? 120 : 0);
+      },
+    };
+    await assert.rejects(
+      start(
+        folder,
+        {
+          executable: process.execPath,
+          cwd: folder,
+          args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+          timeoutMs: 2000,
+        },
+        randomUUID(),
+        host,
+      ),
+      /launch-timeout/u,
+    );
+    assert.equal(existsSync(marker), false);
+    // The retired unbound reservation leaves the slot reusable for a subsequent start.
+    const nextMarker = join(folder, 'next.txt');
+    const next = await start(folder, {
+      executable: process.execPath,
+      cwd: folder,
+      args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(nextMarker)}, 'ok')`],
+      timeoutMs: 10000,
+    });
+    assert.equal(next.generation, 2);
+    const state = await ended(next);
+    assert.equal(state.state, 'confirmed-end');
+    assert.equal(existsSync(nextMarker), true);
+  },
+);
