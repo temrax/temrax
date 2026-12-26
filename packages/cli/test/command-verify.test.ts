@@ -72,3 +72,35 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     }),
   );
 });
+
+test('failing test command populates environmentHint only when failed test details look env-dependent', async (t) => {
+  const failedEnv =
+    '<testsuite tests="1" failures="1"><testcase name="needs_env"><failure message="Error: DATABASE_URL is not set"/></testcase></testsuite>';
+  const envFailure = await commandWorld(
+    t,
+    plan({
+      write: { 'target/b.xml': failedEnv },
+      complain: 'Error: DATABASE_URL is not set\n',
+      exit: 1,
+    }),
+    own,
+  ).verify();
+  assert.equal(envFailure.exit, EXIT.domainBlocked);
+  assert.equal(envFailure.line.reason, 'red_evidence');
+  assert.equal(envFailure.line.hint, cures.redTestOfCommand);
+  assert.equal(envFailure.line.environmentHint, cures.redTestOfCommandEnvironment);
+
+  const plainFailure = await commandWorld(
+    t,
+    plan({
+      write: { 'target/b.xml': FAILED },
+      complain: 'AssertionError: expected 1 to equal 2\n',
+      exit: 1,
+    }),
+    own,
+  ).verify();
+  assert.equal(plainFailure.exit, EXIT.domainBlocked);
+  assert.equal(plainFailure.line.reason, 'red_evidence');
+  assert.equal(plainFailure.line.hint, cures.redTestOfCommand);
+  assert.equal(plainFailure.line.environmentHint, undefined);
+});

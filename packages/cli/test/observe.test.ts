@@ -15,7 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { isAbsolute, join, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -267,10 +267,9 @@ test('observe journals the project and writes its report below the namespace onl
   assert.ok(isAbsolute(line.report as string), String(line.report));
   assert.ok(isAbsolute(line.reportJson as string), String(line.reportJson));
   assert.ok(existsSync(line.report as string), String(line.report));
-  assert.match(
-    (line.report as string).replaceAll('\\', '/'),
-    /\/\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.md$/u,
-  );
+  const relativeJson = relative(project.store, line.reportJson as string).replaceAll('\\', '/');
+  assert.match(relativeJson, /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.json$/u);
+  assert.equal(line.report, join(project.store, relativeJson.replace(/\.json$/u, '.md')));
   const report = reportOf(project.store, line);
   assert.equal(report.stream, 'operational');
   assert.deepEqual(report.run!.sources, [
@@ -379,10 +378,13 @@ test('a version 2 configuration names the namespace and the destination', async 
   });
   assert.equal(await run(args(project), world.host), EXIT.passed);
   assert.ok(isAbsolute(last(world).report as string));
-  assert.match(
-    (last(world).report as string).replaceAll('\\', '/'),
-    /\/\.temrax\/toy-watch\/operational\/reports\//u,
+  assert.ok(isAbsolute(last(world).reportJson as string));
+  const relativeJson = relative(project.store, last(world).reportJson as string).replaceAll(
+    '\\',
+    '/',
   );
+  assert.match(relativeJson, /^\.temrax\/toy-watch\/operational\/reports\/\d{8}T\d{9}Z\.json$/u);
+  assert.equal(last(world).report, join(project.store, relativeJson.replace(/\.json$/u, '.md')));
   const refs = execFileSync(testGit, ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
     cwd: project.repository,
     encoding: 'utf8',

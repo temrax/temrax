@@ -91,9 +91,8 @@ import { placesOf } from './places.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import {
-  commandFailuresMayNeedEnvironment,
-  failuresMayNeedEnvironment,
   greenCaseCounts,
+  redEnvironmentHint,
   redSteps,
   retriedSteps,
   timeWasUp,
@@ -682,21 +681,7 @@ async function causeView(
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
             : null,
         );
-  const needsEnvironment =
-    cure === cures.redTest
-      ? failuresMayNeedEnvironment(
-          (red.failures ?? [])
-            .map(({ details }) => details)
-            .filter((file): file is string => file !== undefined),
-        )
-      : cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand
-        ? commandFailuresMayNeedEnvironment(answer.commands ?? [])
-        : false;
-  const environmentHint = needsEnvironment
-    ? cure === cures.redTest
-      ? cures.redTestEnvironment
-      : cures.redTestOfCommandEnvironment
-    : null;
+  const environmentHint = redEnvironmentHint(cure, red.failures, answer.commands);
   return {
     ...(cure === null ? {} : { hint: cure }),
     ...(environmentHint === null ? {} : { environmentHint }),

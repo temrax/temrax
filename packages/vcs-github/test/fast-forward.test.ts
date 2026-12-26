@@ -222,13 +222,19 @@ for (const diverged of [false, true]) {
       'rejected',
       'ambiguous',
       'lost response',
+      'lost response unmerged',
+      'empty object',
+      'lost read',
       'lost reads',
       'still open',
     ]) {
       let observed = 0;
+      const confirms =
+        field === 'lost read' || field === 'lost response' || field === 'empty object';
       const github = platform({
         read: () => assert.fail('unexpected queue read'),
         landing: (n) => {
+          if (n === 2 && field === 'lost read') return { exit: null, stdout: '' };
           if (n > 1 && field === 'lost reads') return { exit: null, stdout: '' };
           const answer = reply(n > 1);
           if (n > 1) {
@@ -242,31 +248,39 @@ for (const diverged of [false, true]) {
             if (field === 'state') repo.pullRequest.state = 'OPEN';
             if (field === 'commit') repo.pullRequest.mergeCommit!.oid = base;
             if (field === 'head') repo.pullRequest.headRefOid = base;
-            if (field === 'tip' || field === 'lost response')
+            if (field === 'tip' || field === 'lost response unmerged')
               repo.defaultBranchRef.target.oid = base;
           }
           return ok(JSON.stringify(answer));
         },
         advance: () =>
-          field === 'lost response'
+          field === 'lost response' || field === 'lost response unmerged'
             ? { exit: null, stdout: '' }
-            : field === 'rejected'
-              ? {
-                  exit: 1,
-                  stdout:
-                    '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Update is not a fast forward"}]}',
-                }
-              : field === 'ambiguous'
-                ? ok('{"data":{"updateRefs":null}}')
-                : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
+            : field === 'empty object'
+              ? { exit: 1, stdout: '{}' }
+              : field === 'rejected'
+                ? {
+                    exit: 1,
+                    stdout:
+                      '{"data":{"updateRefs":null},"errors":[{"type":"UNPROCESSABLE","message":"Update is not a fast forward"}]}',
+                  }
+                : field === 'ambiguous'
+                  ? ok('{"data":{"updateRefs":null}}')
+                  : ok('{"data":{"updateRefs":{"clientMutationId":null}}}'),
       });
-      await assert.rejects(
-        adapter(github.runner, local).fastForward!(request),
-        { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
-        field,
-      );
-      if (field === 'still open') assert.equal(observed, 6);
-      if (field === 'rejected' || field === 'ambiguous') assert.equal(observed, 0);
+      if (confirms) {
+        const result = await adapter(github.runner, local).fastForward!(request);
+        assert.equal(result.outcome, 'merged', field);
+        assert.equal(observed, 1, field);
+      } else {
+        await assert.rejects(
+          adapter(github.runner, local).fastForward!(request),
+          { name: 'AdapterRefusal', reason: 'update_unconfirmed' },
+          field,
+        );
+        if (field === 'still open') assert.equal(observed, 6);
+        if (field === 'rejected' || field === 'ambiguous') assert.equal(observed, 0);
+      }
       assert.equal(github.advances().length, 1);
     }
   });

@@ -24,6 +24,7 @@ import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { assertEmptyWorkRoot, share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
+import { DEFAULT_BRANCH_QUERY } from '../../vcs-github/src/answers.ts';
 import { defaultBranchAnswer, platform } from '../../vcs-github/test/support/world.ts';
 
 function project(t: TestContext) {
@@ -406,27 +407,34 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     local('add', 'package.json');
     local('commit', '-qm', 'Start');
     await refuse('checkout_refused');
+    assert.deepEqual([...service.calls], []);
     local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
     local('branch', '-m', 'work');
     remote.tip = local('rev-parse', 'HEAD');
     await refuse('base_changed');
+    assert.equal(service.calls.length, 1);
     local('branch', '-m', 'main');
     const head = remote.tip;
     remote.tip = 'a'.repeat(40);
     await refuse('base_changed');
+    assert.equal(service.calls.length, 2);
     remote.tip = head;
     await refuse('launcher_failed');
+    assert.equal(service.calls.length, 3);
     // GitHub names the default branch. A checkout of another branch at the same commit is refused.
     remote.name = 'master';
     await refuse('base_changed');
+    assert.equal(service.calls.length, 4);
     remote.name = 'my main';
     await refuse('branch_unsupported');
+    assert.equal(service.calls.length, 5);
     remote.name = 'master';
     local('branch', '-m', 'master');
     launch = true;
     // The launcher is now available. The existing root alone must prevent setup.
     const intact = share(workRoot);
     await refuse('launcher_failed');
+    assert.equal(service.calls.length, 6);
     assert.equal(launches, 1);
     intact();
     assertEmptyWorkRoot(workRoot);
@@ -443,12 +451,23 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     assert.ok(files.every((file) => existsSync(join(dir, file))));
     // Every question went to the checkout's own repository and wrote nothing.
     const [owner, name] = NAME.split('/');
-    assert.equal(service.calls.length, 7);
-    for (const { variables } of service.calls) {
-      const { query, ...rest } = variables;
-      assert.match(query!, /^query/u);
-      assert.deepEqual(rest, { owner, name });
-    }
+    const expected = [
+      'api',
+      'graphql',
+      '--hostname',
+      'github.com',
+      '--include',
+      '-f',
+      `query=${DEFAULT_BRANCH_QUERY}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
+    ];
+    assert.deepEqual(
+      service.calls.map((call) => call.args),
+      Array.from({ length: 7 }, () => expected),
+    );
   } finally {
     fs.realpathSync = original;
     syncBuiltinESMExports();

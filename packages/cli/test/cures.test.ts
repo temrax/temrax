@@ -14,7 +14,11 @@ import {
   passedOnSecond,
   runCure,
 } from '../src/cures.ts';
-import { commandFailuresMayNeedEnvironment, failuresMayNeedEnvironment } from '../src/red-steps.ts';
+import {
+  commandFailuresMayNeedEnvironment,
+  failuresMayNeedEnvironment,
+  redEnvironmentHint,
+} from '../src/red-steps.ts';
 
 const command = (failed: readonly string[], output?: string) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
@@ -96,15 +100,52 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     if (expected === null) assert.equal(cure, null, what);
     else assert.match(cure ?? '', expected, what);
   }
-  // Separate environment hints keep the configuration advice where a failure looks env-dependent.
-  assert.match(
-    cures.redTestEnvironment,
-    /only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
-  );
-  assert.match(
-    cures.redTestOfCommandEnvironment,
-    /"evidence\.stack\.environment" .* on the default branch\.$/u,
-  );
+  // A variable of the shell is named through the real environment-hint choice when a failure looks
+  // environment-dependent, and omitted for plain assertion failures.
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-cures-env-'));
+  try {
+    const envReport = join(dir, 'env-report.txt');
+    const plainReport = join(dir, 'plain-report.txt');
+    writeFileSync(envReport, 'Error: DATABASE_URL is not set\n');
+    writeFileSync(plainReport, 'AssertionError: expected 1 to equal 2\n');
+    const envRows: readonly [
+      Parameters<typeof runCure>[2],
+      Parameters<typeof runCure>[3],
+      RegExp,
+    ][] = [
+      [
+        undefined,
+        [{ ...tests, details: envReport }],
+        /^If it passes in your own shell, it may need a variable .* only to a test command .* default branch, or delete .* --test-reports and --test-environment\.$/u,
+      ],
+      [
+        [command(['adds'], envReport)],
+        [],
+        /^If it passes in your own shell, it may need a variable .* "evidence\.stack\.environment" .* on the default branch\.$/u,
+      ],
+    ];
+    for (const [commands, failures, expected] of envRows) {
+      const cure = runCure('red_evidence', [], commands, failures);
+      assert.match(redEnvironmentHint(cure, failures, commands) ?? '', expected);
+    }
+    assert.equal(
+      redEnvironmentHint(
+        runCure('red_evidence', [], undefined, [{ ...tests, details: plainReport }]),
+        [{ ...tests, details: plainReport }],
+      ),
+      null,
+    );
+    assert.equal(
+      redEnvironmentHint(
+        runCure('red_evidence', [], [command(['adds'], plainReport)]),
+        [],
+        [command(['adds'], plainReport)],
+      ),
+      null,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('each stop at the base names what is wrong there, and an unknown one nothing', () => {

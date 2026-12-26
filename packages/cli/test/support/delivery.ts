@@ -249,87 +249,101 @@ export async function setup(
       .replaceAll(built.id, counted);
     return { ...result, stdout };
   };
-  const hostFor = (rows: unknown, closedRows: unknown = [], onClosed?: () => void): Host => ({
-    ...world.host,
-    execution: (slot) => {
-      if (mode === 'counted' && basename(slot) === 'listing') {
-        const execute = world.host.execution(slot);
-        return async (request) => {
-          listings++;
-          return execute(request);
-        };
-      }
-      if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
-      return async (request) => {
-        const { operation, input } = JSON.parse(request.input);
-        if (operation === 'inventory' || operation === 'evidence') return nodeStack(request);
-        const result = await adapter(request);
-        // The fixture has a trusted adapter that knows this one file cannot
-        // affect tests. Real Node and Python stacks conservatively select all.
-        // The Node runner has no listing. Give the counted fixture a real
-        // listing command so a premature inventory lookup is observable.
-        if (operation === 'steps') {
-          const reply = JSON.parse(result.stdout);
-          assert.equal(reply.outcome, 'answered');
-          for (const entry of reply.output.steps) {
-            const junit = entry.report.path;
-            const json = junit.replace(/\.xml$/, '.results.json');
-            const args = ['runner.mjs', '--outputFile.junit=' + junit, '--outputFile.json=' + json];
-            built = { ...entry.step, id: stepIdentity(entry.step) };
-            entry.step = {
-              ...entry.step,
-              runner: 'vitest',
-              outputs: [json, junit].sort(),
-              command: { ...entry.step.command, args },
-            };
-            counted = stepIdentity(entry.step);
-            entry.listing = {
-              tool: 'node',
-              cwd: '.',
-              stdout: true,
-              report: entry.report.path.replace(/\.xml$/, '.list.json'),
-              args: ['list.mjs'],
-            };
-          }
-          return { ...result, stdout: JSON.stringify(reply) };
-        }
-        if (
-          operation === 'affected' &&
-          input.changed.length === 1 &&
-          input.changed[0] === 'docs/other.md'
-        ) {
-          const reply = JSON.parse(result.stdout);
-          assert.equal(reply.outcome, 'answered');
-          return {
-            ...result,
-            stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+  const hostFor = (rows: unknown, closedRows: unknown = [], onClosed?: () => void): Host => {
+    let openEmpty = false;
+    return {
+      ...world.host,
+      execution: (slot) => {
+        if (mode === 'counted' && basename(slot) === 'listing') {
+          const execute = world.host.execution(slot);
+          return async (request) => {
+            listings++;
+            return execute(request);
           };
         }
-        return result;
-      };
-    },
-    github: () => ({
-      run: async (args, input, limit) => {
-        if (args[0] === 'api' && args[1] === '--hostname') {
-          assert.equal(args[2], 'github.com');
-          if (
-            args[3] ===
-            'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'
-          )
-            return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
-          if (
-            args[3] ===
-            'repos/' + NAME + '/pulls?state=closed&per_page=10&head=example-org%3Afeature%2Ffirst'
-          ) {
-            onClosed?.();
-            return { exit: 0, stdout: Buffer.from(JSON.stringify(closedRows)) };
+        if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
+        return async (request) => {
+          const { operation, input } = JSON.parse(request.input);
+          if (operation === 'inventory' || operation === 'evidence') return nodeStack(request);
+          const result = await adapter(request);
+          // The fixture has a trusted adapter that knows this one file cannot
+          // affect tests. Real Node and Python stacks conservatively select all.
+          // The Node runner has no listing. Give the counted fixture a real
+          // listing command so a premature inventory lookup is observable.
+          if (operation === 'steps') {
+            const reply = JSON.parse(result.stdout);
+            assert.equal(reply.outcome, 'answered');
+            for (const entry of reply.output.steps) {
+              const junit = entry.report.path;
+              const json = junit.replace(/\.xml$/, '.results.json');
+              const args = [
+                'runner.mjs',
+                '--outputFile.junit=' + junit,
+                '--outputFile.json=' + json,
+              ];
+              built = { ...entry.step, id: stepIdentity(entry.step) };
+              entry.step = {
+                ...entry.step,
+                runner: 'vitest',
+                outputs: [json, junit].sort(),
+                command: { ...entry.step.command, args },
+              };
+              counted = stepIdentity(entry.step);
+              entry.listing = {
+                tool: 'node',
+                cwd: '.',
+                stdout: true,
+                report: entry.report.path.replace(/\.xml$/, '.list.json'),
+                args: ['list.mjs'],
+              };
+            }
+            return { ...result, stdout: JSON.stringify(reply) };
           }
-          assert.fail('unexpected GitHub API call: ' + args[3]);
-        }
-        return service.runner.run(args, input, limit);
+          if (
+            operation === 'affected' &&
+            input.changed.length === 1 &&
+            input.changed[0] === 'docs/other.md'
+          ) {
+            const reply = JSON.parse(result.stdout);
+            assert.equal(reply.outcome, 'answered');
+            return {
+              ...result,
+              stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+            };
+          }
+          return result;
+        };
       },
-    }),
-  });
+      github: () => ({
+        run: async (args, input, limit) => {
+          if (args[0] === 'api' && args[1] === '--hostname') {
+            assert.equal(args[2], 'github.com');
+            if (
+              args[3] ===
+              'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'
+            ) {
+              openEmpty = Array.isArray(rows) && rows.length === 0;
+              return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+            }
+            if (
+              args[3] ===
+              'repos/' + NAME + '/pulls?state=closed&per_page=10&head=example-org%3Afeature%2Ffirst'
+            ) {
+              assert.equal(
+                openEmpty,
+                true,
+                'closed pull requests may be queried only after an empty open-PR lookup',
+              );
+              onClosed?.();
+              return { exit: 0, stdout: Buffer.from(JSON.stringify(closedRows)) };
+            }
+            assert.fail('unexpected GitHub API call: ' + args[3]);
+          }
+          return service.runner.run(args, input, limit);
+        },
+      }),
+    };
+  };
   const target = await project(world.host, work, gitPath());
   return {
     world,

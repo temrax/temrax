@@ -13,7 +13,7 @@ import {
   type Verification,
 } from '@temrax/verify';
 import { shown, type CommandAnswer } from './commands/answer.ts';
-import { mayNeedEnvironment } from './cures.ts';
+import { cures, mayNeedEnvironment } from './cures.ts';
 
 export interface VerifiedCases {
   readonly passed: number;
@@ -639,4 +639,23 @@ export async function retriedSteps(
     );
   }
   return retried;
+}
+
+/** Selects the optional environment-variable hint for a red verification run, or `null`. */
+export function redEnvironmentHint(
+  cure: string | null,
+  failures: readonly { readonly details?: string }[] = [],
+  commands: readonly CommandAnswer[] = [],
+): string | null {
+  if (cure === cures.redTest) {
+    return failuresMayNeedEnvironment(
+      failures.map(({ details }) => details).filter((file): file is string => file !== undefined),
+    )
+      ? cures.redTestEnvironment
+      : null;
+  }
+  if (cure === cures.redTestOfCommand || cure === cures.redTestOfSilentCommand) {
+    return commandFailuresMayNeedEnvironment(commands) ? cures.redTestOfCommandEnvironment : null;
+  }
+  return null;
 }

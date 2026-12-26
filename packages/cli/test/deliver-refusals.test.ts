@@ -42,7 +42,10 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   git(world.work, ['switch', '--quiet', '-']);
   const cannot = /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u;
   await stop(unusable, await told(unusable, cannot));
-  await stop('a'.repeat(40), /behind main .*git fetch origin", then "git merge origin\/main"/u);
+  await stop(
+    'a'.repeat(40),
+    'The branch is behind main on changes that affect verification. Run "git fetch origin", then "git merge origin/main", push the branch, and run "temrax deliver" again.',
+  );
   remote.tip = undefined;
 });
 

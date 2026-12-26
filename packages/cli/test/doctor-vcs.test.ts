@@ -164,9 +164,12 @@ test('only a writable, unprotected default branch offers the single-user fast-fo
   assert.equal(allowed.status, 'passed');
   assert.equal(allowed.detail.path, 'fast-forward');
   assert.equal(allowed.detail.target, 'main');
-  const named = await check({ defaultBranchRef: { ...branch, name: 'release/2.x' } });
-  assert.equal(named.status, 'passed');
-  assert.equal(named.detail.target, 'release/2.x');
+  for (const name of ['other', 'release/2.x']) {
+    const named = await check({ defaultBranchRef: { ...branch, name } });
+    assert.equal(named.status, 'passed', name);
+    assert.equal(named.detail.path, 'fast-forward', name);
+    assert.equal(named.detail.target, name);
+  }
   const unsupportedBranch = await check({ defaultBranchRef: { ...branch, name: 'my main' } });
   assert.equal(unsupportedBranch.status, 'blocked');
   assert.equal(unsupportedBranch.reason, 'default_branch_unsupported');

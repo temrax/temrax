@@ -426,6 +426,9 @@ test('delivery keeps the original result for identical trees and a test-neutral 
   assert.equal(conflictAnswer.judgements, 0);
   assert.equal(service.advances().length, advances);
   assert.equal(starts(), initial);
+  assert.equal(git(work, ['rev-parse', 'HEAD']), row.head);
+  assert.equal(git(work, ['status', '--porcelain']), '');
+  assert.equal(git(work, ['worktree', 'list', '--porcelain']).split('worktree ').length, 2);
 
   row.base = world.commitOn(
     world.base,
