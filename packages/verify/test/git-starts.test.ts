@@ -104,6 +104,22 @@ test('the check of a clean working tree starts these Git commands and no other',
       ['diff-index', 'ls-tree', 'hash-object', 'read-tree', 'ls-files'].sort(),
     );
   }
+  // What is clean only since folders without a file and with ignored ones alone pass costs up to three more.
+  for (const [path, most] of [
+    ['toy/static', 6],
+    ['toy/cache/a.pyc', 8],
+  ] as const) {
+    const { toy, head } = await toyWorld(t, {
+      baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+    });
+    if (path.endsWith('.pyc')) toy.write({ [path]: 'x' });
+    else mkdirSync(join(toy.repository, path));
+    const { result, starts } = await countGitStarts(toy.git, () =>
+      workingTreeDifference(toy, head),
+    );
+    assert.equal(result, null, path);
+    assert.equal(starts.length, most, subcommands(starts).join());
+  }
 });
 
 test('a record read starts 4 Git processes; the ref name is checked once per store (was 7)', async (t) => {

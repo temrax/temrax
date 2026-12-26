@@ -364,6 +364,9 @@ test('core.symlinks=false accepts exact-blob text-file symlinks and refuses ever
   // invalid local `.git/config` fails closed via Git (`git_failed`); restoring `false` admits.
   writeFileSync(globalCfg, '[core]\n\tsymlinks = maybe\n');
   assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  // The same for a file of the user that Git cannot parse, whatever stands in it.
+  writeFileSync(globalCfg, '[core]\n\tsymlinks = false\n[core\n');
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
   writeFileSync(globalCfg, '');
   world.toy.run('config', 'core.symlinks', 'notabool');
   await assert.rejects(
@@ -748,6 +751,8 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     ['lfs.url', 'https://example.invalid/lfs'],
     ['lfs.storage', './lfs'],
     ['lfs.fetchexclude', '*'],
+    ['lfs.pushurl', 'https://example.invalid/lfs'],
+    ['lfs.concurrenttransfers', '8'],
     ['lfs.repositoryformatversion2', '0'],
     ['lfs.repositoryformat', '0'],
     ['lfs.https://example.invalid.repositoryformatversion', '0'],
