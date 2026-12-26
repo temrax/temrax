@@ -5,15 +5,17 @@ import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
@@ -40,7 +42,10 @@ import {
   parseOptions,
   PIN_PATH,
   prepare,
+  removedFolder,
   repositoryNameOf,
+  reviewEnvironment,
+  reviewerRoute,
   SLOT_LABEL,
   slotStage,
   STARTER_PATH,
@@ -417,6 +422,11 @@ test('the starter reads pin and configuration at the base and builds its own arg
   );
   assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
   assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
+  // A reviewer of Anthropic stays on the API, as one of OpenAI does.
+  assert.deepEqual(
+    codex.flatMap((arg, at) => (arg === '--route' ? [codex[at + 1]] : [])),
+    ['api-first'],
+  );
   assert.ok(!codex.includes('--codex'));
 });
 
@@ -609,6 +619,13 @@ test('options are an allow-list with absolute paths and full commit ids', () => 
   ];
   assert.equal(parseOptions(good).author, 'claude');
   assert.equal(parseOptions(good).codex, null);
+  // The way of billing is the starter's decision: both values the tool knows are refused here.
+  for (const route of ['api-first', 'subscription-only'])
+    assert.equal(
+      refusal(() => parseOptions([...good, '--route', route])),
+      'invalid_option',
+      route,
+    );
   const refused = (args: string[], platform: NodeJS.Platform = process.platform) =>
     refusal(() => parseOptions(args, platform));
 
@@ -828,17 +845,10 @@ test('slots: a pinned clone without slot code, or slots not in use, leave the re
 // author set, and a failing review path that never falls back to route. The tool is invented: it
 // notes every call with its arguments (and the author set it was handed) in `FIXTURE_CALLS`, and
 // answers with the exit `FIXTURE_EXITS` names for the call.
-const RECORDING = [
-  "import { appendFileSync, existsSync, readFileSync } from 'node:fs';",
-  'const args = process.argv.slice(2);',
-  "const call = args[0] === 'review' ? `review ${args[1]}` : args[0];",
-  "const authors = args.includes('--authors') ? args[args.indexOf('--authors') + 1] : null;",
-  'const handed = authors !== null && existsSync(authors) ? JSON.parse(readFileSync(authors, "utf8")) : null;',
-  'appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({ call, args, authors: handed }) + "\\n");',
-  'const exits = JSON.parse(process.env.FIXTURE_EXITS || "{}");',
-  'process.exitCode = exits[call] ?? 0;',
-  '',
-].join('\n');
+const RECORDING = readFileSync(
+  new URL('./support/pinned-review-tool.mjs', import.meta.url),
+  'utf8',
+);
 const REVIEW_TOOL: Record<string, string> = {
   'package.json': '{ "type": "module" }\n',
   'packages/cli/src/main.ts': RECORDING,
@@ -909,6 +919,31 @@ interface Call {
   readonly call: string;
   readonly args: readonly string[];
   readonly authors: unknown;
+  /** Every variable named TEMP, TMP or TMPDIR in any spelling, with its value. */
+  readonly named: readonly (readonly [string, string])[];
+  /** What the folder that `TEMP` names held when the call started, or `null` without one. */
+  readonly held: readonly string[] | null;
+}
+
+/** What `TEMP`, `TMP` and `TMPDIR`, spelled exactly so, named for a call. */
+const temporaryOf = (call: Call) =>
+  ['TEMP', 'TMP', 'TMPDIR'].map((name) => call.named.find(([given]) => given === name)?.[1]);
+
+/** A temporary folder for the starter that already holds the work of another program. */
+function sharedTemporary(root: string) {
+  const own = join(root, 'own');
+  mkdirSync(join(own, 'kept'), { recursive: true });
+  write(own, 'kept.txt', 'of another program');
+  write(own, 'kept/inner.txt', 'and its folder');
+  return {
+    own,
+    environment: { TEMP: own, TMP: own, TMPDIR: own },
+    untouched: () => {
+      assert.deepEqual(readdirSync(own).sort(), ['kept', 'kept.txt']);
+      assert.equal(readFileSync(join(own, 'kept.txt'), 'utf8'), 'of another program');
+      assert.equal(readFileSync(join(own, 'kept', 'inner.txt'), 'utf8'), 'and its folder');
+    },
+  };
 }
 
 const calls = (file: string): Call[] =>
@@ -1165,14 +1200,19 @@ test('review path: the review writes through the pinned review command, hands it
   const f = reviewFixture(t);
   const home = join(f.root, 'home');
   const record = join(f.root, 'calls.jsonl');
+  const shared = sharedTemporary(f.root);
   const run = await starter(f.args(join(f.root, 'out'), ...reviewArgs), home, '', {
     FIXTURE_CALLS: record,
     FIXTURE_EXITS: '{}',
+    ...shared.environment,
   });
   assert.equal(run.status, 0, run.stderr);
   const [only, ...rest] = calls(record);
   assert.equal(only?.call, 'review run');
   assert.deepEqual(rest, []);
+  // The reviewer is of OpenAI: the review keeps the temporary folder the starter had.
+  assert.deepEqual(temporaryOf(only!), [shared.own, shared.own, shared.own]);
+  assert.ok(!('temporaryFolder' in json(join(f.root, 'out', 'starter.json'))));
   assert.deepEqual(only?.authors, {
     candidate: f.head,
     entries: [{ kind: 'author', family: 'claude', model: 'example-model-c' }],
@@ -1497,18 +1537,21 @@ test('client oracle: the first eligible or explicit profile determines the permi
   write(f.root, 'client', 'stand-in');
   const codexHome = codexHomeOf(f.root);
   mkdirSync(codexHome, { recursive: true });
+  // The route is the billing rule for this repository's own reviews, written here by hand: only a
+  // reviewer of Google runs over the subscription. `first` is of OpenAI, `blue` and `green` of
+  // Google, `second` of Anthropic.
   const rows = [
-    // author, selection, caller, allowed clients on Windows
-    ['codex', null, 'openai', ['-']],
-    ['codex', 'green', 'openai', ['-']],
-    ['codex', 'second', 'openai', ['claude']],
-    ['claude', null, 'anthropic', ['-', 'codex']],
-    ['claude', 'blue', 'anthropic', ['-']],
-    ['antigravity', null, 'google', ['-', 'codex']],
-    ['antigravity', 'first', 'google', ['-', 'codex']],
-    ['antigravity', 'second', 'google', ['claude']],
+    // author, selection, caller, allowed clients on Windows, route
+    ['codex', null, 'openai', ['-'], 'subscription-only'],
+    ['codex', 'green', 'openai', ['-'], 'subscription-only'],
+    ['codex', 'second', 'openai', ['claude'], 'api-first'],
+    ['claude', null, 'anthropic', ['-', 'codex'], 'api-first'],
+    ['claude', 'blue', 'anthropic', ['-'], 'subscription-only'],
+    ['antigravity', null, 'google', ['-', 'codex'], 'api-first'],
+    ['antigravity', 'first', 'google', ['-', 'codex'], 'api-first'],
+    ['antigravity', 'second', 'google', ['claude'], 'api-first'],
   ] as const;
-  for (const [author, profile, caller, allowed] of rows) {
+  for (const [author, profile, caller, allowed, route] of rows) {
     for (const client of ['-', 'claude', 'codex']) {
       const args = f.args(join(f.root, 'out'), ...reviewArgs);
       args[1] = author;
@@ -1526,14 +1569,20 @@ test('client oracle: the first eligible or explicit profile determines the permi
       }
       const { argv, checkArgv } = prepare(input, STARTER, 'win32');
       assert.equal(argv[argv.indexOf('--caller-provider') + 1], caller, where);
+      assert.equal(argv.filter((arg) => arg === '--route').length, 1, where);
+      assert.equal(argv[argv.indexOf('--route') + 1], route, where);
       const run = parseCliOptions(argv.slice(3), REVIEW_RUN_OPTIONS);
       const status = parseCliOptions(checkArgv!.slice(3), REVIEW_STATUS_OPTIONS);
+      assert.equal(run.value('--route'), route, where);
       assert.equal(run.value('--profile') ?? null, profile, where);
       assert.equal(status.value('--profile') ?? null, profile, where);
       assert.equal(argv.includes('--claude'), client === 'claude', where);
       assert.equal(argv.includes('--codex'), client === 'codex', where);
       assert.ok(
-        !checkArgv!.some((arg) => ['--claude', '--codex', '--caller-provider'].includes(arg)),
+        !checkArgv!.some((arg) =>
+          ['--claude', '--codex', '--caller-provider', '--route'].includes(arg),
+        ),
+        where,
       );
       for (const cmd of [argv, checkArgv!]) {
         assert.equal(cmd.includes('--profile'), profile !== null, where);
@@ -1619,7 +1668,14 @@ test('client oracle: the route list can change provider but cannot select a prof
   const route = prepare(input, STARTER);
   assert.equal(route.role, 'review-of-codex');
   assert.ok(!route.argv.includes('--claude'));
-  assert.equal(prepare(f.input({ author: 'antigravity' }), STARTER).role, 'review-of-antigravity');
+  // Both reviewers of a Codex author are of Google here; the one of an Antigravity author is of OpenAI.
+  const routes = (argv: readonly string[]) =>
+    argv.flatMap((arg, at) => (arg === '--route' ? [argv[at + 1]] : []));
+  assert.equal(route.argv[1], 'route');
+  assert.deepEqual(routes(route.argv), ['subscription-only']);
+  const other = prepare(f.input({ author: 'antigravity' }), STARTER);
+  assert.equal(other.role, 'review-of-antigravity');
+  assert.deepEqual(routes(other.argv), ['api-first']);
   assert.equal(
     refusal(() => prepare({ ...input, profile: 'blue' }, STARTER)),
     'invalid_option',
@@ -1633,4 +1689,308 @@ test('client oracle: the route list can change provider but cannot select a prof
     refusal(() => chooseRole(base, 'codex', 'route')),
     'reviewer_not_allowed',
   );
+});
+
+test('a Google review gets an empty temporary folder of its own, removed with what the review left', async (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders()));
+  const record = join(f.root, 'calls.jsonl');
+  const shared = sharedTemporary(f.root);
+  // Where names differ by their letters, other spellings name a second folder.
+  const second = join(f.root, 'second');
+  mkdirSync(second);
+  const spellings =
+    process.platform === 'win32' ? {} : { Temp: second, tmp: second, TmpDir: second };
+  // Codex wrote, so the first eligible reviewer is `blue`, of Google. The invented review leaves a
+  // file and a folder behind and approves.
+  const args = f.args(join(f.root, 'out'), ...reviewArgs);
+  args[1] = 'codex';
+  const run = await starter(args, join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+    FIXTURE_LEAVE: 'files',
+    ...shared.environment,
+    ...spellings,
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const [only, ...rest] = calls(record);
+  assert.deepEqual(rest, []);
+  assert.equal(only!.call, 'review run');
+  assert.deepEqual(
+    only!.args.flatMap((arg, at) => (arg === '--route' ? [only!.args[at + 1]] : [])),
+    ['subscription-only'],
+  );
+  const [folder] = temporaryOf(only!);
+  assert.deepEqual(temporaryOf(only!), [folder, folder, folder]);
+  assert.equal(realpathSync.native(dirname(folder!)), realpathSync.native(shared.own));
+  assert.notEqual(folder, shared.own);
+  assert.ok(!['kept', 'kept.txt'].includes(basename(folder!)));
+  assert.deepEqual(only!.held, []);
+  // The invented review wrote its file and its folder there before it ended.
+  assert.equal(readFileSync(record + '.left', 'utf8'), folder);
+  // No other spelling of the three names reaches the review.
+  assert.deepEqual(only!.named.map(([name]) => name).sort(), ['TEMP', 'TMP', 'TMPDIR']);
+  assert.ok(!existsSync(folder!));
+  const written = json(join(f.root, 'out', 'starter.json'));
+  assert.equal(written.temporaryFolder, 'removed');
+  assert.equal(written.exit, 0);
+  assert.equal(written.failure, null);
+  shared.untouched();
+});
+
+test('the check of a Google review starts in the folder the starter had and records none', async (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders()));
+  const record = join(f.root, 'calls.jsonl');
+  const shared = sharedTemporary(f.root);
+  const args = f.args(join(f.root, 'out'), ...reviewArgs, '--check');
+  args[1] = 'codex';
+  const run = await starter(args, join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+    ...shared.environment,
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const [only, ...rest] = calls(record);
+  assert.deepEqual(rest, []);
+  assert.equal(only!.call, 'review status');
+  assert.ok(!only!.args.includes('--route'));
+  assert.deepEqual(temporaryOf(only!), [shared.own, shared.own, shared.own]);
+  assert.ok(!('temporaryFolder' in json(join(f.root, 'out', 'starter.json'))));
+  shared.untouched();
+});
+
+test(
+  'a folder that cannot be removed is named with the exit of the review, and the next review gets a new one',
+  { skip: process.getuid?.() === 0 ? 'this user can remove everything' : false },
+  async (t) => {
+    const f = reviewFixture(t, JSON.stringify(threeProviders()));
+    const record = join(f.root, 'calls.jsonl');
+    const holder = join(f.root, 'holder');
+    const shared = sharedTemporary(f.root);
+    const start = (out: string, extra: NodeJS.ProcessEnv) => {
+      const args = f.args(join(f.root, out), ...reviewArgs);
+      args[1] = 'codex';
+      return starter(args, join(f.root, 'home'), '', {
+        FIXTURE_CALLS: record,
+        ...shared.environment,
+        ...extra,
+      });
+    };
+    let first: string | undefined;
+    try {
+      // Exit 2 is neither an approval nor what Node gives a program that fails by itself.
+      const blocked = await start('blocked', {
+        FIXTURE_LEAVE: 'blocked',
+        FIXTURE_HOLDER: holder,
+        FIXTURE_EXITS: '{"review run":2}',
+      });
+      const [call] = calls(record);
+      assert.equal(call!.call, 'review run');
+      [first] = temporaryOf(call!);
+      assert.equal(dirname(first!), shared.own);
+      // First of all the block held: the folder is still there.
+      assert.ok(existsSync(first!));
+      assert.equal(blocked.status, 2, blocked.stdout + blocked.stderr);
+      const written = json(join(f.root, 'blocked', 'starter.json'));
+      assert.equal(written.exit, 2);
+      assert.equal(typeof written.temporaryFolder.left, 'string');
+      assert.equal(realpathSync.native(written.temporaryFolder.left), realpathSync.native(first!));
+
+      const next = await start('next', {});
+      assert.equal(next.status, 0, next.stdout + next.stderr);
+      const [, second, ...rest] = calls(record);
+      assert.deepEqual(rest, []);
+      assert.equal(second!.call, 'review run');
+      const [folder] = temporaryOf(second!);
+      assert.deepEqual(temporaryOf(second!), [folder, folder, folder]);
+      assert.equal(dirname(folder!), shared.own);
+      assert.notEqual(folder, first);
+      assert.deepEqual(second!.held, []);
+      assert.ok(!existsSync(folder!));
+      assert.equal(json(join(f.root, 'next', 'starter.json')).temporaryFolder, 'removed');
+      assert.ok(existsSync(first!));
+    } finally {
+      // Take the block away, so that the fixture can be removed.
+      // Also when the run failed before the folder was known.
+      if (existsSync(holder)) process.kill(Number(readFileSync(holder, 'utf8')));
+      for (const entry of readdirSync(shared.own)) {
+        const nested = join(shared.own, entry, 'nested');
+        if (process.platform !== 'win32' && existsSync(nested)) chmodSync(nested, 0o700);
+      }
+    }
+  },
+);
+
+test('a Google review that cannot have a folder of its own does not start', async (t) => {
+  const f = reviewFixture(t, JSON.stringify(threeProviders()));
+  const record = join(f.root, 'calls.jsonl');
+  const missing = join(f.root, 'no-such-folder');
+  const args = f.args(join(f.root, 'out'), ...reviewArgs);
+  args[1] = 'codex';
+  const run = await starter(args, join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+    TEMP: missing,
+    TMP: missing,
+    TMPDIR: missing,
+  });
+  assert.equal(run.status, 4, run.stdout + run.stderr);
+  assert.ok(!existsSync(record));
+  const written = json(join(f.root, 'out', 'starter.json'));
+  assert.equal(written.temporaryFolder, 'not_created');
+  assert.equal(written.exit, 4);
+  assert.ok(
+    starterLines(run.stdout).some((entry) => entry.starter === 'temporary_folder_not_created'),
+  );
+});
+
+test('a temporary folder of its own replaces every spelling of the three names', () => {
+  const environment = { Temp: 'a', tmp: 'b', TMPDIR: 'c', TEMPLATE: 'kept', PATH: 'kept too' };
+  assert.deepEqual(reviewEnvironment(environment, 'own'), {
+    TEMPLATE: 'kept',
+    PATH: 'kept too',
+    TEMP: 'own',
+    TMP: 'own',
+    TMPDIR: 'own',
+  });
+  assert.equal(reviewerRoute('google'), 'subscription-only');
+  assert.equal(reviewerRoute('openai'), 'api-first');
+  assert.equal(reviewerRoute('anthropic'), 'api-first');
+});
+
+test('a folder that cannot be removed is named and stops nothing', (t) => {
+  const root = mkdtempSync(join(temporary(), 'pinned-review-folder-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, 'own');
+  mkdirSync(folder);
+  write(folder, 'left-by-the-client.txt', 'x');
+  assert.equal(removedFolder(folder), 'removed');
+  assert.ok(!existsSync(folder));
+  // A name that no file system takes stands for a folder that a program still holds.
+  const held = join(root, 'held\0');
+  assert.deepEqual(removedFolder(held), { left: held });
+});
+
+// Main moves after the base of a fixture, and the candidate's repository learns of it.
+function moveMain(f: Fixture, configuration: unknown = null): string {
+  if (configuration === null) write(f.source, 'later.txt', 'another change on main\n');
+  else write(f.source, CONFIG_PATH, JSON.stringify(configuration));
+  git(f.source, 'add', '.');
+  git(f.source, 'commit', '-q', '-m', 'main moves');
+  git(f.source, 'push', '-q', 'origin', 'main');
+  // The name `origin` of a review fixture is an address nothing may fetch from: take main from the folder.
+  git(f.candidate, 'fetch', '-q', f.remote, '+refs/heads/main:refs/remotes/origin/main');
+  return git(f.source, 'rev-parse', 'HEAD');
+}
+
+test('review path: an older base is refused before a slot or a client, for a review and for a check', async (t) => {
+  // Slots are in use here and the tool carries the slot code, so a review that got through would
+  // leave slot state below the home.
+  const base = threeProviders();
+  base.execution = {
+    slots: { load: 1, acquisitionDeadlineMs: 60000, stateDir: 'fixture-reviews' },
+  };
+  base.delivery.stages.push({
+    component: 'slots',
+    stage: 'observing',
+    date: '2026-01-01',
+    evidence: 'invented',
+    decision: 'invented',
+  });
+  const tool = {
+    ...SLOT_TOOL,
+    'packages/cli/src/main.ts': RECORDING,
+  };
+  const f = fixture(t, JSON.stringify(base), { tool, pin: 'pin-8', origin: GITHUB_ORIGIN });
+  assert.equal(prepare(f.input(reviewInput), STARTER).slots, 'observing');
+  const record = join(f.root, 'calls.jsonl');
+  const home = join(f.root, 'home');
+  // The twin: with the current base a check takes a slot, and its state lies below this home.
+  const twinHome = join(f.root, 'twin-home');
+  const twin = await starter(f.args(join(f.root, 'twin'), ...reviewArgs, '--check'), twinHome, '', {
+    FIXTURE_CALLS: join(f.root, 'twin-calls.jsonl'),
+  });
+  assert.equal(twin.status, 0, twin.stdout + twin.stderr);
+  assert.ok(existsSync(placesOf(twinHome).state));
+  const tip = moveMain(f);
+  assert.notEqual(tip, f.base);
+  for (const mode of ['review', 'check']) {
+    const args = f.args(join(f.root, mode), ...reviewArgs);
+    if (mode === 'check') args.push('--check');
+    const run = await starter(args, home, '', { FIXTURE_CALLS: record });
+    assert.equal(run.status, 3, mode + run.stdout + run.stderr);
+    assert.deepEqual(
+      starterLines(run.stdout).map(({ starter: line, code }) => [line, code]),
+      [['refused', 'base_not_current']],
+      mode,
+    );
+    assert.ok(!existsSync(record), mode);
+    assert.ok(!existsSync(placesOf(home).state), mode);
+    assert.ok(!existsSync(join(f.root, mode)), mode);
+  }
+});
+
+test('review path: the base must be the tip of main, whatever the tip changed', (t) => {
+  // `configuration` is the file of the new commit of main, or `null` for a commit that changes
+  // another file. The candidate takes the new commit in.
+  const advanced = (configuration: unknown) => {
+    const f = reviewFixture(t, JSON.stringify(threeProviders()));
+    const tip = moveMain(f, configuration);
+    git(f.candidate, 'merge', '-q', '--no-edit', '-X', 'ours', 'origin/main');
+    return { f, head: git(f.candidate, 'rev-parse', 'HEAD'), tip };
+  };
+  const routeOf = (argv: readonly string[]) => argv[argv.indexOf('--route') + 1];
+
+  // The tip lists a reviewer of Google first. The review command would select it, and from the
+  // older base the starter would have decided for the API.
+  const moved = advanced(threeProviders(['blue', 'first', 'green', 'second']));
+  const old = moved.f.input({ ...reviewInput, candidate: moved.head });
+  for (const check of [true, false])
+    assert.equal(
+      refusal(() => prepare({ ...old, check }, STARTER)),
+      'base_not_current',
+    );
+  // The same candidate with the current base: Google, over the subscription, in a folder of its own.
+  const current = prepare({ ...old, base: moved.tip }, STARTER);
+  assert.equal(routeOf(current.argv), 'subscription-only');
+  assert.equal(current.ownTemporaryFolder, true);
+
+  // The starter does not judge what the tip changed. Another file, a further profile and another
+  // family mode are refused alike with the older base.
+  const profile = { id: 'unused', provider: 'openai', family: 'another-family', effort: 'high' };
+  const grown = threeProviders();
+  grown.models.push({ ...profile, model: 'example-unused' });
+  const mode = threeProviders();
+  mode.review.familyMode = 'single-family';
+  for (const configuration of [null, grown, mode]) {
+    const same = advanced(configuration);
+    assert.equal(
+      refusal(() => prepare(same.f.input({ ...reviewInput, candidate: same.head }), STARTER)),
+      'base_not_current',
+    );
+  }
+  // And a tip that changed another file is taken as the base, with the answer of before.
+  const plain = advanced(null);
+  const taken = prepare(
+    plain.f.input({ ...reviewInput, candidate: plain.head, base: plain.tip }),
+    STARTER,
+  );
+  assert.equal(routeOf(taken.argv), 'api-first');
+  assert.equal(taken.ownTemporaryFolder, false);
+});
+
+test('route path: a review with an older base runs as before, because the tool reads the base it is given', async (t) => {
+  const base = threeProviders();
+  base.delivery.stages = base.delivery.stages.filter(
+    (stage: { component: string }) => stage.component !== 'review',
+  );
+  const f = reviewFixture(t, JSON.stringify(base));
+  const tip = moveMain(f);
+  assert.notEqual(tip, f.base);
+  assert.equal(git(f.candidate, 'rev-parse', 'refs/remotes/origin/main'), tip);
+  const record = join(f.root, 'calls.jsonl');
+  const run = await starter(f.args(join(f.root, 'out')), join(f.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+  });
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  const [only, ...rest] = calls(record);
+  assert.deepEqual(rest, []);
+  assert.equal(only!.call, 'route');
+  assert.equal(only!.args[only!.args.indexOf('--base') + 1], f.base);
 });

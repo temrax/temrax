@@ -25,7 +25,7 @@ The starter builds the argument list itself:
 <tool>/packages/cli/src/main.ts review run --vcs github --gh <gh> --repository <--repository>
   --repository-name <owner/name> --pull-request <n> --role review --git <git>
   --authors <out>/authors.json [--profile <id>] --prompt-file <prompt> --result <out>/result.json
-  --answer <out>/answer.md --route api-first --caller-provider <provider>
+  --answer <out>/answer.md --route <api-first | subscription-only> --caller-provider <provider>
   [--claude <file> | --codex <file> --codex-home <home> --launcher native]
 ```
 
@@ -44,7 +44,11 @@ The starter builds the argument list itself:
   form and refuses, for example, a part that starts with a dot.
 - The review command reads its configuration at the platform's base tip, the starter at `--base`;
   they differ only across a change of the stage plan, where the command's own refusals hold. Nothing
-  falls back to route.
+  falls back to route. The way of billing follows the reviewer that this configuration selects, so on
+  the review path `--base` must be the tip of main that the records repository knows; any other
+  base refuses with `base_not_current`, for a review and for `--check`. Fetch before a review, as
+  the procedure says. Not covered: main moves on GitHub between that fetch and the command's own
+  read.
 - `--check` runs the pinned `temrax review status` with the same target, authors file and
   optional profile. It reads the pull request and the record store without starting a job.
   Both commands refuse a current verdict for a different requested profile or set of authors
@@ -119,6 +123,13 @@ The starter checks this before taking a slot and passes clients only to a job.
 | `google`          | Omit both client options.                                                           |
 
 Other combinations fail with `invalid_option`. The caller provider stays bound to the author.
+
+**Billing.** The route follows the reviewer's provider, and the caller cannot choose it. A Google
+reviewer runs with `--route subscription-only`, so it never starts on the API, where a review would
+be billed whenever credit is there; every other reviewer starts with `--route api-first`. The route
+path follows the same rule. A Google review also runs with an empty temporary folder of its own,
+which the starter removes afterwards and names under `temporaryFolder` in `starter.json`, because
+that reviewer's client can read below the folder its environment names as temporary.
 
 ## No silent fallback
 
