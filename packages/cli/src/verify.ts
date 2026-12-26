@@ -92,7 +92,6 @@ import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import {
   greenCaseCounts,
-  redEnvironmentHint,
   redSteps,
   retriedSteps,
   timeWasUp,
@@ -681,10 +680,8 @@ async function causeView(
             ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
             : null,
         );
-  const environmentHint = redEnvironmentHint(cure, red.failures, answer.commands);
   return {
     ...(cure === null ? {} : { hint: cure }),
-    ...(environmentHint === null ? {} : { environmentHint }),
     ...red,
     ...answer,
   };

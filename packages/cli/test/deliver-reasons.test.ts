@@ -53,7 +53,7 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.equal(untested.detail.hint, cures.noNodeTest);
 });
 
-test('V1.127 Part A: merged delivery starts with message, env hint fires only for env failures, and terminal notice stays quiet for programs', async (t) => {
+test('V1.127 Part A: merged delivery starts with message, red delivery omits environmentHint, and terminal notice stays quiet for programs', async (t) => {
   // 1. Merged delivery puts `message` first on fresh run and reused green run; terminal notice prints only when a terminal exists.
   const { world, target, row, hostFor } = await setup(t);
   const terminalLines: string[] = [];
@@ -106,7 +106,7 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
     assert.deepEqual(silentStderr, []);
   }
 
-  // 2. Red delivery with an env-dependent failure includes environmentHint in its own field; plain failure omits it.
+  // 2. Red delivery gives cures.redTest without guessing about the environment and never says merged.
   const envWorld = await setup(t, 'red');
   writeFileSync(
     join(envWorld.world.work, 'test', 'a.test.mjs'),
@@ -124,7 +124,7 @@ test('V1.127 Part A: merged delivery starts with message, env hint fires only fo
   );
   const envStopped = envWorld.world.last();
   assert.equal(envStopped.hint, cures.redTest);
-  assert.equal(envStopped.environmentHint, cures.redTestEnvironment);
+  assert.equal('environmentHint' in envStopped, false);
   assert.doesNotMatch(JSON.stringify(envStopped), /is merged into/u);
 });
 

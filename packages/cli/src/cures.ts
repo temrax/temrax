@@ -17,16 +17,6 @@ const OWN_LIST =
 const isMissingPytestProblem = (problem: string) =>
   /\bNo module named\s+(?:'pytest'|"pytest"|pytest)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])/u.test(problem);
 
-const ENVIRONMENT_FAILURE =
-  /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
-
-const RUST_BACKTRACE_LINE = /^[^\n]*\bRUST_BACKTRACE\b[^\n]*$/gmu;
-
-/** Whether failure text looks like a test that could depend on a shell environment variable. */
-export function mayNeedEnvironment(text: string): boolean {
-  return ENVIRONMENT_FAILURE.test(text.replaceAll(RUST_BACKTRACE_LINE, ''));
-}
-
 /** One-sentence summary placed first in a merged delivery answer. */
 export function deliveryMergedMessage({
   cases,
@@ -136,14 +126,10 @@ export const cures = {
   deliveryStartNotice:
     'Delivering this change takes about a minute and prints its answer at the end.',
   redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
-  redTestEnvironment:
-    'If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.',
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
   redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message in the files under "reports" if available. ${AGAIN}`,
-  redTestOfCommandEnvironment:
-    'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:

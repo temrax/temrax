@@ -1,4 +1,4 @@
-// The parts of QA plan rows A6, A8, F2, F4, F8, G1, G3, G7, H1, H2 and I3 that no other test
+// The parts of QA plan rows A6, A8, F2, F8, G1, G3, G7, H1, H2 and I3 that no other test
 // asserts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { ghCommand } from '@temrax/core';
 import { addCheckout, removeCheckout } from '@temrax/vcs-github';
@@ -34,11 +34,9 @@ import { forgetMaker, newCheckout, removeDeadCheckouts } from '../src/gate-check
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
-import { redEnvironmentHint } from '../src/red-steps.ts';
 import { setup } from './support/delivery.ts';
 import { gateWorld, git, type GateWorld } from './support/gate-world.ts';
 import { onPlatform } from './support/review-platform.ts';
-import { command, commandWorld, configuration, suite } from './support/test-command.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
 /** The arguments of `temrax gate` on GitHub; the host answers in place of the named `gh`. */
@@ -256,44 +254,6 @@ test('row A8: doctor exits 1 on a branch mismatch and reads an agreeing branch b
   const agreeing = await doctor('release/2');
   assert.equal(agreeing.exit, EXIT.passed);
   assert.ok(agreeing.asked.includes(rules), agreeing.asked.join(' '));
-});
-
-test('row F4: exit 0 and a lone RUST_BACKTRACE line raise no hint, and the hint changes no detail', async (t) => {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-plan-rows-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  // The answer for one command that names no failed case and printed `text`.
-  const hint = (text: string, exit: number) => {
-    const output = join(root, 'output.log');
-    writeFileSync(output, text);
-    const entry = { name: 'build', exit, output, failed: [], flaky: [] };
-    return redEnvironmentHint(cures.redCommand, [], [{ ...entry, problems: [], stillRunning: [] }]);
-  };
-  const needed = 'Error: DATABASE_URL is not set\n';
-  const lone = 'note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n';
-  assert.equal(hint(needed, 1), cures.redTestOfCommandEnvironment);
-  assert.equal(hint(needed, 0), null);
-  assert.equal(hint(lone, 1), null);
-
-  // All of an answer of the command line but the hint, with each kept file by its name.
-  const details = async (message: string) => {
-    const report = suite(`<testcase name="needs"><failure message="${message}"/></testcase>`);
-    const plan = { write: { 'target/b.xml': report }, complain: message + '\n', exit: 1 };
-    const files = { 'plan.json': JSON.stringify(plan) };
-    const { line } = await commandWorld(t, files, configuration([command()])).verify();
-    const commands = line.commands.map((entry: { output: string; reports: string[] }) => ({
-      ...entry,
-      output: basename(entry.output),
-      reports: entry.reports.map((file) => basename(file)),
-    }));
-    const { reason, environmentHint } = line;
-    const keys = Object.keys(line).filter((key) => key !== 'environmentHint');
-    return { environmentHint, rest: { keys, reason, hint: line.hint, commands } };
-  };
-  const hinted = await details('Error: DATABASE_URL is not set');
-  const plain = await details('Error: expected 1 to equal 2');
-  assert.equal(hinted.environmentHint, cures.redTestOfCommandEnvironment);
-  assert.equal(plain.environmentHint, undefined);
-  assert.deepEqual(hinted.rest, plain.rest);
 });
 
 test('row G1: a checkout of an ended maker goes with its registration, young or old, its pid in use again or not', async (t) => {

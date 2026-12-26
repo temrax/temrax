@@ -1,4 +1,4 @@
-// Strict-reading regression tests for #502 Findings 6, 8, 9, 10, 11, and 12.
+// Strict-reading regression tests for #502 Findings 6, 8, 10, 11, and 12.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,7 +29,6 @@ import type { Host } from '../src/host.ts';
 import { baseBranchMessage } from '../src/init-advice.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { redEnvironmentHint } from '../src/red-steps.ts';
 import { journalFolder } from '../src/verify-marker.ts';
 import { checkedBase, installedAdapter, stepEnvironment } from '../src/verify-plan.ts';
 import { git, NAME } from './support/gate-world.ts';
@@ -44,33 +43,6 @@ const runGh = (args: readonly string[], env: NodeJS.ProcessEnv = process.env): P
       else resolve(stdout);
     });
   });
-
-test('Finding 9: redEnvironmentHint covers cures.redCommand on ECONNREFUSED and stays null on plain compile errors', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'temrax-finding9-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const envLog = join(dir, 'conn.log');
-  writeFileSync(envLog, 'Error: connect ECONNREFUSED 127.0.0.1:5432\n');
-  const plainLog = join(dir, 'syntax.log');
-  writeFileSync(plainLog, 'SyntaxError: Unexpected token }\n');
-
-  const failing = (output: string) => ({
-    name: 'integration',
-    outcome: 'failed' as const,
-    exit: 1,
-    failed: [] as readonly string[],
-    flaky: [] as readonly string[],
-    problems: [] as readonly string[],
-    stillRunning: [] as readonly { readonly name: string; readonly pid: number }[],
-    output,
-  });
-
-  assert.equal(
-    redEnvironmentHint(cures.redCommand, [], [failing(envLog)]),
-    cures.redTestOfCommandEnvironment,
-  );
-  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(plainLog)]), null);
-});
 
 test('Finding 10: gate decision with verify_stale caused by adapter_refused never advises merging the default branch', async (t) => {
   const { world, target, row, hostFor } = await setup(t, 'counted', true);
@@ -356,79 +328,6 @@ test('Finding 6: real gh --jq projection preserves non-array {} instead of turni
     assert.match((error as CliRefusal).message, /No open pull request found/u);
     return true;
   });
-});
-
-test('Round 2 Finding 2: large (~11 MB) Go test JSON output extracts failure text without RangeError stack overflow', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'temrax-r2-finding2-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  // Build ~140,000 Go JSON Output events (> V8 spread argument limit, ~11 MB) for one failing test
-  // plus a passing control twin of the same size that contains ECONNREFUSED.
-  const line = '{"Action":"output","Package":"example/pkg","Test":"TestBig","Output":"step\\n"}\n';
-  const count = 140_000;
-  const body = line.repeat(count);
-  const envEvent =
-    '{"Action":"output","Package":"example/pkg","Test":"TestBig","Output":"dial tcp 127.0.0.1:5432: connect: ECONNREFUSED\\n"}\n';
-  const failReport = join(dir, 'go-fail.json');
-  writeFileSync(
-    failReport,
-    '{"Action":"run","Package":"example/pkg","Test":"TestBig"}\n' +
-      body +
-      envEvent +
-      '{"Action":"fail","Package":"example/pkg","Test":"TestBig"}\n',
-  );
-  const passReport = join(dir, 'go-pass.json');
-  writeFileSync(
-    passReport,
-    '{"Action":"run","Package":"example/pkg","Test":"TestBig"}\n' +
-      body +
-      envEvent +
-      '{"Action":"pass","Package":"example/pkg","Test":"TestBig"}\n',
-  );
-
-  const failing = (output: string) => ({
-    name: 'go',
-    outcome: 'failed' as const,
-    exit: 1,
-    failed: ['example/pkg/TestBig'] as readonly string[],
-    flaky: [] as readonly string[],
-    problems: [] as readonly string[],
-    stillRunning: [] as readonly { readonly name: string; readonly pid: number }[],
-    output,
-  });
-
-  assert.equal(
-    redEnvironmentHint(cures.redTestOfCommand, [], [failing(failReport)]),
-    cures.redTestOfCommandEnvironment,
-  );
-  // Passing test of the same large size must still return null (never leak passing output).
-  assert.equal(redEnvironmentHint(cures.redTestOfCommand, [], [failing(passReport)]), null);
-
-  // QA plan row F5: ~11 MB JUnit XML failure segments (>130,000 text parts) must also extract
-  // iteratively without hitting call-stack spread limits, while a passing XML twin stays null.
-  const xmlChunk = '<system-err>step line of diagnostic output for xml stack check</system-err>\n';
-  const xmlBody = xmlChunk.repeat(140_000);
-  const xmlFailReport = join(dir, 'junit-fail.xml');
-  writeFileSync(
-    xmlFailReport,
-    '<testsuite name="big" tests="1" failures="1"><testcase name="TestBig">' +
-      '<failure message="failed">dial tcp 127.0.0.1:5432: connect: ECONNREFUSED</failure>\n' +
-      xmlBody +
-      '</testcase></testsuite>\n',
-  );
-  const xmlPassReport = join(dir, 'junit-pass.xml');
-  writeFileSync(
-    xmlPassReport,
-    '<testsuite name="big" tests="1" failures="0"><testcase name="TestBig">' +
-      '<system-err>dial tcp 127.0.0.1:5432: connect: ECONNREFUSED</system-err>\n' +
-      xmlBody +
-      '</testcase></testsuite>\n',
-  );
-  assert.equal(
-    redEnvironmentHint(cures.redTestOfCommand, [], [failing(xmlFailReport)]),
-    cures.redTestOfCommandEnvironment,
-  );
-  assert.equal(redEnvironmentHint(cures.redTestOfCommand, [], [failing(xmlPassReport)]), null);
 });
 
 test('Round 2 Finding 3: doctor refuses mixed default branches between readPersonalTarget and readQueueSettings', async () => {
@@ -953,78 +852,6 @@ test('Round 1 Majors 3 & 4: closed-PR lookup rejects whitespace merged / empty b
       );
       return true;
     },
-  );
-});
-
-test('Round 1 Major 5: passing Go JSON with non-JSON stderr or retained truncation notice never triggers environmentHint', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'temrax-r1-major5-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const passingGo = [
-    JSON.stringify({ Action: 'run', Package: 'example/pkg', Test: 'TestPass' }),
-    JSON.stringify({
-      Action: 'output',
-      Package: 'example/pkg',
-      Test: 'TestPass',
-      Output: 'ECONNREFUSED 127.0.0.1:5432 handled cleanly by passing test\n',
-    }),
-    JSON.stringify({ Action: 'pass', Package: 'example/pkg', Test: 'TestPass' }),
-  ].join('\n');
-
-  const failing = (output: string) => ({
-    name: 'go',
-    outcome: 'failed' as const,
-    exit: 1,
-    failed: [] as readonly string[],
-    flaky: [] as readonly string[],
-    problems: [] as readonly string[],
-    stillRunning: [] as readonly { readonly name: string; readonly pid: number }[],
-    output,
-  });
-
-  // 1. Passing Go JSON + non-JSON stderr line -> must stay null (never fall back to raw scan).
-  const goWithStderr = join(dir, 'go-stderr.log');
-  writeFileSync(goWithStderr, `${passingGo}\ngo: warning: non-json stderr line\n`);
-  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goWithStderr)]), null);
-
-  // 1b. Passing Go JSON preceded by a compiler diagnostic starting with `<` -> must stay null.
-  const goWithAngleDiag = join(dir, 'go-angle-diag.log');
-  writeFileSync(goWithAngleDiag, `<command-line>: warning: diagnostics\n${passingGo}\n`);
-  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goWithAngleDiag)]), null);
-
-  // 2. Passing Go JSON preceded by retained-output truncation notice -> must stay null.
-  const goTruncated = join(dir, 'go-trunc.log');
-  writeFileSync(goTruncated, `[4096 earlier bytes are left out]\n${passingGo}\n`);
-  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goTruncated)]), null);
-
-  // 3. Passing JUnit XML preceded by retained-output truncation notice -> must stay null.
-  const xmlTruncated = join(dir, 'xml-trunc.log');
-  writeFileSync(
-    xmlTruncated,
-    '[4096 earlier bytes are left out]\n<testsuite><testcase name="ok"><system-out>ECONNREFUSED</system-out></testcase></testsuite>\n',
-  );
-  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(xmlTruncated)]), null);
-
-  // 4. Positive control: failing Go test with ECONNREFUSED + non-JSON stderr still raises hint.
-  const goFailing = join(dir, 'go-fail.log');
-  writeFileSync(
-    goFailing,
-    [
-      'go: warning: leading stderr line',
-      passingGo,
-      JSON.stringify({ Action: 'run', Package: 'example/pkg', Test: 'TestFail' }),
-      JSON.stringify({
-        Action: 'output',
-        Package: 'example/pkg',
-        Test: 'TestFail',
-        Output: 'dial tcp 127.0.0.1:5432: connect: ECONNREFUSED\n',
-      }),
-      JSON.stringify({ Action: 'fail', Package: 'example/pkg', Test: 'TestFail' }),
-    ].join('\n') + '\n',
-  );
-  assert.equal(
-    redEnvironmentHint(cures.redCommand, [], [failing(goFailing)]),
-    cures.redTestOfCommandEnvironment,
   );
 });
 
