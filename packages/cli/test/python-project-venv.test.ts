@@ -146,7 +146,7 @@ test('V1.192 Step B: accepts untracked committed-gitignored in-project venv (act
   assert.deepEqual(profile.pythonEnvironments, ['.venv/']);
   const tool = profile.tools.get(commandTool('pytest'));
   assert.ok(tool);
-  assert.deepEqual(tool.files, [venv.cfg]);
+  assert.deepEqual(tool.files, [venv.cfg, realpathSync.native(venv.exe)]);
   const runnable = JSON.parse(tool.args[1]!);
   assert.equal(runnable.start, venv.exe);
 });
@@ -229,8 +229,16 @@ test('V1.192 Step B: refuses pyvenv.cfg home inside checkout, symlinked home int
     { code: 'python_env_unsafe_home', message: /home inside the checkout/u },
   );
 
-  // Case 2: missing home key in pyvenv.cfg
+  // Case 2: missing home key or non-existent external home in pyvenv.cfg
   writeFileSync(homeInsideVenv.cfg, 'include-system-site-packages = false\n');
+  assert.throws(
+    () => resolvePythonEnvironment(repo, { VIRTUAL_ENV: homeInsideVenv.dir }, process.platform),
+    { code: 'python_env_invalid', message: /no valid pyvenv\.cfg/u },
+  );
+  writeFileSync(
+    homeInsideVenv.cfg,
+    `home = ${join(root, 'missing-python-home')}\ninclude-system-site-packages = false\n`,
+  );
   assert.throws(
     () => resolvePythonEnvironment(repo, { VIRTUAL_ENV: homeInsideVenv.dir }, process.platform),
     { code: 'python_env_invalid', message: /no valid pyvenv\.cfg/u },

@@ -1308,6 +1308,7 @@ async function operateIn(
         ),
       );
       if (digest) {
+        if (pythonEnvironment) host.write(JSON.stringify({ pythonEnvironment }));
         onOriginal(digest);
         return EXIT.passed;
       }

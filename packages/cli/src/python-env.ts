@@ -265,7 +265,9 @@ function isCommittedAndClean(candidate: GitRepository, relFile: string, head?: s
   const inTree = runGitQuery(candidate, ['ls-tree', '-r', '--name-only', commit, '--', relFile]);
   if (inTree === null || inTree.trim().length === 0) return false;
   const dirty = runGitQuery(candidate, ['diff', '--name-only', commit, '--', relFile]);
-  return dirty !== null && dirty.trim().length === 0;
+  if (dirty === null || dirty.trim().length > 0) return false;
+  const staged = runGitQuery(candidate, ['diff', '--cached', '--name-only', commit, '--', relFile]);
+  return staged !== null && staged.trim().length === 0;
 }
 
 function isIgnoredByCommittedProjectRule(
@@ -404,6 +406,8 @@ function validateProjectVenv(
     checkProvenance(root, [{ role: 'adapter', location: home }]);
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return invalidCfg();
     return unsafeHome();
   }
 

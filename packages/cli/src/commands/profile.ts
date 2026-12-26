@@ -179,7 +179,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
       if (checked !== null) {
         start = checked.executable;
         file = realpathSync.native(checked.executable);
-        boundFiles = checked.files;
+        boundFiles = [...new Set([...checked.files, file])];
         if (checked.projectEnvironment !== undefined) {
           pythonEnvironments.add(checked.projectEnvironment);
         }
