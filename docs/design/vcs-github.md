@@ -174,8 +174,10 @@ In the order of the contract:
 2. The binding: a head other than the head now is `head_mismatch`. For a merged pull request, a base
    other than the commit it landed on is `base_mismatch`. The merge tree of the request's base and
    head is computed again; a conflict or another tree than the request's is `tree_mismatch`.
-3. The state: `merged` answers `merged` again, `queued` answers `enqueued` again (the binding
-   already matched the pull request's head); any state other than `ready` is `wrong_state`.
+3. The state: `merged` answers `merged` again and `queued` answers `enqueued` again (the binding
+   already matched the pull request's head) only when the base branch is the bound
+   [target branch](#the-target-branch); when `merged` or `queued` has another base branch, it is
+   `wrong_target`. Any state other than `ready` is `wrong_state`.
 4. The target: a base branch other than the bound [target branch](#the-target-branch) is
    `wrong_target`. For an open pull
    request the bound base is the tip of the target, so a target that moved is `stale_base`. A target
@@ -185,8 +187,9 @@ In the order of the contract:
    head. An answer that names a queue entry (its ID) is `enqueued`, with the state `queued`. Any
    other answer (an error, or no entry) is read again, and a refused read refuses with its reason.
    Then, in this order: an open pull request in the queue whose head is the request's head is
-   `enqueued` (a merged one is not); a head other than the request's is `head_mismatch`; an open
-   pull request whose target tip is not the request's base is `stale_base`; anything else is
+   `wrong_target` if its base branch is not the bound [target branch](#the-target-branch), and
+   `enqueued` otherwise (a merged one is not); a head other than the request's is `head_mismatch`;
+   an open pull request whose target tip is not the request's base is `stale_base`; anything else is
    `wrong_state`.
 
 A refusal at any step sends no enqueue. Every refusal of the read in step 1 refuses `merge` with its
