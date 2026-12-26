@@ -444,7 +444,11 @@ test('Node --test, Jest, and AVA: compiled untracked dist/ refuses while tracked
   );
   assert.match(nodeRefused as string, /run compiled files in "dist"/u);
   assert.match(nodeRefused as string, /"npm run compile"/u);
-  assert.match(nodeRefused as string, /--test-command "/u);
+  assert.equal(
+    nodeRefused,
+    'Tests in "package.json" run compiled files in "dist" ("dist/**/*.test.js"), which are not tracked in Git and have no build step in "test" or "pretest", so a fresh checkout fails before running tests. Run "npm run compile" in "pretest" (or before the runner in "test") and run "temrax init" again, or wrap "npm run compile" and the test command in a script and specify the command and reports for "node --test-reporter=junit --test-reporter-destination={reports}/node.xml --test dist/**/*.test.js" in the project settings.',
+  );
+  assert.doesNotMatch(nodeRefused as string, /--test-command/u);
 
   // 2. Node --test targeting tracked .ts files inside a `lib/` folder stays allowed.
   const nodeTrackedTs: Files = {
