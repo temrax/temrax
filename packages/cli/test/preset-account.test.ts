@@ -796,7 +796,7 @@ test('standalone unconfigured suites refuse init naming the suite without saying
     [
       'Lua',
       { 'spec/app_spec.lua': 'describe("ok", function() end)\n' },
-      /Found Lua in the repository root\. Temrax has no preset for Lua yet\./u,
+      /Found Lua in the repository root\. Temrax has no preset for Lua yet\. Check which Lua test runner.*busted with --output=junit.*--test-command and --test-reports\./u,
     ],
     [
       'Robot',
