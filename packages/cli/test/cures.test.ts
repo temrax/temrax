@@ -4,9 +4,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { baseCure, cures, passedOnSecond, runCure } from '../src/cures.ts';
 
-const command = (failed: readonly string[], output?: string) => ({
+const command = (
+  failed: readonly string[],
+  output?: string,
+  extra: Partial<{ exit: number; problems: readonly string[] }> = {},
+) => ({
   ...{ name: 'maven', exit: 1, failed, flaky: [], problems: [], stillRunning: [] },
   ...(output === undefined ? {} : { output }),
+  ...extra,
 });
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
@@ -160,12 +165,99 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       ],
       /its name stands under "failed"/u,
     ],
+    // Missing tool / fresh worktree before installing dependencies names dependency installation instead of compile/commit.
+    // Exit 127 alone (with only generic report problem, no stderr pattern) triggers missingCommandTool.
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 127,
+          problems: ['The report "(standard output)" is unreadable: not well formed.'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies.*under "output" shows the cause\.$/u,
+    ],
+    // Without an output file, missingCommandTool does not promise an "output" log.
+    [
+      'red_evidence',
+      [],
+      [command([], undefined, { exit: 127, problems: ['No report at "{reports}/vitest.xml".'] })],
+      /^A test command could not find its tool.*Install the project dependencies and run Temrax again\.$/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: [
+            'npm error npx canceled due to missing packages and no YES option: ["vitest"]',
+          ],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["'vitest' is not recognized as an internal or external command"],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['error Command "vitest" not found.'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ['npm error could not determine executable to run'],
+        }),
+      ],
+      /could not find its tool.*Install the project dependencies/u,
+    ],
+    // Counterpart: a real broken source import stays redCommand ("build does not compile"), not missingCommandTool.
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output', {
+          exit: 1,
+          problems: ["Error [ERR_MODULE_NOT_FOUND]: Cannot find module './broken-import'"],
+        }),
+      ],
+      /build does not compile/u,
+    ],
     // What a green neighbour printed says nothing about the red one.
     [
       'red_evidence',
       [],
       [command([]), { ...command([], '/state/output'), exit: 0 }],
       /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        command([], '/state/output'),
+        { ...command([], '/state/output', { exit: 0, problems: ['sh: 1: vitest: not found'] }) },
+      ],
+      /build does not compile/u,
     ],
     ['end_unconfirmed', [], undefined, null],
     [

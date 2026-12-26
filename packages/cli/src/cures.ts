@@ -95,6 +95,10 @@ export const cures = {
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
+  missingCommandTool: (hasOutput: boolean) =>
+    hasOutput
+      ? 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again; the end of the file under "output" shows the cause.'
+      : 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again.',
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
 } as const;
 
@@ -118,6 +122,17 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
     default:
       return null;
   }
+}
+
+const MISSING_COMMAND_TOOL =
+  /(?:(?:^|:\s*)(?:sh|bash|zsh|dash|ash|env)[^\n]*:\s*[^\n]*\bnot found\b|\bcommand not found\b|\berror Command "[^"\n]+" not found\b|\bis not recognized as an internal or external command\b|npx canceled due to missing packages|could not determine executable to run)/iu;
+
+function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
+  return commands.some(
+    ({ exit, problems }) =>
+      exit === 127 ||
+      (exit !== 0 && problems.some((problem) => MISSING_COMMAND_TOOL.test(problem))),
+  );
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
@@ -150,9 +165,9 @@ export function runCure(
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
       )
         return cures.redMissingPhpDependencies;
-      return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
-        ? cures.redCommand
-        : cures.silentCommand;
+      const hasOutput = commands.some(({ exit, output }) => exit !== 0 && output !== undefined);
+      if (missingCommandTool(commands)) return cures.missingCommandTool(hasOutput);
+      return hasOutput ? cures.redCommand : cures.silentCommand;
     default:
       return null;
   }
