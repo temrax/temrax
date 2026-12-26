@@ -101,6 +101,11 @@ const BESIDE = [
 
 /** What Claude Code saves when somebody allows a command for good. It ignores the file for this one person only. */
 const CLAUDE_FILE = '.claude/settings.local.json';
+/** Files and folders in the root that belong to one person or one computer. They get a line where they lie. */
+const OWN_FILES = ['.claude/scheduled_tasks.lock', 'CLAUDE.local.md'];
+const OWN_FOLDERS = ['.claude/agent-memory-local', '.bundle', 'vendor/bundle'];
+const FILES: ReadonlySet<string> = new Set([CLAUDE_FILE, ...OWN_FILES]);
+const EGG_INFO = /\.egg-info$/u;
 
 /** Each folder or file that a tool leaves in the project, there already or still to come, with its line. */
 function leftovers(host: Host, root: string, paths: readonly string[], read: Read) {
@@ -116,10 +121,16 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
       ...buildFolders(path, all, read),
     ])
       lines.set(folder, lineOf(posix.basename(folder)));
+  // Git may list only the folder above, so they are looked for by name.
+  for (const file of OWN_FILES) if (isFile(join(root, file))) lines.set(file, file);
+  for (const folder of OWN_FOLDERS)
+    if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
+      lines.set(folder, lineOf(folder));
   for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
     if (NAMED_FOLDERS.has(name)) lines.set(folder, lineOf(name));
+    else if (EGG_INFO.test(name)) lines.set(folder, '*.egg-info/');
     // Husky and Meson fill a folder that the project names.
     else if (
       (name === '_' && isFile(join(root, folder, 'husky.sh'))) ||
@@ -135,10 +146,9 @@ const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isF
 /** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
 function lay(root: string, trial: string, places: Iterable<string>): void {
   for (const place of places) {
-    mkdirSync(join(trial, place === CLAUDE_FILE ? posix.dirname(place) : place), {
-      recursive: true,
-    });
-    writeFileSync(join(trial, place === CLAUDE_FILE ? place : `${place}/${GITIGNORE}`), '*\n');
+    const file = FILES.has(place);
+    mkdirSync(join(trial, file ? posix.dirname(place) : place), { recursive: true });
+    writeFileSync(join(trial, file ? place : `${place}/${GITIGNORE}`), '*\n');
     for (let at = place; at !== '.';) {
       at = posix.dirname(at);
       const [from, to] = [join(root, at, GITIGNORE), join(trial, at, GITIGNORE)];

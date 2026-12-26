@@ -285,6 +285,46 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
   assert.deepEqual(await beside(meson), []);
 });
 
+test('what belongs to one person or one computer gets a line where it lies', async (t) => {
+  const one = project(t, { ...plain, 'py/src/a.py': '', 'vendor/assets/a.css': '' });
+  const add = (path: string) => {
+    mkdirSync(dirname(join(one.folder, path)), { recursive: true });
+    writeFileSync(join(one.folder, path), 'x\n');
+  };
+  const lying = [
+    '.bundle/config',
+    '.claude/agent-memory-local/a.md',
+    '.claude/scheduled_tasks.lock',
+    'CLAUDE.local.md',
+    'py/src/a.egg-info/PKG-INFO',
+    'vendor/bundle/ruby/a.rb',
+  ];
+  for (const path of lying) add(path);
+  assert.deepEqual((await one.init()).answer.gitignore, {
+    lines: [
+      '**/.claude/settings.local.json',
+      '*.egg-info/',
+      '.bundle/',
+      '.claude/agent-memory-local/',
+      '.claude/scheduled_tasks.lock',
+      'CLAUDE.local.md',
+      'vendor/bundle/',
+    ],
+    written: true,
+  });
+  commitAll(one.folder, {});
+  assert.deepEqual(await beside(one), []);
+  // Without anything else in `vendor/` Git lists it as a whole. A line for all of it would hide what is to come.
+  const gem = project(t, go);
+  mkdirSync(join(gem.folder, 'vendor', 'bundle'), { recursive: true });
+  writeFileSync(join(gem.folder, 'vendor', 'bundle', 'a.rb'), '');
+  const { lines, open } = (await gem.init()).answer.gitignore;
+  assert.deepEqual([lines, open[0].folder], [['vendor/bundle/'], 'vendor/']);
+  // A committed one is the decision of the project.
+  const kept = project(t, { ...go, '.bundle/config': 'x\n', 'vendor/bundle/a.rb': '' });
+  assert.equal((await kept.init()).answer.gitignore, undefined);
+});
+
 test('nothing is added that the project has decided already', async (t) => {
   const uses: Files = { ...go, 'api/pytest.ini': '[pytest]\n' };
   const covered = project(t, { ...uses, 'api/.gitignore': '.pytest_cache\n' });
