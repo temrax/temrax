@@ -447,6 +447,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     ['dist/\nmine/\n', '', '', 'mine/\n'],
     ['dist/\n', '', '', 'dist/\n'],
     ['dist/\n', '', '', 'st/'],
+    ['dist/\n', '', '', 'two names'],
   ]) {
     git('reset', '--quiet', '--hard', without);
     git('clean', '--quiet', '-dfx');
@@ -466,7 +467,8 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     const tools = await setUp(() => {
       const file = join(folder, '.gitignore');
       if (after !== undefined) appendFileSync(file, after);
-      if (gone) writeFileSync(file, readFileSync(file, 'utf8').replace(gone, ''));
+      if (gone === 'two names') linkSync(file, join(project.root, 'other-name'));
+      else if (gone) writeFileSync(file, readFileSync(file, 'utf8').replace(gone, ''));
     });
     assert.ok(tools.changed.includes('.gitignore'));
     const own = after === undefined ? [] : ['.gitignore'];

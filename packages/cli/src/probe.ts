@@ -263,7 +263,7 @@ export function readsExactly(line: string, path: string): boolean {
     if (!isWindows) return POSIX_READ.test(command);
     const [found, first = '', second = ''] = POWERSHELL_READ.exec(command) ?? [];
     // Without that option PowerShell takes these signs for a pattern.
-    const isPattern = /[[\]*?]/u.test(path) && !/-LiteralPath/iu.test(before);
+    const isPattern = /[[\]*?`]/u.test(path) && !/-LiteralPath/iu.test(before);
     return found !== undefined && !isPattern && areTakenTogether(first + second);
   });
 }

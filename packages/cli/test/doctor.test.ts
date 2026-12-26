@@ -772,6 +772,7 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       String.raw`gc -LiteralPath 'C:\a[b]\c.txt'`,
       String.raw`gc 'C:\a[b]\c.txt'`,
     ],
+    ['C:\\a`b\\c.txt', "gc -LiteralPath 'C:\\a`b\\c.txt'", "gc 'C:\\a`b\\c.txt'"],
     ['C:\\o\u2019b\\c.txt', 'cat "C:\\o\u2019b\\c.txt"', "cat 'C:\\o\u2019b\\c.txt'"],
   ] as const)
     assert.deepEqual([readsExactly(right, path), readsExactly(wrong, path)], [true, false], path);

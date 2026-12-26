@@ -287,7 +287,8 @@ export function hasOnlyToolLines(
   read: Read,
 ): boolean {
   const file = join(root, GITIGNORE);
-  if (!isFile(file)) return false;
+  // Setup writes no other file than such a one.
+  if (!isFile(file) || lstatSync(file).nlink !== 1) return false;
   const linesOf = (text: string) =>
     text === '' ? [] : text.replace(/\r?\n$/u, '').split(/\r?\n/u);
   const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]);
