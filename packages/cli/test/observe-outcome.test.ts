@@ -2,6 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -1176,8 +1177,9 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'config', '--unset', key);
   assert.equal(await collected(), 0);
   assert.ok(requests.length > length);
-  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section for
-  // that very address passes the check and leads nowhere else.
+  // An origin on GitHub is read over HTTPS, also when its address is one for SSH. A section named
+  // like that address is now refused by `untrustedConfigurationKeys` (`fetchMain` never touches
+  // the network), and below that check `fetchBranch` still ignores it and leads nowhere else.
   for (const [key, value] of [
     ['url', origin],
     ['uploadpack', ask],
@@ -1186,6 +1188,12 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
   process.env.HTTPS_PROXY = address;
   t.after(() => delete process.env.HTTPS_PROXY);
+  assert.equal(await collected(), 0);
+  assert.deepEqual([...new Set(proxied)], []);
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  git(repository, null, 'config', '--remove-section', `remote.${GITHUB}toy-org/toy-repo.git`);
+  proxied.length = 0;
   assert.equal(await collected(), 0);
   delete process.env.HTTPS_PROXY;
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
@@ -1199,7 +1207,8 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'symbolic-ref', '--delete', main);
   git(repository, null, 'update-ref', main, known);
   git(repository, null, 'branch', '-D', 'side');
-  // Its hooks stay out as well, and so does the program that a remote names for a folder.
+  // Its hooks stay out as well, and so does the program that a remote names for a folder:
+  // `fetchMain` refuses while `remote.origin.uploadpack` is set, and `fetchBranch` ignores it.
   program(join(world.root, 'hooks', 'reference-transaction'));
   git(repository, null, 'config', 'core.hooksPath', join(world.root, 'hooks'));
   for (const [name, value] of [
@@ -1213,10 +1222,16 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
   t.after(() => delete process.env.GIT_DIR);
+  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
+  assert.equal(await collected(), 0);
+  assert.equal(git(repository, null, 'rev-parse', main), known);
+  await fetched();
+  assert.equal(git(repository, null, 'rev-parse', main), later);
+  git(repository, null, '-c', noHooks, 'update-ref', main, known);
+  git(repository, null, 'config', '--unset', 'remote.origin.uploadpack');
   assert.equal(await collected(), 2);
   // The settings of an ordinary project do not keep it from the fetch. Two of them clean up during a
   // fetch by hand; here the branch that the remote no longer has and the user's own tag stay.
-  const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
   git(repository, null, '-c', noHooks, 'update-ref', main, known);
   for (const [key, value] of HARMLESS) git(repository, null, 'config', key, value);
   await fetchMain(repository, main, programs, null);
@@ -1361,6 +1376,50 @@ test('a fetch asks no other remote for a missing object', async (t) => {
   const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
   rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
   await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
+});
+
+test('the fetch itself asks no other remote, where plain Git starts the program that it names', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const main = 'refs/remotes/origin/main';
+  const origin = join(world.root, 'origin');
+  git(repository, null, 'clone', '--quiet', repository, origin);
+  // Git sends only what changed in a long file and needs its earlier text to build the new one.
+  const text = 'A line.\n'.repeat(400);
+  commit(origin, '2030-01-02T03:59:00Z', 'long.txt', text);
+  const local = join(world.root, 'local');
+  git(repository, null, 'clone', '--quiet', '--no-hardlinks', origin, local);
+  commit(origin, '2030-01-02T04:00:00Z', 'long.txt', `${text}Next.`);
+  // A partial clone whose other remote names a program of its own.
+  const ran = join(world.root, 'ran');
+  const program = put(join(world.root, 'program'), `#!/bin/sh\necho ran > "${ran}"\n`);
+  chmodSync(program, 0o755);
+  for (const [key, value] of [
+    ['core.repositoryFormatVersion', '1'],
+    ['extensions.partialClone', 'other'],
+    ['remote.other.promisor', 'true'],
+    ['remote.other.url', origin],
+    ['remote.other.uploadpack', program.replaceAll('\\', '/')],
+  ])
+    git(local, null, 'config', key!, value!);
+  const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
+  const object = join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2));
+  const kept = join(world.root, 'kept');
+  renameSync(object, kept);
+  // Git by itself starts it for the missing text, so the file would show it.
+  spawnSync(gitPath(), ['-C', local, 'fetch', '--quiet', 'origin'], { stdio: 'ignore' });
+  assert.ok(existsSync(ran));
+  rmSync(ran);
+  // `fetchMain` refuses before it fetches, because the configuration names a program.
+  const known = git(local, null, 'rev-parse', main);
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.ok(!existsSync(ran));
+  // The new commit cannot be built without the text. With it, the same fetch brings that commit.
+  assert.equal(git(local, null, 'rev-parse', main), known);
+  renameSync(kept, object);
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  assert.equal(git(local, null, 'rev-parse', main), git(origin, null, 'rev-parse', 'HEAD'));
+  assert.notEqual(git(local, null, 'rev-parse', main), known);
   assert.ok(!existsSync(ran));
 });
 

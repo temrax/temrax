@@ -23,6 +23,7 @@ import {
 } from '../src/index.ts';
 import { ends, executionWorld, toyEnvironment } from './support/execution.ts';
 import { buildStep, temporaryFolder, toyGroups } from './support/world.ts';
+import { readmit, withReuse } from './support/reuse.ts';
 import {
   green,
   allGreen,
@@ -351,6 +352,218 @@ test('an ignore file a step adds outside its outputs is foreign; a tracked ignor
     ),
   );
   assert.equal(ok.verdict, 'passed');
+});
+
+test('an ignore file with a character that HFS+ passes over in its name is foreign too', async (t) => {
+  // A rule of the tree hides the name.
+  const name = '.git\u200cignore';
+  const world = await executionWorld(t, { baseFiles: { '.gitignore': `${name}\n` } });
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          mkdirSync(join(root, 'toy/hidden'), { recursive: true });
+          writeFileSync(join(root, 'toy/hidden', name), '*\n');
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+});
+
+test('a step cannot hide a file behind a name that only looks like the ignore file', async (t) => {
+  const world = await executionWorld(t);
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          writeFileSync(join(root, 'toy/.g\u0131tignore'), '*\n');
+          writeFileSync(join(root, 'toy/planted.test.ts'), '// planted\n');
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+});
+
+test('a file whose name only looks like the ignore file may come where a rule of the commit matches it', async (t) => {
+  const alike = '.g\u0131tignore';
+  const world = await executionWorld(t, { baseFiles: { '.gitignore': `${alike}\n` } });
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => writeFileSync(join(root, 'toy', alike), '*\n')),
+      }),
+    ),
+  );
+  assert.equal(run.verdict, 'passed');
+});
+
+test('a step may write beside a folder that the commit ignores whole, whatever ignore file lies in that', async (t) => {
+  const output = 'vendor/result.txt';
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build' ? { ...group, steps: [buildStep({ outputs: [output] })] } : group,
+  );
+  // What the step writes beside its output, and whether that may stand.
+  const rows = [
+    [null, 'passed'],
+    ['vendor/bundle/deep/.gitignore', 'passed'],
+    ['vendor/.gitignore', 'tree_changed'],
+    ['vendor/other/.gitignore', 'tree_changed'],
+  ] as const;
+  // Without and with a tracked file in that folder, which makes Git name what lies beside it one by one.
+  for (const [more, expected, tracked] of [false, true].flatMap((kept) =>
+    rows.map((row) => [...row, kept] as const),
+  )) {
+    const world = await executionWorld(t, {
+      groups,
+      baseFiles: { '.gitignore': 'vendor/bundle/\n' },
+    });
+    const { toy } = world.world;
+    if (tracked) {
+      toy.write({ 'vendor/bundle/keep': '' });
+      toy.run('add', '--force', 'vendor/bundle/keep');
+    }
+    const plan = await readmit(world, {});
+    toy.write({ 'vendor/bundle/.gitignore': '*\n', 'vendor/bundle/a.rb': 'x\n' });
+    const build = ends(0, undefined, () =>
+      toy.write({ [output]: 'ok\n', ...(more === null ? {} : { [more]: '*\n' }) }),
+    );
+    const input = withReuse(world, { ...allGreen, build }, 1, { reuse: undefined }, plan);
+    const run = executed(await executePlan(input));
+    const label = `${more} ${tracked}`;
+    if (expected === 'passed') assert.equal(run.verdict, 'passed', label);
+    else {
+      const step = result(run, world, 'build');
+      assert.ok(step.outcome === 'blocked' && step.reason === expected, label);
+    }
+  }
+});
+
+test('a step that turns a tracked link into a file with its text changes the tree', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const world = await executionWorld(t);
+  const { toy } = world.world;
+  const link = join(toy.repository, 'toy', 'current');
+  // With this setting both forms are clean, so only the change between them tells.
+  toy.run('config', 'core.symlinks', 'false');
+  symlinkSync('src/alpha.ts', link);
+  const plan = await readmit(world, {});
+  const turn = (to: 'text' | 'link' | null) =>
+    ends(0, undefined, () => {
+      if (to === null) return;
+      rmSync(link);
+      if (to === 'text') writeFileSync(link, 'src/alpha.ts');
+      else symlinkSync('src/alpha.ts', link);
+    });
+  // The first form is the one the run began with, so the other one is a change both ways.
+  for (const [number, to] of [null, 'text', null, 'link'].entries() as Iterable<
+    [number, null | 'text' | 'link']
+  >) {
+    const scripts = { ...allGreen, build: turn(to) };
+    const input = withReuse(world, scripts, number + 1, { reuse: undefined }, plan);
+    const run = executed(await executePlan(input));
+    const build = result(run, world, 'build');
+    if (to === null) assert.equal(run.verdict, 'passed', String(number));
+    else assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed', to);
+  }
+});
+
+test("an ignore file in a folder that the commit ignores whole is nobody else's, beside a tracked file too", async (t) => {
+  const world = await executionWorld(t, { baseFiles: { '.gitignore': '/cache/\n' } });
+  const { toy } = world.world;
+  // The tracked file makes Git name what lies beside it one by one.
+  toy.write({ 'cache/keep': '' });
+  toy.run('add', '--force', 'cache/keep');
+  const plan = await readmit(world, {});
+  const file = join(toy.repository, 'cache/.gitignore');
+  const change = (text: string | null) => () =>
+    text === null ? rmSync(file) : writeFileSync(file, text);
+  for (const [number, text] of ['*\n', '*\n!keep\n', null].entries()) {
+    const scripts = { ...allGreen, build: ends(0, undefined, change(text)) };
+    const input = withReuse(world, scripts, number + 1, { reuse: undefined }, plan);
+    assert.equal(executed(await executePlan(input)).verdict, 'passed', String(text));
+  }
+});
+
+test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
+  // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
+  const ignoreFile = (root: string, folder: string, text: string) =>
+    writeFileSync(join(root, folder, '.gitignore'), text);
+  const plant = (root: string, folder: string) =>
+    writeFileSync(join(root, folder, 'planted.test.ts'), 'planted\n');
+  const rows: [string, 'passed' | 'tree_changed', (root: string) => void][] = [
+    [
+      'files of a folder that stays ignored are replaced and added',
+      'passed',
+      (root) => {
+        writeFileSync(join(root, 'cache/a.pyc'), 'another');
+        writeFileSync(join(root, 'cache/deep/c.pyc'), 'x');
+      },
+    ],
+    ['the folder gets an ignore file', 'tree_changed', (root) => ignoreFile(root, 'cache', '*\n')],
+    ['a folder below it gets one', 'tree_changed', (root) => ignoreFile(root, 'cache/deep', '*\n')],
+    [
+      'an ignore file that no commit holds says more than before',
+      'tree_changed',
+      (root) => ignoreFile(root, 'toy', '.gitignore\nplanted.test.ts\n'),
+    ],
+    [
+      'the folder gets one that hides a new file',
+      'tree_changed',
+      (root) => {
+        ignoreFile(root, 'cache', '*\n');
+        plant(root, 'cache');
+      },
+    ],
+    [
+      'a folder below it gets one in capitals',
+      'tree_changed',
+      (root) => {
+        writeFileSync(join(root, 'cache/deep/.GITIGNORE'), '*\n');
+        plant(root, 'cache/deep');
+      },
+    ],
+    [
+      'the one that no commit holds hides a new file',
+      'tree_changed',
+      (root) => {
+        ignoreFile(root, 'toy', '.gitignore\nplanted.test.ts\n');
+        plant(root, 'toy');
+      },
+    ],
+    ['it is written again as it was', 'passed', (root) => ignoreFile(root, 'toy', '.gitignore\n')],
+    [
+      'the one that no commit holds is taken away',
+      'tree_changed',
+      (root) => rmSync(join(root, 'toy/.gitignore')),
+    ],
+  ];
+  for (const [what, expected, change] of rows) {
+    const world = await executionWorld(t, { baseFiles: { '.gitignore': '*.pyc\n' } });
+    const root = world.world.toy.repository;
+    mkdirSync(join(root, 'cache/deep'), { recursive: true });
+    writeFileSync(join(root, 'cache/a.pyc'), 'x');
+    writeFileSync(join(root, 'cache/deep/b.pyc'), 'x');
+    writeFileSync(join(root, 'toy/.gitignore'), '.gitignore\n');
+    const run = executed(
+      await executePlan(world.input({ ...allGreen, build: ends(0, undefined, change) })),
+    );
+    if (expected === 'passed') assert.equal(run.verdict, 'passed', what);
+    else {
+      const build = result(run, world, 'build');
+      assert.ok(build.outcome === 'blocked' && build.reason === expected, what);
+      assert.deepEqual([run.verdict, run.reason], ['blocked', 'stale_plan'], what);
+      const later = run.obligations.filter((entry) => entry !== build);
+      assert.ok(later.length > 0 && later.every((entry) => entry.outcome === 'not_run'), what);
+    }
+  }
 });
 
 test('a job that ends at its runtime limit is a stop even when the slot API names no reason', async (t) => {

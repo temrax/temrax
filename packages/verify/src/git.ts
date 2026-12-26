@@ -8,12 +8,23 @@ import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, readdir, readlink, rm } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  readlink,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { fileURLToPath } from 'node:url';
-import { checkoutDifference, type TreeDifference } from './checkout.ts';
+import { checkoutDifference, gitBlobDigest, type TreeDifference } from './checkout.ts';
 import { VerifyRefusal } from './refusal.ts';
+
+export { gitBlobDigest };
 
 /** A repository and the Git executable (a full path, never searched for) that reads it. */
 export interface GitRepository {
@@ -29,6 +40,7 @@ const subcommands: ReadonlySet<string> = new Set([
   'read-tree',
   'diff-index',
   'ls-files',
+  'check-ignore',
   'merge-base',
   'merge-tree',
   'rev-list',
@@ -48,6 +60,8 @@ const moduleFile = fileURLToPath(import.meta.url);
 export const noHooksPath = join(moduleFile, 'no-hooks');
 /** A graft file that never exists: `info/grafts` cannot add parents to a commit. */
 export const noGraftsPath = join(moduleFile, 'no-grafts');
+/** An excludes file that never exists: `check-ignore` never reads user or system exclude files. */
+const noExcludesPath = join(moduleFile, 'no-excludes');
 // A fixed, visibly invented identity: an approval commit names no person.
 const identity = {
   GIT_AUTHOR_NAME: 'Temrax verify',
@@ -97,6 +111,12 @@ export const gitSettings: readonly string[] = [
   // other parents.
   '-c',
   'core.commitGraph=false',
+  // Never read an excludes file configured outside the repository's `.gitignore` files.
+  '-c',
+  `core.excludesFile=${noExcludesPath}`,
+  // Temrax's own checkouts and inspections on Windows must handle paths beyond MAX_PATH without
+  // editing the repository's or user's Git configuration.
+  ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
 ];
 
 export interface GitAnswer {
@@ -151,7 +171,9 @@ function executeGit(
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new VerifyRefusal('git_failed'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new VerifyRefusal('git_failed'));
     });
     child.stdin?.end(input ?? new Uint8Array());
   });
@@ -259,19 +281,24 @@ async function treeEntries(target: GitRepository, commit: string): Promise<TreeE
 // Windows records no executable bit; elsewhere the bit must say what the mode says.
 const recordsExecutableBit = process.platform !== 'win32';
 
-// Only this read-only query sees the host configuration. Never carry it over to a
+// Only these read-only queries see the host configuration. Never carry it over to a
 // conversion, even when a named filter is present in the commit.
-async function lineSettings(target: GitRepository) {
+function hostConfig(target: GitRepository, args: readonly string[]): Promise<GitAnswer> {
   const env = gitEnvironment();
   for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
     if (process.env[key] === undefined) delete env[key];
     else env[key] = process.env[key];
   }
-  const answer = await executeGit(
-    target,
-    ['config', '-z', '--get-regexp', '^core\\.(autocrlf|eol)$'],
-    env,
-  );
+  return executeGit(target, args, env);
+}
+
+async function lineSettings(target: GitRepository) {
+  const answer = await hostConfig(target, [
+    'config',
+    '-z',
+    '--get-regexp',
+    '^core\\.(autocrlf|eol)$',
+  ]);
   if (answer.code === 1 && answer.stdout.length === 0) return [];
   if (answer.code !== 0) throw new VerifyRefusal('git_failed');
   const settings = new Map<string, string>();
@@ -284,6 +311,63 @@ async function lineSettings(target: GitRepository) {
   }
   // Repeated keys follow Git's own order, including per-worktree configuration.
   return Array.from(settings, ([key, value]) => ['-c', key + '=' + value]).flat();
+}
+
+/** Effective `core.symlinks` boolean from host + repository Git config, or `null` when unset/invalid. */
+async function effectiveSymlinks(target: GitRepository): Promise<'true' | 'false' | null> {
+  const answer = await hostConfig(target, ['config', '--type=bool', '--get', 'core.symlinks']);
+  if (answer.code === 1 && answer.stdout.length === 0) return null;
+  // An invalid boolean (exit 128) is not `false`; treat link stubs as dirty rather than crashing.
+  if (answer.code === 128) return null;
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const value = decodeText(answer.stdout).trim();
+  return value === 'true' || value === 'false' ? value : null;
+}
+
+/**
+ * Git `-c core.symlinks=<value>` option matching what `isWorkingTreeClean` reads for `target`. Ask for
+ * the checkout itself: the user's configuration can hold for one folder and not for another.
+ */
+export async function symlinkSetting(target: GitRepository): Promise<readonly string[]> {
+  const value = await effectiveSymlinks(target);
+  return value === null ? [] : ['-c', `core.symlinks=${value}`];
+}
+
+/** Whether effective Git configuration explicitly disables symbolic links (`core.symlinks=false`). */
+async function symlinksDisabled(target: GitRepository): Promise<boolean> {
+  return (await effectiveSymlinks(target)) === 'false';
+}
+
+export const TREE_WALK_CONCURRENCY = 32;
+
+/** Runs `work` over `items` with at most `limit` in flight, draining cleanly on error. */
+export async function runBounded<T>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T, index: number) => Promise<void>,
+  stop: () => boolean = () => false,
+): Promise<void> {
+  const workers = Math.min(Math.max(1, limit), items.length);
+  let next = 0;
+  let failure: unknown = null;
+  let failed = false;
+  const run = async () => {
+    while (!failed && !stop()) {
+      const index = next++;
+      if (index >= items.length) return;
+      try {
+        await work(items[index]!, index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          failure = error;
+        }
+        return;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: workers }, () => run()));
+  if (failed) throw failure;
 }
 
 async function convertedFiles(target: GitRepository, commit: string, files: readonly TreeEntry[]) {
@@ -306,41 +390,143 @@ async function convertedFiles(target: GitRepository, commit: string, files: read
   });
 }
 
+/**
+ * On Windows, Git stores symbolic links with POSIX slashes in the tree blob but creates NTFS
+ * symlinks with backslashes, so `readlink` returns backslashes for a clean checkout. Accept
+ * backslash-to-slash equivalence only on `win32` for plain relative UTF-8 targets (no `/`, no
+ * NUL, no leading `\`, no drive prefix), after exact raw bytes did not match.
+ */
+export function matchesWindowsSymlinkTarget(
+  bytes: Buffer,
+  entryObject: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return false;
+  if (bytes.length === 0 || !bytes.includes(0x5c) || !isUtf8(bytes)) return false;
+  if (bytes.includes(0x2f) || bytes.includes(0x00) || bytes[0] === 0x5c) return false;
+  if (
+    bytes.length >= 2 &&
+    bytes[1] === 0x3a &&
+    ((bytes[0]! >= 0x41 && bytes[0]! <= 0x5a) || (bytes[0]! >= 0x61 && bytes[0]! <= 0x7a))
+  )
+    return false;
+  const normalized = Buffer.from(bytes);
+  for (let i = 0; i < normalized.length; i++) {
+    if (normalized[i] === 0x5c) normalized[i] = 0x2f;
+  }
+  return gitBlobDigest(normalized, entryObject.length) === entryObject;
+}
+
 // Check raw bytes first. Only regular files with a mismatch are candidates for Git's
-// built-in check-in conversion. Links, modes and names always have to match exactly.
+// built-in check-in conversion. Links, modes and names always have to match exactly; with
+// `core.symlinks=false`, Git writes a `120000` link as a plain text file whose raw bytes equal
+// the link target blob.
 async function treeDifference(
   target: GitRepository,
   commit: string,
   entries: readonly TreeEntry[],
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
-  const files: TreeEntry[] = [];
-  const links: { readonly object: string; readonly bytes: Buffer }[] = [];
+  let dirty = false;
+  // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
+  // dropped: a path with a line feed, carriage return or dot segment cannot be checked safely.
   for (const entry of entries) {
-    // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
-    // dropped: a path with a line feed or carriage return cannot be named exactly.
-    if (/[\n\r]/u.test(entry.path)) return 'dirty_tree';
-    const path = join(target.repository, ...entry.path.split('/'));
-    let status: Stats;
-    try {
-      status = await lstat(path);
-    } catch {
+    if (
+      /[\n\r]/u.test(entry.path) ||
+      entry.path.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')
+    )
       return 'dirty_tree';
-    }
-    if (entry.mode === '040000') {
-      if (!status.isDirectory()) return 'dirty_tree';
-    } else if (entry.mode === '120000') {
-      if (!status.isSymbolicLink()) return 'dirty_tree';
-      links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
-    } else if (entry.mode === '100644' || entry.mode === '100755') {
-      if (!status.isFile()) return 'dirty_tree';
-      // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
-      const matchesMode =
-        entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
-      if (recordsExecutableBit && !matchesMode) return 'dirty_tree';
-      files.push(entry);
-    } else return 'dirty_tree';
   }
+  // Validate every tracked directory level by level from root downwards before any child is
+  // inspected, so concurrent workers can never follow a symlinked parent outside the checkout.
+  const dirsByDepth = new Map<number, TreeEntry[]>();
+  const nonDirs: { readonly entry: TreeEntry; readonly index: number }[] = [];
+  let maxDepth = -1;
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index]!;
+    if (entry.mode === '040000') {
+      const depth = entry.path.split('/').length - 1;
+      maxDepth = Math.max(maxDepth, depth);
+      const level = dirsByDepth.get(depth);
+      if (level) level.push(entry);
+      else dirsByDepth.set(depth, [entry]);
+    } else {
+      nonDirs.push({ entry, index });
+    }
+  }
+  for (let depth = 0; depth <= maxDepth; depth++) {
+    const level = dirsByDepth.get(depth);
+    if (!level) continue;
+    await runBounded(
+      level,
+      TREE_WALK_CONCURRENCY,
+      async (entry) => {
+        const path = join(target.repository, ...entry.path.split('/'));
+        try {
+          if (!(await lstat(path)).isDirectory()) dirty = true;
+        } catch {
+          dirty = true;
+        }
+      },
+      () => dirty,
+    );
+    if (dirty) return 'dirty_tree';
+  }
+  // Asked once, and only when a link lies as a plain file.
+  let disabled: Promise<boolean> | undefined;
+  const allowsTextLinks = () => (disabled ??= symlinksDisabled(target));
+  const fileSlots: (TreeEntry | undefined)[] = new Array(entries.length);
+  await runBounded(
+    nonDirs,
+    TREE_WALK_CONCURRENCY,
+    async ({ entry, index }) => {
+      const path = join(target.repository, ...entry.path.split('/'));
+      let status: Stats;
+      try {
+        status = await lstat(path);
+      } catch {
+        dirty = true;
+        return;
+      }
+      if (entry.mode === '120000') {
+        if (status.isSymbolicLink()) {
+          const bytes = await readlink(path, { encoding: 'buffer' });
+          if (
+            gitBlobDigest(bytes, entry.object.length) !== entry.object &&
+            !matchesWindowsSymlinkTarget(bytes, entry.object)
+          )
+            dirty = true;
+        } else if (status.isFile() && (await allowsTextLinks())) {
+          if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
+          else {
+            const bytes = await readFile(path).catch(() => null);
+            if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
+              dirty = true;
+          }
+        } else {
+          dirty = true;
+        }
+      } else if (entry.mode === '100644' || entry.mode === '100755') {
+        if (!status.isFile()) {
+          dirty = true;
+          return;
+        }
+        // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
+        const matchesMode =
+          entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
+        if (recordsExecutableBit && !matchesMode) {
+          dirty = true;
+          return;
+        }
+        fileSlots[index] = entry;
+      } else {
+        dirty = true;
+      }
+    },
+    () => dirty,
+  );
+  if (dirty) return 'dirty_tree';
+  const files = fileSlots.filter((entry): entry is TreeEntry => entry !== undefined);
   if (files.length > 0) {
     const hashed = (
       await gitText(
@@ -355,12 +541,6 @@ async function treeDifference(
     if (hashed.length !== files.length) return 'dirty_tree';
     const changed = files.filter((file, index) => file.object !== hashed[index]);
     if (changed.length) difference = await convertedFiles(target, commit, changed);
-  }
-  for (const link of links) {
-    const object = (
-      await gitText(target, ['hash-object', '--no-filters', '--stdin'], link.bytes)
-    ).trim();
-    if (object !== link.object) return 'dirty_tree';
   }
   return (await checkDirectoryEntries(target, entries)) ? difference : 'dirty_tree';
 }
@@ -379,7 +559,7 @@ export async function workingTreeDifference(
 /**
  * What lies beside the commit's tree and makes a checkout unclean: each untracked file and folder
  * that the `.gitignore` files of the working tree do not ignore. A folder that holds nothing
- * tracked is one entry ending in `/`, also an empty one, which `git status` does not show.
+ * tracked is one entry ending in `/`, as `CommitIndex.untrackedFiles` says.
  */
 export async function untrackedAdditions(
   target: GitRepository,
@@ -399,6 +579,28 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
 }
 
 /**
+ * Whether a folder of the checkout lies where its name says and not behind a junction. The path that
+ * the system names decides, letter by letter: a junction that names its target by volume has the
+ * device and the file number of that target, so on Windows these two tell nothing.
+ */
+async function isInPlace(target: GitRepository, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const named = join(target.repository, ...parts);
+  try {
+    const [top, real] = await Promise.all([realpath(target.repository), realpath(named)]);
+    const place = join(top, ...parts);
+    if (real === place) return true;
+    // macOS alone opens one folder by both Unicode forms of its name, and answers with the one it keeps.
+    if (process.platform !== 'darwin' || real.normalize('NFC') !== place.normalize('NFC'))
+      return false;
+    const [own, found] = await Promise.all([lstat(named), lstat(real)]);
+    return own.dev === found.dev && own.ino === found.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
  * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
@@ -408,20 +610,38 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
     '',
     ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
   ];
-  for (const folder of folders) {
-    const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
-      withFileTypes: true,
-      encoding: 'buffer',
-    });
-    for (const entry of listing) {
-      // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
-      const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
-      if (folder === '' && name === '.git') continue;
-      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return false;
-      if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
-    }
-  }
-  return missing.size === 0;
+  const tracked = new Set(folders);
+  let ok = true;
+  await runBounded(
+    folders,
+    TREE_WALK_CONCURRENCY,
+    async (folder) => {
+      const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
+        withFileTypes: true,
+        encoding: 'buffer',
+      });
+      for (const entry of listing) {
+        // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
+        const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
+        if (folder === '' && name === '.git') continue;
+        if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
+          ok = false;
+          return;
+        }
+        if (name === null) continue;
+        const path = folder === '' ? name : folder + '/' + name;
+        // `lstat` takes a junction that names its target by volume for a folder, and the listing for
+        // a link. So does it with a folder kept in the cloud, which lies where its name says.
+        if (entry.isSymbolicLink() && tracked.has(path) && !(await isInPlace(target, path))) {
+          ok = false;
+          return;
+        }
+        missing.delete(path);
+      }
+    },
+    () => !ok,
+  );
+  return ok && missing.size === 0;
 }
 
 /**
@@ -443,6 +663,115 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
   return treeDifference(target, commit, entries);
 }
 
+// Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
+// beyond that length, so an unignored deep file must fail closed as dirty.
+const MAXIMUM_IGNORED_PATH_BYTES = 3900;
+
+// `git check-ignore -v` keeps one list for the top and one for each folder on the way down. The 25th
+// moves them all, and Git then reads the rule's file from the old place: it crashes, or says anything.
+const MAXIMUM_IGNORED_FOLDERS = 23;
+
+// HFS+ passes over these characters in a name, so it opens `.git<U+200C>ignore` as `.gitignore`. The
+// list is the one of Git itself (`next_hfs_char` in its `utf8.c`).
+const passedOver = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+
+/** A name of one file or folder as the file system that tells the fewest names apart opens it. */
+export const openedName = (name: string): string =>
+  name.replace(passedOver, '').normalize('NFC').toLowerCase();
+
+const isIgnoreFile = (path: string) => path === '.gitignore' || path.endsWith('/.gitignore');
+
+/**
+ * Those of the paths that a rule of the commit ignores: one in a `.gitignore` file of `committed`, never
+ * in the repository's or the user's own exclude files, nor a negated one (`!`). None on an error of Git.
+ * `empty` becomes an empty repository to ask from: Git always reads the exclude file of the repository it
+ * runs in, and a rule for a folder there would hide the one of the commit for its files.
+ */
+async function ignoredByCommit(
+  target: GitRepository,
+  empty: string,
+  committed: ReadonlySet<string>,
+  paths: readonly string[],
+): Promise<ReadonlySet<string>> {
+  for (const name of ['objects', 'refs']) await mkdir(join(empty, name), { recursive: true });
+  await writeFile(join(empty, 'HEAD'), 'ref: refs/heads/none\n');
+  const place = ['--git-dir', empty, '--work-tree', target.repository];
+  // `git check-ignore` treats paths literally and refuses `GIT_LITERAL_PATHSPECS=1`.
+  const env = gitEnvironment();
+  delete env.GIT_LITERAL_PATHSPECS;
+  const answer = await executeGit(
+    target,
+    [...place, 'check-ignore', '--no-index', '-v', '-z', '--stdin'],
+    env,
+    Buffer.from(paths.map((path) => './' + path).join('\0') + '\0', 'utf8'),
+  );
+  const ignored = new Set<string>();
+  if (answer.code !== 0) return ignored;
+  // Four fields for each path: the file of the rule, its line, the rule and the path.
+  const fields = decodeText(answer.stdout).split('\0');
+  for (let index = 0; index + 3 < fields.length; index += 4) {
+    const [source, , rule, path] = fields.slice(index, index + 4) as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    if (isIgnoreFile(source) && committed.has(source) && !rule.startsWith('!'))
+      ignored.add(path.replace(/^\.\//u, ''));
+  }
+  return ignored;
+}
+
+/**
+ * What a rule has to ignore in an untracked folder: every file and link in it, without following a link,
+ * and the folder itself for one with something that no rule for a file can cover. That is an own
+ * `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot answer for it, on
+ * Windows a name that ends in a dot, or a folder that lies somewhere else. None when it holds nothing but
+ * folders, `null` when it cannot be read or holds too much. That Git lists nothing in a folder is no
+ * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is looked into.
+ */
+async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
+  const found: string[] = [];
+  let budget = 100_000;
+  // Whether the folder itself can be looked into.
+  const walk = async (path: string): Promise<boolean> => {
+    const whole = () => {
+      found.push(path);
+      return true;
+    };
+    const parts = path.split('/');
+    if (parts.length > MAXIMUM_IGNORED_FOLDERS) return false;
+    if (process.platform === 'win32' && path.endsWith('.')) return false;
+    const folder = join(target.repository, ...parts);
+    if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
+    const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
+    for (const child of entries) {
+      if ((budget -= 1) < 0) throw new Error('The folder holds too much');
+      if (!isUtf8(child.name)) return whole();
+      const name = child.name.toString('utf8');
+      if (['.gitignore', '.git'].includes(openedName(name))) return whole();
+      if (process.platform === 'win32' && name.endsWith('.')) return whole();
+      if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES)
+        return whole();
+      // The listing takes a junction by volume and a folder kept in the cloud for a link, `lstat` for a
+      // folder. Where it lies tells the two apart.
+      const isFolder =
+        child.isDirectory() ||
+        (child.isSymbolicLink() && (await lstat(join(folder, name))).isDirectory());
+      if (isFolder) {
+        if (!(await walk(`${path}/${name}`))) return whole();
+      } else if (child.isFile() || child.isSymbolicLink()) found.push(`${path}/${name}`);
+      else return whole();
+    }
+    return true;
+  };
+  try {
+    return (await walk(entry.replace(/\/$/u, ''))) ? found : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The untracked listings of one moment of a check, against one fresh index read from the commit's
  * tree in a temporary folder of its own (the repository's own index and exclude files are not read,
@@ -453,8 +782,11 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
 export interface CommitIndex {
   /**
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
-   * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
-   * tracked is one entry ending in `/`, an empty one too.
+   * path as Git names it. With `folders`, a folder that holds nothing tracked is one entry ending in
+   * `/`, unless a rule of the commit ignores every file and link in it (e.g. `__pycache__/*.pyc` under
+   * `*.py[cod]`) or the folders in it as a whole (`.husky/` under `.husky/_/`). So a folder without any
+   * file is not listed either: no commit can hold one. One that nobody can look into, or that is deeper
+   * than Git can answer for, stays an entry.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -462,6 +794,8 @@ export interface CommitIndex {
    * nothing tracked as one entry ending in `/` (so an ignored dependency folder is one entry).
    */
   untrackedEntries(): Promise<readonly string[]>;
+  /** Whether a rule of the commit ignores every one of these untracked folders as a whole. */
+  ignoresFolders(folders: readonly string[]): Promise<boolean>;
   /** Removes the temporary folder; a later listing refuses. */
   close(): Promise<void>;
 }
@@ -494,10 +828,48 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
     )
       .split('\0')
       .filter((path) => path.length > 0);
+  const ignoredPaths = async (paths: readonly string[]): Promise<ReadonlySet<string>> => {
+    if (paths.length === 0) return new Set();
+    const index = await indexFile();
+    const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
+    const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
+    return ignoredByCommit(target, `${index}-empty`, committed, paths);
+  };
+  let knownUnignoredFiles: readonly string[] = [];
   return {
-    untrackedFiles: (folders = false) =>
-      others([...(folders ? ['--directory'] : []), '--exclude-per-directory=.gitignore']),
+    untrackedFiles: async (folders = false) => {
+      const raw = await others([
+        ...(folders ? ['--directory'] : []),
+        '--exclude-per-directory=.gitignore',
+      ]);
+      if (!folders) {
+        knownUnignoredFiles = raw;
+        return raw;
+      }
+      const candidates = raw.filter(
+        (entry) =>
+          entry.endsWith('/') && !knownUnignoredFiles.some((file) => file.startsWith(entry)),
+      );
+      if (candidates.length === 0) return raw;
+      const nonEmpty = new Set(
+        await others(['--directory', '--no-empty-directory', '--exclude-per-directory=.gitignore']),
+      );
+      const contents = new Map<string, readonly string[]>();
+      for (const entry of candidates) {
+        const own = nonEmpty.has(entry) ? null : await contentsOf(target, entry);
+        if (own !== null) contents.set(entry, own);
+      }
+      if (contents.size === 0) return raw;
+      const paths = [...contents.values()].flat();
+      const ignored = await ignoredPaths(paths);
+      return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
+    },
     untrackedEntries: () => others(['--directory']),
+    async ignoresFolders(folders) {
+      if (folders.some((path) => path.split('/').length > MAXIMUM_IGNORED_FOLDERS)) return false;
+      const ignored = await ignoredPaths(folders);
+      return folders.every((path) => ignored.has(path));
+    },
     async close() {
       closed = true;
       const created = await folder?.catch(() => null);
@@ -528,10 +900,22 @@ export async function trackedEntries(
 }
 export type TrackedEntry = TreeEntry;
 
+/** The sorted paths of every gitlink (submodule) in the commit's tree. */
+export async function gitlinkPaths(target: GitRepository, commit: string): Promise<string[]> {
+  const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  const found: string[] = [];
+  for (const entry of listing.split('\0')) {
+    if (!entry.startsWith('160000 ')) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) throw new VerifyRefusal('git_failed');
+    found.push(entry.slice(tab + 1));
+  }
+  return found.sort();
+}
+
 /** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
 export async function hasGitlink(target: GitRepository, commit: string): Promise<boolean> {
-  const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
-  return listing.split('\0').some((entry) => entry.startsWith('160000 '));
+  return (await gitlinkPaths(target, commit)).length > 0;
 }
 
 // Keys of the repository's own configuration that start no program, move no path and change nothing
@@ -562,6 +946,8 @@ const inertKeys: ReadonlySet<string> = new Set([
   // Both are overridden on every call.
   'core.hookspath',
   'core.fsmonitor',
+  // Written by Git for Windows' bundled git-lfs on clone; changes nothing about how files are read.
+  'lfs.repositoryformatversion',
   // Only `git pull` reads these. Temrax never pulls. `pull.twohead` and `pull.octopus` name a merge
   // strategy, which Git starts as a program, so they refuse.
   'pull.rebase',
@@ -587,8 +973,6 @@ const inertKeys: ReadonlySet<string> = new Set([
   'maintenance.strategy',
 ]);
 const inertSections: ReadonlySet<string> = new Set([
-  'branch',
-  'remote',
   'user',
   'extensions',
   'init',
@@ -597,6 +981,82 @@ const inertSections: ReadonlySet<string> = new Set([
   'gui',
   'temrax',
 ]);
+// Complete Git-documented sets for 2-part and 3-part `remote.*` and `branch.*` keys (checked
+// against `git help -c` in tests). Below a plain non-empty remote or branch name, unknown keys
+// (such as editor/extension metadata like `github-pr-remote`, `github-pr-owner-number`,
+// `gk-merge-base`) have no effect in Git and stay inert, while every Git key that can start a
+// program, select a helper/VCS, steer a proxy or pass fetch/merge options is refused.
+const inertRemoteTwoPartKeys: ReadonlySet<string> = new Set(['pushdefault']);
+export const documentedInertRemoteKeys: ReadonlySet<string> = new Set([
+  'url',
+  'pushurl',
+  'fetch',
+  'push',
+  'tagopt',
+  'prune',
+  'prunetags',
+  'mirror',
+  'skipfetchall',
+  'skipdefaultupdate',
+  'followremotehead',
+  'promisor',
+  'advertisedas',
+  'partialclonefilter',
+  'negotiationrestrict',
+  'negotiationinclude',
+]);
+export const refusedRemoteKeys: ReadonlySet<string> = new Set([
+  'uploadpack',
+  'receivepack',
+  'vcs',
+  'proxy',
+  'proxyauthmethod',
+  'serveroption',
+]);
+const inertBranchTwoPartKeys: ReadonlySet<string> = new Set([
+  'autosetupmerge',
+  'autosetuprebase',
+  'sort',
+]);
+export const documentedInertBranchKeys: ReadonlySet<string> = new Set([
+  'remote',
+  'pushremote',
+  'merge',
+  'rebase',
+  'description',
+  'deletemerged',
+]);
+// `branch.<name>.mergeOptions` can pass `-s <strategy>` to invoke `git-merge-<strategy>`.
+export const refusedBranchKeys: ReadonlySet<string> = new Set(['mergeoptions']);
+
+function isInertConfigurationKey(key: string): boolean {
+  if (inertKeys.has(key.toLowerCase())) return true;
+  const firstDot = key.indexOf('.');
+  if (firstDot <= 0) return false;
+  const lastDot = key.lastIndexOf('.');
+  const section = key.slice(0, firstDot).toLowerCase();
+  const variable = key.slice(lastDot + 1).toLowerCase();
+  if (variable.length === 0) return false;
+  const subsection = lastDot > firstDot ? key.slice(firstDot + 1, lastDot) : null;
+  if (section === 'remote') {
+    if (subsection === null) return inertRemoteTwoPartKeys.has(variable);
+    // A remote whose name looks like a URL or path can hijack `git fetch <url-or-path>`.
+    if (
+      subsection.length === 0 ||
+      subsection === '.' ||
+      subsection === '..' ||
+      /[\/\\:]/u.test(subsection)
+    )
+      return false;
+    return !refusedRemoteKeys.has(variable);
+  }
+  if (section === 'branch') {
+    if (subsection === null) return inertBranchTwoPartKeys.has(variable);
+    if (subsection.length === 0) return false;
+    return !refusedBranchKeys.has(variable);
+  }
+  return inertSections.has(section);
+}
 
 /**
  * The keys of the repository's own configuration (local and worktree scope, includes not followed)
@@ -617,10 +1077,14 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     const key = tokens[index + 1]!.split('\n')[0]!;
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
-    const section = key.split('.')[0]!.toLowerCase();
     // An address in a key can hold a sign-in. The keys are only shown, so it is left out.
-    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section))
-      keys.add(key.replace(/\/\/[^/]*@/gu, '//***@'));
+    // `name:sign-in@host:path` names no scheme. The name alone, as in `git@host:path`, is no secret.
+    if (!isInertConfigurationKey(key))
+      keys.add(
+        key
+          .replace(/\/\/[^/]*@/gu, '//***@')
+          .replace(/^([^.]*\.)[^/@:]+:(?!\/\/)[^/]*@/u, '$1***@'),
+      );
   }
   return [...keys].sort();
 }

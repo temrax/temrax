@@ -21,6 +21,9 @@ import {
   changedPaths,
   versionChange,
   checkContract,
+  gitlinkPaths,
+  hidingIgnoreFiles,
+  isWorkingTreeClean,
   recordDigest,
   usesRepositoryHead,
   planChange,
@@ -146,6 +149,7 @@ export function stepEnvironment(
 /** Why planning stopped before a plan could be counted. */
 export type PlanStop =
   | 'unsafe_git_configuration'
+  | 'unsupported_submodule'
   | 'head_unresolved'
   | 'no_change'
   | 'base_unresolved'
@@ -377,6 +381,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const head = await resolveCommit(candidate, input.head ?? 'HEAD');
   if (head === null || (input.head !== undefined && head !== input.head))
     throw new PlanStopped('head_unresolved');
+  const submodules = await gitlinkPaths(candidate, head);
+  if (submodules.length > 0)
+    throw new PlanStopped('unsupported_submodule', {
+      submodules,
+      hint: 'Temrax does not verify repositories with Git submodules yet. Remove the submodule gitlinks or verify outside a repository with submodules.',
+    });
   const settings = configuration.settings;
   const checks = [...(settings.stack.checks ?? [])];
   const tree = await treeOf(candidate, head);
@@ -632,6 +642,9 @@ export async function countInventory(
   const unlisted = new Set<string>();
   const execution = host.execution(join(places.jobs, 'listing'));
   const { launchers } = boundLaunchers(checkout, planned.basePlan, profile.tools);
+  const listed = tests.filter((step) => (planned.facts.get(step.id)?.listing ?? null) !== null);
+  const hiding = () => hidingIgnoreFiles(planned.candidate, planned.head);
+  const before = listed.length === 0 ? null : await hiding();
   for (const step of tests) {
     const listing = planned.facts.get(step.id)?.listing ?? null;
     if (listing === null) continue;
@@ -683,6 +696,14 @@ export async function countInventory(
     reports.push({ step: step.id, report: listing.report });
     unlisted.delete(step.id);
   }
+  // A listing loads the test files. When one of them touched an ignore file that no commit holds, it can
+  // have hidden what else it wrote, so the listings say nothing. What everybody sees is `dirty_tree`.
+  if (
+    before !== null &&
+    (await hiding()) !== before &&
+    (await isWorkingTreeClean(planned.candidate, planned.head))
+  )
+    for (const step of listed) unlisted.add(step.id);
   return withFailedListings(
     await planned.adapter.inventory(tests, reports, options?.exact),
     unlisted,

@@ -56,6 +56,9 @@ export const refName = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
 // The local record stores of governance (`refs/temrax/decisions` and its siblings).
 const storeRef = /^refs\/temrax\/[a-z]+(?:-[a-z]+)*$/u;
 
+// A graft file that can never exist: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
+
 function environment(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
@@ -65,6 +68,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',

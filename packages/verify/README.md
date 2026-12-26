@@ -320,24 +320,36 @@ decides:
    checkers, before Git runs at all.
 2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
    worktree scope, includes not followed) holds a key outside the inert list, before any other Git
-   call can act on it. Inert are the sections `branch`, `remote`, `user`, `extensions`, `init`, `gc`,
-   `gui` and `temrax`, the keys `pull.rebase`, `pull.ff`, `fetch.prune`, `fetch.prunetags`,
+   call can act on it. Inert are the sections `user`, `extensions`, `init`, `gc`, `gui` and `temrax`,
+   ordinary `remote.<name>.*` keys (everything under a plain non-empty remote name that is neither
+   `.`/`..` nor contains `/`, `\`, or `:`, except Git's dangerous keys `uploadpack`,
+   `receivepack`, `vcs`, `proxy`, `proxyAuthMethod` and `serverOption`),
+   2-part `remote.pushDefault`, 2-part `branch.*` keys (`autoSetupMerge`, `autoSetupRebase`,
+   `sort`) and 3-part `branch.<name>.*` keys under any non-empty branch name except
+   `mergeOptions` (which can invoke `-s <strategy>`),
+   the keys `pull.rebase`, `pull.ff`, `fetch.prune`, `fetch.prunetags`,
    `rerere.enabled`, `rerere.autoupdate`, `push.default`, `push.autosetupremote`, `push.followtags`,
    `commit.gpgsign`, `commit.template`, `commit.verbose`, `maintenance.auto` and
-   `maintenance.strategy` (the reason of each is in `src/git.ts`), and the `core` keys `repositoryformatversion`, `bare`, `filemode`,
+   `maintenance.strategy` (the reason of each is in `src/git.ts`),
+   the `core` keys `repositoryformatversion`, `bare`, `filemode`,
    `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
    `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
    `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
-   overridden on every call). Anything else (filters, diff and merge drivers, includes,
-   `core.worktree`, attribute and exclude files, signing, editors, credential helpers, sparse
-   checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key
-   holds.
+   overridden on every call), and the single key `lfs.repositoryformatversion` (written by Git for
+   Windows on clone; every other `lfs.*` key and every filter still refuses). Anything else (filters, diff and merge drivers, includes,
+   `core.worktree`, remote `uploadpack`/`vcs`/`proxy`, URL- or path-named remotes,
+   `branch.<name>.mergeOptions`, attribute and exclude files, signing, editors, credential helpers, sparse
+   checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key holds.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
 4. `unsupported_submodule`: the head's tree holds a gitlink.
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
-   counts as changed), a link that is not a link to the same target, a file that is not a regular
+   counts as changed), a link that is not a link to the same target (on Windows, a plain relative
+   UTF-8 NTFS link target whose `\` separators match the committed `/` target after raw-byte
+   comparison also matches; or, when effective
+   `core.symlinks` is `false`, a regular file whose exact raw bytes match the link's blob without
+   line-ending conversion), a file that is not a regular
    file whose bytes match its blob directly or after Git's built-in check-in conversion.
    Verification uses the commit's text and eol attributes and the checkout's core.autocrlf and
    core.eol settings. A remaining difference confined to line endings has its own reason,
@@ -345,16 +357,24 @@ decides:
    except on Windows, which records no such bit, its owner executable bit differs from its mode
    (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
    named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
-   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
-   included, is there that the `.gitignore` files in the working tree do not ignore (named against a
-   fresh index read from the head's tree; the repository's exclude file and configured exclude files
+   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder
+   is there that the `.gitignore` files in the working tree do not ignore (named
+   against a fresh index read from the head's tree; an untracked folder counts as ignored when a rule
+   in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
+   (never `.git/info/exclude` or a negated rule), one without any file included, since no commit can
+   hold it, and when it holds no `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
+   23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere, on
+   Windows no name that ends in a dot, except in a folder further down that such a rule ignores as a
+   whole, and at most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
    including the name of each folder. A case-only rename counts as a change even if the original
    path still resolves and the new name is ignored. The repository's own index is not trusted for
    the working tree:
    its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
-   not part of the bound tree, and a `.gitignore` file that is itself untracked can ignore itself;
-   what execution reads from them is the execution's concern.
+   not part of the bound tree. A `.gitignore` file that is itself untracked can ignore itself and what
+   its rules match, a whole folder included, and a folder that a rule matches as a whole is not looked
+   into: `git status` shows neither. What execution reads from ignored files is the execution's
+   concern. A file or folder named `.git` inside a tracked folder is not seen.
 6. `base_not_ancestor`: the base is not an ancestor of the head.
 7. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
    base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.
@@ -426,12 +446,18 @@ longer exactly clean at the bound head (as admission checked it: no foreign file
 `unbound_records` when reuse or known-failing steps are asked for without the plan's own records.
 
 One check decides, before the start and before and after every dispatch, whether the run still has
-what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged; its
+what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged, each
+tracked link in the form it had at the start (a link, or a file with its text); its
 only untracked files that `.gitignore` does not ignore are the outputs and reports of obligations
 already dispatched (empty folders are not counted); no untracked entry added since the start is an
-ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included), or a
+ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included,
+except in a folder that a rule of the commit ignores as a whole), or a
 folder holding one that rules from outside it do not already ignore whole (only the ignore files the
-run started with may hide a file; a cache folder the tree ignores may keep its own ignore file); and, before the start and each dispatch, the environment and the tools read
+run started with may hide a file; a cache folder the tree ignores may keep its own ignore file, also
+when a step writes beside it); an
+untracked ignore file that was there at the start is still there with the bytes it had then (one inside a cache
+folder that the tree ignores whole may change; on Windows a file in a folder whose name ends in a dot is
+not seen here); and, before the start and each dispatch, the environment and the tools read
 again give the bound profile digest. Before a dispatch it runs once the slot hold is acquired, right
 before anything is removed and the command starts, so nothing waits between the check and the
 start. A failed check before a dispatch blocks it (`tree_changed` or `profile_changed`, run reason
@@ -551,11 +577,15 @@ taken:
   and one byte anywhere in the tree refuses the original. A step without a declared scope binds the
   same;
 - the step's input scope, with every tracked file and link within it by path, mode and object;
+- every tracked link that lies in the checkout as a file with its text (`core.symlinks=false`), by its
+  path: it is clean, but a step reads something else there than through the link;
 - every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
   output or report, a stale report of an obligation that has not run yet), each by path with the
-  SHA-256 of its bytes and a link by its target, except the step's own outputs and report. A link
+  SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's own
+  outputs and report and an empty folder that only leads to them. A link
   among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
-  (`inputs_unbound`).
+  (`inputs_unbound`). So does a file whose name is no UTF-8, since two such names can read the same; that
+  its folder holds one is bound, so a result made there stands for no checkout without it.
 
 The inputs are bound right before and right after the command (execution record version 2). A change
 that is undone while the command runs is not seen: protection against a concurrent process of the
@@ -581,8 +611,9 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
 6. its effective inputs, environment and tool are identical (`inputs_changed`);
 7. its head and base are ancestors of the current ones (`not_ancestor`);
 8. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
-   report's bytes): every file by its SHA-256 and every link by its target; a link among them that
-   leads out of the checkout refuses (`outputs_changed`);
+   report's bytes): every file by its SHA-256, every link by its target and every empty folder by its
+   path, also one that only leads to an output the step did not make; a link among them that leads out of the checkout refuses, and so does a name that is no UTF-8
+   (`outputs_changed`);
 9. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
    without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
    or open start (`newer_failure`). Obligations overlap when they are the same, or test steps of the

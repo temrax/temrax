@@ -248,6 +248,12 @@ export function toolFolders(
         const rule = isItself(entry, folder) ? null : ruleOf(folder);
         return rule !== null && !rule.again ? [] : [folder];
       });
+    /** Whether a folder above holds an ignore file. Nothing in it is tracked, so no commit has that file. */
+    const hasOwnRules = (entry: string, folder: string) => {
+      for (let at = posix.dirname(folder); `${at}/`.startsWith(entry); at = posix.dirname(at))
+        if (isFile(join(trial, at, GITIGNORE))) return true;
+      return false;
+    };
     const before = lacking(stops());
     // A line that would cover a tracked file is the project's own decision.
     const wanted = [...new Set(before.map((folder) => lineAt.get(folder)!))].filter(
@@ -265,15 +271,12 @@ export function toolFolders(
       lines: wanted.filter((line) => helped.includes(line)).sort(),
       open: [...after].flatMap(([folder, entry]) => {
         if (!lineAt.has(folder)) return [{ folder: entry, reason: HIDDEN }];
-        if (!isItself(entry, folder))
-          return setup.some((file) => file.startsWith(entry))
-            ? []
-            : [
-                {
-                  folder: entry,
-                  reason: 'nothing in it is committed yet, so Git lists it as a whole',
-                },
-              ];
+        if (!isItself(entry, folder)) {
+          if (setup.some((file) => file.startsWith(entry))) return [];
+          // The project ignores this one as a whole, so the folder above it is no stop.
+          if (!left.has(folder))
+            return hasOwnRules(entry, folder) ? [{ folder: entry, reason: HIDDEN }] : [];
+        }
         const rule = ruleOf(folder);
         const reason = rule?.again
           ? `a rule in ${rule.source} takes it back in`

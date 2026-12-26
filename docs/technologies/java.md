@@ -114,10 +114,6 @@ there, download the libraries before Temrax runs.
   spelling, such as `mvnw.CMD`, or tracks only the POSIX wrapper (`gradlew`/`mvnw`) without its
   Windows twin, `temrax init` prints a one-line note and verification on Windows stops with
   `tool_missing`. Commit or rename the lowercase Windows twin with `git mv`.
-- Kotlin leaves the empty folder `.kotlin/sessions` beside your Gradle build. `git status` does not
-  show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
-  name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to
-  `.gitignore`.
 - When Maven configures `frontend-maven-plugin` or an included Gradle module configures frontend
   tasks alongside a detected JavaScript test command, `temrax init` prints a one-line note so you
   can pass skip flags (such as `-x :ui:test`) in `--test-command` if the build would otherwise run

@@ -90,9 +90,11 @@ test('a changed path that the record form refuses can never be planned', async (
   );
 });
 
-test('an empty folder or a special file is an addition too', async (t) => {
+test('an empty folder is no addition, a file in it and a special file are', async (t) => {
   const world = await toyWorld(t);
   mkdirSync(join(world.toy.repository, 'toy', 'empty'));
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  writeFileSync(join(world.toy.repository, 'toy', 'empty', 'file'), '');
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
   rmSync(join(world.toy.repository, 'toy', 'empty'), { recursive: true });
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
