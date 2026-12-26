@@ -620,13 +620,28 @@ const untrackedMembers = ({ members }: Workspace, tracked: ReadonlySet<string>) 
     .filter((member) => !/[*?[]/u.test(member) && !tracked.has(posix.join(member, 'Cargo.toml')));
 
 const SHOWN_FOLDERS = 5;
-function mostlyLeft(left: readonly string[]): string {
+function mostlyLeft(
+  left: readonly string[],
+  workspace: Workspace | null,
+  read: PresetProject['read'],
+): string {
   const more = left.length - SHOWN_FOLDERS;
   const folders = left.slice(0, SHOWN_FOLDERS).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const isIndependent = (folder: string) =>
+    workspace === null ||
+    isExcluded(folder, workspace) ||
+    table(declarations(read(posix.join(folder, 'Cargo.toml')) ?? ''), '[workspace]') !== null;
+  const hasOmitted = left.some((folder) => !isIndependent(folder));
+  const guidance = hasOmitted
+    ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
+      `or make each independent (list it in [workspace].exclude or add [workspace] to its Cargo.toml), commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`
+    : `Otherwise check which of those independent projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`;
   return (
     `Most Rust tests are in projects that the workspace of Cargo.toml does not hold: ${folders}. ` +
     'If a script of your own runs them, name it with --test-command and its reports with --test-reports. ' +
-    'Otherwise name one command for each project and its folder with --test-folder.'
+    guidance
   );
 }
 
@@ -757,7 +772,7 @@ export function commands(project: PresetProject): PresetAnswer {
     testedOutside.some((folder) => isWithin(folder, parent)),
   );
   if (left.length > 0 && testFiles(testedOutside) > testFiles(selected.keys()))
-    return mostlyLeft(left);
+    return mostlyLeft(left, workspace, project.read);
   if (names.size === 0)
     return `The workspace in Cargo.toml names no member with a package here. ${usage}`;
   if (selected.size === 0 && nightlyMembers.length > 0)

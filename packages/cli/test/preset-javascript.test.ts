@@ -1637,10 +1637,11 @@ test('filterMembers matches scoped package names and globs before folders, and r
   assert.equal(rtkRes.exit, EXIT.passed, JSON.stringify(rtkRes.answer));
   assert.equal(rtk.stack().commands!.length, 4);
   assert.deepEqual(
-    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 6)),
+    rtk.stack().commands!.map((cmd) => cmd.args?.slice(0, 7)),
     [
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-codemods',
@@ -1649,6 +1650,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-query-codegen-openapi',
@@ -1657,6 +1659,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/rtk-query-graphql-request-base-query',
@@ -1665,6 +1668,7 @@ test('filterMembers matches scoped package names and globs before folders, and r
       ],
       [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         '--filter',
         './packages/toolkit',
@@ -3663,6 +3667,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
       tool: 'pnpm',
       args: [
         '--config.manage-package-manager-versions=false',
+        '--config.verify-deps-before-run=false',
         '--silent',
         'run',
         'test:spec',
@@ -3721,6 +3726,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   assert.equal(vue.stack().commands!.length, 1);
   assert.deepEqual(vue.stack().commands![0]!.args, [
     '--config.manage-package-manager-versions=false',
+    '--config.verify-deps-before-run=false',
     '--silent',
     'run',
     'test-unit',
@@ -3801,6 +3807,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   const memosJs = memos.stack().commands!.find((cmd) => cmd.cwd === 'web');
   assert.ok(memosJs);
   assert.equal(memosJs.args![0], '--config.manage-package-manager-versions=false');
+  assert.equal(memosJs.args![1], '--config.verify-deps-before-run=false');
   assert.equal(
     memos.stack().commands!.filter((cmd) => cmd.cwd === 'web').length,
     1,
@@ -6274,4 +6281,611 @@ test('V1.145: refusal lines extract real unit scripts, avoid broken examples, an
   });
   assert.equal(typeof buildBeforeRunner, 'string');
   assert.doesNotMatch(String(buildBeforeRunner), /launcher of your own/u);
+});
+
+test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mismatched scripts, and build-gated suites', async (t) => {
+  // 1. Workspace member refusal without quotes around `<member>/package.json` (open-api shape):
+  //    must not print bare root `npx --no-install mocha` (which runs 0 tests in root).
+  const openApi = project(t, {
+    'package.json': JSON.stringify({
+      name: 'open-api-monorepo',
+      workspaces: ['packages/*'],
+      scripts: {
+        pretest: 'npm run build',
+        test: 'npm test --workspaces --if-present',
+        build: 'tsc -b packages/*/tsconfig.json',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/express-openapi/package.json': JSON.stringify({
+      name: 'express-openapi',
+      scripts: { test: '../../bin/mocha' },
+    }),
+  });
+  const openApiRes = await openApi.init();
+  assert.equal(openApiRes.exit, EXIT.refused);
+  assert.match(
+    String(openApiRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(openApiRes.answer.message), /npx --no-install mocha/u);
+
+  // 1b. Workspace member refusal without quotes around `<member>/package.json` with root Vitest
+  //     (and root Jest) still eligible without `namesMemberManifest`: must return generic advice,
+  //     never unrelated root Vitest or Jest.
+  for (const [depName, forbidden] of [
+    ['vitest', /npx --no-install vitest/u],
+    ['jest', /npx --no-install jest/u],
+  ] as const) {
+    const memberWithRootRunner = project(t, {
+      'package.json': JSON.stringify({
+        name: `member-refusal-${depName}`,
+        workspaces: ['packages/*'],
+        scripts: { test: 'npm test --workspaces --if-present' },
+        devDependencies: { [depName]: '3.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'packages/api/package.json': JSON.stringify({
+        name: 'api',
+        scripts: { test: '../../bin/mocha' },
+      }),
+    });
+    const res = await memberWithRootRunner.init();
+    assert.equal(res.exit, EXIT.refused, depName);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      depName,
+    );
+    assert.doesNotMatch(String(res.answer.message), forbidden, depName);
+  }
+
+  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script, or
+  //    with a config filename containing `mocha`, and no `test/` or Mocha config: must stay generic.
+  const styleDict = project(t, {
+    'package.json': JSON.stringify({
+      name: 'style-dictionary-shape',
+      scripts: {
+        test: 'web-test-runner --coverage',
+        'test:node': 'mocha -r mocha-hooks.mjs "./__tests__/**/*.test.js"',
+      },
+      devDependencies: { mocha: '11.0.0', '@web/test-runner': '0.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '__tests__/tokens.test.js': 'it("works", () => {});\n',
+  });
+  const styleDictRes = await styleDict.init();
+  assert.equal(styleDictRes.exit, EXIT.refused);
+  assert.match(
+    String(styleDictRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
+
+  const mochaInFilename = project(t, {
+    'package.json': JSON.stringify({
+      name: 'mocha-config-filename',
+      scripts: { test: 'web-test-runner --config web-test-runner.mocha.config.mjs' },
+      devDependencies: { mocha: '11.0.0', '@web/test-runner': '0.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+  });
+  const mochaInFilenameRes = await mochaInFilename.init();
+  assert.equal(mochaInFilenameRes.exit, EXIT.refused);
+  assert.match(
+    String(mochaInFilenameRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(mochaInFilenameRes.answer.message), /npx --no-install mocha/u);
+
+  // 2b. Piped Mocha command with explicit target (`spec/*.js`) or loader-only `.mocharc.json`
+  //     without `spec`: bare `npx --no-install mocha` would drop the target, so stay generic.
+  const pipedExplicitTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'piped-mocha-explicit-target',
+      scripts: { test: 'mocha "spec/*.js" | tee results.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'spec/a.js': 'it("works", () => {});\n',
+    'test/helper.js': 'export const helper = true;\n',
+  });
+  const pipedTargetRes = await pipedExplicitTarget.init();
+  assert.equal(pipedTargetRes.exit, EXIT.refused);
+  assert.match(
+    String(pipedTargetRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(pipedTargetRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyMochaRc = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc',
+      scripts: { test: 'mocha test/*.test.ts | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyRes = await loaderOnlyMochaRc.init();
+  assert.equal(loaderOnlyRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyRes.answer.message), /npx --no-install mocha/u);
+
+  const loaderOnlyNoCliTarget = project(t, {
+    'package.json': JSON.stringify({
+      name: 'loader-only-mocharc-bare',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const loaderOnlyBareRes = await loaderOnlyNoCliTarget.init();
+  assert.equal(loaderOnlyBareRes.exit, EXIT.refused);
+  assert.match(
+    String(loaderOnlyBareRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(loaderOnlyBareRes.answer.message), /npx --no-install mocha/u);
+
+  // 2c. Non-`*.test.*` filenames (`test/basic.ts`, `spec/basic.js`), unmatched `.mocharc` `spec`,
+  //     and `.mocharc.yml` `extension: [ts]` with only `.js` files must all stay generic.
+  for (const [label, extraFiles] of [
+    [
+      'loader-only .mocharc.json with test/basic.ts',
+      {
+        '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm' }),
+        'test/basic.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'spec/basic.js without test/ folder',
+      {
+        'spec/basic.js': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      'unmatched spec pattern in .mocharc.json',
+      {
+        '.mocharc.json': JSON.stringify({ spec: 'spec/*.test.ts' }),
+        'test/basic.test.ts': 'it("works", () => {});\n',
+      },
+    ],
+    [
+      '.mocharc.yml extension: [ts] with only test/basic.test.js',
+      {
+        '.mocharc.yml': 'extension: [ts]\n',
+        'test/basic.test.js': 'it("works", () => {});\n',
+      },
+    ],
+  ] as const) {
+    const unmatched = project(t, {
+      'package.json': JSON.stringify({
+        name: 'unmatched-mocha-selection',
+        scripts: { test: 'mocha | tee mocha.log' },
+        devDependencies: { mocha: '11.0.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      ...extraFiles,
+    });
+    const res = await unmatched.init();
+    assert.equal(res.exit, EXIT.refused, label);
+    assert.match(
+      String(res.answer.message),
+      /Name its test command with --test-command and --test-reports\./u,
+      label,
+    );
+    assert.doesNotMatch(String(res.answer.message), /npx --no-install mocha/u, label);
+  }
+
+  // Valid counterpart for `.mocharc.yml` `extension: [ts]`: matching `test/basic.test.ts` prints bare Mocha.
+  const yamlExtMatch = project(t, {
+    'package.json': JSON.stringify({
+      name: 'yaml-ext-match',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.yml': 'extension: [ts]\n',
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const yamlExtRes = await yamlExtMatch.init();
+  assert.equal(yamlExtRes.exit, EXIT.refused);
+  assert.match(
+    String(yamlExtRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+
+  // 3. Build-gated refusal (`tsc --build`) without a clean standalone unit script (8bitworkshop
+  //    shape): must not fall back to bare Mocha or bare Vitest skipping the build.
+  const eightBit = project(t, {
+    'package.json': JSON.stringify({
+      name: 'eightbit-shape',
+      scripts: {
+        test: 'npm run tsbuild && npm run test-node',
+        tsbuild: 'tsc --build tsconfig.json test/tsconfig.json',
+        'test-node': 'NODE_PATH=$(pwd) mocha --recursive test/cli gen/test',
+      },
+      devDependencies: { mocha: '11.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/cli/basic.js': 'it("works", () => {});\n',
+  });
+  const eightBitRes = await eightBit.init();
+  assert.equal(eightBitRes.exit, EXIT.refused);
+  assert.match(
+    String(eightBitRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(eightBitRes.answer.message), /npx --no-install mocha/u);
+
+  const buildGatedWithVitest = project(t, {
+    'package.json': JSON.stringify({
+      name: 'build-gated-vitest-shape',
+      scripts: {
+        test: 'npm run tsbuild && npm run test-dist',
+        tsbuild: 'tsc --build tsconfig.json',
+        'test-dist': 'NODE_PATH=$(pwd) vitest run',
+      },
+      devDependencies: { vitest: '3.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const buildVitestRes = await buildGatedWithVitest.init();
+  assert.equal(buildVitestRes.exit, EXIT.refused);
+  assert.match(
+    String(buildVitestRes.answer.message),
+    /Name its test command with --test-command and --test-reports\./u,
+  );
+  assert.doesNotMatch(String(buildVitestRes.answer.message), /npx --no-install vitest/u);
+
+  // 4. Valid counterpart A: root Mocha project with top-level `test/*.js` (or `.mocharc.json`
+  //    declaring `spec` without explicit CLI target args) still prints bare Mocha.
+  const validMocha = project(t, {
+    'package.json': JSON.stringify({
+      name: 'valid-mocha-root',
+      scripts: { test: 'testcafe chrome testcafe/' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/basic.test.js': 'it("works", () => {});\n',
+  });
+  const validMochaRes = await validMocha.init();
+  assert.equal(validMochaRes.exit, EXIT.refused);
+  assert.match(
+    String(validMochaRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+  const reentered = await validMocha.init(
+    '--test-command',
+    'npx --no-install mocha --reporter xunit --reporter-options output={reports}/mocha.xml',
+    '--test-reports',
+    '{reports}/mocha.xml',
+  );
+  assert.equal(reentered.exit, EXIT.passed, JSON.stringify(reentered.answer));
+
+  const validMochaRc = project(t, {
+    'package.json': JSON.stringify({
+      name: 'valid-mocharc-spec',
+      scripts: { test: 'mocha | tee mocha.log' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    '.mocharc.json': JSON.stringify({ loader: 'ts-node/esm', spec: 'test/*.test.ts' }),
+    'test/basic.test.ts': 'it("works", () => {});\n',
+  });
+  const validMochaRcRes = await validMochaRc.init();
+  assert.equal(validMochaRcRes.exit, EXIT.refused);
+  assert.match(
+    String(validMochaRcRes.answer.message),
+    /--test-command "npx --no-install mocha --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
+  );
+
+  // 5. Valid counterpart B: build-gated refusal WITH a clean standalone `test:unit` script
+  //    (vscode-peacock shape) still prints the extracted `test:unit` example.
+  const peacock = project(t, {
+    'package.json': JSON.stringify({
+      name: 'peacock-shape',
+      scripts: {
+        test: 'npm run test-compile && npm run just-test && npm run test:unit',
+        'test-compile': 'tsc -p ./ && npm run webpack',
+        'just-test': 'node ./out/test/runTest.js',
+        'test:unit': 'vitest run',
+      },
+      devDependencies: { vitest: '3.0.0', typescript: '5.8.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const peacockRes = await peacock.init();
+  assert.equal(peacockRes.exit, EXIT.refused);
+  assert.match(
+    String(peacockRes.answer.message),
+    /--test-command "npm --silent run test:unit -- --reporter=junit --outputFile=\{reports\}\/vitest-test-unit\.xml" --test-reports "\{reports\}\/vitest-test-unit\.xml"/u,
+  );
+});
+
+test('devEngines.packageManager classifies the package manager and disables pnpm >= 10 self-management', async (t) => {
+  // sql-formatter shape: devEngines.packageManager declares pnpm 11.9.0+sha512 without top-level packageManager.
+  const sqlFormatter = project(t, {
+    'package.json': JSON.stringify({
+      name: 'sql-formatter',
+      devEngines: {
+        packageManager: {
+          name: 'pnpm',
+          version: '11.9.0+sha512.0123456789abcdef',
+          onFail: 'download',
+        },
+      },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '30.5.2' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  const sqlRes = await sqlFormatter.init();
+  assert.equal(sqlRes.exit, EXIT.passed, JSON.stringify(sqlRes.answer));
+  assert.equal(sqlRes.answer.stack, 'command');
+  const [sqlCmd] = sqlFormatter.stack().commands!;
+  assert.equal(sqlCmd!.tool, 'pnpm');
+  assert.deepEqual(sqlCmd!.args?.slice(0, 5), [
+    '--config.manage-package-manager-versions=false',
+    '--config.verify-deps-before-run=false',
+    '--silent',
+    'run',
+    'test',
+  ]);
+
+  // pnpm 10 disables version self-management only; pnpm 11 also disables verify-deps-before-run.
+  const pnpm10DevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'pnpm', version: '10.12.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof pnpm10DevEngine, 'string');
+  assert.deepEqual(
+    (
+      pnpm10DevEngine as { readonly commands: readonly { readonly args?: readonly string[] }[] }
+    ).commands[0]!.args?.slice(0, 4),
+    ['--config.manage-package-manager-versions=false', '--silent', 'run', 'test'],
+  );
+
+  const pnpm11TopLevel = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@11.9.0+sha512.0123456789abcdef',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof pnpm11TopLevel, 'string');
+  assert.deepEqual(
+    (
+      pnpm11TopLevel as { readonly commands: readonly { readonly args?: readonly string[] }[] }
+    ).commands[0]!.args?.slice(0, 5),
+    [
+      '--config.manage-package-manager-versions=false',
+      '--config.verify-deps-before-run=false',
+      '--silent',
+      'run',
+      'test',
+    ],
+  );
+
+  // Whole-major exclusions (`>10`, `>10.x`), combined lower bounds (`>=10 >=11`), and `~>` tilde
+  // require pnpm 11, while `>10.0` and `>10.0.0` still allow pnpm 10.
+  for (const [label, version, expectPnpm11] of [
+    ['>10', '>10', true],
+    ['>10.x', '>10.x', true],
+    ['11.x || >10', '11.x || >10', true],
+    ['>=10 >=11', '>=10 >=11', true],
+    ['~>11.2.0', '~>11.2.0', true],
+    ['~> 11.2.0', '~> 11.2.0', true],
+    ['>10.0 allows pnpm 10', '>10.0', false],
+    ['>10.0.0 allows pnpm 10', '>10.0.0', false],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        devEngines: { packageManager: { name: 'pnpm', version } },
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '^29.0.0' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.notEqual(typeof res, 'string', `${label}: ${String(res)}`);
+    const args = (res as { readonly commands: readonly { readonly args?: readonly string[] }[] })
+      .commands[0]!.args!;
+    assert.equal(args[0], '--config.manage-package-manager-versions=false', label);
+    assert.equal(
+      args.includes('--config.verify-deps-before-run=false'),
+      expectPnpm11,
+      `${label}: ${JSON.stringify(args)}`,
+    );
+  }
+
+  // Yarn >1 excludes Yarn 1 (refuses default PnP), while >1.0.0 still allows Yarn 1.
+  const yarnGt1 = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '>1' } },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '^29.0.0' },
+    }),
+  });
+  assert.equal(typeof yarnGt1, 'string');
+  assert.match(String(yarnGt1), /Plug'n'Play/u);
+
+  const yarnGt100 = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '>1.0.0' } },
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '^29.0.0' },
+    }),
+  });
+  assert.notEqual(typeof yarnGt100, 'string');
+  assert.equal(
+    (yarnGt100 as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!.tool,
+    'yarn',
+  );
+
+  // Range and array forms of devEngines.packageManager that require pnpm >= 10 enable the flag;
+  // versions allowing pnpm < 10 or malformed values leave it off.
+  for (const [label, packageManager, expectFlag] of [
+    ['pinned 10.0.0', { name: 'pnpm', version: '10.0.0' }, true],
+    ['caret ^10.12.0', { name: 'pnpm', version: '^10.12.0' }, true],
+    ['tilde ~10.2.0', { name: 'pnpm', version: '~10.2.0' }, true],
+    ['strict whole major >9', { name: 'pnpm', version: '>9' }, true],
+    ['strict whole major >9.x', { name: 'pnpm', version: '>9.x' }, true],
+    ['combined lower bounds >=9 >=10', { name: 'pnpm', version: '>=9 >=10' }, true],
+    ['strict minor >9.0.0 still allows 9', { name: 'pnpm', version: '>9.0.0' }, false],
+    ['bounded >= 10.0.0 < 12.0.0', { name: 'pnpm', version: '>= 10.0.0 < 12.0.0' }, true],
+    ['wildcard 10.x', { name: 'pnpm', version: '10.x' }, true],
+    ['bare major 10', { name: 'pnpm', version: '10' }, true],
+    ['prerelease 10.0.0-rc.1', { name: 'pnpm', version: '10.0.0-rc.1' }, true],
+    ['disjunction >=10.0.0 || >=11.0.0', { name: 'pnpm', version: '>=10.0.0 || >=11.0.0' }, true],
+    ['hyphen range 10.0.0 - 11.9.0', { name: 'pnpm', version: '10.0.0 - 11.9.0' }, true],
+    ['single-element array', [{ name: 'pnpm', version: '11.9.0' }], true],
+    [
+      'multi-entry pnpm >= 10 array',
+      [
+        { name: 'pnpm', version: '10.x' },
+        { name: 'pnpm', version: '11.x' },
+      ],
+      true,
+    ],
+    [
+      'multi-manager array falls back to pnpm-lock.yaml and keeps flag',
+      [
+        { name: 'pnpm', version: '>=10.0.0' },
+        { name: 'npm', version: '>=10.0.0' },
+      ],
+      true,
+    ],
+    ['pnpm 9.15.0', { name: 'pnpm', version: '9.15.0' }, false],
+    ['caret ^9.15.0', { name: 'pnpm', version: '^9.15.0' }, false],
+    ['bounded >=9.0.0 <11.0.0', { name: 'pnpm', version: '>=9.0.0 <11.0.0' }, false],
+    ['disjunction 9.x || 10.x', { name: 'pnpm', version: '9.x || 10.x' }, false],
+    ['hyphen range 9.0.0 - 11.0.0', { name: 'pnpm', version: '9.0.0 - 11.0.0' }, false],
+    ['upper bound only <10.0.0', { name: 'pnpm', version: '<10.0.0' }, false],
+    ['upper bound only <=10.0.0', { name: 'pnpm', version: '<=10.0.0' }, false],
+    ['wildcard *', { name: 'pnpm', version: '*' }, false],
+    ['latest tag', { name: 'pnpm', version: 'latest' }, false],
+    ['missing version', { name: 'pnpm' }, false],
+    [
+      'mixed 9 and 10 pnpm array',
+      [
+        { name: 'pnpm', version: '9.15.0' },
+        { name: 'pnpm', version: '10.0.0' },
+      ],
+      false,
+    ],
+  ] as const) {
+    const res = planPure({
+      'package.json': JSON.stringify({
+        devEngines: { packageManager },
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '3.0.0' },
+      }),
+      'pnpm-lock.yaml': PNPM_LOCK_V9,
+    });
+    assert.notEqual(typeof res, 'string', `${label}: ${String(res)}`);
+    const [cmd] = (
+      res as {
+        readonly commands: readonly { readonly tool: string; readonly args?: readonly string[] }[];
+      }
+    ).commands;
+    assert.equal(cmd!.tool, 'pnpm', label);
+    assert.equal(
+      cmd!.args?.[0] === '--config.manage-package-manager-versions=false',
+      expectFlag,
+      `${label}: ${JSON.stringify(cmd!.args)}`,
+    );
+  }
+
+  // Top-level packageManager takes precedence over devEngines.packageManager.
+  const topLevelWins = planPure({
+    'package.json': JSON.stringify({
+      packageManager: 'pnpm@9.15.0',
+      devEngines: { packageManager: { name: 'pnpm', version: '11.9.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+  });
+  assert.notEqual(typeof topLevelWins, 'string');
+  assert.equal(
+    (topLevelWins as { readonly commands: readonly { readonly args?: readonly string[] }[] })
+      .commands[0]!.args?.[0],
+    '--silent',
+  );
+
+  // Unique devEngines.packageManager selects pnpm even over a competing lockfile, and flags Yarn Berry PnP.
+  const pnpmOverNpmLock = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'pnpm', version: '11.9.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.notEqual(typeof pnpmOverNpmLock, 'string');
+  assert.equal(
+    (pnpmOverNpmLock as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!
+      .tool,
+    'pnpm',
+  );
+
+  const yarnBerryDevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '^4.5.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+  });
+  assert.equal(typeof yarnBerryDevEngine, 'string');
+  assert.match(String(yarnBerryDevEngine), /Plug'n'Play/u);
+
+  const yarnBerryNodeModules = planPure({
+    'package.json': JSON.stringify({
+      devEngines: { packageManager: { name: 'yarn', version: '4.5.0' } },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    '.yarnrc.yml': 'nodeLinker: node-modules\n',
+  });
+  assert.notEqual(typeof yarnBerryNodeModules, 'string');
+  assert.equal(
+    (yarnBerryNodeModules as { readonly commands: readonly { readonly tool: string }[] })
+      .commands[0]!.tool,
+    'yarn',
+  );
+
+  // Unknown or malformed devEngines.packageManager falls back cleanly to lockfile detection.
+  const malformedDevEngine = planPure({
+    'package.json': JSON.stringify({
+      devEngines: {
+        packageManager: [
+          { name: 'pnpm', version: '11.9.0' },
+          { name: 'custom-pm', version: '1.0.0' },
+        ],
+      },
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  assert.notEqual(typeof malformedDevEngine, 'string');
+  assert.equal(
+    (malformedDevEngine as { readonly commands: readonly { readonly tool: string }[] }).commands[0]!
+      .tool,
+    'npm',
+  );
 });

@@ -86,7 +86,7 @@ import {
 export { javascriptExternalNote } from './javascript-project.ts';
 
 export const title = 'JavaScript';
-export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml'];
+export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'rush.json'];
 
 const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--bail=0', '--json'];
 const PLAYWRIGHT_FLAGS = [
@@ -161,7 +161,7 @@ function reportFlags(target: PlannedTarget, file: string, name: string): string[
 function emitTarget(
   target: PlannedTarget,
   pm: PackageManager,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
   member: WorkspaceMember | undefined,
   rootDeps: ReadonlySet<string>,
   hasPnpmWorkspace: boolean,
@@ -213,11 +213,6 @@ function emitTarget(
     reports: target.runner === 'playwright' ? 'stdout' : [{ files: file }],
   });
 
-  const pnpmConfigArgs =
-    pm === 'pnpm' && disablePnpmVersionManage
-      ? ['--config.manage-package-manager-versions=false']
-      : [];
-
   if (target.scriptKey && !directFallback) {
     const flags = reportFlags(target, file, name);
     if (
@@ -245,7 +240,7 @@ function emitTarget(
           ? ['--silent', 'run', target.scriptKey, '--', ...flags]
           : pm === 'yarn4'
             ? ['run', target.scriptKey, ...flags]
-            : ['--silent', 'run', target.scriptKey, ...flags];
+            : [...pnpmConfigArgs, '--silent', 'run', target.scriptKey, ...flags];
       return {
         cwd: target.scope,
         ...makeCommand(pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm, cmdArgs),
@@ -1142,13 +1137,25 @@ function runnerDeclaredAtRoot(runner: TestRunner, rootDeps: ReadonlySet<string>)
   return rootDeps.has('@playwright/test');
 }
 
+function pnpmConfigArgsOf(
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+  disablePnpmDepsVerify: boolean,
+): readonly string[] {
+  if (pm !== 'pnpm') return [];
+  return [
+    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
+    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
+  ];
+}
+
 function extractUnitScriptAdvice(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
   rootDeps: ReadonlySet<string>,
   pm: PackageManager | null,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
 ): string | null {
   if (!pm || !root) return null;
   const scripts = scriptsOf(root);
@@ -1300,7 +1307,7 @@ function extractUnitScriptAdvice(
   const emitted = emitTarget(
     chosen,
     pm,
-    disablePnpmVersionManage,
+    pnpmConfigArgs,
     undefined,
     rootDeps,
     paths.includes('pnpm-workspace.yaml'),
@@ -1332,6 +1339,318 @@ function extractUnitScriptAdvice(
   return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
 }
 
+function splitShellSegments(script: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < script.length) {
+        i += 1;
+        current += script[i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (
+      ch === '|' ||
+      ch === ';' ||
+      ch === '>' ||
+      ch === '<' ||
+      (ch === '&' && script[i + 1] === '&')
+    ) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+const MOCHA_DEFAULT_TARGET = /^(?:\.\/)?test(?:\/(?:|\*\.(?:js|cjs|mjs)))?$/u;
+const MOCHA_DROPPABLE_FLAG =
+  /^-(?:w|b|p|j)$|^--(?:watch|dry-run|pass-on-failing-test-suite|bail|parallel|jobs)$/u;
+
+function inspectRawMochaScript(rawTest: string | undefined): {
+  readonly runsMocha: boolean;
+  readonly dropsSelection: boolean;
+} {
+  if (!isRealTestScript(rawTest)) return { runsMocha: false, dropsSelection: false };
+  let runsMocha = false;
+  for (const segment of splitShellSegments(rawTest)) {
+    const words = commandWords(segment);
+    if (!words) {
+      if (/\bmocha\b/u.test(segment)) return { runsMocha: true, dropsSelection: true };
+      continue;
+    }
+    let index = 0;
+    let envWrapped = false;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) {
+      envWrapped = true;
+      index += 1;
+    }
+    const stripExec = () => {
+      if (words[index] === 'cross-env') {
+        envWrapped = true;
+        index += 1;
+        while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+        if (words[index] === '--') index += 1;
+      }
+      if (words[index] === 'npx' || words[index] === 'bunx') {
+        index += 1;
+        while (index < words.length && ['--no-install', '-s', '--silent'].includes(words[index]!))
+          index += 1;
+      } else if (words[index] === 'pnpm' || words[index] === 'yarn') {
+        index += 1;
+        if (words[index] === 'exec' || words[index] === 'run') index += 1;
+      }
+    };
+    stripExec();
+    stripExec();
+    let rest: readonly string[] = words.slice(index);
+    if (rest[0] === 'nyc' || rest[0] === 'c8') {
+      const stripped = stripCoverageWrapper(rest.join(' '));
+      const unwrapped = stripped ? commandWords(stripped) : null;
+      if (unwrapped) rest = unwrapped;
+    }
+    const head = rest[0] ?? '';
+    if (head !== 'mocha' && !/(?:^|\/)mocha(?:\.js)?$/u.test(head.replaceAll('\\', '/'))) continue;
+    runsMocha = true;
+    if (envWrapped) return { runsMocha: true, dropsSelection: true };
+    const args = rest.slice(1);
+    for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+      const arg = args[argIndex]!;
+      if (arg === '--') continue;
+      if (arg === '--reporter' || arg === '-R' || arg === '--reporter-options' || arg === '-O') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:reporter|reporter-options)=/u.test(arg)) continue;
+      if (arg === '--jobs' || arg === '-j') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:jobs)=/u.test(arg) || MOCHA_DROPPABLE_FLAG.test(arg)) continue;
+      if (!arg.startsWith('-') && MOCHA_DEFAULT_TARGET.test(arg)) continue;
+      return { runsMocha: true, dropsSelection: true };
+    }
+  }
+  return { runsMocha, dropsSelection: false };
+}
+
+function normalizeMochaExtensions(raw: unknown): string[] | null {
+  if (typeof raw === 'string') {
+    const items = raw
+      .split(',')
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  if (Array.isArray(raw)) {
+    const items = raw
+      .filter((item): item is string => typeof item === 'string')
+      .flatMap((item) => item.split(','))
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  return null;
+}
+
+function normalizeMochaSpecs(raw: unknown): string[] {
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    return clean ? [clean] : [];
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function parseYamlStringList(
+  lines: readonly string[],
+  startIndex: number,
+  inline: string,
+): string[] {
+  const trimmed = inline.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/^(['"])(.*)\1$/u, '$2')
+          .trim(),
+      )
+      .filter(Boolean);
+  }
+  if (trimmed.length > 0) {
+    const unquoted = trimmed.replace(/^(['"])(.*)\1$/u, '$2').trim();
+    return unquoted ? [unquoted] : [];
+  }
+  const items: string[] = [];
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const clean = lines[j]!.replace(/\s+#.*$/u, '');
+    if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
+    const itemMatch = /^\s+-\s+(.+)$/u.exec(clean);
+    if (!itemMatch) break;
+    const value = itemMatch[1]!
+      .trim()
+      .replace(/^(['"])(.*)\1$/u, '$2')
+      .trim();
+    if (value) items.push(value);
+  }
+  return items;
+}
+
+function parseJsStringOrArrayProp(source: string, key: string): string[] | null {
+  const arrayMatch = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`, 'u').exec(source);
+  if (arrayMatch) {
+    const items: string[] = [];
+    for (const match of arrayMatch[1]!.matchAll(/(['"`])([^'"`\r\n]+)\1/gu)) {
+      const value = match[2]!.trim();
+      if (value) items.push(value);
+    }
+    return items;
+  }
+  const scalarMatch = new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\r\\n]+)\\1`, 'u').exec(source);
+  if (scalarMatch) {
+    const value = scalarMatch[2]!.trim();
+    return value ? [value] : [];
+  }
+  return null;
+}
+
+function expandSimpleBraces(pattern: string, depth = 0): string[] {
+  if (depth > 2) return [pattern];
+  const match = /^(.*)\{([^{}]+)\}(.*)$/u.exec(pattern);
+  if (!match) return [pattern];
+  const parts = match[2]!.split(',').map((part) => part.trim());
+  if (parts.length > 8) return [pattern];
+  return parts.flatMap((part) => expandSimpleBraces(`${match[1]}${part}${match[3]}`, depth + 1));
+}
+
+function pathMatchesDirWithExt(
+  entry: string,
+  dir: string,
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
+  if (prefix && !entry.startsWith(prefix)) return false;
+  const rel = prefix ? entry.slice(prefix.length) : entry;
+  if (!recursive && rel.includes('/')) return false;
+  const dot = rel.lastIndexOf('.');
+  if (dot <= rel.lastIndexOf('/')) return false;
+  return extSet.has(rel.slice(dot + 1).toLowerCase());
+}
+
+function specMatchesTrackedFile(
+  rawSpec: string,
+  paths: readonly string[],
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const clean = rawSpec.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (!clean || clean.startsWith('!') || clean.startsWith('../')) return false;
+  for (const variant of expandSimpleBraces(clean)) {
+    if (/[*?]/u.test(variant)) {
+      const rx = globToRegExp(variant);
+      if (paths.some((entry) => !IGNORED_DIR.test(entry) && rx.test(entry))) return true;
+    } else if (paths.includes(variant)) {
+      return true;
+    } else if (
+      paths.some(
+        (entry) =>
+          !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, variant, recursive, extSet),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bareMochaSelectsTests(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+): boolean {
+  const specs: string[] = [];
+  let recursive = false;
+  let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
+
+  const applyRecord = (record: Manifest) => {
+    specs.push(...normalizeMochaSpecs(record['spec']));
+    if (record['recursive'] === true) recursive = true;
+    const parsedExt = normalizeMochaExtensions(record['extension']);
+    if (parsedExt) extensions = parsedExt;
+  };
+
+  if (isRecord(root?.['mocha'])) applyRecord(root['mocha']);
+
+  const configFile = findConfigFile(paths, '.', MOCHA_CONFIG);
+  if (configFile) {
+    const text = read(configFile);
+    if (text !== null) {
+      if (/\.jsonc?$/iu.test(configFile)) {
+        try {
+          const parsed: unknown = JSON.parse(stripJsComments(text));
+          if (isRecord(parsed)) applyRecord(parsed);
+        } catch {
+          // Unreadable config cannot prove default test selection.
+        }
+      } else if (/\.ya?ml$/iu.test(configFile)) {
+        const lines = text.split(/\r?\n/u);
+        for (let i = 0; i < lines.length; i += 1) {
+          const clean = lines[i]!.replace(/\s+#.*$/u, '').trim();
+          if (!clean || clean.startsWith('#')) continue;
+          const specMatch = /^['"]?spec['"]?\s*:(.*)$/iu.exec(clean);
+          if (specMatch) specs.push(...parseYamlStringList(lines, i, specMatch[1]!));
+          const extMatch = /^['"]?extension['"]?\s*:(.*)$/iu.exec(clean);
+          if (extMatch) {
+            const parsedExt = normalizeMochaExtensions(parseYamlStringList(lines, i, extMatch[1]!));
+            if (parsedExt) extensions = parsedExt;
+          }
+          if (/^['"]?recursive['"]?\s*:\s*true$/iu.test(clean)) recursive = true;
+        }
+      } else {
+        const stripped = stripJsComments(text);
+        const jsSpecs = parseJsStringOrArrayProp(stripped, 'spec');
+        if (jsSpecs) specs.push(...jsSpecs);
+        const jsExts = parseJsStringOrArrayProp(stripped, 'extension');
+        const parsedExt = jsExts ? normalizeMochaExtensions(jsExts) : null;
+        if (parsedExt) extensions = parsedExt;
+        if (/\brecursive\s*:\s*true\b/u.test(stripped)) recursive = true;
+      }
+    }
+  }
+
+  const extSet = new Set(extensions);
+  if (specs.length > 0) {
+    return specs.some((pattern) => specMatchesTrackedFile(pattern, paths, recursive, extSet));
+  }
+  return paths.some(
+    (entry) => !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, 'test', recursive, extSet),
+  );
+}
+
 function detectAdviceRunner(
   refusal: string,
   paths: readonly string[],
@@ -1342,16 +1661,23 @@ function detectAdviceRunner(
   pm: PackageManager | null,
 ): TestRunner | 'generic' | null {
   if (/Plug'n'Play/u.test(refusal)) return 'generic';
+  if (/includes build or check step /u.test(refusal)) return 'generic';
   const rootScriptsMap = scriptsOf(root);
   const rawTest = rootScriptsMap['test'];
   if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  const namesMemberManifest = members.some(
+    (member) =>
+      refusal.includes(` in "${member.folder}/package.json"`) ||
+      refusal.includes(` in ${member.folder}/package.json`),
+  );
   if (
     members.length > 0 &&
-    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) ||
-      / in "[^"]+\/package\.json"/u.test(refusal))
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) || namesMemberManifest)
   ) {
     return 'generic';
   }
+  const rawMocha = inspectRawMochaScript(rawTest);
+  if (rawMocha.dropsSelection) return 'generic';
   const scripts = Object.values(rootScriptsMap);
   const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
   const rootOnly = members.length === 0;
@@ -1375,11 +1701,21 @@ function detectAdviceRunner(
     (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+  const hasMochaConfig =
+    rootOnly &&
+    (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
+  const hasNonConfigJsFile = paths.some(
+    (entry) =>
+      !IGNORED_DIR.test(entry) &&
+      /\.[cm]?[jt]sx?$/iu.test(entry) &&
+      !MOCHA_CONFIG.test(posix.basename(entry)),
+  );
+  const bareMochaWorks = bareMochaSelectsTests(paths, read, root);
   const hasMocha =
-    rootDeps.has('mocha') ||
-    (rootOnly &&
-      (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined)) ||
-    mentions(/\bmocha\b/u);
+    rootOnly &&
+    (rootDeps.has('mocha') || hasMochaConfig) &&
+    !/does not match the detected test runner/u.test(refusal) &&
+    (bareMochaWorks || (rawMocha.runsMocha && !hasNonConfigJsFile));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
@@ -1395,7 +1731,6 @@ function detectAdviceRunner(
   if (hasPlaywright) return 'playwright';
   if (hasBun) return 'bun';
   if (hasNode) return 'node';
-  void read;
   return 'generic';
 }
 
@@ -1407,8 +1742,14 @@ export function commands(project: PresetProject): PresetAnswer {
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
-  const disablePnpmVersionManage =
-    typeof pmResult === 'string' ? false : Boolean(pmResult.disablePnpmVersionManage);
+  const pnpmConfigArgs =
+    typeof pmResult === 'string'
+      ? []
+      : pnpmConfigArgsOf(
+          pm,
+          Boolean(pmResult.disablePnpmVersionManage),
+          Boolean(pmResult.disablePnpmDepsVerify),
+        );
   const rootDeps = dependenciesOf(root);
   const members: WorkspaceMember[] = [];
   for (const folder of memberFolders) {
@@ -1429,23 +1770,57 @@ export function commands(project: PresetProject): PresetAnswer {
   const customAdvice =
     answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
       ? null
-      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, disablePnpmVersionManage);
-  return fitRefusalAdvice(
-    answer,
-    detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm),
-    customAdvice,
-  );
+      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, pnpmConfigArgs);
+  const runner = detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm);
+  if (
+    !customAdvice &&
+    runner === 'generic' &&
+    answer.startsWith('Temrax has no preset for cypress yet.')
+  ) {
+    return (
+      'Temrax has no preset for cypress yet. Check whether the Cypress suite needs a local app server or browser setup, ' +
+      'configure Cypress with --reporter junit and --reporter-options mochaFile={reports}/cypress-[hash].xml ' +
+      '(or a separate unit runner if the project has one), and pass --test-command and --test-reports.'
+    );
+  }
+  return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
 function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
+  if (depth === 0 && has('rush.json') && !has('package.json')) {
+    const hasRushTests =
+      paths.some((entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry)) ||
+      paths.some((entry) => {
+        if (posix.basename(entry) !== 'package.json' || IGNORED_DIR.test(entry)) return false;
+        const sub = readManifest(read, entry);
+        if (!sub) return false;
+        const subScripts = scriptsOf(sub);
+        return (
+          Object.entries(subScripts).some(
+            ([name, cmd]) => /(?:^|[:_-])test(?:$|[:_-])/iu.test(name) && isRealTestScript(cmd),
+          ) || Object.values(subScripts).some((cmd) => RUNNER_MENTION.test(cmd))
+        );
+      });
+    if (!hasRushTests) return { commands: [], environment: [] };
+    return (
+      'This is a Rush monorepo (rush.json), which Temrax does not expand automatically. ' +
+      'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
 
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   if (typeof pmResult === 'string') return pmResult;
-  const { pm, ignoredLockfiles, disablePnpmVersionManage = false } = pmResult;
+  const {
+    pm,
+    ignoredLockfiles,
+    disablePnpmVersionManage = false,
+    disablePnpmDepsVerify = false,
+  } = pmResult;
+  const pnpmConfigArgs = pnpmConfigArgsOf(pm, disablePnpmVersionManage, disablePnpmDepsVerify);
 
   const memberMap = new Map<string, WorkspaceMember>();
   const rootDeps = dependenciesOf(root);
@@ -2237,7 +2612,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const emittedTarget = emitTarget(
       target,
       pm,
-      disablePnpmVersionManage,
+      pnpmConfigArgs,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
       rootDeps,
       has('pnpm-workspace.yaml'),
@@ -2370,7 +2745,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const command = emitTarget(
       target,
       pm,
-      disablePnpmVersionManage,
+      pnpmConfigArgs,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
       rootDeps,
       hasPnpmWorkspace,
@@ -3255,6 +3630,12 @@ function planNestedSubprojects(
     };
   }
   const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (paths.includes('lerna.json') && (mainTestFiles > 0 || skipped.length > 0)) {
+    return (
+      'This is a Lerna monorepo (lerna.json), which Temrax could not configure automatically. ' +
+      'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
   if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
     const testFile = findMainJsTestFile(paths, nestedDirs, members);
     if (testFile) {

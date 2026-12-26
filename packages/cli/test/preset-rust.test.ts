@@ -1096,3 +1096,76 @@ test('a second init preserves existing Rust --package commands unchanged', async
   assert.equal(await run(['init', '--repository', repository], host), EXIT.passed, lines.at(-1));
   assert.equal(readFileSync(join(repository, 'temrax.config.json'), 'utf8'), legacyConfig);
 });
+
+test('V1.175: outside-workspace Rust refusal distinguishes omitted workspace members from independent projects and stays quote-safe', async (t) => {
+  // 1. Omitted crates under a parent [workspace] (not in members, not in exclude, no own [workspace]):
+  //    Cargo refuses to run inside them until they are added to members or made independent.
+  const { root, host, lines } = makeHost(t);
+  const omittedRepo = makeRepository(root, {
+    'src-tauri/Cargo.toml': '[workspace]\nmembers = ["app"]\nresolver = "2"\n',
+    'src-tauri/app/Cargo.toml': pkg('app'),
+    'src-tauri/app/src/lib.rs': 'pub fn run() {}\n',
+    'src-tauri/crates/streamline-fg/Cargo.toml': pkg('streamline-fg'),
+    'src-tauri/crates/streamline-fg/src/lib.rs': '#[test] fn works() {}\n',
+    'src-tauri/tools/streamline-sdk-audit/Cargo.toml': pkg('streamline-sdk-audit'),
+    'src-tauri/tools/streamline-sdk-audit/src/lib.rs': '#[test] fn audits() {}\n',
+  });
+  assert.equal(await run(['init', '--repository', omittedRepo], host), EXIT.refused);
+  const omittedMsg = String(JSON.parse(lines.at(-1)!).message);
+  assert.match(omittedMsg, /Found Rust in "src-tauri"\./u);
+  assert.match(
+    omittedMsg,
+    /Most Rust tests are in projects that the workspace of Cargo\.toml does not hold: crates\/streamline-fg, tools\/streamline-sdk-audit\./u,
+  );
+  assert.match(omittedMsg, /\[workspace\]\.members.*\[workspace\]\.exclude.*\[workspace\]/u);
+  assert.match(omittedMsg, /cargo nextest run --profile ci --workspace/u);
+
+  // 2. Independent excluded crates (listed in parent [workspace].exclude) or crates with own [workspace]:
+  //    give independent-project guidance without asking to fix omitted membership.
+  const excludedAns = setup({
+    'Cargo.toml':
+      '[workspace]\nmembers = ["app"]\nexclude = ["crates/streamline-fg"]\nresolver = "2"\n',
+    'app/Cargo.toml': pkg('app'),
+    'app/src/lib.rs': 'pub fn run() {}\n',
+    'crates/streamline-fg/Cargo.toml': pkg('streamline-fg'),
+    'crates/streamline-fg/src/lib.rs': '#[test] fn works() {}\n',
+  });
+  assert.equal(typeof excludedAns, 'string');
+  assert.match(String(excludedAns), /independent projects should be verified/u);
+  assert.doesNotMatch(String(excludedAns), /check workspace membership/u);
+
+  const ownWorkspaceAns = setup({
+    'Cargo.toml': '[workspace]\nmembers = ["app"]\nresolver = "2"\n',
+    'app/Cargo.toml': pkg('app'),
+    'app/src/lib.rs': 'pub fn run() {}\n',
+    'crates/standalone/Cargo.toml': `${pkg('standalone')}\n[workspace]\n`,
+    'crates/standalone/src/lib.rs': '#[test] fn works() {}\n',
+  });
+  assert.equal(typeof ownWorkspaceAns, 'string');
+  assert.match(String(ownWorkspaceAns), /independent projects should be verified/u);
+  assert.doesNotMatch(String(ownWorkspaceAns), /check workspace membership/u);
+
+  // 3. Outer folder containing a single quote (`owner's app`) must never emit broken single quotes.
+  const { root: root2, host: host2, lines: lines2 } = makeHost(t);
+  const quotedOuter = makeRepository(root2, {
+    "owner's app/Cargo.toml":
+      '[workspace]\nmembers = ["app"]\nexclude = ["crates/streamline-fg"]\nresolver = "2"\n',
+    "owner's app/app/Cargo.toml": pkg('app'),
+    "owner's app/app/src/lib.rs": 'pub fn run() {}\n',
+    "owner's app/crates/streamline-fg/Cargo.toml": pkg('streamline-fg'),
+    "owner's app/crates/streamline-fg/src/lib.rs": '#[test] fn works() {}\n',
+  });
+  assert.equal(await run(['init', '--repository', quotedOuter], host2), EXIT.refused);
+  const quotedMsg = String(JSON.parse(lines2.at(-1)!).message);
+  assert.match(quotedMsg, /independent projects should be verified/u);
+  assert.doesNotMatch(quotedMsg, /'owner's app/u);
+
+  // 4. Valid counterpart: when the workspace holds the tested crate, init configures it automatically.
+  const inWorkspace = setup({
+    'Cargo.toml': '[workspace]\nmembers = ["crates/streamline-fg"]\nresolver = "2"\n',
+    'crates/streamline-fg/Cargo.toml': pkg('streamline-fg'),
+    'crates/streamline-fg/src/lib.rs': '#[test] fn works() {}\n',
+  });
+  assert.ok(typeof inWorkspace !== 'string', String(inWorkspace));
+  assert.equal(inWorkspace.commands.length, 1);
+});
