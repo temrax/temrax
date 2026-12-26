@@ -72,6 +72,8 @@ The implementer chooses files and case counts.
 
 For each addition, write one QA reasoning sentence that names the fault only it catches.
 
+The plan is sent to the review as text. Describe an address that carries a user or a password in words. Write no example key, token or such address, also no invented one: a plan that holds one cannot be sent.
+
 ## The existing suite
 
 On order only, classify existing tests as permanent test, evidence for the archive, duplicate, or measurement for a controlled window.
