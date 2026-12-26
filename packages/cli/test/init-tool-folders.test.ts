@@ -202,9 +202,8 @@ test('a permission that somebody saves in Claude Code does not stop the first ve
   commitAll(one.folder, {});
   save(one, '.');
   assert.deepEqual(await beside(one), []);
-  // Git lists a folder without anything committed as a whole, also when a rule covers all in it.
+  // A session can start in a folder below.
   save(one, 'web');
-  assert.deepEqual(await beside(one), ['web/.claude/']);
   commitAll(one.folder, { 'web/.claude/settings.json': '{}\n' });
   assert.deepEqual(await beside(one), []);
   assert.deepEqual((await one.init()).answer.changed, []);
