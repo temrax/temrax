@@ -173,6 +173,39 @@ test('a checkout that a program holds open at the first try is gone after the se
   assert.deepEqual(readdirSync(parent), []);
 });
 
+test('G6: an interrupted partial removal without a maker note preserves age so the next call finishes it', async (t) => {
+  const parent = parentOf(t);
+  const now = Date.now();
+  const folder = join(parent, 'merge-held02');
+  mkdirSync(join(folder, 'src'), { recursive: true });
+  writeFileSync(join(folder, '.git'), 'gitdir: /invented/repository/worktrees/merge-held02\n');
+  writeFileSync(join(folder, 'a.txt'), 'removed before held subfolder\n');
+  writeFileSync(join(folder, 'src', 'b.txt'), 'held open\n');
+  const old = new Date(now - DEAD_AFTER_MS - MINUTE);
+  utimesSync(folder, old, old);
+
+  const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    cwd: join(folder, 'src'),
+    stdio: 'ignore',
+  });
+  await once(inside, 'spawn');
+  try {
+    removeDeadCheckouts(parent, null, now);
+  } finally {
+    inside.kill();
+    await once(inside, 'exit');
+  }
+  if (!existsSync(folder)) {
+    return t.skip('this operating system allows removing a directory while a process stands in it');
+  }
+  assert.equal(existsSync(join(folder, 'a.txt')), false, 'partial removal removed sibling entry');
+  assert.equal(existsSync(join(folder, '.git')), true, 'pointer file stayed until last');
+  // Calling again immediately (same timestamp `now`, no maker note) must finish removal instead of
+  // waiting another full day due to a renewed folder mtime.
+  removeDeadCheckouts(parent, null, now);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
 test('a new checkout is made after the dead ones are gone, under the name of its kind', (t) => {
   const parent = parentOf(t);
   const dead = checkout(parent, 'merge-dead01', 0);

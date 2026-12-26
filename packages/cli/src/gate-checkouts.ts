@@ -11,6 +11,7 @@ import {
   rmdirSync,
   rmSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -123,9 +124,20 @@ export function removeDeadCheckouts(parent: string, probe: Makers, now: number =
       } else if (entry.isDirectory() && isCheckout(folder)) {
         // A program that still stands inside can hold a part back. The pointer stays until
         // everything else is gone, so what is left is still known as a checkout the next time.
-        for (const inside of readdirSync(folder))
-          if (inside !== POINTER) rmSync(join(folder, inside), { recursive: true, force: true });
-        rmSync(folder, { recursive: true, force: true });
+        try {
+          for (const inside of readdirSync(folder))
+            if (inside !== POINTER) rmSync(join(folder, inside), { recursive: true, force: true });
+          rmSync(folder, { recursive: true, force: true });
+        } catch {
+          // Partial removal renews the folder's mtime; restore the original timestamps so a
+          // checkout without a maker note is finished on the next call rather than waiting a day.
+          try {
+            utimesSync(folder, entry.atime, entry.mtime);
+          } catch {
+            // Folder may already be gone or inaccessible.
+          }
+          continue;
+        }
       } else continue;
       forgetMaker(folder);
     } catch {

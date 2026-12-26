@@ -694,7 +694,14 @@ async function decide(
       ? pythonProgram(host, repo.repository)
       : undefined;
   await checkLanding(host, target, base, pull.main, python);
+  let noticed = false;
+  const showStartNotice = () => {
+    if (noticed) return;
+    noticed = true;
+    host.terminal?.()?.show(cures.deliveryStartNotice);
+  };
   if (base !== pull.base && !('conflict' in merged)) {
+    if (moved.length > 0) showStartNotice();
     const impact = await baseImpactBeforeVerify(
       host,
       repo,
@@ -716,7 +723,7 @@ async function decide(
     );
   }
   configured(configuration.config, pull.number, pull.main);
-  host.terminal?.()?.show(cures.deliveryStartNotice);
+  showStartNotice();
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;

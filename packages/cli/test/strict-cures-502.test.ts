@@ -1105,3 +1105,51 @@ test('Round 1 Major 6: gate queue-run surfaces vcs_unavailable with kept-work an
     assert.doesNotMatch(line.message, /gh auth login|sign in/iu, label);
   }
 });
+
+test('F8 moved base: start notice is shown once strictly before baseImpactBeforeVerify adapter execution', async (t) => {
+  for (const [label, file, expectPass] of [
+    ['test-neutral base move lands with one notice before adapter', 'docs/other.md', true],
+    ['test-impacting base move stops with one notice before adapter', 'src/other.ts', false],
+  ] as const) {
+    const { world, target, row, hostFor } = await setup(t, 'counted');
+    row.base = world.commitOn(row.base, { [file]: 'moved\n' }, `Move ${file}`);
+    git(world.work, ['checkout', '--quiet', row.branch]);
+
+    const events: string[] = [];
+    const notices: string[] = [];
+    const baseHost = hostFor([row]);
+    const host: Host = {
+      ...baseHost,
+      execution: (slot) => {
+        const inner = baseHost.execution(slot);
+        return async (request) => {
+          events.push(`exec:${slot}`);
+          return inner(request);
+        };
+      },
+      terminal: () => ({
+        show: (text: string) => {
+          assert.equal(
+            events.length,
+            0,
+            `${label}: start notice must precede first execution (${events.join(', ')})`,
+          );
+          events.push('show');
+          notices.push(text);
+        },
+        ask: async () => assert.fail('deliver never prompts'),
+      }),
+    };
+    if (expectPass) {
+      assert.equal(await deliverProject(host, target), EXIT.passed, label);
+    } else {
+      await assert.rejects(deliverProject(host, target), { code: 'base_changed' }, label);
+    }
+    assert.deepEqual(notices, [cures.deliveryStartNotice], label);
+    assert.equal(events[0], 'show', label);
+    assert.ok(
+      events.some((entry) => entry.startsWith('exec:')),
+      `${label}: expected execution after notice`,
+    );
+  }
+});
