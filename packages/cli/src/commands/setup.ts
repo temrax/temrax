@@ -422,7 +422,8 @@ export function recognizedCommands(
   const refusedNotRun: TestsNotRun[] = [];
   if (refused.length > 0 || markerlessPython.length > 0) {
     const activeCovered = new Set(covered);
-    if (kept) activeCovered.add(kept);
+    // A root marker alone does not cover a suite. A test command can use custom filenames.
+    if (kept && kept.testFiles > 0) activeCovered.add(kept);
     const coveredTestFiles = [...activeCovered].reduce((sum, item) => sum + item.testFiles, 0);
     const refusedTestFiles =
       refused.reduce((sum, item) => sum + item.testFiles, 0) +
@@ -430,7 +431,10 @@ export function recognizedCommands(
     const coveredWins =
       activeCovered.size > 0 &&
       ((coveredTestFiles > 0 && coveredTestFiles >= refusedTestFiles) ||
-        (kept !== undefined && coveredTestFiles === 0 && refused.length === 0));
+        (kept !== undefined &&
+          activeCovered.has(kept) &&
+          coveredTestFiles === 0 &&
+          refused.length === 0));
     if (!coveredWins) {
       const refusalEntries: {
         readonly testFiles: number;
