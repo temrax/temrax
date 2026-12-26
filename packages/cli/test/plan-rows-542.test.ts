@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import child, { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  unlinkSync,
+  existsSync,
+  readdirSync,
+  chmodSync,
+  renameSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -13,12 +18,12 @@ import {
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { readJUnit } from '@temrax/schema/junit';
 import { parseConfig } from '@temrax/schema/config';
 import type { Execution } from '@temrax/supervisor/execution';
-import { environmentProfileDigest } from '@temrax/verify';
+import { environmentProfileDigest, executePlan } from '@temrax/verify';
 import { readPytestEvidence } from '@temrax/runner-pytest';
 import { run } from '../src/cli.ts';
 import { commandTool } from '../src/commands/adapter.ts';
@@ -28,13 +33,13 @@ import { trx } from '../src/commands/formats/trx.ts';
 import { UnreadableReport, type ReportReader } from '../src/commands/formats/types.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { MAXIMUM_COMMANDS } from '../src/commands/limits.ts';
-import { commandProfile } from '../src/commands/profile.ts';
+import { commandProfile, programOnPath } from '../src/commands/profile.ts';
 import { recognizedCommands } from '../src/commands/setup.ts';
 import { init } from '../src/init.ts';
 import { EXIT } from '../src/outcome.ts';
-import type { FoundProject } from '../src/presets/index.ts';
+import { findProjects, presets, type FoundProject } from '../src/presets/index.ts';
 import { MAX_COMMANDS } from '../src/presets/javascript-project.ts';
-import type { PresetAnswer, PresetProject } from '../src/presets/types.ts';
+import type { Preset, PresetAnswer, PresetProject } from '../src/presets/types.ts';
 import {
   checkedPathPython,
   checkedPythonEnvironment,
@@ -45,9 +50,33 @@ import { verify } from '../src/verify.ts';
 import { checkedBase } from '../src/verify-plan.ts';
 import { git } from './support/gate-world.ts';
 import { adapter } from './support/queue-world.ts';
-import { makeRepository } from './support/test-command.ts';
-import { CONTRACT } from './support/verify.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import {
+  command,
+  commandWorld,
+  configuration,
+  runOnce,
+  commitAll,
+  makeRepository,
+} from './support/test-command.ts';
+import { CONTRACT, verifyWorld } from './support/verify.ts';
+import { gitPath, makeHost, makeWorld } from './support/world.ts';
+
+import { currentReceipts } from '../../verify/src/execution.ts';
+import { indexJournals } from '../../verify/src/reuse.ts';
+import {
+  ends,
+  executionWorld,
+  toyEnvironment,
+  toyReport,
+  toyTools,
+} from '../../verify/test/support/execution.ts';
+import { allGreen } from '../../verify/test/support/execution-cases.ts';
+import { inventoryAnswer, verificationWorld } from '../../verify/test/support/verification.ts';
+import { temporaryFolder, toyGroups, toyContract } from '../../verify/test/support/world.ts';
+import { failedCases } from '../src/red-steps.ts';
+import { deliverProject } from '../src/deliver.ts';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { setup } from './support/delivery.ts';
 
 function tempRoot(t: TestContext, prefix = 'temrax-plan-542-'): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
@@ -1231,3 +1260,2247 @@ test('G04 + G06 + G11 + G13 + G14 + G16 + G20 + G23 + G25 + V03: in-project venv
     code: 'python_env_tracked',
   });
 });
+
+test('65 explicit command pairs refuse before writing any setup file', async (t) => {
+  const w = makeWorld(t, { config: null });
+  const before = w.listing(w.repository);
+  const pairs = Array.from({ length: 65 }, (_, index) => [
+    '--test-command',
+    `tool --out={reports}/r${index}.xml`,
+    '--test-reports',
+    `{reports}/r${index}.xml`,
+  ]).flat();
+  assert.equal(await run(['init', '--repository', w.repository, ...pairs], w.host), EXIT.refused);
+  assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'invalid_option');
+  assert.deepEqual(w.listing(w.repository), before);
+});
+
+test('RSpec trims labels, falls through blank fields and refuses an uncounted failure', () => {
+  const read = (failure_count: number) =>
+    rspecJson(
+      Buffer.from(
+        JSON.stringify({
+          examples: [
+            { status: 'failed', full_description: ' ', description: ' label ', id: 'one' },
+            { status: 'passed', full_description: '', description: '\t', id: ' two ' },
+            { status: 'pending', full_description: ' ', description: '', id: '  ' },
+          ],
+          summary: {
+            example_count: 3,
+            pending_count: 1,
+            failure_count,
+            errors_outside_of_examples_count: 0,
+          },
+        }),
+      ),
+    );
+  assert.deepEqual(read(1), [
+    { id: 'label', outcome: 'failed' },
+    { id: 'two', outcome: 'passed' },
+    { id: '(no name)', outcome: 'skipped' },
+  ]);
+  assert.throws(() => read(0), UnreadableReport);
+});
+
+function pythonFixture(repository: string, home: string, folder: string, builtIn = true) {
+  const windows = process.platform === 'win32';
+  const root = join(repository, folder);
+  const bin = join(root, windows ? 'Scripts' : 'bin');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(home, { recursive: true });
+  writeFileSync(join(root, 'pyvenv.cfg'), `home = ${home}\n`);
+  const program = join(bin, windows ? 'python.exe' : 'python');
+  const listing = 'tests/test_number.py::test_rounding\n\n1 test collected in 0.01s\n';
+  const xml =
+    '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1"><testcase classname="tests.test_number" name="test_rounding" time="0.01"/></testsuite></testsuites>';
+  writeFileSync(
+    program,
+    [
+      '#!/bin/sh',
+      'set -eu',
+      'test "$1" = -B',
+      ...(builtIn
+        ? [
+            'test "$PYTHONDONTWRITEBYTECODE" = 1',
+            'for arg in "$@"; do case "$arg" in cache_dir=*) echo "$arg" >> "$0.cache" ;; esac; done',
+          ]
+        : []),
+      'for arg in "$@"; do',
+      ' case "$arg" in',
+      ` --collect-only) printf '%s' '${listing}'; exit 0 ;;`,
+      ' --junitxml=*) out="${arg#--junitxml=}"; mkdir -p "$(dirname "$out")"',
+      '   echo run >> "$0.log"',
+      `   if test -f "$0.log.failure"; then printf '%s' '${xml.replace('failures="0"', 'failures="1"').replace('/>', '><failure message="red"/></testcase>')}' > "$out"; exit 1; fi`,
+      `   printf '%s' '${xml}' > "$out"; exit 0 ;;`,
+      ' esac',
+      'done',
+      'exit 1',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  const list: Execution = async ({ executable, args, env }) => {
+    assert.equal(executable, program);
+    assert.equal(env['PYTHONDONTWRITEBYTECODE'], '1');
+    assert.ok(args.includes('--collect-only'));
+    return {
+      started: true,
+      confirmedEnd: true,
+      aborted: false,
+      expired: false,
+      code: 0,
+      stdout: listing,
+      stderr: '',
+    };
+  };
+  return {
+    execution: (slot: string) => (basename(slot) === 'adapter' ? adapter : list),
+    log: program + '.log',
+  };
+}
+
+test('approval names the relative Python environment and a POSIX run retains it', async (t) => {
+  const w = verifyWorld(
+    t,
+    {
+      schemaVersion: 7,
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+    },
+    { '.gitignore': '.venv/\n', 'tests/test_number.py': 'def test_rounding(): pass\n' },
+  );
+  const fixture = pythonFixture(w.repository, join(w.root, 'external'), '.venv');
+  const host = { ...w.host, execution: fixture.execution };
+  const approve = [
+    'verify',
+    'approve',
+    ...w.shared(),
+    '--approver-profile',
+    'example-architect',
+    '--evidence',
+    'tests/test_number.py:1',
+  ];
+  assert.equal(await run(approve, host), EXIT.passed, w.lines.at(-1));
+  assert.equal(w.line().outcome, 'approved');
+  assert.equal(w.line().pythonEnvironment, '.venv/');
+  if (process.platform === 'win32') return;
+  assert.equal(await run(['verify', 'run', ...w.shared()], w.host), EXIT.passed, w.lines.at(-1));
+  assert.equal(w.line().pythonEnvironment, '.venv/');
+  assert.equal(readFileSync(fixture.log, 'utf8'), 'run\n');
+  const caches = readFileSync(fixture.log.replace(/\.log$/u, '.cache'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.equal(caches.length, 2);
+  assert.equal(caches[0], caches[1]);
+  assert.ok(!caches[0]!.includes(w.repository));
+  writeFileSync(fixture.log + '.failure', 'red');
+  assert.equal(
+    await run(['verify', 'run', ...w.shared()], w.host),
+    EXIT.domainBlocked,
+    w.lines.at(-1),
+  );
+  assert.equal(w.line().pythonEnvironment, '.venv/');
+  assert.equal(w.line().reason, 'red_evidence');
+  assert.equal(w.line().green, null);
+});
+
+test(
+  'delivery identifies the project Python environment again on reuse',
+  { skip: process.platform === 'win32' ? 'POSIX Python stand-in' : false },
+  async (t) => {
+    const { world, row, target, hostFor } = await setup(t, 'python');
+    // Use an already ignored directory in the committed delivery fixture.
+    const fixture = pythonFixture(world.work, join(world.world.root, 'external'), '.pytest_cache');
+    const host = hostFor([row]);
+    const deliver = async () => {
+      const exit = await deliverProject(host, target);
+      const line = JSON.parse(world.world.lines.at(-1)!);
+      assert.equal(exit, EXIT.passed, JSON.stringify(line));
+      assert.equal(line.outcome, 'merged');
+      assert.equal(line.pythonEnvironment, '.pytest_cache/');
+      assert.match(line.green, /^[a-f0-9]{64}$/u);
+      assert.equal(readFileSync(fixture.log, 'utf8'), 'run\n');
+      return line.green;
+    };
+    const first = await deliver();
+    assert.equal(await deliver(), first);
+  },
+);
+
+test('64 colliding 32-character names keep the notes separate and parse as version 10', (t) => {
+  const w = makeWorld(t);
+  const projects = Array.from({ length: 64 }, (_, i) => ({
+    folder: 'a'.repeat(28) + '-' + i,
+    preset: {
+      title: 'Example',
+      markers: ['marker'],
+      commands: () => ({
+        commands: [
+          {
+            name: 'b'.repeat(32),
+            tool: 'tool',
+            args: ['--out={reports}/r.xml'],
+            reports: [{ files: '{reports}/r.xml' }],
+            format: 'junit-xml',
+          },
+        ],
+        environment: [],
+        testFiles: 1,
+        notes:
+          i === 0
+            ? ['  Install X first. ', '', '   ', 'Use Y.']
+            : ['Use Y.', 'Install X first.', 'Third.'],
+      }),
+    },
+  }));
+  const { setup, notes } = recognizedCommands(w.repository, [], null, projects);
+  assert.deepEqual(notes, ['Install X first.', 'Use Y.', 'Third.']);
+  assert.ok(setup);
+  assert.deepEqual(Object.keys(setup).sort(), ['commands', 'environment']);
+  assert.equal(setup.commands.length, 64);
+  assert.deepEqual(
+    setup.commands.map((c) => c.cwd),
+    projects.map((p) => p.folder),
+  );
+  assert.equal(new Set(setup.commands.map((command) => command.name)).size, 64);
+  for (const command of setup.commands) {
+    assert.ok(command.name.length <= 32);
+    assert.ok(!('notes' in command || 'testFiles' in command));
+  }
+  parseConfig(
+    JSON.stringify({ schemaVersion: 10, evidence: { stack: { adapter: 'command', ...setup } } }),
+  );
+});
+
+test('a preset refusal keeps its complete reason at the tie and blocks above it', (t) => {
+  const w = makeWorld(t);
+  const accepted = {
+    folder: 'a',
+    preset: {
+      title: 'Go',
+      markers: ['go.mod'],
+      commands: () => ({
+        commands: [
+          {
+            name: 'go',
+            tool: 'go',
+            args: ['test', '-json'],
+            format: 'go-json',
+            reports: [{ files: '{reports}/go.json' }],
+          },
+        ],
+        environment: [],
+        testFiles: 1,
+        notes: ['Note'],
+      }),
+    },
+  };
+  const refused = {
+    folder: 'b',
+    preset: { title: 'Python', markers: ['pytest.ini'], commands: () => 'Use another runner.' },
+  };
+  const answer = (count: number) =>
+    recognizedCommands(
+      w.repository,
+      ['a/go.mod', 'b/pytest.ini', ...Array.from({ length: count }, (_, i) => `b/test_${i}.py`)],
+      null,
+      [accepted, refused],
+    );
+  assert.throws(() => answer(2), { code: 'stack_unsupported' });
+  assert.deepEqual(answer(1).notes, ['Note']);
+  assert.deepEqual(answer(1).notRun, [
+    {
+      technology: 'Python',
+      folder: 'b',
+      file: 'b/pytest.ini',
+      reason: 'could not be configured automatically: Use another runner.',
+    },
+  ]);
+});
+
+test('every Bazel marker selects exactly one preset and names it once without rules', async (t) => {
+  for (const marker of ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel']) {
+    assert.deepEqual(
+      findProjects([marker]).map((p) => p.preset.title),
+      ['Bazel'],
+    );
+    const w = makeWorld(t, {
+      config: null,
+      candidateFiles: { [marker]: '', 'BUILD.bazel': 'cc_library(name = "lib")\n' },
+    });
+    assert.equal(await run(['init', '--repository', w.repository], w.host), EXIT.refused);
+    const answer = JSON.parse(w.lines.at(-1)!);
+    assert.equal(answer.refusal, 'stack_unknown');
+    assert.equal(answer.message.match(/\bBazel\b/gu)?.length, 1);
+    assert.doesNotMatch(answer.message, /C or C\+\+/u);
+  }
+});
+
+test('confirmation reports the environment of the predicted merge, never the source checkout', async (t) => {
+  const w = verifyWorld(
+    t,
+    {
+      schemaVersion: 7,
+      ...teamProject,
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+    },
+    { '.gitignore': '.venv/\nsource/\n', 'tests/test_number.py': 'def test_rounding(): pass\n' },
+  );
+  git(w.repository, ['config', '--local', 'temrax.account', 'toy-owner']);
+  const home = join(w.root, 'external');
+  pythonFixture(w.repository, home, 'source');
+  const parent = join(w.state, 'confirm');
+  const args = [
+    'verify',
+    'confirm',
+    ...w.shared(),
+    '--head',
+    w.candidate,
+    '--approver-profile',
+    'example-architect',
+    '--evidence',
+    'tests/test_number.py:1',
+  ];
+  assert.equal(await run(args, w.host), EXIT.refused, w.lines.at(-1));
+  assert.equal(w.line().refusal, 'missing_python');
+  // Prepare a local environment only when the fresh worktree exists.
+  let local: ReturnType<typeof pythonFixture> | undefined;
+  const host = {
+    ...w.host,
+    get environment() {
+      const merge = existsSync(parent)
+        ? readdirSync(parent).find((name) => name.startsWith('merge-'))
+        : undefined;
+      if (merge && existsSync(join(parent, merge, '.gitignore')))
+        local ??= pythonFixture(join(parent, merge), home, '.venv');
+      return w.host.environment;
+    },
+    execution: (slot: string) => local?.execution(slot) ?? w.host.execution(slot),
+  };
+  assert.equal(await run(args, host), EXIT.passed, w.lines.at(-1));
+  assert.equal(w.line().outcome, 'confirmed');
+  assert.equal(w.line().pythonEnvironment, '.venv/');
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test('malformed RSpec examples reach the example checks with complete matching counts', () => {
+  for (const examples of [null, [null], [{}]]) {
+    const summary = {
+      example_count: examples?.length ?? 0,
+      failure_count: 0,
+      pending_count: 0,
+      errors_outside_of_examples_count: 0,
+    };
+    assert.throws(
+      () => rspecJson(Buffer.from(JSON.stringify({ examples, summary }))),
+      UnreadableReport,
+    );
+  }
+});
+
+test('init routes preset answers to distinct terminal lines on repeat Node and command setup', async (t) => {
+  const preset = presets.find((p) => p.title === 'Bazel');
+  assert.ok(preset);
+  // Only the preset answer is supplied. Discovery, command selection and output are real.
+  t.mock.method(preset, 'commands', () => ({
+    commands: [
+      {
+        name: 'unit',
+        tool: 'tool',
+        args: ['--out={reports}/r.xml'],
+        reports: [{ files: '{reports}/r.xml' }],
+        format: 'junit-xml',
+      },
+    ],
+    environment: [],
+    notes: ['  Install X first. ', '', '   ', 'Use Y.', 'Install X first.', 'Third.'],
+  }));
+  const before =
+    JSON.stringify(
+      {
+        schemaVersion: 7,
+        operation: { mode: 'single-user' },
+        evidence: { verify: { effectLevel: 'required' } },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      },
+      null,
+      2,
+    ) + '\n';
+  for (const kept of [true, false]) {
+    const { host, root, lines } = makeHost(t);
+    const folder = makeRepository(root, {
+      'service/WORKSPACE': '',
+      ...(kept
+        ? {
+            'package.json': JSON.stringify({
+              scripts: { test: 'node --test "test/**/*.test.js"' },
+            }),
+            'test/sum.test.js': '',
+            'temrax.config.json': before,
+          }
+        : {}),
+    });
+    const shown: string[] = [];
+    const terminal = () => ({
+      show: (line: string) => void shown.push(line),
+      ask: async () => assert.fail('unexpected prompt'),
+    });
+    assert.equal(
+      await run(['init', '--repository', folder], { ...host, terminal }),
+      EXIT.passed,
+      lines.at(-1),
+    );
+    const output = shown.join('\n');
+    const answer = JSON.parse(lines.at(-1)!);
+    const config = readFileSync(join(folder, 'temrax.config.json'), 'utf8');
+    const note = /Install X first|Use Y\.|Third\./u;
+    assert.deepEqual(
+      output.split('\n').filter((line) => note.test(line)),
+      ['Install X first.', 'Use Y.', 'Third.'],
+    );
+    for (const text of [lines.join('\n'), config]) {
+      assert.doesNotMatch(text, note);
+      assert.doesNotMatch(text, /"notes"\s*:/u);
+    }
+    if (kept) {
+      assert.equal(config, before);
+      assert.deepEqual(answer.notCovered, [{ technology: 'Bazel', folder: 'service' }]);
+      assert.match(output, /does not test Bazel in "service"/u);
+    } else {
+      assert.equal(JSON.parse(config).evidence.stack.adapter, 'command');
+      shown.length = 0;
+      assert.equal(
+        await run(['init', '--repository', folder], { ...host, terminal }),
+        EXIT.passed,
+        lines.at(-1),
+      );
+      assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+      assert.equal(readFileSync(join(folder, 'temrax.config.json'), 'utf8'), config);
+      assert.deepEqual(
+        shown
+          .join('\n')
+          .split('\n')
+          .filter((line) => note.test(line)),
+        ['Install X first.', 'Use Y.', 'Third.'],
+      );
+      assert.doesNotMatch(lines.at(-1)!, note);
+      const custom = config.replace('"tool": "tool"', '"tool": "other"');
+      assert.notEqual(custom, config);
+      writeFileSync(join(folder, 'temrax.config.json'), custom);
+      shown.length = 0;
+      assert.equal(await run(['init', '--repository', folder], { ...host, terminal }), EXIT.passed);
+      assert.doesNotMatch(shown.join('\n'), note);
+      assert.equal(readFileSync(join(folder, 'temrax.config.json'), 'utf8'), custom);
+    }
+  }
+});
+const tool = {
+  name: 'run',
+  tool: 'tool',
+  args: ['--out={reports}/r.xml'],
+  reports: [{ files: '{reports}/r.xml' }],
+  format: 'junit-xml',
+};
+function covered(folder: string, title: string, testFiles?: number, notes?: readonly string[]) {
+  return {
+    folder,
+    preset: {
+      title,
+      markers: ['marker'],
+      commands: () => ({
+        commands: [tool],
+        environment: [],
+        ...(testFiles === undefined ? {} : { testFiles }),
+        ...(notes ? { notes } : {}),
+      }),
+    },
+  };
+}
+function blocked(folder: string, title = 'Python', reason = 'Unsupported runner.') {
+  return { folder, preset: { title, markers: ['marker'], commands: () => reason } };
+}
+const numbered = (n: number, prefix: string, suffix: string) =>
+  Array.from({ length: n }, (_, i) => prefix + i + suffix);
+
+test('N02 R01–R06 R11–R13: explicit counts, refused counts and sums across stacks', (t) => {
+  const { root } = makeHost(t);
+  const result = (paths: string[], ...projects: FoundProject[]) =>
+    recognizedCommands(root, paths.sort(), null, projects);
+  const js = covered('ui', 'JavaScript');
+  const py = blocked('service');
+  const ui = numbered(2, 'ui/a', '.test.js');
+  const service = numbered(3, 'service/test_', '.py');
+  const note = result(
+    [],
+    covered('a', 'Go', 1, ['  First  ', '', '  ', 'Second']),
+    covered('b', 'Python', 1, ['First', ' Third ', 'Second']),
+    covered('c', 'JavaScript'),
+  );
+  assert.deepEqual(note.notes, ['First', 'Second', 'Third']);
+  assert.deepEqual(
+    note.setup?.commands.map((c) => c.cwd),
+    ['a', 'b', 'c'],
+  );
+  assert.deepEqual(note.setup?.environment, []);
+  const failure = { code: 'stack_unsupported' };
+  for (const size of [2, 1]) {
+    const answer = result([...ui.slice(0, size), service[0]!, 'service/marker'], js, py);
+    assert.deepEqual(answer.notRun, [
+      {
+        technology: 'Python',
+        folder: 'service',
+        file: 'service/marker',
+        reason: 'could not be configured automatically: Unsupported runner.',
+      },
+    ]);
+  }
+  assert.throws(() => result([ui[0]!, ...service.slice(0, 2)], js, py), failure);
+  assert.throws(() => result(ui, covered('ui', 'JavaScript', 0, ['Note']), py), failure);
+  const count = covered('ui', 'JavaScript', 2);
+  assert.equal(result(service.slice(0, 2), count, py).notRun?.length, 1);
+  assert.throws(() => result(service.slice(0, 2), js, py), failure);
+  for (const [generic, given] of [
+    [1, 3],
+    [3, 1],
+    [2, 2],
+  ] as const) {
+    const paths = service.slice(0, generic);
+    const callback = (project: PresetProject) => {
+      assert.deepEqual(
+        project.paths,
+        paths.map((p) => p.slice(8)),
+      );
+      assert.equal(project.read('missing'), null);
+      return given;
+    };
+    const select = () =>
+      result([...paths], count, { ...py, preset: { ...py.preset, refusedTestFiles: callback } });
+    if (generic === 2) assert.equal(select().notRun?.length, 1);
+    else assert.throws(select, failure);
+  }
+  const group = [js, covered('go', 'Go'), py, blocked('rb', 'Ruby')];
+  const tied = [ui[0]!, 'go/x_test.go', service[0]!, 'rb/spec/x_spec.rb'];
+  assert.equal(result(tied, ...group).notRun?.length, 2);
+  assert.throws(() => result([...tied, service[1]!], ...group), failure);
+  assert.equal(
+    result(
+      [ui[0]!, service[0]!, 'tests/helpers.py', 'tests/conftest.py', 'tests/__init__.py'],
+      js,
+      py,
+    ).notRun?.length,
+    1,
+  );
+  const django = [ui[0]!, 'service/app/tests.py'];
+  assert.equal(result(django, js, py).notRun?.length, 1);
+  assert.throws(() => result([...django, 'service/other/tests.py'], js, py), failure);
+  const reversed = [covered('service', 'Python'), blocked('ui', 'JavaScript')];
+  assert.throws(() => result(django, ...reversed), failure);
+  assert.equal(result([...django, 'service/tests/test_real.py'], ...reversed).notRun?.length, 1);
+});
+
+test('R08–R10 R15–R16: group stray files, sort all refusals and preserve punctuation', (t) => {
+  const { root } = makeHost(t);
+  const paths = [
+    'tests/test_a.py',
+    'test/b_test.py',
+    'tools/tests/test_c.py',
+    'tools/test/d_test.py',
+  ].sort();
+  const select = (count: number) =>
+    recognizedCommands(root, paths, null, [covered('ui', 'JavaScript', count)]);
+  const pair = select(4).notRun!;
+  assert.deepEqual(
+    pair.map((x) => [x.technology, x.folder, x.file]),
+    [
+      ['Python', '.', 'test/b_test.py'],
+      ['Python', 'tools', 'tools/test/d_test.py'],
+    ],
+  );
+  for (const entry of pair) assert.match(entry.reason, /without a Python project file/u);
+  assert.throws(
+    () => select(3),
+    (e: Error) => e.message.includes('repository root') && e.message.includes('"tools"'),
+  );
+  const owned = recognizedCommands(
+    root,
+    ['service/tests/test_a.py', 'tools/tests/test_b.py', 'ui/unit.test.js'],
+    null,
+    [covered('ui', 'JavaScript'), covered('service', 'Python')],
+  );
+  assert.deepEqual(
+    owned.notRun?.map((x) => x.folder),
+    ['tools'],
+  );
+  const reasons = ['One.', 'Two..', 'Three?', 'Four'];
+  const children = ['A', 'B', 'C', 'D'].map((name, i) => blocked(name, 'Python', reasons[i]));
+  const files = [
+    ...[1, 3, 3, 2].flatMap((n, i) => numbered(n, children[i]!.folder + '/test_', '.py')),
+    ...numbered(4, 'E/tests/test_', '.py'),
+  ].sort();
+  const many = (count: number) =>
+    recognizedCommands(root, files, null, [covered('ui', 'JavaScript', count), ...children]);
+  assert.throws(
+    () => many(1),
+    (e: Error) => {
+      assert.deepEqual(e.message.match(/"[ABCDE]"/gu), ['"E"', '"B"', '"C"', '"D"', '"A"']);
+      assert.doesNotMatch(e.message, /more projects/u);
+      for (const reason of reasons) assert.ok(e.message.includes(reason));
+      return 'code' in e && e.code === 'stack_unsupported';
+    },
+  );
+  const answer = many(13);
+  assert.equal(answer.notRun?.length, 5);
+  assert.deepEqual(
+    answer.notRun?.slice(0, 4).map((x) => x.reason),
+    reasons.map((r) => 'could not be configured automatically: ' + r),
+  );
+});
+
+const nodeFiles = {
+  'package.json': JSON.stringify({ scripts: { test: 'node --test "test/**/*.test.js"' } }),
+  'test/sum.test.js': '',
+};
+const pyFiles = {
+  'pyproject.toml': '[project]\nname="demo"\n',
+  'tests/test_sum.py': 'def test_sum(): pass\n',
+};
+test('N03–N06: fresh adapters, unchanged repeats, siblings, JSON and combined command notes', async (t) => {
+  for (const stack of ['node', 'python', 'command'] as const) {
+    const { root, host, lines } = makeHost(t);
+    const folder = makeRepository(
+      root,
+      stack === 'node' ? nodeFiles : stack === 'python' ? pyFiles : { ...nodeFiles, ...pyFiles },
+    );
+    const path = join(folder, 'temrax.config.json');
+    const shown: string[] = [];
+    const terminal = () => ({
+      show: (text: string) => void shown.push(text),
+      ask: async () => assert.fail('prompt'),
+    });
+    const setup = async (json: boolean, sibling: boolean) => {
+      shown.length = 0;
+      if (sibling) {
+        mkdirSync(join(folder, 'side'));
+        writeFileSync(join(folder, 'side/go.mod'), 'module example\n');
+        git(folder, ['add', 'side/go.mod']);
+        git(folder, ['commit', '-qm', 'Add sibling']);
+      }
+      const exit = await init(
+        ['--repository', folder, ...(json ? ['--json'] : [])],
+        { ...host, terminal },
+        (dir, paths, adapter) => {
+          const projects = findProjects(paths).map(({ folder, preset }) => ({
+            folder,
+            preset: {
+              ...preset,
+              commands: () => ({
+                commands: [tool],
+                environment: [],
+                notes: [' Note ' + preset.title + ' '],
+                ...(folder === '.' ? { withoutTests: ['empty'] } : {}),
+              }),
+            },
+          }));
+          const result = recognizedCommands(dir, paths, adapter, projects);
+          return { ...result, notRun: [...(result.notRun ?? [])] };
+        },
+      );
+      assert.equal(exit, 0, lines.at(-1));
+      const line = JSON.parse(lines.at(-1)!);
+      assert.equal(line.stack, stack);
+      const text = readFileSync(path, 'utf8');
+      assert.equal(JSON.parse(text).schemaVersion, stack === 'command' ? 10 : 7);
+      assert.doesNotMatch(lines.at(-1)! + text, /"notes"|Note (?:JavaScript|Go|Python)/u);
+      if (json) assert.deepEqual(shown, []);
+      else {
+        const expected =
+          stack === 'command'
+            ? ['Note JavaScript', 'Note Python']
+            : [
+                stack === 'node' ? 'Note JavaScript' : 'Note Python',
+                ...(sibling ? ['Note Go'] : []),
+              ];
+        assert.deepEqual(
+          shown
+            .join('\n')
+            .split('\n')
+            .filter((x) => x.startsWith('Note ')),
+          expected,
+        );
+        assert.match(shown.join('\n'), /empty/u);
+        if (sibling)
+          assert.ok(line.notCovered.some((p: { folder: string }) => p.folder === 'side'));
+      }
+      return { text, line };
+    };
+    const first = await setup(false, false);
+    if (stack === 'command') {
+      assert.equal(JSON.parse(first.text).evidence.stack.commands.length, 2);
+      assert.ok(first.line.notCovered.length > 0);
+      continue;
+    }
+    for (const [json, sibling] of [
+      [true, false],
+      [false, false],
+      [false, true],
+    ] as const) {
+      const again = await setup(json, sibling);
+      assert.equal(again.text, first.text);
+      if (!sibling) assert.deepEqual(again.line.changed, []);
+    }
+  }
+});
+
+test('L08: either first import initializes the shared command limit', () => {
+  const scripts = new URL('../src/presets/javascript-scripts.ts', import.meta.url).href;
+  const project = new URL('../src/presets/javascript-project.ts', import.meta.url).href;
+  const setup = new URL('../src/commands/setup.ts', import.meta.url).href;
+  for (const first of [scripts, setup]) {
+    execFileSync(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `await import('${first}');await import('${scripts}');if((await import('${project}')).MAX_COMMANDS!==64||(await import('${setup}')).MAXIMUM_COMMANDS!==64)process.exitCode=1;`,
+    ]);
+  }
+});
+
+test('L04: the 65th Maven project needs aggregation before setup writes files', async (t) => {
+  for (const n of [64, 65]) {
+    const files: Record<string, string> = {};
+    for (let i = 0; i < n; i++) {
+      files['app' + i + '/pom.xml'] = '<project/>';
+      files['app' + i + '/src/test/java/InvoiceTest.java'] = '';
+    }
+    const w = makeWorld(t, { config: null, candidateFiles: files });
+    const before = w.listing(w.repository);
+    const exit = await run(['init', '--repository', w.repository], w.host);
+    const answer = JSON.parse(w.lines.at(-1)!);
+    if (n === 64) {
+      assert.equal(exit, EXIT.passed, w.lines.at(-1));
+      const text = readFileSync(join(w.repository, 'temrax.config.json'), 'utf8');
+      parseConfig(text);
+      assert.equal(JSON.parse(text).schemaVersion, 10);
+      assert.equal(JSON.parse(text).evidence.stack.commands.length, 64);
+    } else {
+      assert.equal(exit, EXIT.refused);
+      assert.equal(answer.refusal, 'stack_unsupported');
+      assert.match(answer.message, /65 Java or Kotlin test commands.*64.*one command/u);
+      assert.deepEqual(w.listing(w.repository), before);
+    }
+  }
+});
+const bytes = (data: unknown) => Buffer.from(JSON.stringify(data));
+test('RS02–RS10: vary each example, required count and summary independently', () => {
+  const passed = { status: 'passed', exception: null, pending_message: null };
+  const summary = {
+    example_count: 1,
+    failure_count: 0,
+    pending_count: 0,
+    errors_outside_of_examples_count: 0,
+  };
+  const read = (examples: unknown[], counts: object = summary) =>
+    rspecJson(bytes({ examples, summary: counts }));
+  assert.deepEqual(read([passed]), [{ id: '(no name)', outcome: 'passed' }]);
+  const labels = [
+    { full_description: 'full', description: 'description', id: 'id' },
+    { description: 'description', id: 'id' },
+    { id: 'id' },
+    {},
+  ];
+  assert.deepEqual(
+    read(
+      labels.map((l) => ({ ...passed, ...l })),
+      { ...summary, example_count: 4 },
+    ),
+    ['full', 'description', 'id', '(no name)'].map((id) => ({ id, outcome: 'passed' })),
+  );
+  for (const input of [
+    Buffer.from([255]),
+    Buffer.from('{'),
+    ...[null, [], 4, 'invalid'].map(bytes),
+  ])
+    assert.throws(() => rspecJson(input), UnreadableReport);
+  for (const record of [
+    { summary },
+    { examples: [passed] },
+    { examples: [passed], summary: false },
+    { examples: {}, summary },
+  ])
+    assert.throws(() => rspecJson(bytes(record)), UnreadableReport);
+  for (const field of Object.keys(summary))
+    for (const value of [undefined, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, '1', null]) {
+      assert.throws(() => read([passed], { ...summary, [field]: value }), UnreadableReport, field);
+    }
+  for (const update of [
+    { status: undefined },
+    { status: 'other' },
+    { exception: {} },
+    { pending_message: 'unexpected' },
+  ])
+    assert.throws(() => read([{ ...passed, ...update }]), UnreadableReport);
+  for (const update of [
+    { example_count: 0 },
+    { example_count: 2 },
+    { failure_count: 1 },
+    { pending_count: 1 },
+  ])
+    assert.throws(() => read([passed], { ...summary, ...update }), UnreadableReport);
+  for (const [status, key] of [
+    ['failed', 'failure_count'],
+    ['pending', 'pending_count'],
+  ] as const) {
+    const input = [{ status, id: 'example' }];
+    assert.deepEqual(read(input, { ...summary, [key]: 1 }), [
+      { id: 'example', outcome: status === 'failed' ? 'failed' : 'skipped' },
+    ]);
+    assert.throws(() => read(input), UnreadableReport);
+  }
+});
+
+test('J01–J07: Jest skipped-suite deltas retain every case and every failure signal', async (t) => {
+  const assertion = (title: string, status: string) => ({ title, status, ancestorTitles: [] });
+  const normal = {
+    name: 'suite',
+    status: 'passed',
+    assertionResults: [assertion('works', 'passed'), assertion('later', 'pending')],
+  };
+  const skipped = {
+    name: 'idle',
+    status: 'skipped',
+    assertionResults: [assertion('a', 'pending'), assertion('b', 'skipped')],
+  };
+  const base = {
+    success: true,
+    numTotalTestSuites: 2,
+    numPassedTestSuites: 1,
+    numFailedTestSuites: 0,
+    numPendingTestSuites: 1,
+    numTotalTests: 2,
+    numPassedTests: 1,
+    numPendingTests: 1,
+    numFailedTests: 0,
+    numTodoTests: 0,
+    testResults: [normal, skipped],
+  };
+  const read = (change: object) => jestJson(bytes({ ...base, ...change }));
+  const expected = ['works', 'later', 'a', 'b'].map((id) => ({
+    id,
+    outcome: id === 'works' ? 'passed' : 'skipped',
+  }));
+  assert.deepEqual(read({}), expected);
+  assert.deepEqual(read({ numTotalTests: 4, numPendingTests: 3 }), expected);
+  const only = {
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numTotalTests: 0,
+    numPassedTests: 0,
+    numPendingTests: 0,
+    testResults: [skipped],
+  };
+  assert.deepEqual(read(only), expected.slice(2));
+  const path = '{reports}/test.json';
+  const result = await runOnce(t, command({ format: 'jest-json', reports: [{ files: path }] }), {
+    'plan.json': JSON.stringify({ write: { [path]: JSON.stringify({ ...base, ...only }) } }),
+  });
+  assert.equal(result.evidence, 'tool_failed');
+  for (const [numTotalTests, numPendingTests] of [
+    [2, 3],
+    [4, 1],
+    [3, 2],
+    [1, 0],
+  ])
+    assert.throws(() => read({ numTotalTests, numPendingTests }), UnreadableReport);
+  const one = { testResults: [normal], numTotalTestSuites: 1, numPendingTestSuites: 0 };
+  assert.deepEqual(read(one), expected.slice(0, 2));
+  assert.throws(() => read({ ...one, numTotalTests: 1, numPendingTests: 0 }), UnreadableReport);
+  assert.throws(
+    () =>
+      read({
+        testResults: [normal, { ...skipped, assertionResults: [assertion('bad', 'passed')] }],
+        numTotalTests: 3,
+        numPassedTests: 2,
+      }),
+    UnreadableReport,
+  );
+  const todo = {
+    testResults: [
+      { ...normal, assertionResults: [...normal.assertionResults, assertion('todo', 'todo')] },
+      skipped,
+    ],
+    numTodoTests: 1,
+    numTotalTests: 3,
+  };
+  assert.equal(read(todo)[2]?.outcome, 'skipped');
+  for (const mismatch of [{ numTodoTests: 0 }, { numTotalTests: 2 }])
+    assert.throws(() => read({ ...todo, ...mismatch }), UnreadableReport);
+  for (const change of [
+    { success: false },
+    { wasInterrupted: true },
+    { numFailedTestSuites: 1 },
+    { numRuntimeErrorTestSuites: 1 },
+    { numFailedTests: 1 },
+    { snapshot: { failure: true } },
+    { snapshot: { unmatched: 1 } },
+    { snapshot: { unchecked: 1 } },
+  ]) {
+    assert.ok(
+      read(change).some((x) => x.outcome === 'failed'),
+      JSON.stringify(change),
+    );
+  }
+  for (const named of [true, false]) {
+    const failed = {
+      name: 'broken',
+      status: 'failed',
+      assertionResults: named ? [assertion('fault', 'failed')] : [],
+    };
+    const extra = Number(named);
+    const red = read({
+      numTotalTestSuites: 3,
+      numFailedTestSuites: 1,
+      numFailedTests: extra,
+      numTotalTests: 2 + extra,
+      testResults: [normal, skipped, failed],
+    });
+    assert.deepEqual(
+      red.filter((x) => x.outcome === 'failed'),
+      [{ id: named ? 'fault' : 'broken', outcome: 'failed' }],
+    );
+  }
+});
+
+const dotnet = (name: string) =>
+  readFileSync(new URL('./fixtures/reports/dotnet/' + name + '.trx', import.meta.url), 'utf8');
+const readTrx = (xml: string) => trx(Buffer.from(xml));
+function rejectedTrx(xml: string) {
+  assert.throws(
+    () => readTrx(xml),
+    (e: Error) => e instanceof UnreadableReport && !/test host|target runtime/iu.test(e.message),
+  );
+}
+test('T02–T04: only a consistent empty failed run gives the host diagnosis', () => {
+  const original = dotnet('host-failed')
+    .replace('Test Run Aborted.', 'private-output')
+    .replace('Example host could not start', 'private-info');
+  for (const xml of [original, original.replace('<ResultSummary', '<Results/><ResultSummary')]) {
+    assert.throws(
+      () => readTrx(xml),
+      (e: Error) =>
+        e instanceof UnreadableReport &&
+        /test host.*target runtime/iu.test(e.message) &&
+        !/private-|RunInfo|Output|missing/iu.test(e.message),
+    );
+  }
+  for (const name of [
+    'total',
+    'executed',
+    'passed',
+    'failed',
+    'error',
+    'timeout',
+    'aborted',
+    'notExecuted',
+  ]) {
+    const attr = name + '="0"';
+    for (const value of ['total', 'executed', 'passed', 'failed'].includes(name)
+      ? ['1', 'bad', null]
+      : ['1']) {
+      const changed = original.replace(attr, value === null ? '' : name + '="' + value + '"');
+      assert.notEqual(changed, original);
+      rejectedTrx(changed);
+    }
+  }
+  for (const marker of ['</Output>', '</ResultSummary>', '</TestRun>'])
+    for (const item of ['UnitTestResult', 'InnerResults', 'Results', 'OtherResult']) {
+      rejectedTrx(original.replace(marker, '<Details><' + item + '/></Details>' + marker));
+    }
+});
+
+test('T07–T15: distinct rows, the ordinary result and both skip conventions', async (t) => {
+  const source = dotnet('mstest-rows-green');
+  assert.deepEqual(
+    readTrx(source).map((c) => c.outcome),
+    ['passed', 'passed', 'passed'],
+  );
+  const ordinary = source
+    .replace('testName="Zero" outcome="Passed"', 'testName="Zero" outcome="Failed"')
+    .replace('outcome="Completed"', 'outcome="Failed"')
+    .replace('passed="3" failed="0"', 'passed="2" failed="1"');
+  assert.deepEqual(
+    readTrx(ordinary).filter((c) => c.outcome === 'failed'),
+    [{ id: 'Zero', outcome: 'failed' }],
+  );
+  const xml = source
+    .replace('Total (2,3,5)', 'row one')
+    .replace('Total (3,4,7)', 'row two')
+    .replace('testName="Zero" outcome="Passed"', 'testName="later" outcome="NotExecuted"')
+    .replace('executed="3" passed="3"', 'executed="2" passed="2"');
+  const rows = [
+    { id: 'row one', outcome: 'passed' },
+    { id: 'row two', outcome: 'passed' },
+    { id: 'later', outcome: 'skipped' },
+  ];
+  const counted = xml.replace('notExecuted="0"', 'notExecuted="1"');
+  for (const variant of [xml, counted]) assert.deepEqual(readTrx(variant), rows);
+  const red = counted
+    .replace('outcome="Passed"', 'outcome="Failed"')
+    .replace('"row two" outcome="Passed"', '"row two" outcome="Failed"')
+    .replace('outcome="Completed"', 'outcome="Failed"')
+    .replace('passed="2" failed="0"', 'passed="1" failed="1"');
+  assert.deepEqual(readTrx(red), [rows[0], { id: 'row two', outcome: 'failed' }, rows[2]]);
+  const result = await runOnce(
+    t,
+    command({ name: 'dotnet', format: 'trx', reports: [{ files: '{reports}/tests.trx' }] }),
+    { 'plan.json': JSON.stringify({ write: { '{reports}/tests.trx': red }, exit: 0 }) },
+  );
+  assert.deepEqual(result.evidence, { total: 3, passed: 1, failed: 1, skipped: 1 });
+  const ids = [...xml.matchAll(/executionId="([^"]+)"/gu)].map((m) => m[1]!);
+  assert.equal(ids.length, 4);
+  for (const i of [0, 1, 3])
+    for (const replacement of [ids[i]!, ids[i]!.toUpperCase()])
+      rejectedTrx(xml.replace(ids[2]!, replacement));
+  assert.deepEqual(readTrx(xml.replace('row two', 'row one')), [rows[0], rows[0], rows[2]]);
+  for (const replacement of [
+    '',
+    'dataRowInfo="1"',
+    'dataRowInfo="-1"',
+    'dataRowInfo="1.5"',
+    'dataRowInfo="bad"',
+  ])
+    rejectedTrx(xml.replace('dataRowInfo="2"', replacement));
+  for (const changed of [
+    'total="4"',
+    'total="2"',
+    'executed="3"',
+    'passed="1"',
+    'failed="1"',
+    'notExecuted="2"',
+  ]) {
+    const value = xml.replace(new RegExp(changed.split('=')[0] + '="[0-9]+"', 'u'), changed);
+    assert.notEqual(value, xml);
+    rejectedTrx(value);
+  }
+  for (const value of ['Failed', 'InProgress', 'Other'])
+    rejectedTrx(xml.replace('outcome="Passed"', 'outcome="' + value + '"'));
+  rejectedTrx(red.replace('outcome="Failed"', 'outcome="Passed"'));
+  rejectedTrx(xml.replace(ids[0]!, 'bad'));
+  rejectedTrx(
+    xml.replace(
+      'resultType="DataDrivenDataRow" />',
+      'resultType="DataDrivenDataRow"><Output><UnitTestResult/></Output></UnitTestResult>',
+    ),
+  );
+});
+
+const xmlCase = (name: string, child = '') =>
+  '<testcase classname="tests.test_math" name="' +
+  name.replaceAll('<', '&lt;').replaceAll('>', '&gt;') +
+  '" time="0.01">' +
+  child +
+  '</testcase>';
+const sum = xmlCase('test_sum');
+function report(cases = sum, counts = 'tests="3" failures="0" errors="0" skipped="0"') {
+  return Buffer.from(
+    '<testsuites><testsuite name="pytest" ' + counts + '>' + cases + '</testsuite></testsuites>',
+  );
+}
+function evidence(report: Buffer, names: string[] | null = ['test_sum'], exit = 0) {
+  const listing =
+    names === null
+      ? null
+      : Buffer.from(
+          names.map((name) => 'tests/test_math.py::' + name).join('\n') +
+            '\n\n' +
+            names.length +
+            ' test' +
+            (names.length === 1 ? '' : 's') +
+            ' collected in 0.01s\n',
+        );
+  return readPytestEvidence({
+    members: ['tests/test_math.py'],
+    report,
+    listing,
+    exit,
+    exact: true,
+  });
+}
+function why(result: ReturnType<typeof evidence>) {
+  return result.outcome === 'refused' ? result.reason : result.outcome;
+}
+
+test('Q01–Q07: surplus tests relax only the number of emitted cases', () => {
+  const counts = 'tests="3" failures="0" errors="0" skipped="0"';
+  const exact = report(sum, counts.replace('3', '1'));
+  const extra = report();
+  for (const options of [{}, { allowExtraSuiteTests: false }, { allowExtraSuiteTests: true }]) {
+    assert.equal(readJUnit(exact, options).cases.length, 1);
+    if (options.allowExtraSuiteTests) assert.equal(readJUnit(extra, options).cases.length, 1);
+    else assert.throws(() => readJUnit(extra, options), { code: 'invalid_report' });
+  }
+  const passed = evidence(extra);
+  assert.equal(passed.outcome, 'read');
+  assert.deepEqual(passed.cases, { total: 1, passed: 1, failed: 0, skipped: 0 });
+  for (const attr of ['tests="0"', 'failures="1"', 'errors="1"', 'skipped="2"', 'disabled="1"']) {
+    const changed = report(
+      sum,
+      (counts + ' disabled="0"').replace(new RegExp(attr.split('=')[0] + '="[0-9]+"', 'u'), attr),
+    );
+    assert.throws(() => readJUnit(changed, { allowExtraSuiteTests: true }), {
+      code: 'invalid_report',
+    });
+    assert.equal(why(evidence(changed)), 'unreadable_report', attr);
+  }
+  for (const attr of counts.split(' '))
+    assert.equal(why(evidence(report(sum, counts.replace(attr, '')))), 'inconsistent_report', attr);
+  assert.equal(
+    why(evidence(report(sum, counts.replace('skipped="0"', 'skipped="1"')))),
+    'inconsistent_report',
+  );
+  for (const [tag, key, wrong] of [
+    ['failure', 'failures', 'errors'],
+    ['error', 'errors', 'failures'],
+  ] as const) {
+    const item = xmlCase('test_sum', '<' + tag + ' message="stop"/>');
+    const marked = (field: string) => report(item, counts.replace(field + '="0"', field + '="1"'));
+    const red = evidence(marked(key), ['test_sum'], 1);
+    assert.equal(red.outcome, 'read');
+    assert.deepEqual(red.cases, { total: 1, passed: 0, failed: 1, skipped: 0 });
+    assert.deepEqual(failedCases('pytest', marked(key)), ['tests.test_math test_sum']);
+    assert.throws(() => readJUnit(marked(key)), { code: 'invalid_report' });
+    assert.equal(why(evidence(marked(wrong), ['test_sum'], 1)), 'inconsistent_report');
+  }
+  assert.equal(why(evidence(extra, ['test_sum', 'test_other'])), 'missing_case');
+  assert.equal(why(evidence(report(sum + xmlCase('test_other')))), 'foreign_case');
+  assert.equal(why(evidence(report(sum + sum))), 'repeated_case');
+  assert.equal(why(evidence(extra, null)), 'missing_listing');
+});
+
+test('A01–A06: address changes preserve exact identities while literal changes stay distinct', () => {
+  const name = (value: string) => 'test_sum[' + value + ']';
+  function id(listed: string, actual = listed) {
+    const result = evidence(report(xmlCase(name(actual))), [name(listed)]);
+    assert.equal(result.outcome, 'read', listed);
+    assert.equal(result.cases.passed, 1);
+    const value = result.files[0]?.detail?.[0]?.id;
+    assert.ok(value);
+    return value;
+  }
+  for (const form of [
+    '<Sample object at 0x1111>',
+    '<generator object Factory.rows at 0x1111>',
+    'left <First object at 0x1111> and <Second object at 0x2222> right',
+  ]) {
+    const changed = form.replace('11', '33').replace('22', '44');
+    assert.equal(
+      id(form, changed),
+      id(
+        form.replace('11', '55').replace('22', '66'),
+        form.replace('11', '77').replace('22', '88'),
+      ),
+    );
+    assert.notEqual(id(form), id(form + 'x'));
+  }
+  for (const left of [
+    'n < 1 > 0',
+    '0x1',
+    'value at 1',
+    '<X object at 0x1',
+    'X object at 0x1>',
+    '<X object at 0x1z>',
+    'value 1>',
+  ]) {
+    const right = left.replace('1', '2');
+    assert.notEqual(id(left), id(right));
+    assert.equal(why(evidence(report(xmlCase(name(right))), [name(left)])), 'foreign_case');
+  }
+  for (const pair of [
+    ['<A object at 0x1111>', '<B object at 0x1111>'],
+    ['<generator object first at 0x2222>', '<generator object second at 0x2222>'],
+    ['literal1', 'literal2'],
+  ]) {
+    const names = pair.map(name);
+    const result = evidence(report(names.map((n) => xmlCase(n)).join('')), names);
+    assert.equal(result.outcome, 'read');
+    assert.equal(new Set(result.files[0]?.detail?.map((x) => x.id)).size, 2);
+  }
+});
+
+function setupCase(t: TestContext, files: Record<string, string>) {
+  const w = makeWorld(t, { config: null, candidateFiles: files });
+  const shown: string[] = [];
+  const terminal = () => ({
+    show: (line: string) => void shown.push(line),
+    ask: async () => assert.fail('unexpected prompt'),
+  });
+  const path = join(w.repository, 'temrax.config.json');
+  return {
+    ...w,
+    config: () => readFileSync(path, 'utf8'),
+    shown,
+    async start(...args: string[]) {
+      const before = w.listing(w.repository);
+      shown.length = 0;
+      const exit = await run(['init', '--repository', w.repository, ...args], {
+        ...w.host,
+        terminal,
+        execution: () => assert.fail('setup executed a program'),
+      });
+      const answer = JSON.parse(w.lines.at(-1)!);
+      if (exit === EXIT.refused) assert.deepEqual(w.listing(w.repository), before);
+      else assert.equal(exit, EXIT.passed, w.lines.at(-1));
+      return answer;
+    },
+  };
+}
+test('R07: irrelevant files leave a real one-to-one decision unchanged', async (t) => {
+  const dirs = [
+    'node_modules',
+    'vendor',
+    'fixtures',
+    'testdata',
+    'examples',
+    'build',
+    'dist',
+    'target',
+  ];
+  const files = {
+    ...nodeFiles,
+    'ios/Gemfile': '',
+    'ios/spec/a_spec.rb': '',
+    ...Object.fromEntries(
+      dirs.flatMap((dir) => [
+        ['ios/' + dir + '/extra_spec.rb', ''],
+        [dir + '/test_other.py', ''],
+      ]),
+    ),
+  };
+  const w = setupCase(t, files);
+  writeFileSync(join(w.repository, 'test_untracked.py'), '');
+  const line = await w.start();
+  assert.deepEqual(
+    line.notRun?.map((x: { folder: string }) => x.folder),
+    ['ios'],
+    JSON.stringify(line),
+  );
+});
+test('R17: build omissions, refusals and stray suites share the same output', async (t) => {
+  const w = setupCase(t, {
+    ...nodeFiles,
+    'e2e/pom.xml': '<project><properties><skipTests>true</skipTests></properties></project>',
+    'e2e/src/test/java/InvoiceTest.java': '',
+    'ios/Gemfile': '',
+    'ios/spec/a_spec.rb': '',
+    'tools/tests/test_b.py': '',
+    'test/another.test.js': '',
+  });
+  const line = await w.start();
+  assert.equal(line.notRun?.length, 3, JSON.stringify(line));
+  assert.deepEqual(
+    line.notRun.find((x: { folder: string }) => x.folder === 'e2e'),
+    {
+      technology: 'Java or Kotlin',
+      folder: 'e2e',
+      file: 'e2e/pom.xml',
+      reason: 'sets <skipTests>true</skipTests>',
+    },
+  );
+  for (const folder of ['ios', 'tools', 'e2e']) {
+    assert.equal(line.notRun.filter((x: { folder: string }) => x.folder === folder).length, 1);
+    assert.ok(w.shown.join('\n').includes(folder));
+  }
+});
+test('R19–R21: only actual Node commands beside markerless Python keep the adapter', async (t) => {
+  for (const name of ['sum-test.js', 'sum_test.js', 'spec/SumSpec.js']) {
+    const w = setupCase(t, {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test ' + name } }),
+      [name]: '',
+      'test_extra.py': '',
+    });
+    const answer = await w.start();
+    assert.equal(answer.stack, 'node', JSON.stringify(answer));
+    assert.deepEqual(
+      answer.notRun.map((x: { file: string }) => x.file),
+      ['test_extra.py'],
+    );
+    assert.doesNotMatch(w.shown.join('\n'), /--test-command "python/u);
+  }
+});
+test('R23: 21 distinct omissions have a complete JSON listing and a bounded display', async (t) => {
+  const w = setupCase(t, {
+    ...nodeFiles,
+    ...Object.fromEntries(numbered(21, 'test/m', '.test.js').map((name) => [name, ''])),
+    ...Object.fromEntries(numbered(21, 'tool', '/test_a.py').map((name) => [name, ''])),
+  });
+  const first = await w.start();
+  assert.equal(first.notRun?.length, 20, JSON.stringify(first));
+  assert.equal(first.omitted, 1);
+  assert.match(w.shown.join('\n'), /1 more/u);
+  const all = await w.start('--json');
+  assert.equal(all.notRun?.length, 21);
+  assert.equal(new Set(all.notRun.map((item: { folder: string }) => item.folder)).size, 21);
+  assert.equal(all.omitted, undefined);
+  assert.deepEqual(w.shown, []);
+});
+
+test('B02–B05: rule and example directories, nested CMake and a one-file tie', async (t) => {
+  for (const [path, kind] of [
+    ['BUILD', 'cc'],
+    ['BUILD.bazel', 'py'],
+    ['BUILD.bazel', 'java'],
+    ['tests/BUILD', 'cc'],
+    ['test/BUILD.bazel', 'cc'],
+    ['examples/BUILD', 'cc'],
+    ['examples/sub/BUILD.bazel', 'cc'],
+  ] as const) {
+    const fixture = setupCase(t, { WORKSPACE: '', [path]: kind + '_test(name="unit")\n' });
+    const result = await fixture.start();
+    const example = path.startsWith('examples/');
+    assert.equal(result.refusal, example ? 'stack_unknown' : 'stack_unsupported', path);
+    assert.match(result.message, /Bazel/u);
+    assert.doesNotMatch(result.message, /C or C\+\+/u);
+    assert.equal(result.message.includes('bazel-testlogs'), !example);
+  }
+  for (const n of [1, 2]) {
+    const files = {
+      'MODULE.bazel': '',
+      'cpp/CMakeLists.txt':
+        'cmake_minimum_required(VERSION 3.21)\nproject(app CXX)\nenable_testing()\nadd_test(NAME a COMMAND a)\n',
+      'cpp/a_test.cpp': '',
+      ...Object.fromEntries(
+        numbered(n, 'sub', '').flatMap((dir) => [
+          [dir + '/BUILD', 'cc_test(name="test")\n'],
+          [dir + '/x_test.cpp', ''],
+        ]),
+      ),
+    };
+    assert.deepEqual(
+      findProjects(Object.keys(files).sort())
+        .map((p) => p.preset.title)
+        .sort(),
+      ['Bazel', 'C or C++'],
+    );
+    const w = setupCase(t, files);
+    const line = await w.start();
+    if (n === 1) {
+      assert.equal(line.notRun?.length, 1, JSON.stringify(line));
+      assert.equal(line.notRun[0].technology, 'Bazel');
+      assert.equal(JSON.parse(w.config()).evidence.stack.commands[0].cwd, 'cpp');
+    } else assert.equal(line.refusal, 'stack_unsupported');
+  }
+});
+
+async function commandPython(
+  t: TestContext,
+  tools: string[],
+  files: Record<string, string> = {},
+  cwd = '.',
+) {
+  const commands = tools.map((program, index) => ({
+    ...tool,
+    tool: program,
+    name: 'case' + index,
+    cwd,
+    args: ['-m', 'pytest', '--junitxml={reports}/r.xml'],
+  }));
+  const config = {
+    schemaVersion: 10,
+    evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'command', commands } },
+    mergeGovernance: { gate: { effectLevel: 'required' } },
+  };
+  const { host, root } = makeHost(t);
+  const repository = makeRepository(root, {
+    'temrax.config.json': JSON.stringify(config),
+    '.gitignore': '.venv/\nruntime/\n',
+    'service/test_sum.py': 'def test_sum(): pass\n',
+    ...files,
+  });
+  const candidate = { repository, git: gitPath() };
+  const base = git(repository, ['rev-parse', 'HEAD']).trim();
+  const configuration = await checkedBase(candidate, base);
+  const home = join(root, 'external');
+  const bin = join(home, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(bin, { recursive: true });
+  for (const name of ['python', 'python3'])
+    writeFileSync(join(bin, process.platform === 'win32' ? name + '.exe' : name), 'fixture', {
+      mode: 0o755,
+    });
+  const select = (environment: Record<string, string> = {}, checkout = repository) =>
+    commandProfile({
+      host: { ...host, environment: { PATH: bin, ...environment } },
+      candidate: { ...candidate, repository: checkout },
+      base,
+      configuration,
+      tools: new Map(),
+      state: join(root, 'state'),
+    });
+  return { root, repository, home, bin, select };
+}
+
+test('G37 G41: PATH Python binds the nearest configuration and rejects an invalid one', async (t) => {
+  for (const name of ['python', 'python3']) {
+    const { home, bin, select } = await commandPython(t, [name]);
+    const parent = join(home, 'pyvenv.cfg');
+    const near = join(bin, 'pyvenv.cfg');
+    const selected = await select();
+    const start = JSON.parse(selected.tools.get(commandTool('case0'))!.args[1]!).start;
+    assert.equal(start, join(bin, process.platform === 'win32' ? name + '.exe' : name));
+    writeFileSync(parent, 'home = ' + home + '\n');
+    writeFileSync(near, 'home = relative\n');
+    await assert.rejects(select(), { code: 'missing_python' });
+    unlinkSync(near);
+    const valid = await select();
+    assert.ok(valid.tools.get(commandTool('case0'))?.files?.includes(parent));
+  }
+});
+
+test('G01–G06 G08: the adapter and both command names require Git to exclude the whole environment', async (t) => {
+  const routes = ['python', 'python3'];
+  const { repository, home, select } = await commandPython(t, routes);
+  const dir = join(repository, '.venv');
+  pythonFixture(repository, home, '.venv');
+  const cfg = join(dir, 'pyvenv.cfg');
+  const repo = { repository, git: gitPath() };
+  const active = { VIRTUAL_ENV: dir };
+  const valid = async () => {
+    for (const env of [{}, active]) {
+      assert.equal(
+        resolvePythonEnvironment(repo, env, process.platform).projectEnvironment,
+        '.venv/',
+      );
+      const profile = await select(env);
+      assert.deepEqual(profile.pythonEnvironments, ['.venv/']);
+      for (const index of [0, 1])
+        assert.ok(profile.tools.get(commandTool('case' + index))?.files?.includes(cfg));
+    }
+  };
+  const reject = async (code: string) => {
+    assert.throws(() => resolvePythonEnvironment(repo, active, process.platform), { code });
+    await assert.rejects(select(active), { code });
+  };
+  await valid();
+  writeFileSync(join(dir, '.gitignore'), '*\n');
+  await valid();
+  const ignore = join(repository, '.gitignore');
+  const prior = readFileSync(ignore, 'utf8');
+  writeFileSync(ignore, prior + '# changed\n');
+  await reject('python_env_unignored');
+  writeFileSync(ignore, prior);
+  const item = '.venv/lib/package.py';
+  mkdirSync(join(dir, 'lib'));
+  writeFileSync(join(repository, item), '');
+  git(repository, ['add', '-f', item]);
+  await reject('python_env_tracked');
+  git(repository, ['commit', '-qm', 'Track a package file']);
+  await reject('python_env_tracked');
+  git(repository, ['rm', '--cached', '--', item]);
+  await reject('python_env_tracked');
+  git(repository, ['commit', '-qm', 'Remove tracked package']);
+  await valid();
+});
+
+test('G10–G13 G15–G16: configuration byte limits, unique keys, allowed home and shadowing', (t) => {
+  const w = makeWorld(t, { candidateFiles: { '.gitignore': '.venv/\n' } });
+  const home = join(w.root, 'external');
+  const dir = join(w.repository, '.venv');
+  pythonFixture(w.repository, home, '.venv');
+  const cfg = join(dir, 'pyvenv.cfg');
+  const data = 'home = ' + home + '\n';
+  const read = () =>
+    resolvePythonEnvironment(
+      { repository: w.repository, git: gitPath() },
+      { VIRTUAL_ENV: dir },
+      process.platform,
+    );
+  const valid = () => assert.equal(read().projectEnvironment, '.venv/');
+  const invalid = (code = 'python_env_invalid') => assert.throws(read, { code });
+  const exact = Buffer.concat([
+    Buffer.from(data),
+    Buffer.alloc(65536 - Buffer.byteLength(data), 32),
+  ]);
+  writeFileSync(cfg, exact);
+  valid();
+  for (const candidate of [
+    Buffer.concat([exact, Buffer.from(' ')]),
+    Buffer.from([255]),
+    data + 'HOME = ' + home + '\n',
+    data + 'key = one\nKEY = two\n',
+    '',
+    'home = \n',
+    'home = relative\n',
+    'home = ' + join(w.root, 'absent') + '\n',
+    'home = ' + w.file('regular', 'example') + '\n',
+  ]) {
+    writeFileSync(cfg, candidate);
+    invalid();
+  }
+  for (const unsafe of [w.repository, dir, w.root]) {
+    writeFileSync(cfg, 'home = ' + unsafe + '\n');
+    invalid('python_env_unsafe_home');
+  }
+  unlinkSync(cfg);
+  invalid();
+  writeFileSync(cfg, data);
+  const near = join(dir, process.platform === 'win32' ? 'Scripts' : 'bin', 'pyvenv.cfg');
+  for (const shadow of [
+    'home = relative\n',
+    'home = ' + w.repository + '\n',
+    data + 'version = 3\n',
+  ]) {
+    writeFileSync(near, shadow);
+    invalid('python_env_unsafe_home');
+  }
+  unlinkSync(near);
+  valid();
+});
+
+test('G07 G18–G24: local selection examines root through cwd and honors activation', async (t) => {
+  const { repository, select, home } = await commandPython(
+    t,
+    ['python', 'python3'],
+    { '.gitignore': 'runtime/\n', 'service/.gitignore': '.venv/\n' },
+    'service',
+  );
+  pythonFixture(repository, home, 'service/.venv');
+  assert.deepEqual((await select()).pythonEnvironments, ['service/.venv/']);
+  pythonFixture(repository, home, 'runtime');
+  await assert.rejects(select(), { code: 'python_env_ambiguous' });
+  const active = (name: string) => select({ VIRTUAL_ENV: join(repository, name) });
+  for (const dir of ['service/.venv', 'runtime']) {
+    const profile = await active(dir);
+    assert.deepEqual(profile.pythonEnvironments, [dir + '/']);
+    for (const index of [0, 1])
+      assert.ok(
+        profile.tools
+          .get(commandTool('case' + index))
+          ?.files?.includes(join(repository, dir, 'pyvenv.cfg')),
+      );
+  }
+  const candidate = { repository, git: gitPath() };
+  assert.equal(
+    resolvePythonEnvironment(candidate, {}, process.platform).projectEnvironment,
+    'runtime/',
+  );
+  writeFileSync(join(repository, 'service/.venv/pyvenv.cfg'), 'home = relative\n');
+  await assert.rejects(active('service/.venv'), { code: 'python_env_invalid' });
+  assert.deepEqual((await active('runtime')).pythonEnvironments, ['runtime/']);
+});
+
+test('G25 G26 G33: both inventory answers report the selected project environment', async (t) => {
+  for (const dir of ['.venv', 'service/.venv']) {
+    const w = verifyWorld(
+      t,
+      {
+        schemaVersion: 7,
+        evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      },
+      { '.gitignore': '.venv/\n', 'tests/test_number.py': 'def test_rounding(): pass\n' },
+    );
+    const fixture = pythonFixture(w.repository, join(w.root, 'external'), dir);
+    const env = { ...w.host.environment, VIRTUAL_ENV: join(w.repository, dir) };
+    for (const fail of [true, false]) {
+      const execution = (slot: string): Execution =>
+        basename(slot) === 'adapter'
+          ? adapter
+          : async (request) => {
+              const answer = await fixture.execution(slot)(request);
+              return fail ? { ...answer, stdout: '', code: 1 } : answer;
+            };
+      const exit = await run(['verify', 'plan', ...w.shared()], {
+        ...w.host,
+        execution,
+        environment: env,
+      });
+      const answer = w.line();
+      assert.equal(exit, fail ? EXIT.domainBlocked : EXIT.passed, w.lines.at(-1));
+      assert.equal(answer.pythonEnvironment, dir + '/');
+      assert.equal(answer.outcome, fail ? 'blocked' : 'planned');
+      if (fail) {
+        assert.equal(answer.stage, 'inventory');
+        assert.equal(answer.reason, 'inventory_missing');
+        assert.equal(answer.green, undefined);
+        assert.equal(answer.scaffold, undefined);
+      } else {
+        assert.equal(answer.inventory.total, 1, JSON.stringify(answer.inventory));
+        assert.equal(answer.inventory.notListable, 0);
+      }
+    }
+  }
+});
+
+const posixOnly = { skip: process.platform === 'win32' ? 'POSIX Python stand-in' : false };
+test(
+  'G29: a blocked delivery preserves the local environment and the execution reason',
+  posixOnly,
+  async (t) => {
+    const { world, row, target, hostFor, service } = await setup(t, 'python');
+    const fixture = pythonFixture(world.work, join(world.world.root, 'external'), '.pytest_cache');
+    writeFileSync(fixture.log + '.failure', 'red');
+    assert.equal(await deliverProject(hostFor([row]), target), EXIT.domainBlocked);
+    const line = world.last();
+    assert.equal(line.outcome, 'blocked');
+    assert.equal(line.reason, 'red_evidence');
+    assert.equal(line.pythonEnvironment, '.pytest_cache/');
+    assert.equal(line.green, undefined);
+    assert.deepEqual(service.advances(), []);
+  },
+);
+
+test(
+  'G28: fresh command runs report their environment on both green and red',
+  posixOnly,
+  async (t) => {
+    for (const name of ['python', 'python3']) {
+      const cmd = {
+        name: 'check',
+        tool: name,
+        args: ['-B', '-m', 'pytest', '--junitxml={reports}/r.xml'],
+        reports: [{ files: '{reports}/r.xml' }],
+        format: 'junit-xml',
+      };
+      const w = verifyWorld(
+        t,
+        {
+          schemaVersion: 10,
+          evidence: {
+            verify: { effectLevel: 'required' },
+            stack: { adapter: 'command', commands: [cmd] },
+          },
+        },
+        { '.gitignore': '.venv/\n', 'tests/test_number.py': 'def test_rounding(): pass\n' },
+      );
+      const fixture = pythonFixture(w.repository, join(w.root, 'external'), '.venv', false);
+      for (const fail of [false, true]) {
+        if (fail) writeFileSync(fixture.log + '.failure', 'red');
+        const exit = await run(['verify', 'run', ...w.shared()], w.host);
+        assert.equal(exit, fail ? EXIT.domainBlocked : EXIT.passed, w.lines.at(-1));
+        const answer = w.line();
+        assert.equal(answer.pythonEnvironment, '.venv/');
+        assert.equal(answer.outcome, fail ? 'failed' : 'passed');
+        if (fail) {
+          assert.equal(answer.reason, 'red_evidence');
+          assert.equal(answer.green, null);
+        }
+        assert.equal(git(w.repository, ['ls-files', '--', '.venv']), '');
+      }
+    }
+  },
+);
+
+function pythonGroups(count: number) {
+  return toyGroups()
+    .slice(1, 1 + count)
+    .map((group) => ({
+      ...group,
+      steps: group.steps.map((step) => ({ ...step, command: { ...step.command, tool: 'python' } })),
+    }));
+}
+function boundTools(t: TestContext) {
+  const folder = temporaryFolder(t, 'interpreter');
+  const config = join(folder, 'pyvenv.cfg');
+  const executable = join(folder, 'python');
+  writeFileSync(config, 'home = ' + folder + '\n');
+  writeFileSync(executable, 'initial');
+  const tools = new Map(toyTools(folder));
+  tools.set('python', { executable, args: [], files: [config] });
+  return { config, executable, tools, profile: environmentProfileDigest(toyEnvironment, tools) };
+}
+test('D05–D08 D10: exact dispatch counts on a completed step, last step and retry', async (t) => {
+  for (const [count, change, attempt] of [
+    [1, 'none', 0],
+    [2, 'none', 0],
+    [1, 'config', 1],
+    [2, 'binary', 2],
+    [2, 'config', 1],
+    [2, 'retry', 1],
+    [2, 'retry', 2],
+  ] as const) {
+    const { tools, config, executable, profile } = boundTools(t);
+    const groups = pythonGroups(count).map((g) => ({
+      ...g,
+      steps: g.steps.map((step) => ({ ...step, risks: [] })),
+    }));
+    const w = await verificationWorld(t, { groups, profile, contract: toyContract({ risks: [] }) });
+    const inventory = inventoryAnswer(w.world.plan);
+    const { digest } = await w.approveCounted(inventory);
+    const pass = ends(0, toyReport({ passed: 3, failed: 0 }));
+    const fail = ends(1, toyReport({ passed: 2, failed: 1 }));
+    const mutate = () => writeFileSync(change === 'binary' ? executable : config, 'changed');
+    const changed =
+      change === 'retry'
+        ? ends(1, toyReport({ passed: 2, failed: 1 }), mutate)
+        : ends(0, toyReport({ passed: 3, failed: 0 }), mutate);
+    const first = count === 1 || w.stepOf('alpha').id < w.stepOf('beta').id ? 'alpha' : 'beta';
+    const second = first === 'beta' ? 'alpha' : 'beta';
+    const scripts = {
+      [first]:
+        change === 'retry' && attempt === 2 ? [fail, changed] : attempt === 1 ? changed : pass,
+      [second]: change === 'binary' ? changed : pass,
+    };
+    const result = await w.verify(inventory, digest, scripts, undefined, undefined, { tools });
+    const calls = w.witnessed.map((c) => c.member);
+    assert.equal(
+      calls.length,
+      attempt || count,
+      JSON.stringify({ count, change, attempt, calls, result: result.result.reason }),
+    );
+    if (change === 'none') {
+      assert.ok(result.green);
+      assert.equal(result.result.verdict, 'passed');
+    } else {
+      assert.equal(result.green, null);
+      assert.equal(result.result.verdict, 'blocked');
+      assert.equal(result.result.reason, 'stale_plan');
+      assert.equal(result.execution?.outcome, 'executed');
+      const stop = result.execution.obligations.find((o) => o.outcome === 'blocked');
+      assert.ok(stop?.outcome === 'blocked');
+      assert.equal(stop.reason, 'profile_changed');
+    }
+  }
+});
+test('D04 D05 D09 D10: profile changes refuse before dispatch and invalidate current receipts', async (t) => {
+  for (const count of [1, 2]) {
+    const { tools, config, executable, profile } = boundTools(t);
+    const world = await executionWorld(t, {
+      groups: pythonGroups(count),
+      externalReports: true,
+      profile,
+    });
+    const input = world.input(allGreen, { tools });
+    const completed = await executePlan(input);
+    assert.equal(completed.outcome, 'executed');
+    assert.equal(completed.verdict, 'passed');
+    assert.equal(world.witnessed.length, count);
+    const originals = completed.obligations.map((o) => ({
+      step: o.step,
+      record: o.outcome === 'passed' ? o.attempts.at(-1)!.record! : '',
+    }));
+    const index = await indexJournals(input.journal, '', input.store, world.world.store);
+    assert.ok(index);
+    const current = () => currentReceipts(input, input.admission, originals, index);
+    for (const file of [config, executable]) {
+      const original = readFileSync(file);
+      assert.equal(await current(), true);
+      writeFileSync(file, 'different bytes');
+      assert.notEqual(environmentProfileDigest(toyEnvironment, tools), profile);
+      assert.equal(await current(), false);
+      assert.deepEqual(await executePlan(world.input(allGreen, { tools })), {
+        outcome: 'refused',
+        reason: 'profile_mismatch',
+      });
+      assert.equal(world.witnessed.length, count);
+      writeFileSync(file, original);
+      assert.equal(environmentProfileDigest(toyEnvironment, tools), profile);
+      assert.equal(await current(), true);
+    }
+    unlinkSync(config);
+    assert.throws(() => environmentProfileDigest(toyEnvironment, tools));
+    await assert.rejects(current(), { code: 'ENOENT' });
+    mkdirSync(config);
+    assert.throws(() => environmentProfileDigest(toyEnvironment, tools));
+  }
+});
+
+test('L01–L03: command and state directory boundaries are independent', () => {
+  const stack = (n: number, version = 10) =>
+    JSON.stringify({
+      schemaVersion: version,
+      evidence: {
+        stack: {
+          adapter: 'command',
+          commands: Array.from({ length: n }, (_, i) => ({ ...tool, name: 'run' + i })),
+        },
+      },
+    });
+  for (const n of [32, 33, 64]) assert.doesNotThrow(() => parseConfig(stack(n)));
+  assert.throws(() => parseConfig(stack(65)), { code: 'invalid_document' });
+  assert.throws(() => parseConfig(stack(1, 9)), { code: 'invalid_document' });
+  for (const schemaVersion of [9, 10]) {
+    const parse = (len: number) =>
+      parseConfig(
+        JSON.stringify({ schemaVersion, evidence: { verify: { stateDir: 'd'.repeat(len) } } }),
+      );
+    assert.doesNotThrow(() => parse(32));
+    assert.throws(() => parse(33), { code: 'invalid_document' });
+  }
+});
+test('L05: 64 explicit pairs preserve supplied report order', async (t) => {
+  const w = setupCase(t, { 'README.md': 'example' });
+  const places = numbered(64, '{reports}/unit-', '.xml');
+  const answer = await w.start(
+    ...places.flatMap((path) => ['--test-command', 'tool --out=' + path, '--test-reports', path]),
+  );
+  assert.equal(answer.exit, EXIT.passed, JSON.stringify(answer));
+  assert.deepEqual(
+    JSON.parse(w.config()).evidence.stack.commands.map(
+      (c: { reports: { files: string }[] }) => c.reports[0]?.files,
+    ),
+    places,
+  );
+});
+test('R18 R21: retained adapters keep configuration bytes when an uncovered sibling appears', async (t) => {
+  for (const files of [nodeFiles, pyFiles]) {
+    const w = setupCase(t, files);
+    const original = await w.start();
+    assert.equal(original.exit, 0);
+    const before = w.config();
+    const extra = { 'ios/Gemfile': '', 'ios/spec/suite_spec.rb': '' };
+    commitAll(w.repository, extra);
+    const next = await w.start();
+    assert.equal(next.stack, original.stack);
+    assert.equal(w.config(), before);
+    assert.equal(next.notRun.length, 1);
+    assert.equal(next.notRun[0].file, 'ios/Gemfile');
+    assert.match(w.shown.join('\n'), /ios/u);
+  }
+  const w = setupCase(t, nodeFiles);
+  assert.equal((await w.start()).stack, 'node');
+  const config = w.config();
+  commitAll(w.repository, {
+    'service/go.mod': 'module example\n',
+    'service/a_test.go': 'package a\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'test_extra.py': '',
+  });
+  const answer = await w.start();
+  assert.equal(answer.stack, 'node', JSON.stringify(answer));
+  assert.equal(w.config(), config);
+  assert.deepEqual(answer.notCovered, [{ technology: 'Go', folder: 'service' }]);
+  assert.deepEqual(
+    answer.notRun.map((x: { file: string }) => x.file),
+    ['test_extra.py'],
+  );
+  assert.match(w.shown.join('\n'), /service/u);
+  assert.doesNotMatch(w.shown.join('\n'), /--test-command "python/u);
+});
+
+test('G34 G35 G38–G40: second worktree selects only its own environment or an explicit external choice', async (t) => {
+  for (const tool of ['python', 'python3']) {
+    const { root, repository, select, bin, home } = await commandPython(t, [tool]);
+    const second = join(root, 'second');
+    git(repository, ['worktree', 'add', '--quiet', '--detach', second]);
+    const missing = { code: 'missing_python' };
+    for (const checkout of [repository, second]) {
+      const repo = { repository: checkout, git: gitPath() };
+      for (const platform of ['win32', 'linux'] as const) {
+        assert.throws(
+          () => resolvePythonEnvironment(repo, { PATH: bin }, platform, { allowFlagHint: false }),
+          (e: Error) => {
+            assert.ok('code' in e && e.code === 'missing_python');
+            assert.match(
+              e.message,
+              platform === 'win32' ? /python -m venv \.venv/u : /python3 -m venv \.venv/u,
+            );
+            assert.doesNotMatch(e.message, /--python|--copies/u);
+            return !e.message.includes(root);
+          },
+        );
+      }
+    }
+    pythonFixture(repository, home, '.venv');
+    await assert.rejects(select({}, second), missing);
+    const selected = async (env: Record<string, string>) => {
+      const profile = await select(env, second);
+      const spec = profile.tools.get(commandTool('case0'))!;
+      return JSON.parse(spec.args[1]!).start;
+    };
+    const windows = process.platform === 'win32';
+    const activated = join(bin, windows ? tool + '.exe' : tool);
+    assert.equal(await selected({ VIRTUAL_ENV: home }), activated);
+    assert.equal(await selected({ CONDA_PREFIX: home }), activated);
+    if (tool === 'python3') {
+      unlinkSync(join(bin, windows ? 'python.exe' : 'python'));
+      assert.equal(await selected({ VIRTUAL_ENV: home }), activated);
+    }
+    pythonFixture(second, home, '.venv');
+    assert.deepEqual((await select({}, second)).pythonEnvironments, ['.venv/']);
+    assert.equal(
+      await selected({}),
+      join(second, '.venv', windows ? 'Scripts/python.exe' : 'bin/python'),
+    );
+  }
+});
+
+test('G05–G08: personal, partial, staged and self-excluding ignore rules do not count', (t) => {
+  for (const rule of [
+    'none',
+    'partial',
+    'sibling',
+    'untracked',
+    'staged',
+    'personal',
+    'info',
+    'self',
+    'nested',
+  ]) {
+    const committed =
+      rule === 'partial'
+        ? '.venv/bin/\n.venv/Scripts/\n'
+        : rule === 'sibling'
+          ? '.venv-other/\n'
+          : rule === 'nested'
+            ? '.venv/\n'
+            : '';
+    const w = makeWorld(t, {
+      candidateFiles: {
+        'service/test.py': '',
+        ...(committed ? { 'service/.gitignore': committed } : {}),
+      },
+    });
+    const dir = join(w.repository, 'service/.venv');
+    pythonFixture(w.repository, join(w.root, 'external'), 'service/.venv');
+    const ignore = join(w.repository, 'service/.gitignore');
+    if (rule === 'untracked' || rule === 'staged') writeFileSync(ignore, '.venv/\n');
+    if (rule === 'staged') git(w.repository, ['add', 'service/.gitignore']);
+    if (rule === 'personal')
+      git(w.repository, ['config', '--local', 'core.excludesFile', w.file('ignores', '.venv/\n')]);
+    if (rule === 'info') writeFileSync(join(w.repository, '.git/info/exclude'), '.venv/\n');
+    if (rule === 'self' || rule === 'nested') writeFileSync(join(dir, '.gitignore'), '*\n');
+    const read = () =>
+      resolvePythonEnvironment(
+        { repository: w.repository, git: gitPath() },
+        { VIRTUAL_ENV: dir },
+        process.platform,
+      );
+    if (rule === 'nested') assert.equal(read().projectEnvironment, 'service/.venv/');
+    else assert.throws(read, { code: 'python_env_unignored' }, rule);
+  }
+});
+
+test(
+  'G09 G10 G14 G17: require ordinary folders and configuration and a working external launcher target',
+  posixOnly,
+  (t) => {
+    const w = makeWorld(t, { candidateFiles: { '.gitignore': '.venv/\nservice/\n' } });
+    const dir = join(w.repository, '.venv');
+    const home = join(w.root, 'external');
+    pythonFixture(w.repository, home, '.venv');
+    const cfg = join(dir, 'pyvenv.cfg');
+    const bin = join(dir, 'bin');
+    const program = join(bin, 'python');
+    const interpreter = join(home, 'python');
+    const read = (folder = dir) =>
+      resolvePythonEnvironment(
+        { repository: w.repository, git: gitPath() },
+        { VIRTUAL_ENV: folder },
+        process.platform,
+      );
+    const invalid = { code: 'python_env_invalid' };
+    const valid = () => assert.equal(read().projectEnvironment, '.venv/');
+    valid();
+    for (const path of [dir, bin, cfg]) {
+      const original = path + '.original';
+      renameSync(path, original);
+      symlinkSync(original, path);
+      assert.throws(() => read(), invalid);
+      unlinkSync(path);
+      renameSync(original, path);
+      valid();
+    }
+    symlinkSync(w.repository, join(w.repository, 'service'), 'dir');
+    assert.throws(() => read(join(w.repository, 'service/.venv')), invalid);
+    renameSync(cfg, cfg + '.saved');
+    symlinkSync(cfg + '.missing', cfg);
+    assert.throws(() => read(), invalid);
+    unlinkSync(cfg);
+    renameSync(cfg + '.saved', cfg);
+    unlinkSync(program);
+    symlinkSync(interpreter, program);
+    assert.throws(() => read(), invalid);
+    writeFileSync(interpreter, 'test', { mode: 0o644 });
+    assert.throws(() => read(), invalid);
+    chmodSync(interpreter, 0o755);
+    valid();
+    unlinkSync(program);
+    symlinkSync(program, program);
+    assert.throws(() => read(), invalid);
+    unlinkSync(program);
+    const internal = join(w.repository, 'other-python');
+    writeFileSync(internal, 'test', { mode: 0o755 });
+    symlinkSync(internal, program);
+    assert.throws(() => read(), { code: 'python_env_unsafe_home' });
+  },
+);
+
+test('G42: select only an external path for Python, Node and ordinary programs', async (t) => {
+  for (const toolName of ['python', 'python3', 'node', 'ordinary']) {
+    const { root, repository, select } = await commandPython(t, [toolName]);
+    const folder = join(repository, 'bin');
+    const outside = join(root, 'outside');
+    const name = process.platform === 'win32' ? toolName + '.exe' : toolName;
+    for (const dir of [folder, outside]) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, name), 'test', { mode: 0o755 });
+    }
+    const mixed = [folder, outside].join(delimiter);
+    assert.equal(programOnPath(process.platform, folder, toolName, repository), null);
+    assert.equal(
+      programOnPath(process.platform, mixed, toolName, repository)?.found,
+      join(outside, name),
+    );
+    const profile = await select({ PATH: mixed });
+    assert.equal(
+      JSON.parse(profile.tools.get(commandTool('case0'))!.args[1]!).start,
+      join(outside, name),
+    );
+    if (toolName === 'ordinary')
+      await assert.rejects(select({ PATH: folder }), { stop: 'tool_missing' });
+  }
+});
+
+test('N01: the three optional preset fields have their declared types', () => {
+  type Answer = Exclude<PresetAnswer, string>;
+  const exact = <A, B>(ok: [A, B] extends [B, A] ? true : false) => assert.equal(ok, true);
+  exact<Pick<Answer, 'notes' | 'testFiles'>, { notes?: readonly string[]; testFiles?: number }>(
+    true,
+  );
+  exact<
+    Pick<Preset, 'refusedTestFiles'>,
+    { refusedTestFiles?: (project: PresetProject) => number }
+  >(true);
+  const bare: Preset = {
+    title: 'plain',
+    markers: [],
+    commands: () => ({ commands: [], environment: [] }),
+  };
+  const extra: Preset = {
+    ...bare,
+    commands: () => ({ commands: [], environment: [], notes: ['note'] as const, testFiles: 0 }),
+    refusedTestFiles: (p) => p.paths.length,
+  };
+  assert.equal(extra.refusedTestFiles?.({ paths: [], read: () => null }), 0);
+});
+
+test('RS01 RS03–RS05: exact small report counts through the adapter at exit zero', async (t) => {
+  const sample = (file: string) =>
+    JSON.parse(
+      readFileSync(
+        join(import.meta.dirname, 'fixtures', 'reports', 'ruby', 'rspec-' + file + '.json'),
+        'utf8',
+      ),
+    ).examples;
+  const [first, second] = sample('green');
+  const [pending, other] = sample('all-pending');
+  const failure = sample('red-failure').find((x: { status: string }) => x.status === 'failed');
+  const [fixed] = sample('fixed-pending');
+  const path = '{reports}/rspec.json';
+  for (const [examples, passed, failed, skipped, outside] of [
+    [[first, second], 2, 0, 0, 0],
+    [[first, pending], 1, 0, 1, 0],
+    [[failure], 0, 1, 0, 0],
+    [[fixed], 0, 1, 0, 0],
+    [[], 0, 0, 0, 1],
+    [[first], 1, 0, 0, 1],
+    [[], 0, 0, 0, 0],
+    [[pending, other], 0, 0, 2, 0],
+  ] as const) {
+    const report = bytes({
+      examples,
+      summary: {
+        example_count: examples.length,
+        failure_count: failed,
+        pending_count: skipped,
+        errors_outside_of_examples_count: outside,
+      },
+    });
+    assert.deepEqual(
+      rspecJson(report).map((c) => c.id),
+      [
+        ...examples.map((e) => e.full_description),
+        ...(outside ? ['(errors outside of examples)'] : []),
+      ],
+    );
+    const result = await runOnce(t, command({ format: 'rspec-json', reports: [{ files: path }] }), {
+      'plan.json': JSON.stringify({ write: { [path]: report.toString() } }),
+    });
+    assert.equal(result.exit, 0);
+    assert.deepEqual(
+      result.evidence,
+      passed + failed + outside
+        ? { total: examples.length + outside, passed, failed: failed + outside, skipped }
+        : 'tool_failed',
+    );
+  }
+});
+
+test('RS11: initialize a reader and verify the resulting command configuration', async (t) => {
+  const path = '{reports}/rspec.json';
+  const w = setupCase(t, { 'README.md': 'example' });
+  const start = (format: string) =>
+    w.start(
+      '--test-command',
+      'node tool.mjs plan.json {reports}',
+      '--test-reports',
+      path,
+      '--test-format',
+      format,
+    );
+  for (const invalid of ['__proto__', 'constructor', 'toString', 'unknown'])
+    assert.equal((await start(invalid)).refusal, 'invalid_option');
+  assert.equal((await start('rspec-json')).exit, EXIT.passed);
+  const report = readFileSync(
+    join(import.meta.dirname, 'fixtures', 'reports', 'ruby', 'rspec-green.json'),
+    'utf8',
+  );
+  const result = await commandWorld(
+    t,
+    { 'plan.json': JSON.stringify({ write: { [path]: report } }) },
+    JSON.parse(w.config()),
+  ).verify();
+  assert.equal(result.exit, EXIT.passed, JSON.stringify(result.line));
+  assert.ok(result.line.green);
+});
+
+test('G43: local Python refusals retain their code in verification and delivery', async (t) => {
+  const { world, row, target, hostFor, service } = await setup(t, 'python');
+  const root = world.work;
+  const host = hostFor([row]);
+  const check = async (code: string, folder?: string) => {
+    const h = {
+      ...host,
+      environment: {
+        ...host.environment,
+        TEMRAX_PYTHON: undefined,
+        VIRTUAL_ENV: folder ? join(root, folder) : undefined,
+      },
+    };
+    const exit = await run(
+      ['verify', 'plan', '--repository', root, '--base', row.base, '--git', gitPath()],
+      h,
+    );
+    const result = world.last();
+    assert.equal(exit, EXIT.refused, JSON.stringify(result));
+    assert.equal(result.refusal, code, JSON.stringify(result));
+    assert.ok(!result.message.includes(root));
+    await assert.rejects(deliverProject(h, target), (error: unknown) => {
+      assert.ok(error instanceof Error && 'code' in error);
+      assert.equal(error.code, code, error.message);
+      assert.doesNotMatch(error.message, /--python|--copies/u);
+      assert.ok(!error.message.includes(root));
+      return true;
+    });
+    assert.deepEqual(service.advances(), []);
+  };
+  await check('missing_python');
+  await check('python_env_tracked', 'tests');
+  const dir = '.pytest_cache';
+  const home = join(world.world.root, 'external');
+  pythonFixture(root, home, dir);
+  const cfg = join(root, dir, 'pyvenv.cfg');
+  writeFileSync(cfg, 'home = relative\n');
+  await check('python_env_invalid');
+  writeFileSync(cfg, 'home = ' + root + '\n');
+  await check('python_env_unsafe_home');
+  writeFileSync(cfg, 'home = ' + home + '\n');
+  pythonFixture(root, home, '__pycache__');
+  await check('python_env_ambiguous');
+  pythonFixture(root, home, '.venv');
+  await check('python_env_unignored', '.venv');
+});
+test('RS05: empty and pending-only reports block verification with no results', async (t) => {
+  const path = '{reports}/rspec.json';
+  for (const n of [0, 2]) {
+    const report = JSON.stringify({
+      examples: Array.from({ length: n }, (_, i) => ({ id: 'pending' + i, status: 'pending' })),
+      summary: {
+        example_count: n,
+        failure_count: 0,
+        pending_count: n,
+        errors_outside_of_examples_count: 0,
+      },
+    });
+    const cfg = configuration([command({ format: 'rspec-json', reports: [{ files: path }] })]);
+    const result = await commandWorld(
+      t,
+      { 'plan.json': JSON.stringify({ write: { [path]: report } }) },
+      cfg,
+    ).verify();
+    assert.equal(result.exit, EXIT.domainBlocked, JSON.stringify(result.line));
+    assert.equal(result.line.reason, 'no_results');
+    assert.equal(result.line.green, null);
+  }
+});
+test(
+  'G31: project launcher, configuration and resolved bytes bind both local profiles',
+  posixOnly,
+  async (t) => {
+    const { repository, home, select, bin } = await commandPython(t, ['python', 'python3']);
+    pythonFixture(repository, home, '.venv');
+    const cfg = join(repository, '.venv', 'pyvenv.cfg');
+    const program = join(repository, '.venv', 'bin', 'python');
+    const external = join(bin, 'python');
+    const alternate = join(bin, 'python3');
+    unlinkSync(program);
+    symlinkSync(external, program);
+    const chosen = resolvePythonEnvironment({ repository, git: gitPath() }, {}, process.platform);
+    const built = new Map([
+      ['python', { executable: chosen.executable, args: [], files: chosen.files }],
+    ]);
+    const commands = (await select()).tools;
+    for (const tools of [built, commands]) {
+      const digest = () => environmentProfileDigest({}, tools);
+      const original = digest();
+      for (const file of [cfg, external]) {
+        const initial = readFileSync(file);
+        writeFileSync(file, Buffer.concat([initial, Buffer.from('\n')]));
+        assert.notEqual(digest(), original);
+        writeFileSync(file, initial);
+        assert.equal(digest(), original);
+      }
+      unlinkSync(program);
+      symlinkSync(alternate, program);
+      assert.notEqual(digest(), original);
+      unlinkSync(program);
+      symlinkSync(external, program);
+      assert.equal(digest(), original);
+    }
+  },
+);
+
+const realPython = process.env['TEMRAX_PYTHON'];
+test(
+  'G32: a fresh verification imports changed code from an ignored environment',
+  { skip: !realPython ? 'needs a Python installation' : false },
+  async (t) => {
+    const runner = command({
+      tool: 'python',
+      args: ['-B', 'check.py', '{reports}'],
+      reports: [{ files: '{reports}/r.xml' }],
+    });
+    const w = commandWorld(
+      t,
+      {
+        '.gitignore': '.venv/\n.temrax/\n',
+        'check.py': [
+          'from pathlib import Path',
+          'import sys, local_example',
+          'error = "" if local_example.value == 1 else "<failure/>"',
+          'report = f\'<testsuite name="sum"><testcase name="one">{error}</testcase></testsuite>\'',
+          '(Path(sys.argv[1]) / "r.xml").write_text(report)',
+        ].join('\n'),
+      },
+      configuration([runner]),
+    );
+    const root = join(w.repository, '.venv');
+    execFileSync(realPython!, ['-I', '-m', 'venv', '--without-pip', '--copies', root]);
+    const program = join(root, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    const site = execFileSync(
+      program,
+      ['-I', '-c', 'import sysconfig; print(sysconfig.get_path("purelib"))'],
+      { encoding: 'utf8' },
+    ).trim();
+    assert.ok(site.startsWith(root + (process.platform === 'win32' ? '\\' : '/')));
+    const file = join(site, 'local_example.py');
+    const before = [readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))];
+    for (const value of [1, 2]) {
+      writeFileSync(file, 'value = ' + value + '\n');
+      const result = await w.verify({ TEMRAX_PYTHON: '', VIRTUAL_ENV: '', CONDA_PREFIX: '' });
+      assert.equal(
+        result.exit,
+        value === 1 ? EXIT.passed : EXIT.domainBlocked,
+        JSON.stringify(result.line),
+      );
+      assert.equal(result.line.reason, value === 1 ? null : 'red_evidence');
+      assert.equal(result.line.pythonEnvironment, '.venv/');
+      assert.deepEqual([readFileSync(program), readFileSync(join(root, 'pyvenv.cfg'))], before);
+      assert.equal(git(w.repository, ['ls-files', '--', '.venv']), '');
+    }
+  },
+);
