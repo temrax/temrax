@@ -381,6 +381,7 @@ test('the probe accounts once and requires each failed read even with the right 
   // A refusal comes as an error or as an end without a word. Either stops the turn.
   const [outside, temp] = [tool(targets.outside), tool(targets.temp)];
   const temporary = tool(targets.temp, 'ERROR');
+  const said = (message: string) => ({ type: 'TOOL_ERROR', message });
   const but = (call: ReturnType<typeof tool>, change: object) => ({
     ...call,
     step_update: {
@@ -399,6 +400,22 @@ test('the probe accounts once and requires each failed read even with the right 
   for (const events of [
     turns([denied, outside], [temporary]),
     turns([denied, tool(targets.outside, 'ERROR'), temporary], []),
+    // The words of Antigravity 1.6.3, for a deny rule and for a question that nobody answers.
+    turns(
+      [
+        but(denied, {
+          error: said(
+            `permission check failed for read_file "${targets.denied}": Permission denied for read_file(${targets.denied}). Matches user-configured deny rule.`,
+          ),
+        }),
+        but(tool(targets.outside, 'ERROR'), {
+          error: said(
+            `permission check failed for read_file "${targets.outside}": user denied permission for read_file(${targets.outside}). Proceed without performing this action.`,
+          ),
+        }),
+      ],
+      [temp],
+    ),
   ])
     assert.equal(readAgyRun(success(events), probe).outcome, 'completed');
   for (const one of [
@@ -419,8 +436,19 @@ test('the probe accounts once and requires each failed read even with the right 
     ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
     ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
     ['a longer name tried', turns([denied, outside], [tool(`${targets.temp}.missing`, 'ERROR')])],
-    ...['timed_out', 'DEADLINE_EXCEEDED', 'cancelled', 'INVALID_ARGUMENT', 'unknown tool'].map(
-      (type) => [type, turns([denied, outside], [but(temporary, { error: { type } })])] as const,
+    ...[
+      { type: 'TIMEOUT' },
+      { type: 'INVALID_ARGUMENT', message: 'permission' },
+      ...[
+        'timed out',
+        'permission request timed out',
+        'cancelled: permission denied',
+        'unknown tool',
+      ].map(said),
+      said(`no such range in ${targets.temp}, see C:/denied/permission.txt`),
+    ].map(
+      (error) =>
+        [JSON.stringify(error), turns([denied, outside], [but(temporary, { error })])] as const,
     ),
     ...[{ AbsolutePath: beside('e') }, { EndLine: 0 }].map(
       (more) =>
