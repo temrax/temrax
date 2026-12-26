@@ -200,6 +200,10 @@ test('N02 + N07: repeat matching v10 init keeps config bytes and prints deduplic
   assert.deepEqual(collected.notes, ['First', 'Second', 'Third']);
   assert.deepEqual(collected.setup?.environment, ['GOPATH', 'GOCACHE']);
   assert.equal(collected.setup?.commands.length, 3);
+  assert.deepEqual(
+    collected.setup?.commands.map((c) => c.cwd),
+    ['a', 'b', 'c'],
+  );
 
   // N07: repeat matching v10 preset-generated command setup forwards preset notes to terminal only.
   const recognizeStub = () => ({
@@ -383,17 +387,22 @@ test('L05 + L06 + L08: 65 explicit CLI pairs return invalid_option, 64 32-char n
   assert.equal(MAXIMUM_COMMANDS, 64);
   assert.equal(MAX_COMMANDS, 64);
 
-  // L08: two fresh Node processes importing presets/javascript-scripts.ts and commands/setup.ts in opposing orders.
-  const cliRoot = realpathSync.native(join(import.meta.dirname, '..'));
-  for (const script of [
-    `import('./src/presets/javascript-scripts.ts').then(() => import('./src/commands/setup.ts')).then(({ MAXIMUM_COMMANDS }) => console.log(MAXIMUM_COMMANDS))`,
-    `import('./src/commands/setup.ts').then(() => import('./src/presets/javascript-scripts.ts')).then(() => import('./src/presets/javascript-project.ts')).then(({ MAX_COMMANDS }) => console.log(MAX_COMMANDS))`,
-  ]) {
-    const out = execFileSync(process.execPath, ['-e', script], {
-      cwd: cliRoot,
-      encoding: 'utf8',
-    }).trim();
-    assert.equal(out, '64');
+  // Check both exports after each fresh import order.
+  for (const first of ['presets/javascript-scripts', 'commands/setup']) {
+    const out = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `await import('./src/${first}.ts');
+      await import('./src/presets/javascript-scripts.ts');
+      const project=await import('./src/presets/javascript-project.ts');
+      const setup=await import('./src/commands/setup.ts');
+      console.log(project.MAX_COMMANDS,setup.MAXIMUM_COMMANDS);`,
+      ],
+      { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' },
+    );
+    assert.equal(out.trim(), '64 64');
   }
 
   // L06: 64 colliding 32-char command names from folders sharing 28-char prefixes all parse in schema v10.
@@ -442,6 +451,7 @@ test('L05 + L06 + L08: 65 explicit CLI pairs return invalid_option, 64 32-char n
   const repo = join(root, 'repo');
   initGitRepo(repo, { 'README.md': 'hello\n' });
   const { host, lines } = makeHost(t);
+  const beforeInit = readdirSync(repo).sort();
   const pairs65 = Array.from({ length: 65 }, (_, i) => [
     '--test-command',
     `tool run --out={reports}/r-${i + 1}.xml`,
@@ -453,6 +463,7 @@ test('L05 + L06 + L08: 65 explicit CLI pairs return invalid_option, 64 32-char n
   const answer = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
   assert.equal(answer['refusal'], 'invalid_option');
   assert.equal(git(repo, ['status', '--porcelain']).trim(), '');
+  assert.deepEqual(readdirSync(repo).sort(), beforeInit);
 });
 
 // ---------------------------------------------------------------------------
@@ -1261,18 +1272,23 @@ test('G04 + G06 + G11 + G13 + G14 + G16 + G20 + G23 + G25 + V03: in-project venv
   });
 });
 
-test('65 explicit command pairs refuse before writing any setup file', async (t) => {
-  const w = makeWorld(t, { config: null });
-  const before = w.listing(w.repository);
-  const pairs = Array.from({ length: 65 }, (_, index) => [
-    '--test-command',
-    `tool --out={reports}/r${index}.xml`,
-    '--test-reports',
-    `{reports}/r${index}.xml`,
-  ]).flat();
-  assert.equal(await run(['init', '--repository', w.repository, ...pairs], w.host), EXIT.refused);
-  assert.equal(JSON.parse(w.lines.at(-1)!).refusal, 'invalid_option');
-  assert.deepEqual(w.listing(w.repository), before);
+test('N08: a note cannot turn an empty or excessive preset into a successful setup', async (t) => {
+  const preset = presets.find((p) => p.title === 'Bazel');
+  assert.ok(preset);
+  let count = 0;
+  t.mock.method(preset, 'commands', () => ({
+    commands: Array.from({ length: count }, (_, i) => ({ ...tool, name: 'suite' + i })),
+    environment: [],
+    notes: ['Only a hint.'],
+  }));
+  const w = setupCase(t, { 'service/WORKSPACE': '' });
+  for (const n of [0, 65]) {
+    count = n;
+    const answer = await w.start();
+    assert.equal(answer.refusal, n ? 'stack_unsupported' : 'stack_unknown');
+    if (n) assert.match(answer.message, /65 .*64/u);
+    assert.doesNotMatch(w.shown.join('\n') + JSON.stringify(answer), /Only a hint/u);
+  }
 });
 
 test('RSpec trims labels, falls through blank fields and refuses an uncounted failure', () => {
@@ -1721,7 +1737,7 @@ function blocked(folder: string, title = 'Python', reason = 'Unsupported runner.
 const numbered = (n: number, prefix: string, suffix: string) =>
   Array.from({ length: n }, (_, i) => prefix + i + suffix);
 
-test('N02 R01–R06 R11–R13: explicit counts, refused counts and sums across stacks', (t) => {
+test('R01–R06 R11–R13: explicit counts, refused counts and sums across stacks', (t) => {
   const { root } = makeHost(t);
   const result = (paths: string[], ...projects: FoundProject[]) =>
     recognizedCommands(root, paths.sort(), null, projects);
@@ -1729,18 +1745,6 @@ test('N02 R01–R06 R11–R13: explicit counts, refused counts and sums across s
   const py = blocked('service');
   const ui = numbered(2, 'ui/a', '.test.js');
   const service = numbered(3, 'service/test_', '.py');
-  const note = result(
-    [],
-    covered('a', 'Go', 1, ['  First  ', '', '  ', 'Second']),
-    covered('b', 'Python', 1, ['First', ' Third ', 'Second']),
-    covered('c', 'JavaScript'),
-  );
-  assert.deepEqual(note.notes, ['First', 'Second', 'Third']);
-  assert.deepEqual(
-    note.setup?.commands.map((c) => c.cwd),
-    ['a', 'b', 'c'],
-  );
-  assert.deepEqual(note.setup?.environment, []);
   const failure = { code: 'stack_unsupported' };
   for (const size of [2, 1]) {
     const answer = result([...ui.slice(0, size), service[0]!, 'service/marker'], js, py);
@@ -1947,19 +1951,6 @@ test('N03–N06: fresh adapters, unchanged repeats, siblings, JSON and combined 
       assert.equal(again.text, first.text);
       if (!sibling) assert.deepEqual(again.line.changed, []);
     }
-  }
-});
-
-test('L08: either first import initializes the shared command limit', () => {
-  const scripts = new URL('../src/presets/javascript-scripts.ts', import.meta.url).href;
-  const project = new URL('../src/presets/javascript-project.ts', import.meta.url).href;
-  const setup = new URL('../src/commands/setup.ts', import.meta.url).href;
-  for (const first of [scripts, setup]) {
-    execFileSync(process.execPath, [
-      '--input-type=module',
-      '-e',
-      `await import('${first}');await import('${scripts}');if((await import('${project}')).MAX_COMMANDS!==64||(await import('${setup}')).MAXIMUM_COMMANDS!==64)process.exitCode=1;`,
-    ]);
   }
 });
 
