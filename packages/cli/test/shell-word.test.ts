@@ -1,33 +1,11 @@
 // A path as one word of a printed command: every shell of this system reads it back unchanged, or no
 // command holds it.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import { shellWord } from '../src/shell-word.ts';
-import { temporary } from '../../supervisor/test/support/temporary.ts';
-import { removeAll } from './support/world.ts';
-
-type Shell = readonly [program: string, args: (line: string) => string[]];
-const windows = process.platform === 'win32';
-const SHELLS: readonly Shell[] = windows
-  ? [
-      ['powershell.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
-      ['pwsh.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
-      ['cmd.exe', (line) => ['/d', '/s', '/c', `"${line}"`]],
-    ]
-  : [
-      ['/bin/sh', (line) => ['-c', line]],
-      ['bash', (line) => ['-c', line]],
-      ['zsh', (line) => ['-c', line]],
-    ];
+import { wordsInShells } from './support/shells.ts';
 
 test('every shell reads a printed word as exactly this text', (t) => {
-  const root = mkdtempSync(join(temporary(), 'temrax-shell-word-'));
-  t.after(() => removeAll(root));
-  const script = join(root, 'print.cjs');
-  writeFileSync(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)));');
   const texts = [
     ...['.claude/skills/temrax-spec/SKILL.md', 'shared/our skills/a.md', "it's ours/a.md"],
     ...['R&D/a.md', 'a;b', 'a,b.md', 'a=b', '#a', 'a#b', '~/a.md', '{a,b}.md', '(a).md', 'a]b.md'],
@@ -39,19 +17,9 @@ test('every shell reads a printed word as exactly this text', (t) => {
     return word;
   });
   assert.equal(words[0], texts[0], 'a plain path needs no quotes');
-  let used = 0;
-  for (const [program, args] of SHELLS) {
-    if (spawnSync(program, args('exit'), { windowsHide: true }).error) continue;
-    used++;
-    const line = [`"${process.execPath}"`, `"${script}"`, ...words].join(' ');
-    const { stdout } = spawnSync(program, args(line), {
-      encoding: 'utf8',
-      windowsHide: true,
-      windowsVerbatimArguments: program === 'cmd.exe',
-    });
-    assert.deepEqual(JSON.parse(stdout), texts, program);
-  }
-  assert.ok(used >= (windows ? 2 : 1), `${used} shells`);
+  const said = wordsInShells(t, words.join(' '));
+  assert.ok(said.size >= (process.platform === 'win32' ? 2 : 1), `${said.size} shells`);
+  for (const [shell, read] of said) assert.deepEqual(read, texts, shell);
 });
 
 test('a text that one of the shells or Git reads in another way gets no word', () => {

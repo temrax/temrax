@@ -205,6 +205,9 @@ test('what a client does with its folder for temporary files does not touch the 
     // Time for the real system to report it.
     if (!played) await delay(500);
     assert.equal(await checkout.intact(), true);
+    // A change in the view beside it still counts.
+    writeFileSync(join(checkout.path, 'candidate', 'added.txt'), 'from the client');
+    assert.equal(await checkout.intact(), false);
     await checkout.remove();
   }
 });

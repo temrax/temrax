@@ -112,14 +112,15 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   assert.deepEqual(
     workingFolder.matrix.pairings
       .filter(({ agent }: { agent: string }) => agent === 'review')
-      .map(({ author, reviewer }: { author: Author; reviewer: Setup }) => [
-        ...[author.provider, author.model, `${reviewer.model}:${reviewer.effort}`],
+      .map(({ author, ...shown }: { author: Author; reviewer: Setup; fallback: Setup | null }) => [
+        ...[author.provider, author.model],
+        ...[shown.reviewer, shown.fallback].map((unit) => unit && `${unit.model}:${unit.effort}`),
       ]),
     [
-      ['anthropic', null, ASTRA],
-      ['openai', null, OPUS],
-      ['openai', 'gpt-6.1-sol', OPUS],
-      ['google', null, OPUS],
+      ['anthropic', null, ASTRA, null],
+      ['openai', null, OPUS, FABLE],
+      ['openai', 'gpt-6.1-sol', OPUS, null],
+      ['google', null, OPUS, FABLE],
     ],
   );
 
@@ -187,6 +188,16 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: ['neon'] };
   project.write(hand);
   assert.equal(reviewersOf(project, [neon]), 'no_eligible_profile');
+  // Within one family another model of it may review.
+  hand.review.familyMode = 'single-family';
+  project.write(hand);
+  assert.deepEqual(reviewersOf(project, [['gemini', 'gemini-4-carbon']]), [NEON]);
+  assert.equal(reviewersOf(project, [neon]), 'no_eligible_profile');
+  delete hand.review.familyMode;
+  // Two works that reach the same list by different entries.
+  hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: ['opus', 'neon'] };
+  project.write(hand);
+  assert.deepEqual(reviewersOf(project, [sol, neon]), [OPUS]);
   // The same profiles in another order are another list, so the general one counts for both.
   hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: rest.toReversed() };
   hand.router.assignments[0].profiles = ['fable', 'neon'];

@@ -415,7 +415,10 @@ test('the first word of a name that says something decides its place', () => {
   file.router.assignments = names.map((role) => ({ role, profiles: ['openai-review'] }));
   file.review.familyPolicy = [];
   delete file.review.required;
-  file.agents = ['note-taker', 'define-author', 'architect', 'helper-review'].map((agent) => ({
+  file.agents = [
+    ...['note-taker', 'define-author', 'runner-x', 'architect', 'helper-review', 'advisor'],
+    ...['work-y', 'implementer-z'],
+  ].map((agent) => ({
     ...{ agent, client: 'codex', profiles: ['openai-review'] },
   }));
   assert.deepEqual(
@@ -425,8 +428,12 @@ test('the first word of a name that says something decides its place', () => {
       'define-author',
       'harness-architect',
       'qa-engineer',
+      'work-y',
+      'implementer-z',
+      'advisor',
       'co-author',
       'helper-review',
+      'runner-x',
       'second-review',
       'security',
       'image-checker',

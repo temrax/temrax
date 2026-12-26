@@ -10,6 +10,7 @@ import { describeAgents } from '../src/agents/matrix.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { example, makeProject, READY, runPrinted, verifyOnly } from './support/agents-world.ts';
+import { wordsInShells } from './support/shells.ts';
 import { gitPath } from './support/world.ts';
 
 type Project = ReturnType<typeof makeProject>;
@@ -379,6 +380,9 @@ test('the printed commands run where Git ignores a folder, follows a link or has
   linkSkills("it's ours (R&D)");
   const named = await setUp();
   assert.deepEqual(named.inCommit, named.changed);
+  const [, words] = /\n {2}git (add .*)\n/u.exec(named.answer)!;
+  for (const [shell, [verb, ...paths]] of wordsInShells(t, words!))
+    assert.deepEqual([verb, paths.toSorted()], ['add', named.changed], shell);
   assert.ok(named.inCommit.includes("it's ours (R&D)/temrax-spec/SKILL.md"), named.inCommit.join());
   // A shell would run a part of this one, so no command holds it.
   linkSkills('of $(git tag HIT) and `git tag HIT`');
