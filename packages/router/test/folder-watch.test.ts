@@ -73,14 +73,26 @@ function system(played: {
       played.onSignWatch?.(folder);
       const of = (wanted: string, deep: boolean) =>
         listeners.find((entry) => entry.folder === wanted && entry.recursive === deep)!.listener;
+      // Signs already present when this watch starts belong to a neighbour checkout, not to this
+      // checkout's own writes. Still forward neighbour events, but wait for our own sign before
+      // counting writes or firing beforeSign/afterSign.
+      const neighbours = new Set(
+        existsSync(folder) ? readdirSync(folder).filter((entry) => entry.startsWith('sign-')) : [],
+      );
       let first = true;
       // It stays with the watcher, and a sign may go away while it looks.
       look = setInterval(() => {
         if (held || clock < (played.reportedFrom ?? 0) || !existsSync(folder)) return;
         const signsThere = readdirSync(folder).filter((entry) => entry.startsWith('sign-'));
         if (signsThere.length === 0) return;
+        const ownSigns = signsThere.filter((entry) => !neighbours.has(entry));
+        if (ownSigns.length === 0) {
+          if (played.sign !== 'silent' && played.sign !== 'fails')
+            for (const name of signsThere) listener('rename', name);
+          return;
+        }
         const written = Math.max(
-          ...signsThere.map(
+          ...ownSigns.map(
             (name) => statSync(join(folder, name), { throwIfNoEntry: false })?.size ?? 0,
           ),
         );
@@ -361,7 +373,7 @@ test('of two checkouts opened below one parent the sign of the first opens only 
     // The system reports the sign of the first one to both watches.
     beforeSign: () => {
       signOfFirst = signs().find((name) => name !== signOfSecond);
-      waiting.whileWaiting(signOfFirst ?? signOfSecond!);
+      if (signOfFirst) waiting.whileWaiting(signOfFirst);
     },
   });
   const first = await openCheckout(view, parent, alone.watch);
