@@ -2037,8 +2037,17 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const memberHasRunner = (member: WorkspaceMember, runner: TestRunner) =>
     Boolean(memberOwnScripts.get(member.folder)?.some((target) => target.runner === runner));
 
-  const rootHasJsTests = hasRootJsTestFile(paths, nestedDirs, memberFolders);
-  const rootHasPlaywrightTests = hasRootPlaywrightTestFile(paths, read, nestedDirs, memberFolders);
+  const otherFolders = new Set([...nestedDirs, ...memberFolders]);
+  const rootTests = paths.filter(
+    (entry) =>
+      JS_TEST_FILE.test(entry) &&
+      !IGNORED_DIR.test(posix.dirname(entry)) &&
+      !hasAncestor(entry, otherFolders),
+  );
+  const rootHasJsTests = rootTests.length > 0;
+  const rootHasPlaywrightTests = rootTests.some((entry) =>
+    hasPlaywrightRuntimeImport(read(entry) ?? ''),
+  );
   const rootHasTestScriptFor = (pattern: RegExp) =>
     Object.entries(rootScripts).some(([key, value]) => {
       if (!/^test(?:[:_-]|$)/u.test(key) || !isRealTestScript(value) || !pattern.test(value)) {
@@ -2256,9 +2265,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       if (!memberOnlyJest && !rootSelectsScope) allCoveredBy.add('jest');
     }
     const membersHoldMocha =
-      mochaMembers.length > 0 &&
-      !isRealTestScript(rawTestScript) &&
-      !hasRootJsTestFile(paths, nestedDirs, memberFolders);
+      mochaMembers.length > 0 && !isRealTestScript(rawTestScript) && !rootHasJsTests;
     if (
       !hasPlanned('mocha', '.') &&
       ((rootHasMocha && !membersHoldMocha) ||
@@ -2959,10 +2966,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   if (memberOnlyJest && !allCoveredBy.size && planned.every((target) => target.runner === 'jest')) {
     const rootTestFile = paths.find(
       (entry) =>
-        !memberFolders.some((member) => entry.startsWith(`${member}/`)) &&
-        ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
-        !IGNORED_DIR.test(entry) &&
-        JS_TEST_FILE.test(entry),
+        !hasAncestor(entry, otherFolders) && !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry),
     );
     if (rootTestFile) {
       return refuse(
@@ -3043,34 +3047,11 @@ function hasPlaywrightRuntimeImport(source: string): boolean {
   return false;
 }
 
-function hasRootPlaywrightTestFile(
-  paths: readonly string[],
-  read: PresetProject['read'],
-  nestedDirs: ReadonlySet<string>,
-  members: readonly string[],
-): boolean {
-  return paths.some(
-    (entry) =>
-      !members.some((member) => entry.startsWith(`${member}/`)) &&
-      ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
-      !IGNORED_DIR.test(posix.dirname(entry)) &&
-      JS_TEST_FILE.test(entry) &&
-      hasPlaywrightRuntimeImport(read(entry) ?? ''),
-  );
-}
-
-function hasRootJsTestFile(
-  paths: readonly string[],
-  nestedDirs: ReadonlySet<string>,
-  members: readonly string[],
-): boolean {
-  return paths.some(
-    (entry) =>
-      !members.some((member) => entry.startsWith(`${member}/`)) &&
-      ![...nestedDirs].some((dir) => entry.startsWith(`${dir}/`)) &&
-      !IGNORED_DIR.test(posix.dirname(entry)) &&
-      JS_TEST_FILE.test(entry),
-  );
+function hasAncestor(entry: string, folders: ReadonlySet<string>): boolean {
+  for (let end = entry.lastIndexOf('/'); end > 0; end = entry.lastIndexOf('/', end - 1)) {
+    if (folders.has(entry.slice(0, end))) return true;
+  }
+  return false;
 }
 
 const TEST_LIKE_SCRIPT_NAME =

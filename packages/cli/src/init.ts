@@ -951,8 +951,10 @@ async function stackSettings(
     const existing = { ...standard, stack: COMMAND_STACK, settings: kept, files };
     // Presets cannot replace an explicit command or veto an otherwise valid custom setup.
     try {
-      const { setup } = recognized(root, paths, null);
+      const { setup, notRun } = recognized(root, paths, null);
       const configured = commandsOf(evidenceSettings(resolveConfig({ project: kept })).stack);
+      if (options.flag('--json') && setup && sameJsonText(json(configured), json(setup.commands)))
+        return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
       return { ...existing, coverageNote: unmatchedSuites(setup, configured) };
     } catch (error) {
       if (!(error instanceof CliRefusal)) throw error;
@@ -1058,7 +1060,11 @@ const helpersOf = (commands: readonly TestCommandConfig[]) =>
   ]);
 
 export async function init(argv: readonly string[], host: Host) {
-  const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
+  const options = parseOptions(argv, {
+    '--repository': 'value',
+    '--json': 'flag',
+    ...COMMAND_OPTIONS,
+  });
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) conflict('repository');
@@ -1066,11 +1072,17 @@ export async function init(argv: readonly string[], host: Host) {
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
   const selected = await stackSettings(host, root, options);
-  const { stack, settings, commands, notCovered, files } = selected;
+  const { stack, settings, commands, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
-  const notRun = 'notRun' in selected ? selected.notRun : [];
+  const full = options.flag('--json');
+  const allNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const total = selected.notCovered.length + allNotRun.length;
+  const limit = full ? total : 20;
+  const notCovered = selected.notCovered.slice(0, limit);
+  const notRun = allNotRun.slice(0, limit - notCovered.length);
+  const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
   const style = detectProjectStyle(host, root, files);
   const formattedSettings =
@@ -1226,6 +1238,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
+      ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote }),
       clients,
@@ -1253,6 +1266,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
   );
+  if (full) return EXIT.passed;
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   // toolNotes already names the ignore file and each rule added to it.
@@ -1267,6 +1281,7 @@ export async function init(argv: readonly string[], host: Host) {
           ]
         : []),
     ...notRun.map(notRunText),
+    ...(omitted > 0 ? [`${omitted} more. Run temrax init --json for the full list.`] : []),
     ...([CLAUDE_SKILLS, AGENTS_SKILLS] as const).flatMap((usual) => {
       const found = skills.folders[usual];
       const names = skipped.flatMap((file) => (file.usual === usual ? [file.name] : []));

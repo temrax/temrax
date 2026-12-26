@@ -11,7 +11,7 @@ import { shellWord } from './shell-word.ts';
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+    'If "dotnet test" discovers your tests and supports the TRX logger, run temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx". For a standalone test program, configure it to write JUnit XML and pair its command with that report path instead.',
   'Java or Kotlin':
     'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
@@ -34,7 +34,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 };
 
 export const GENERAL_COMMAND_HINT =
-  'Pass the command that runs your tests with --test-command and the path to its JUnit XML files with --test-reports. If it prints only text, enable a test reporter first.';
+  'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
 const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
@@ -47,7 +47,7 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
   const shell = paths.find((path) => SHELL_TEST.test(path));
   let hint = GENERAL_COMMAND_HINT;
   if (python !== undefined) {
-    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. If pytest collects your tests, ${lowercaseFirst(TECHNOLOGY_HINTS['Python']!)}`;
+    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(TECHNOLOGY_HINTS['Python']!)}`;
   } else if (shell !== undefined) {
     hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${GENERAL_COMMAND_HINT}`;
   }
