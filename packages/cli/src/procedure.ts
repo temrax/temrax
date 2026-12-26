@@ -191,4 +191,24 @@ remainder. Have the owner confirm the milestones.
 `,
   ],
   ['A delivery ticks its own package', 'A delivery ticks its package'],
+  // The worktree lies beside the project folder: inside it, a test tool run in the main checkout counts its
+  // tests too, and a verification there stops at the folder. A client that has a place of its own keeps it.
+  [
+    'Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.',
+    `Give one delivery its own branch and worktree beside the project folder:
+\`git worktree add ../<name> -b <branch>\`. Inside it, test tools count its tests and Temrax stops.
+Without write access beside it, use a branch here. Stay in a worktree your client gave you.
+Keep the main checkout clean.`,
+  ],
+  [
+    'from another family than the authors.',
+    'from another family than the authors, its files outside the checkout.',
+  ],
+  // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
+  [
+    ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',
+    '',
+  ],
+  [' Defining\na package may still split it. For a public', '\nFor a public'],
+  ['A delivery ticks its package in the plan.\n', ''],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

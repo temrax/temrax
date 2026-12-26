@@ -79,3 +79,39 @@ test('word 501 crosses the limit even with mixed whitespace', () => {
   assert.ok(withinBudget(boundary));
   assert.equal(withinBudget(boundary + 'extra'), false);
 });
+
+test('a delivery gets its worktree beside the project folder, by a command that the text names', async (t) => {
+  const { root, host } = makeHost(t);
+  assert.equal(await run(['init', '--repository', root], host), EXIT.passed);
+  const read = (name: string) => readFileSync(join(root, name), 'utf8').replace(/\s+/gu, ' ');
+  const ship = read('AGENTS.md').split('## SHIP ')[1]?.split('## ')[0] ?? '';
+  assert.ok(
+    ship.includes(
+      'Give one delivery its own branch and worktree beside the project folder: `git worktree add ../<name> -b <branch>`.',
+    ),
+    ship,
+  );
+  // Why not inside, what a client does that may write only in its folder, and one that has a place of its own.
+  assert.ok(ship.includes('Inside it, test tools count its tests and Temrax stops.'));
+  assert.ok(ship.includes('Without write access beside it, use a branch here.'));
+  assert.ok(ship.includes('Stay in a worktree your client gave you.'));
+  assert.ok(ship.includes('Keep the main checkout clean.'));
+  assert.doesNotMatch(ship, /separate Git worktree/u);
+  // The three files of a review are no part of the change either.
+  assert.ok(
+    ship.includes(
+      'use `temrax review run` with a fresh read-only reviewer from another family than the authors, its files outside the checkout.',
+    ),
+  );
+  for (const name of ['spec', 'define'])
+    for (const folder of ['.claude', '.agents']) {
+      const skill = read(`${folder}/skills/temrax-${name}/SKILL.md`);
+      assert.doesNotMatch(skill, /separate worktree/u, `${folder} ${name}`);
+      assert.ok(
+        skill.includes(
+          'Work in a worktree beside the project folder and on its own branch, as SHIP in `AGENTS.md` says.',
+        ),
+        `${folder} ${name}`,
+      );
+    }
+});
