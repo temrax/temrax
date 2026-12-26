@@ -440,6 +440,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     ['dist/\n', 'mine/_/\n'],
     ['dist/\n', '.venv/\n'],
     ['dist/\n', '\n'],
+    ['dist/\n', '.ruff_cache/\n'],
     // A cache that no file of the project tells of lies there already.
     ['dist/\n', undefined, '.mypy_cache/\n'],
     // Somebody took a line out, or wrote another one in its place.

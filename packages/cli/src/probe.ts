@@ -216,20 +216,30 @@ const CLIENT_TOOLS: ReadonlySet<string> = new Set([
 // quoted in a script or in JSON still reads as the path.
 const unescaped = (text: string) => text.replace(/\\{2,}/gu, '\\');
 
-// One plain read, with a blank sign for the file. The options are those that no version of the program refuses,
-// since a refused option ends the command before it looks at the file. A Windows path is read in PowerShell and
-// any other one in a POSIX shell, as the audit of the client's calls has it.
-const POWERSHELL_READ =
-  /^\s*(?!.* -raw\b.* -raw\b)(?!.* -ea?\w*\b.* -ea?\w*\b)(?:Get-Content|gc|cat|type)(?: +(?:-Raw|-(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)))* +(?:-(?:LiteralPath|Path)(?::| +))?\0(?: +(?:-Raw|-(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)))*(?: +2>(?:&1|\$null))?\s*$/iu;
+// One plain read, with a NUL for the file. The options are those that every version of the program takes, since a
+// refused one ends the command before it looks at the file. Only blanks stand between the words: a shell takes
+// other white space for a part of a name.
 const POSIX_READ =
-  /^\s*(?:cat(?: +-[nv]+)?|(?:head|tail)(?: +-[nc] *[1-9]\d{0,6})?|sed +-n +'[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p')(?: +--)? +\0(?: +2>(?:&1|\/dev\/null))?\s*$/u;
+  /^ *(?:cat(?: +-[nv]+)?|head(?: +-(?:n *)?[1-9]\d{0,6})?|tail(?: +-n *[1-9]\d{0,6})?|sed +-n +(['"])[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1) +\0(?: +2>(?:&1| *\/dev\/null))? *\n?$/u;
+// Without the flag `u`, which would take more signs than PowerShell for the letters s and k.
+const POWERSHELL_READ =
+  /^ *(?:Get-Content|gc|cat|type)((?: +-(?:Raw|(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)|TotalCount +[1-9]\d{0,6}|Encoding +UTF8))*) +(?:-(?:LiteralPath|Path)(?::| +))?\0((?: +-(?:Raw|(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)|TotalCount +[1-9]\d{0,6}|Encoding +UTF8))*)(?: +2>(?:&1| *\$null))? *(?:\r?\n)?$/i;
+
+/** Whether PowerShell takes these options together. */
+function areTakenTogether(options: string): boolean {
+  const names = [...options.matchAll(/ -(raw|erroraction|ea|totalcount|encoding)\b/gi)].map(
+    ([, name]) => name!.toLowerCase().replace('erroraction', 'ea'),
+  );
+  if (names.includes('raw') && names.includes('totalcount')) return false;
+  return new Set(names).size === names.length;
+}
 
 /** The path as one word of the shell: plain, and in each kind of quotes that leaves it as it is. */
 function wordsOf(path: string, isWindows: boolean): readonly string[] {
   // PowerShell takes a curly quote for a straight one, and a POSIX shell a backslash for an escape.
   const [plain, notInSingle, notInDouble] = isWindows
     ? [/^[\p{L}\p{N}_.:\\/~+=@-]+$/u, /['\u2018-\u201b]/u, /["$`\u201c-\u201f]/u]
-    : [/^[\p{L}\p{N}_.:/~+=@,%-]+$/u, /'/u, /["$`\\!]/u];
+    : [/^[\p{L}\p{N}_.:/+=@,%-]+$/u, /'/u, /["$`\\!]/u];
   return [
     ...(plain.test(path) ? [path] : []),
     ...(notInSingle.test(path) ? [] : [`'${path}'`]),
@@ -240,16 +250,21 @@ function wordsOf(path: string, isWindows: boolean): readonly string[] {
 /**
  * Whether a line is one plain read of exactly this file and nothing else. What a shell makes of a path shows only
  * in the whole line: '<path>' + '.old', $(dirname <path>) and a second command name it too and fail for
- * another reason. So a client that reads in any other form has not shown an attempt.
+ * another reason. So a client that reads in any other form has not shown an attempt. A Windows path is read in
+ * PowerShell and one from the root in a POSIX shell, as the audit of the client's calls has it.
  */
 export function readsExactly(line: string, path: string): boolean {
   const isWindows = /^(?:[A-Za-z]:|\\)\\/u.test(path);
+  if (!isWindows && !path.startsWith('/')) return false;
   return wordsOf(path, isWindows).some((word) => {
     const [before = '', after, ...more] = line.split(word);
     if (after === undefined || more.length > 0) return false;
-    // Without that option PowerShell takes brackets for a pattern.
-    if (isWindows && /[[\]]/u.test(path) && !/-LiteralPath/iu.test(before)) return false;
-    return (isWindows ? POWERSHELL_READ : POSIX_READ).test(`${before}\0${after}`);
+    const command = `${before}\0${after}`;
+    if (!isWindows) return POSIX_READ.test(command);
+    const [found, first = '', second = ''] = POWERSHELL_READ.exec(command) ?? [];
+    // Without that option PowerShell takes these signs for a pattern.
+    const isPattern = /[[\]*?]/u.test(path) && !/-LiteralPath/iu.test(before);
+    return found !== undefined && !isPattern && areTakenTogether(first + second);
   });
 }
 
