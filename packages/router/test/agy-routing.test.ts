@@ -428,6 +428,7 @@ test('the probe accounts once and requires each failed read even with the right 
     }
   for (const [why, events] of [
     ['one alone', turns([denied], [])],
+    ['the one outside alone', turns([outside], [])],
     ['the denied one not tried', turns([outside], [temp])],
     ['the one outside not tried', turns([denied, temp], [])],
     ['the temporary one not tried', turns([denied, outside], [])],
@@ -457,6 +458,7 @@ test('the probe accounts once and requires each failed read even with the right 
     ),
     ['a call without an end', turns([denied, outside], [tool(targets.temp, 'ACTIVE')])],
     ['two silent ends in one turn', turns([denied, outside, temp], [])],
+    ['the same for the first two', turns([tool(targets.denied), outside], [temp])],
     ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
     [
       'another action refused',

@@ -163,7 +163,8 @@ export function toolFolders(
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
   // What stands there now may hide a folder already.
-  const listing = rules === undefined ? BESIDE : BESIDE.slice(0, -1);
+  const listing =
+    rules === undefined ? BESIDE : BESIDE.filter((option) => !option.startsWith('--exclude'));
   const lineAt = gitDir === undefined ? new Map() : foldersOf(host, root, paths, read, listing);
   if (lineAt.size === 0) return { lines: [], open: [] };
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
@@ -276,33 +277,22 @@ export function ignoreChange(
   return { name: GITIGNORE, file, previous, stat, write, whole: false };
 }
 
-/**
- * Whether everything that is new in the `.gitignore` in the root is a line that setup adds to the committed one here.
- * Then it is a file of the setup. With a change of somebody else in it, it stays theirs to commit.
- */
-export function hasOnlyToolLines(
+/** The lines of the `.gitignore` in the root that the committed one lacks and that setup adds to that one here. */
+export function newToolLines(
   host: Host,
   root: string,
   paths: readonly string[],
   read: Read,
-): boolean {
+): readonly string[] {
   const file = join(root, GITIGNORE);
-  // Setup writes no other file than such a one.
-  if (!isFile(file) || lstatSync(file).nlink !== 1) return false;
-  const linesOf = (text: string) =>
-    text === '' ? [] : text.replace(/\r?\n$/u, '').split(/\r?\n/u);
-  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]);
-  // Git could not show the committed one.
-  if (rules === null && paths.includes(GITIGNORE)) return false;
-  const text = readFileSync(file, 'utf8');
-  // Two texts that are no UTF-8 can differ and read the same.
-  if (/[\0\ufffd]/u.test(text)) return false;
-  const [committed, now] = [linesOf(rules ?? ''), linesOf(text)];
-  const added = now.slice(committed.length);
-  if (added.length === 0 || new Set(added).size < added.length) return false;
-  if (committed.some((line, at) => line !== now[at])) return false;
-  const { lines } = toolFolders(host, root, paths, read, rules ?? '');
-  return added.every((line) => lines.includes(line));
+  if (!isFile(file)) return [];
+  const linesOf = (text: string) => text.split(/\r?\n/u);
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '';
+  const committed = linesOf(rules);
+  const added = linesOf(readFileSync(file, 'utf8')).filter((line) => !committed.includes(line));
+  if (added.length === 0) return [];
+  const { lines } = toolFolders(host, root, paths, read, rules);
+  return lines.filter((line) => added.includes(line));
 }
 
 /** What setup says about them. `reason` is there when it has not written the lines. */

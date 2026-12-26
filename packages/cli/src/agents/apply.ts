@@ -1,11 +1,11 @@
 // `temrax agents apply`: writes one of three setups into `temrax.config.json` in the working folder.
-// It uses no Git, writes only what the reader of Temrax accepts, and only when every named writer
+// It changes nothing in Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { ConfigRefusal, resolveConfig, reviewSettings } from '@temrax/core/config';
+import { ConfigRefusal, fromVersion8, resolveConfig, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { bundledCatalog, priceEntry } from '@temrax/pricing';
@@ -17,19 +17,22 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
-import { setupFilesIn } from '../init.ts';
+import { CLAUDE_SETTINGS, foreignChangesIn, setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
-import type { AgentMatrix, Author } from './matrix.ts';
+import type { AgentEntry, AgentMatrix, Author } from './matrix.ts';
 import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
 import {
   applyTemplate,
   exceedsSetups,
   OWN_FILE,
+  qaRoleOf,
   reviewRoleOf,
+  sameUnit,
+  secondRolesOf,
   SETUPS,
   writersIn,
 } from './template.ts';
@@ -58,14 +61,15 @@ const APPLY_OPTIONS = {
  * What `temrax init` left here: what Git takes, and what it ignores. File by file, because a folder
  * can hold what somebody else put there.
  */
-function setupFilesFor(
+async function setupFilesFor(
   root: string,
   git: string,
   host: Host,
-  paths: readonly string[],
+  files: Awaited<ReturnType<typeof projectFiles>>,
   commands: readonly TestCommandConfig[],
+  own: Parameters<typeof foreignChangesIn>[5],
 ) {
-  const present = setupFilesIn(host, root, paths, commands);
+  const present = setupFilesIn(host, root, files.paths, commands);
   // Git stops at a path that it ignores and adds nothing then.
   const { stdout } = spawnSync(git, ['check-ignore', '-z', '--stdin'], {
     ...{ cwd: root, windowsHide: true, encoding: 'utf8' },
@@ -76,7 +80,15 @@ function setupFilesFor(
   const kept = present.filter((path) => !named.has(path));
   // No command holds a name that a shell or Git would read in another way.
   const unsafe = kept.filter((path) => shellWord(path) === null);
-  return { taken: kept.filter((path) => !unsafe.includes(path)), ignored, unsafe };
+  // What somebody else has changed since the setup is theirs to commit.
+  const safe = kept.filter((path) => !unsafe.includes(path));
+  // Settings that setup cannot read are no file of it, unless somebody broke them since.
+  const settings = existsSync(join(root, CLAUDE_SETTINGS)) && !present.includes(CLAUDE_SETTINGS);
+  const looked = settings ? [...safe, CLAUDE_SETTINGS] : safe;
+  const foreign = await foreignChangesIn(host, root, files, looked, commands, own);
+  // The commands are there for the configuration, so it goes along with a word about the change.
+  const taken = safe.filter((path) => path === OWN_FILE || !foreign.includes(path));
+  return { taken, ignored, unsafe, foreign };
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -139,6 +151,8 @@ function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] 
   const takes = 'repository, or paths in the project separated by commas and without wildcards';
   const items = listOf(options, '--scope', takes);
   if (items?.length === 1 && items[0] === 'repository') return 'repository';
+  // The whole project and a part of it. A folder of that name is `./repository`.
+  if (items?.includes('repository')) throw invalid('--scope', takes);
   return items?.map((item) => {
     const path = item.replaceAll('\\', '/').replace(/^\.\//u, '');
     const segments = path.replace(/\/$/u, '').split('/');
@@ -168,8 +182,17 @@ function choiceOf(
     'review-and-qa': [],
   }[setup].find((name) => options.value(name) !== undefined);
   if (foreign) throw new CliRefusal('invalid_option', `--setup ${setup} takes no ${foreign}`);
-  if (setup === 'verify') return { setup, writers: [] };
-  if (reviewSettings(config).familyMode === 'single-family' && !options.value('--reviewers'))
+  const isOn = reviewSettings(config).required.length > 0;
+  const isOneFamily = reviewSettings(config).familyMode === 'single-family';
+  if (setup === 'verify') {
+    if (isOn && isOneFamily)
+      throw new CliRefusal(
+        'agents_unsupported',
+        'This project reviews within one family (review.familyMode). No setup covers that, so turn the review off by hand. Nothing was written.',
+      );
+    return { setup, writers: [] };
+  }
+  if (isOneFamily && !options.value('--reviewers'))
     throw new CliRefusal(
       'agents_unsupported',
       'This project reviews within one family (review.familyMode). A setup would end that, so name reviewers of another family with --reviewers, or change the file by hand. Nothing was written.',
@@ -178,8 +201,12 @@ function choiceOf(
     options.value('--pay') === undefined
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
-  const isOn = reviewSettings(config).required.length > 0;
   const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
+  if (payment === 'api' && file.router?.maxBudgetUsd === 0)
+    throw new CliRefusal(
+      'budget_exceeded',
+      'The budget of a job is 0 USD. Set router.maxBudgetUsd to what one job over an API key may cost, for example 10. Nothing was written.',
+    );
   const given = options.value('--qa');
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
   if (plan && plan.provider !== 'anthropic')
@@ -227,6 +254,8 @@ export interface Plan {
   readonly isAuthor: (author: Author, agent: string) => boolean;
   /** The option that names a reviewer. */
   readonly option: string;
+  /** The models that the call names for the list in which this one stands. */
+  readonly named: (entry: AgentEntry) => readonly Unit[];
   /** The chosen paths of the review. */
   readonly scope?: RequiredReview['paths'] | undefined;
   /** What to say about it beside the notices of every change. */
@@ -234,7 +263,11 @@ export interface Plan {
 }
 
 /** Every author has a reviewer of another family that can start, and nothing else stops the setup. */
-function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }: Plan) {
+function checkSetup(
+  { agents, pairings, hints }: AgentMatrix,
+  { next, isAuthor, option, named }: Plan,
+  before: AgentMatrix,
+) {
   // Without a review nothing has to start. What an agent by hand lacks was so before.
   if ((next.review?.required?.length ?? 0) === 0) return;
   const role = reviewRoleOf(next);
@@ -253,7 +286,25 @@ function checkSetup({ pairings, hints }: AgentMatrix, { next, isAuthor, option }
         ? `${fault.cause} ${fault.next} Nothing was written.`
         : `No reviewer of another family for work written by ${authorLabel(unserved.author)}. ${unserved.chosenBy !== null && option !== '--by' ? 'Its reviewers stand in review.writtenBy: change them with temrax agents review.' : `Add one with ${unserved.agent === role ? option : '--second'}.`} Nothing was written.`,
     );
-  const stop = hints.find(({ level }) => level === 'blocking');
+  // One further back in a list never starts either, and its vendor would get project data for nothing. So neither
+  // this call puts such a one into a list, nor does it make one of a list useless. What was so before stays.
+  const active = [
+    role,
+    ...secondRolesOf(next),
+    ...(next.qa?.required.length ? [qaRoleOf(next)] : []),
+  ];
+  const placeOf = ({ agent, writtenBy, id, refusal }: AgentEntry) =>
+    JSON.stringify([agent, writtenBy, id, refusal]);
+  const known = new Set(before.agents.map(placeOf));
+  const refused = agents.find(
+    (entry) =>
+      entry.refusal !== null &&
+      ((active.includes(entry.agent) && !known.has(placeOf(entry))) ||
+        named(entry).some((unit) => sameUnit(unit, entry))),
+  );
+  const stop =
+    hints.find(({ level }) => level === 'blocking') ??
+    (refused && hints.find(({ code }) => code === refused.refusal));
   if (stop)
     throw new CliRefusal(
       stop.code ?? 'config_refused',
@@ -276,9 +327,20 @@ function lostScope(old: Scope, now: Scope): string | null {
 type Scope = RequiredReview['paths'] | null;
 
 function scopeNotices(before: State, after: State, unknown: readonly string[]): Notice[] {
-  const scopeIn = ({ matrix }: State, wanted: 'review' | 'qa') =>
-    matrix.agents.find(({ duty, required }) => duty === wanted && required !== null)?.required ??
-    null;
+  // As the file asks for it, also while no agent is there for it.
+  const scopeIn = ({ config }: State, wanted: 'review' | 'qa'): Scope => {
+    const required =
+      wanted === 'review'
+        ? reviewSettings(config).required
+        : fromVersion8(config)
+          ? (config.qa?.required ?? [])
+          : [];
+    if (required.length === 0) return null;
+    // A file or a folder can have this name, too, and then it stands in a list.
+    return required.some(({ paths }) => paths === 'repository')
+      ? 'repository'
+      : required.flatMap(({ paths }) => paths);
+  };
   const parts = [
     ['review', 'Review turns off'],
     ['qa', 'The QA plan turns off'],
@@ -440,7 +502,7 @@ export async function changeAgents(
   const computer = readComputer(host, configuredKeyNames(nextConfig));
   const before = { config, matrix: describeAgents(config, computer) };
   const after = { config: nextConfig, matrix: describeAgents(nextConfig, computer) };
-  checkSetup(after.matrix, plan);
+  checkSetup(after.matrix, plan, before.matrix);
   const { scope } = plan;
   const unknown =
     scope === undefined || scope === 'repository'
@@ -451,9 +513,24 @@ export async function changeAgents(
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const committed = isFirst ? (await projectFiles(host, root)).paths : [];
-  const setup = isFirst ? setupFilesFor(root, git, host, committed, commands) : null;
+  const files = await projectFiles(host, root);
+  /** What this command makes of another version of the file, or `null` when it refuses that one. */
+  const edit = (version: string) => {
+    try {
+      const other = JSON.parse(version) as ConfigFile;
+      const { next } = planFor(other, accepted(version, ''), root);
+      return changesOf(other, next).length === 0 ? version : editJson(version, { ...next });
+    } catch (error) {
+      if (error instanceof CliRefusal || error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+  const own = { edited, edit };
+  const setup = isFirst ? await setupFilesFor(root, git, host, files, commands, own) : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
+  const changed =
+    setup?.foreign ?? (await foreignChangesIn(host, root, files, [OWN_FILE], commands, own));
+  const foreign = changed.filter((path) => path !== OWN_FILE);
   const branch = await freeBranch(root, git);
 
   if (changes.length > 0) replaceFile(root, text, edited);
@@ -468,6 +545,22 @@ export async function changeAgents(
               {
                 check: false,
                 text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+              },
+            ]
+          : []),
+        ...(foreign.length < changed.length
+          ? [
+              {
+                check: false,
+                text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself, or another version of it is staged. The commands below commit the whole file as it is in the folder, so look at it first.`,
+              },
+            ]
+          : []),
+        ...(foreign.length > 0
+          ? [
+              {
+                check: true,
+                text: `A change that is not from temrax init is in ${foreign.join(', ')}, so the commands below leave that out. Look at it and commit it as well: the setup needs these files.`,
               },
             ]
           : []),
@@ -507,11 +600,25 @@ export async function applyAgents(argv: readonly string[], host: Host): Promise<
         'This file asks for more than one review or QA agent. No setup covers that, so change it by hand.',
       );
     const choice = choiceOf(options, file, config, root);
+    const plans = choice.setup === 'review-and-qa' || (file.qa?.required.length ?? 0) > 0;
+    if (choice.setup !== 'verify' && plans && reviewRoleOf(file) === qaRoleOf(file))
+      throw new CliRefusal(
+        'agents_unsupported',
+        `The agent ${reviewRoleOf(file)} would review and write the QA plans. Give one of the two another name by hand. Nothing was written.`,
+      );
     return {
       next: applyTemplate(file, choice),
       isAuthor: ({ family }, agent) =>
         agent === reviewRoleOf(file) && choice.writers.includes(family),
       option: '--reviewers',
+      named: ({ agent, writtenBy }) =>
+        writtenBy !== null
+          ? []
+          : agent === reviewRoleOf(file)
+            ? (choice.reviewers ?? [])
+            : agent === qaRoleOf(file) && choice.qa
+              ? [choice.qa]
+              : [],
       scope: choice.scope,
     };
   });

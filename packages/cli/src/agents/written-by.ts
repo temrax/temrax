@@ -69,7 +69,8 @@ function worksOf(works: readonly (readonly string[])[], file: ConfigFile, config
       second: second === undefined ? null : unitsOf(second, '--second', author),
     };
   });
-  const names = rows.map(({ family, model }) => model ?? family);
+  // A model can have the name of a family.
+  const names = rows.map(({ family, model }) => JSON.stringify([family, model]));
   if (new Set(names).size < names.length) throw invalid(WORK, 'each author once');
   return rows;
 }
@@ -172,13 +173,18 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
       );
       throw new CliRefusal(
         'role_unassigned',
-        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}. Nothing was written.`,
+        `No model reviews changes here yet. Turn that on first: temrax agents apply --setup ${(file.qa?.required.length ?? 0) > 0 ? 'review-and-qa' : 'review'} --writers ${writers.join(',') || '<names>'}${file.review?.familyMode === 'single-family' ? ' --reviewers <model>:<effort>' : ''}. Nothing was written.`,
       );
     }
     if (length > 1)
       throw new CliRefusal(
         'agents_unsupported',
         'This file asks for more than one review agent, so name the reviewers by hand in review.writtenBy.',
+      );
+    if (reviewRoleOf(file) === secondRoleOf(file) && rows.some(({ second }) => second))
+      throw new CliRefusal(
+        'agents_unsupported',
+        `The first review has the name ${secondRoleOf(file)} here, which a second one would need. Name the second one in review.second.role first. Nothing was written.`,
       );
     const rowOf = ({ family, model }: Author) =>
       rows.find((row) => row.family === family && row.model === model);
@@ -192,6 +198,16 @@ export async function reviewAgents(argv: readonly string[], host: Host): Promise
           : agent === secondRoleOf(file) && !!row?.second;
       },
       option: '--by',
+      named: ({ agent, writtenBy }) => {
+        const row = writtenBy === null ? undefined : rowOf({ ...writtenBy, named: false });
+        return (
+          (agent === reviewRoleOf(file)
+            ? row?.by
+            : agent === secondRoleOf(file)
+              ? row?.second
+              : null) ?? []
+        );
+      },
       notices: ({ pairings }) => [
         ...rows.flatMap((row) => unknownModel(row, config)),
         ...noticesOf(file, rowOf, pairings),

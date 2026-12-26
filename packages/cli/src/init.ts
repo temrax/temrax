@@ -4,6 +4,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readlinkSync,
@@ -15,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -30,13 +32,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
-import {
-  GITIGNORE,
-  hasOnlyToolLines,
-  ignoreChange,
-  toolFolders,
-  toolNotes,
-} from './tool-folders.ts';
+import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -280,7 +276,8 @@ function prepareConfiguration(
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
-const CLAUDE_SETTINGS = '.claude/settings.json';
+const CONFIGURATION = 'temrax.config.json';
+export const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
 const MAXIMUM_REFUSALS = 3;
@@ -493,7 +490,7 @@ export function setupFilesIn(
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
-    ...(hasOnlyToolLines(host, root, paths, textIn(root)) ? [GITIGNORE] : []),
+    ...(newToolLines(host, root, paths, textIn(root)).length === 0 ? [] : [GITIGNORE]),
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
@@ -501,6 +498,165 @@ export function setupFilesIn(
     (name) => isThere(name) && (name !== CLAUDE_SETTINGS || prepareSettings(root) !== null),
   );
 }
+
+/**
+ * Those of `names` with a change that setup did not make, by what Git would commit. A file is none of them only when the
+ * working copy is the committed version or exactly what setup makes of it, and nothing else is staged. Setup itself
+ * does the work, in a folder of its own. Where it cannot, the file is one of them. The configuration is judged as the
+ * calling command leaves it: `edited`, which has to be what `edit` makes of the version of setup or of the last commit.
+ */
+export async function foreignChangesIn(
+  host: Host,
+  root: string,
+  files: Parameters<typeof detectProjectStyle>[2],
+  names: readonly string[],
+  commands: readonly TestCommandConfig[],
+  { edited, edit }: { readonly edited: string; readonly edit: (text: string) => string | null },
+): Promise<readonly string[]> {
+  const own = names.includes(CONFIGURATION) ? await ownSettings(host, root) : null;
+  const { eol, licenceHeader } = detectProjectStyle(host, root, files);
+  const { agents, imports } = instructionsIn(host, root, installedClients(host));
+  const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  // The project has a folder of its own there, since a file of it can have any name.
+  const trial = join(work, 'project');
+  mkdirSync(trial);
+  const git = (...args: string[]) => runGit(host, root, args);
+  const toolLines = newToolLines(host, root, files.paths, textIn(root)).toSorted();
+  const makes = new Map<string, () => PreparedChange | string | null>([
+    [CONFIGURATION, () => own && prepareConfiguration(trial, own.settings, own.stack, eol)],
+    [agents, () => prepareProcedure(trial, agents, eol, licenceHeader)],
+    [CLAUDE_SETTINGS, () => prepareSettings(trial, eol)],
+    [GITIGNORE, () => ignoreChange(trial, toolLines, eol, false)],
+    ...imports.map(
+      ({ name, text }) =>
+        [name, () => prepare(trial, name, text, true, eol, licenceHeader)] as const,
+    ),
+    ...[
+      ...skillsIn(host, root).files.map(({ target, text }) => ({ name: target, text })),
+      ...cmakeScripts(commands),
+      ...nextestProfiles(commands, []),
+    ].flatMap(({ name, text }) =>
+      name === null ? [] : [[name, () => prepare(trial, name, text, false, eol)] as const],
+    ),
+  ]);
+  /** Each file by its name with `<mode> <what Git stores>`, once more for every version that waits to be joined. */
+  const entriesOf = (list: string | null) =>
+    (list ?? '').split('\0').flatMap((entry) => {
+      const [, mode, id, name] =
+        /^(\d+) (?:\w+ )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]+)$/u.exec(entry) ?? [];
+      return name === undefined ? [] : [{ name, mode: mode!, id: id! }];
+    });
+  // A folder above a file can be a file in the last commit or in the index, and a file a folder.
+  const above = [...new Set(names.flatMap((name) => foldersAbove(name)))];
+  const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names, ...above));
+  const isLoose = git('config', '--type=bool', 'core.ignoreCase')?.trim() === 'true';
+  const staged = entriesOf(
+    git(
+      ...(isLoose ? ['--icase-pathspecs'] : []),
+      'ls-files',
+      '--stage',
+      '-z',
+      '--',
+      ...names,
+      ...above,
+    ),
+  );
+  const isNamed = (entry: { name: string }, name: string) =>
+    isLoose ? entry.name.toLowerCase() === name.toLowerCase() : entry.name === name;
+  const regular = names.filter((name) =>
+    lstatSync(join(root, name), { throwIfNoEntry: false })?.isFile(),
+  );
+  // The same as `git add` would store, with the line ends that it sets.
+  const stored =
+    regular.length === 0 ? [] : (git('hash-object', '--', ...regular) ?? '').split('\n');
+  const prefix = git('rev-parse', '--show-prefix')?.trim() ?? '';
+  const hasModes =
+    host.platform !== 'win32' && git('config', '--type=bool', 'core.fileMode')?.trim() !== 'false';
+  const storedAs = (name: string, file: string) =>
+    git('hash-object', `--path=${name}`, '--', file)?.trim() ?? null;
+  /** Lets setup work on the committed version, and gives the file, or `null` where setup stops. */
+  const madeOf = (name: string, isCommitted: boolean) => {
+    const file = join(trial, name);
+    if (isCommitted) {
+      const text = git('cat-file', '--filters', `HEAD:${prefix}${name}`);
+      if (text === null) return null;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+      // A committed configuration belongs to the project. Setup never changes it.
+      if (name === CONFIGURATION) return file;
+    }
+    try {
+      const change = makes.get(name)?.() ?? null;
+      if (change === null || typeof change === 'string') return null;
+      if (change.write) writeChange(change);
+      return file;
+    } catch (error) {
+      if (error instanceof CliRefusal) return null;
+      throw error;
+    }
+  };
+  /** Whether Git stores the same for two files under this name. */
+  const isSame = (name: string, one: string, other: string) =>
+    readFileSync(one).equals(readFileSync(other)) || storedAs(name, one) === storedAs(name, other);
+  const isForeign = (name: string) => {
+    const now = stored[regular.indexOf(name)];
+    if (!now) return true;
+    const isAbove = (entry: { name: string }) => foldersAbove(name).includes(entry.name);
+    if (committed.some((entry) => isAbove(entry) && entry.mode !== '040000')) return true;
+    if (staged.some((entry) => isAbove(entry) || entry.name.startsWith(`${name}/`))) return true;
+    const old = committed.find((entry) => entry.name === name);
+    const waiting = staged.filter((entry) => isNamed(entry, name));
+    // The same file under a name in other letters.
+    if (waiting.some((entry) => entry.name !== name)) return true;
+    const mode = old?.mode ?? '100644';
+    const inWork = hasModes
+      ? lstatSync(join(root, name)).mode & 0o100
+        ? '100755'
+        : '100644'
+      : mode;
+    // `git add` would replace another version that somebody staged, or bring back a file taken out of the index.
+    if (waiting.length > 1 || (old && waiting.length === 0)) return true;
+    if ([inWork, waiting[0]?.mode ?? mode].some((other) => other !== mode)) return true;
+    if (name !== CONFIGURATION) {
+      if (waiting.some(({ id }) => id !== old?.id && id !== now)) return true;
+      if (now === old?.id) return false;
+      const made = madeOf(name, old !== undefined);
+      return made === null || !isSame(name, join(root, name), made);
+    }
+    const made = madeOf(name, old !== undefined);
+    const text = made === null ? null : edit(readFileSync(made, 'utf8'));
+    if (made === null || text === null) return true;
+    const [left, right] = [join(work, 'edited'), join(work, 'expected')];
+    writeFileSync(left, edited);
+    writeFileSync(right, text);
+    // The command writes the file anew, so `git add` replaces what is staged, the version in the folder included.
+    const known = [old?.id, storedAs(name, made), storedAs(name, left)];
+    if (waiting.some(({ id }) => !known.includes(id))) return true;
+    return !isSame(name, left, right);
+  };
+  try {
+    return names.filter(isForeign);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** The configuration that setup writes here without options, or `null` where it stops. */
+async function ownSettings(host: Host, root: string) {
+  try {
+    return await stackSettings(host, root, parseOptions([], COMMAND_OPTIONS), true);
+  } catch (error) {
+    if (error instanceof CliRefusal) return null;
+    throw error;
+  }
+}
+
+/** `a` and `a/b` for `a/b/c`. */
+const foldersAbove = (name: string) =>
+  name
+    .split('/')
+    .slice(0, -1)
+    .map((_, at, parts) => parts.slice(0, at + 1).join('/'));
 
 function stackOf(root: string) {
   const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
@@ -604,7 +760,13 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
  */
-async function stackSettings(host: Host, root: string, options: ParsedOptions) {
+async function stackSettings(
+  host: Host,
+  root: string,
+  options: ParsedOptions,
+  /** As if no configuration were there. */
+  isFresh = false,
+) {
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -633,11 +795,12 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
 
   const named = namedCommands(options, files);
   if (named) return { ...withCommands(named), files };
-  const kept = ownCommands(root);
+  const kept = isFresh ? null : ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
   const { setup, notCovered, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
+    !isFresh &&
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     lines(readFileSync(file, 'utf8')) === lines(standard.settings);
