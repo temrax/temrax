@@ -61,6 +61,12 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     [
       'red_evidence',
       [],
+      [command([]), command(['adds'])],
+      /^A test failed; its name stands under "failed"\. Nothing was merged\./u,
+    ],
+    [
+      'red_evidence',
+      [],
       [command([]), command(['adds'], '/state/output')],
       /its name stands under "failed", and the file under "output"/u,
     ],

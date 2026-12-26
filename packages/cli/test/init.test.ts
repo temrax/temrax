@@ -428,8 +428,7 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     remote.name = 'my main';
     await refuse('branch_unsupported');
     assert.equal(service.calls.length, 5);
-    remote.name = 'master';
-    local('branch', '-m', 'master');
+    remote.name = 'main';
     launch = true;
     // The launcher is now available. The existing root alone must prevent setup.
     const intact = share(workRoot);
@@ -449,6 +448,12 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
+    // A matching non-main default branch also passes flag-free setup.
+    remote.name = 'master';
+    local('branch', '-m', 'master');
+    assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
+    assert.equal(JSON.parse(lines.at(-1)!).hostChecked, true);
+    assert.equal(launches, 3);
     // Every question went to the checkout's own repository and wrote nothing.
     const [owner, name] = NAME.split('/');
     const expected = [
@@ -466,7 +471,7 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
     ];
     assert.deepEqual(
       service.calls.map((call) => call.args),
-      Array.from({ length: 7 }, () => expected),
+      Array.from({ length: 8 }, () => expected),
     );
   } finally {
     fs.realpathSync = original;
