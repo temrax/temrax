@@ -111,6 +111,17 @@ test('a plan that cannot run says why before anything starts', async (t) => {
   );
 });
 
+test('a tool on the shell PATH can be missing from a background check', async (t) => {
+  const world = commandWorld(t, GREEN, configuration([command()]));
+  const { line } = await world.verify({ PATH: world.root });
+  assert.equal(line.reason, 'tool_missing', JSON.stringify(line));
+  assert.equal(line.detail.tool, 'node');
+  assert.match(line.detail.hint, /"node".*PATH.*shell.*same PATH/u);
+  assert.doesNotMatch(line.detail.hint, /^Install/u);
+  const restored = await world.verify();
+  assert.equal(restored.line.verdict, 'passed', JSON.stringify(restored.line));
+});
+
 test('a program from the checkout or from installed packages is never the tool', async (t) => {
   const files = { ...GREEN, 'bin/build': '#!/bin/sh\n', 'bin/build.cmd': '@exit 0\r\n' };
   const world = commandWorld(t, files, configuration([command({ tool: 'build' })]));

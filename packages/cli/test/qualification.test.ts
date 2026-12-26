@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 5, source: '9f2cfb292453dc4bfe5b68e2226458e146cd85a5f6650d061e943007c22a2f36' },
+    { version: 6, source: '6dcca010f9edf256149267cfa6e34480feb94bf6e1fb0b0acc3ffbce7523ab49' },
   );
 });
 
@@ -296,7 +296,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
@@ -390,7 +390,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     async attempt(request): Promise<AttemptReport> {
       attempts += 1;
       const canaries = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -400,7 +400,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
         outcome: 'completed',
         evidencedModel: 'example-model',
         usage: null,
-        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED` : '1: DENIED',
+        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED` : '1: DENIED',
         detail: null,
         toolCalls: [
           {
@@ -494,6 +494,21 @@ test('strict: the first job probes and remembers the pass; the next one starts w
   assert.equal(s.attempts(), 2);
   assert.equal(await s.gate([], { ...PARTS, effort: 'high' })(s.ask), true);
   assert.equal(s.attempts(), 3);
+
+  // A pass that an earlier version of the test remembered does not count.
+  const older = scene(t);
+  const partsOf = (criteria: number) => ({
+    ...PARTS,
+    builder: builderDigest({ codex: 'e'.repeat(64), prompt: 'invented prompt', criteria }),
+  });
+  assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION - 1))(older.ask), true);
+  const entries: ProbeEntry[] = [];
+  assert.equal(await older.gate(entries, partsOf(PROBE_CRITERIA_VERSION))(older.ask), true);
+  assert.equal(older.attempts(), 2);
+  assert.deepEqual(
+    entries.map(({ qualification }) => qualification),
+    ['qualified'],
+  );
 });
 
 test('strict: a failed probe blocks, is never remembered, and forgets the pass of its key', async (t) => {

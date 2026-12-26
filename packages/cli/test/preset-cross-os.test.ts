@@ -54,6 +54,7 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
   ]);
   assert.deepEqual(net48Notes, [
     'Configured .NET target framework "net48" requires Windows to run tests.',
+    'In each new worktree and after package changes, run `dotnet restore ./Tests.csproj` before testing.',
   ]);
 
   const combinedNotes = dotnetSetupNotes([
@@ -81,9 +82,12 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
   ]);
   assert.deepEqual(combinedNotes, [
     'Configured .NET target frameworks (net472, net8.0-windows7.0) require Windows to run tests.',
+    'In each new worktree and after package changes, run `dotnet restore ./A.csproj` before testing.',
+    'In each new worktree and after package changes, run `dotnet restore ./B.csproj` before testing.',
+    'In each new worktree and after package changes, run `dotnet restore ./C.csproj` before testing.',
   ]);
 
-  // Valid cross-OS twin: net8.0 / net10.0 emit no Windows-only note.
+  // Valid cross-OS twin: net8.0 / net10.0 emit no Windows-only note (only the --no-restore note).
   assert.deepEqual(
     dotnetSetupNotes([
       {
@@ -94,7 +98,9 @@ test('dotnetSetupNotes warns on net462..net481 Windows-only targets and stays si
         reports: [{ files: '{reports}/dotnet-1.trx' }],
       },
     ]),
-    [],
+    [
+      'In each new worktree and after package changes, run `dotnet restore ./Cross.csproj` before testing.',
+    ],
   );
 
   // Full preset -> note pipeline with simulated Windows host works identically on every OS.

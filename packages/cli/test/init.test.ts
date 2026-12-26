@@ -431,7 +431,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(launches, 2);
     assertEmptyWorkRoot(workRoot);
     assert.equal(answer.stack, 'node');
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
@@ -457,6 +457,7 @@ for (const [index, digest] of [
   'fc53450893235a8b949d923dd34beaeb629bb61d58035f40328b2c8ea5ddc644',
   'f6a7281aedd24923c56758d9c060bd3e4fcb17c1ad5ad4af3f22a49b0c5555c3',
   '0cb0d03abe4287e039a9f9172f24fd26c7bb4f71eb2036a80b157a3437b60501',
+  '06d66917789eafc9c42e751b552e687be01fb8b1308a4576c9ed90913198f72a',
 ].entries()) {
   test(
     'setup renews untouched previous layout ' +
@@ -784,7 +785,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
     writeFileSync(join(dir, 'wip.txt'), 'draft\n');
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(new Set(answer.changed).size, answer.changed.length);
     assert.match(
       answer.note,
