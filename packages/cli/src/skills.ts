@@ -145,10 +145,11 @@ Read its entry, its milestone, "For every milestone", the decisions and the sour
 names, then the code. The plan says what is owed, the code says what exists. If the code shows two
 results that can be used separately, replace the entry with \`M2.1a\` and \`M2.1b\`, correct "Needs"
 and "Order", and go on with the first. A split needs no new order. Open the draft pull request;
-with a plan, the package ID stands first in the title. Write the user, the result and the check
-into the draft. For a public contract or a protective function, write the observable acceptance
-before building: the refusal with its reason and the nearest valid case. If the change touches a
-\`qa.required\` path, run \`temrax qa\`. Each time the draft is open or changed, run
+with a plan, the package ID stands first in the title. Where GitHub refuses a draft, as in a
+private repository of a Free or Pro account, open it as a ready one and go on in the same way.
+Write the user, the result and the check into the draft. For a public contract or a protective
+function, write the observable acceptance before building: the refusal with its reason and the
+nearest valid case. If the change touches a \`qa.required\` path, run \`temrax qa\`. Each time the draft is open or changed, run
 \`temrax observe session --role architect --pull-request <number>\` with its number, so that this
 work counts for it, and go on whatever it answers. Show the draft and stop.
 

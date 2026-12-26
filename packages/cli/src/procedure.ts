@@ -162,7 +162,8 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ],
   [
     'Open a draft pull request with the package ID first in the title.',
-    'Open a draft PR from an empty commit, package ID first.',
+    // GitHub has no drafts in a private repository of a Free or Pro account.
+    'Open a PR, draft where available, from an empty commit, package ID first.',
   ],
   [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
   ['the matching valid case', 'its valid counterpart'],
