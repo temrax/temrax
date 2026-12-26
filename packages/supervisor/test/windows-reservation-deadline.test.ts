@@ -222,3 +222,83 @@ test(
     assert.equal(existsSync(marker), false);
   },
 );
+
+test(
+  'Windows start counts time elapsed before publishVersion (such as birth/provisioning) against timeoutMs',
+  onWindows,
+  async (t) => {
+    // Advance host.now() by 200 ms after the entry read (simulating 200 ms spent in provision/birth
+    // before publishVersion starts), then +100 ms per pause.
+    const withPreRenameCost = (refusals: readonly string[], preRenameMs: number) => {
+      const base = plantedHost(refusals);
+      let reads = 0;
+      const host: typeof base.host = {
+        ...base.host,
+        now: () => {
+          reads += 1;
+          return (reads === 1 ? 0 : preRenameMs) + base.host.now();
+        },
+      };
+      return { host, seen: base.seen };
+    };
+
+    // 200 ms before rename + 18 or 19 EBUSY pauses at timeoutMs=2000 -> held at 2,000 ms (18 pauses),
+    // never spawning the keeper.
+    for (const refusals of [18, 19]) {
+      const { folder, references, generations } = windowsWorld(t);
+      const marker = join(folder, 'late.txt');
+      const { host, seen } = withPreRenameCost(repeat(refusals), 200);
+      await assert.rejects(
+        start(
+          folder,
+          {
+            executable: process.execPath,
+            cwd: folder,
+            args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+            timeoutMs: 2000,
+          },
+          randomUUID(),
+          host,
+        ),
+        (error: unknown) =>
+          error instanceof HelperFailure &&
+          error.record.outcome === 'helper_start_failed' &&
+          error.record.cause.call === 'reserve' &&
+          error.record.cause.detail?.startsWith(RESERVATION_HELD + ':') === true,
+      );
+      assert.equal(seen.renames, 18, `${refusals} refusals`);
+      assert.equal(host.now(), 2000, `${refusals} refusals`);
+      assert.deepEqual(generations(), [], `${refusals} refusals`);
+      assert.deepEqual(references(), [], `${refusals} refusals`);
+      assert.equal(existsSync(marker), false, `${refusals} refusals`);
+    }
+
+    // 200 ms before rename + 17 EBUSY pauses -> 1,900 ms elapsed, 100 ms left for keeper:
+    // a 1,500 ms workload must be terminated before writing done.txt.
+    {
+      const { folder, ended } = windowsWorld(t);
+      const done = join(folder, 'done.txt');
+      const { host, seen } = withPreRenameCost(repeat(17), 200);
+      const ticket = await start(
+        folder,
+        {
+          executable: process.execPath,
+          cwd: folder,
+          args: [
+            '-e',
+            `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 1500)`,
+          ],
+          timeoutMs: 2000,
+        },
+        randomUUID(),
+        host,
+      );
+      assert.equal(seen.renames, 18);
+      assert.equal(host.now(), 1900);
+      const state = await ended(ticket);
+      assert.equal(state.state, 'confirmed-end');
+      assert.equal(existsSync(done), false);
+      if (state.state === 'confirmed-end') assert.notEqual(state.exitCode, 0);
+    }
+  },
+);

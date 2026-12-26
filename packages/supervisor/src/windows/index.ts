@@ -404,7 +404,7 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
-  return startAttempt(slot, command, requestId, host, timeout, 0);
+  return startAttempt(slot, command, requestId, host, timeout, host.now() + timeout);
 }
 
 async function startAttempt(
@@ -413,7 +413,7 @@ async function startAttempt(
   requestId: string,
   host: PublishHost,
   timeout: number,
-  waitedMs: number,
+  deadlineAt: number,
 ): Promise<Ticket> {
   // The job directory is checked as before; an earlier start of this request answers with its
   // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
@@ -475,21 +475,19 @@ async function startAttempt(
   useArtifact(artifact, folder, ticket.token, windowsBuilder);
   // The reservation is new files in a new folder, as a helper version is: the rename waits while
   // another program holds them and no reservation stands at the name, bounded by what remains of
-  // the job's own time limit.
-  const waitBudget = Math.max(0, timeout - waitedMs);
-  const waitStarted = host.now();
-  let placed: ReturnType<typeof publishVersion>;
+  // the job's own time limit (including time already spent before publishVersion).
+  const waitBudget = deadlineAt - host.now();
   if (waitBudget <= 0) {
-    placed = 'held';
-  } else {
-    try {
-      placed = publishVersion(staged, folder, host, waitBudget);
-    } catch (error) {
-      releaseArtifact(artifact, ticket.token);
-      throw error;
-    }
+    releaseArtifact(artifact, ticket.token);
+    throw new Error('launch-timeout');
   }
-  const totalWaited = waitedMs + Math.max(0, host.now() - waitStarted);
+  let placed: ReturnType<typeof publishVersion>;
+  try {
+    placed = publishVersion(staged, folder, host, waitBudget);
+  } catch (error) {
+    releaseArtifact(artifact, ticket.token);
+    throw error;
+  }
   if (placed !== 'published') {
     releaseArtifact(artifact, ticket.token);
     // Held for the whole wait: nothing was reserved, so the job is proven not started.
@@ -500,9 +498,9 @@ async function startAttempt(
       );
     // Another start reserved this generation first; the request is judged against it anew.
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
-    return startAttempt(slot, command, requestId, host, timeout, totalWaited);
+    return startAttempt(slot, command, requestId, host, timeout, deadlineAt);
   }
-  const remaining = Math.ceil(timeout - totalWaited);
+  const remaining = Math.ceil(deadlineAt - host.now());
   if (remaining <= 0) {
     // Rename itself finished only after the job's time limit had elapsed; retire the unbound
     // reservation without launching the keeper.
