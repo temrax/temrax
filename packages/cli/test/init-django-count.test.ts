@@ -20,7 +20,7 @@ const goCovered: Preset = {
         tool: 'go',
         args: ['test', '-json', './...'],
         format: 'go-json',
-        reports: [{ stdout: true }],
+        reports: [{ files: '{reports}/go.json' }],
       },
     ],
     environment: [],
