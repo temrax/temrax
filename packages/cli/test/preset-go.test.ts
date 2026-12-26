@@ -9,16 +9,19 @@ import { commitAll, makeRepository, type Files } from './support/test-command.ts
 import { makeHost } from './support/world.ts';
 
 const goTest = 'package demo\nimport "testing"\nfunc TestDemo(t *testing.T) {}\n';
-const setup = (...paths: string[]) =>
-  commands({
-    paths: paths.sort(),
+const setup = (...paths: string[]) => {
+  const sorted = paths.sort();
+  const modules = new Set(sorted.filter((path) => path === 'go.mod' || path.endsWith('/go.mod')));
+  return commands({
+    paths: sorted,
     read: (file) =>
       file.endsWith('_test.go')
         ? goTest
-        : file === 'go.work'
+        : file === 'go.work' || modules.has(file)
           ? ''
           : assert.fail(`unexpected read: ${file}`),
   });
+};
 const setupFiles = (files: Readonly<Record<string, string | null>>) =>
   commands({ paths: Object.keys(files).sort(), read: (file) => files[file] ?? null });
 const testArgs = ['test', '-json', '-count=1', '-run=.', '-skip=', '-short=false', './...'];
@@ -641,4 +644,43 @@ test('V1.148: Go excludes e2e* and test/integration suites while keeping normal 
   if (typeof integrationOnly === 'string') assert.fail(integrationOnly);
   assert.deepEqual(integrationOnly.commands[0]!.args?.at(-1), './...');
   assert.equal(integrationOnly.notRun, undefined);
+});
+
+test('V1.192 services: Go preset forwards DOCKER_HOST only when a tested module requires Testcontainers or Dockertest', () => {
+  const goTest = 'package demo\nimport "testing"\nfunc TestOk(t *testing.T) {}\n';
+  const dockerMods = [
+    'module example.com/tc1\n\nrequire github.com/testcontainers/testcontainers-go v0.35.0\n',
+    'module example.com/tc2\n\nrequire (\n\tgithub.com/testcontainers/testcontainers-go/modules/postgres v0.35.0\n)\n',
+    'module example.com/dt\n\nrequire (\n\tgithub.com/ory/dockertest/v3 v3.11.0\n)\n',
+  ];
+  for (const modText of dockerMods) {
+    const res = setupFiles({ 'go.mod': modText, 'demo_test.go': goTest });
+    if (typeof res === 'string') assert.fail(res);
+    assert.ok(res.environment.includes('DOCKER_HOST'), modText);
+  }
+
+  // Refusal twins: plain module, commented require, replace/exclude without require, or untested submodule
+  // must NOT add DOCKER_HOST.
+  for (const modText of [
+    'module example.com/plain\n\nrequire github.com/gin-gonic/gin v1.10.0\n',
+    'module example.com/commented\n\n// require github.com/testcontainers/testcontainers-go v0.35.0\n',
+    'module example.com/blockcomment\n\nrequire (\n\t// github.com/testcontainers/testcontainers-go v0.35.0\n)\n',
+    'module example.com/replaceonly\n\nreplace github.com/testcontainers/testcontainers-go => ./local\n',
+  ]) {
+    const res = setupFiles({ 'go.mod': modText, 'demo_test.go': goTest });
+    if (typeof res === 'string') assert.fail(res);
+    assert.ok(!res.environment.includes('DOCKER_HOST'), modText);
+  }
+
+  // Untested submodule with testcontainers does not leak DOCKER_HOST to tested sibling module.
+  const excludedSub = setupFiles({
+    'go.work': 'go 1.25\nuse ./app\n',
+    'app/go.mod': 'module example.com/app\n',
+    'app/app_test.go': goTest,
+    'tools/go.mod':
+      'module example.com/tools\nrequire github.com/testcontainers/testcontainers-go v0.35.0\n',
+    'tools/tools_test.go': goTest,
+  });
+  if (typeof excludedSub === 'string') assert.fail(excludedSub);
+  assert.ok(!excludedSub.environment.includes('DOCKER_HOST'));
 });

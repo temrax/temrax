@@ -30,7 +30,7 @@ test('standard and umbrella Elixir projects with tests name tested packages unde
   assert.equal(standard.notRun![0]!.file, 'mix.exs');
   assert.match(
     standard.notRun![0]!.reason,
-    /ExUnit.*junit_formatter.*temrax init --test-command 'mix test' --test-reports '_build\/test\/\*\*\/test-junit-report\.xml' --test-environment MIX_HOME --test-environment HEX_HOME/u,
+    /ExUnit.*junit_formatter.*temrax init --test-command "mix test" --test-reports "_build\/test\/\*\*\/test-junit-report\.xml" --test-environment MIX_HOME --test-environment HEX_HOME/u,
   );
 
   const umbrella = commands(
