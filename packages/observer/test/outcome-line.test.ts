@@ -14,6 +14,7 @@ function sentence(
     gaps = {},
     missing = [] as readonly string[],
     reviews = 0,
+    lost = [] as readonly Amount[],
   } = {},
 ) {
   const names = valued.map((_, index) => `${index + 1}`);
@@ -26,18 +27,27 @@ function sentence(
       },
       unattributed: { valued: 0 },
     },
-    deliveries: names.map((delivery, index) => ({
-      delivery,
-      state: 'checked',
-      reasons: [],
-      cost: { valued: valued[index], gaps },
-      coverage: {
-        sources: {},
-        gapEvents: Object.fromEntries(missing.map((gap) => [gap, 1])),
-        sessionGapEvents: {},
-      },
-      costByPart: { worker: { valued: valued[index]! - reviews }, architect: null },
-    })),
+    deliveries: [
+      ...names.map((delivery, index) => ({
+        delivery,
+        state: 'checked',
+        reasons: [],
+        cost: { valued: valued[index], gaps },
+        coverage: {
+          sources: {},
+          gapEvents: Object.fromEntries(missing.map((gap) => [gap, 1])),
+          sessionGapEvents: {},
+        },
+        costByPart: { worker: { valued: valued[index]! - reviews }, architect: null },
+      })),
+      ...lost.map(([min, max, method = 'exact']) => ({
+        delivery: 'lost',
+        state: 'not_checked',
+        reasons: [],
+        cost: { valued: min === null ? 0 : 1, minUsd: min, maxUsd: max, method, gaps },
+        coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
+      })),
+    ],
   } as unknown as ObservationReport;
   const known = new Map(levels.map((level, index) => [names[index], level]));
   return outcomeLine(report, known as unknown as OutcomeLevels)
@@ -82,4 +92,54 @@ test('the sentence rounds outward, says what is missing and never shows 0', () =
     ],
   ];
   for (const [actual, expected] of cases) assert.equal(actual, expected);
+});
+
+test('a positive minimum below one cent stays positive without promising a maximum', () => {
+  const cases = [
+    ['0.000000001', '0.000000001'],
+    ['0.000900000', '0.0009'],
+    ['0.009999999', '0.009999999'],
+    ['0.010000000', '0.01'],
+    ['0.012300500', '0.01'],
+  ] as const;
+  for (const [min, expected] of cases) {
+    const lower: Amount = [min, null, 'lower'];
+    const report = sentence([null, null, 'lower'], [], {
+      lost: [lower],
+      gaps: { missing_usage: 1 },
+    });
+    assert.equal(
+      report.slice(report.lastIndexOf('At least')),
+      `At least ${expected} USD went into 1 change that did not land verified.`,
+    );
+    assert.equal(sentence(lower, [1]), `at least ${expected} USD over 1 change (estimate)`);
+  }
+});
+
+test('what went into changes that did not land verified stands beside the cost of those that did', () => {
+  const review: Amount = ['0.012300500', '0.012300500'];
+  const landed: Amount = ['0.012300500', '0.012300501'];
+  const direct = '0.01 to 0.02 USD over 3 changes (estimate)';
+  const beside = (...lost: readonly Amount[]) => sentence(landed, [1, 1, 1], { lost });
+  // Three reviews of refused changes cost as much as the three that count.
+  assert.equal(
+    beside(review, review, review),
+    `${direct}. 0.04 USD more went into 3 changes that did not land verified.`,
+  );
+  assert.equal(
+    beside(review, ['0.500000000', '0.900000000', 'interval']),
+    `${direct}. 0.51 to 0.92 USD more went into 2 changes that did not land verified.`,
+  );
+  assert.equal(
+    beside(review, ['1.000000000', null, 'lower']),
+    `${direct}. At least 1.01 USD more went into 2 changes that did not land verified.`,
+  );
+  // A change without a known cost says nothing here, and neither does a project without such a change.
+  assert.equal(beside([null, null]), direct);
+  assert.equal(beside(), direct);
+  // Nothing landed verified, and the money is gone all the same.
+  assert.match(
+    sentence([null, null, 'lower'], [], { lost: [review] }),
+    /^unknown\. .* stores that proof\. 0\.01 USD went into 1 change that did not land verified\.$/u,
+  );
 });

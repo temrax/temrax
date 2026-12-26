@@ -88,7 +88,20 @@ function standing() {
     code('temrax ui'),
     ' to refresh',
   );
-  if (state !== 'stored') return [line];
+  if (state !== 'stored') return [line, setupDay()];
+  if (reason === 'busy')
+    return [
+      line,
+      note('Another collection is still running', [
+        'After a delivery, Temrax collects in the background. ',
+        lastCollection === null
+          ? 'Nothing was stored before, so costs are missing here. '
+          : `These figures are from ${utc(lastCollection)} UTC. `,
+        'Run ',
+        code('temrax ui'),
+        ' again in some minutes.',
+      ]),
+    ];
   return [
     line,
     note('Not refreshed', [
@@ -98,4 +111,15 @@ function standing() {
       lastCollection === null ? '.' : ` after the collection of ${utc(lastCollection)} UTC.`,
     ]),
   ];
+}
+
+const day = (at) => utc(at).slice(0, 10);
+
+/** What was before Temrax can belong to no change that it delivered. */
+function setupDay() {
+  const setup = DATA.cost?.setup ?? null;
+  if (setup === null) return null;
+  return muted(
+    `Temrax was set up on ${day(setup.setUpAt)}. Sessions last used before ${day(setup.since)} are not read.`,
+  );
 }

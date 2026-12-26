@@ -1,7 +1,8 @@
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec = `# SPEC: from raw input to milestones
 
-The order is the text or file given with this command. Work in a separate worktree and branch.
+The order is the text or file given with this command. Work in a worktree beside the project folder
+and on its own branch, as SHIP in \`AGENTS.md\` says.
 Plan only: change nothing outside \`docs/plan/\`, build nothing, and start neither DEFINE nor SHIP.
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. If its SPEC section still asks
 for a list of packages, this file wins.
@@ -50,8 +51,10 @@ Then go on, whatever it answers.
 6. **Write \`docs/plan/PLAN.md\`** in the form below. List no packages. DEFINE lists them for one
    milestone at a time, at the code as it stands then.
 7. **Hand over.** Open a draft pull request titled \`PLAN <topic>\` that holds only the plan
-   files. Then run \`temrax observe session --role architect --pull-request <number>\` with its
-   number, so that this work counts for it, and go on whatever it answers. Show the owner the
+   files. Where GitHub refuses a draft, as in a private repository of a Free or Pro account, open
+   it as a ready one and go on in the same way. Then run
+   \`temrax observe session --role architect --pull-request <number>\` with its number, so that this
+   work counts for it, and go on whatever it answers. Show the owner the
    milestones and the owner decisions with your recommendation, then stop. After the owner's yes,
    write the answers into the plan and land it like any change. Next is DEFINE for the first open
    milestone.
@@ -93,11 +96,11 @@ A milestone nobody wants any more keeps its ID and gets the line \`- Dropped: <r
 
 const define = `# DEFINE: from a milestone to packages, from a package to its acceptance
 
-The order is a milestone ID, a package ID or a clear request. Work in a separate worktree and
-branch. DEFINE ends before building. Look at the open pull requests first. If your order already
-has a draft that nobody is building, continue there. If somebody is building it, stop and say so.
-If two drafts claim the same package, the earlier one keeps it. If \`AGENTS.md\` has no Temrax
-section, stop and name \`temrax init\`.
+The order is a milestone ID, a package ID or a clear request. Work in a worktree beside the project
+folder and on its own branch, as SHIP in \`AGENTS.md\` says. DEFINE ends before building. Look at
+the open pull requests first. If your order already has a draft that nobody is building, continue
+there. If somebody is building it, stop and say so. If two drafts claim the same package, the
+earlier one keeps it. If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`.
 
 First run \`temrax observe session --role architect\`. It notes whose work this is, so that its cost has
 a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
@@ -144,10 +147,12 @@ Read its entry, its milestone, "For every milestone", the decisions and the sour
 names, then the code. The plan says what is owed, the code says what exists. If the code shows two
 results that can be used separately, replace the entry with \`M2.1a\` and \`M2.1b\`, correct "Needs"
 and "Order", and go on with the first. A split needs no new order. Open the draft pull request;
-with a plan, the package ID stands first in the title. Write the user, the result and the check
-into the draft. For a public contract or a protective function, write the observable acceptance
-before building: the refusal with its reason and the nearest valid case. If the change touches a
-\`qa.required\` path, run \`temrax qa\`. Each time the draft is open or changed, run
+with a plan, the package ID stands first in the title. Where GitHub refuses a draft, as in a
+private repository of a Free or Pro account, open it as a ready one and go on in the same way.
+Write the user, the result and the check into the draft. For a public contract or a protective
+function, write the observable acceptance before building: the refusal with its reason and the
+nearest valid case. If the change touches a \`qa.required\` path, run \`temrax qa\`. Each time the
+draft is open or changed, run
 \`temrax observe session --role architect --pull-request <number>\` with its number, so that this
 work counts for it, and go on whatever it answers. Show the draft and stop.
 
@@ -181,8 +186,8 @@ with its authorized contract.
 const ship = `# SHIP: deliver one package
 
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow its SHIP section for the
-order given with this command. If the package already has a draft pull request, continue there. If
-the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
+order given with this command. If the package already has a pull request, draft or ready, continue
+there. If it lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
 
 First run \`temrax observe session --role implementer\`. It notes whose work this is, so that its cost has
 a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.

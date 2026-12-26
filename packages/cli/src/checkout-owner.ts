@@ -53,6 +53,8 @@ const VERIFY_JOBS = ['adapter', 'listing'] as const;
 const STEP = /^step-([0-9a-f]{32})-([a-z0-9][a-z0-9_-]*)$/u;
 /** The note of who started a verification, in its folder: the process by number and birth time. */
 const STARTER = 'starter';
+/** Optional evidence that a later checkout at another path got the same inode. */
+const BIRTH = 'checkout-birth';
 /** How long the end of a job that was left behind is waited for after it was asked to stop. */
 const END_WAIT_MS = 120_000;
 /** What a command says, on standard error, after it ended what a stopped command left. */
@@ -98,11 +100,18 @@ function topOf(folder: string): string {
   }
 }
 
-function checkoutOf(repository: string): Checkout {
+function checkoutOf(repository: string): Checkout & { readonly birth?: bigint } {
   try {
     const path = topOf(realpathSync.native(repository));
-    const { dev, ino } = statSync(path, { bigint: true });
-    return { path: short(path), folder: short(`${dev}:${ino}`) };
+    const { dev, ino, birthtimeNs, ctimeNs } = statSync(path, { bigint: true });
+    // Linux can reuse the inode of a removed checkout immediately. Some filesystems
+    // report no birth time or use the changing ctime instead. Neither proves reuse.
+    const known = process.platform === 'linux' && birthtimeNs > 0n && birthtimeNs < ctimeNs;
+    return {
+      path: short(path),
+      folder: short(`${dev}:${ino}`),
+      ...(known ? { birth: birthtimeNs } : {}),
+    };
   } catch {
     // Git refuses a folder that cannot be read, with a reason of its own.
     return { path: short(repository), folder: short(repository) };
@@ -298,13 +307,27 @@ async function endLeftBehind(jobDirectory: string): Promise<boolean> {
  * that still runs is ended first when the process that started its verification is proven ended;
  * the answer is whether anything was ended.
  */
-async function checkEarlierJobs(jobRoot: string, own: Owner, identity: Identity): Promise<boolean> {
+async function checkEarlierJobs(
+  jobRoot: string,
+  own: Owner,
+  identity: Identity,
+  birth: bigint | undefined,
+): Promise<boolean> {
   let ended = false;
   for (const name of readdirSync(jobRoot)) {
     const [, path, folder, run] = ownFolder.exec(name) ?? [];
     if (run === undefined || run === own.run || !same({ path: path!, folder: folder! }, own))
       continue;
-    for (const job of jobsIn(join(jobRoot, name))) {
+    const earlier = join(jobRoot, name);
+    if (path !== own.path && birth !== undefined && starterEnded(earlier, identity)) {
+      try {
+        const old = readFileSync(join(earlier, BIRTH), 'utf8');
+        if (/^[1-9][0-9]{0,19}\n$/u.test(old) && BigInt(old) < birth) continue;
+      } catch {
+        // Older versions have no such note. Keep the original path and inode checks.
+      }
+    }
+    for (const job of jobsIn(earlier)) {
       const left = await settled(job);
       if (left === 'unconfirmed') throw unconfirmed(job);
       if (left !== 'running') continue;
@@ -364,10 +387,13 @@ export async function ownCheckout<T>(
   };
 
   let own: Owner;
+  let birth: bigint | undefined;
   let other: Owner | undefined;
   try {
     mkdirSync(jobRoot, { recursive: true });
-    const me = { ...checkoutOf(repository), run: randomBytes(8).toString('hex') };
+    const { birth: created, ...checkout } = checkoutOf(repository);
+    birth = created;
+    const me = { ...checkout, run: randomBytes(8).toString('hex') };
     await change((living) => {
       other = living.find((owner) => same(owner, me));
       if (other !== undefined) return living;
@@ -399,7 +425,14 @@ export async function ownCheckout<T>(
       JSON.stringify({ pid: own!.pid, created: own!.created }),
       { flag: 'wx' },
     );
-    if (await checkEarlierJobs(jobRoot, own!, identity))
+    if (birth !== undefined) {
+      try {
+        writeFileSync(join(jobRoot, nameOf(own!), BIRTH), `${birth}\n`, { flag: 'wx' });
+      } catch {
+        // Without the extra evidence a later verification still checks every match.
+      }
+    }
+    if (await checkEarlierJobs(jobRoot, own!, identity, birth))
       host.output('stderr', new TextEncoder().encode(ENDED_EARLIER + '\n'));
     return await run({
       ...places,

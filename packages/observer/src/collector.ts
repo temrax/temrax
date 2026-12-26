@@ -56,6 +56,7 @@ import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
 import { readLaterNotes, workGapLinks } from './work-gaps.ts';
+import { previousCosts, type FormerNames } from './previous-costs.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
@@ -102,6 +103,7 @@ export interface CollectOptions {
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
     readonly primary?: string | undefined;
+    readonly formerNames?: FormerNames | undefined;
     /** The merges whose commits the main line holds itself (`readLandedLines`). */
     readonly landed?: readonly LandedLine[];
     /** What the commands noted about their calling sessions, for every project of this host. */
@@ -124,6 +126,8 @@ export interface CollectOptions {
   readonly staleLockAfterMs?: number;
   /** The journal's lines that this run has validated already, each with its entry. */
   readonly seen?: Map<string, JournalEntry>;
+  /** Called for each file of the inbox, while a long collection goes on. */
+  readonly working?: () => void;
 }
 
 /** The destination the settings name, for one stream's layout. */
@@ -194,6 +198,8 @@ async function readInbox(
 ): Promise<InboxRead> {
   const { settings, stream } = options;
   const known = new Map<string, Reading[]>();
+  const formerNames = options.placement?.formerNames;
+  const resolve = formerNames?.size ? previousCosts(journal.entries, formerNames) : undefined;
   const journalTimes = new Map<string, string>();
   const workIds = options.workResults?.size
     ? workGapLinks(
@@ -226,7 +232,21 @@ async function readInbox(
       read.events.push(event);
       known.set(event.eventId, [newReading(event)]);
     } else {
-      const answer = compareReading(prior, event);
+      let answer = compareReading(prior, event);
+      if (answer === 'different' && resolve && event.context.delivery !== undefined) {
+        // Compare again only when the same event now names the number of its landing.
+        // All the other fields still have to match under the ordinary comparison.
+        const named = prior.map((reading) => {
+          const old = reading.event;
+          const delivery = resolve(old);
+          if (delivery !== event.context.delivery) return reading;
+          return storedReading(
+            readObserverEvent(JSON.stringify({ ...old, context: { ...old.context, delivery } })),
+            settings,
+          );
+        });
+        answer = compareReading(named, event);
+      }
       if (answer === 'different') return false;
       // A fuller reading is appended once. The report then uses it in place of the earlier one.
       if (answer === 'fuller') {
@@ -325,6 +345,7 @@ async function readInbox(
     .filter((name) => inboxFilePattern.test(name))
     .sort();
   for (const name of names) {
+    options.working?.();
     const path = join(folder, name);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat || stat.isDirectory()) continue;
@@ -551,7 +572,10 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         throw error;
       }
       lease.guard();
-      for (const path of inbox.consumed) removeEntry(path);
+      for (const path of inbox.consumed) {
+        options.working?.();
+        removeEntry(path);
+      }
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',

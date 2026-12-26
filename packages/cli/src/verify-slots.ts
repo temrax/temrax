@@ -13,9 +13,23 @@ export async function withVerificationSlots<T>(
   let active: string | null = null;
   let cancellation: Promise<unknown> | undefined;
   let reaped = false;
+  async function cancel(acquisition: string) {
+    try {
+      await slots.cancel(acquisition);
+    } catch (error) {
+      // The job reads the request from disk. If that write failed, aborting
+      // the wait alone cannot stop it. Retry once while this hold is ours.
+      if (
+        active === acquisition &&
+        error instanceof SlotRefusal &&
+        error.code === 'state_unreadable'
+      )
+        await slots.cancel(acquisition).catch(() => undefined);
+    }
+  }
   function interrupt() {
     controller.abort();
-    if (active !== null) cancellation ??= slots.cancel(active).catch(() => undefined);
+    if (active !== null) cancellation ??= cancel(active);
   }
   const guarded: Slots = {
     ...slots,

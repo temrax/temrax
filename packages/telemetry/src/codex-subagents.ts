@@ -130,7 +130,7 @@ export class CodexSubagents {
       this.links.set(child, existing === undefined || existing === parent ? parent : null);
       this.answered.set(child, record.responses.union(this.answered.get(child) ?? new Set()));
     }
-    this.repeated.push(...record.repeated);
+    for (const answer of record.repeated) this.repeated.push(answer);
     for (const child of record.invalid) this.invalid.add(child);
     for (const marker of record.markers) this.markers.push(marker);
   }
