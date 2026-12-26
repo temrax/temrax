@@ -356,6 +356,8 @@ test('a rule covers the parent only for the commits that hold it', async (t) => 
 });
 
 test('a folder may hold 100,000 ignored files and not one more', async (t) => {
+  // The count is the same code everywhere. A hosted Windows runner needs 40 seconds for so many files.
+  if (process.platform === 'win32') return t.skip('the order asks for the number elsewhere');
   const { toy, head } = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
   });

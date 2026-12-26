@@ -409,9 +409,12 @@ function ignoreFileDigest(checkout: string, entry: string): string | null {
 }
 
 /**
- * The ignore files that hide something and stand in no commit, with their bytes, as one text to compare:
- * the untracked ones that Git names one by one, without those in a folder that the commit ignores as a
- * whole. A folder with one of its own counts as a change by itself (`contentsOf` in `git.ts`).
+ * The ignore files that stand in no commit and lie in the root or beside tracked files, where Git names
+ * them one by one, with their bytes, as one text to compare: without those in a folder that the commit
+ * ignores as a whole. A folder with one of its own counts as a change by itself (`contentsOf` in
+ * `git.ts`), so it is not read here. The planning compares once before the first and once after the last
+ * listing. When a listing takes the ignore file out of a folder of its own, or a second one undoes what
+ * the first did, the two texts are equal: what is left is the commit, at most with an empty folder.
  */
 export async function hidingIgnoreFiles(checkout: GitRepository, commit: string): Promise<string> {
   const index = commitIndex(checkout, commit);
