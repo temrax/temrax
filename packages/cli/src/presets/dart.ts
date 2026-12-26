@@ -2,7 +2,7 @@
 // `dart test` and `flutter test` write JSON lines (`--file-reporter json:` / `--machine`), not
 // JUnit XML, without `junitreport`. Tested packages are named in `notRun` with the `junitreport`
 // setup line so mixed repositories stay configurable while standalone repositories stop with it.
-import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+import { folderWord, type NotRun, type PresetAnswer, type PresetProject } from './types.ts';
 
 export const title = 'Dart or Flutter';
 export const markers: readonly string[] = ['pubspec.yaml'];
@@ -48,7 +48,7 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       const env = flutter
         ? ' --test-environment PUB_CACHE --test-environment FLUTTER_ROOT --test-environment DART_SDK'
         : ' --test-environment PUB_CACHE --test-environment DART_SDK';
-      const folderFlag = folder === '.' ? '' : ` --test-folder ${folder}`;
+      const folderFlag = folder === '.' ? '' : ` --test-folder ${folderWord(folder, "'")}`;
       const subfolderHint =
         folder === '.' ? ' For a subfolder add --test-folder with its name.' : '';
       const deviceNote = device.has(folder)

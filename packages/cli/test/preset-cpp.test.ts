@@ -494,6 +494,8 @@ endif()
 
 test('Conan without a preset is refused with a line for its toolchain file', () => {
   const refusal = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(refusal, /conan install \./u);
+  assert.match(refusal, /clean checkout/u);
   const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
   assert.deepEqual(linesOf(refusal), [
     ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
@@ -876,6 +878,17 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
       refusal.startsWith(`Found tests in ${place}. The project builds them with ${tool},`),
       refusal,
     );
+    if (tool === 'Meson') {
+      assert.match(refusal, /On Linux or macOS, commit an executable test\.sh/u);
+      assert.ok(
+        refusal.includes(
+          'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"`',
+        ),
+      );
+      assert.match(refusal, /replace \.\/test\.sh with \.\/test\.cmd/u);
+      assert.match(refusal, /development libraries/u);
+      assert.ok(refusal.includes('`meson setup "$1" && meson test -C "$1"`'));
+    } else assert.doesNotMatch(refusal, /meson setup/u);
     if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
     else
       assert.deepEqual(
@@ -1157,4 +1170,202 @@ test('V1.148: CMake projects expecting undefined external path variables refuse 
       'if(NOT DEFINED DNNL_GPU_VENDOR)\n  message(FATAL_ERROR "missing DNNL_GPU_VENDOR")\nendif()\n',
   });
   assert.deepEqual(optionalBackend.args, common);
+});
+
+test('V1.159: cmake_dependent_option with compound top-level condition enables tests (yaml-cpp shape) and refuses blocked or ambiguous twins', () => {
+  // jbeder/yaml-cpp shape: YAML_CPP_MAIN_PROJECT defaults OFF, turns ON at top level, and
+  // cmake_dependent_option gates YAML_CPP_BUILD_TESTS on "BUILD_TESTING;YAML_CPP_MAIN_PROJECT".
+  const yamlCppShape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.15)',
+      'project(YAML_CPP LANGUAGES CXX)',
+      'set(YAML_CPP_MAIN_PROJECT OFF)',
+      'if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)',
+      '  set(YAML_CPP_MAIN_PROJECT ON)',
+      'endif()',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(YAML_CPP_BUILD_TESTS "Enable yaml-cpp tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_BUILD_TESTS)',
+      '  add_subdirectory(test)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+  };
+  const answer = commands(project(yamlCppShape));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.equal(answer.notRun, undefined);
+
+  // Negated OFF option in compound condition (`NOT APP_MINIMAL;BUILD_TESTING`) stays enabled.
+  const negatedOffOption: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(APP_MINIMAL "Minimal build" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "NOT APP_MINIMAL;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.deepEqual(
+    commandOf(negatedOffOption).args,
+    scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+  );
+
+  // Refusal twin 1: compound condition containing an OFF option cannot be enabled by the dependent switch alone.
+  const blockedByOffOpt: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_MODE "Developer mode" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "DEV_MODE;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(blockedByOffOpt), /APP_BUILD_TESTS/u);
+
+  // Refusal twin 2: compound condition referencing a variable that is only ever set OFF,
+  // or combining it / literal OFF with AND / OR / NOT ON, still refuses.
+  for (const [label, cond] of [
+    ['bare always-false var', 'BUILD_TESTING;CAN_RUN_TESTS'],
+    ['always-false var AND', 'BUILD_TESTING;CAN_RUN_TESTS AND BUILD_TESTING'],
+    ['literal OFF AND', 'BUILD_TESTING;OFF AND BUILD_TESTING'],
+    ['OR of two false terms', 'BUILD_TESTING;(CAN_RUN_TESTS OR OFF)'],
+    ['NOT literal ON', 'BUILD_TESTING;NOT ON'],
+    ['double-negated always-false var', 'BUILD_TESTING;NOT (NOT CAN_RUN_TESTS)'],
+    ['left-to-right OR then AND OFF', 'BUILD_TESTING;ON OR ON AND OFF'],
+    ['explicit parenthesized OR then AND OFF', 'BUILD_TESTING;(ON OR ON) AND OFF'],
+  ] as const) {
+    const alwaysFalseVar: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u, label);
+  }
+
+  // Positive counterparts: NOT of an always-false var, OR with a live var, parenthesized OR over AND, and comparison predicates stay enabled.
+  for (const [label, cond] of [
+    ['NOT always-false var', 'BUILD_TESTING;NOT CAN_RUN_TESTS'],
+    ['OR with live var', 'BUILD_TESTING;(CAN_RUN_TESTS OR BUILD_TESTING)'],
+    ['parenthesized OR over AND OFF', 'BUILD_TESTING;ON OR (ON AND OFF)'],
+    ['left-to-right AND OFF then OR ON', 'BUILD_TESTING;OFF AND OFF OR ON'],
+    ['comparison predicate', 'BUILD_TESTING;CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR'],
+  ] as const) {
+    const positiveCompound: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.deepEqual(
+      commandOf(positiveCompound).args,
+      scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+      label,
+    );
+  }
+
+  // Refusal twin 3: two independent compound cmake_dependent_option test switches refuse instead of guessing.
+  const twoCompound: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_UNIT_TESTS "Unit tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'cmake_dependent_option(APP_INT_TESTS "Integration tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'if(APP_UNIT_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+      'if(APP_INT_TESTS)',
+      '  add_subdirectory(extra)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    'extra/CMakeLists.txt': 'add_test(NAME extra COMMAND extra)\n',
+  };
+  assert.match(refusalOf(twoCompound), /APP_UNIT_TESTS.*APP_INT_TESTS/u);
+
+  // Non-blocking counterpart: a compound-condition addition option beside an already-running suite stays in notRun.
+  const withFuzzAddition: Files = {
+    'CMakeLists.txt': [
+      ...yamlCppShape['CMakeLists.txt']!.split('\n'),
+      'cmake_dependent_option(YAML_CPP_FUZZ_TESTS "Enable fuzz tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_FUZZ_TESTS)',
+      '  add_subdirectory(fuzz)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+    'fuzz/CMakeLists.txt': 'add_test(NAME yaml_fuzz COMMAND yaml_fuzz)\n',
+  };
+  const withFuzz = commands(project(withFuzzAddition));
+  assert.ok(typeof withFuzz !== 'string', String(withFuzz));
+  assert.deepEqual(
+    withFuzz.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.deepEqual(withFuzz.notRun, [
+    { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option YAML_CPP_FUZZ_TESTS off' },
+  ]);
+});
+
+test('V1.175: Conan refusal includes --build=missing and deciding off-by-default CMake test options', () => {
+  const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
+  // Valid counterpart without off-by-default test options: keeps --build=missing and no extra -D.
+  const plainConan = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(plainConan, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(plainConan), [
+    ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
+  ]);
+
+  // OpenFX shape: Conan recipe plus tests gated behind an off-by-default option in a subdirectory.
+  const openfxShape: Files = {
+    'CMakeLists.txt': `${TOP}enable_testing()\nadd_subdirectory(contrib/colour)\n`,
+    'contrib/colour/CMakeLists.txt': [
+      'option(OFX_BUILD_COLOUR_TESTS "Build colour tests" OFF)',
+      'if(OFX_BUILD_COLOUR_TESTS)',
+      '  add_test(NAME colour_convert COMMAND colour_test)',
+      'endif()',
+    ].join('\n'),
+    'conanfile.py': [
+      'from conan import ConanFile',
+      'class OpenFX(ConanFile):',
+      '    def requirements(self):',
+      '        self.requires("expat/2.7.1")',
+    ].join('\n'),
+  };
+  const openfxRefusal = refusalOf(openfxShape);
+  assert.match(openfxRefusal, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(openfxRefusal), [
+    [
+      'ctest',
+      ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release', '-DOFX_BUILD_COLOUR_TESTS=ON'),
+      ...END,
+    ],
+  ]);
 });

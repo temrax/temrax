@@ -23,6 +23,7 @@ import {
   detectNestedRunner,
   findConfigFile,
   findJsTestFile,
+  findUnbuiltCompiledTarget,
   fitRefusalAdvice,
   folderExample,
   globToRegExp,
@@ -38,9 +39,12 @@ import {
   scriptsOf,
   splitFlag,
   stripJsComments,
+  targetBuildsScope,
+  vitestBrowserConfigState,
   vitestBrowserProvider,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
+  vitestModeArg,
   vitestNestedBrowserConfig,
   vitestProjectInfo,
   workspaceFolders,
@@ -71,12 +75,18 @@ import {
   splitAndChain,
   stripCoverageWrapper,
 } from './javascript-scripts.ts';
-import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import {
+  folderWord,
+  type NotRun,
+  type PresetAnswer,
+  type PresetCommand,
+  type PresetProject,
+} from './types.ts';
 
 export { javascriptExternalNote } from './javascript-project.ts';
 
 export const title = 'JavaScript';
-export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml'];
+export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'rush.json'];
 
 const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--bail=0', '--json'];
 const PLAYWRIGHT_FLAGS = [
@@ -151,7 +161,7 @@ function reportFlags(target: PlannedTarget, file: string, name: string): string[
 function emitTarget(
   target: PlannedTarget,
   pm: PackageManager,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
   member: WorkspaceMember | undefined,
   rootDeps: ReadonlySet<string>,
   hasPnpmWorkspace: boolean,
@@ -203,11 +213,6 @@ function emitTarget(
     reports: target.runner === 'playwright' ? 'stdout' : [{ files: file }],
   });
 
-  const pnpmConfigArgs =
-    pm === 'pnpm' && disablePnpmVersionManage
-      ? ['--config.manage-package-manager-versions=false']
-      : [];
-
   if (target.scriptKey && !directFallback) {
     const flags = reportFlags(target, file, name);
     if (
@@ -235,7 +240,7 @@ function emitTarget(
           ? ['--silent', 'run', target.scriptKey, '--', ...flags]
           : pm === 'yarn4'
             ? ['run', target.scriptKey, ...flags]
-            : ['--silent', 'run', target.scriptKey, ...flags];
+            : [...pnpmConfigArgs, '--silent', 'run', target.scriptKey, ...flags];
       return {
         cwd: target.scope,
         ...makeCommand(pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm, cmdArgs),
@@ -568,16 +573,22 @@ function scanExtraScripts(
       .map((member) => [member.folder, member.manifest] as [string, Manifest]),
   ];
 
-  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts so
-  // test:*-only packages (with no "test" script) discover unit tests before evaluating e2e/dts.
-  const secondaryPriority = (key: string) =>
-    /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key) ? 1 : 0;
+  // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts, and unfiltered
+  // scripts before `--grep`/`--fgrep` subsets, so broad suites are planned before narrowed ones.
+  const secondaryPriority = (key: string, value: string) => {
+    const group = /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
+      ? 2
+      : 0;
+    const narrowed = /(?:^|\s)(?:--grep|--fgrep|-g|-f)(?:=|\s)/u.test(value) ? 1 : 0;
+    return group + narrowed;
+  };
 
   for (const [scope, manifest] of scopes) {
     const scripts = scriptsOf(manifest);
     const orderedKeys = Object.keys(scripts).sort(
       (one, two) =>
-        secondaryPriority(one) - secondaryPriority(two) || (one < two ? -1 : one > two ? 1 : 0),
+        secondaryPriority(one, scripts[one] ?? '') - secondaryPriority(two, scripts[two] ?? '') ||
+        (one < two ? -1 : one > two ? 1 : 0),
     );
     // Count how many test:* scripts resolve per runner in packages with no root "test" script.
     // Where main already ran the whole suite with a config-only command (Jest/Vitest), keep
@@ -747,12 +758,27 @@ function scanExtraScripts(
         const selectsBrowserEnv =
           /^test[:_-](?:e2e|browser)(?:[:_-]|$)/u.test(key) &&
           /(?:^|\s)[A-Z0-9_]*SCOPE\s*=\s*browser(?:\s|$)|\bbrowser\b/iu.test(value);
+        const selectsGatedBrowserMode = resolved.some((target) => {
+          if (target.runner !== 'vitest' || !vitestModeArg(target.args ?? [])) return false;
+          const explicitCfg = configArgFrom(target.args ?? []);
+          const cfgPath = explicitCfg
+            ? target.scope === '.'
+              ? explicitCfg
+              : `${target.scope}/${explicitCfg}`
+            : target.scope === '.'
+              ? findConfigFile(paths, '.', VITEST_CONFIG)
+              : memberMap.get(target.scope)?.vitestConfig
+                ? `${target.scope}/${memberMap.get(target.scope)!.vitestConfig}`
+                : undefined;
+          return Boolean(cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? []));
+        });
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
           resolved.every((target) => target.runner === 'vitest') &&
           (selectsBrowserOrOmittedProject ||
             selectsBrowserEnv ||
+            selectsGatedBrowserMode ||
             (hasScopeUnitTests &&
               (selectsNonUnitProject ||
                 /^test[:_-](?:browser|visual)(?:[:_-]|$)/iu.test(key) ||
@@ -1071,7 +1097,7 @@ function vitestConfigBrowserProvider(
   args: readonly string[],
 ): 'playwright' | 'other' | null {
   const cfgPath = configArgFrom(args) ?? findConfigFile(paths, '.', VITEST_CONFIG);
-  return cfgPath ? vitestBrowserProvider(read(cfgPath)) : null;
+  return cfgPath ? vitestBrowserProvider(read(cfgPath), args) : null;
 }
 
 function describeOmittedLink(
@@ -1111,13 +1137,25 @@ function runnerDeclaredAtRoot(runner: TestRunner, rootDeps: ReadonlySet<string>)
   return rootDeps.has('@playwright/test');
 }
 
+function pnpmConfigArgsOf(
+  pm: PackageManager | null,
+  disablePnpmVersionManage: boolean,
+  disablePnpmDepsVerify: boolean,
+): readonly string[] {
+  if (pm !== 'pnpm') return [];
+  return [
+    ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
+    ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
+  ];
+}
+
 function extractUnitScriptAdvice(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
   rootDeps: ReadonlySet<string>,
   pm: PackageManager | null,
-  disablePnpmVersionManage: boolean,
+  pnpmConfigArgs: readonly string[],
 ): string | null {
   if (!pm || !root) return null;
   const scripts = scriptsOf(root);
@@ -1269,7 +1307,7 @@ function extractUnitScriptAdvice(
   const emitted = emitTarget(
     chosen,
     pm,
-    disablePnpmVersionManage,
+    pnpmConfigArgs,
     undefined,
     rootDeps,
     paths.includes('pnpm-workspace.yaml'),
@@ -1301,6 +1339,318 @@ function extractUnitScriptAdvice(
   return `Name its test command, for example --test-command "${cmdLine}"${formatPart}${reportsPart}${envPart}.${scopePart}${browserPart}`;
 }
 
+function splitShellSegments(script: string): string[] {
+  const segments: string[] = [];
+  let current = '';
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < script.length) {
+        i += 1;
+        current += script[i]!;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (
+      ch === '|' ||
+      ch === ';' ||
+      ch === '>' ||
+      ch === '<' ||
+      (ch === '&' && script[i + 1] === '&')
+    ) {
+      if (current.trim()) segments.push(current.trim());
+      current = '';
+      if ((ch === '|' && script[i + 1] === '|') || (ch === '&' && script[i + 1] === '&')) i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+const MOCHA_DEFAULT_TARGET = /^(?:\.\/)?test(?:\/(?:|\*\.(?:js|cjs|mjs)))?$/u;
+const MOCHA_DROPPABLE_FLAG =
+  /^-(?:w|b|p|j)$|^--(?:watch|dry-run|pass-on-failing-test-suite|bail|parallel|jobs)$/u;
+
+function inspectRawMochaScript(rawTest: string | undefined): {
+  readonly runsMocha: boolean;
+  readonly dropsSelection: boolean;
+} {
+  if (!isRealTestScript(rawTest)) return { runsMocha: false, dropsSelection: false };
+  let runsMocha = false;
+  for (const segment of splitShellSegments(rawTest)) {
+    const words = commandWords(segment);
+    if (!words) {
+      if (/\bmocha\b/u.test(segment)) return { runsMocha: true, dropsSelection: true };
+      continue;
+    }
+    let index = 0;
+    let envWrapped = false;
+    while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) {
+      envWrapped = true;
+      index += 1;
+    }
+    const stripExec = () => {
+      if (words[index] === 'cross-env') {
+        envWrapped = true;
+        index += 1;
+        while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[index]!)) index += 1;
+        if (words[index] === '--') index += 1;
+      }
+      if (words[index] === 'npx' || words[index] === 'bunx') {
+        index += 1;
+        while (index < words.length && ['--no-install', '-s', '--silent'].includes(words[index]!))
+          index += 1;
+      } else if (words[index] === 'pnpm' || words[index] === 'yarn') {
+        index += 1;
+        if (words[index] === 'exec' || words[index] === 'run') index += 1;
+      }
+    };
+    stripExec();
+    stripExec();
+    let rest: readonly string[] = words.slice(index);
+    if (rest[0] === 'nyc' || rest[0] === 'c8') {
+      const stripped = stripCoverageWrapper(rest.join(' '));
+      const unwrapped = stripped ? commandWords(stripped) : null;
+      if (unwrapped) rest = unwrapped;
+    }
+    const head = rest[0] ?? '';
+    if (head !== 'mocha' && !/(?:^|\/)mocha(?:\.js)?$/u.test(head.replaceAll('\\', '/'))) continue;
+    runsMocha = true;
+    if (envWrapped) return { runsMocha: true, dropsSelection: true };
+    const args = rest.slice(1);
+    for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+      const arg = args[argIndex]!;
+      if (arg === '--') continue;
+      if (arg === '--reporter' || arg === '-R' || arg === '--reporter-options' || arg === '-O') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:reporter|reporter-options)=/u.test(arg)) continue;
+      if (arg === '--jobs' || arg === '-j') {
+        argIndex += 1;
+        continue;
+      }
+      if (/^--(?:jobs)=/u.test(arg) || MOCHA_DROPPABLE_FLAG.test(arg)) continue;
+      if (!arg.startsWith('-') && MOCHA_DEFAULT_TARGET.test(arg)) continue;
+      return { runsMocha: true, dropsSelection: true };
+    }
+  }
+  return { runsMocha, dropsSelection: false };
+}
+
+function normalizeMochaExtensions(raw: unknown): string[] | null {
+  if (typeof raw === 'string') {
+    const items = raw
+      .split(',')
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  if (Array.isArray(raw)) {
+    const items = raw
+      .filter((item): item is string => typeof item === 'string')
+      .flatMap((item) => item.split(','))
+      .map((item) => item.trim().replace(/^\./u, '').toLowerCase())
+      .filter(Boolean);
+    return items.length > 0 ? items : null;
+  }
+  return null;
+}
+
+function normalizeMochaSpecs(raw: unknown): string[] {
+  if (typeof raw === 'string') {
+    const clean = raw.trim();
+    return clean ? [clean] : [];
+  }
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function parseYamlStringList(
+  lines: readonly string[],
+  startIndex: number,
+  inline: string,
+): string[] {
+  const trimmed = inline.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed
+      .slice(1, -1)
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/^(['"])(.*)\1$/u, '$2')
+          .trim(),
+      )
+      .filter(Boolean);
+  }
+  if (trimmed.length > 0) {
+    const unquoted = trimmed.replace(/^(['"])(.*)\1$/u, '$2').trim();
+    return unquoted ? [unquoted] : [];
+  }
+  const items: string[] = [];
+  for (let j = startIndex + 1; j < lines.length; j += 1) {
+    const clean = lines[j]!.replace(/\s+#.*$/u, '');
+    if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
+    const itemMatch = /^\s+-\s+(.+)$/u.exec(clean);
+    if (!itemMatch) break;
+    const value = itemMatch[1]!
+      .trim()
+      .replace(/^(['"])(.*)\1$/u, '$2')
+      .trim();
+    if (value) items.push(value);
+  }
+  return items;
+}
+
+function parseJsStringOrArrayProp(source: string, key: string): string[] | null {
+  const arrayMatch = new RegExp(`\\b${key}\\s*:\\s*\\[([^\\]]*)\\]`, 'u').exec(source);
+  if (arrayMatch) {
+    const items: string[] = [];
+    for (const match of arrayMatch[1]!.matchAll(/(['"`])([^'"`\r\n]+)\1/gu)) {
+      const value = match[2]!.trim();
+      if (value) items.push(value);
+    }
+    return items;
+  }
+  const scalarMatch = new RegExp(`\\b${key}\\s*:\\s*(['"\`])([^'"\`\\r\\n]+)\\1`, 'u').exec(source);
+  if (scalarMatch) {
+    const value = scalarMatch[2]!.trim();
+    return value ? [value] : [];
+  }
+  return null;
+}
+
+function expandSimpleBraces(pattern: string, depth = 0): string[] {
+  if (depth > 2) return [pattern];
+  const match = /^(.*)\{([^{}]+)\}(.*)$/u.exec(pattern);
+  if (!match) return [pattern];
+  const parts = match[2]!.split(',').map((part) => part.trim());
+  if (parts.length > 8) return [pattern];
+  return parts.flatMap((part) => expandSimpleBraces(`${match[1]}${part}${match[3]}`, depth + 1));
+}
+
+function pathMatchesDirWithExt(
+  entry: string,
+  dir: string,
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const prefix = dir === '.' || dir === '' ? '' : `${dir}/`;
+  if (prefix && !entry.startsWith(prefix)) return false;
+  const rel = prefix ? entry.slice(prefix.length) : entry;
+  if (!recursive && rel.includes('/')) return false;
+  const dot = rel.lastIndexOf('.');
+  if (dot <= rel.lastIndexOf('/')) return false;
+  return extSet.has(rel.slice(dot + 1).toLowerCase());
+}
+
+function specMatchesTrackedFile(
+  rawSpec: string,
+  paths: readonly string[],
+  recursive: boolean,
+  extSet: ReadonlySet<string>,
+): boolean {
+  const clean = rawSpec.trim().replaceAll('\\', '/').replace(/^\.\//u, '').replace(/\/+$/u, '');
+  if (!clean || clean.startsWith('!') || clean.startsWith('../')) return false;
+  for (const variant of expandSimpleBraces(clean)) {
+    if (/[*?]/u.test(variant)) {
+      const rx = globToRegExp(variant);
+      if (paths.some((entry) => !IGNORED_DIR.test(entry) && rx.test(entry))) return true;
+    } else if (paths.includes(variant)) {
+      return true;
+    } else if (
+      paths.some(
+        (entry) =>
+          !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, variant, recursive, extSet),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function bareMochaSelectsTests(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  root: Manifest | null,
+): boolean {
+  const specs: string[] = [];
+  let recursive = false;
+  let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
+
+  const applyRecord = (record: Manifest) => {
+    specs.push(...normalizeMochaSpecs(record['spec']));
+    if (record['recursive'] === true) recursive = true;
+    const parsedExt = normalizeMochaExtensions(record['extension']);
+    if (parsedExt) extensions = parsedExt;
+  };
+
+  if (isRecord(root?.['mocha'])) applyRecord(root['mocha']);
+
+  const configFile = findConfigFile(paths, '.', MOCHA_CONFIG);
+  if (configFile) {
+    const text = read(configFile);
+    if (text !== null) {
+      if (/\.jsonc?$/iu.test(configFile)) {
+        try {
+          const parsed: unknown = JSON.parse(stripJsComments(text));
+          if (isRecord(parsed)) applyRecord(parsed);
+        } catch {
+          // Unreadable config cannot prove default test selection.
+        }
+      } else if (/\.ya?ml$/iu.test(configFile)) {
+        const lines = text.split(/\r?\n/u);
+        for (let i = 0; i < lines.length; i += 1) {
+          const clean = lines[i]!.replace(/\s+#.*$/u, '').trim();
+          if (!clean || clean.startsWith('#')) continue;
+          const specMatch = /^['"]?spec['"]?\s*:(.*)$/iu.exec(clean);
+          if (specMatch) specs.push(...parseYamlStringList(lines, i, specMatch[1]!));
+          const extMatch = /^['"]?extension['"]?\s*:(.*)$/iu.exec(clean);
+          if (extMatch) {
+            const parsedExt = normalizeMochaExtensions(parseYamlStringList(lines, i, extMatch[1]!));
+            if (parsedExt) extensions = parsedExt;
+          }
+          if (/^['"]?recursive['"]?\s*:\s*true$/iu.test(clean)) recursive = true;
+        }
+      } else {
+        const stripped = stripJsComments(text);
+        const jsSpecs = parseJsStringOrArrayProp(stripped, 'spec');
+        if (jsSpecs) specs.push(...jsSpecs);
+        const jsExts = parseJsStringOrArrayProp(stripped, 'extension');
+        const parsedExt = jsExts ? normalizeMochaExtensions(jsExts) : null;
+        if (parsedExt) extensions = parsedExt;
+        if (/\brecursive\s*:\s*true\b/u.test(stripped)) recursive = true;
+      }
+    }
+  }
+
+  const extSet = new Set(extensions);
+  if (specs.length > 0) {
+    return specs.some((pattern) => specMatchesTrackedFile(pattern, paths, recursive, extSet));
+  }
+  return paths.some(
+    (entry) => !IGNORED_DIR.test(entry) && pathMatchesDirWithExt(entry, 'test', recursive, extSet),
+  );
+}
+
 function detectAdviceRunner(
   refusal: string,
   paths: readonly string[],
@@ -1311,16 +1661,23 @@ function detectAdviceRunner(
   pm: PackageManager | null,
 ): TestRunner | 'generic' | null {
   if (/Plug'n'Play/u.test(refusal)) return 'generic';
+  if (/includes build or check step /u.test(refusal)) return 'generic';
   const rootScriptsMap = scriptsOf(root);
   const rawTest = rootScriptsMap['test'];
   if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  const namesMemberManifest = members.some(
+    (member) =>
+      refusal.includes(` in "${member.folder}/package.json"`) ||
+      refusal.includes(` in ${member.folder}/package.json`),
+  );
   if (
     members.length > 0 &&
-    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) ||
-      / in "[^"]+\/package\.json"/u.test(refusal))
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) || namesMemberManifest)
   ) {
     return 'generic';
   }
+  const rawMocha = inspectRawMochaScript(rawTest);
+  if (rawMocha.dropsSelection) return 'generic';
   const scripts = Object.values(rootScriptsMap);
   const mentions = (pattern: RegExp) => scripts.some((script) => pattern.test(script));
   const rootOnly = members.length === 0;
@@ -1344,11 +1701,21 @@ function detectAdviceRunner(
     (rootOnly && paths.includes('bunfig.toml')) ||
     mentions(/\bbun\s+test\b/u);
   const hasNode = mentions(/\bnode\b[^\n]*--test\b/u);
+  const hasMochaConfig =
+    rootOnly &&
+    (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined);
+  const hasNonConfigJsFile = paths.some(
+    (entry) =>
+      !IGNORED_DIR.test(entry) &&
+      /\.[cm]?[jt]sx?$/iu.test(entry) &&
+      !MOCHA_CONFIG.test(posix.basename(entry)),
+  );
+  const bareMochaWorks = bareMochaSelectsTests(paths, read, root);
   const hasMocha =
-    rootDeps.has('mocha') ||
-    (rootOnly &&
-      (Boolean(findConfigFile(paths, '.', MOCHA_CONFIG)) || root?.['mocha'] !== undefined)) ||
-    mentions(/\bmocha\b/u);
+    rootOnly &&
+    (rootDeps.has('mocha') || hasMochaConfig) &&
+    !/does not match the detected test runner/u.test(refusal) &&
+    (bareMochaWorks || (rawMocha.runsMocha && !hasNonConfigJsFile));
 
   if (/\bmocha\b/iu.test(refusal) && hasMocha) return 'mocha';
   if (/\bvitest\b/iu.test(refusal) && hasVitest) return 'vitest';
@@ -1364,7 +1731,6 @@ function detectAdviceRunner(
   if (hasPlaywright) return 'playwright';
   if (hasBun) return 'bun';
   if (hasNode) return 'node';
-  void read;
   return 'generic';
 }
 
@@ -1376,8 +1742,14 @@ export function commands(project: PresetProject): PresetAnswer {
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
-  const disablePnpmVersionManage =
-    typeof pmResult === 'string' ? false : Boolean(pmResult.disablePnpmVersionManage);
+  const pnpmConfigArgs =
+    typeof pmResult === 'string'
+      ? []
+      : pnpmConfigArgsOf(
+          pm,
+          Boolean(pmResult.disablePnpmVersionManage),
+          Boolean(pmResult.disablePnpmDepsVerify),
+        );
   const rootDeps = dependenciesOf(root);
   const members: WorkspaceMember[] = [];
   for (const folder of memberFolders) {
@@ -1398,23 +1770,57 @@ export function commands(project: PresetProject): PresetAnswer {
   const customAdvice =
     answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
       ? null
-      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, disablePnpmVersionManage);
-  return fitRefusalAdvice(
-    answer,
-    detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm),
-    customAdvice,
-  );
+      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, pnpmConfigArgs);
+  const runner = detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm);
+  if (
+    !customAdvice &&
+    runner === 'generic' &&
+    answer.startsWith('Temrax has no preset for cypress yet.')
+  ) {
+    return (
+      'Temrax has no preset for cypress yet. Check whether the Cypress suite needs a local app server or browser setup, ' +
+      'configure Cypress with --reporter junit and --reporter-options mochaFile={reports}/cypress-[hash].xml ' +
+      '(or a separate unit runner if the project has one), and pass --test-command and --test-reports.'
+    );
+  }
+  return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
 function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
+  if (depth === 0 && has('rush.json') && !has('package.json')) {
+    const hasRushTests =
+      paths.some((entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry)) ||
+      paths.some((entry) => {
+        if (posix.basename(entry) !== 'package.json' || IGNORED_DIR.test(entry)) return false;
+        const sub = readManifest(read, entry);
+        if (!sub) return false;
+        const subScripts = scriptsOf(sub);
+        return (
+          Object.entries(subScripts).some(
+            ([name, cmd]) => /(?:^|[:_-])test(?:$|[:_-])/iu.test(name) && isRealTestScript(cmd),
+          ) || Object.values(subScripts).some((cmd) => RUNNER_MENTION.test(cmd))
+        );
+      });
+    if (!hasRushTests) return { commands: [], environment: [] };
+    return (
+      'This is a Rush monorepo (rush.json), which Temrax does not expand automatically. ' +
+      'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
 
   const memberFolders = workspaceFolders(paths, read, root);
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   if (typeof pmResult === 'string') return pmResult;
-  const { pm, ignoredLockfiles, disablePnpmVersionManage = false } = pmResult;
+  const {
+    pm,
+    ignoredLockfiles,
+    disablePnpmVersionManage = false,
+    disablePnpmDepsVerify = false,
+  } = pmResult;
+  const pnpmConfigArgs = pnpmConfigArgsOf(pm, disablePnpmVersionManage, disablePnpmDepsVerify);
 
   const memberMap = new Map<string, WorkspaceMember>();
   const rootDeps = dependenciesOf(root);
@@ -2051,7 +2457,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       notRun.push({
         folder: entry.member.folder,
         file: manifestPath(entry.member.folder),
-        reason: `has a test script that Temrax does not run automatically; to include it, pass --test-command "<command>" --test-reports "<path>" --test-folder ${entry.member.folder}`,
+        reason: `has a test script that Temrax does not run automatically; to include it, pass ${folderExample('generic', entry.member.folder)}`,
       });
     }
   }
@@ -2146,7 +2552,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       }
       const browserConfig =
         target.scope === '.'
-          ? cfgPath && vitestHasTopLevelBrowser(read(cfgPath))
+          ? cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? [])
             ? cfgPath
             : rootVitestConfig
               ? vitestNestedBrowserConfig(
@@ -2160,7 +2566,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
                     : [],
                 )
               : null
-          : cfgPath && vitestHasBrowserConfig(read(cfgPath))
+          : cfgPath && vitestHasBrowserConfig(read(cfgPath), target.args ?? [])
             ? cfgPath
             : null;
       if (browserConfig) {
@@ -2180,6 +2586,91 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       configArgFrom(target.args ?? []),
     );
     if (problem) return problem;
+  }
+
+  // Refuse Mocha, Node, or Jest targets pointing at untracked compiled output (`out/`, `lib/`,
+  // `dist/`, or `tsconfig.json` `outDir`) when no `pre<script>` or inline build step runs first.
+  const builtScopes = new Set<string>();
+  for (const target of planned) {
+    if (targetBuildsScope(target, paths, read, root, memberMap)) {
+      builtScopes.add(target.scope);
+      continue;
+    }
+    const unbuilt = findUnbuiltCompiledTarget(
+      target,
+      pm,
+      paths,
+      read,
+      root,
+      memberMap,
+      target.runner === 'node' ? nodePositionalArgs(target.args ?? []) : [],
+      builtScopes,
+    );
+    if (!unbuilt) continue;
+    const scriptLabel = unbuilt.scriptKey ?? 'test';
+    const preHookLabel = `pre${scriptLabel}`;
+    const emittedTarget = emitTarget(
+      target,
+      pm,
+      pnpmConfigArgs,
+      target.scope === '.' ? undefined : memberMap.get(target.scope),
+      rootDeps,
+      has('pnpm-workspace.yaml'),
+      new Set(),
+      false,
+      0,
+    );
+    const testCmdAdvice =
+      typeof emittedTarget !== 'string'
+        ? (() => {
+            const fmtArg = (arg: string) => (/[\s"]/u.test(arg) ? `'${arg}'` : arg);
+            const line = [emittedTarget.tool, ...(emittedTarget.args ?? [])].map(fmtArg).join(' ');
+            const fmtPart =
+              emittedTarget.format === 'junit-xml' ? '' : ` --test-format ${emittedTarget.format}`;
+            const repPart =
+              emittedTarget.reports === 'stdout'
+                ? ' --test-reports stdout'
+                : ` --test-reports "${emittedTarget.reports[0]!.files}"`;
+            const folderPart =
+              emittedTarget.cwd && emittedTarget.cwd !== '.'
+                ? ` --test-folder ${folderWord(emittedTarget.cwd, '"')}`
+                : '';
+            return `--test-command "${line}"${fmtPart}${repPart}${folderPart}`;
+          })()
+        : '--test-command "<command>" --test-reports "<path>"';
+    if (unbuilt.nonEmitting) {
+      const ne = unbuilt.nonEmitting;
+      if (ne.configPath) {
+        const overrideFlag =
+          ne.setting === 'noEmit and emitDeclarationOnly'
+            ? '--noEmit false --emitDeclarationOnly false'
+            : ne.setting === 'noEmit'
+              ? '--noEmit false'
+              : '--emitDeclarationOnly false';
+        return (
+          `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+          `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${ne.setting}" is enabled in "${ne.configPath}", so a fresh checkout fails before running tests. ` +
+          `Enable JavaScript output (disable "${ne.setting}" in "${ne.configPath}", pass "${overrideFlag}", or use a build tsconfig) and run "temrax init" again, ` +
+          `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+        );
+      }
+      const cliFlags =
+        ne.setting === 'noEmit and emitDeclarationOnly'
+          ? '--noEmit" and "--emitDeclarationOnly'
+          : `--${ne.setting}`;
+      return (
+        `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+        `which are not tracked in Git. The TypeScript compiler step in "${ne.hookScript}" emits no JavaScript because "${cliFlags}" is passed on the command line, so a fresh checkout fails before running tests. ` +
+        `Remove "${cliFlags}" so TypeScript emits JavaScript and run "temrax init" again, ` +
+        `or wrap a JavaScript-emitting build command and the test command in a script and pass ${testCmdAdvice}.`
+      );
+    }
+    return (
+      `Tests in "${manifestPath(unbuilt.scope)}" run compiled files in "${unbuilt.compiledDir}" ("${unbuilt.pattern}"), ` +
+      `which are not tracked in Git and have no build step in "${scriptLabel}" or "${preHookLabel}", so a fresh checkout fails before running tests. ` +
+      `Run "${unbuilt.buildCommand}" in "${preHookLabel}" (or before the runner in "${scriptLabel}") and run "temrax init" again, ` +
+      `or wrap "${unbuilt.buildCommand}" and the test command in a script and pass ${testCmdAdvice}.`
+    );
   }
 
   const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
@@ -2232,6 +2723,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       jestUsesProjects,
       rootVitestConfig,
       rootVitestInfo,
+      nestedDirs,
       notRun,
     );
   }
@@ -2253,7 +2745,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     const command = emitTarget(
       target,
       pm,
-      disablePnpmVersionManage,
+      pnpmConfigArgs,
       target.scope === '.' ? undefined : memberMap.get(target.scope),
       rootDeps,
       hasPnpmWorkspace,
@@ -2501,8 +2993,75 @@ function scriptMentionsTestCommand(value: string): boolean {
   });
 }
 
-function isTestLikeScript(key: string, value: string): boolean {
-  return TEST_LIKE_SCRIPT_NAME.test(key) || scriptMentionsTestCommand(value);
+const NON_TEST_UTILITY_SCRIPT_KEY =
+  /^(?:(?:pre|post)?(?:install|build|compile|bundle|dist|clean|format|lint|style|typecheck|check|prepare|release|publish|start|dev|serve|preview|watch|storybook|update|upgrade|set-version|trigger|shellcheck|generate|codegen|featureflags|migrate|seed|docs?))(?:[:_-]|$)/iu;
+
+const LAUNCHER_RUNNER_INVOCATION =
+  /(?:^|[;&|]\s*|\b(?:yarn|npm\s+run|pnpm(?:\s+exec)?|npx|bunx|exec)\s+)(?:jest|vitest|playwright\s+test|mocha|cypress\s+run|ava|karma|jasmine|tap|node\s+[^\n]*--test|bun\s+test|vp\s+test)\b/mu;
+
+function resolveLocalLauncherFile(
+  value: string,
+  scope: string,
+  paths: readonly string[],
+): string | null {
+  const words = commandWords(value);
+  if (!words || words.length === 0) return null;
+  let candidate: string | null = null;
+  const first = words[0]!;
+  if (/^(?:\.\/|scripts\/|bin\/|tools\/)/u.test(first)) {
+    candidate = first;
+  } else if (
+    (first === 'sh' ||
+      first === 'bash' ||
+      first === 'node' ||
+      first === 'tsx' ||
+      first === 'ts-node' ||
+      first === 'bun') &&
+    words[1] &&
+    !words[1].startsWith('-')
+  ) {
+    candidate = words[1];
+  }
+  if (!candidate) return null;
+  const normalized = posix.normalize(
+    scope === '.' ? candidate.replace(/^\.\//u, '') : `${scope}/${candidate.replace(/^\.\//u, '')}`,
+  );
+  if (normalized.startsWith('..') || normalized.startsWith('/')) return null;
+  if (/^\.env(?:\.|$)/iu.test(posix.basename(normalized))) return null;
+  return paths.includes(normalized) ? normalized : null;
+}
+
+function launcherRunsTestRunner(
+  key: string,
+  value: string,
+  scope: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+): boolean {
+  if (NON_TEST_UTILITY_SCRIPT_KEY.test(key)) return false;
+  const file = resolveLocalLauncherFile(value, scope, paths);
+  if (!file) return false;
+  const content = read(file);
+  if (!content) return false;
+  const stripped =
+    file.endsWith('.sh') || file.endsWith('.bash')
+      ? content.replace(/(?:^|\s)#[^\r\n]*/gu, '')
+      : stripJsComments(content);
+  return LAUNCHER_RUNNER_INVOCATION.test(stripped);
+}
+
+function isTestLikeScript(
+  key: string,
+  value: string,
+  scope?: string,
+  paths?: readonly string[],
+  read?: PresetProject['read'],
+): boolean {
+  if (TEST_LIKE_SCRIPT_NAME.test(key) || scriptMentionsTestCommand(value)) return true;
+  if (scope !== undefined && paths && read) {
+    return launcherRunsTestRunner(key, value, scope, paths, read);
+  }
+  return false;
 }
 
 /**
@@ -2573,6 +3132,7 @@ function accountForTests(
   jestUsesProjects: boolean,
   rootVitestConfig: string | undefined,
   rootVitestInfo: ReturnType<typeof vitestProjectInfo>,
+  nestedDirs: ReadonlySet<string>,
   notRun: NotRun[],
 ): void {
   const scopes: readonly [string, Manifest | null][] = [
@@ -2602,7 +3162,7 @@ function accountForTests(
       ) {
         continue;
       }
-      if (!isTestLikeScript(key, value)) continue;
+      if (!isTestLikeScript(key, value, scope, paths, read)) continue;
 
       if (key === 'test' && scopeTestRan) continue;
       if (planned.some((entry) => entry.scope === scope && entry.scriptKey === key)) continue;
@@ -2837,6 +3397,31 @@ function accountForTests(
     }
   }
 
+  // 2b. Account for mode-gated Vitest browser configurations when no separate browser script is named.
+  for (const [scope] of scopes) {
+    const cfg =
+      scope === '.'
+        ? rootVitestConfig
+        : memberMap.get(scope)?.vitestConfig
+          ? `${scope}/${memberMap.get(scope)!.vitestConfig}`
+          : undefined;
+    if (!cfg) continue;
+    const state = vitestBrowserConfigState(read(cfg));
+    if (!state.unconditional && state.gatedModes.length > 0) {
+      const alreadyNamed = notRun.some(
+        (entry) => entry.folder === scope && /\bbrowser\b/iu.test(entry.reason),
+      );
+      if (!alreadyNamed) {
+        const modes = state.gatedModes.map((mode) => `"${mode}"`).join(', ');
+        notRun.push({
+          folder: scope,
+          file: cfg,
+          reason: `enables separate browser tests in mode ${modes}, which Temrax does not run automatically`,
+        });
+      }
+    }
+  }
+
   // 3. Account for every declared test runner in dependencies / devDependencies.
   for (const [scope, manifest] of scopes) {
     const deps = dependenciesOf(manifest);
@@ -2879,6 +3464,56 @@ function accountForTests(
         reason: `declares ${unsupported}, which Temrax has no preset for yet`,
       });
     }
+  }
+
+  // 4. Account for nested Jest/Vitest config files tucked inside subfolders of active scopes
+  // (for example `private/react-native-fantom/config/jest.config.js`) that no planned command selects.
+  // Nested Playwright configs stay accounted for by Tier 1 in `account.ts`.
+  const plannedConfigs = new Set<string>();
+  for (const target of planned) {
+    const explicit = configArgFrom(target.args ?? []);
+    if (explicit) {
+      plannedConfigs.add(
+        target.scope === '.' ? explicit : posix.normalize(`${target.scope}/${explicit}`),
+      );
+    }
+  }
+  const activeScopeFolders = new Set(scopes.map(([scope]) => scope));
+  const memberFolderList = [...memberMap.keys()].sort((a, b) => b.length - a.length);
+  for (const file of paths) {
+    const base = posix.basename(file);
+    const runnerLabel = JEST_CONFIG.test(base)
+      ? 'Jest'
+      : VITEST_CONFIG.test(base)
+        ? 'Vitest'
+        : null;
+    if (!runnerLabel) continue;
+    const dir = posix.dirname(file);
+    if (IGNORED_DIR.test(dir) || /(?:^|\/)(?:evals?|benchmarks?)(?:\/|$)/iu.test(dir)) continue;
+    if (dir === '.' || memberMap.has(dir) || plannedConfigs.has(file)) continue;
+    const ownerMember = memberFolderList.find((folder) => file.startsWith(`${folder}/`)) ?? '.';
+    if (!activeScopeFolders.has(ownerMember)) continue;
+    if (excludedMembers.has(ownerMember)) continue;
+    // Skip files belonging to a separate nested package (already handled by `nested`).
+    if (
+      paths.includes(`${dir}/package.json`) ||
+      [...nestedDirs].some((nestedDir) => file.startsWith(`${nestedDir}/`))
+    ) {
+      continue;
+    }
+    if (ownerMember === '.' && runnerLabel === 'Jest' && jestUsesProjects) continue;
+    if (ownerMember === '.' && runnerLabel === 'Vitest' && rootVitestConfig) {
+      const rootText = read(rootVitestConfig) ?? '';
+      if (/(?:^|[{,\s])['"]?(?:projects|workspace)['"]?\s*:/mu.test(stripJsComments(rootText))) {
+        continue;
+      }
+    }
+    if (notRun.some((entry) => entry.file === file)) continue;
+    notRun.push({
+      folder: ownerMember,
+      file,
+      reason: `has a separate ${runnerLabel} configuration that Temrax does not run automatically`,
+    });
   }
 }
 
@@ -2995,6 +3630,12 @@ function planNestedSubprojects(
     };
   }
   const largestSkippedFiles = skipped.reduce((max, entry) => Math.max(max, entry.testFiles), 0);
+  if (paths.includes('lerna.json') && (mainTestFiles > 0 || skipped.length > 0)) {
+    return (
+      'This is a Lerna monorepo (lerna.json), which Temrax could not configure automatically. ' +
+      'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+    );
+  }
   if (mainTestFiles > 0 && (skipped.length === 0 || mainTestFiles >= largestSkippedFiles)) {
     const testFile = findMainJsTestFile(paths, nestedDirs, members);
     if (testFile) {

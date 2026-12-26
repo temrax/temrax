@@ -1081,6 +1081,17 @@ test('an export of package.json is shipped; any other export outside dist and fi
 test('the platform package ships its licence files, the keeper script and exactly the pinned runtime files', () => {
   const directory = join(root, 'packages/keeper-win32-x64');
   const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Manifest;
+  const runtime = expectedFiles(directory, manifest).filter((name) => name.startsWith('runtime/'));
+  assert.equal(runtime.length, 33);
+  for (const name of [
+    '_hashlib.pyd',
+    '_ssl.pyd',
+    'libcrypto-3.dll',
+    'libssl-3.dll',
+    '_sqlite3.pyd',
+    'sqlite3.dll',
+  ])
+    assert.ok(!runtime.includes('runtime/' + name));
   assert.deepEqual(PLATFORM_PINS.get(KEEPER), { script: KEEPER_SCRIPT, runtime: KEEPER_RUNTIME });
   assert.deepEqual(
     expectedFiles(directory, manifest),

@@ -25,6 +25,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { inflateRawSync } from 'node:zlib';
 import { KEEPER_RUNTIME } from '../packages/supervisor/src/windows/runtime-pin.ts';
@@ -91,7 +92,7 @@ export function readZip(bytes: Buffer): Map<string, Buffer> {
  * changed or irregular entry (a link or a folder is irregular). Empty when it matches.
  */
 export function runtimeProblems(folder: string, files: readonly PinnedFile[]): string[] {
-  const pinned = new Map(files.map((file) => [file.name, file.sha256]));
+  const pinned = new Map(files.map((file) => [file.name, file]));
   const problems: string[] = [];
   const present = new Set<string>();
   for (const entry of readdirSync(folder, { withFileTypes: true })) {
@@ -100,8 +101,11 @@ export function runtimeProblems(folder: string, files: readonly PinnedFile[]): s
     if (expected === undefined) problems.push('unexpected ' + entry.name);
     else if (!lstatSync(join(folder, entry.name)).isFile())
       problems.push('irregular ' + entry.name);
-    else if (sha256(readFileSync(join(folder, entry.name))) !== expected)
-      problems.push('changed ' + entry.name);
+    else {
+      const bytes = readFileSync(join(folder, entry.name));
+      if (bytes.length !== expected.size || sha256(bytes) !== expected.sha256)
+        problems.push('changed ' + entry.name);
+    }
   }
   for (const name of pinned.keys()) if (!present.has(name)) problems.push('missing ' + name);
   return problems.sort();
@@ -159,6 +163,21 @@ export interface Installed {
   readonly bytes: number;
 }
 
+// Test data only. The earlier archive stays in the Windows test cache, outside the runtime
+// folder. A release build, an ordinary install and the supervisor never need it.
+export const earlierArchive = {
+  name: 'python-3.15.2-embed-amd64.zip',
+  url: 'https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip',
+  sha256: 'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
+};
+export function upgradeCache(): string {
+  return join(process.env.RUNNER_TEMP ?? tmpdir(), 'keeper-runtime-cache');
+}
+
+export async function prepareUpgradeTest(): Promise<void> {
+  await pinnedArchive({ archive: earlierArchive }, upgradeCache());
+}
+
 const summary = (state: Installed['state'], pin: RuntimePin): Installed => ({
   state,
   version: pin.version,
@@ -195,12 +214,18 @@ export async function install(options: {
   const pin = options.pin ?? KEEPER_RUNTIME;
   if (existsSync(target)) return presentRuntime(target, pin);
   const entries = readZip(await pinnedArchive(pin, cache, options.fetcher));
+  // The whole archive is authenticated first. Account for every entry, even those left out.
+  for (const name of pin.omitted ?? [])
+    if (!entries.delete(name)) throw new Error('the archive holds other files than the pins name');
   const names = [...entries.keys()].sort();
   const pinned = pin.files.map((file) => file.name).sort();
   if (names.join('\n') !== pinned.join('\n'))
     throw new Error('the archive holds other files than the pins name');
   for (const file of pin.files)
-    if (sha256(entries.get(file.name)!) !== file.sha256)
+    if (
+      entries.get(file.name)!.length !== file.size ||
+      sha256(entries.get(file.name)!) !== file.sha256
+    )
       throw new Error('the archive entry differs from its pin: ' + file.name);
   const partial = target + '.' + randomUUID() + '.part';
   mkdirSync(partial);
@@ -246,6 +271,7 @@ async function main(args: readonly string[]): Promise<void> {
     const { cache } = parseArguments(args);
     mkdirSync(dirname(RUNTIME_FOLDER), { recursive: true });
     const result = await install({ target: RUNTIME_FOLDER, ...(cache ? { cache } : {}) });
+    if (process.env.GITHUB_JOB === 'windows-test-part') await prepareUpgradeTest();
     process.stdout.write(JSON.stringify(result) + '\n');
   } catch (error) {
     process.stderr.write('keeper-runtime: ' + (error as Error).message + '\n');

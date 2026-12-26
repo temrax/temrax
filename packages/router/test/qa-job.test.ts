@@ -4,12 +4,15 @@
 // a halt).
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { plantLink } from '../../core/test/support/link-target.ts';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   readdirSync,
   statSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -18,7 +21,14 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkQaTargets, runJob, ProviderRegistry, buildView, bindRequest } from '../src/index.ts';
+import {
+  checkQaTargets,
+  fileWorkspaceGuard,
+  runJob,
+  ProviderRegistry,
+  buildView,
+  bindRequest,
+} from '../src/index.ts';
 import type { Result } from '@temrax/schema';
 import type { QaWrite } from '../src/index.ts';
 import {
@@ -497,3 +507,24 @@ test('read-only QA follows the configured route and switches on exhausted credit
     assert.ok('reportState' in result && result.reportState === 'finished');
   }
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the halt snapshot replaces a link to a ${kind} directory with the partial copy`, (t) => {
+    const space = workspace(t);
+    const write = space.write();
+    const guard = fileWorkspaceGuard(write);
+    guard.save();
+    writeFileSync(space.target, 'partial');
+    plantLink(t, kind, join(write.stateDirectory, '.halt.tmp'));
+    guard.keepPartial();
+    assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
+    const halt = join(write.stateDirectory, 'halt');
+    assert.ok(lstatSync(halt).isDirectory());
+    assert.equal(read(join(halt, '0')), 'partial');
+    assert.equal(read(join(write.stateDirectory, 'before', '0')), ORIGINAL);
+    assert.equal(read(space.target), 'partial');
+    assert.deepEqual(JSON.parse(read(join(halt, 'manifest.json'))), {
+      files: [{ path: space.target, sha256: createHash('sha256').update('partial').digest('hex') }],
+    });
+  });
+}

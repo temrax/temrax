@@ -464,12 +464,21 @@ function chooseBuild(
     return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
   if (misnamed.length > 0)
     return `${SAME_NAME} CMakePresets.json has none, only ${[...misnamed, ...untested].join(', ')}. Add one to testPresets for the configure preset that counts, commit it and run temrax init again.`;
-  if (needsConan(paths, read, own))
+  if (needsConan(paths, read, own)) {
+    const { deciding } = testOptions(own, registered);
+    const build = commonBuild(
+      '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake',
+      '-DCMAKE_BUILD_TYPE=Release',
+      ...deciding.map((name) => `-D${name}=ON`),
+    );
     return (
-      'This project gets its libraries from Conan. Run `conan install` first, then ' +
-      `${setupLine([commonBuild('-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake', '-DCMAKE_BUILD_TYPE=Release')])} ` +
+      'This project gets its libraries from Conan. From the folder with the recipe, run `conan install . -s build_type=Release --build=missing`. ' +
+      'If the toolchain file is generated locally, commit a test script that installs the dependencies before running CTest in each clean checkout. ' +
+      'If the file is already available there, run ' +
+      `${setupLine([build])} ` +
       `with the place of your toolchain file. ${LINE_HELP}`
     );
+  }
   const external = requiredExternalVariables(own);
   if (external.length > 0) {
     const opts = external.map((name) => `-D${name}=/path/to/${name.toLowerCase()}`);
@@ -560,7 +569,11 @@ interface OtherBuild {
 const scriptLine = (folder: string, reports: string) =>
   `Then run \`temrax init --test-command './test.sh ${folder}' --test-reports '${reports}'\`.`;
 
-const MESON_ADVICE = `Commit a script such as test.sh that calls meson setup and then meson test -C, both for the folder it is given. ${scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml')}`;
+const MESON_ADVICE =
+  'On Linux or macOS, commit an executable test.sh containing `#!/bin/sh` on the first line and `meson setup "$1" && meson test -C "$1"` on the second. ' +
+  'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"` and replace ./test.sh with ./test.cmd in the command below. ' +
+  'Install the development libraries requested by Meson and include any setup options needed to enable the tests. ' +
+  scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml');
 const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;
 const GYP_ADVICE =
   'Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports.';

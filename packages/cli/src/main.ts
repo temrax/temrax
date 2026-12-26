@@ -47,6 +47,8 @@ if (older !== null) {
     process.exitCode = 3;
   }
 } else if (import.meta.main) {
+  // Keep the current folder out of Windows program lookup, including in hooks and children.
+  if (process.platform === 'win32') process.env.NoDefaultCurrentDirectoryInExePath = '1';
   const argv = process.argv.slice(2);
   if (argv[0] === 'observe' && argv[1] === 'hook') process.exitCode = await hook(argv.slice(2));
   else {

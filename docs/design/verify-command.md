@@ -87,12 +87,23 @@ run and the queue run, and the gate for the checkout it judges in.
 - **Its jobs.** The adapter and the listing run in `verify/jobs/<checkout>-<run>/adapter` and
   `listing`. A job without a confirmed end blocks every later verification of its checkout with
   `end_unconfirmed`, which names the folder (claim 9). It does not block another checkout. A job that
-  still works after its verification ended blocks with `checkout_busy` until it has ended.
+  still works after its verification ended blocks with `checkout_busy` until it has ended, unless
+  its starter is proven gone (below).
 - **Its steps.** A step runs in a load slot and its job lies there. Before it starts, the verification
   notes it as an empty folder `step-<acquisition>-<state folder>` beside its own jobs. So a test that
-  outlives its Temrax holds the checkout until it has ended, and nobody has to tidy up. The note goes
+  outlives its Temrax holds the checkout, and nobody has to tidy up. The note goes
   when the slot has let the step go. Moving it away lets the checkout go. The slot keeps its own
   rules: a step without a confirmed end keeps its load slot, for every checkout.
+- **A stopped command.** A command that is ended from outside (the time limit of an agent's client,
+  a closed terminal) leaves its job running, and nobody can take its result any more. Each
+  verification notes the process that started it, by number and birth time, in the file `starter`
+  of its folder. The next verification of the same checkout ends such a job when the operating
+  system proves that process ended: a step through its slot's cancellation, any other job through
+  the supervisor's. It waits for the confirmed end, says one line on standard error and goes on.
+  Without a confirmed end it refuses with `end_unconfirmed`. A job whose starter lives, cannot be
+  judged or left no note is never ended: the refusal `checkout_busy` then names, for a step, since
+  when its tests run, until when at the latest, and the `temrax slot cancel` line that ends them.
+  A verification of another checkout ends nothing.
 - **What stays.** A verification removes its folder when its last jobs have a confirmed end. It also
   removes the folders of ended verifications, whatever became of their checkouts. So only a folder
   that still blocks its checkout stays. The private report folder `verify/reports-<run>` of a
@@ -125,8 +136,11 @@ passes the same fields on, with the `stage` at which verification stopped:
   tool that is not installed or that no lockfile names, tests that cannot be listed, no usable report, no result, a red
   test and a run whose time was up (`interrupted`). A stop before the run has it as `detail.hint`.
   For `dirty_tree`, and for `stale_plan` when a command left files behind, it names the first five
-  entries that are neither committed nor ignored. An empty folder that a build tool left is one of
-  them, although `git status` does not show it.
+  entries that are neither committed nor ignored by a `.gitignore` in the project. An ignore list of
+  the user's own and `.git/info/exclude` do not count, because they are not part of the commit. When
+  all entries are files that an operating system writes by itself, such as `.DS_Store`, it gives the
+  line for `.gitignore`. An empty folder that a build tool left is an entry, too. `git status` does not
+  show it.
   A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
   and a red one stays red.
   A call of Git that failed is `git_failed`, and the kept result says `interrupted`, since its format has

@@ -10,7 +10,7 @@ import { gitExecutable } from './settings.ts';
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
   'Java or Kotlin':
     'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
@@ -145,4 +145,53 @@ export function uncommittedPaths(host: Host, root: string): UncommittedState | n
     }
   }
   return { files, dirs };
+}
+
+export interface IgnoredFile {
+  readonly name: string;
+  /** The ignore file with the line that covers it. */
+  readonly rule: string;
+}
+
+/** Those of the files that Git would leave out of a commit. It never ignores a file that it tracks. */
+export function ignoredFiles(
+  host: Host,
+  root: string,
+  names: readonly string[],
+): readonly IgnoredFile[] {
+  // Without a match, and outside a repository, Git ends with an error.
+  const said = runGit(host, root, [
+    '-c',
+    'core.quotePath=false',
+    'check-ignore',
+    '-v',
+    '--',
+    ...names,
+  ]);
+  return (said ?? '').split('\n').flatMap((line) => {
+    // The drive of a global ignore file on Windows has a colon, too.
+    const match = /^(.+?):(\d+):(.*)\t(.+)$/u.exec(line);
+    // A pattern with "!" takes a file back in.
+    if (!match || match[3]!.startsWith('!')) return [];
+    const [, source, at, pattern, name] = match as unknown as readonly string[];
+    return [{ name: name!, rule: `"${pattern}" in ${source}, line ${at}` }];
+  });
+}
+
+/**
+ * What to do about them. Once a file is tracked, no ignore rule covers it any more, so one command settles it.
+ * An exception in the ignore file would need three lines for a file in an ignored folder.
+ */
+export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly string[]): string {
+  const vital = ignored.map(({ name }) => name).filter((name) => needed.includes(name));
+  const missed =
+    vital.length > 0
+      ? `Without ${vital.join(' and ')} the tests cannot run in any other checkout.`
+      : 'Nobody else would get what stands in there.';
+  const words = ignored.map(({ name }) => (/^[\w@./-]+$/u.test(name) ? name : `"${name}"`));
+  return [
+    'Git ignores files of this setup and would leave them out of the commit:',
+    ...ignored.map(({ name, rule }) => `  ${name} (${rule})`),
+    `${missed} Add them with: git add --force ${words.join(' ')}`,
+  ].join('\n');
 }

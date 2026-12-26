@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -42,6 +43,8 @@ import {
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
+  ignoredFiles,
+  ignoredNote,
   isBelowRepositoryRoot,
   lowercaseFirst,
   runGit,
@@ -62,10 +65,10 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
-import { cmakeScripts } from './presets/cpp.ts';
-import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
+import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
-import { nextestNote, nextestProfiles } from './presets/rust.ts';
+import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -507,8 +510,8 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
-      const commandHint =
-        titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
       const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
       const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
       throw new CliRefusal(error.code, parts.join(' '));
@@ -626,6 +629,13 @@ function unwritten(name: string, error: unknown): unknown {
   );
 }
 
+/** The files beside the configuration that a command does not start without. */
+const helpersOf = (commands: readonly TestCommandConfig[]) =>
+  commands.flatMap(({ cwd = '.', tool, args = [] }) => [
+    ...(args.includes(CTEST_SCRIPT) ? [posix.join(cwd, CTEST_SCRIPT)] : []),
+    ...(tool === 'cargo' && args[0] === 'nextest' ? [posix.join(cwd, NEXTEST_PROFILE)] : []),
+  ]);
+
 export async function init(argv: readonly string[], host: Host) {
   const options = parseOptions(argv, { '--repository': 'value', ...COMMAND_OPTIONS });
   const arg = options.value('--repository');
@@ -713,7 +723,7 @@ export async function init(argv: readonly string[], host: Host) {
     }
     preparedSkills.push(prepare(root, name, text, false, style.eol));
   }
-  const planned = [
+  const wanted = [
     prepareConfiguration(root, settings, stack, style.eol),
     agents,
     // One text for all clients needs no import.
@@ -726,7 +736,8 @@ export async function init(argv: readonly string[], host: Host) {
     ...(restrictions ? [restrictions] : []),
     ...preparedSkills,
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
-  ].filter((change) => change.write);
+  ];
+  const planned = wanted.filter((change) => change.write);
   const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
   const seen = new Set<string>();
   const changes: PreparedChange[] = [];
@@ -771,6 +782,11 @@ export async function init(argv: readonly string[], host: Host) {
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const helpers = helpersOf(configured).filter((name) =>
+    lstatSync(join(root, name), { throwIfNoEntry: false }),
+  );
+  const setupFiles = [...new Set([...wanted.map(({ name }) => name), ...helpers])];
+  const ignored = ignoredFiles(host, root, setupFiles);
   const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
@@ -795,6 +811,7 @@ export async function init(argv: readonly string[], host: Host) {
       ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
+      ...(ignored.length > 0 ? { ignored: ignored.map(({ name }) => name) } : {}),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
@@ -802,7 +819,7 @@ export async function init(argv: readonly string[], host: Host) {
   // Keep stdout as a single JSON result, including when piped to another tool.
   const reports = reportsInCheckout(commands);
   const notes = [
-    ...(hint === null ? [] : [`Temrax cannot verify this project yet. ${hint}`]),
+    ...(hint === null ? [] : [`Setup wrote its files. The tests cannot run yet: ${hint}`]),
     ...(stack === COMMAND_STACK
       ? notCovered.map(({ technology, folder }) => `${technology} in "${folder}" has no tests.`)
       : notCovered.length > 0
@@ -835,16 +852,12 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
+    ...(ignored.length > 0 ? [ignoredNote(ignored, ['temrax.config.json', ...helpers])] : []),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(changed.includes(agents.name)
       ? [
           `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
-        ]
-      : []),
-    ...(changes.length > 0
-      ? [
-          `After each delivery Temrax records its cost and time on this computer in the background. To switch that off, set ${JSON.parse(settings).schemaVersion < 10 ? '"schemaVersion" to 10 and ' : ''}"observation" to { "collectAfterDelivery": false } in temrax.config.json.`,
         ]
       : []),
     changes.length

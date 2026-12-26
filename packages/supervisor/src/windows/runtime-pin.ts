@@ -10,20 +10,30 @@ export interface PinnedFile {
   readonly size: number;
 }
 
-/** The pinned runtime: the published archive and every file it holds, sorted by name. */
+/** The pinned runtime: the published archive and every file shipped, sorted by name. */
 export interface RuntimePin {
   readonly version: string;
   readonly archive: { readonly name: string; readonly url: string; readonly sha256: string };
+  /** Unused entries that must exist in the signed distribution but stay out of the package. */
+  readonly omitted?: readonly string[];
   readonly files: readonly PinnedFile[];
 }
 
 export const KEEPER_RUNTIME: RuntimePin = {
-  version: '3.15.2',
+  version: '3.15.3',
   archive: {
-    name: 'python-3.15.2-embed-amd64.zip',
-    url: 'https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip',
-    sha256: 'd012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62',
+    name: 'python-3.15.3-embed-amd64.zip',
+    url: 'https://www.python.org/ftp/python/3.15.3/python-3.15.3-embed-amd64.zip',
+    sha256: '7a81e95e5d28752c0a22b3eb6511738ce22749c78d58785bcd41678477b1be50',
   },
+  omitted: [
+    '_hashlib.pyd',
+    '_sqlite3.pyd',
+    '_ssl.pyd',
+    'libcrypto-3.dll',
+    'libssl-3.dll',
+    'sqlite3.dll',
+  ],
   files: [
     {
       name: 'LICENSE.txt',
@@ -32,103 +42,83 @@ export const KEEPER_RUNTIME: RuntimePin = {
     },
     {
       name: '_asyncio.pyd',
-      sha256: 'fb0768cc8b00cee43638bea2770cae08f2076298ec3db07634818448b6ad67c9',
-      size: 78048,
+      sha256: 'c2ca9d043c5c278e77fd3554c0e4523704b36727a296efa9e9ec1a753c32e5b1',
+      size: 79584,
     },
     {
       name: '_bz2.pyd',
-      sha256: '2ae45b2ff932dc8a864c862d8150eb3f5b55e60e3e74ec554c4f52c4f1ad81e0',
+      sha256: '738184ad0872066e38ef549600b1f49459f38e6b9b4af564312ca3cc150cd3bd',
       size: 86240,
     },
     {
       name: '_ctypes.pyd',
-      sha256: '8bb22628ae859877b1cf55381c1a8cf54bb0aa70c56295053bc3303262e21c87',
-      size: 144096,
+      sha256: '6262ce6ec412f061dbd832d60f8e50108a62a781270b8dc32d99ce1ea9943ead',
+      size: 144608,
     },
     {
       name: '_decimal.pyd',
-      sha256: '93360ba1650bf5f1a673aac22d444ad2d33a039550926f325ad19dafd950e04c',
-      size: 326368,
+      sha256: '925c12b304e2ace8bbcb4c2b6a11dc4b9278923d06318333d9be4e61f3177815',
+      size: 325856,
     },
     {
       name: '_elementtree.pyd',
-      sha256: '7176037f79c25da745403e0f9db184f0d2046eef84ce976c790ff684a202e610',
-      size: 145632,
-    },
-    {
-      name: '_hashlib.pyd',
-      sha256: '3cfb95355576805d6362b878d2207e254125887fce12ff8199becab34beb0694',
-      size: 72928,
+      sha256: '09a26609ec66a1115dbc09f534b8bda893fe82e1cb4308c4270fd75ad0f1b77c',
+      size: 152800,
     },
     {
       name: '_lzma.pyd',
-      sha256: 'd9033e94387aa70777d23514263d342486899256ffc14478be6bb1e6a0b05683',
-      size: 171744,
+      sha256: 'efad2ef0f3497e6a19936d5fd035c0977f18af0631a93a1c62c0675c0f8d93d7',
+      size: 171232,
     },
     {
       name: '_multiprocessing.pyd',
-      sha256: 'df1c1a1226a481db6536b6ed697150bc6a34052e4c2cc2ddde59ebda84a68fd6',
-      size: 38112,
+      sha256: '3f99b330a1baecb921e174c07aaffc448fd3c9b30d6e47dbd28f74524528866a',
+      size: 37600,
     },
     {
       name: '_overlapped.pyd',
-      sha256: '077d6a9ce8a3d379a06d78ac4be2efcf35006fff6cd5be4cd5f574d83e7a9c01',
+      sha256: 'c2fa6278d8b6014e247639ab17498a38d8e2032dc46eb4ddb700d0f798e36b98',
       size: 58080,
     },
     {
       name: '_queue.pyd',
-      sha256: '00206e5ea1be8b648ca07d1e68ee244a8d0ee1f4126661187dbe3551c68f6e3b',
+      sha256: 'dfa0e01949d00e68d254fd7ac7c56c120ffd6a6bd5f6cdf90c492536d7530212',
       size: 36064,
     },
     {
       name: '_remote_debugging.pyd',
-      sha256: 'dda2ce527761371a7acaa0fb5f7e96489b782ffc68dd1f582c04ad6bd967def8',
-      size: 188640,
+      sha256: '299606fd39406dfc5741e774adca9b99ddda8dd7602c5d331e48005a4ab62fd1',
+      size: 191712,
     },
     {
       name: '_socket.pyd',
-      sha256: 'ba52c110c0cbc429add306acccf86dd2f77c777a9db68df7cddfc4489e91bce7',
-      size: 88288,
-    },
-    {
-      name: '_sqlite3.pyd',
-      sha256: '851e8bfa65328162ddad2dff9f7c213f8eceb2d90baf179aa472704ec3ca6295',
-      size: 132320,
-    },
-    {
-      name: '_ssl.pyd',
-      sha256: 'a9c54ec4d115597880e0e44ff26b740328d0388a777dfb613d3aa2eb66b31e49',
-      size: 200416,
+      sha256: '09d85f9530fa065769ed2b3727a24ce2e1730ffc36edc9c34b5dce992ea5c12e',
+      size: 89312,
     },
     {
       name: '_uuid.pyd',
-      sha256: 'a3380826957922fae7350f5ea64fface688bf55c79e086823a4b1d50455a9bfa',
+      sha256: '5465c1a14d2e9bbbf678a3684f339cfc68c3748dfa6935e64e1e9c7983d8e1de',
       size: 27872,
     },
     {
       name: '_wmi.pyd',
-      sha256: '0650bf237b3f556ba844ba372fef6de1b65d618a608014405360aef83f8a4e34',
-      size: 39648,
+      sha256: '8faef6a352e451dc680c4ca7b38897543e6681a058a7af8b1530edb8926165c5',
+      size: 40160,
     },
     {
       name: '_zoneinfo.pyd',
-      sha256: 'd2e531fb814650d3128779f92e032127e0082258441b255e81dadcc0cda13d33',
-      size: 51424,
+      sha256: '0e75ec768254520242a12c75ef0c19a15f3d2237cf0d8ac1aef28297a0e78f4b',
+      size: 51936,
     },
     {
       name: '_zstd.pyd',
-      sha256: 'a977471edf7b6712a9e89ada98b79b1973c79740632f820b67365f242b5e05cc',
-      size: 506592,
+      sha256: '6dd0be3d0b17fe0433207884f5380a8431ce1ca0918b67943d48a65dac7261a1',
+      size: 510688,
     },
     {
       name: 'build-details.json',
-      sha256: 'bef2eddf94856b2387c40989788e0eb712ecc49daf8aab3f77414afa980c44da',
+      sha256: '59012fe5076485de134ab17e26639e5dba5e1a975203d5dfa77a9a1d51b05602',
       size: 954,
-    },
-    {
-      name: 'libcrypto-3.dll',
-      sha256: '75495fe0e079ab00d49be740d3c710a0b94e3f74f9648cb7cc9f768fc7f52319',
-      size: 6021880,
     },
     {
       name: 'libffi-8.dll',
@@ -136,33 +126,28 @@ export const KEEPER_RUNTIME: RuntimePin = {
       size: 39696,
     },
     {
-      name: 'libssl-3.dll',
-      sha256: '8957182a9c385bfd9f3f790921de2ddc614cf91f99edbed4e9e5446a46504e32',
-      size: 1308920,
-    },
-    {
       name: 'libtommath.dll',
-      sha256: 'a3a456c80ff33b80e87891ec77f796df350b0739f3354fd0fa33f894fc656ddb',
+      sha256: 'c8174f43ffdc0c91e78b6a8673628868ad0ba0898f4e76e8ac41db0d2509950e',
       size: 95456,
     },
     {
       name: 'pyexpat.pyd',
-      sha256: '2970cef7642e14721b4791bf40720d25f5c9fb8df4d78c725bd859391d6dec51',
-      size: 215264,
+      sha256: '1ff75f11b2b81c0c4c8df05a14de21d4edc3ce5da25a96fc646f73fd02e43949',
+      size: 228064,
     },
     {
       name: 'python.cat',
-      sha256: '00a0016709d6fa1cf7bdbc1907f5e61fdb8f729598990fb1bf32a075162b6dd1',
-      size: 641208,
+      sha256: '72ca3e97418912763cb7a78c233818ab6ae26dbeaf0765d82154f1c40bb394d8',
+      size: 648161,
     },
     {
       name: 'python.exe',
-      sha256: 'd4e19e9a33268fb0ce575a24ab2d4b85972524f1933df008a6befc14dce19fbd',
+      sha256: '095bd96a1ed7aa196be8dfd6cee4d72b947e833c3688ae48a263dafd95aac88b',
       size: 105696,
     },
     {
       name: 'python3.dll',
-      sha256: 'e394c32bb9e2f0d813f4ed5b858ba717e54e3e6547cd36a8d8aaee66b9ca347f',
+      sha256: 'ef21406ae119dc3515d67d59999e068c52bdf3bfc22105466ffd0b80d0cd8cbe',
       size: 76512,
     },
     {
@@ -172,38 +157,33 @@ export const KEEPER_RUNTIME: RuntimePin = {
     },
     {
       name: 'python315.dll',
-      sha256: '9862572fd449f32a62c1eaec2c6750a9c9fa512f4c9c2ea0e66776cf9212b7c2',
-      size: 7910624,
+      sha256: '5990517d05a764d579667a78f7d140450b924315a2776861f2853e8b618b414d',
+      size: 7839456,
     },
     {
       name: 'python315.zip',
-      sha256: 'bef5e02e39d29c34a37f7dbeec07419948385ce302db932bf3c109f69ab1a184',
-      size: 4739962,
+      sha256: 'e9b5f0a2956b80047bf658b3048b1907f12ccbeb94321a3851c97d0ede80cc73',
+      size: 4750651,
     },
     {
       name: 'python3t.dll',
-      sha256: 'c4c1db006228553e4b728b7856b74a007384e608c7b07e6ae8e0d8251d077e5b',
+      sha256: '62161ff98268788523a2cd5cb94b647d0d0cd2ad867f9320a7972f4318164007',
       size: 76512,
     },
     {
       name: 'pythonw.exe',
-      sha256: 'eec71feb5d41f43b707a1736e8c3a510bd667bc5e1062de924cc24a7713eace0',
+      sha256: 'dff6170e7140e502d2858d4adb06c07b42458093feae1372514ab2cf397c3697',
       size: 104160,
     },
     {
       name: 'select.pyd',
-      sha256: 'd39e00967809d2d2cf8aea78f6fd39923cfb4ad426ccd19bbfe7163020dafffe',
+      sha256: '6aa944f87aef99f4d18f8cb08d500cfd3fea47024154170dcf738aea002e0a74',
       size: 32992,
     },
     {
-      name: 'sqlite3.dll',
-      sha256: '73530e8f4555605d716352ee98fe0ce205a09e5eec57e7e6360d4c915efcacd8',
-      size: 1683680,
-    },
-    {
       name: 'unicodedata.pyd',
-      sha256: 'ba69f643918cc520331c6a13d489d642131be23dd649d05e0cd1068fae92e76d',
-      size: 753376,
+      sha256: 'e1345238a5b416e81a316d823b3c6d464acbdcfc02fcda169278b3996fa6fcbc',
+      size: 753888,
     },
     {
       name: 'vcruntime140.dll',
@@ -217,7 +197,7 @@ export const KEEPER_RUNTIME: RuntimePin = {
     },
     {
       name: 'winsound.pyd',
-      sha256: '7db6013f33689d7f56e218073fc6af7a3c1548b2089915b6ef558722826eec8b',
+      sha256: '03ba267202cd39eddcb2c5ac63f8c5b6c0aa0ad392394f43b3d49dc49405d54d',
       size: 32480,
     },
   ],
