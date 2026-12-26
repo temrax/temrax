@@ -175,6 +175,42 @@ test('a file whose name is no text ends the reuse, as an input and as an output'
   }
 });
 
+test('a result made beside a file whose name is no text does not stand for a checkout without it', async (t) => {
+  if (process.platform !== 'linux') return t.skip('only Linux holds such a name');
+  const world = await executionWorld(t);
+  const folder = join(world.world.toy.repository, 'toy-build-output/cache/');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'keep'), 'x');
+  const file = Buffer.concat([Buffer.from(folder), Buffer.from([0xff])]);
+  writeFileSync(file, 'x');
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  rmSync(file);
+  const without = executed(await executePlan(withReuse(world, allGreen, 2)));
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(without, world, member), 'inputs_changed', member);
+  assert.ok(reusedOf(executed(await executePlan(withReuse(world, allGreen, 3))), world, 'build'));
+});
+
+test('an empty folder that leads to an output nobody made counts for the reuse', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { ...group, steps: [buildStep({ outputs: ['toy/work/deep/errors.txt'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const folder = join(world.world.toy.repository, 'toy', 'work');
+  const again = async (number: number) =>
+    executed(await executePlan(withReuse(world, allGreen, number)));
+  mkdirSync(folder);
+  await again(1);
+  assert.ok(reusedOf(await again(2), world, 'build'));
+  rmSync(folder, { recursive: true });
+  assert.equal(reasonOf(await again(3), world, 'build'), 'outputs_changed');
+  assert.ok(reusedOf(await again(4), world, 'build'));
+  mkdirSync(join(folder, 'deep'), { recursive: true });
+  assert.equal(reasonOf(await again(5), world, 'build'), 'outputs_changed');
+});
+
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {
   const groups = toyGroups().map((group) =>
     group.group === 'toy-build'

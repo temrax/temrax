@@ -462,9 +462,13 @@ function untrackedState(
       const names = readdirSync(file, { encoding: 'buffer' });
       if (names.length === 0 && !own.some((mine) => mine.startsWith(path + '/')))
         items.push([path, 'empty folder']);
-      // Two names that are no UTF-8 can read the same, so nothing binds such a file.
-      if (!names.every((name) => isUtf8(name))) unbound = true;
-      for (const name of names.filter((name) => isUtf8(name))) visit(`${path}/${name.toString()}`);
+      for (const name of names)
+        if (isUtf8(name)) visit(`${path}/${name.toString()}`);
+        else {
+          // Two such names can read the same, so nothing binds the file, only that there is one.
+          unbound = true;
+          items.push([path, 'a name that is no UTF-8']);
+        }
     } else items.push([path, 'special']);
   };
   for (const entry of entries) visit(entry.replace(/\/$/u, ''));
@@ -481,6 +485,14 @@ function prepareOutputs(checkout: string, paths: readonly string[], report: stri
     const parts = report.split('/');
     if (parts.length > 1)
       mkdirSync(local(checkout, parts.slice(0, -1).join('/')), { recursive: true });
+  }
+}
+
+function isEmptyFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
   }
 }
 
@@ -524,7 +536,16 @@ function outputManifest(
         else files.push([path, 'outside:a name that is no UTF-8']);
     }
   };
-  for (const output of outputs) walk(trimmed(output));
+  for (const output of outputs) {
+    let path = trimmed(output);
+    walk(path);
+    // The step may need the folder that an output it did not make would lie in, and `untrackedState`
+    // leaves that folder out.
+    while (path.includes('/') && !lstatSync(local(checkout, path), { throwIfNoEntry: false })) {
+      path = path.slice(0, path.lastIndexOf('/'));
+      if (isEmptyFolder(local(checkout, path))) files.push([path, 'empty folder']);
+    }
+  }
   files.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
   return canonicalJson({ outputs: [...outputs], files });
 }
@@ -695,6 +716,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     binding,
     journal: null,
     tracked: [],
+    linkTexts: '',
     policy: null,
     now,
     sequence: 0,
@@ -723,6 +745,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     };
 
   context.tracked = await trackedEntries(checkout, binding.head);
+  context.linkTexts = canonicalJson(linkTexts(checkout.repository, context.tracked));
   // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
   if (casePlan === null && input.reuse !== undefined && records !== null) {
     if (!grantCovers(input.reuse.grant, records.basePlan)) context.reuseState = 'tier_unqualified';
@@ -779,6 +802,8 @@ interface RunContext {
   readonly binding: PlanBinding;
   journal: JournalWriter | null;
   tracked: readonly TrackedEntry[];
+  /** The tracked links that lay in the checkout as text at the start (`linkTexts`). */
+  linkTexts: string;
   policy: PolicyState | null;
   readonly now: () => Date;
   sequence: number;
@@ -821,6 +846,22 @@ function openMoment(context: RunContext, when: Moment['when']): Moment {
 }
 
 /**
+ * The tracked links that lie in the checkout as a file with their text (`core.symlinks=false`). That
+ * is clean, but a step reads something else there than through the link. One that nobody can look at
+ * counts as well.
+ */
+function linkTexts(checkout: string, tracked: readonly TrackedEntry[]): readonly string[] {
+  const isText = (path: string) => {
+    try {
+      return lstatSync(local(checkout, path), { throwIfNoEntry: false })?.isFile() === true;
+    } catch {
+      return true;
+    }
+  };
+  return tracked.flatMap(({ mode, path }) => (mode === '120000' && isText(path) ? [path] : []));
+}
+
+/**
  * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
  * start the working tree must be exactly clean (as at admission); before and after each dispatch it
  * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
@@ -857,6 +898,9 @@ async function boundState(
     return null;
   }
   if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
+  // Both forms of a link are clean, but a later command would read something else than an earlier one.
+  if (canonicalJson(linkTexts(checkout.repository, context.tracked)) !== context.linkTexts)
+    return 'tree_changed';
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
@@ -1370,15 +1414,6 @@ async function dispatchOnce(
   return { kind: 'blocked', attempt: done, reason: 'no_results', stop: false };
 }
 
-/** Whether a tracked link lies in the checkout as a file. One that nobody can look at counts as well. */
-function isLinkText(checkout: string, path: string): boolean {
-  try {
-    return lstatSync(local(checkout, path), { throwIfNoEntry: false })?.isFile() === true;
-  } catch {
-    return true;
-  }
-}
-
 /**
  * The digest of a step's effective inputs (REQ-VERIFY-007): the bound tree's object ID (a step may
  * read any tracked file, shared configuration, lock files and the runner's configuration included,
@@ -1400,11 +1435,8 @@ function inputsDigest(
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && scopeCovers(step.inputs, entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  // A link that lies as a file with its text (`core.symlinks=false`) is clean, but a step reads
-  // another content there. Only such links are named, so every other digest is what it was.
-  const texts = tracked
-    .filter(({ mode, path }) => mode === '120000' && isLinkText(checkout, path))
-    .map(({ path }) => path);
+  // Only such links are named, so every other digest is what it was.
+  const texts = linkTexts(checkout, tracked);
   const laid = texts.length === 0 ? {} : { texts };
   const text = canonicalJson({ tree, inputs: step.inputs, entries, ignored, ...laid });
   // Older runs did not withhold the pair for an unbound intermediate link.

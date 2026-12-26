@@ -23,6 +23,7 @@ import {
 } from '../src/index.ts';
 import { ends, executionWorld, toyEnvironment } from './support/execution.ts';
 import { buildStep, temporaryFolder, toyGroups } from './support/world.ts';
+import { readmit, withReuse } from './support/reuse.ts';
 import {
   green,
   allGreen,
@@ -430,6 +431,36 @@ test('a step may write beside a folder that the commit ignores whole, whatever i
       const step = result(run, world, 'build');
       assert.ok(step.outcome === 'blocked' && step.reason === expected, String(more));
     }
+  }
+});
+
+test('a step that turns a tracked link into a file with its text changes the tree', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const world = await executionWorld(t);
+  const { toy } = world.world;
+  const link = join(toy.repository, 'toy', 'current');
+  // With this setting both forms are clean, so only the change between them tells.
+  toy.run('config', 'core.symlinks', 'false');
+  symlinkSync('src/alpha.ts', link);
+  const plan = await readmit(world, {});
+  const turn = (to: 'text' | 'link' | null) =>
+    ends(0, undefined, () => {
+      if (to === null) return;
+      rmSync(link);
+      if (to === 'text') writeFileSync(link, 'src/alpha.ts');
+      else symlinkSync('src/alpha.ts', link);
+    });
+  // The first form is the one the run began with, so the other one is a change both ways.
+  for (const [number, to] of [null, 'text', null, 'link'].entries() as Iterable<
+    [number, null | 'text' | 'link']
+  >) {
+    const scripts = { ...allGreen, build: turn(to) };
+    const input = withReuse(world, scripts, number + 1, { reuse: undefined }, plan);
+    const run = executed(await executePlan(input));
+    const build = result(run, world, 'build');
+    if (to === null) assert.equal(run.verdict, 'passed', String(number));
+    else assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed', to);
   }
 });
 

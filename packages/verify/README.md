@@ -446,7 +446,8 @@ longer exactly clean at the bound head (as admission checked it: no foreign file
 `unbound_records` when reuse or known-failing steps are asked for without the plan's own records.
 
 One check decides, before the start and before and after every dispatch, whether the run still has
-what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged; its
+what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged, each
+tracked link in the form it had at the start (a link, or a file with its text); its
 only untracked files that `.gitignore` does not ignore are the outputs and reports of obligations
 already dispatched (empty folders are not counted); no untracked entry added since the start is an
 ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included), or a
@@ -582,7 +583,8 @@ taken:
   SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's own
   outputs and report and an empty folder that only leads to them. A link
   among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
-  (`inputs_unbound`). So does a file whose name is no UTF-8, since two such names can read the same.
+  (`inputs_unbound`). So does a file whose name is no UTF-8, since two such names can read the same; that
+  its folder holds one is bound, so a result made there stands for no checkout without it.
 
 The inputs are bound right before and right after the command (execution record version 2). A change
 that is undone while the command runs is not seen: protection against a concurrent process of the
@@ -609,7 +611,7 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
 7. its head and base are ancestors of the current ones (`not_ancestor`);
 8. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
    report's bytes): every file by its SHA-256, every link by its target and every empty folder by its
-   path; a link among them that leads out of the checkout refuses, and so does a name that is no UTF-8
+   path, also one that only leads to an output the step did not make; a link among them that leads out of the checkout refuses, and so does a name that is no UTF-8
    (`outputs_changed`);
 9. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
    without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
