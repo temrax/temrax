@@ -317,6 +317,7 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
     [{ 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version = "kotlin" }\n' }, []],
     [{ 'build.gradle': 'plugins { id "org.jetbrains.kotlin.${target}" }\n' }, []],
     [{ 'build.gradle': 'pluginManager.apply("org.jetbrains.kotlin." + target)\n' }, []],
+    [{ 'build.gradle.kts': 'plugins { java }\nval name = kotlin("stdlib")\n' }, []],
     [{ 'build.gradle': 'plugins { /* id "io.quarkus" */ java }\n' }, []],
     [{ 'build.gradle': `println 'plugins { id "io.quarkus" }'\n` }, []],
     [{ 'settings.gradle.kts': 'plugins { configure { id("io.quarkus") } }\n' }, []],
@@ -609,4 +610,40 @@ test('an unusual .gitignore stays whole, or somebody gets the line to add', asyn
       writeFileSync(join(dirname(file), 'rules'), 'a\n');
       symlinkSync('rules', file);
     }, /it is a link/u);
+});
+
+test('setup names a folder that hides itself but adds no line for an unknown tool', async (t) => {
+  const one = project(t, { ...go, 'api/main.go': '', '.gitignore': 'covered/\n' });
+  const hidden = ['.toolcache', 'api/cache privé'];
+  leave(one, ...hidden, '.pytest_cache', 'covered', '.bundle', 'vendor', 'vendor/bundle');
+  mkdirSync(join(one.folder, 'empty'));
+  mkdirSync(join(one.folder, 'work'));
+  writeFileSync(join(one.folder, 'work', '.gitignore'), '.gitignore\n');
+  writeFileSync(join(one.folder, 'work', 'draft'), '');
+  git(one.folder, ['worktree', 'add', '--quiet', '--detach', 'linked', 'HEAD']);
+  writeFileSync(join(one.folder, 'linked', '.gitignore'), '*\n');
+
+  const { exit, answer } = await one.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(answer.gitignore, {
+    lines: ['.bundle/', '.pytest_cache/'],
+    written: true,
+    open: [
+      { folder: 'vendor/', reason: 'nothing in it is committed yet, so Git lists it as a whole' },
+      ...hidden.map((name) => ({
+        folder: name + '/',
+        reason: 'it hides itself with a .gitignore of its own',
+      })),
+    ],
+  });
+  assert.equal(rules(one), 'covered/\n.bundle/\n.pytest_cache/\n');
+  const warning = one
+    .shown()
+    .split('\n')
+    .filter((line) => line.includes('hides itself'));
+  assert.deepEqual(warning, [
+    'A verification stops at .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
+  ]);
+  const listed = await beside(one);
+  for (const name of hidden) assert.ok(listed.includes(name + '/'));
 });

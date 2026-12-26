@@ -128,6 +128,8 @@ cannot be written, `written` is `false` there and the output says what to add. A
 `open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or
 Husky has no committed hook yet. Git lists `.husky/` as a whole then, and a line for it would hide every hook to come, so commit
 the first hook before the first verification.
+`open` also names a folder that lies there and hides itself with a `.gitignore` of its own when setup does not know its tool. It
+adds no line for that one, since only you know whether the folder belongs to the project.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`

@@ -58,7 +58,7 @@ function gradlePlugins(text: string): string[] {
     if (inPlugins && code[i] === '`' && before('`', 'kotlin', '-', 'dsl')) ids.push(KOTLIN);
     if (token.kind !== 'string') continue;
     if (KOTLIN_PLUGIN.test(token.value)) ids.push(KOTLIN);
-    if (token.dynamic || code[i + 1] === '+' || !/^[\w.-]+$/u.test(token.value)) continue;
+    if (code[i + 1] === '+' || !/^[\w.-]+$/u.test(token.value)) continue;
     if (before('kotlin', '(') && (inPlugins || token.value === 'gradle-plugin')) ids.push(KOTLIN);
     if (
       (inPlugins && call('id')) ||
