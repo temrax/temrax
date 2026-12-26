@@ -580,11 +580,15 @@ export function resolveOptionalPythonEnvironment(
     if (conda !== null) return conda;
   }
 
-  const searchDir = cwd === '.' ? root : join(root, ...cwd.split('/'));
-  let discovered = discoverProjectVenvs(searchDir);
-  if (discovered.length === 0 && cwd !== '.') {
-    discovered = discoverProjectVenvs(root);
+  const searchDirs = [root];
+  if (cwd !== '.') {
+    let cursor = root;
+    for (const part of cwd.split('/').filter(Boolean)) {
+      cursor = join(cursor, part);
+      searchDirs.push(cursor);
+    }
   }
+  const discovered = [...new Set(searchDirs.flatMap((dir) => discoverProjectVenvs(dir)))].sort();
   if (discovered.length === 1) {
     return validateProjectVenv(candidate, discovered[0]!, platform, head, toolName);
   }

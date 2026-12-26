@@ -275,7 +275,7 @@ test('V1.192 Step B: refuses pyvenv.cfg home inside checkout, symlinked home int
   }
 });
 
-test('V1.192 Step B: refuses ambiguous multiple venvs when VIRTUAL_ENV is unset and resolves once activated', (t) => {
+test('V1.192 Step B: refuses ambiguous multiple venvs when VIRTUAL_ENV is unset and resolves once activated', async (t) => {
   const root = tempRoot(t);
   const base = makeBasePython(root);
   const repo = makeRepo(root, 'multi', { '.gitignore': '.venv/\nvenv/\n' });
@@ -289,6 +289,74 @@ test('V1.192 Step B: refuses ambiguous multiple venvs when VIRTUAL_ENV is unset 
 
   const chosen = resolvePythonEnvironment(repo, { VIRTUAL_ENV: first.dir }, process.platform);
   assert.equal(chosen.projectEnvironment, '.venv/');
+
+  // Nested command cwd: root `.venv/` alone works, adding `api/.venv/` refuses `python_env_ambiguous`,
+  // and both explicit `VIRTUAL_ENV` choices select their respective environment.
+  const nestedConfig = JSON.stringify({
+    schemaVersion: 10,
+    evidence: {
+      verify: { effectLevel: 'required' },
+      stack: {
+        adapter: 'command',
+        commands: [
+          {
+            name: 'api-pytest',
+            cwd: 'api',
+            tool: 'python',
+            args: ['-B', '-m', 'pytest', '--junitxml={reports}/pytest.xml'],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/pytest.xml' }],
+          },
+        ],
+        environment: ['VIRTUAL_ENV', 'CONDA_PREFIX'],
+      },
+    },
+    mergeGovernance: { gate: { effectLevel: 'required' } },
+  });
+  const nested = makeRepo(root, 'nested-multi', {
+    '.gitignore': '.venv/\n',
+    'temrax.config.json': nestedConfig,
+    'api/test_ok.py': 'def test_ok():\n    assert True\n',
+  });
+  const nestedCfg = await checkedBase(nested, nested.head);
+  const rootVenv = makeVenv(join(nested.repository, '.venv'), base);
+  const soleRoot = await commandProfile({
+    host: hostFor({ PATH: process.env['PATH'] }),
+    candidate: nested,
+    configuration: nestedCfg,
+    base: nested.head,
+    tools: new Map(),
+    state: join(root, 'state-nested-sole'),
+  });
+  assert.deepEqual(soleRoot.pythonEnvironments, ['.venv/']);
+
+  const apiVenv = makeVenv(join(nested.repository, 'api', '.venv'), base);
+  await assert.rejects(
+    commandProfile({
+      host: hostFor({ PATH: process.env['PATH'] }),
+      candidate: nested,
+      configuration: nestedCfg,
+      base: nested.head,
+      tools: new Map(),
+      state: join(root, 'state-nested-ambiguous'),
+    }),
+    { code: 'python_env_ambiguous', message: /\.venv\/.*api\/\.venv\//u },
+  );
+
+  for (const [venvDir, expectedLabel] of [
+    [rootVenv.dir, '.venv/'],
+    [apiVenv.dir, 'api/.venv/'],
+  ] as const) {
+    const activeNested = await commandProfile({
+      host: hostFor({ PATH: process.env['PATH'], VIRTUAL_ENV: venvDir }),
+      candidate: nested,
+      configuration: nestedCfg,
+      base: nested.head,
+      tools: new Map(),
+      state: join(root, 'state-nested-active'),
+    });
+    assert.deepEqual(activeNested.pythonEnvironments, [expectedLabel]);
+  }
 });
 
 test('V1.192 Step B: second worktree without an environment gets missing_python (never system PATH python), and external Conda works', async (t) => {
