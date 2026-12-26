@@ -243,6 +243,7 @@ test('a writer with reviewers of its own brings nobody into the general list', a
     'openai: review of base+candidate',
     'google: review of base+candidate',
   ]);
+  assert.deepEqual(listOf(project, 'review'), ['openai-review']);
   // A list for one model serves no other model of the family.
   const model = makeProject(t, example());
   await reviewed(model, '--written-by', 'gpt-6.1-sol', '--by', 'google');

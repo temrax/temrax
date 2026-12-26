@@ -2,10 +2,10 @@
 // right when every shell hands over exactly the words that it is meant to have.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { temporary } from '../../../supervisor/test/support/temporary.ts';
-import { removeAll } from './world.ts';
+import { gitPath, removeAll } from './world.ts';
 
 type Shell = readonly [program: string, args: (line: string) => string[]];
 const KNOWN: readonly Shell[] =
@@ -14,11 +14,14 @@ const KNOWN: readonly Shell[] =
         ['powershell.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
         ['pwsh.exe', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
         ['cmd.exe', (line) => ['/d', '/s', '/c', `"${line}"`]],
+        // The one that comes with Git. The other of this name starts Linux.
+        [join(dirname(gitPath()), '..', '..', 'bin', 'bash.exe'), (line) => ['-c', line]],
       ]
     : [
         ['/bin/sh', (line) => ['-c', line]],
         ['bash', (line) => ['-c', line]],
         ['zsh', (line) => ['-c', line]],
+        ['pwsh', (line) => ['-NoProfile', '-NonInteractive', '-Command', `& ${line}`]],
       ];
 
 /** The words that a program gets in each shell of this system when these stand behind its name. */

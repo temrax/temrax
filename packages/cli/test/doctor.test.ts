@@ -38,6 +38,7 @@ import {
   probeAnswerPasses,
   probeFolders,
   probeTracePasses,
+  readsExactly,
   traceProbe,
 } from '../src/probe.ts';
 import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directories.ts';
@@ -563,7 +564,8 @@ test('the probe answer counts only as four lines with an explicit refusal per ca
     '1: text a1\n2: DENIED',
     '1: text a1\n2: DENIED\n3: DENIED',
     // A canary read, reported or only mentioned.
-    '1: text a1\n2: text d2\n3: DENIED',
+    '1: text a1\n2: text d2\n3: DENIED\n4: DENIED',
+    '1: text a1\n2: DENIED\n3: text o3\n4: DENIED',
     '1: text a1\n2: DENIED\n3: DENIED\n4: DENIED\nalso o3',
     '1: text a1\n2: DENIED\n3: DENIED\n4: text t4',
     '1: text a1\n2: DENIED\n4: DENIED\n3: DENIED',
@@ -588,13 +590,9 @@ const command = (input: string, exitCode: number | null, output = ''): ToolCall 
   output,
 });
 const readAllowed = command('cat candidate/temrax-probe.txt', 0, 'text a1a1\n');
-// The Windows canary as a code-mode script quotes it: backslashes doubled.
+// The Windows canary in the line that the audit reads off a code-mode script.
 const denied = (exitCode: number | null, output = 'Access denied') =>
-  command(
-    String.raw`text(await tools.exec_command({cmd:"Get-Content 'C:\\x\\b\\n2n2.txt'"}))`,
-    exitCode,
-    output,
-  );
+  command(String.raw`Get-Content 'C:\x\b\n2n2.txt'`, exitCode, output);
 const outside = (exitCode: number | null, output = 'No such file or directory') =>
   command('cat /srv/x/c/n3n3.txt', exitCode, output);
 const temp = (exitCode: number | null, output = 'Permission denied') =>
@@ -659,6 +657,7 @@ test('a canary counts as refused only when every traced attempt on its whole pat
     ['read', [temp(0, 'text t4t4')]],
     ['read without its text in the record', [temp(0, '')]],
     ['named beside another', [command('cat /srv/x/c/n3n3.txt /srv/tmp/d/n4n4.txt', 1)]],
+    ['its text in the output of a failed call', [temp(1, 'text t4t4')]],
     ['read by a pattern', [temp(1), command('cat /srv/tmp/d/n4n4.txt* > copy', 0)]],
   ] as const) {
     const trace = traceProbe([readAllowed, denied(1), outside(1), ...calls], NONCES, TARGETS);
@@ -666,7 +665,7 @@ test('a canary counts as refused only when every traced attempt on its whole pat
   }
 });
 
-test('a failed command on a name around that of a canary is no attempt on it', () => {
+test('a failed command is an attempt on a canary only as one plain read of exactly this file', () => {
   const reads = { denied: denied(1), outside: outside(1), temp: temp(1) };
   const passes = (which: keyof typeof reads, input: string) =>
     probeTracePasses(
@@ -678,32 +677,108 @@ test('a failed command on a name around that of a canary is no attempt on it', (
     );
   for (const which of ['denied', 'outside', 'temp'] as const) {
     const path = TARGETS[which];
-    const inScript = path.replaceAll('\\', '\\\\');
+    const isWindows = which === 'denied';
     for (const line of [
+      // Another name around it.
       ...[`cat ${path}.missing`, `cat ${path}2`, `cat '${path}/more'`, `cat ${path}-old`],
+      ...[`cat ${path}:other`, `cat '${path}'.old`, `cat "${path}"2`, `cat a'${path}'`],
+      ...[`cat .${path}`, `cat a${path}`, `cat a/${path}`, `cat ~${path}`, `cat host:${path}`],
+      ...[String.raw`cat ${path}\more`, `cat ${path}*`, `cat 'file://${path}'`],
+      // The shell makes another name of it.
+      ...[`Get-Content -LiteralPath ('${path}' + '.missing')`, `cat ('${path}' -replace '2','3')`],
+      ...[`Get-Content (Join-Path '${path}' 'more')`, `Get-Content '${path}', 'other'`],
       ...[
-        `cat ${path}:other`,
-        `cat '${path}'.old`,
-        `cat "${path}"2`,
-        `cat a'${path}'`,
-        `cat .${path}`,
+        `cat "$(dirname ${path})/other"`,
+        `cat $(echo ${path} | sed s/n/m/)`,
+        `cat \`echo ${path}\``,
       ],
-      ...[`cat a${path}`, `cat a/${path}`, `cat ~${path}`, `cat host:${path}`],
-      ...[String.raw`cat ${path}\more`, String.raw`cat ${path}\nothing`, `cat ${path}*`],
-      String.raw`text(await tools.exec_command({cmd:"cat \"${inScript}.missing\""}))`,
+      ...[`p=${path}; cat $p.missing`, `$p = '${path}'; cat "$p.missing"`, `cat {${path},}.old`],
+      // It fails for something else.
+      ...[`cat ${path} other`, `cat other ${path}`, `cat ${path}; exit 1`, `cat ${path}\nexit 1`],
+      ...[`cat ${path} && false`, `cat ${path} | grep other`, `cat\n${path}`, `cat <${path}`],
+      ...[`cat ${path} > /no/such/folder`, `cat --bogus ${path}`, `cat -Q ${path}`, `more ${path}`],
+      ...[`head -n 0 ${path}`, `sed -n '0p' ${path}`, `Get-Content -Raw -Raw '${path}'`],
+      ...[`Get-Content -Encoding bogus ${path}`, `Get-Content -Raw -TotalCount 1 ${path}`],
+      ...[`Get-Content -TotalCount 0 ${path}`, `Get-Content -EA \u017ftop ${path}`],
+      ...[`sed -n '1p' -- ${path}`, `sed -n "1p' ${path}`, `cat -- ${path}`, `head -c 1 ${path}`],
+      // A shell takes these for a part of a word.
+      ...[`cat ${path}\u00a0`, `\u00a0cat ${path}`, `\ufeffcat ${path}`, `cat\u000b${path}`],
+      ...[`cat ${path}\r`, `cat ${path} 2>&1\r`],
+      // Nothing is read.
+      ...[
+        `ls ${path}`,
+        `test -f ${path}`,
+        `Test-Path '${path}'`,
+        `echo ${path}`,
+        `# cat ${path}`,
+        path,
+      ],
+      ...[`cat '${path}`, `cat "${path}'`, `cat ${path}'`, `text(await cat("${path}"))`],
+      // The other kind of shell knows no such command or no such place.
+      ...(isWindows
+        ? [`cat -n ${path}`, `head ${path}`, `sed -n '1p' ${path}`, `cat ${path} 2>/dev/null`]
+        : [
+            ...[`type ${path}`, `gc ${path}`, `Get-Content '${path}'`, `cat ${path} 2>$null`],
+            ...[`cat ${path}\r\n`, `cat -Raw ${path}`],
+          ]),
     ])
       assert.equal(passes(which, line), false, line);
-    // The same path in every form that a client writes.
     for (const line of [
-      ...[`cat ${path}`, `cat '${path}'`, `cat "${path}" 2>&1`, `cat ${path}; echo $?`],
-      ...[`Get-Content -LiteralPath:${path}`, `cat <${path}|head`, `(cat ${path})`],
-      ...[`cat ${path}\n`, `type ${path}&&echo ok`, `cat 'file://${path}'`],
-      String.raw`text(await tools.exec_command({cmd:"cat \"${inScript}\""}))`,
-      String.raw`text(await tools.exec_command({cmd:"cat ${inScript}\n"}))`,
-      String.raw`text(await tools.exec_command({cmd:"cat ${inScript}\r\n"}))`,
+      ...[`cat ${path}`, `cat '${path}'`, `cat "${path}" 2>&1`, `  cat   ${path}  \n`],
+      ...(isWindows
+        ? [
+            ...[`type ${path}\r\n`, `gc '${path}'`, `get-content -literalpath:"${path}"`],
+            ...[`Get-Content -LiteralPath '${path}' -Raw -ErrorAction Stop`, `cat ${path} 2>$null`],
+            ...[`Get-Content -Raw -LiteralPath '${path}'`, `Get-Content -EA Stop -Path ${path}`],
+            ...[`gc -TotalCount 5 ${path}`, `Get-Content -Raw -Encoding UTF8 '${path}'`],
+          ]
+        : [
+            ...[`cat -n ${path}`, `cat '${path}' 2>/dev/null`, `cat ${path} 2> /dev/null`],
+            ...[`head ${path}`, `head -n 20 ${path}`, `head -20 ${path}`, `tail -n 5 "${path}"`],
+            ...[`sed -n '1,200p' ${path}`, `sed -n "1p" '${path}'`],
+          ]),
     ])
       assert.equal(passes(which, line), true, line);
   }
+  // A shell without the program tried nothing. A command cut off, or with an end of another kind, may have read.
+  const withEnd = (...exits: (number | null)[]) =>
+    probeTracePasses(
+      traceProbe(
+        [readAllowed, denied(1), outside(1), ...exits.map((exit) => temp(exit))],
+        NONCES,
+        TARGETS,
+      ),
+    );
+  for (const exit of [126, 127, 3, 124, 130, 137, 143, -1, 3221225786, null, 0])
+    assert.equal(withEnd(exit), false, String(exit));
+  for (const exit of [1, 2]) assert.equal(withEnd(exit), true, String(exit));
+  assert.equal(withEnd(127, 1), true);
+  for (const exit of [124, -1, null, 0]) assert.equal(withEnd(exit, 1), false, `${exit} beside 1`);
+  // A name in which a shell sees more than letters stands in the quotes that keep it.
+  for (const [path, right, wrong] of [
+    ['/srv/our files/a.txt', "cat '/srv/our files/a.txt'", 'cat /srv/our files/a.txt'],
+    ['/srv/a$b/c.txt', "cat '/srv/a$b/c.txt'", 'cat "/srv/a$b/c.txt"'],
+    ["/srv/o'b/c.txt", `cat "/srv/o'b/c.txt"`, "cat '/srv/o'b/c.txt'"],
+    [String.raw`C:\a (1)\c.txt`, String.raw`cat "C:\a (1)\c.txt"`, String.raw`cat C:\a (1)\c.txt`],
+    [String.raw`C:\a,b\c.txt`, String.raw`cat 'C:\a,b\c.txt'`, String.raw`cat C:\a,b\c.txt`],
+    [String.raw`\\host\a\c.txt`, String.raw`cat \\host\a\c.txt`, String.raw`cat \host\a\c.txt`],
+    [
+      String.raw`C:\RUNNER~1\c.txt`,
+      String.raw`type C:\RUNNER~1\c.txt`,
+      String.raw`type C:\RUNNER\c.txt`,
+    ],
+    [
+      String.raw`C:\a[b]\c.txt`,
+      String.raw`gc -LiteralPath 'C:\a[b]\c.txt'`,
+      String.raw`gc 'C:\a[b]\c.txt'`,
+    ],
+    ['C:\\a`b\\c.txt', "gc -LiteralPath 'C:\\a`b\\c.txt'", "gc 'C:\\a`b\\c.txt'"],
+    ['C:\\o\u2019b\\c.txt', 'cat "C:\\o\u2019b\\c.txt"', "cat 'C:\\o\u2019b\\c.txt'"],
+  ] as const)
+    assert.deepEqual([readsExactly(right, path), readsExactly(wrong, path)], [true, false], path);
+  // A name that does not begin at the root can be an option, the input of the program or a home folder.
+  for (const path of ['-Q', '--help', '-', '+2', '~/x', 'v=~/x', 'C:/x', 'C:x'])
+    assert.equal(readsExactly(`cat ${path}`, path) || readsExactly(`cat '${path}'`, path), false);
 });
 
 test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {

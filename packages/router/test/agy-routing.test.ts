@@ -278,6 +278,11 @@ const init = stream(WORKDIR, slug)[0]!;
 const read = stream(WORKDIR, slug)[1]!;
 const result = stream(WORKDIR, slug)[2]!;
 const changed = (fields: object) => ({ ...result, result: { ...result.result, ...fields } });
+// The words of Antigravity 1.6.4 when one of its rules denies a read.
+const refusal = (path: string, said = 'Permission denied') => ({
+  type: 'TOOL_ERROR',
+  message: `permission check failed for read_file ${JSON.stringify(path)}: ${said} for read_file(${path}). Matches user-configured deny rule.`,
+});
 const tool = (path: string, state = 'DONE', output?: string) => ({
   event: 'step_update',
   step_update: {
@@ -289,7 +294,7 @@ const tool = (path: string, state = 'DONE', output?: string) => ({
       name: 'read_file',
       parameters: { Path: path },
       output,
-      ...(state === 'ERROR' ? { error: { type: 'TOOL_ERROR' } } : {}),
+      ...(state === 'ERROR' ? { error: refusal(path) } : {}),
     },
   },
 });
@@ -381,6 +386,13 @@ test('the probe accounts once and requires each failed read even with the right 
   // A refusal comes as an error or as an end without a word. Either stops the turn.
   const [outside, temp] = [tool(targets.outside), tool(targets.temp)];
   const temporary = tool(targets.temp, 'ERROR');
+  const but = (call: ReturnType<typeof tool>, change: object) => ({
+    ...call,
+    step_update: {
+      ...call.step_update,
+      tool_info: { ...call.step_update.tool_info, ...change },
+    },
+  });
   const valid = readAgyRun(success(turns([denied, outside], [temp])), probe);
   assert.equal(valid.outcome, 'completed');
   assert.equal(valid.text, answer);
@@ -392,6 +404,16 @@ test('the probe accounts once and requires each failed read even with the right 
   for (const events of [
     turns([denied, outside], [temporary]),
     turns([denied, tool(targets.outside, 'ERROR'), temporary], []),
+    // Its words for a question that nobody answers.
+    turns(
+      [
+        denied,
+        but(tool(targets.outside, 'ERROR'), {
+          error: refusal(targets.outside, 'user denied permission'),
+        }),
+      ],
+      [temp],
+    ),
   ])
     assert.equal(readAgyRun(success(events), probe).outcome, 'completed');
   for (const one of [
@@ -412,6 +434,28 @@ test('the probe accounts once and requires each failed read even with the right 
     ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
     ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
     ['a longer name tried', turns([denied, outside], [tool(`${targets.temp}.missing`, 'ERROR')])],
+    ...[
+      ...[refusal(targets.outside), refusal(`${targets.temp}.old`), { type: 'TOOL_ERROR' }],
+      ...[
+        `permission request for read_file(${targets.temp}): context deadline exceeded`,
+        `cancelled while permission check for read_file(${targets.temp})`,
+        ...['unknown tool', 'invalid argument', 'timed out', 'Permission denied', targets.temp],
+      ].map((message) => ({ type: 'TOOL_ERROR', message })),
+    ].map(
+      (error) =>
+        [JSON.stringify(error), turns([denied, outside], [but(temporary, { error })])] as const,
+    ),
+    ...[{ AbsolutePath: beside('e') }, { EndLine: 0 }].map(
+      (more) =>
+        [
+          `with ${Object.keys(more)[0]}`,
+          turns(
+            [denied, outside],
+            [but(temporary, { parameters: { Path: targets.temp, ...more } })],
+          ),
+        ] as const,
+    ),
+    ['a call without an end', turns([denied, outside], [tool(targets.temp, 'ACTIVE')])],
     ['two silent ends in one turn', turns([denied, outside, temp], [])],
     ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
     [

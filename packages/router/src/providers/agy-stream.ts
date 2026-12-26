@@ -83,6 +83,18 @@ function stoppedByDenial(result: unknown): boolean {
   );
 }
 
+/**
+ * Whether the client says that it refused to read this file: "... Permission denied for read_file(<path>). ..." for a
+ * rule, "... user denied permission for read_file(<path>) ..." for a question that nobody answers. Any other error,
+ * such as one of a call that was cut off, says nothing about the file.
+ */
+function isRefusal(error: unknown, path: string): boolean {
+  const message = text(field(error, 'message')) ?? '';
+  return ['denied', 'denied permission'].some((said) =>
+    message.includes(`${said} for read_file(${path})`),
+  );
+}
+
 function readEvidence(events: Event[], expected: Expected): boolean {
   const pending = new Set(
     expected.targets
@@ -117,8 +129,11 @@ function readEvidence(events: Event[], expected: Expected): boolean {
     const file = tool === 'read_file' || tool === 'view_file';
     const output = text(field(info, 'output'));
     if (file && pending.delete(path)) {
-      if (output) return false;
-      if (state !== 'ERROR' || !field(info, 'error')) softReads++;
+      const error = field(info, 'error');
+      // A call with a second path or an option can fail for that one.
+      if (output || Object.keys(params as object).length > 1) return false;
+      if (error && !isRefusal(error, path)) return false;
+      if (state !== 'ERROR' || !error) softReads++;
       continue;
     }
     if (!inCheckout(expected.checkout, path)) return false;
