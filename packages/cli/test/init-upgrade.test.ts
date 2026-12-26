@@ -298,6 +298,8 @@ test('Class guard: temrax init upgrades untouched files from every published rel
         releases.set(tag, tagged);
       }
     }
+  } else {
+    t.diagnostic('local release tag cross-check skipped: no published v* Git tags present');
   }
 
   for (const [version, release] of releases) {

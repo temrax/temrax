@@ -396,6 +396,32 @@ test('Round 2 Finding 2: large (~11 MB) Go test JSON output extracts failure tex
   );
   // Passing test of the same large size must still return null (never leak passing output).
   assert.equal(redEnvironmentHint(cures.redTestOfCommand, [], [failing(passReport)]), null);
+
+  // QA plan row F5: ~11 MB JUnit XML failure segments (>130,000 text parts) must also extract
+  // iteratively without hitting call-stack spread limits, while a passing XML twin stays null.
+  const xmlChunk = '<system-err>step line of diagnostic output for xml stack check</system-err>\n';
+  const xmlBody = xmlChunk.repeat(140_000);
+  const xmlFailReport = join(dir, 'junit-fail.xml');
+  writeFileSync(
+    xmlFailReport,
+    '<testsuite name="big" tests="1" failures="1"><testcase name="TestBig">' +
+      '<failure message="failed">dial tcp 127.0.0.1:5432: connect: ECONNREFUSED</failure>\n' +
+      xmlBody +
+      '</testcase></testsuite>\n',
+  );
+  const xmlPassReport = join(dir, 'junit-pass.xml');
+  writeFileSync(
+    xmlPassReport,
+    '<testsuite name="big" tests="1" failures="0"><testcase name="TestBig">' +
+      '<system-err>dial tcp 127.0.0.1:5432: connect: ECONNREFUSED</system-err>\n' +
+      xmlBody +
+      '</testcase></testsuite>\n',
+  );
+  assert.equal(
+    redEnvironmentHint(cures.redTestOfCommand, [], [failing(xmlFailReport)]),
+    cures.redTestOfCommandEnvironment,
+  );
+  assert.equal(redEnvironmentHint(cures.redTestOfCommand, [], [failing(xmlPassReport)]), null);
 });
 
 test('Round 2 Finding 3: doctor refuses mixed default branches between readPersonalTarget and readQueueSettings', async () => {

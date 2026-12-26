@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import { githubQueue } from '../src/index.ts';
+import { mergeScenarios } from './support/merge-oracle.ts';
 import { B, ENTRY_ID, entry, H, Q, queueAnswer } from './support/queue-world.ts';
 import { adapter, ENTRY, ok, platform, pullAnswer, records } from './support/world.ts';
 
@@ -125,6 +126,9 @@ test('Finding 1: retargeted merged or queued pull request refuses wrong_target b
     assert.equal(err.reason, 'wrong_state');
     return true;
   });
+
+  // QA plan row A4: pin exact independent merge-oracle scenario population at 476.
+  assert.equal(mergeScenarios().length, 476);
 });
 
 test('Finding 2: GitHubQueueReader binds first observed default branch and refuses wrong_target on switch', async () => {
