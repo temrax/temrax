@@ -89,4 +89,7 @@ test('the configuration of the review guide is accepted and requires the review'
   const block = /```json\r?\n([\s\S]*?)```/u.exec(guide)![1]!;
   const config = resolveConfig({ project: block });
   assert.deepEqual(reviewSettings(config).required, [{ role: 'review', paths: 'repository' }]);
+  // Its commands: the one that turns the review on, and a review whose findings can be read.
+  assert.match(guide, /\n {3}temrax agents apply --setup review --writers claude\r?\n/u);
+  assert.match(guide, /\n {3}temrax review run[^`]*? --answer <new file>/u);
 });

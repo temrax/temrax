@@ -87,7 +87,7 @@ function huskyFolders(paths: readonly string[], read: Read): readonly string[] {
 const lineOf = (folder: string) =>
   folder.replace(/[\\*?[\]]/gu, '\\$&').replace(/^[#!]/u, '\\$&') + '/';
 
-const GITIGNORE = '.gitignore';
+export const GITIGNORE = '.gitignore';
 /** As a verification lists what lies beside the commit. */
 const BESIDE = [
   'ls-files',
@@ -98,7 +98,13 @@ const BESIDE = [
 ];
 
 /** Each folder that a tool of the project fills, there already or still to come, with its line. */
-function foldersOf(host: Host, root: string, paths: readonly string[], read: Read) {
+function foldersOf(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+  listing = BESIDE,
+) {
   const own = paths.filter((path) => !FOREIGN.test(path));
   const lines = new Map<string, string>();
   for (const hooks of huskyFolders(own, read)) lines.set(`${hooks}/_`, lineOf(`${hooks}/_`));
@@ -106,7 +112,7 @@ function foldersOf(host: Host, root: string, paths: readonly string[], read: Rea
   for (const path of own)
     for (const folder of declaredFolders(path, read))
       lines.set(posix.join(posix.dirname(path), folder), lineOf(folder));
-  for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
+  for (const entry of (runGit(host, root, listing) ?? '').split('\0')) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
     if (TOOL_FOLDERS.includes(name)) lines.set(folder, lineOf(name));
@@ -118,8 +124,12 @@ function foldersOf(host: Host, root: string, paths: readonly string[], read: Rea
 
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
-/** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
-function lay(root: string, trial: string, folders: Iterable<string>): void {
+/**
+ * Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. `rules` stand
+ * for the one in the root.
+ */
+function lay(root: string, trial: string, folders: Iterable<string>, rules?: string): void {
+  if (rules !== undefined) writeFileSync(join(trial, GITIGNORE), rules);
   for (const folder of folders) {
     mkdirSync(join(trial, folder), { recursive: true });
     writeFileSync(join(trial, folder, GITIGNORE), '*\n');
@@ -141,20 +151,25 @@ export interface ToolFolders {
 
 /**
  * The lines for the folders of the project's tools. Git judges them itself, in a folder of our own with the index of the
- * project: its rules are too many to reckon here, and a tool may not have run yet.
+ * project: its rules are too many to reckon here, and a tool may not have run yet. With `rules` they are the lines that
+ * a `.gitignore` of this text in the root lacks, whatever stands there now.
  */
 export function toolFolders(
   host: Host,
   root: string,
   paths: readonly string[],
   read: Read,
+  rules?: string,
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
-  const lineAt = gitDir === undefined ? new Map() : foldersOf(host, root, paths, read);
+  // What stands there now may hide a folder already.
+  const listing =
+    rules === undefined ? BESIDE : BESIDE.filter((option) => !option.startsWith('--exclude'));
+  const lineAt = gitDir === undefined ? new Map() : foldersOf(host, root, paths, read, listing);
   if (lineAt.size === 0) return { lines: [], open: [] };
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
-    lay(root, trial, lineAt.keys());
+    lay(root, trial, lineAt.keys(), rules);
     const git = (...args: string[]) =>
       runGit(host, trial, [
         ...['-c', 'core.longpaths=true', '-c', 'core.quotePath=false'],
@@ -195,8 +210,8 @@ export function toolFolders(
       (line) =>
         runGit(host, root, ['ls-files', '--cached', '--ignored', `--exclude=${line}`]) === '',
     );
-    const rules = join(trial, GITIGNORE);
-    if (wanted.length > 0) appendFileSync(rules, `\n${wanted.join('\n')}\n`);
+    const inTrial = join(trial, GITIGNORE);
+    if (wanted.length > 0) appendFileSync(inTrial, `\n${wanted.join('\n')}\n`);
     const after = stops();
     const left = new Set(lacking(after));
     const helped = before
@@ -260,6 +275,24 @@ export function ignoreChange(
   const gap = previous === undefined || previous === '' || previous.endsWith('\n') ? '' : end;
   const write = gap + lines.map((line) => line + end).join('');
   return { name: GITIGNORE, file, previous, stat, write, whole: false };
+}
+
+/** The lines of the `.gitignore` in the root that the committed one lacks and that setup adds to that one here. */
+export function newToolLines(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+): readonly string[] {
+  const file = join(root, GITIGNORE);
+  if (!isFile(file)) return [];
+  const linesOf = (text: string) => text.split(/\r?\n/u);
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '';
+  const committed = linesOf(rules);
+  const added = linesOf(readFileSync(file, 'utf8')).filter((line) => !committed.includes(line));
+  if (added.length === 0) return [];
+  const { lines } = toolFolders(host, root, paths, read, rules);
+  return lines.filter((line) => added.includes(line));
 }
 
 /** What setup says about them. `reason` is there when it has not written the lines. */
