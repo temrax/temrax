@@ -118,6 +118,7 @@ test('verify plan and verify run name every refused setting, however many there 
   const plan = world.line();
   assert.equal(plan.reason, 'unsafe_git_configuration');
   assert.deepEqual([...plan.detail.keys].sort(), refused);
+  assert.equal(plan.detail.hint, cures.gitSettings(plan.detail.keys));
   assert.equal(await run(['verify', 'run', ...world.shared()], world.host), EXIT.refused);
   const line = world.line();
   assert.equal(line.refusal, 'unsafe_git_configuration');
