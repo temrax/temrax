@@ -464,6 +464,23 @@ test('a step that turns a tracked link into a file with its text changes the tre
   }
 });
 
+test("an ignore file in a folder that the commit ignores whole is nobody else's, beside a tracked file too", async (t) => {
+  const world = await executionWorld(t, { baseFiles: { '.gitignore': '/cache/\n' } });
+  const { toy } = world.world;
+  // The tracked file makes Git name what lies beside it one by one.
+  toy.write({ 'cache/keep': '' });
+  toy.run('add', '--force', 'cache/keep');
+  const plan = await readmit(world, {});
+  const file = join(toy.repository, 'cache/.gitignore');
+  const change = (text: string | null) => () =>
+    text === null ? rmSync(file) : writeFileSync(file, text);
+  for (const [number, text] of ['*\n', '*\n!keep\n', null].entries()) {
+    const scripts = { ...allGreen, build: ends(0, undefined, change(text)) };
+    const input = withReuse(world, scripts, number + 1, { reuse: undefined }, plan);
+    assert.equal(executed(await executePlan(input)).verdict, 'passed', String(text));
+  }
+});
+
 test('what was there before the run may change as a cache does, and may hide nothing new', async (t) => {
   // The ignore file alone first, so that nothing else can give the answer. Then with what it hides.
   const ignoreFile = (root: string, folder: string, text: string) =>

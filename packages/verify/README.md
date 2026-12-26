@@ -450,7 +450,8 @@ what the binding names: the checkout's `HEAD` is the bound head; its tree is on 
 tracked link in the form it had at the start (a link, or a file with its text); its
 only untracked files that `.gitignore` does not ignore are the outputs and reports of obligations
 already dispatched (empty folders are not counted); no untracked entry added since the start is an
-ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included), or a
+ignore file (`.gitignore` in any case of its name, wherever it lies, a declared output included,
+except in a folder that a rule of the commit ignores as a whole), or a
 folder holding one that rules from outside it do not already ignore whole (only the ignore files the
 run started with may hide a file; a cache folder the tree ignores may keep its own ignore file, also
 when a step writes beside it); an

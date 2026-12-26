@@ -211,6 +211,24 @@ test('an empty folder that leads to an output nobody made counts for the reuse',
   assert.equal(reasonOf(await again(5), world, 'build'), 'outputs_changed');
 });
 
+test('the empty report folder of an earlier run is no change for an output that nobody made there', async (t) => {
+  const groups = toyGroups().map((group) => ({
+    ...group,
+    steps: group.steps.map((step) =>
+      step.class === 'test' ? { ...step, outputs: ['.toy-reports/extra.txt'] } : step,
+    ),
+  }));
+  const world = await executionWorld(t, { groups });
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  // The reports of the first run are gone, the folder is still there.
+  const input = withReuse(world, allGreen, 2);
+  mkdirSync(join(world.world.toy.repository, '.toy-reports'));
+  const twin = executed(await executePlan(input));
+  // The first test step finds the folder empty, the second one the report of the first.
+  for (const member of ['beta', 'alpha'])
+    assert.deepEqual([member, reasonOf(twin, world, member)], [member, null]);
+});
+
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {
   const groups = toyGroups().map((group) =>
     group.group === 'toy-build'

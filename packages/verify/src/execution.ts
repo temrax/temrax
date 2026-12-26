@@ -370,11 +370,15 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
 const isIgnoreFile = (entry: string) => openedName(entry.split('/').at(-1)!) === '.gitignore';
 
 /**
- * The folders in an untracked entry that hold a `.gitignore` file, each named without a look below it,
- * or `null` when the entry is such a file itself, or is too large or cannot be read (fail closed).
+ * The folders of an untracked entry that hold a `.gitignore` file, each named without a look below it:
+ * the one that such a file lies in, or those in a folder. `null` for one in the root, and for a folder
+ * that is too large or cannot be read (fail closed).
  */
 function ignoringFolders(checkout: string, entry: string): string[] | null {
-  if (!entry.endsWith('/')) return isIgnoreFile(entry) ? null : [];
+  if (!entry.endsWith('/')) {
+    if (!isIgnoreFile(entry)) return [];
+    return entry.includes('/') ? [entry.slice(0, entry.lastIndexOf('/'))] : null;
+  }
   const found: string[] = [];
   let budget = 100000;
   const walk = (folder: string) => {
@@ -543,6 +547,8 @@ function outputManifest(
     // leaves that folder out.
     while (path.includes('/') && !lstatSync(local(checkout, path), { throwIfNoEntry: false })) {
       path = path.slice(0, path.lastIndexOf('/'));
+      // The folder of the report is made for every run.
+      if (report?.startsWith(path + '/')) break;
       if (isEmptyFolder(local(checkout, path))) files.push([path, 'empty folder']);
     }
   }
@@ -916,19 +922,20 @@ async function boundState(
   // of its own included. An ignore file that was there and now says something else is a new one.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
-  for (const entry of at.entries) {
-    const isForeign = entry.endsWith('/')
+  const isForeign = (entry: string) =>
+    entry.endsWith('/')
       ? shown.has(entry) || files.some((path) => path.startsWith(entry))
       : context.baseline.get(entry) !== ignoreFileDigest(checkout.repository, entry);
-    if (!isForeign) continue;
-    // One that the commit ignores as a whole may hold any ignore file, as `node_modules/` may.
+  // Without an ignore file that took something back in, a new file could be hidden as well.
+  const entries = new Set(at.entries);
+  const gone = [...context.baseline.keys()].filter(
+    (entry) => !entry.endsWith('/') && !entries.has(entry),
+  );
+  for (const entry of [...at.entries.filter(isForeign), ...gone]) {
+    // One in a folder that the commit ignores as a whole hides nothing more, as in `node_modules/`.
     const folders = ignoringFolders(checkout.repository, entry);
     if (folders === null || !(await at.index.ignoresFolders(folders))) return 'tree_changed';
   }
-  // Without an ignore file that took something back in, a new file could be hidden as well.
-  const entries = new Set(at.entries);
-  for (const entry of context.baseline.keys())
-    if (!entry.endsWith('/') && isIgnoreFile(entry) && !entries.has(entry)) return 'tree_changed';
   return null;
 }
 
