@@ -4,7 +4,7 @@
 // them into separate commands (`check -x <task>` and `<task>`) or refuses when splitting cannot
 // isolate them cleanly or XML reports are disabled.
 import { posix } from 'node:path';
-import { inspectGradleSettings } from './java-gradle-settings.ts';
+import { inspectGradleSettings, tokenizeGradle } from './java-gradle-settings.ts';
 import type { PresetProject } from './types.ts';
 
 const buildFilePattern = /^(?:(.*)\/)?build\.gradle(?:\.kts)?$/u;
@@ -36,8 +36,22 @@ export interface GradleSplitTask {
   readonly file: string;
 }
 
+interface TagFilter {
+  readonly file: string;
+  /** A withType block applies to every Test task. */
+  readonly task: string | null;
+  readonly tag: string | null;
+  readonly exclude: boolean;
+}
+
+export type ExcludedTag = Pick<TagFilter, 'file' | 'tag'> & { readonly folder: string };
+
 export type GradleReportAnalysis =
-  | { readonly kind: 'ok'; readonly splits: readonly GradleSplitTask[] }
+  | {
+      readonly kind: 'ok';
+      readonly splits: readonly GradleSplitTask[];
+      readonly excludedTags: readonly ExcludedTag[];
+    }
   | { readonly kind: 'refusal'; readonly reason: string };
 
 /** Strips Groovy/Kotlin line and block comments while preserving string literals. */
@@ -520,6 +534,37 @@ function appliedGradleScripts(
   return results;
 }
 
+function tagFilters(body: string, file: string, task: string | null): TagFilter[] {
+  if (!body.includes('Tags')) return [];
+  const filters: TagFilter[] = [];
+  const tokens = tokenizeGradle(body);
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== 'ident' || !/^(?:exclude|include)Tags$/u.test(token.value)) continue;
+    let next = index + 1;
+    const call = tokens[next]?.value === '(';
+    if (call) next++;
+    else if (tokens[next]?.kind !== 'string') continue;
+    for (; next < tokens.length; next += 2) {
+      const arg = tokens[next]!;
+      if (arg.value === ')') break;
+      const after = tokens[next + 1]?.value;
+      const literal =
+        arg.kind === 'string' &&
+        !arg.dynamic &&
+        !/[!&|()]/u.test(arg.value) &&
+        (!call || after === ',' || after === ')');
+      filters.push({
+        file,
+        task,
+        tag: literal ? arg.value : null,
+        exclude: token.value === 'excludeTags',
+      });
+      if (after !== ',') break;
+    }
+  }
+  return filters;
+}
+
 /** Extracts `Test` task declarations and `junitXml` configurations from one module's scripts. */
 function inspectModuleBuild(
   scripts: readonly {
@@ -531,8 +576,10 @@ function inspectModuleBuild(
 ): {
   readonly tasks: ReadonlyMap<string, TaskReportConfig>;
   readonly wiredExtraTasks: ReadonlySet<string>;
+  readonly excludedTags: readonly TagFilter[];
 } {
   const tasks = new Map<string, TaskReportConfig>();
+  const filters: TagFilter[] = [];
   const ensure = (name: string, file: string, unsplittable: boolean): TaskReportConfig => {
     const existing = tasks.get(name);
     if (existing) {
@@ -573,6 +620,7 @@ function inspectModuleBuild(
       /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*(?:configureEach|all))?\s*\{/gu,
     )) {
       withTypeConfig.file = file;
+      filters.push(...tagFilters(block.body, file, null));
       applyTaskBlockSettings(block.body, withTypeConfig, null);
     }
 
@@ -588,6 +636,7 @@ function inspectModuleBuild(
       for (const block of findBlocks(text, pattern)) {
         const name = block.match[1]!;
         const entry = ensure(name, file, inShared(block.start));
+        filters.push(...tagFilters(block.body, file, name));
         applyTaskBlockSettings(block.body, entry, name);
       }
     }
@@ -609,6 +658,7 @@ function inspectModuleBuild(
     for (const pattern of testConfigs) {
       for (const block of findBlocks(text, pattern)) {
         const entry = ensure('test', file, false);
+        filters.push(...tagFilters(block.body, file, 'test'));
         applyTaskBlockSettings(block.body, entry, 'test');
       }
     }
@@ -623,7 +673,7 @@ function inspectModuleBuild(
   const allNames = new Set(tasks.keys());
   const wiredExtraTasks = new Set<string>();
 
-  for (const { text } of scripts) {
+  for (const { text, file } of scripts) {
     for (const name of tasksWiredToCheck(text, extraNames)) wiredExtraTasks.add(name);
     for (const [name, entry] of tasks) {
       const escaped = name.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
@@ -636,6 +686,7 @@ function inspectModuleBuild(
           'gu',
         ),
       )) {
+        filters.push(...tagFilters(block.body, file, name));
         applyTaskBlockSettings(block.body, entry, name);
         if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
       }
@@ -717,7 +768,20 @@ function inspectModuleBuild(
     }
   }
 
-  return { tasks, wiredExtraTasks };
+  const excludedBy = (task: string, tag: string) =>
+    filters.some(
+      (rule) => rule.exclude && rule.tag === tag && (rule.task === null || rule.task === task),
+    );
+  const covered = new Set(
+    filters.flatMap(({ task, tag, exclude }) =>
+      !exclude && task && tag && wiredExtraTasks.has(task) && !excludedBy(task, tag) ? [tag] : [],
+    ),
+  );
+  const excludedTags = filters.filter(
+    ({ task, tag, exclude }) =>
+      exclude && (task === null || task === 'test') && (tag === null || !covered.has(tag)),
+  );
+  return { tasks, wiredExtraTasks, excludedTags };
 }
 
 /**
@@ -746,7 +810,7 @@ export function analyzeGradleReports(
     if (!isModuleFolder(folder) || isExcluded(folder)) continue;
     buildByFolder.set(folder, path);
   }
-  if (buildByFolder.size === 0) return { kind: 'ok', splits: [] };
+  if (buildByFolder.size === 0) return { kind: 'ok', splits: [], excludedTags: [] };
 
   // Extract root `subprojects { ... }` and `allprojects { ... }` blocks so subproject-wide
   // `junitXml` settings or colliding tasks reach every active submodule.
@@ -780,6 +844,7 @@ export function analyzeGradleReports(
   const sortedFolders = [...candidateFolders].sort((a, b) => a.localeCompare(b));
   const hasSubmodules = sortedFolders.some((folder) => folder !== '.');
   const splits: GradleSplitTask[] = [];
+  const excludedTags: ExcludedTag[] = [];
   const allBuildTaskNames = new Map<string, number>();
 
   const analyzedModules: {
@@ -812,6 +877,7 @@ export function analyzeGradleReports(
     if (folder !== '.') scripts.push(...subprojectSharedScripts);
     if (scripts.length === 0) continue;
     const inspected = inspectModuleBuild(scripts, unitModules.has(folder));
+    for (const filter of inspected.excludedTags) excludedTags.push({ ...filter, folder });
     analyzedModules.push({
       folder,
       file: ownFile ?? rootBuildFile ?? 'build.gradle',
@@ -951,5 +1017,5 @@ export function analyzeGradleReports(
     };
   }
 
-  return { kind: 'ok', splits };
+  return { kind: 'ok', splits, excludedTags };
 }

@@ -1,6 +1,8 @@
 // The tests of a Java or Kotlin project that its own build leaves out. Build files are read as text
 // and never evaluated, so only what stands there in so many words counts.
 import { posix } from 'node:path';
+import type { ExcludedTag } from './java-gradle-reports.ts';
+import { tokenizeGradle } from './java-gradle-settings.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
 const testSign =
@@ -20,8 +22,9 @@ const distinct = (found: readonly NotRun[]) => [
 
 interface Pom {
   readonly file: string;
-  /** Without comments and profiles, because a profile counts only when somebody asks for it. */
+  /** Without comments or profiles. */
   readonly text: string;
+  readonly defaultProfiles: string;
 }
 
 const PLUGINS = { surefire: 'maven-surefire-plugin', failsafe: 'maven-failsafe-plugin' } as const;
@@ -54,14 +57,18 @@ function lineage({ paths, read }: PresetProject, module: string): readonly Pom[]
   let file = posix.join(module, 'pom.xml');
   let expected: string | undefined;
   while (paths.includes(file) && !found.some((pom) => pom.file === file)) {
-    const text = without((read(file) ?? '').replace(/<!--[\s\S]*?-->/gu, ''), 'profiles');
+    const raw = (read(file) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+    const text = without(raw, 'profiles');
     // Maven takes the file only when it is the parent that was named.
     const name = valueOf(
       without(text, 'parent').split('</artifactId>')[0] + '</artifactId>',
       'artifactId',
     );
     if (expected !== undefined && name !== expected) break;
-    found.push({ file, text });
+    const defaultProfiles = blocks(raw, 'profile')
+      .filter((profile) => profileActivationOf(profile) === 'default')
+      .join('');
+    found.push({ file, text, defaultProfiles });
     const parent = blocks(text, 'parent')[0];
     if (parent === undefined || /<relativePath\s*\/>/u.test(parent)) break;
     const place = valueOf(parent, 'relativePath') ?? '../pom.xml';
@@ -136,6 +143,115 @@ const mavenSource = /^(?:(.*?)\/)?src\/test\/(?:java|kotlin)\/.*\.(?:java|kt)$/u
 const failsafeName = /(?:^|\/)(?:IT[^/]*|[^/]*(?:IT|ITCase))\.(?:java|kt)$/u;
 const tychoTestFile = /(?:^|\/)(?:Test[^/]*|[^/]*(?:Test|Tests|TestCase))\.(?:java|kt)$/u;
 const DEFAULT_TEST_DIR = 'src/test/java';
+
+const sourceCode = (raw: string) =>
+  raw.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu, ' ');
+
+// Maven filters compiled classes, whose names need not match their Kotlin source files.
+function integrationClasses(project: PresetProject, path: string): readonly string[] {
+  const raw = project.read(path) ?? '';
+  if (!raw.includes('IT')) return [];
+  const source = sourceCode(raw);
+  if (!testSign.test(source)) return [];
+  const prefix = /^\s*package\s+([\w.]+)/mu.exec(source)?.[1]?.replaceAll('.', '/') ?? '';
+  return [...source.matchAll(/\bclass\s+(IT\w*|\w*IT(?:Case)?)\b/gu)].map((match) =>
+    posix.join(prefix, match[1]! + '.java'),
+  );
+}
+
+const throughVerify = new Set([
+  'test-compile',
+  'process-test-classes',
+  'test',
+  'prepare-package',
+  'package',
+  'pre-integration-test',
+  'integration-test',
+  'post-integration-test',
+  'verify',
+]);
+
+function pluginSettings(poms: readonly Pom[], plugin: Plugin) {
+  const defaults: string[] = [];
+  const executions = new Map<string, string>();
+  let active = plugin === 'surefire';
+  for (const pom of [...poms].reverse()) {
+    const inherited = pom !== poms[0];
+    for (const build of blocks(pom.text, 'build')) {
+      const managed = blocks(build, 'pluginManagement').flatMap((text) => blocks(text, 'plugin'));
+      const applied = blocks(without(build, 'pluginManagement'), 'plugin');
+      for (const block of [...managed, ...applied]) {
+        const own = without(without(block, 'dependencies'), 'executions');
+        if (valueOf(own, 'artifactId') !== PLUGINS[plugin]) continue;
+        if ((valueOf(own, 'groupId') ?? 'org.apache.maven.plugins') !== 'org.apache.maven.plugins')
+          continue;
+        if (inherited && valueOf(own, 'inherited') === 'false') continue;
+        if (applied.includes(block)) active = true;
+        defaults.push(valueOf(own, 'configuration') ?? '');
+        for (const execution of blocks(block, 'execution')) {
+          if (inherited && valueOf(execution, 'inherited') === 'false') continue;
+          const id = valueOf(execution, 'id') ?? 'default';
+          executions.set(id, (executions.get(id) ?? '') + execution);
+        }
+      }
+    }
+  }
+  return { active, defaults: defaults.join(''), executions };
+}
+
+function testExecutions(poms: readonly Pom[], plugin: Plugin): readonly string[] {
+  const { active, defaults, executions } = pluginSettings(poms, plugin);
+  if (!active) return [];
+  // Surefire has a lifecycle binding even when the POM declares no execution.
+  if (plugin === 'surefire' && !executions.has('default-test')) executions.set('default-test', '');
+  return [...executions].flatMap(([id, raw]) => {
+    const entry = expandMavenProperties(raw, poms);
+    const phase = valueOf(entry, 'phase');
+    if (phase !== undefined && !throughVerify.has(phase)) return [];
+    const goal = plugin === 'failsafe' ? 'integration-test' : 'test';
+    const bound = plugin === 'surefire' && id === 'default-test';
+    if (!bound && !blocks(entry, 'goal').some((value) => value.trim() === goal)) return [];
+    const config = expandMavenProperties(defaults + entry, poms);
+    if (
+      switches[plugin].some(([setting, property]) => {
+        const value = valueOf(config, setting) ?? resolvePomProperty(poms, property);
+        return value !== null && value.toLowerCase() !== 'false';
+      })
+    )
+      return [];
+    return [config];
+  });
+}
+
+function selectsClass(config: string, name: string, plugin: Plugin): boolean {
+  const matches = (patterns: string) =>
+    patterns
+      .split(',')
+      .some((pattern) => posix.matchesGlob(name, pattern.trim().replace(/\.class$/u, '.java')));
+  const includes = valueOf(config, 'includes');
+  const excludes = valueOf(config, 'excludes') ?? '';
+  if (
+    /<(?:excludesFile|includesFile|suiteXmlFiles)>/u.test(config) ||
+    excludes.includes('${') ||
+    excludes.includes('%regex[') ||
+    blocks(excludes, 'exclude').some(matches)
+  )
+    return false;
+  return includes === undefined
+    ? plugin === 'failsafe' || tychoTestFile.test(name)
+    : blocks(includes, 'include').some(matches);
+}
+
+function integrationSelector(poms: readonly Pom[]) {
+  const active = poms.map((pom) => ({ ...pom, text: pom.text + pom.defaultProfiles }));
+  const surefire = testExecutions(active, 'surefire');
+  const failsafe = testExecutions(active, 'failsafe');
+  return (name: string): Plugin | null => {
+    if (surefire.some((config) => selectsClass(config, name, 'surefire'))) return 'surefire';
+    if (failsafe.some((config) => selectsClass(config, name, 'failsafe'))) return 'failsafe';
+    return null;
+  };
+}
 
 function normalizeMavenTestDir(raw: string | undefined): string | null {
   if (raw === undefined) return null;
@@ -338,6 +454,7 @@ function pomlessTychoOf(
 }
 
 export interface MavenAnalysis {
+  readonly failsafeOnly: boolean;
   readonly notRun: readonly NotRun[];
   readonly excludedModules: readonly string[];
   readonly optionalProfileModules: readonly string[];
@@ -427,8 +544,8 @@ export function mavenAnalysis(
   const customTestDirs = new Set<string>();
   const customKotlinDirs = new Set<string>();
   const coveredModules = new Set<string>();
+  const integrationRunners = new Set<Plugin>();
   let coveredUnitTestFiles = 0;
-  let runs = false;
 
   for (const [folder, files] of moduleFiles) {
     const poms = lineage(project, folder);
@@ -437,12 +554,15 @@ export function mavenAnalysis(
       if (customDir !== undefined) {
         const prefix = folder === '.' ? `${customDir}/` : `${folder}/${customDir}/`;
         if (!path.startsWith(prefix)) return false;
-        return tychoTestFile.test(path) || (path.endsWith('.kt') && isTest(project, path));
+        return (
+          tychoTestFile.test(path) ||
+          (path.endsWith('.kt') && !failsafeName.test(path) && isTest(project, path))
+        );
       }
       return isSurefireTestFile(path);
     };
 
-    const unitFiles = files.filter((path) => !failsafeName.test(path) && isUnitInModule(path));
+    const unitFiles = files.filter(isUnitInModule);
     if (active !== null && !active.has(folder)) {
       if (
         unitFiles.length > 0 ||
@@ -479,7 +599,6 @@ export function mavenAnalysis(
       failsafe: switchedOff(poms, 'failsafe'),
     };
     if (reasons.surefire === null && unitFiles.length > 0) {
-      runs = true;
       coveredModules.add(folder);
       coveredUnitTestFiles += unitFiles.length;
       if (customDir !== undefined) {
@@ -489,18 +608,35 @@ export function mavenAnalysis(
           customKotlinDirs.add(customDir);
       }
     }
-    if (reasons.surefire === null && reasons.failsafe === null) continue;
+    let runnerOf: ((name: string) => Plugin | null) | undefined;
     const declared = poms.some(({ text }) =>
       text.includes(`<artifactId>${PLUGINS.failsafe}</artifactId>`),
     );
     for (const path of files) {
+      const classes = integrationClasses(project, path);
+      if (classes.length > 0) {
+        runnerOf ??= integrationSelector(poms);
+        for (const name of classes) {
+          const runner = runnerOf(name);
+          if (runner) integrationRunners.add(runner);
+          else
+            notRun.push({
+              folder,
+              ...(reasons.failsafe ?? {
+                file: poms[0]?.file ?? 'pom.xml',
+                reason: `shows no execution for ${posix.basename(name, '.java')} — check the Failsafe binding`,
+              }),
+            });
+        }
+        continue;
+      }
+      if (reasons.surefire === null && reasons.failsafe === null) continue;
       const named = failsafeName.test(path);
       const unit = !named && isUnitInModule(path);
       if (!unit && !named && !isTest(project, path)) continue;
       const plugin = !unit && (named || declared) ? 'failsafe' : 'surefire';
       const reason = reasons[plugin];
       if (reason !== null) notRun.push({ folder, ...reason });
-      else if (unit || declared) runs = true;
     }
   }
 
@@ -545,6 +681,10 @@ export function mavenAnalysis(
     .sort();
 
   return {
+    failsafeOnly:
+      coveredUnitTestFiles === 0 &&
+      integrationRunners.has('failsafe') &&
+      !integrationRunners.has('surefire'),
     notRun: distinct(notRun),
     excludedModules: safeExclusions,
     optionalProfileModules: safeOptionalProfileModules,
@@ -555,7 +695,7 @@ export function mavenAnalysis(
     tychoPomless: tychoBundles.length === 0 && pomlessTycho.active,
     unresolvedTestDirs,
     coveredUnitTestFiles,
-    runs,
+    runs: coveredUnitTestFiles > 0 || integrationRunners.size > 0,
   };
 }
 
@@ -582,6 +722,56 @@ const code = (text: string) =>
     .split('\n')
     .filter((line) => !/^\s*\/\//u.test(line))
     .join('\n');
+
+function junitTags(text: string): Set<string | null> {
+  const tags = new Set<string | null>();
+  const tokens = tokenizeGradle(text);
+  for (const [index, token] of tokens.entries()) {
+    if (token.kind !== 'punct' || token.value !== '@') continue;
+    let next = index + 1;
+    let name = '';
+    while (tokens[next]?.kind === 'ident' || tokens[next]?.value === '.')
+      name += tokens[next++]!.value;
+    if (name !== 'Tag' && name !== 'org.junit.jupiter.api.Tag') continue;
+    if (tokens[next++]?.value !== '(') continue;
+    if (tokens[next]?.value === 'value' && tokens[next + 1]?.value === '=') next += 2;
+    const arg = tokens[next];
+    tags.add(
+      arg?.kind === 'string' && !arg.dynamic && tokens[next + 1]?.value === ')' ? arg.value : null,
+    );
+  }
+  return tags;
+}
+
+export function excludedTagTests(
+  project: PresetProject,
+  filters: readonly ExcludedTag[],
+): readonly NotRun[] {
+  if (!filters.length) return [];
+  const byModule = Map.groupBy(filters, ({ folder }) => folder);
+  const missing: NotRun[] = [];
+  for (const path of project.paths) {
+    const source = gradleSource.exec(path);
+    if (source?.[2] !== 'test') continue;
+    const matching = byModule.get(source[1] ?? '.');
+    if (!matching) continue;
+    const text = project.read(path) ?? '';
+    if (!text.includes('Tag') || !testSign.test(sourceCode(text))) continue;
+    const tags = junitTags(text);
+    for (const { folder, file, tag } of matching) {
+      const known = tag !== null && tags.has(tag);
+      if (!tags.size || (!known && tag !== null && !tags.has(null))) continue;
+      missing.push({
+        folder,
+        file,
+        reason: known
+          ? `excludes JUnit tag "${tag}" — remove it from excludeTags`
+          : 'uses an unresolved tag filter — check excludeTags',
+      });
+    }
+  }
+  return distinct(missing);
+}
 
 /** The tests that `gradle check` does not start, plus the folders of unasked `includeBuild`s. */
 export function gradleNotRunAnalysis(
