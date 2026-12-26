@@ -47,7 +47,7 @@ A supplied executable is never evidence of a passed probe.
 <!-- prettier-ignore -->
 | Command | Groups and additional flags |
 | --- | --- |
-| `init` | `--repository --test-command --test-reports --test-folder --test-format --test-environment` |
+| `init` | `--repository --json --test-command --test-reports --test-folder --test-format --test-environment` |
 | `qa` | None |
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository --git` |
