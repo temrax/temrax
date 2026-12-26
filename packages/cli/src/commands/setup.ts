@@ -446,9 +446,10 @@ export function recognizedCommands(
           testFiles,
           order: found.length + index,
           message:
-            activeCovered.size > 0
-              ? `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file (${PYTHON_PROJECT_FILES}), or name every test command of the repository with --test-command and --test-reports.`
-              : `Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`} (${file}). Add a Python project file (${PYTHON_PROJECT_FILES}) or name the command with --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml".`,
+            `${JSON.stringify(file)} matches a Python test filename. Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`}? Add a Python project file (${PYTHON_PROJECT_FILES}). ` +
+            (activeCovered.size > 0
+              ? 'Alternatively, name every test command of the repository with --test-command and --test-reports.'
+              : `If pytest collects your tests, you can instead run temrax init --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml". For another runner, pass --test-command and --test-reports.`),
         })),
       ];
       const ordered = refusalEntries.sort((a, b) => b.testFiles - a.testFiles || a.order - b.order);
