@@ -102,6 +102,8 @@ function recordsAt(
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
   // Each older fixture needs exactly the fields its reader accepts.
+  // Only version 10 allows more than ten rounds.
+  if (version < 10) own.review.rounds = Math.min(own.review.rounds, 10);
   if (version < 9) delete own.router.budgetPolicy;
   if (version < 8) delete own.qa;
   if (version < 7) {

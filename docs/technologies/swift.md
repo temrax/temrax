@@ -42,6 +42,8 @@ Xcode projects (`*.xcodeproj`, `*.xcworkspace`, `xcodebuild`) are not configured
 - Ignore `.build/` in `.gitignore` so SwiftPM's build folders do not trigger `dirty_tree`. If you
   need a completely clean checkout without `.build/`, pass `--scratch-path {reports}/build` in a
   custom `--test-command`.
+- If a run with coverage leaves `default.profraw` in the package root, add `/default.profraw`
+  to that package's `.gitignore` and commit the rule before verification.
 - Packages whose `Package.swift` declares `platforms` with only Apple device targets (`.iOS`,
   `.tvOS`, `.watchOS`, `.visionOS`, or `.macCatalyst`, without `.macOS`) are named under `notRun`
   rather than configured with `swift test`, because `swift test` builds for the host OS rather than

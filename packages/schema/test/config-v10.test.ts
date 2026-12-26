@@ -83,7 +83,16 @@ test('only configuration 10 writes down agents of a client, each once and with a
   assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('configuration 10 adds only the test commands, environment names, one switch, agents of a client and reviewers for an author', () => {
+test('only configuration 10 allows up to 20 review rounds', () => {
+  const text = (schemaVersion: number, rounds: unknown) =>
+    JSON.stringify({ schemaVersion, review: { rounds } });
+  for (const rounds of [1, 10, 11, 12, 20]) assert.equal(code(text(10, rounds)), 'accepted');
+  for (const rounds of [0, 21, 1.5, '12']) assert.equal(code(text(10, rounds)), 'invalid_document');
+  assert.equal(code(text(9, 10)), 'accepted');
+  for (const rounds of [11, 20]) assert.equal(code(text(9, rounds)), 'invalid_document');
+});
+
+test('configuration 10 adds only the test commands, environment names, one switch, agents of a client, reviewers for an author and up to 20 review rounds', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -106,6 +115,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
   assert.ok(clientAgent && agents);
   const { writtenBy: entries, ...review } = definitions.review.properties;
   assert.ok(writtenBy && entries);
+  assert.equal(review.rounds.maximum, 20);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
@@ -117,7 +127,10 @@ test('configuration 10 adds only the test commands, environment names, one switc
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
         stackSettings: { ...definitions.stackSettings, properties: stack },
-        review: { ...definitions.review, properties: review },
+        review: {
+          ...definitions.review,
+          properties: { ...review, rounds: { ...review.rounds, maximum: 10 } },
+        },
       },
     },
     v9,

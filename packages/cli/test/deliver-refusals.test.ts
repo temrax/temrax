@@ -24,13 +24,16 @@ test('a base without a setup is sent to init and not to another fetch', async (t
       message,
     });
   /** The sentence of a verification against the same base. */
-  const told = async (at: string, message: RegExp): Promise<string> => {
+  const told = async (at: string, message: RegExp | string): Promise<string> => {
     const place = ['--repository', world.work, '--base', at, '--git', gitPath()];
     assert.equal(await run(['verify', 'run', ...place], world.host), EXIT.refused);
-    assert.match(world.last().message, message);
+    if (typeof message === 'string') assert.equal(world.last().message, message);
+    else assert.match(world.last().message, message);
     return world.last().message;
   };
-  await stop(base, await told(base, /has no temrax\.config\.json\. Run temrax init, /u));
+  const missingSetup =
+    'The base commit has no temrax.config.json. If the file is missing, run temrax init. If it exists, run "git check-ignore -v -- temrax.config.json" in the project root to see the rule. If Git ignores it, review the file and run "git add -f temrax.config.json" or add "!temrax.config.json" at the end of .gitignore and stage both files. Commit the setup on the default branch and retry with the new base.';
+  await stop(base, await told(base, missingSetup));
   // One that cannot be used is corrected there. One that is not here yet is fetched.
   git(world.work, ['switch', '--quiet', 'bare']);
   writeFileSync(join(world.work, 'temrax.config.json'), '{"schemaVersion":7,"unknown":1}');
