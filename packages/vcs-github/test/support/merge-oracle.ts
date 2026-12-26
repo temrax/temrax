@@ -130,12 +130,18 @@ function bindingRefusal(pull: ReadPull, scenario: MergeScenario): RefusalReason 
 
 /** Step 3; null: the pull request is `ready` and the merge goes on. */
 function settledByState(pull: ReadPull): MergeExpectation | null {
-  // "`merged` answers `merged` again"
-  if (pull.state === 'merged')
+  // "`merged` answers `merged` again and `queued` answers `enqueued` again (the binding already
+  // matched the pull request's head) only when the base branch is the bound target branch; when
+  // `merged` or `queued` has another base branch, it is `wrong_target`."
+  if (pull.state === 'merged') {
+    if (pull.branch !== 'target') return refused('wrong_target', false);
     return { kind: 'answer', outcome: 'merged', state: 'merged', enqueueSent: false };
-  // "`queued` answers `enqueued` again (the binding already matched the pull request's head)"
-  if (pull.state === 'queued') return enqueued(false);
-  // "any state other than `ready` is `wrong_state`"
+  }
+  if (pull.state === 'queued') {
+    if (pull.branch !== 'target') return refused('wrong_target', false);
+    return enqueued(false);
+  }
+  // "Any state other than `ready` is `wrong_state`."
   if (pull.state !== 'ready') return refused('wrong_state', false);
   return null;
 }
@@ -163,11 +169,12 @@ function expectedEnqueue(scenario: MergeScenario): MergeExpectation {
   return judgeReadAgain(read.pull, scenario.request);
 }
 
-/** "Then, in this order:" the four cases after the read again. */
+/** "Then, in this order:" the cases after the read again. */
 function judgeReadAgain(pull: ReadPull, request: MergeRequest): MergeExpectation {
-  // "an open pull request in the queue whose head is the request's head is `enqueued` (a merged one
-  // is not)"
-  if (pull.state === 'queued' && pull.head === request.head) return enqueued(true);
+  // "an open pull request in the queue whose head is the request's head is `wrong_target` if its
+  // base branch is not the bound target branch, and `enqueued` otherwise (a merged one is not)"
+  if (pull.state === 'queued' && pull.head === request.head)
+    return pull.branch !== 'target' ? refused('wrong_target', true) : enqueued(true);
   // "a head other than the request's is `head_mismatch`"
   if (pull.head !== request.head) return refused('head_mismatch', true);
   // "an open pull request whose target tip is not the request's base is `stale_base`"
