@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -112,6 +113,45 @@ test('local attributes or an own merge driver of the records repository are refu
   assert.deepEqual(await mergeCommit(settings.local, settings.base, settings.clash), {
     conflict: true,
   });
+});
+
+test('a checkout is refused and taken away when Git gives no answer on its links', async (t) => {
+  if (process.platform === 'win32') return t.skip('a stand-in for Git needs a program there');
+  const world = records(t);
+  const work = join(world.root, 'plain');
+  const git = (...args: string[]) =>
+    execFileSync(world.local.git, ['-C', work, ...args], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    }).trim();
+  mkdirSync(work);
+  git('init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(work, 'a.txt'), 'a\n');
+  git('add', 'a.txt');
+  git('-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'a');
+  const head = git('rev-parse', 'HEAD');
+  // 1 is a setting that nobody made and 128 one that is no boolean, as confirmation reads them.
+  for (const [code, stands] of [
+    [1, true],
+    [128, true],
+    [3, false],
+  ] as const) {
+    const stand = join(world.root, `git-${code}`);
+    writeFileSync(
+      stand,
+      `#!/bin/sh\ncase "$*" in *core.symlinks) exit ${code};; esac\nexec '${world.local.git}' "$@"\n`,
+    );
+    chmodSync(stand, 0o755);
+    const folder = join(world.root, `checkout-${code}`);
+    const local = { repository: work, git: stand };
+    if (stands) {
+      await addCheckout(local, head, folder);
+      assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'a\n');
+      await removeCheckout(local, folder);
+    } else await assert.rejects(addCheckout(local, head, folder), LocalGitFailure);
+    assert.equal(existsSync(folder), false);
+    assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gmu)!.length, 1);
+  }
 });
 
 test('addCheckout follows user global core.symlinks setting (true and false) when nothing is set locally', async (t) => {

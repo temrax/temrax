@@ -236,7 +236,9 @@ async function symlinkSetting(local: LocalRepository): Promise<readonly string[]
     else env[key] = process.env[key];
   }
   const answer = await runGit(local, ['config', '--type=bool', '--get', 'core.symlinks'], '', env);
-  if (answer.code !== 0) return [];
+  // As confirmation reads it: 1 is a setting that nobody made, 128 one that is no boolean.
+  if (answer.code === 1 || answer.code === 128) return [];
+  if (answer.code !== 0) throw new LocalGitFailure('Git could not read core.symlinks');
   const value = answer.stdout.trim();
   return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
 }
