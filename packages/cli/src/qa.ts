@@ -46,7 +46,13 @@ import { JOB_RECORD_FILE } from './job-record.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { commonFolder, approvalAccount } from './pull-vcs.ts';
 import { defaultTestConcept, qaEngineerRole } from './qa-engineer.ts';
-import { correctionNote, orderRefusal, placedObjection, planRefusal } from './qa-plan-check.ts';
+import {
+  correctionNote,
+  orderRefusal,
+  placedObjection,
+  planObjection,
+  planRefusal,
+} from './qa-plan-check.ts';
 import { sha256 } from './qa-order.ts';
 import { keeperFor, writeJobRecordOf } from './route-output.ts';
 import { factsBlock, qaFacts } from './review-input.ts';
@@ -278,8 +284,10 @@ async function plan(
     const view = run.read && 'view' in run.read ? run.read.view : null;
     const body = run.result.status === 'finished' && run.job?.text ? run.job.text : null;
     // The plan goes to every review of this pull request as part of the request: the router's own
-    // rule for a request is asked about it before it is recorded.
-    const caught = view !== null && body !== null ? placedObjection(view, body) : null;
+    // rule for a request is asked about it before it is recorded, alone and between the fixed
+    // lines that will stand around it there.
+    const others = required.map((item) => item.role).filter((other) => other !== role);
+    const caught = view !== null && body !== null ? planObjection(view, role, body, others) : null;
     return { ...run, text, view, body, caught, kept };
   };
   let attempt = await planned(null);

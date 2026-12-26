@@ -87,3 +87,32 @@ test(
     );
   },
 );
+
+test(
+  'a plan that only its place in a review request makes unsendable is corrected before it is recorded',
+  compiledToyOptions(),
+  async (t) => {
+    // A rule of the project that the last line of the plan meets only together with the scope
+    // that follows a plan in every review request.
+    const rule = 'See also\\s+## Review scope';
+    const none = undefined;
+    const w = await setup(t, false, 2, ['src/'], none, none, false, false, none, false, none, [
+      rule,
+    ]);
+    const meeting = 'finished\nPLAN-MEETING\nSee also';
+    w.stub.behave({ billing: 'subscription', answer: meeting, corrected: clean });
+    const { exit, line } = await w.invoke('qa');
+    assert.equal(exit, 0, JSON.stringify(line));
+    assert.equal(line.results[0].plan, clean);
+    assert.deepEqual(
+      (await w.records()).map((record) => [record.state, record.binding.assignment.round]),
+      [['finished', 1]],
+    );
+    const [, second, ...more] = w.calls();
+    assert.deepEqual(more, []);
+    assert.match(
+      second!.input,
+      /its first or last lines together with the fixed lines around a plan in a review request held text that looks like a match of a configured secret pattern/u,
+    );
+  },
+);

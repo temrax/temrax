@@ -107,7 +107,7 @@ import {
 } from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
-import { reviewRefusal } from './qa-plan-check.ts';
+import { planHeading, reviewRefusal, type PlacedPlan } from './qa-plan-check.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -1055,14 +1055,15 @@ async function withQa(
   provider: string | undefined,
 ) {
   const { config, pair, pull } = planned;
+  const plans: PlacedPlan[] = [];
   if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
-    return prompt;
+    return { text: prompt, plans };
   const repo = git(target);
   const changed = planned.authored ?? (await changedPaths(repo, pair.base, pair.head));
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
-  if (!roles.length) return prompt;
+  if (!roles.length) return { text: prompt, plans };
   const parts = [
     prompt,
     'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.',
@@ -1098,10 +1099,12 @@ async function withQa(
             () => null,
           )
         : null;
-    parts.push('QA plan for ' + role + ' (evidence only)');
-    parts.push(body && sha256(body) === current?.record.binding.diff ? body : missing);
+    parts.push(planHeading(role));
+    const plan = body && sha256(body) === current?.record.binding.diff ? body : null;
+    parts.push(plan ?? missing);
+    if (plan !== null) plans.push({ role, body: plan });
   }
-  return parts.join('\n\n');
+  return { text: parts.join('\n\n'), plans };
 }
 
 function gitFound(host: Host, options: ParsedOptions): boolean {
@@ -1241,10 +1244,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
-  const scoped = scopedPrompt(
-    await withQa(host, target, planned, brief, profiles[0]?.provider),
-    scopeBlock(target.role, plan, review.rounds),
-  );
+  const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
+  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds));
   const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
@@ -1306,7 +1307,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       ...(job.message !== null
         ? { message: job.message }
         : job.result.status === 'blocked' && job.result.cause === 'request_refused'
-          ? { message: reviewRefusal(jobRead.view, prompt, request.prompt) ?? undefined }
+          ? {
+              message:
+                reviewRefusal(jobRead.view, prompt, request.prompt, withPlans.plans) ?? undefined,
+            }
           : {}),
       round: plan.round,
       ...files,

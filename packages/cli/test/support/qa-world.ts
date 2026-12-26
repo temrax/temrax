@@ -31,6 +31,8 @@ export async function setup(
   unassigned = false,
   /** With `unlimited`: the amount that the user wrote, if any. */
   amount?: number,
+  /** Secret patterns of the project's own, as its configuration names them. */
+  secretPatterns?: readonly string[],
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -41,6 +43,7 @@ export async function setup(
     schemaVersion: budget ? 9 : 8,
     security: {
       ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
+      ...(secretPatterns ? { secretPatterns } : {}),
       providerData: template.security.providerData.map((rule) =>
         rule.provider === 'openai' && reviewer ? { ...rule, ...reviewer } : rule,
       ),

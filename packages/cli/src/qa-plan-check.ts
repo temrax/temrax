@@ -55,36 +55,94 @@ export function orderRefusal(caught: PlacedObjection | null): string {
   return caught === null ? base : `${base} Found: ${found(caught)}, ${caught.place} of that text.`;
 }
 
-const PLAN_HEADING = /^QA plan for (.+) \(evidence only\)$/u;
+/** The line that stands above a plan in a review request. */
+export const planHeading = (role: string): string => `QA plan for ${role} (evidence only)`;
+/** The first line of the scope that a review request holds after its last plan. */
+export const SCOPE_HEADING = '## Review scope';
+
+const AROUND =
+  'its first or last lines together with the fixed lines around a plan in a review request';
+
+/** A plan between the fixed lines that stand around it in a review request. */
+const between = (role: string, body: string, next: string): string =>
+  // The scope follows as `scopedPrompt` joins it; another plan's heading after an empty line.
+  `${planHeading(role)}\n\n${body}${next === SCOPE_HEADING && body.endsWith('\n') ? '' : '\n'}\n${next}`;
+
+// The objection that only this plan brings to its place: the fixed lines with a harmless plan
+// between them have none.
+function meeting(
+  view: ReviewView,
+  role: string,
+  body: string,
+  next: string,
+): PlacedObjection | null {
+  const objection = requestObjection(view, between(role, body, next));
+  if (objection === null || requestObjection(view, between(role, '-', next)) !== null) return null;
+  return { objection, place: AROUND };
+}
 
 /**
- * Where a refused review request holds what the router refuses: the prompt file that leads the
- * request, or the QA plan of a role that follows its heading. Null when the router has no objection
- * to the request's text.
+ * The router's objection to a plan as a review request will hold it: to the plan alone, or to the
+ * plan together with the line above it and the line that follows it there, the scope or the
+ * heading of another role's plan. Null when a request with this plan is not refused for the plan.
+ */
+export function planObjection(
+  view: ReviewView,
+  role: string,
+  body: string,
+  otherRoles: readonly string[],
+): PlacedObjection | null {
+  const alone = placedObjection(view, body);
+  if (alone !== null) return alone;
+  for (const next of [SCOPE_HEADING, ...otherRoles.map(planHeading)]) {
+    const caught = meeting(view, role, body, next);
+    if (caught !== null) return caught;
+  }
+  return null;
+}
+
+/** A plan as a review request holds it, in the order of the request. */
+export interface PlacedPlan {
+  readonly role: string;
+  readonly body: string;
+}
+
+/**
+ * Where a refused review request holds what the router refuses. Each source is asked by itself,
+ * so a place is named only for the text that really holds it: the prompt file, the QA plan of a
+ * role, or a plan where it meets the lines around it. Anything else stands in a part that Temrax
+ * writes itself, and no new plan changes that. Null when the router has no objection to the text.
  */
 export function reviewRefusal(
   view: ReviewView,
   request: string,
   promptFile: string,
+  plans: readonly PlacedPlan[],
 ): string | null {
   const caught = placedObjection(view, request);
   if (caught === null) return null;
-  const { line } = caught.objection;
-  const lines = request.split(/\r\n|[\n\r\u0085\u2028\u2029]/u);
-  if (line === null) return `The review request holds ${found(caught)}, ${caught.place}.`;
-  // The prompt file leads the request, so its lines keep their numbers.
   const inFile = placedObjection(view, promptFile);
   if (inFile !== null)
     return `The prompt file holds ${found(inFile)}, ${inFile.place}. Remove it from that file.`;
-  for (let heading = line - 1; heading >= 1; heading -= 1) {
-    const role = PLAN_HEADING.exec(lines[heading - 1]!)?.[1];
-    if (role === undefined) continue;
-    // The plan's text starts two lines below its heading.
-    const place = caught.place.replace(`line ${line}`, `line ${line - heading - 1}`);
-    return (
-      `The QA plan for ${role} holds ${found(caught)}, ${place} of the plan. ` +
-      'Run temrax qa again for a plan without it.'
-    );
+  for (const { role, body } of plans) {
+    const inPlan = placedObjection(view, body);
+    if (inPlan !== null)
+      return (
+        `The QA plan for ${role} holds ${found(inPlan)}, ${inPlan.place} of the plan. ` +
+        'Run temrax qa again for a plan without it.'
+      );
   }
-  return `The review request holds ${found(caught)}, ${caught.place}.`;
+  for (const [index, { role, body }] of plans.entries()) {
+    const next = plans[index + 1];
+    const atEdge = meeting(view, role, body, next ? planHeading(next.role) : SCOPE_HEADING);
+    if (atEdge !== null)
+      return (
+        `The QA plan for ${role} holds ${found(atEdge)} in ${atEdge.place}. ` +
+        'Run temrax qa again for a plan that begins and ends differently.'
+      );
+  }
+  return (
+    `The review request holds ${found(caught)}, ${caught.place}, in a part that Temrax writes ` +
+    'itself. A new QA plan does not change that part.'
+  );
 }
