@@ -90,14 +90,11 @@ const lineOf = (folder: string) =>
 
 export const GITIGNORE = '.gitignore';
 const NAMED_FOLDERS: ReadonlySet<string> = new Set([...TOOL_FOLDERS, ...JVM_FOLDERS]);
+const OTHERS = ['ls-files', '-z', '--others', `--exclude-per-directory=${GITIGNORE}`];
 /** As a verification lists what lies beside the commit. */
-const BESIDE = [
-  'ls-files',
-  '-z',
-  '--others',
-  '--directory',
-  `--exclude-per-directory=${GITIGNORE}`,
-];
+const BESIDE = [...OTHERS, '--directory'];
+/** Why a folder stays open whose tool setup does not know. */
+const HIDDEN = 'it hides itself with a .gitignore of its own';
 
 /** What Claude Code saves when somebody allows a command for good. It ignores the file for this one person only. */
 const CLAUDE_FILE = '.claude/settings.local.json';
@@ -126,7 +123,8 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
   for (const folder of OWN_FOLDERS)
     if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
       lines.set(folder, lineOf(folder));
-  for (const entry of (runGit(host, root, BESIDE) ?? '').split('\0')) {
+  const beside = (runGit(host, root, BESIDE) ?? '').split('\0');
+  for (const entry of beside) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
     if (NAMED_FOLDERS.has(name)) lines.set(folder, lineOf(name));
@@ -138,7 +136,15 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
     )
       lines.set(folder, `/${lineOf(folder)}`.replace(/^\/(?=.*\/.)/u, ''));
   }
-  return lines;
+  const known = [...lines.keys()];
+  const hidden = beside.flatMap((entry) => {
+    if (!entry.endsWith('/') || !isFile(join(root, entry, GITIGNORE))) return [];
+    if (known.some((path) => `${path}/`.startsWith(entry))) return [];
+    // A linked worktree stands in this list by itself.
+    const files = runGit(host, root, [...OTHERS, '--', `:(literal)${entry}`]);
+    return files === '' ? [entry.slice(0, -1)] : [];
+  });
+  return { lines, hidden };
 }
 
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
@@ -178,11 +184,11 @@ export function toolFolders(
   setup: readonly string[] = [],
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
-  const lineAt = gitDir === undefined ? new Map() : leftovers(host, root, paths, read);
-  if (lineAt.size === 0) return { lines: [], open: [] };
+  if (gitDir === undefined) return { lines: [], open: [] };
+  const { lines: lineAt, hidden } = leftovers(host, root, paths, read);
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
-    lay(root, trial, lineAt.keys());
+    lay(root, trial, [...lineAt.keys(), ...hidden]);
     const git = (...args: string[]) =>
       runGit(host, trial, [
         ...['-c', 'core.longpaths=true', '-c', 'core.quotePath=false'],
@@ -200,10 +206,10 @@ export function toolFolders(
         : { source, again: pattern!.startsWith('!') };
     };
     /** At which entry a verification stops because of each folder. */
-    const stops = () => {
+    const stops = (also: readonly string[] = []) => {
       const entries = git(...BESIDE).split('\0');
       return new Map(
-        [...lineAt.keys()].flatMap((folder) => {
+        [...lineAt.keys(), ...also].flatMap((folder) => {
           const entry = entries.find(
             (one) => one === folder || (one.endsWith('/') && `${folder}/`.startsWith(one)),
           );
@@ -226,7 +232,7 @@ export function toolFolders(
     );
     const rules = join(trial, GITIGNORE);
     if (wanted.length > 0) appendFileSync(rules, `\n${wanted.join('\n')}\n`);
-    const after = stops();
+    const after = stops(hidden);
     const left = new Set(lacking(after));
     const helped = before
       .filter((folder) => !left.has(folder))
@@ -234,6 +240,7 @@ export function toolFolders(
     return {
       lines: wanted.filter((line) => helped.includes(line)).sort(),
       open: [...after].flatMap(([folder, entry]) => {
+        if (!lineAt.has(folder)) return [{ folder: entry, reason: HIDDEN }];
         if (!isItself(entry, folder))
           return setup.some((file) => file.startsWith(entry))
             ? []
@@ -316,6 +323,7 @@ export function hasOnlyToolLines(host: Host, root: string): boolean {
 /** What setup says about them. `reason` is there when it has not written the lines. */
 export function toolNotes({ lines, open }: ToolFolders, reason: string | null): readonly string[] {
   const named = lines.join(', ');
+  const hidden = open.filter((item) => item.reason === HIDDEN).map((item) => item.folder);
   const why =
     'Tools leave these beside your work, often without a word from git status, and a verification counts only what a .gitignore of the project ignores.';
   return [
@@ -326,9 +334,16 @@ export function toolNotes({ lines, open }: ToolFolders, reason: string | null): 
         : [
             `Temrax left ${GITIGNORE} as it is, because ${reason}. Add there and commit: ${named}. ${why}`,
           ]),
-    ...open.map(
-      ({ folder, reason: because }) =>
-        `A verification stops at ${folder} once its tool has run: ${because}. Settle that before the first one.`,
-    ),
+    ...open
+      .filter((item) => item.reason !== HIDDEN)
+      .map(
+        ({ folder, reason: because }) =>
+          `A verification stops at ${folder} once its tool has run: ${because}. Settle that before the first one.`,
+      ),
+    ...(hidden.length === 0
+      ? []
+      : [
+          `A verification stops at ${hidden.join(', ')}. Such a folder hides itself with a ${GITIGNORE} of its own, so git status does not show it. Add it to the ${GITIGNORE} of the project and commit that, or delete it when nobody needs it.`,
+        ]),
   ];
 }

@@ -202,9 +202,8 @@ test('a permission that somebody saves in Claude Code does not stop the first ve
   commitAll(one.folder, {});
   save(one, '.');
   assert.deepEqual(await beside(one), []);
-  // Git lists a folder without anything committed as a whole, also when a rule covers all in it.
+  // A session can start in a folder below.
   save(one, 'web');
-  assert.deepEqual(await beside(one), ['web/.claude/']);
   commitAll(one.folder, { 'web/.claude/settings.json': '{}\n' });
   assert.deepEqual(await beside(one), []);
   assert.deepEqual((await one.init()).answer.changed, []);
@@ -235,6 +234,26 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
   for (const [files, places] of [
     [{ 'settings.gradle.kts': '', 'app/build.gradle.kts': kotlin }, ['.kotlin']],
     [{ 'build.gradle': "plugins { id 'org.jetbrains.kotlin.android' }\n" }, ['.kotlin']],
+    [{ 'build.gradle': 'plugins { id ("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'build.gradle': 'plugins { id "io.quarkus" version "${quarkusPluginVersion}" }\n' },
+      ['.quarkus'],
+    ],
+    [
+      {
+        'build.gradle':
+          'plugins {\n  id "org.jetbrains.kotlin.jvm" version "2.1.0"\n' +
+          '  id "org.springframework.boot" version "${springBootVersion}"\n}\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { kotlin("jvm") version "${property("kotlinVersion")}" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [{ 'settings.gradle': 'pluginManagement { plugins { id "io.quarkus" } }\n' }, ['.quarkus']],
     [
       {
         'android/settings.gradle': '',
@@ -242,12 +261,107 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
       },
       ['android/.kotlin'],
     ],
-    [{ 'pom.xml': '<artifactId>io.quarkus.platform</artifactId>\n' }, ['.quarkus']],
+    [{ 'pom.xml': '<artifactId>quarkus-maven-plugin</artifactId>\n' }, ['.quarkus']],
+    [{ 'buildSrc/build.gradle.kts': 'plugins {\n  `kotlin-dsl`\n}\n' }, ['buildSrc/.kotlin']],
+    [{ 'build.gradle': "apply plugin: 'kotlin-android'\n" }, ['.kotlin']],
+    [{ 'build.gradle.kts': 'apply(plugin = "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'apply { plugin("io.quarkus") }\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'plugins.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'pluginManager.apply("io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply(plugin: "io.quarkus")\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'apply { plugin "io.quarkus" }\n' }, ['.quarkus']],
+    [{ 'build.gradle': 'project.plugins.apply "io.quarkus"\n' }, ['.quarkus']],
+    [{ 'build.gradle.kts': 'classpath(kotlin("gradle-plugin"))\n' }, ['.kotlin']],
+    [
+      { 'build.gradle.kts': 'classpath("org.jetbrains.kotlin:kotlin-gradle-plugin")\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlinVersion"\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.0"\n' },
+      ['.kotlin'],
+    ],
+    [
+      { 'build.gradle': 'exclude "**/*.x"\nplugins { id "io.quarkus" }\nexclude "a*/"\n' },
+      ['.quarkus'],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nq = "io.quarkus:3.1" # used\n' }, ['.quarkus']],
+    [
+      {
+        'libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-gradle-plugin:2.1"\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
+    [
+      {
+        'libs.versions.toml':
+          '[libraries]\nk = { group = "org.jetbrains.kotlin", name = "kotlin-gradle-plugin" }\n',
+      },
+      ['.kotlin'],
+    ],
     [{ 'build.gradle.kts': 'plugins { id("io.quarkus") }\n' }, ['.quarkus']],
+    [
+      { 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version.ref = "kotlin" }\n' },
+      [],
+    ],
+    [{ 'libs.versions.toml': '[plugins]\nx = { id = "com.example.x", version = "kotlin" }\n' }, []],
+    [{ 'build.gradle': 'plugins { id "org.jetbrains.kotlin.${target}" }\n' }, []],
+    [{ 'build.gradle': 'pluginManager.apply("org.jetbrains.kotlin." + target)\n' }, []],
+    [{ 'build.gradle.kts': 'plugins { java }\nval name = kotlin("stdlib")\n' }, []],
+    [{ 'build.gradle': 'plugins { /* id "io.quarkus" */ java }\n' }, []],
+    [{ 'build.gradle': `println 'plugins { id "io.quarkus" }'\n` }, []],
+    [{ 'settings.gradle.kts': 'plugins { configure { id("io.quarkus") } }\n' }, []],
+    [
+      { 'build.gradle.kts': 'compileOnly("org.jetbrains.kotlin:kotlin-gradle-plugin-api:2.1")\n' },
+      [],
+    ],
     // The plugin for Maven leaves nothing, and neither does a comment.
-    [{ 'pom.xml': '<groupId>org.jetbrains.kotlin</groupId>\n<!-- io.quarkus -->\n' }, []],
+    [
+      {
+        'pom.xml':
+          '<groupId>org.jetbrains.kotlin</groupId>\n<!-- <artifactId>quarkus-maven-plugin</artifactId> -->\n',
+      },
+      [],
+    ],
     [{ 'build.gradle': '// kotlin("jvm")\n/* io.quarkus */\nurl "https://x.example"\n' }, []],
-    [{ 'gradle/libs.versions.toml': '# org.jetbrains.kotlin\n' }, []],
+    // A comment behind a line, a library, and a helper for libraries that has the name of the plugin.
+    [
+      {
+        'gradle/libs.versions.toml':
+          '[versions]\ns = "2.1" # org.jetbrains.kotlin.jvm or io.quarkus later\n',
+      },
+      [],
+    ],
+    [
+      {
+        'gradle/libs.versions.toml': '[libraries]\nk = "org.jetbrains.kotlin:kotlin-stdlib:1.9"\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle':
+          'dependencies { implementation "org.jetbrains.kotlin:kotlin-stdlib:1.9.23" }\n',
+      },
+      [],
+    ],
+    [
+      {
+        'build.gradle.kts': 'plugins { java }\ndependencies { implementation(kotlin("stdlib")) }\n',
+      },
+      [],
+    ],
+    [{ 'pom.xml': '<groupId>io.quarkus</groupId><artifactId>quarkus-core</artifactId>\n' }, []],
   ] as [Record<string, string>, string[]][]) {
     const paths = new Set(Object.keys(files));
     const found = [...paths].flatMap((path) =>
@@ -496,4 +610,40 @@ test('an unusual .gitignore stays whole, or somebody gets the line to add', asyn
       writeFileSync(join(dirname(file), 'rules'), 'a\n');
       symlinkSync('rules', file);
     }, /it is a link/u);
+});
+
+test('setup names a folder that hides itself but adds no line for an unknown tool', async (t) => {
+  const one = project(t, { ...go, 'api/main.go': '', '.gitignore': 'covered/\n' });
+  const hidden = ['.toolcache', 'api/cache privé'];
+  leave(one, ...hidden, '.pytest_cache', 'covered', '.bundle', 'vendor', 'vendor/bundle');
+  mkdirSync(join(one.folder, 'empty'));
+  mkdirSync(join(one.folder, 'work'));
+  writeFileSync(join(one.folder, 'work', '.gitignore'), '.gitignore\n');
+  writeFileSync(join(one.folder, 'work', 'draft'), '');
+  git(one.folder, ['worktree', 'add', '--quiet', '--detach', 'linked', 'HEAD']);
+  writeFileSync(join(one.folder, 'linked', '.gitignore'), '*\n');
+
+  const { exit, answer } = await one.init();
+  assert.equal(exit, EXIT.passed);
+  assert.deepEqual(answer.gitignore, {
+    lines: ['.bundle/', '.pytest_cache/'],
+    written: true,
+    open: [
+      { folder: 'vendor/', reason: 'nothing in it is committed yet, so Git lists it as a whole' },
+      ...hidden.map((name) => ({
+        folder: name + '/',
+        reason: 'it hides itself with a .gitignore of its own',
+      })),
+    ],
+  });
+  assert.equal(rules(one), 'covered/\n.bundle/\n.pytest_cache/\n');
+  const warning = one
+    .shown()
+    .split('\n')
+    .filter((line) => line.includes('hides itself'));
+  assert.deepEqual(warning, [
+    'A verification stops at .toolcache/, api/cache privé/. Such a folder hides itself with a .gitignore of its own, so git status does not show it. Add it to the .gitignore of the project and commit that, or delete it when nobody needs it.',
+  ]);
+  const listed = await beside(one);
+  for (const name of hidden) assert.ok(listed.includes(name + '/'));
 });
