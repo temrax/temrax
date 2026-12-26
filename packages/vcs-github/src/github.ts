@@ -165,6 +165,7 @@ export async function githubDefaultBranch(
   ]);
   if (failure === 'rate_limit')
     throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (failure === 'sso') throw new PlatformUnavailable('GitHub SSO authorization required', 'sso');
   if (exit !== 0)
     throw new PlatformUnavailable('the GitHub default branch read failed', failure, retryAfter);
   if (document === null) throw new AdapterRefusal('invalid_record');

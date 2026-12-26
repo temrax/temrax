@@ -202,15 +202,20 @@ class GithubReadError extends CliRefusal {
   }
 }
 
-const githubUnavailable = (failure?: GhFailure, retryAfter?: string) => {
+const githubUnavailable = (failure?: GhFailure, retryAfter?: string, repository?: string) => {
+  const view = repository ? `gh repo view ${repository}` : 'gh repo view';
   const message =
     failure === 'rate_limit'
       ? cures.rateLimited(retryAfter)
-      : failure === 'auth'
-        ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
-        : failure === 'network'
-          ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
-          : 'Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access.';
+      : failure === 'proxy_auth'
+        ? 'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.'
+        : failure === 'sso'
+          ? `GitHub refused access to ${repository ?? 'this repository'} because the organization requires single sign-on (SSO) authorization for your GitHub CLI token. Run "${view}" to see GitHub's reason and the link to authorize your token, then try again.`
+          : failure === 'auth'
+            ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
+            : failure === 'network'
+              ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
+              : `Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access, or run "${view}" to see GitHub's response.`;
   return new GithubReadError(message, failure, retryAfter);
 };
 
@@ -245,7 +250,7 @@ async function readGithub(
   } catch {
     /* Use a fixed diagnostic below; never print raw gh output. */
   }
-  throw githubUnavailable(failure, retryAfter);
+  throw githubUnavailable(failure, retryAfter, target.name);
 }
 
 /** The only branch a delivery can land on: the default branch GitHub reports for the repository. */
@@ -258,6 +263,7 @@ async function defaultBranch(host: Host, target: Project) {
     throw githubUnavailable(
       error instanceof PlatformUnavailable ? error.failure : undefined,
       error instanceof PlatformUnavailable ? error.retryAfter : undefined,
+      target.name,
     );
   }
   if (!isBranchName(branch.name))
@@ -566,7 +572,7 @@ async function checkLanding(
     await readPersonalTarget({ repository: name, runner });
   } catch (error) {
     if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
-      throw githubUnavailable('rate_limit', error.retryAfter);
+      throw githubUnavailable('rate_limit', error.retryAfter, name);
     if (error instanceof AdapterRefusal && error.reason === 'queue_required')
       throw new CliRefusal(
         error.reason,

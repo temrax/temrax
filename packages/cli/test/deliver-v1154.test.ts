@@ -14,7 +14,7 @@ import {
 } from '../../vcs-github/src/answers.ts';
 import { landingAnswer } from '../../vcs-github/test/support/world.ts';
 import { run } from '../src/cli.ts';
-import { checkoutPull, deliverProject } from '../src/deliver.ts';
+import { checkDefaultBranch, checkoutPull, deliverProject } from '../src/deliver.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
@@ -611,4 +611,141 @@ test('V1.154 (b): doctor reports rate-limit message in operatorSteps via real gh
       detail: { action: 'gh auth login' },
     },
   ]);
+});
+
+test('V1.192 company: init and deliver name proxy HTTP 407 and SSO 403 truthfully without leaking raw gh output', async (t) => {
+  const { world, target, hostFor } = await setup(t);
+  const canaries = [
+    'CANARY-PROXY-HOST',
+    'CANARY-SSO-TOKEN',
+    'CANARY-AUTH-URL',
+    'CANARY-RAW-STDERR',
+  ];
+
+  const rows: ReadonlyArray<{
+    readonly label: string;
+    readonly spec: StubSpec;
+    readonly mustMatch: readonly RegExp[];
+    readonly mustNotMatch: readonly RegExp[];
+  }> = [
+    {
+      label: 'proxy HTTP 407 names network proxy + HTTP 407 + HTTPS_PROXY and never gh auth login',
+      spec: {
+        status: 407,
+        headers: { 'proxy-authenticate': 'Basic realm="CANARY-PROXY-HOST"' },
+        body: null,
+        stderr:
+          'Post "https://api.github.com/graphql": proxyconnect tcp: Proxy Authentication Required CANARY-RAW-STDERR\n',
+        exit: 1,
+      },
+      mustMatch: [/network/iu, /proxy/iu, /HTTP 407/u, /HTTPS_PROXY/u],
+      mustNotMatch: [/gh auth login|not signed in/iu],
+    },
+    {
+      label:
+        'REST SSO 403 says GitHub refused for SSO and names gh repo view without Cannot reach GitHub',
+      spec: {
+        status: 403,
+        headers: {
+          'x-github-sso':
+            'required; url=https://github.com/orgs/example/sso?authorization_request=CANARY-AUTH-URL',
+          'x-ratelimit-remaining': '4990',
+        },
+        body: {
+          message:
+            'Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization. CANARY-SSO-TOKEN',
+        },
+        stderr:
+          'gh: Resource protected by organization SAML enforcement. (HTTP 403) CANARY-RAW-STDERR\n',
+        exit: 1,
+      },
+      mustMatch: [
+        /GitHub refused access/u,
+        /single sign-on \(SSO\)/u,
+        new RegExp(`gh repo view ${target.name.replace('/', '\\/')}`, 'u'),
+        /authorize/iu,
+      ],
+      mustNotMatch: [/Cannot reach GitHub|gh auth login/iu],
+    },
+    {
+      label: 'GraphQL SSO 200 exit-0 error says GitHub refused for SSO and names gh repo view',
+      spec: {
+        status: 200,
+        headers: {
+          'x-github-sso':
+            'required; url=https://github.com/orgs/example/sso?authorization_request=CANARY-AUTH-URL',
+        },
+        body: {
+          errors: [
+            {
+              type: 'FORBIDDEN',
+              message:
+                'Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.',
+            },
+          ],
+        },
+        stderr: '',
+        exit: 0,
+      },
+      mustMatch: [
+        /GitHub refused access/u,
+        /single sign-on \(SSO\)/u,
+        new RegExp(`gh repo view ${target.name.replace('/', '\\/')}`, 'u'),
+      ],
+      mustNotMatch: [/Cannot reach GitHub|gh auth login/iu],
+    },
+    {
+      label: 'plain non-SSO 403 still names internet, sign-in, repository access, and gh repo view',
+      spec: {
+        status: 403,
+        headers: { 'x-ratelimit-remaining': '4990' },
+        body: { message: 'Resource not accessible by integration', status: '403' },
+        stderr: 'gh: Resource not accessible by integration (HTTP 403) CANARY-RAW-STDERR\n',
+        exit: 1,
+      },
+      mustMatch: [
+        /internet/iu,
+        /sign-in/iu,
+        /repository access/iu,
+        new RegExp(`gh repo view ${target.name.replace('/', '\\/')}`, 'u'),
+      ],
+      mustNotMatch: [/HTTP 407|single sign-on/iu],
+    },
+    {
+      label: 'control: real HTTP 401 auth failure stays gh auth login',
+      spec: {
+        status: 401,
+        headers: {},
+        body: { message: 'Bad credentials', status: '401' },
+        stderr: 'gh: Bad credentials (HTTP 401) CANARY-RAW-STDERR\n',
+        exit: 1,
+      },
+      mustMatch: [/gh auth login/u],
+      mustNotMatch: [/proxy|HTTP 407|single sign-on|gh repo view/iu],
+    },
+  ];
+
+  for (const [index, row] of rows.entries()) {
+    const runner = makeStandIn(world.world.file, `company-gh-${index}.mjs`, row.spec);
+    const stubHost = { ...hostFor([]), github: () => runner };
+    for (const [stage, call] of [
+      ['init checkDefaultBranch', () => checkDefaultBranch(stubHost, target)],
+      ['deliver checkoutPull', () => checkoutPull(stubHost, target, 'deliver')],
+    ] as const) {
+      await assert.rejects(call, (error: unknown) => {
+        assert.ok(error instanceof CliRefusal, `${row.label} (${stage})`);
+        assert.equal(error.code, 'github_unavailable', `${row.label} (${stage})`);
+        for (const pattern of row.mustMatch) {
+          assert.match(error.message, pattern, `${row.label} (${stage}): ${error.message}`);
+        }
+        for (const pattern of row.mustNotMatch) {
+          assert.doesNotMatch(error.message, pattern, `${row.label} (${stage}): ${error.message}`);
+        }
+        for (const canary of canaries) {
+          assert.equal(error.message.includes(canary), false, `leaked ${canary}`);
+        }
+        return true;
+      });
+    }
+  }
 });

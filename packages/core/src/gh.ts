@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 
 /** Closed failure classification of a `gh` call; raw stderr never leaves this module. */
-export type GhFailure = 'auth' | 'network' | 'rate_limit';
+export type GhFailure = 'auth' | 'network' | 'proxy_auth' | 'sso' | 'rate_limit';
 
 export interface GhDiagnosis {
   readonly failure?: GhFailure;
@@ -44,6 +44,9 @@ const STDERR_LIMIT = 8192;
 const HEADER_LIMIT = 16_384;
 // Match the 1 MiB GraphQL answer cap so large responses with GraphQL errors stay classified.
 const STDOUT_INSPECT_LIMIT = 1024 * 1024;
+const PROXY_AUTH_STDERR = /\b(?:proxy authentication required|http 407)\b/iu;
+const SSO_HEADER = /(?:^|[\r\n])\s*x-github-sso\s*:/imu;
+const SSO_TEXT = /\b(?:organization saml enforcement|saml sso|single sign-on)\b/iu;
 const AUTH_STDERR =
   /\b(?:not logged into|gh auth login|authentication required|bad credentials|http 401)\b/iu;
 const NETWORK_STDERR =
@@ -130,6 +133,18 @@ function isGraphQlRateLimited(parsed: Record<string, unknown>): boolean {
   );
 }
 
+function isGraphQlSso(parsed: Record<string, unknown>): boolean {
+  const errors = parsed['errors'];
+  if (!Array.isArray(errors)) return false;
+  return errors.some(
+    (entry) =>
+      typeof entry === 'object' &&
+      entry !== null &&
+      typeof (entry as Record<string, unknown>)['message'] === 'string' &&
+      SSO_TEXT.test((entry as Record<string, unknown>)['message'] as string),
+  );
+}
+
 /** Splits an optional HTTP response header block emitted by `gh api --include` from the body. */
 function splitHttpResponse(
   raw: Buffer,
@@ -212,12 +227,16 @@ export function classifyGhResult(
     remaining === 0 || (remaining === null && !/secondary rate limit/iu.test(combinedHeaders));
 
   const graphQlLimited = parsed !== null && isGraphQlRateLimited(parsed);
+  const graphQlSso = parsed !== null && isGraphQlSso(parsed);
   if (exit === 0) {
-    if (!graphQlLimited) return {};
-    const retryAfter = extractRetryAfter(combinedHeaders, parsed, nowMs, primaryConstrained);
-    return retryAfter === undefined
-      ? { failure: 'rate_limit' }
-      : { failure: 'rate_limit', retryAfter };
+    if (graphQlLimited) {
+      const retryAfter = extractRetryAfter(combinedHeaders, parsed, nowMs, primaryConstrained);
+      return retryAfter === undefined
+        ? { failure: 'rate_limit' }
+        : { failure: 'rate_limit', retryAfter };
+    }
+    if (graphQlSso) return { failure: 'sso' };
+    return {};
   }
 
   const headerRateLimited =
@@ -236,6 +255,25 @@ export function classifyGhResult(
     return retryAfter === undefined
       ? { failure: 'rate_limit' }
       : { failure: 'rate_limit', retryAfter };
+  }
+
+  // Test proxy 407 before auth because "Proxy Authentication Required" matches "authentication required".
+  if (
+    httpStatus === 407 ||
+    PROXY_AUTH_STDERR.test(errText) ||
+    (parsed !== null && (parsed['status'] === '407' || parsed['status'] === 407))
+  ) {
+    return { failure: 'proxy_auth' };
+  }
+
+  // Test organization SAML/SSO refusal before generic 403 or auth checks so GitHub's own refusal is named.
+  if (
+    SSO_HEADER.test(headers) ||
+    SSO_TEXT.test(errText) ||
+    graphQlSso ||
+    (parsed !== null && typeof parsed['message'] === 'string' && SSO_TEXT.test(parsed['message']))
+  ) {
+    return { failure: 'sso' };
   }
 
   if (exit === 4 || httpStatus === 401) return { failure: 'auth' };

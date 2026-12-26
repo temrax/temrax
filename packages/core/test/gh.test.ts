@@ -275,3 +275,142 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
     null,
   );
 });
+
+test('V1.192 company: classifyGhResult separates proxy HTTP 407 and organization SSO 403 from auth, plain 403, and data', () => {
+  const rows: ReadonlyArray<{
+    readonly label: string;
+    readonly exit: number;
+    readonly stdout: string;
+    readonly stderr: string;
+    readonly headers: string;
+    readonly expected: ReturnType<typeof classifyGhResult>;
+  }> = [
+    {
+      label: 'Go proxyconnect stderr Proxy Authentication Required',
+      exit: 1,
+      stdout: '',
+      stderr:
+        'Post "https://api.github.com/graphql": proxyconnect tcp: Proxy Authentication Required\n',
+      headers: '',
+      expected: { failure: 'proxy_auth' },
+    },
+    {
+      label: 'gh stderr HTTP 407 Proxy Authentication Required',
+      exit: 1,
+      stdout: '',
+      stderr: 'gh: Proxy Authentication Required (HTTP 407)\n',
+      headers: '',
+      expected: { failure: 'proxy_auth' },
+    },
+    {
+      label: 'HTTP/1.1 407 header even with empty stderr',
+      exit: 1,
+      stdout: '',
+      stderr: '',
+      headers: 'HTTP/1.1 407 Proxy Authentication Required',
+      expected: { failure: 'proxy_auth' },
+    },
+    {
+      label: 'combined network + proxy auth stderr keeps proxy_auth',
+      exit: 1,
+      stdout: '',
+      stderr:
+        'error connecting to api.github.com: proxyconnect tcp: Proxy Authentication Required\n',
+      headers: '',
+      expected: { failure: 'proxy_auth' },
+    },
+    {
+      label: 'REST 403 with X-GitHub-SSO header',
+      exit: 1,
+      stdout: JSON.stringify({ message: 'Forbidden', status: '403' }),
+      stderr: 'gh: Forbidden (HTTP 403)\n',
+      headers:
+        'HTTP/2 403\r\nx-github-sso: required; url=https://github.com/orgs/example/sso?authorization_request=CANARY',
+      expected: { failure: 'sso' },
+    },
+    {
+      label: 'REST 403 with organization SAML enforcement JSON message',
+      exit: 1,
+      stdout: JSON.stringify({
+        message:
+          'Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.',
+      }),
+      stderr: 'gh: Resource protected by organization SAML enforcement. (HTTP 403)\n',
+      headers: 'HTTP/2 403\r\nx-ratelimit-remaining: 4990',
+      expected: { failure: 'sso' },
+    },
+    {
+      label: 'GraphQL exit 1 with SAML SSO error',
+      exit: 1,
+      stdout: JSON.stringify({
+        errors: [
+          {
+            type: 'FORBIDDEN',
+            message:
+              'Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization.',
+          },
+        ],
+      }),
+      stderr: 'gh: Resource protected by organization SAML enforcement.\n',
+      headers: 'HTTP/2 200\r\nx-github-sso: required; url=https://github.com/orgs/example/sso',
+      expected: { failure: 'sso' },
+    },
+    {
+      label: 'GraphQL exit 0 with SAML SSO error in errors array',
+      exit: 0,
+      stdout: JSON.stringify({
+        errors: [
+          {
+            type: 'FORBIDDEN',
+            message: 'Resource protected by organization SAML enforcement.',
+          },
+        ],
+      }),
+      stderr: '',
+      headers: 'HTTP/2 200',
+      expected: { failure: 'sso' },
+    },
+    {
+      label: 'control: regular GitHub authentication required stays auth',
+      exit: 1,
+      stdout: '',
+      stderr: 'gh: authentication required (HTTP 401)\n',
+      headers: 'HTTP/2 401',
+      expected: { failure: 'auth' },
+    },
+    {
+      label: 'control: plain 403 without SSO stays unclassified',
+      exit: 1,
+      stdout: JSON.stringify({ message: 'Resource not accessible by integration', status: '403' }),
+      stderr: 'gh: Resource not accessible by integration (HTTP 403)\n',
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 4950\r\nx-ratelimit-reset: ${RESET_1300}`,
+      expected: {},
+    },
+    {
+      label: 'control: exit-0 GraphQL data mentioning SAML enforcement stays clean',
+      exit: 0,
+      stdout: JSON.stringify({
+        data: { repository: { pullRequest: { title: 'organization SAML enforcement' } } },
+      }),
+      stderr: '',
+      headers: 'HTTP/2 200',
+      expected: {},
+    },
+    {
+      label: 'control: rate limit keeps precedence over SSO text',
+      exit: 1,
+      stdout: JSON.stringify({ message: 'API rate limit exceeded' }),
+      stderr: 'gh: API rate limit exceeded (HTTP 403)\n',
+      headers: `HTTP/2 403\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: ${RESET_1300}\r\nx-github-sso: required; url=https://github.com/orgs/example/sso`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T13:00:00Z' },
+    },
+  ];
+
+  for (const row of rows) {
+    assert.deepEqual(
+      classifyGhResult(row.exit, enc(row.stdout), enc(row.stderr), NOW, row.headers),
+      row.expected,
+      row.label,
+    );
+  }
+});
