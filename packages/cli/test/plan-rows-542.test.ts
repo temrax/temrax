@@ -3615,3 +3615,219 @@ test('A07: verify run emits cures.foreignCase hint on unlisted pytest case and p
   assert.match(valid.line.green, /^[a-f0-9]{64}$/u);
   assert.equal(valid.line.hint, undefined);
 });
+
+test('VE-3: local venv symlink chain wholly inside bin passes while a hop through another checkout folder refuses', (t) => {
+  const w = makeWorld(t, { candidateFiles: { '.gitignore': '.venv/\nother/\n' } });
+  const home = join(w.root, 'external-python-home');
+  mkdirSync(home, { recursive: true });
+  const baseExe = join(home, process.platform === 'win32' ? 'python.exe' : 'python3');
+  writeFileSync(baseExe, '#!/bin/sh\necho base\n', { mode: 0o755 });
+
+  const venvDir = join(w.repository, '.venv');
+  const binDir = join(venvDir, process.platform === 'win32' ? 'Scripts' : 'bin');
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(venvDir, 'pyvenv.cfg'), `home = ${home}\n`);
+
+  const linkMid = join(binDir, process.platform === 'win32' ? 'python3.exe' : 'python3');
+  const linkEntry = join(binDir, process.platform === 'win32' ? 'python.exe' : 'python');
+  try {
+    symlinkSync(baseExe, linkMid, 'file');
+    symlinkSync(linkMid, linkEntry, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('host does not allow creating file symlinks');
+      return;
+    }
+    throw error;
+  }
+
+  // Valid twin: two-link chain wholly inside .venv/bin ending strictly outside the checkout passes.
+  const ok = resolvePythonEnvironment(
+    { repository: w.repository, git: gitPath() },
+    { VIRTUAL_ENV: venvDir },
+    process.platform,
+  );
+  assert.equal(ok.projectEnvironment, '.venv/');
+  assert.equal(ok.executable, linkEntry);
+
+  // Refusal: intermediate link hop leaves .venv/bin into another checkout folder before ending outside.
+  const otherDir = join(w.repository, 'other');
+  mkdirSync(otherDir, { recursive: true });
+  const checkoutHop = join(otherDir, 'shim');
+  symlinkSync(baseExe, checkoutHop, 'file');
+  unlinkSync(linkEntry);
+  symlinkSync(checkoutHop, linkEntry, 'file');
+  assert.throws(
+    () =>
+      resolvePythonEnvironment(
+        { repository: w.repository, git: gitPath() },
+        { VIRTUAL_ENV: venvDir },
+        process.platform,
+      ),
+    { code: 'python_env_unsafe_home' },
+  );
+});
+
+test('PY-5: automatic verify run with a bad external Python link refuses missing_python and starts nothing', async (t) => {
+  const w = verifyWorld(
+    t,
+    {
+      schemaVersion: 7,
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'python' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    },
+    { 'tests/test_a.py': 'def test_ok():\n    assert True\n' },
+  );
+  const extVenv = join(w.root, 'bad-ext-venv');
+  const extBin = join(extVenv, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const extHome = join(w.root, 'ext-home');
+  mkdirSync(extBin, { recursive: true });
+  mkdirSync(extHome, { recursive: true });
+  const extTarget = join(extHome, process.platform === 'win32' ? 'python.exe' : 'python3');
+  writeFileSync(extTarget, '#!/bin/sh\necho base\n', { mode: 0o755 });
+  const extLauncher = join(extBin, process.platform === 'win32' ? 'python.exe' : 'python');
+  try {
+    symlinkSync(extTarget, extLauncher, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      writeFileSync(extLauncher, 'regular-launcher\n', { mode: 0o755 });
+    } else {
+      throw error;
+    }
+  }
+  // Point pyvenv.cfg home inside the checkout so automatic selection must refuse fail-closed.
+  writeFileSync(join(extVenv, 'pyvenv.cfg'), `home = ${w.repository}\n`);
+
+  let dispatches = 0;
+  const host = {
+    ...w.host,
+    environment: {
+      ...w.host.environment,
+      VIRTUAL_ENV: extVenv,
+      TEMRAX_PYTHON: undefined,
+      CONDA_PREFIX: undefined,
+    },
+    execution: (slot: string): Execution => {
+      if (basename(slot) === 'adapter') return adapter;
+      return async () => {
+        dispatches += 1;
+        assert.fail('automatic verify must not dispatch any command on a bad external Python');
+      };
+    },
+  };
+  const exit = await run(['verify', 'run', ...w.shared()], host);
+  const line = w.line();
+  assert.equal(dispatches, 0);
+  assert.equal(exit, EXIT.refused, JSON.stringify(line));
+  assert.equal(line.refusal, 'missing_python');
+  assert.match(
+    line.message,
+    process.platform === 'win32' ? /python -m venv \.venv/u : /python3 -m venv \.venv/u,
+  );
+  assert.equal(line.message.includes(w.root), false);
+  assert.equal(line.message.includes(w.repository), false);
+});
+
+test('TRX-5 + J-2: completed empty TRX and all-skipped Jest 30 reports block verify with no_results, never green', async (t) => {
+  const emptyTrx =
+    '<?xml version="1.0" encoding="utf-8"?>' +
+    '<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">' +
+    '<ResultSummary outcome="Completed">' +
+    '<Counters total="0" executed="0" passed="0" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" notExecuted="0" />' +
+    '</ResultSummary></TestRun>';
+  const trxPath = '{reports}/empty.trx';
+  const trxCfg = configuration([command({ format: 'trx', reports: [{ files: trxPath }] })]);
+  const trxResult = await commandWorld(
+    t,
+    { 'plan.json': JSON.stringify({ write: { [trxPath]: emptyTrx } }) },
+    trxCfg,
+  ).verify();
+  assert.equal(trxResult.exit, EXIT.domainBlocked, JSON.stringify(trxResult.line));
+  assert.equal(trxResult.line.reason, 'no_results');
+  assert.equal(trxResult.line.green, null);
+
+  const allSkippedJest = JSON.stringify({
+    success: true,
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 0,
+    numFailedTestSuites: 0,
+    numPendingTestSuites: 1,
+    numRuntimeErrorTestSuites: 0,
+    numTotalTests: 0,
+    numPassedTests: 0,
+    numFailedTests: 0,
+    numPendingTests: 0,
+    numTodoTests: 0,
+    wasInterrupted: false,
+    testResults: [
+      {
+        name: 'only-skipped.test.js',
+        status: 'skipped',
+        assertionResults: [
+          {
+            ancestorTitles: [],
+            title: 'pending-case',
+            status: 'pending',
+            invocations: 0,
+            retryReasons: [],
+            failureMessages: [],
+          },
+          {
+            ancestorTitles: [],
+            title: 'skipped-case',
+            status: 'skipped',
+            invocations: 0,
+            retryReasons: [],
+            failureMessages: [],
+          },
+        ],
+      },
+    ],
+  });
+  const jestPath = '{reports}/jest.json';
+  const jestCfg = configuration([command({ format: 'jest-json', reports: [{ files: jestPath }] })]);
+  const jestResult = await commandWorld(
+    t,
+    { 'plan.json': JSON.stringify({ write: { [jestPath]: allSkippedJest } }) },
+    jestCfg,
+  ).verify();
+  assert.equal(jestResult.exit, EXIT.domainBlocked, JSON.stringify(jestResult.line));
+  assert.equal(jestResult.line.reason, 'no_results');
+  assert.equal(jestResult.line.green, null);
+});
+
+test('EA-5: real RSpec failed report refuses when any summary count disagrees with examples', () => {
+  const realFailed = JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, 'fixtures', 'reports', 'ruby', 'rspec-red-failure.json'),
+      'utf8',
+    ),
+  ) as {
+    examples: unknown[];
+    summary: {
+      example_count: number;
+      failure_count: number;
+      pending_count: number;
+      errors_outside_of_examples_count: number;
+    };
+  };
+  // Control: untouched real failed fixture parses 4 passed + 1 failed.
+  const intact = rspecJson(Buffer.from(JSON.stringify(realFailed)));
+  assert.equal(intact.filter((entry) => entry.outcome === 'passed').length, 4);
+  assert.equal(intact.filter((entry) => entry.outcome === 'failed').length, 1);
+
+  for (const patch of [
+    { example_count: realFailed.summary.example_count + 1 },
+    { example_count: realFailed.summary.example_count - 1 },
+    { failure_count: 0 },
+    { failure_count: 2 },
+    { pending_count: 1 },
+  ]) {
+    const mutated = { ...realFailed, summary: { ...realFailed.summary, ...patch } };
+    assert.throws(
+      () => rspecJson(Buffer.from(JSON.stringify(mutated))),
+      UnreadableReport,
+      JSON.stringify(patch),
+    );
+  }
+});

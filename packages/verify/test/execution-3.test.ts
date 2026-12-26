@@ -713,3 +713,200 @@ test('a linked tool executable retargeted, edited or replaced during the run sto
   writeFileSync(reuseCfg, 'home = /opt/other\n');
   assert.equal(await currentReceipts(reuseInput, reuseInput.admission, originals, index), false);
 });
+
+test('EX-2: linked executable under python: name is accepted in profile digest but refused at step dispatch and receipt check', async (t) => {
+  const folder = temporaryFolder(t, 'ex2-python-colon');
+  const bin = join(folder, 'python-real');
+  const linked = join(folder, 'python-link');
+  writeFileSync(bin, 'ex2-python-bytes\n');
+  try {
+    symlinkSync(bin, linked, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') {
+      t.skip('host does not allow creating file symlinks');
+      return;
+    }
+    throw error;
+  }
+
+  // Profile digest accepts symlink for both `python` and `python:unit`, and refuses `node` and `playwright`.
+  assert.doesNotThrow(() =>
+    environmentProfileDigest(
+      toyEnvironment,
+      new Map([['python', { executable: linked, args: [] }]]),
+    ),
+  );
+  assert.doesNotThrow(() =>
+    environmentProfileDigest(
+      toyEnvironment,
+      new Map([['python:unit', { executable: linked, args: [] }]]),
+    ),
+  );
+  for (const denied of ['node', 'playwright'] as const) {
+    assert.throws(
+      () =>
+        environmentProfileDigest(
+          toyEnvironment,
+          new Map([[denied, { executable: linked, args: [] }]]),
+        ),
+      TypeError,
+      denied,
+    );
+  }
+
+  const withTool = (toolName: string) =>
+    toyGroups().map((group) => ({
+      ...group,
+      steps: group.steps.map((step) =>
+        step.class === 'test' && step.members[0]?.includes('alpha')
+          ? { ...step, command: { ...step.command, tool: toolName } }
+          : step,
+      ),
+    }));
+
+  const plainTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ['python', { executable: linked, args: [] }],
+  ]);
+  const qualifiedTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ['python:unit', { executable: linked, args: [] }],
+  ]);
+  const regularQualifiedTools = new Map([
+    ['node', { executable: process.execPath, args: [] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+    ['python:unit', { executable: bin, args: [] }],
+  ]);
+
+  // Base-plan schema rejects qualified `python:` tool identifiers directly.
+  await assert.rejects(
+    () =>
+      executionWorld(t, {
+        externalReports: true,
+        groups: withTool('python:unit'),
+        profile: environmentProfileDigest(toyEnvironment, qualifiedTools),
+      }),
+    { code: 'invalid_plan' },
+  );
+
+  // Twin: plain `python` with linked executable passes dispatch (1 witness) and currentReceipts (true).
+  const plainWorld = await executionWorld(t, {
+    externalReports: true,
+    groups: withTool('python'),
+    profile: environmentProfileDigest(toyEnvironment, plainTools),
+  });
+  const plainInput = plainWorld.input(allGreen, { tools: plainTools });
+  const plainRun = executed(await executePlan(plainInput));
+  assert.equal(plainRun.verdict, 'passed');
+  assert.equal(plainWorld.witnessed.length, 3);
+  assert.equal(plainWorld.witnessed.filter((call) => call.command.executable === linked).length, 1);
+  const plainOriginals = plainRun.obligations.map((entry) => ({
+    step: entry.step,
+    record: entry.outcome === 'passed' ? entry.attempts.at(-1)!.record! : '',
+  }));
+  const plainIndex = (await indexJournals(
+    plainInput.journal,
+    '',
+    plainInput.store,
+    plainWorld.world.store,
+  ))!;
+  assert.equal(
+    await currentReceipts(plainInput, plainInput.admission, plainOriginals, plainIndex),
+    true,
+  );
+
+  const qualifyInput = (
+    baseInput: typeof plainInput,
+    tools: typeof qualifiedTools,
+  ): typeof plainInput => {
+    const rename = <T extends { readonly command: { readonly tool: string } }>(step: T): T =>
+      step.command.tool === 'python'
+        ? { ...step, command: { ...step.command, tool: 'python:unit' } }
+        : step;
+    const steps = baseInput.admission.steps.map(rename);
+    const obligations = baseInput.obligations.map((entry) => ({
+      ...entry,
+      step: rename(entry.step),
+    }));
+    const profile = environmentProfileDigest(toyEnvironment, tools);
+    return {
+      ...baseInput,
+      tools,
+      obligations,
+      admission: {
+        ...baseInput.admission,
+        steps,
+        binding: { ...baseInput.admission.binding, profile },
+      },
+    };
+  };
+
+  // Direct step dispatch: even when profile digest accepts linked `python:unit`, dispatchOnce refuses with 0 launches.
+  const dispatchWorld = await executionWorld(t, {
+    externalReports: true,
+    groups: withTool('python'),
+    profile: environmentProfileDigest(toyEnvironment, plainTools),
+  });
+  const qualifiedDispatchInput = qualifyInput(
+    dispatchWorld.input(allGreen, { tools: plainTools }),
+    qualifiedTools,
+  );
+  await assert.rejects(() => executePlan(qualifiedDispatchInput), TypeError);
+  assert.equal(
+    dispatchWorld.witnessed.filter((call) => call.command.executable === linked).length,
+    0,
+  );
+
+  // Receipt check: a recorded regular-file `python:unit` receipt passes on the regular binary and rejects against the linked binary.
+  const receiptWorld = await executionWorld(t, {
+    externalReports: true,
+    groups: withTool('python'),
+    profile: environmentProfileDigest(toyEnvironment, plainTools),
+  });
+  const regularReceiptInput = qualifyInput(
+    receiptWorld.input(allGreen, { tools: plainTools }),
+    regularQualifiedTools,
+  );
+  const receiptRun = executed(await executePlan(regularReceiptInput));
+  assert.equal(receiptRun.verdict, 'passed');
+  const receiptOriginals = receiptRun.obligations.map((entry) => ({
+    step: entry.step,
+    record: entry.outcome === 'passed' ? entry.attempts.at(-1)!.record! : '',
+  }));
+  const rawReceiptIndex = (await indexJournals(
+    regularReceiptInput.journal,
+    '',
+    regularReceiptInput.store,
+    receiptWorld.world.store,
+  ))!;
+  const receiptIndex = rawReceiptIndex.map((entry) =>
+    entry.step?.command.tool === 'python'
+      ? {
+          ...entry,
+          step: { ...entry.step, command: { ...entry.step.command, tool: 'python:unit' } },
+        }
+      : entry,
+  );
+  assert.equal(
+    await currentReceipts(
+      regularReceiptInput,
+      regularReceiptInput.admission,
+      receiptOriginals,
+      receiptIndex,
+    ),
+    true,
+  );
+  const linkedReceiptInput = qualifyInput(regularReceiptInput, qualifiedTools);
+  await assert.rejects(
+    () =>
+      currentReceipts(
+        linkedReceiptInput,
+        linkedReceiptInput.admission,
+        receiptOriginals,
+        receiptIndex,
+      ),
+    TypeError,
+  );
+});

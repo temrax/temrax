@@ -302,6 +302,26 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     }
   }
   const projects = found.map((entry): FoundProject => {
+    if (entry.preset === java) {
+      const dartParent =
+        entry.folder === 'android'
+          ? '.'
+          : entry.folder.endsWith('/android')
+            ? entry.folder.slice(0, -'/android'.length)
+            : null;
+      if (
+        dartParent !== null &&
+        paths.includes(dartParent === '.' ? 'pubspec.yaml' : `${dartParent}/pubspec.yaml`)
+      ) {
+        const commands: Preset['commands'] = (project) => {
+          const read = (repoPath: string) => project.read(posix.relative(entry.folder, repoPath));
+          if (dart.needsAndroidHost({ paths, read }, dartParent))
+            return { commands: [], environment: [] };
+          return java.commands(project);
+        };
+        return { folder: entry.folder, preset: { ...java, commands } };
+      }
+    }
     if (entry.preset !== cpp) return entry;
     const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
     if (!others.length) return entry;
