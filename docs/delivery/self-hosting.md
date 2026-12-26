@@ -37,6 +37,8 @@ a rule pull request using the existing tool. Install the new tool after the merg
    For paths in the base’s `qa.required`, run the pinned [QA command](../../packages/cli/README.md#temrax-qa)
    in the draft checkout before building. It plans checks from the merge base and the order.
    Keep the order current and use the plan’s expected values as the test oracle.
+   Until after the launch on 5 January 2027, `qa.required` is empty in this repository and
+   independent review remains required for every path in `review.required`.
 2. Work in a separate worktree. Test the change and a case that must be refused. Read
    `review.required` at the base against the changed paths. Run a pinned review only when
    required. Each review must cover the base and head being submitted.
