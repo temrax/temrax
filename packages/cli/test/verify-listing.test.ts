@@ -42,6 +42,7 @@ const own = '.gitignore\n';
 // What the test file does while it is listed or run, the ignore file that is there before, and the stop.
 for (const [what, when, code, before, expected] of [
   ['adds one that hides a file', 'list', write('src/.gitignore', HIDING) + helper, null, 'list'],
+  ['adds one that hides nothing but itself', 'list', write('src/.gitignore', own), null, 'list'],
   ['changes the one that is there', 'list', write('src/.gitignore', HIDING), own, 'list'],
   ['takes it away', 'list', "rmSync('src/.gitignore');", own, 'list'],
   ['writes it again as it was', 'list', write('src/.gitignore', own), own, null],

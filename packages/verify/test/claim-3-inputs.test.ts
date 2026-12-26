@@ -4,7 +4,7 @@
 // step body and the adapter version.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { executePlan, loadJournal } from '../src/index.ts';
@@ -58,10 +58,15 @@ test('an empty folder counts for the original: made with it, it does not stand f
   await again(1);
   const twin = await again(2);
   assert.ok(twin.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
-  rmSync(folder, { recursive: true });
-  const without = await again(3);
+  // Under another name first, then not at all.
+  const renamed = join(world.world.toy.repository, 'toy', 'public');
+  renameSync(folder, renamed);
+  const other = await again(3);
+  rmSync(renamed, { recursive: true });
+  const without = await again(4);
   for (const member of ['build', 'alpha', 'beta'])
-    assert.equal(reasonOf(without, world, member), 'inputs_changed', member);
+    for (const run of [other, without])
+      assert.equal(reasonOf(run, world, member), 'inputs_changed', member);
 });
 
 test('an empty output folder counts for the reuse of the step that made it', async (t) => {
@@ -72,7 +77,7 @@ test('an empty output folder counts for the reuse of the step that made it', asy
   );
   const world = await executionWorld(t, { groups });
   const parent = join(world.world.toy.repository, 'toy', 'static');
-  const build = ends(0, undefined, () => mkdirSync(join(parent, 'dist'), { recursive: true }));
+  const build = ends(0, undefined, () => mkdirSync(join(parent, 'dist/a'), { recursive: true }));
   const again = async (number: number) => {
     const run = executed(await executePlan(withReuse(world, { ...allGreen, build }, number)));
     assert.equal(run.verdict, 'passed');
@@ -89,6 +94,9 @@ test('an empty output folder counts for the reuse of the step that made it', asy
     assert.equal(reasonOf(await again(number), world, 'build'), 'outputs_changed', gone);
     assert.equal(callsOf(world, 'build'), number - 1);
   }
+  // As many empty folders as before, one under another name.
+  renameSync(join(parent, 'dist/a'), join(parent, 'dist/b'));
+  assert.equal(reasonOf(await again(5), world, 'build'), 'outputs_changed');
 });
 
 test('a checkout without a link text, an empty folder or a name that is no text is bound as by earlier versions', async (t) => {
@@ -179,6 +187,26 @@ test('a file whose name is no text ends the reuse, as an input and as an output'
       assert.equal(run.verdict, 'passed', folder);
       if (number === 2) assert.equal(reasonOf(run, world, 'build'), reason, folder);
     }
+    // Without that file no result made beside it stands either.
+    rmSync(Buffer.concat([Buffer.from(join(root, folder)), Buffer.from([0xff])]));
+    const calls = callsOf(world, 'build');
+    executed(await executePlan(withReuse(world, { ...allGreen, build }, 3)));
+    assert.equal(callsOf(world, 'build'), calls + 1, folder);
+  }
+});
+
+test('an ignored file whose name is no text stops the run in the root and beside tracked files', async (t) => {
+  if (process.platform !== 'linux') return t.skip('only Linux holds such a name');
+  for (const folder of ['', 'toy/']) {
+    const world = await executionWorld(t, { baseFiles: { '.gitignore': '*.log\n' } });
+    const place = Buffer.from(`${world.world.toy.repository}/${folder}`);
+    const file = Buffer.concat([place, Buffer.from([0xff]), Buffer.from('.log')]);
+    writeFileSync(file, 'x');
+    await assert.rejects(executePlan(withReuse(world, allGreen, 1)), { code: 'git_failed' });
+    assert.equal(callsOf(world, 'build'), 0, folder);
+    rmSync(file);
+    const run = executed(await executePlan(withReuse(world, allGreen, 2)));
+    assert.equal(run.verdict, 'passed', folder);
   }
 });
 
@@ -232,8 +260,7 @@ test('the empty report folder of an earlier run is no change for an output that 
   mkdirSync(join(world.world.toy.repository, '.toy-reports'));
   const twin = executed(await executePlan(input));
   // The first test step finds the folder empty, the second one the report of the first.
-  for (const member of ['beta', 'alpha'])
-    assert.deepEqual([member, reasonOf(twin, world, member)], [member, null]);
+  for (const member of ['beta', 'alpha']) assert.ok(reusedOf(twin, world, member), member);
 });
 
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {

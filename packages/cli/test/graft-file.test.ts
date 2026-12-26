@@ -52,6 +52,10 @@ test('every part of Temrax reads the parents that the commits name, whatever a g
     const args = ['merge-base', '--is-ancestor', base, head];
     return spawnSync(gitPath(), args, { cwd: repository, env: environment }).status;
   };
+  // Git's own merge while there is no such file: what main has changed and what the topic has.
+  const merged = git('merge-tree', '--write-tree', base, head);
+  assert.equal(git('show', `${merged}:price.txt`), 'price 2');
+  assert.equal(git('show', `${merged}:cart.txt`), 'cart 2');
   const answers = async () => {
     const folder = join(root, 'checkout');
     const merge = await mergeCommit(local, base, head);
@@ -64,7 +68,9 @@ test('every part of Temrax reads the parents that the commits name, whatever a g
       merge,
       price,
       verification: (await predictedMerge(local, base, head))?.tree,
+      parents: git('cat-file', '-p', merge.commit).match(/^parent .*$/gmu),
       diverged: await checkAdvance(local, base, head, treeOf(head)),
+      combined: await checkAdvance(local, base, head, merged),
       forward: await checkAdvance(local, head, next, treeOf(next)),
       observer: await isAncestor(repository, base, head),
       journal: (await runGit(repository, ['rev-list', '--parents', '-n', '1', head])).stdout
@@ -77,7 +83,11 @@ test('every part of Temrax reads the parents that the commits name, whatever a g
     };
   };
   const without = await answers();
-  assert.deepEqual(without.gate, { tree: without.verification });
+  assert.deepEqual(without.gate, { tree: merged });
+  assert.equal(without.verification, merged);
+  assert.equal(treeOf(without.merge.commit), merged);
+  assert.deepEqual(without.parents, [`parent ${base}`, `parent ${head}`]);
+  assert.equal(without.combined, 'merge');
   assert.deepEqual(
     [without.price, without.diverged, without.forward, without.observer],
     ['price 2\n', 'non_fast_forward', 'head', false],

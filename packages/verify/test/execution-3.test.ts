@@ -605,6 +605,32 @@ test('an ignore file a step writes as its own declared output is foreign too', a
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
 
+test('an untracked ignore file that was there stays as it was, also as the declared output of a step', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { group: group.group, steps: [buildStep({ outputs: ['toy/.gitignore'] })] }
+      : group,
+  );
+  for (const [text, expected] of [
+    ['.gitignore\n', 'passed'],
+    ['.gitignore\nplanted.test.ts\n', 'tree_changed'],
+    [null, 'tree_changed'],
+  ] as const) {
+    const world = await executionWorld(t, { groups });
+    const file = join(world.world.toy.repository, 'toy/.gitignore');
+    writeFileSync(file, '.gitignore\n');
+    const build = ends(0, undefined, () =>
+      text === null ? rmSync(file, { force: true }) : writeFileSync(file, text),
+    );
+    const run = executed(await executePlan(world.input({ ...allGreen, build })));
+    if (expected === 'passed') assert.equal(run.verdict, 'passed');
+    else {
+      const step = result(run, world, 'build');
+      assert.ok(step.outcome === 'blocked' && step.reason === expected, String(text));
+    }
+  }
+});
+
 test("a new folder that the tree's own rules ignore whole may hold an ignore file of its own", async (t) => {
   // As a test runner's cache folder with its own ignore file, in a folder the tree ignores.
   const world = await executionWorld(t);
