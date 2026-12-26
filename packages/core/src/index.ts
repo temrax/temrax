@@ -17,9 +17,13 @@ export { runEnvironmentProbes } from './probes.ts';
 export type * from './probes.ts';
 export { decodeNativePath, isPathText } from './path-encoding.ts';
 export {
+  classifyGhFailure,
+  classifyGhResult,
   ghCommand,
   ghEnvironment,
   type GhAnswer,
   type GhCommandOptions,
+  type GhDiagnosis,
+  type GhFailure,
   type GhRunner,
 } from './gh.ts';

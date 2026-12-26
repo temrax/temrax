@@ -17,7 +17,7 @@ export interface GitHubQueueOptions {
   readonly repository: string;
   /** The platform host; `github.com` when absent. */
   readonly host?: string;
-  /** The branch whose merge queue is read; `main` when absent. */
+  /** The default branch the caller expects; any name GitHub reports when absent. */
   readonly target?: string;
   readonly runner: GitHubRunner;
 }
@@ -62,7 +62,8 @@ export interface GitHubQueue {
    * The entry of the target's merge queue whose group commit is `subject.group`, by the note's
    * table. Throws `invalid_input` for a malformed subject before any call, `PlatformUnavailable`
    * for a call that does not complete or fails, `invalid_record` for an answer that is not exactly
-   * the expected one, and `queue_required` when the target has no merge queue.
+   * the expected one, `wrong_target` when the default branch is not the expected one, and
+   * `queue_required` when it has no merge queue.
    */
   groupEntry(subject: GroupSubject): Promise<GroupResult>;
 }
@@ -91,30 +92,33 @@ function checkedSubject(subject: GroupSubject): GroupSubject {
 class GitHubQueueReader implements GitHubQueue {
   private readonly platform: PlatformTarget;
   private readonly runner: GitHubRunner;
+  #target: string | undefined;
 
   constructor(options: GitHubQueueOptions) {
     this.platform = platformTarget(options);
     this.runner = options.runner;
+    this.#target = this.platform.target;
   }
 
   async groupEntry(subject: GroupSubject): Promise<GroupResult> {
     const { group, base, expected } = checkedSubject(subject);
-    const { owner, name, host, target } = this.platform;
-    const { exit, document } = await graphqlCall(this.runner, host, [
+    const { owner, name, host } = this.platform;
+    const { exit, document, failure, retryAfter } = await graphqlCall(this.runner, host, [
       '-f',
       `query=${QUEUE_QUERY}`,
       '-f',
       `owner=${owner}`,
       '-f',
       `name=${name}`,
-      '-f',
-      `target=${target}`,
-      '-f',
-      `ref=refs/heads/${target}`,
     ]);
-    if (exit !== 0) throw new PlatformUnavailable('the GitHub queue read failed');
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+    if (exit !== 0)
+      throw new PlatformUnavailable('the GitHub queue read failed', failure, retryAfter);
     if (document === null) throw new AdapterRefusal('invalid_record');
-    const { tip, entries } = readQueueAnswer(document);
+    const { target: branch, tip, entries } = readQueueAnswer(document);
+    this.#target ??= branch;
+    if (branch !== this.#target) throw new AdapterRefusal('wrong_target');
     if (entries === null) throw new AdapterRefusal('queue_required');
     // The table of the note, first match wins.
     const naming = entries.filter((entry) => entry.group?.commit === group);

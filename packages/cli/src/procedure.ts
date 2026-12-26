@@ -175,13 +175,15 @@ Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if
   ['from a different family than the authors', 'from another family than the authors'],
   ['Limit any follow-up', 'Limit follow-up'],
   ['Obtain any required acceptance', 'Obtain required acceptance'],
+  ['only those files to unprotected main.', 'only those files to the unprotected default branch.'],
+  ['include current main.', 'include its base.'],
   [
     'If the base or head changes, refresh both and verify again.',
     'Verify again if base or head changes.',
   ],
   [
     'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
-    "Watch the merge and main's checks. Fix or revert a broken delivery first.",
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
   ],
   [
     `For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the

@@ -11,8 +11,8 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+import { delimiter, dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
 import { withDenied } from '../src/claude-settings.ts';
@@ -251,6 +251,80 @@ test('setup in a subfolder says so before it looks for a project there', async (
   });
 });
 
+test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origin, and 1.0.0 upgrade note each give a clear next step', async (t) => {
+  // 1. Outside a Git repository says so before stack_unknown.
+  const p = repository(t);
+  const outside = join(dirname(p.dir), 'not-a-git-repo');
+  mkdirSync(outside);
+  await inFolder(outside, async () => {
+    assert.equal(await run(['init'], p.client), EXIT.refused);
+    assert.equal(p.answer().refusal, 'checkout_refused');
+    assert.match(p.answer().message, /not a Git repository.*git init.*temrax init/u);
+  });
+
+  // 2. Remaining conflict() callers (e.g. non-directory --repository, modified template file) give a plain user next step.
+  assert.equal(
+    await run(['init', '--repository', join(dirname(p.dir), 'missing-dir')], p.client),
+    EXIT.refused,
+  );
+  assert.equal(p.answer().refusal, 'init_conflict');
+  assert.match(p.answer().message, /pass an existing project folder to --repository/u);
+  assert.doesNotMatch(p.answer().message, /block markers/u);
+
+  const editedSkill = repository(t);
+  mkdirSync(editedSkill.path('.agents/skills/temrax-ship'), { recursive: true });
+  writeFileSync(editedSkill.path('.agents/skills/temrax-ship/SKILL.md'), 'custom skill\n');
+  editedSkill.commit('Custom skill file');
+  assert.equal(await editedSkill.init(), EXIT.refused);
+  assert.equal(editedSkill.answer().refusal, 'init_conflict');
+  assert.match(
+    editedSkill.answer().message,
+    /review, back up, or remove it, then run temrax init again/u,
+  );
+
+  // 6. Non-GitHub origin names github.com and gives temrax verify run as next step.
+  const gitlab = repository(t);
+  writeFileSync(gitlab.path('package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  writeFileSync(gitlab.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  gitlab.commit('Node project');
+  git(gitlab.dir, ['remote', 'add', 'origin', 'https://gitlab.example/team/app.git']);
+  await inFolder(gitlab.dir, async () => {
+    assert.equal(await run(['init'], gitlab.client), EXIT.refused);
+    assert.equal(gitlab.answer().refusal, 'checkout_refused');
+    assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
+  });
+
+  // READING-602 Should 2: existing 1.0.0 standard node config stays untouched and prints one note when preset now emits commands.
+  const legacy = repository(t);
+  writeFileSync(
+    legacy.path('package.json'),
+    JSON.stringify({
+      scripts: { test: 'vitest run --reporter=verbose' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  );
+  writeFileSync(legacy.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  writeFileSync(
+    legacy.path('temrax.config.json'),
+    JSON.stringify(
+      {
+        schemaVersion: 7,
+        operation: { mode: 'single-user' },
+        evidence: { verify: { effectLevel: 'required' } },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  legacy.commit('Legacy 1.0.0 node config on Vitest with extra flag');
+  assert.equal(await legacy.init(), EXIT.passed, JSON.stringify(legacy.answer()));
+  assert.match(
+    legacy.shown.join('\n'),
+    /kept your existing temrax\.config\.json.*delete temrax\.config\.json and run temrax init again/u,
+  );
+});
+
 test(
   'a file that cannot be written is named with the code, and the next setup completes the rest',
   { skip: process.getuid?.() === 0 ? 'the administrator may write a read-only file' : false },
@@ -417,7 +491,7 @@ test('the page says whose sessions give model and cost, and nothing about a chan
   for (const sentence of Object.values(words)) assert.doesNotMatch(sentence, /verified/iu);
 });
 
-test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cannot run yet:" and omits observation config note', async (t) => {
+test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot run yet:" on first and repeat runs and omits observation config note', async (t) => {
   const locked = (name: string, bin: Record<string, string>) => ({
     version: '4.1.4',
     resolved: `https://registry.npmjs.org/${name}/-/${name}-4.1.4.tgz`,
@@ -449,12 +523,22 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   missingPkgs.commit('Add Node + TypeScript project without node_modules');
   assert.equal(await missingPkgs.init(), EXIT.passed, JSON.stringify(missingPkgs.answer()));
   const pkgTerminal = missingPkgs.shown.join('\n');
-  assert.match(pkgTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
+  assert.match(pkgTerminal, /^Setup is in place\. The tests cannot run yet: /u);
   assert.match(pkgTerminal, /typescript.*npm ci/u);
-  assert.doesNotMatch(pkgTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(pkgTerminal, /Setup wrote its files|Temrax cannot verify this project yet/u);
   assert.doesNotMatch(pkgTerminal, /schemaVersion|collectAfterDelivery/u);
 
-  // 1b. Missing test file also opens with the plain-language sentence.
+  // 1b. Second `temrax init` (nothing written) keeps the truthful "Setup is in place." wording.
+  missingPkgs.commit('Commit setup files');
+  missingPkgs.shown.length = 0;
+  assert.equal(await missingPkgs.init(), EXIT.passed, JSON.stringify(missingPkgs.answer()));
+  assert.deepEqual(missingPkgs.answer().changed, []);
+  const repeatTerminal = missingPkgs.shown.join('\n');
+  assert.match(repeatTerminal, /^Setup is in place\. The tests cannot run yet: /u);
+  assert.match(repeatTerminal, /Already set up\./u);
+  assert.doesNotMatch(repeatTerminal, /Setup wrote its files/u);
+
+  // 1c. Missing test file also opens with the plain-language sentence.
   const noTests = repository(t, 'no-tests');
   writeFileSync(
     noTests.path('package.json'),
@@ -463,8 +547,11 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   noTests.commit('Add script with no test files');
   assert.equal(await noTests.init(), EXIT.passed, JSON.stringify(noTests.answer()));
   const blockerTerminal = noTests.shown.join('\n');
-  assert.match(blockerTerminal, /^Setup wrote its files\. The tests cannot run yet: /u);
-  assert.doesNotMatch(blockerTerminal, /Temrax cannot verify this project yet/u);
+  assert.match(blockerTerminal, /^Setup is in place\. The tests cannot run yet: /u);
+  assert.doesNotMatch(
+    blockerTerminal,
+    /Setup wrote its files|Temrax cannot verify this project yet/u,
+  );
   assert.doesNotMatch(blockerTerminal, /schemaVersion|collectAfterDelivery/u);
 
   // 2. Valid counterpart without any setup hint: no warning sentence and still no observation config note.
@@ -478,8 +565,11 @@ test('V1.127 Part C: init hint opens with "Setup wrote its files. The tests cann
   ready.commit('Add runnable Node project with test file');
   assert.equal(await ready.init(), EXIT.passed, JSON.stringify(ready.answer()));
   const readyTerminal = ready.shown.join('\n');
-  assert.doesNotMatch(readyTerminal, /Setup wrote its files\. The tests cannot run yet:/u);
-  assert.doesNotMatch(readyTerminal, /Temrax cannot verify this project yet/u);
+  assert.doesNotMatch(readyTerminal, /Setup is in place\. The tests cannot run yet:/u);
+  assert.doesNotMatch(
+    readyTerminal,
+    /Setup wrote its files|Temrax cannot verify this project yet/u,
+  );
   assert.doesNotMatch(readyTerminal, /schemaVersion|collectAfterDelivery/u);
   assert.match(
     readyTerminal,

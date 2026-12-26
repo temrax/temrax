@@ -82,8 +82,16 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
   }
 }
 
+export const NOT_A_REPOSITORY_ADVICE =
+  'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+
 export const SUBFOLDER_ADVICE =
   'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+
+/** Whether `root` is outside every Git repository. */
+export function isOutsideRepository(host: Host, root: string): boolean {
+  return runGit(host, root, ['rev-parse', '--show-toplevel']) === null;
+}
 
 /** Whether `root` lies below the top folder of a Git repository. */
 export function isBelowRepositoryRoot(host: Host, root: string): boolean {
@@ -93,8 +101,7 @@ export function isBelowRepositoryRoot(host: Host, root: string): boolean {
 
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
   const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+  if (top === null) return NOT_A_REPOSITORY_ADVICE;
   try {
     if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
   } catch {
@@ -107,16 +114,16 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   if (
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
   )
-    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com.';
+    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com; use "temrax verify run" for local verification, or point "origin" to github.com.';
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
     return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
   return fallback;
 }
 
-export function baseBranchMessage(branch: string): string {
-  return branch !== 'main'
-    ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
+export function baseBranchMessage(branch: string, main = 'main'): string {
+  return branch !== main
+    ? `You are on branch "${branch}", not the default branch "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "temrax init" again.`
+    : `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.`;
 }
 
 export interface UncommittedState {

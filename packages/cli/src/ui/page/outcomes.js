@@ -168,14 +168,16 @@ function firstSteps() {
       ', this page shows what a verified change cost you, with everything spent on the way. Each change gets a row with its tests, reviews and gate decision.',
     ),
     DATA.journal.state === 'not_set_up'
-      ? [
-          h(
-            'p',
-            null,
-            'Your main branch holds no Temrax configuration yet. Set up the project first, then commit and push the new files.',
-          ),
-          command('temrax init'),
-        ]
+      ? DATA.journal.message !== null && / (?:in|from) --config-dir\b/u.test(DATA.journal.message)
+        ? [h('p', null, DATA.journal.message)]
+        : [
+            h(
+              'p',
+              null,
+              'Your main branch holds no Temrax configuration yet. Set up the project first, then commit and push the new files.',
+            ),
+            command('temrax init'),
+          ]
       : [
           h('p', null, 'Run this command in the checkout of a ready pull request.'),
           command('temrax deliver'),
@@ -584,11 +586,34 @@ function drawArea(area, [kind, id], query) {
   if (journal === 'unreadable')
     return [
       head,
-      note('No figures', [
-        'Temrax could not read the records of this project: ',
-        code(reason),
-        message === null ? '.' : `. ${message}`,
-      ]),
+      note(
+        'No figures',
+        reason === 'config_refused'
+          ? message !== null && / (?:in|from) --config-dir\b/u.test(message)
+            ? [
+                'Temrax could not read temrax.config.json from --config-dir (',
+                code(reason),
+                `): ${message} Run `,
+                code('temrax ui'),
+                ' again after fixing the configuration folder.',
+              ]
+            : [
+                'Temrax could not read temrax.config.json on the default branch (',
+                code(reason),
+                message === null ? ').' : `): ${message}`,
+                ' Fix temrax.config.json on the default branch, commit it, and run ',
+                code('temrax ui'),
+                ' again.',
+              ]
+          : [
+              'Temrax could not read the records of this project (',
+              code(reason),
+              message === null ? ').' : `): ${message}`,
+              ' Check the repository and run ',
+              code('temrax ui'),
+              ' again.',
+            ],
+      ),
     ];
   const next = fetchFirst() ?? firstSteps();
   if (COST === null || COST.outcomes.length === 0) return [head, next];

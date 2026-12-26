@@ -15,7 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -68,8 +68,8 @@ function args(project: Observed, extra: readonly string[] = []): string[] {
 }
 
 const last = (world: World) => JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-const reportOf = (root: string, line: Record<string, unknown>): ObservationReport =>
-  JSON.parse(readFileSync(join(root, line.reportJson as string), 'utf8'));
+const reportOf = (_root: string, line: Record<string, unknown>): ObservationReport =>
+  JSON.parse(readFileSync(line.reportJson as string, 'utf8'));
 
 function namespaceFiles(root: string): string[] {
   const found: string[] = [];
@@ -264,14 +264,12 @@ test('observe journals the project and writes its report below the namespace onl
     [line.command, line.exit, line.stream, line.collect],
     ['observe', 0, 'operational', 'collected'],
   );
-  assert.match(
-    line.reportJson as string,
-    /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.json$/u,
-  );
-  assert.equal(
-    line.report,
-    join(project.store, (line.reportJson as string).replace(/\.json$/u, '.md')),
-  );
+  assert.ok(isAbsolute(line.report as string), String(line.report));
+  assert.ok(isAbsolute(line.reportJson as string), String(line.reportJson));
+  assert.ok(existsSync(line.report as string), String(line.report));
+  const relativeJson = relative(project.store, line.reportJson as string).replaceAll('\\', '/');
+  assert.match(relativeJson, /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.json$/u);
+  assert.equal(line.report, join(project.store, relativeJson.replace(/\.json$/u, '.md')));
   const report = reportOf(project.store, line);
   assert.equal(report.stream, 'operational');
   assert.deepEqual(report.run!.sources, [
@@ -379,7 +377,14 @@ test('a version 2 configuration names the namespace and the destination', async 
     observation: { namespace: 'toy-watch', destination: 'git-ref', predicate: 'default' },
   });
   assert.equal(await run(args(project), world.host), EXIT.passed);
-  assert.match(last(world).reportJson as string, /^\.temrax\/toy-watch\/operational\/reports\//u);
+  assert.ok(isAbsolute(last(world).report as string));
+  assert.ok(isAbsolute(last(world).reportJson as string));
+  const relativeJson = relative(project.store, last(world).reportJson as string).replaceAll(
+    '\\',
+    '/',
+  );
+  assert.match(relativeJson, /^\.temrax\/toy-watch\/operational\/reports\/\d{8}T\d{9}Z\.json$/u);
+  assert.equal(last(world).report, join(project.store, relativeJson.replace(/\.json$/u, '.md')));
   const refs = execFileSync(testGit, ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
     cwd: project.repository,
     encoding: 'utf8',
@@ -443,6 +448,12 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
   for (const [argv, code] of refusals) {
     assert.equal(await run(argv, world.host), EXIT.refused, argv.join(' '));
     assert.equal(last(world).refusal, code, argv.join(' '));
+    if (argv.includes('--config-dir')) {
+      assert.match(
+        String(last(world).message),
+        /^Could not find temrax\.config\.json in --config-dir \(source_unavailable(?:, project)?\)\. Check the folder path, or omit --config-dir to use the default branch\.$/u,
+      );
+    }
     assert.ok(!existsSync(join(project.repository, '.temrax')), argv.join(' '));
   }
   const configs: [unknown, string][] = [
@@ -460,8 +471,61 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
       EXIT.refused,
     );
     assert.equal(last(world).refusal, code, JSON.stringify(config));
+    if (code === 'config_refused') {
+      assert.match(
+        String(last(world).message),
+        /^Could not read temrax\.config\.json from --config-dir \([^)]+\)\. Check the file syntax and settings, or omit --config-dir to use the default branch\.$/u,
+      );
+    }
     assert.ok(!existsSync(join(project.repository, '.temrax')));
   }
+  // Without --config-dir, missing or malformed default-branch configuration points to the branch.
+  const noConfigRepo = join(world.root, 'no-config-branch');
+  mkdirSync(noConfigRepo);
+  git(noConfigRepo, null, 'init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(noConfigRepo, 'README.md'), 'hello\n');
+  git(noConfigRepo, null, 'add', 'README.md');
+  git(noConfigRepo, null, 'commit', '--quiet', '-m', 'init');
+  assert.equal(
+    await run(
+      ['observe', '--repository', noConfigRepo, '--main', 'refs/heads/main', '--root', world.root],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'config_refused');
+  assert.match(
+    String(last(world).message),
+    /^Could not find temrax\.config\.json on the default branch \(source_unavailable(?:, project)?\)\. Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder\.$/u,
+  );
+  writeFileSync(join(noConfigRepo, 'temrax.config.json'), '{not-json');
+  git(noConfigRepo, null, 'add', 'temrax.config.json');
+  git(noConfigRepo, null, 'commit', '--quiet', '-m', 'bad config');
+  assert.equal(
+    await run(
+      ['observe', '--repository', noConfigRepo, '--main', 'refs/heads/main', '--root', world.root],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'config_refused');
+  assert.match(
+    String(last(world).message),
+    /^Could not read temrax\.config\.json on the default branch \([^)]+\)\. Check the file syntax and settings, or pass --config-dir with a valid configuration folder\.$/u,
+  );
+  // `temrax ui --config-dir <missing>` gives a next step on source_missing.
+  assert.equal(
+    await run(
+      ['ui', '--repository', project.repository, '--config-dir', join(world.root, 'missing')],
+      world.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(last(world).refusal, 'source_missing');
+  assert.match(
+    String(last(world).message),
+    /^The folder of option --config-dir holds no configuration\. Check the folder path, or omit --config-dir to use the default branch\.$/u,
+  );
   // The valid twin of the same command line runs.
   assert.equal(await run(args(project), world.host), EXIT.passed);
   // A refusal never repeats an input value.
@@ -503,6 +567,8 @@ test('a root outside the repository receives the namespace; the repository stays
   const root = join(world.root, 'scratch');
   mkdirSync(root);
   assert.equal(await run(args(project, ['--root', root]), world.host), EXIT.passed);
+  assert.ok(isAbsolute(last(world).report as string));
+  assert.ok((last(world).report as string).startsWith(root));
   assert.ok(existsSync(last(world).report as string));
   assert.ok(!existsSync(join(project.repository, '.temrax')));
   assert.deepEqual(readdirSync(root), ['.temrax']);

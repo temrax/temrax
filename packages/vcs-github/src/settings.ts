@@ -2,8 +2,9 @@
 // A personal target uses the gate's branch protection fields. For a queue, read active rules
 // and their rulesets through the repository, including inherited organization rules.
 // See docs/design/vcs-github.md.
+import { classifyGhResult } from '@temrax/core';
 import { decodeJsonText } from '@temrax/schema/json-text';
-import { ANSWER_LIMIT, personalTarget, PERSONAL_QUERY } from './answers.ts';
+import { ANSWER_LIMIT, isBranchName, personalTarget, PERSONAL_QUERY } from './answers.ts';
 import { graphqlCall, platformTarget, PlatformUnavailable } from './github.ts';
 import type { GitHubRunner } from './github.ts';
 
@@ -12,7 +13,7 @@ export interface QueueSettingsOptions {
   readonly repository: string;
   /** The platform host; `github.com` when absent. */
   readonly host?: string;
-  /** The branch pull requests merge into; `main` when absent. */
+  /** The branch pull requests merge into; the default branch GitHub reports when absent. */
   readonly target?: string;
   /** The gate's required workflow; `GATE_WORKFLOW` when absent. */
   readonly workflow?: string;
@@ -90,7 +91,8 @@ export interface RequiredWorkflow {
 /** What the check found: its problems (none when the settings pass) and the bindings it read. */
 export interface QueueSettingsReport {
   readonly repository: string;
-  readonly target: string;
+  /** `null` when the default branch could not be read. */
+  readonly target: string | null;
   readonly problems: readonly QueueSettingsFinding[];
   readonly workflows: readonly RequiredWorkflow[];
   readonly checks: readonly { readonly context: string; readonly app: number | null }[];
@@ -127,11 +129,20 @@ class Unreadable extends Error {}
 // the shared reader accepts (no duplicated or reserved keys, exact numbers).
 async function get(runner: GitHubRunner, host: string, path: string): Promise<unknown> {
   const answer = await runner.run(
-    ['api', '--hostname', host, '-X', 'GET', path],
+    ['api', '--hostname', host, '-X', 'GET', '--include', path],
     null,
     ANSWER_LIMIT,
   );
   if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
+  const classified = classifyGhResult(answer.exit, answer.stdout);
+  const failure = answer.failure ?? classified.failure;
+  const retryAfter = answer.retryAfter ?? classified.retryAfter;
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable(
+      'GitHub rate limit stopped reading settings',
+      'rate_limit',
+      retryAfter,
+    );
   if (answer.exit !== 0) return null;
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(answer.stdout);
@@ -150,7 +161,7 @@ export async function readPersonalTarget(
   options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
 ) {
   const { owner, name, host } = platformTarget(options);
-  const { exit, document } = await graphqlCall(options.runner, host, [
+  const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${PERSONAL_QUERY}`,
     '-f',
@@ -158,7 +169,9 @@ export async function readPersonalTarget(
     '-f',
     `name=${name}`,
   ]);
-  if (exit !== 0 || !document) return 'settings_unreadable';
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (exit !== 0 || !document) return { path: 'settings_unreadable', target: null } as const;
   return personalTarget(document);
 }
 
@@ -166,14 +179,18 @@ export async function readPersonalTarget(
 export async function readQueueSettings(
   options: QueueSettingsOptions,
 ): Promise<QueueSettingsReport> {
-  const { owner, name, host, target } = platformTarget(options);
+  const { owner, name, host, target: named } = platformTarget(options);
   const base = `/repos/${owner}/${name}`;
   const repository = await get(options.runner, host, base);
-  const rules = await get(
-    options.runner,
-    host,
-    `${base}/rules/branches/${encodeURIComponent(target)}?per_page=${RULES_PAGE}`,
-  );
+  const target = named ?? defaultBranch(repository);
+  const rules =
+    target === null
+      ? null
+      : await get(
+          options.runner,
+          host,
+          `${base}/rules/branches/${encodeURIComponent(target)}?per_page=${RULES_PAGE}`,
+        );
   const rulesets = new Map<number, unknown>();
   for (const id of rulesetIds(rules))
     rulesets.set(id, await get(options.runner, host, `${base}/rulesets/${id}`));
@@ -183,6 +200,11 @@ export async function readQueueSettings(
     target,
     options.workflow,
   );
+}
+
+function defaultBranch(repository: unknown): string | null {
+  const name = isObject(repository) ? repository.default_branch : null;
+  return typeof name === 'string' && isBranchName(name) ? name : null;
 }
 
 // The rulesets the rules of the target branch come from, in order of first mention.
@@ -204,7 +226,7 @@ function rulesetIds(rules: unknown): number[] {
 export function judgeQueueSettings(
   answers: QueueSettingsAnswers,
   repository: string,
-  target: string,
+  target: string | null,
   workflow: string = GATE_WORKFLOW,
 ): QueueSettingsReport {
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
@@ -216,7 +238,7 @@ export function judgeQueueSettings(
     notes: [],
     rulesets: [],
   });
-  if (!isObject(answers.repository) || !isId(answers.repository.id))
+  if (target === null || !isObject(answers.repository) || !isId(answers.repository.id))
     return unreadable('repository');
   const repositoryId = answers.repository.id;
   const rules = answers.rules;

@@ -11,6 +11,7 @@ import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local'
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { CI_OPTIONS } from './ci.ts';
+import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { choice, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -87,13 +88,14 @@ export async function commonFolder(target: GitRepository): Promise<string> {
 
 /**
  * The adapter. GitHub's keeps its reports in the records repository's common Git directory and
- * computes merge trees there.
+ * computes merge trees there. `main` is the default branch a delivery was bound to.
  */
 export async function openVcs(
   host: Host,
   chosen: PullVcsChoice,
   records: GitRepository,
   name: string,
+  main?: string,
 ): Promise<Vcs> {
   if (chosen.vcs === 'local') return openLocalVcs(records.repository);
   let common: string;
@@ -102,7 +104,12 @@ export async function openVcs(
   } catch {
     throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
   }
-  const options = { repository: name, local: records, reports: localReportStore(common) };
+  const options = {
+    repository: name,
+    local: records,
+    reports: localReportStore(common),
+    target: main,
+  };
   if ('appId' in chosen)
     return githubAppVcs({
       ...options,
@@ -122,23 +129,31 @@ export async function readPull(
   records: GitRepository,
   name: string,
   number: number,
+  main?: string,
 ): Promise<PullTarget & { vcs: Vcs }> {
   try {
-    const vcs = await openVcs(host, chosen, records, name);
+    const vcs = await openVcs(host, chosen, records, name, main);
     return { vcs, ...(await vcs.readTarget(number)) };
   } catch (error) {
     if (error instanceof AdapterRefusal) {
       const hint =
         chosen.vcs === 'local' && error.reason === 'invalid_repository'
           ? '. The local adapter needs a bare repository. For a GitHub checkout, pass --vcs github --gh <absolute-path-to-gh>.'
-          : '';
+          : error.reason === 'wrong_target'
+            ? '. The default branch of the repository changed. Start delivery again.'
+            : '';
       throw new CliRefusal(
         'vcs_refused',
         `the pull request could not be read: ${error.reason}${hint}`,
       );
     }
     if (error instanceof PlatformUnavailable)
-      throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
+      throw new CliRefusal(
+        'vcs_unavailable',
+        error.failure === 'rate_limit'
+          ? cures.rateLimited(error.retryAfter)
+          : 'the platform could not be read',
+      );
     throw error;
   }
 }

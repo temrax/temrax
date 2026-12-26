@@ -30,7 +30,7 @@ export {
   snapshotRefs,
   writeAcceptance,
 } from '@temrax/gate';
-export { mergeCommit, LocalGitFailure } from '@temrax/vcs-github';
+export { mergeCommit, LocalGitFailure, PlatformUnavailable } from '@temrax/vcs-github';
 export {
   APP_OPTIONS,
   VCS_OPTIONS,
@@ -177,6 +177,7 @@ export const isWorkingTreeClean = () => true;
 export const journalFolder = () => 'unused';
 export const addCheckout = () => {};
 export const removeCheckout = () => {};
+export const githubTarget = () => null;
 
 export let judgeGate: typeof import('@temrax/gate').judgeGate;
 

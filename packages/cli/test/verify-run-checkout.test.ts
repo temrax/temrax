@@ -126,7 +126,10 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     assert.doesNotMatch(JSON.stringify(refused), /git clone -c core\.autocrlf=false/u);
     if (reason === 'dirty_tree_line_endings')
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
-    else assert.match(refused.hint, /staged, modified and untracked/u);
+    else {
+      assert.match(refused.hint, /"test\/a\.test\.mjs"/u);
+      assert.match(refused.hint, /git status.*temrax verify run/u);
+    }
   }
   assert.equal(
     await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
@@ -198,7 +201,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.equal(
     w.line().hint,
-    'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run temrax verify run again.',
   );
   writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
@@ -229,4 +232,155 @@ test('two first runs keep a new Node project clean and foreign files still block
     assert.equal(status(), '?? ' + path);
     unlinkSync(foreign);
   }
+});
+
+test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to three changed files on dirty_tree', async (t) => {
+  const w = verifyWorld(t, { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } });
+  for (const badValue of [
+    'main',
+    'origin/main',
+    'HEAD',
+    '1234567',
+    'a'.repeat(39),
+    'a'.repeat(41),
+    'a'.repeat(63),
+    'a'.repeat(65),
+    'A'.repeat(40),
+  ]) {
+    const badBaseExit = await run(
+      ['verify', 'run', '--repository', w.repository, '--base', badValue],
+      w.host,
+    );
+    assert.equal(badBaseExit, EXIT.refused, badValue);
+    const badBase = w.line();
+    assert.equal(badBase.refusal, 'invalid_option', badValue);
+    assert.match(
+      badBase.message,
+      /40 or 64 hex characters.*default branch.*git rev-parse origin\/<default-branch>/u,
+      badValue,
+    );
+  }
+  // Valid 64-character SHA-256 hex passes option parsing and reaches base_unresolved.
+  const sha256Exit = await run(
+    ['verify', 'run', '--repository', w.repository, '--base', 'a'.repeat(64)],
+    w.host,
+  );
+  assert.equal(sha256Exit, EXIT.refused);
+  assert.equal(w.line().refusal, 'base_unresolved');
+
+  // Tracked modified files (including a path with spaces) list up to three paths via dirtyTreeHint
+  // across exact boundaries (1, 3, 4, 5) even under poisoned user Git config with a sentinel fsmonitor.
+  const tracked = ['a file.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt'];
+  for (const name of tracked) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  execFileSync(gitPath(), ['-C', w.repository, 'add', ...tracked]);
+  execFileSync(gitPath(), [
+    '-C',
+    w.repository,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@temrax.invalid',
+    'commit',
+    '-qm',
+    'Add tracked files for dirty_tree check',
+  ]);
+  assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
+  const approval = w.line().approval;
+  const monitorWitness = join(w.root, 'fsmonitor-ran');
+  const monitorScript = join(w.root, 'fsmonitor.mjs');
+  writeFileSync(
+    monitorScript,
+    `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(monitorWitness)}, '1');\n`,
+  );
+  const poisonedCfg = join(w.root, 'poisoned.gitconfig');
+  const forward = (file: string) => file.replaceAll('\\', '/');
+  writeFileSync(
+    poisonedCfg,
+    `[status]\n\tshowUntrackedFiles = no\n[core]\n\tfsmonitor = "'${forward(process.execPath)}' '${forward(monitorScript)}'"\n`,
+  );
+  // Put the poisoned config in process.env (where gitEnvironment() reads from) and restore after.
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+    const previous = process.env[key];
+    t.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  delete process.env.GIT_CONFIG_NOSYSTEM;
+  process.env.GIT_CONFIG_GLOBAL = poisonedCfg;
+  const poisonedHost = {
+    ...w.host,
+    environment: { ...w.host.environment, GIT_CONFIG_GLOBAL: poisonedCfg },
+  };
+  const checkDirtyCount = async (count: number, mustMatch: RegExp, mustNotMatch: RegExp) => {
+    for (const [i, name] of tracked.entries()) {
+      writeFileSync(join(w.repository, name), i < count ? 'dirty\n' : 'initial\n');
+    }
+    const dirtyExit = await run(
+      ['verify', 'run', ...w.shared(), '--approval', approval],
+      poisonedHost,
+    );
+    assert.equal(dirtyExit, EXIT.domainBlocked, `count=${count}`);
+    const dirty = w.line();
+    assert.equal(dirty.reason, 'dirty_tree', `count=${count}`);
+    assert.match(dirty.hint, mustMatch, `count=${count}`);
+    assert.doesNotMatch(dirty.hint, mustNotMatch, `count=${count}`);
+    assert.match(dirty.hint, /git status.*temrax verify run/u, `count=${count}`);
+  };
+  await checkDirtyCount(1, /"a file\.txt"/u, /and \d+ more|"b\.txt"/u);
+  await checkDirtyCount(3, /"a file\.txt", "b\.txt", "c\.txt"/u, /and \d+ more|"d\.txt"/u);
+  await checkDirtyCount(4, /"a file\.txt", "b\.txt", "c\.txt" and 1 more/u, /"d\.txt"/u);
+  await checkDirtyCount(5, /"a file\.txt", "b\.txt", "c\.txt" and 2 more/u, /"d\.txt"|"e\.txt"/u);
+  assert.equal(existsSync(monitorWitness), false, 'GIT_CONFIG_GLOBAL fsmonitor must never run');
+  // Control: prove the sentinel fsmonitor trap IS live when an unisolated git status runs.
+  execFileSync(gitPath(), ['-C', w.repository, 'status', '--porcelain'], { encoding: 'utf8' });
+  assert.equal(existsSync(monitorWitness), true, 'unisolated git status must trigger sentinel');
+  rmSync(monitorWitness, { force: true });
+
+  // Staged additions (A ) and staged renames (R ) with zero untracked files MUST use dirtyTreeHint
+  // (3-path cap, "and 1 more", git status, temrax verify run), NEVER untrackedCure (.gitignore).
+  for (const name of tracked) {
+    writeFileSync(join(w.repository, name), 'initial\n');
+  }
+  const stagedNew = ['s1.txt', 's2.txt', 's3.txt', 's4.txt'];
+  for (const name of stagedNew) writeFileSync(join(w.repository, name), 'staged\n');
+  execFileSync(gitPath(), ['-C', w.repository, 'add', ...stagedNew]);
+  const stagedAddExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(stagedAddExit, EXIT.domainBlocked);
+  const stagedAdd = w.line();
+  assert.equal(stagedAdd.reason, 'dirty_tree');
+  assert.match(stagedAdd.hint, /"s1\.txt", "s2\.txt", "s3\.txt" and 1 more/u);
+  assert.doesNotMatch(stagedAdd.hint, /"s4\.txt"|neither committed nor ignored|\.gitignore/u);
+  assert.match(stagedAdd.hint, /git status.*temrax verify run/u);
+  execFileSync(gitPath(), ['-C', w.repository, 'reset', '-q', '--', ...stagedNew]);
+  for (const name of stagedNew) rmSync(join(w.repository, name));
+
+  // Staged rename (R ) also uses dirtyTreeHint, never untrackedCure.
+  execFileSync(gitPath(), ['-C', w.repository, 'mv', 'e.txt', 'e-renamed.txt']);
+  const stagedRenameExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(stagedRenameExit, EXIT.domainBlocked);
+  const stagedRename = w.line();
+  assert.equal(stagedRename.reason, 'dirty_tree');
+  assert.match(stagedRename.hint, /"e-renamed\.txt"/u);
+  assert.doesNotMatch(stagedRename.hint, /neither committed nor ignored|\.gitignore/u);
+  assert.match(stagedRename.hint, /git status.*temrax verify run/u);
+  execFileSync(gitPath(), ['-C', w.repository, 'mv', 'e-renamed.txt', 'e.txt']);
+
+  // Untracked file under poisoned user config still reports via untrackedCure (5-path cap preserved).
+  writeFileSync(join(w.repository, 'u file.txt'), 'untracked\n');
+  const untrackedExit = await run(
+    ['verify', 'run', ...w.shared(), '--approval', approval],
+    poisonedHost,
+  );
+  assert.equal(untrackedExit, EXIT.domainBlocked);
+  assert.equal(w.line().reason, 'dirty_tree');
+  assert.equal(w.line().hint, cures.untracked(['u file.txt']));
 });

@@ -12,17 +12,19 @@ import { git } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 test('a base without a setup is sent to init and not to another fetch', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
+  const { world, target, row, remote, hostFor } = await setup(t);
   git(world.work, ['switch', '--quiet', '--create', 'bare', world.base]);
   git(world.work, ['rm', '--quiet', 'temrax.config.json']);
   git(world.work, ['commit', '--quiet', '--message', 'Before the setup']);
   const base = git(world.work, ['rev-parse', 'HEAD']).trim();
   git(world.work, ['switch', '--quiet', '-']);
-  const stop = (at: string, message: RegExp | string) =>
-    assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
+  const stop = (at: string, message: RegExp | string) => {
+    remote.tip = at;
+    return assert.rejects(deliverProject(hostFor([{ ...row, base: at }]), target), {
       code: 'base_changed',
       message,
     });
+  };
   /** The sentence of a verification against the same base. */
   const told = async (at: string, message: RegExp): Promise<string> => {
     const place = ['--repository', world.work, '--base', at, '--git', gitPath()];
@@ -40,7 +42,11 @@ test('a base without a setup is sent to init and not to another fetch', async (t
   git(world.work, ['switch', '--quiet', '-']);
   const cannot = /cannot use the temrax\.config\.json of the base commit \([a-z_]+\)/u;
   await stop(unusable, await told(unusable, cannot));
-  await stop('a'.repeat(40), /^Fetch the current base/u);
+  await stop(
+    'a'.repeat(40),
+    'The branch is behind main on changes that affect verification. Run "git fetch origin", then "git merge origin/main", push the branch, and run "temrax deliver" again.',
+  );
+  remote.tip = undefined;
 });
 
 for (const mode of ['red', 'observing', 'moved'] as const) {

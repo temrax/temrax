@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { observationDefaults } from '@temrax/core/observation';
 import {
@@ -174,9 +174,7 @@ function projectWithRecords(
     baseArgs[4] = main;
     assert.equal(await run([...baseArgs, '--root', project.store, ...options], host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(project.store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const journal = await readJournal(
       fileDestination(streamLayout(project.store, { namespace: 'observation' }, 'operational')),
     );
@@ -486,7 +484,7 @@ test('the fetched head of a pull request binds its review, and a broken referenc
   const approve = ['--router-results', join(project.runs, 'approve')];
   const refused = async () => {
     const { line, awaiting } = await collect(approve);
-    const folder = join(project.store, line.reportJson as string);
+    const folder = resolve(project.store, line.reportJson as string);
     const { run } = JSON.parse(readFileSync(folder, 'utf8')) as ObservationReport;
     return [awaiting, run!.sources.find(({ adapter }) => adapter === 'git-merge')?.refused ?? 0];
   };

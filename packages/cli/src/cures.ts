@@ -6,7 +6,7 @@ import type { CommandAnswer } from './commands/answer.ts';
 import type { RedStep } from './red-steps.ts';
 
 const NAMED = 5;
-const AGAIN = 'Repair the cause, commit and run Temrax again.';
+const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
 const OWN_COMMAND =
   'or delete temrax.config.json and run temrax init again with your own --test-command and --test-reports.';
 
@@ -14,6 +14,40 @@ const OWN_COMMAND =
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
 const OWN_LIST =
   'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
+
+const ENVIRONMENT_FAILURE =
+  /\b(?:process\.env|os\.environ|os\.getenv|System\.getenv|std::env|Environment\.GetEnvironmentVariable|environment variable|env\s+var|ECONNREFUSED|ENOTFOUND|EACCES|ETIMEDOUT|DATABASE_URL|API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET_KEY|CLIENT_SECRET)\b|\bENV\[|\b(?:not set|must be set|is required|missing)\b[^\n]{0,60}\b[A-Z][A-Z0-9_]{2,}\b|\b[A-Z][A-Z0-9_]{2,}\b[^\n]{0,60}\b(?:not set|must be set|is not defined|missing|undefined)\b|KeyError:\s*['"][A-Z][A-Z0-9_]{2,}['"]/u;
+
+const RUST_BACKTRACE_LINE = /^[^\n]*\bRUST_BACKTRACE\b[^\n]*$/gmu;
+
+/** Whether failure text looks like a test that could depend on a shell environment variable. */
+export function mayNeedEnvironment(text: string): boolean {
+  return ENVIRONMENT_FAILURE.test(text.replaceAll(RUST_BACKTRACE_LINE, ''));
+}
+
+/** One-sentence summary placed first in a merged delivery answer. */
+export function deliveryMergedMessage({
+  cases,
+  head,
+  pullRequest,
+  branch,
+}: {
+  readonly cases: { readonly passed: number; readonly skipped: number } | null;
+  readonly head: string;
+  readonly pullRequest: number;
+  readonly branch: string;
+}): string {
+  const shortHead = head.slice(0, 7);
+  let tests = 'Tests passed';
+  if (cases !== null && cases.passed > 0) {
+    if (cases.skipped > 0) {
+      tests = `${cases.passed} ${cases.passed === 1 ? 'test' : 'tests'} passed (${cases.skipped} skipped)`;
+    } else {
+      tests = cases.passed === 1 ? '1 test passed' : `All ${cases.passed} tests passed`;
+    }
+  }
+  return `${tests} on commit ${shortHead}. Pull request #${pullRequest} is merged into ${branch}.`;
+}
 
 function someOf(paths: readonly string[]): string {
   const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
@@ -66,7 +100,7 @@ export const cures = {
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
   noReport:
-    'A test command ended without a result that counts: "problems" says why. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
+    'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
   untracked: (paths: readonly string[]) => {
@@ -81,18 +115,59 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
+  queueRequiredFor: (branch: string) =>
+    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
-  redTest: `A test failed: its name and the file with its message stand under "failures". ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.`,
+  deliveryStartNotice:
+    'Delivering this change takes about a minute and prints its answer at the end.',
+  redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
+  redTestEnvironment:
+    'If it passes in your own shell, it may need a variable from there: Temrax hands one on only to a test command of your own. For that edit "evidence.stack" in temrax.config.json on the default branch, or delete the file and run temrax init again with --test-command, --test-reports and --test-environment.',
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
-  redTestOfCommand: `A test failed: its name stands under "failed", and the file under "output" holds what the command printed. ${AGAIN} If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.`,
+  redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
+  redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. ${AGAIN}`,
+  redTestOfCommandEnvironment:
+    'If it passes in your own shell, it may need a variable from there: Temrax hands on only the ones that "evidence.stack.environment" in temrax.config.json names on the default branch.',
   redCommand: `A test command failed before it reported a failed test, for example because the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
+  rateLimited: (retryAfter?: string) => {
+    const at = formatUtcMinute(retryAfter);
+    return at === null
+      ? 'GitHub rate-limited this account. Your work and any saved verification are kept; wait at least a minute before trying again.'
+      : `GitHub rate-limited this account. Your work and any saved verification are kept; try again from ${at}.`;
+  },
+  rateLimitedAfterWrite: (retryAfter?: string) => {
+    const at = formatUtcMinute(retryAfter);
+    return at === null
+      ? 'GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.'
+      : `GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and try again from ${at} before retrying.`;
+  },
+  closedLookupFailed: (
+    branchLabel: string,
+    main: string,
+    limited: boolean,
+    retryAfter?: string,
+  ) => {
+    if (limited) {
+      const at = formatUtcMinute(retryAfter);
+      return at === null
+        ? `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and wait at least a minute before opening a new one.`
+        : `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and try again from ${at} before opening a new one.`;
+    }
+    return `No open pull request was found for ${branchLabel}, and Temrax could not check whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub before opening a new pull request or running "temrax deliver" again.`;
+  },
 } as const;
+
+function formatUtcMinute(iso?: string): string | null {
+  if (iso === undefined) return null;
+  const match = /^\d{4}-\d{2}-\d{2}T(\d{2}:\d{2}):\d{2}Z$/u.exec(iso);
+  return match === null ? null : `${match[1]} UTC`;
+}
 
 /** Why the base commit gives no verification, for the stops of `readBase`; `null` for any other. */
 export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>): string | null {
@@ -141,7 +216,10 @@ export function runCure(
         return failures.some(({ details }) => details !== undefined)
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
-      if (commands.some(({ failed }) => failed.length > 0)) return cures.redTestOfCommand;
+      if (commands.some(({ failed }) => failed.length > 0))
+        return commands.some(({ failed, output }) => failed.length > 0 && output !== undefined)
+          ? cures.redTestOfCommand
+          : cures.redTestOfSilentCommand;
       return commands.some(({ exit, output }) => exit !== 0 && output !== undefined)
         ? cures.redCommand
         : cures.silentCommand;

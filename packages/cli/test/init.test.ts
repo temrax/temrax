@@ -24,6 +24,8 @@ import type { Host } from '../src/host.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { assertEmptyWorkRoot, share } from '../../supervisor/test/support/work-root.ts';
 import { makeHost } from './support/world.ts';
+import { DEFAULT_BRANCH_QUERY } from '../../vcs-github/src/answers.ts';
+import { defaultBranchAnswer, platform } from '../../vcs-github/test/support/world.ts';
 
 function project(t: TestContext) {
   const { root, host, lines } = makeHost(t);
@@ -344,17 +346,21 @@ test('the generated procedure keeps the evidence inside delivery and selects the
   assert.deepEqual(p.answer().changed, []);
 });
 
-test('flag-free init checks the stack, checkout, remote main and launcher before writing', async (t) => {
+test('flag-free init checks the stack, checkout, default branch and launcher before writing', async (t) => {
   const { root, host, lines } = makeHost(t);
   const dir = join(root, 'checkout');
   mkdirSync(dir);
   const local = (...args: string[]) => git(dir, args);
   local('init', '--quiet', '--initial-branch', 'main');
-  let main = '';
+  // What GitHub reports: the name of the default branch and its tip.
+  const remote = { name: 'main', tip: '' };
+  const service = platform({
+    read: () => assert.fail('setup reads no pull request'),
+    defaultBranch: () => ({ exit: 0, stdout: defaultBranchAnswer(remote.name, remote.tip) }),
+  });
   const workRoot = join(host.home, '.temrax', 'state', 'tmp');
   let launches = 0;
   let launch = false;
-  const calls: string[][] = [];
   const shown: string[] = [];
   const client: Host = {
     ...host,
@@ -362,12 +368,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
       show: (text) => shown.push(text),
       ask: async () => assert.fail('setup never prompts'),
     }),
-    github: () => ({
-      run: async (args) => {
-        calls.push([...args]);
-        return { exit: 0, stdout: Buffer.from(JSON.stringify(main)) };
-      },
-    }),
+    github: () => service.runner,
     execution: (slot) => {
       launches++;
       assert.equal(dirname(dirname(dirname(slot))), workRoot);
@@ -406,21 +407,33 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     local('add', 'package.json');
     local('commit', '-qm', 'Start');
     await refuse('checkout_refused');
+    assert.deepEqual([...service.calls], []);
     local('remote', 'add', 'origin', 'https://github.com/' + NAME + '.git');
     local('branch', '-m', 'work');
-    main = local('rev-parse', 'HEAD');
+    remote.tip = local('rev-parse', 'HEAD');
     await refuse('base_changed');
-    assert.deepEqual(calls, []);
+    assert.equal(service.calls.length, 1);
     local('branch', '-m', 'main');
-    const head = main;
-    main = 'a'.repeat(40);
+    const head = remote.tip;
+    remote.tip = 'a'.repeat(40);
     await refuse('base_changed');
-    main = head;
+    assert.equal(service.calls.length, 2);
+    remote.tip = head;
     await refuse('launcher_failed');
+    assert.equal(service.calls.length, 3);
+    // GitHub names the default branch. A checkout of another branch at the same commit is refused.
+    remote.name = 'master';
+    await refuse('base_changed');
+    assert.equal(service.calls.length, 4);
+    remote.name = 'my main';
+    await refuse('branch_unsupported');
+    assert.equal(service.calls.length, 5);
+    remote.name = 'main';
     launch = true;
     // The launcher is now available. The existing root alone must prevent setup.
     const intact = share(workRoot);
     await refuse('launcher_failed');
+    assert.equal(service.calls.length, 6);
     assert.equal(launches, 1);
     intact();
     assertEmptyWorkRoot(workRoot);
@@ -435,15 +448,31 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
+    // A matching non-main default branch also passes flag-free setup.
+    remote.name = 'master';
+    local('branch', '-m', 'master');
+    assert.equal(await run(['init'], client), EXIT.passed, lines.at(-1));
+    assert.equal(JSON.parse(lines.at(-1)!).hostChecked, true);
+    assert.equal(launches, 3);
+    // Every question went to the checkout's own repository and wrote nothing.
+    const [owner, name] = NAME.split('/');
     const expected = [
       'api',
+      'graphql',
       '--hostname',
       'github.com',
-      'repos/' + NAME + '/branches/main',
-      '--jq',
-      '.commit.sha | @json',
+      '--include',
+      '-f',
+      `query=${DEFAULT_BRANCH_QUERY}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
     ];
-    assert.deepEqual(calls, [expected, expected, expected, expected]);
+    assert.deepEqual(
+      service.calls.map((call) => call.args),
+      Array.from({ length: 8 }, () => expected),
+    );
   } finally {
     fs.realpathSync = original;
     syncBuiltinESMExports();
@@ -844,7 +873,10 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
   const client: Host = {
     ...host,
     github: () => ({
-      run: async () => ({ exit: 0, stdout: Buffer.from(JSON.stringify('0'.repeat(40))) }),
+      run: async () => ({
+        exit: 0,
+        stdout: Buffer.from(defaultBranchAnswer('main', '0'.repeat(40))),
+      }),
     }),
   };
   try {

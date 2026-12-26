@@ -95,9 +95,7 @@ function project(t: TestContext, schemaVersion = 2) {
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(line.collect, 'collected');
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const delivery = report.deliveries.find((item) => item.delivery === 'TOY.1')!;
     const gaps = report.gaps.filter((gap) => gap.adapter === adapter);
     return { line, report, delivery, gaps };
@@ -601,7 +599,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   );
   storeRounds(root, 'verdicts', rounds(folder, base, merged, true));
   const team = await observe([...all, '--config-dir', root]);
-  const companion = readTeamReport(readFileSync(join(store, team.line.teamReportJson), 'utf8'));
+  const companion = readTeamReport(readFileSync(team.line.teamReportJson, 'utf8'));
   assert.equal(companion.schemaVersion, 2);
   oracle(companion.timing, missing);
   const journal = git(

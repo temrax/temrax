@@ -40,6 +40,7 @@ import {
   decidedHeads,
   DECISION_STORE,
   measurementLine,
+  originDefault,
   readCollectionState,
   readCommitDeliveries,
   knownCommits,
@@ -137,7 +138,13 @@ import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
-import { checkoutOf, insideCheckout, rootState } from './observe-root.ts';
+import {
+  checkoutOf,
+  insideCheckout,
+  mainCheckoutFolder,
+  readRememberedDefaultBranch,
+  rootState,
+} from './observe-root.ts';
 import { collectActivities } from './observe-activities.ts';
 import { observeHook, readHooks } from './observe-hook.ts';
 import { collectRecords, type StoredRuns } from './observe-records.ts';
@@ -212,9 +219,15 @@ const OBSERVE_OPTIONS = {
 } as const;
 
 const STREAMS = ['operational', 'evaluation'] as const;
-const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
+const MAIN_REF = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,255}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+// Without a record of the default branch of `origin`.
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
+const unresolvedMain = (Refusal = CliRefusal) =>
+  new Refusal(
+    'repository_unreadable',
+    'Git could not resolve the main branch. Run git remote set-head origin --auto, or name the ref with --main.',
+  );
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
@@ -305,7 +318,7 @@ const currentCheckout = (command: 'observe' | 'ui') => (): string => {
 // Reads the request from the command line; every refusal happens before anything is read or written.
 // What the command needs before it reads the configuration: the repository (from its option, the
 // host's `TEMRAX_OBS_REPOSITORY` or `current`) and the configuration folder.
-function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
+async function observeBase(host: Host, options: ParsedOptions, current?: () => string) {
   const variable = `${observationVariablePrefix}REPOSITORY`;
   const named = host.environment[variable] || undefined;
   const given = options.value('--repository');
@@ -317,15 +330,14 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
           ? hostPath(host, named, variable)
           : hostPath(host, requiredValue(options, '--repository'), '--repository'),
       );
-  const main = options.value('--main') ?? DEFAULT_MAIN;
-  if (!MAIN_REF.test(main))
+  const main = options.value('--main');
+  if (main !== undefined && !MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
   const configDir = options.value('--config-dir');
   const base = {
     repository,
     // The project is the one around the current folder; neither the call nor the host names it.
     found,
-    main,
     configDir: configDir === undefined ? null : resolve(hostPath(host, configDir, '--config-dir')),
   };
   // Checked before the configuration is read: a link named by the host or the command line is never
@@ -344,7 +356,32 @@ function observeBase(host: Host, options: ParsedOptions, current?: () => string)
       'source_refused',
       'the folder of option --config-dir is a link or no folder',
     );
-  return base;
+  let chosenMain = main;
+  let mainNote: string | null = null;
+  if (chosenMain === undefined) {
+    const mainPath = await readWorktrees(repository)
+      .then((list) => list[0] ?? mainCheckoutFolder(repository))
+      .catch(() => mainCheckoutFolder(repository));
+    const remembered = readRememberedDefaultBranch(host, mainPath);
+    const git = await workingGit(host, options, repository);
+    const resolves = async (ref: string) =>
+      git !== null && (await resolveCommit({ repository, git }, ref).catch(() => null)) !== null;
+    if (remembered !== null && (git === null || (await resolves(remembered)))) {
+      chosenMain = remembered;
+    } else {
+      const recorded = await originDefault(repository);
+      const hasOriginMain = await resolves(DEFAULT_MAIN);
+      if (hasOriginMain) {
+        chosenMain = DEFAULT_MAIN;
+        if (recorded !== null && recorded !== DEFAULT_MAIN) {
+          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default, or run "temrax deliver" once so Temrax remembers GitHub's default branch.`;
+        }
+      } else {
+        chosenMain = recorded ?? DEFAULT_MAIN;
+      }
+    }
+  }
+  return { ...base, main: chosenMain, mainNote };
 }
 
 /** One name for all worktrees of a project: its main folder's own name and a key of its place. */
@@ -388,7 +425,7 @@ const ownRoot = async (host: Host, state: string, repository: string) =>
 async function observeRequest(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
 ): Promise<ObserveRequest> {
   // The host's root holds the project the host works for. A project found from the current folder
@@ -405,7 +442,7 @@ async function observeRequest(
 async function besideOwnRoot(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
   prefix: string,
   named: ReturnType<typeof folderOption>,
 ): Promise<Omit<ObserveRequest, 'root' | 'rootNamed'>> {
@@ -560,13 +597,12 @@ export class NotSetUp extends CliRefusal {}
 async function settingsSource(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   if (base.configDir !== null) return { kind: 'installation', directory: base.configDir } as const;
   const git = observationGit(host, options, base.repository);
   const commit = await resolveCommit({ repository: base.repository, git }, base.main);
-  if (!commit)
-    throw new NotSetUp('repository_unreadable', 'Git could not resolve the selected main ref.');
+  if (!commit) throw unresolvedMain(NotSetUp);
   return { kind: 'base', repository: base.repository, gitExecutable: git, commit } as const;
 }
 
@@ -575,7 +611,7 @@ async function settingsSource(
 async function observeSettings(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ): Promise<{
   readonly config: EffectiveConfig;
   readonly settings: ObservationSettings;
@@ -593,14 +629,19 @@ async function observeSettings(
       allowRequestedLine: measurementLineEnabled(config, 'local'),
     };
   } catch (error) {
-    if (error instanceof VerifyRefusal)
-      throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
+    if (error instanceof VerifyRefusal) throw unresolvedMain();
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
-      throw new Refusal(
-        'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
-      );
+      const detail = error.layer ? `${error.code}, ${error.layer}` : error.code;
+      const message =
+        base.configDir !== null
+          ? error.code === 'source_unavailable'
+            ? `Could not find temrax.config.json in --config-dir (${detail}). Check the folder path, or omit --config-dir to use the default branch.`
+            : `Could not read temrax.config.json from --config-dir (${detail}). Check the file syntax and settings, or omit --config-dir to use the default branch.`
+          : error.code === 'source_unavailable'
+            ? `Could not find temrax.config.json on the default branch (${detail}). Run "temrax init" and commit it, or pass --config-dir with a valid configuration folder.`
+            : `Could not read temrax.config.json on the default branch (${detail}). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.`;
+      throw new Refusal('config_refused', message);
     }
     throw error;
   }
@@ -1545,7 +1586,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
     });
     const stream = choice(options, '--stream', STREAMS, 'operational');
     const observedAt = (host.now?.() ?? new Date()).toISOString();
-    const base = observeBase(host, options);
+    const base = await observeBase(host, options);
     const { config, settings, assignmentRoles } = await observeSettings(host, options, base);
     const event = operationEvent(options, stream, observedAt, assignmentRoles);
     if (event.kind === 'gap') warn(event.payload.reason);
@@ -1583,7 +1624,7 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
 async function readProject(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch')) {
@@ -1836,13 +1877,14 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
-  const base = observeBase(host, options, currentCheckout('observe'));
+  const base = await observeBase(host, options, currentCheckout('observe'));
   const { exit, line, sentence, view } = await collectProject(
     host,
     options,
     await readProject(host, options, base),
   );
   host.write(JSON.stringify(line));
+  if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
@@ -1855,7 +1897,7 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
 async function checkOptions(
   host: Host,
   options: ParsedOptions,
-  base: ReturnType<typeof observeBase>,
+  base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const { gh } = vcsChoice(host, options);
   if (options.value('--git') !== undefined && !isGit(gitExecutable(host, options)))
@@ -1868,7 +1910,7 @@ async function checkOptions(
     if (error instanceof NotSetUp && base.configDir !== null)
       throw new CliRefusal(
         'source_missing',
-        'the folder of option --config-dir holds no configuration',
+        'The folder of option --config-dir holds no configuration. Check the folder path, or omit --config-dir to use the default branch.',
       );
     return null;
   });
@@ -1939,7 +1981,7 @@ function isGit(program: string): boolean {
  * `stored` reads the journal as it is and writes nothing.
  */
 export async function observedProject(host: Host, options: ParsedOptions) {
-  const base = observeBase(host, options, currentCheckout('ui'));
+  const base = await observeBase(host, options, currentCheckout('ui'));
   let read = true;
   const name = await projectName(host, base.repository).catch((error: unknown) => {
     const checkout = checkoutOf(base.repository);
@@ -2118,8 +2160,20 @@ async function collectProject(
     accounts,
   );
   const scope = { ...telemetry, deliveries, predicate };
+  const fullReportPath = (relative: string) => join(request.root, ...relative.split('/'));
+  const expandTeamReport = <T extends { teamReport?: string; teamReportJson?: string }>(
+    team: T,
+  ): T => ({
+    ...team,
+    ...(team.teamReport === undefined ? {} : { teamReport: fullReportPath(team.teamReport) }),
+    ...(team.teamReportJson === undefined
+      ? {}
+      : { teamReportJson: fullReportPath(team.teamReportJson) }),
+  });
   if (account === null) {
-    const result = await writeTeamReport(layout, scope, null, accounts!, [], true);
+    const result = expandTeamReport(
+      await writeTeamReport(layout, scope, null, accounts!, [], true),
+    );
     const line = {
       command: 'observe',
       exit: EXIT.domainBlocked,
@@ -2431,6 +2485,7 @@ async function collectProject(
     oldestUnstored:
       collected.oldestUnstored === null ? null : new Date(collected.oldestUnstored).toISOString(),
   };
+  const companionPaths = companion === undefined ? undefined : expandTeamReport(companion);
   const exit = collection.status === 'collected' ? EXIT.passed : EXIT.domainBlocked;
   const line = {
     command: 'observe',
@@ -2444,10 +2499,9 @@ async function collectProject(
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
     gaps: report.gaps.length,
-    // A person opens this one. A program that named the root finds the other one below it.
-    report: join(request.root, written.markdown),
-    reportJson: written.json,
-    ...companion,
+    report: fullReportPath(written.markdown),
+    reportJson: fullReportPath(written.json),
+    ...companionPaths,
     // The report's run facts name router results only; the job records and verify results left
     // for a later run are named here.
     routerJobRecordsAwaiting: jobRecordsAwaiting,

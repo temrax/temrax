@@ -1355,3 +1355,57 @@ test('REQ-REVIEW-011 probe: doctor names a role list of --config-dir the family 
   await run(['doctor'], world.host);
   assert.equal(find(report(world), 'review.roles'), undefined);
 });
+
+test('V1.119: doctor gives clear next steps for --config-dir, --probe-profiles, and missing base config', async (t) => {
+  const world = makeWorld(t);
+  // 9. Missing --config-dir says cause in plain words first, code in brackets.
+  assert.equal(
+    await run(['doctor', '--config-dir', join(world.root, 'missing-config-dir')], world.host),
+    EXIT.refused,
+  );
+  const missingCfg = JSON.parse(world.lines.at(-1)!);
+  assert.equal(missingCfg.refusal, 'config_refused');
+  assert.match(
+    missingCfg.message,
+    /^Could not find temrax\.config\.json in --config-dir \(source_unavailable\)\. .*omit --config-dir/u,
+  );
+
+  // 10. --probe-profiles without model/effort shows a concrete command example.
+  assert.equal(await run(['doctor', '--probe-profiles'], world.host), EXIT.refused);
+  const missingProbe = JSON.parse(world.lines.at(-1)!);
+  assert.equal(missingProbe.refusal, 'missing_option');
+  assert.match(
+    missingProbe.message,
+    /--probe-profiles needs at least one client model and effort, for example: temrax doctor --probe-profiles --claude-model/u,
+  );
+
+  // 11. --verify-repository without temrax.config.json on base appends an operator step.
+  const repo = join(world.root, 'no-config-repo');
+  mkdirSync(repo);
+  childProcess.execFileSync(gitPath(), ['-C', repo, 'init', '-q', '-b', 'main']);
+  childProcess.execFileSync(gitPath(), ['-C', repo, 'config', 'user.name', 'Example']);
+  childProcess.execFileSync(gitPath(), ['-C', repo, 'config', 'user.email', 'example@example.com']);
+  writeFileSync(join(repo, 'README.md'), 'hello\n');
+  childProcess.execFileSync(gitPath(), ['-C', repo, 'add', 'README.md']);
+  childProcess.execFileSync(gitPath(), [
+    '-C',
+    repo,
+    'commit',
+    '-q',
+    '--no-gpg-sign',
+    '-m',
+    'Initial',
+  ]);
+  assert.equal(
+    await run(['doctor', '--verify-repository', repo, '--git', gitPath()], world.host),
+    EXIT.domainBlocked,
+  );
+  const missingBase = report(world);
+  assert.equal(find(missingBase, 'verify.configuration')?.reason, 'configuration_refused');
+  assert.ok(
+    missingBase.operatorSteps.some((step) =>
+      /base commit has no temrax\.config\.json.*temrax init/u.test(step),
+    ),
+    JSON.stringify(missingBase.operatorSteps),
+  );
+});

@@ -30,13 +30,13 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
     { name: 'tests', exit: 0, failed: [], flaky: [], problems: [], stillRunning: [] },
   ]);
 
-  const { redTestOfCommand, silentCommand, noReport, untracked } = cures;
+  const { redTestOfSilentCommand, silentCommand, noReport, untracked } = cures;
   const rows: [ToolPlan, string, object, string][] = [
     [
       { write: { 'target/a.xml': PASSED, 'target/b.xml': FAILED } },
       'red_evidence',
       { failed: ['keeps'], exit: 0 },
-      redTestOfCommand,
+      redTestOfSilentCommand,
     ],
     [
       { write: { 'target/a.xml': PASSED }, exit: 1 },
@@ -63,7 +63,7 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
       assert.partialDeepStrictEqual(line.commands[0], answer);
       // The run has removed its copies. Only the report with the failed test is kept, as it was written.
       const { reports } = line.commands[0];
-      if (hint !== redTestOfCommand) assert.equal(reports, undefined);
+      if (hint !== redTestOfSilentCommand) assert.equal(reports, undefined);
       else
         assert.deepEqual(
           reports.map((file: string) => readFileSync(file, 'utf8')),
@@ -71,4 +71,36 @@ test('green needs exit code 0 and a passed case; a failed case or exit code is r
         );
     }),
   );
+});
+
+test('failing test command populates environmentHint only when failed test details look env-dependent', async (t) => {
+  const failedEnv =
+    '<testsuite tests="1" failures="1"><testcase name="needs_env"><failure message="Error: DATABASE_URL is not set"/></testcase></testsuite>';
+  const envFailure = await commandWorld(
+    t,
+    plan({
+      write: { 'target/b.xml': failedEnv },
+      complain: 'Error: DATABASE_URL is not set\n',
+      exit: 1,
+    }),
+    own,
+  ).verify();
+  assert.equal(envFailure.exit, EXIT.domainBlocked);
+  assert.equal(envFailure.line.reason, 'red_evidence');
+  assert.equal(envFailure.line.hint, cures.redTestOfCommand);
+  assert.equal(envFailure.line.environmentHint, cures.redTestOfCommandEnvironment);
+
+  const plainFailure = await commandWorld(
+    t,
+    plan({
+      write: { 'target/b.xml': FAILED },
+      complain: 'AssertionError: expected 1 to equal 2\n',
+      exit: 1,
+    }),
+    own,
+  ).verify();
+  assert.equal(plainFailure.exit, EXIT.domainBlocked);
+  assert.equal(plainFailure.line.reason, 'red_evidence');
+  assert.equal(plainFailure.line.hint, cures.redTestOfCommand);
+  assert.equal(plainFailure.line.environmentHint, undefined);
 });

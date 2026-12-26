@@ -1,7 +1,17 @@
-import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
-import { LocalGitFailure, mergeTree, readPersonalTarget } from '@temrax/vcs-github';
-import { ghCommand } from '@temrax/core';
+import {
+  addCheckout,
+  githubDefaultBranch,
+  isBranchName,
+  LocalGitFailure,
+  mergeCommit,
+  PlatformUnavailable,
+  readPersonalTarget,
+  removeCheckout,
+} from '@temrax/vcs-github';
+import { classifyGhResult, ghCommand, type GhFailure } from '@temrax/core';
 import {
   mergeGovernanceSettings,
   operationSettings,
@@ -10,24 +20,34 @@ import {
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import {
+  baseChangeImpact,
   checkProvenance,
+  gitEnvironment,
   githubCheckout,
+  gitSettings,
   changedPaths,
   mergeBase,
   repositoryHead,
   untrustedConfigurationKeys,
   verifierLocation,
+  type BaseConfiguration,
+  type GitRepository,
 } from '@temrax/verify';
-import { startCollection } from './collection.ts';
+import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
-import { gateVerified } from './gate.ts';
+import { gateVerified, staleBaseHint } from './gate.ts';
+import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
+import { baseCure, cures, deliveryMergedMessage } from './cures.ts';
+import type { VerifiedCases } from './red-steps.ts';
+import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
+import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable } from './settings.ts';
-import { checkedBase, PlanStopped } from './verify-plan.ts';
+import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
 
 // Never select a project executable through PATH, including a package manager's bin directory.
@@ -90,6 +110,49 @@ export function githubProgram({ platform }: Pick<Host, 'platform'>, installed = 
   );
 }
 
+function readCheckedGit(repo: GitRepository, args: readonly string[]): string | null {
+  const result = spawnSync(repo.git, ['-C', repo.repository, ...gitSettings, ...args], {
+    env: gitEnvironment(),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
+}
+
+async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
+  const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
+  if (top === null)
+    return 'This folder is not a Git repository. Clone your GitHub repository first, then run "temrax deliver" in its root folder.';
+  try {
+    if (realpathSync.native(top.trim()) !== realpathSync.native(repo.repository))
+      return 'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.';
+  } catch {
+    /* Fall through to configuration and remote checks. */
+  }
+  try {
+    const untrusted = await untrustedConfigurationKeys(repo);
+    if (untrusted.length > 0) return cures.gitSettings(untrusted);
+  } catch {
+    /* Fall through to remote and branch checks. */
+  }
+  const urls = (readCheckedGit(repo, ['config', '--local', '--get-all', 'remote.origin.url']) ?? '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  // Never echo the remote URL itself in case it contains credentials.
+  if (urls.length === 0)
+    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and run "temrax deliver" again.';
+  if (urls.length > 1)
+    return 'The "origin" remote has multiple URLs; temrax deliver needs one GitHub repository URL on "origin", or run "temrax verify run" locally.';
+  if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!))
+    return 'The "origin" remote is not a GitHub repository. temrax deliver works only with repositories on github.com; run "temrax verify run" locally.';
+  if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
+    return 'This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "temrax deliver" again.';
+  return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
+}
+
 export async function project(host: Host, root: string, gh = githubProgram(host)) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
@@ -100,6 +163,13 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
       { role: 'git', location: git },
       { role: 'git', location: gh },
     ]);
+  } catch {
+    throw new CliRefusal(
+      'checkout_refused',
+      'Temrax, git, and gh must be installed outside the repository checkout. Move the tools outside the checkout and run "temrax deliver" again.',
+    );
+  }
+  try {
     keys = await untrustedConfigurationKeys(repo);
     const checkout = keys.length > 0 ? null : await githubCheckout(repo);
     if (checkout) return { ...checkout, repo, gh };
@@ -108,13 +178,49 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   }
   throw new CliRefusal(
     'checkout_refused',
-    keys.length > 0
-      ? cures.gitSettings(keys)
-      : 'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
+    keys.length > 0 ? cures.gitSettings(keys) : await checkoutRefusalMessage(repo),
   );
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
+
+const COMMIT_ID = /^[a-f0-9]{40}$/u;
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/u;
+const PULLS_PER_PAGE = 10;
+const CLOSED_PULLS_MAX_PAGES = 10;
+
+const safeBranch = (value: unknown): string | null =>
+  typeof value === 'string' && isBranchName(value) ? value : null;
+
+const isPullNumber = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 1;
+
+class GithubReadError extends CliRefusal {
+  readonly failure?: GhFailure;
+  readonly retryAfter?: string;
+  constructor(message: string, failure?: GhFailure, retryAfter?: string) {
+    super('github_unavailable', message);
+    if (failure !== undefined) this.failure = failure;
+    if (retryAfter !== undefined) this.retryAfter = retryAfter;
+  }
+}
+
+const githubUnavailable = (failure?: GhFailure, retryAfter?: string, repository?: string) => {
+  const view = repository ? `gh repo view ${repository}` : 'gh repo view';
+  const message =
+    failure === 'rate_limit'
+      ? cures.rateLimited(retryAfter)
+      : failure === 'proxy_auth'
+        ? 'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.'
+        : failure === 'sso'
+          ? `GitHub refused access to ${repository ?? 'this repository'} because the organization requires single sign-on (SSO) authorization for your GitHub CLI token. Run "${view}" to see GitHub's reason and the link to authorize your token, then try again.`
+          : failure === 'auth'
+            ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
+            : failure === 'network'
+              ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
+              : `Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access, or run "${view}" to see GitHub's response.`;
+  return new GithubReadError(message, failure, retryAfter);
+};
 
 async function readGithub(
   host: Host,
@@ -122,70 +228,338 @@ async function readGithub(
   resource: string,
   select: string,
 ): Promise<unknown> {
+  let failure: GhFailure | undefined;
+  let retryAfter: string | undefined;
   try {
     const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
     const answer = await runner.run(
-      ['api', '--hostname', 'github.com', 'repos/' + target.name + '/' + resource, '--jq', select],
+      [
+        'api',
+        '--hostname',
+        'github.com',
+        'repos/' + target.name + '/' + resource,
+        '--include',
+        '--jq',
+        select,
+      ],
       null,
       16384,
     );
-    if (answer.exit === 0)
+    const classified = classifyGhResult(answer.exit, answer.stdout);
+    failure = answer.failure ?? classified.failure;
+    retryAfter = answer.retryAfter ?? classified.retryAfter;
+    if (failure !== 'rate_limit' && answer.exit === 0)
       return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(answer.stdout));
   } catch {
-    /* Use a fixed diagnostic below. */
+    /* Use a fixed diagnostic below; never print raw gh output. */
   }
-  throw new CliRefusal(
-    'github_unavailable',
-    'Check GitHub CLI sign-in and repository access. Run "gh auth login".',
-  );
+  throw githubUnavailable(failure, retryAfter, target.name);
+}
+
+/** The only branch a delivery can land on: the default branch GitHub reports for the repository. */
+async function defaultBranch(host: Host, target: Project) {
+  const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
+  let branch;
+  try {
+    branch = await githubDefaultBranch({ repository: target.name, runner });
+  } catch (error) {
+    throw githubUnavailable(
+      error instanceof PlatformUnavailable ? error.failure : undefined,
+      error instanceof PlatformUnavailable ? error.retryAfter : undefined,
+      target.name,
+    );
+  }
+  if (!isBranchName(branch.name))
+    throw new CliRefusal(
+      'branch_unsupported',
+      'Temrax accepts a default branch name of ASCII letters, digits, ".", "_", "-" and "/".',
+    );
+  return branch;
 }
 
 export async function checkDefaultBranch(host: Host, target: Project) {
-  if (
-    target.branch !== 'main' ||
-    (await readGithub(host, target, 'branches/main', '.commit.sha | @json')) !== target.head
-  )
-    throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
+  const { name, tip } = await defaultBranch(host, target);
+  if (target.branch !== name || tip !== target.head)
+    throw new CliRefusal('base_changed', baseBranchMessage(target.branch, name));
 }
 
-export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
+interface OpenPullRow {
+  readonly number?: unknown;
+  readonly state?: unknown;
+  readonly draft?: unknown;
+  readonly branch?: unknown;
+  readonly source?: unknown;
+  readonly head?: unknown;
+  readonly target?: unknown;
+  readonly ref?: unknown;
+  readonly base?: unknown;
+}
+
+interface ClosedPullRow {
+  readonly number?: unknown;
+  readonly state?: unknown;
+  readonly merged?: unknown;
+  readonly branch?: unknown;
+  readonly source?: unknown;
+  readonly head?: unknown;
+  readonly target?: unknown;
+  readonly ref?: unknown;
+  readonly commit?: unknown;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function isSameRepo(row: { readonly source?: unknown; readonly target?: unknown }, name: string) {
+  return (
+    typeof row.source === 'string' &&
+    row.source.toLowerCase() === name.toLowerCase() &&
+    row.target === row.source
+  );
+}
+
+function genericPullRefusal(purpose: 'deliver' | 'qa' | 'review', main: string) {
+  return new CliRefusal(
+    'pull_refused',
+    purpose === 'deliver'
+      ? `Push this branch and make exactly one same-repository pull request to ${main} ready.`
+      : `Push this branch and open one pull request to ${main} in the same repository.`,
+  );
+}
+
+export async function checkoutPull(
+  host: Host,
+  target: Project,
+  purpose: 'deliver' | 'qa' | 'review',
+) {
   const { name, branch, head } = target;
+  // Bound before the pull request is read, so the pull request cannot choose where it lands.
+  const { name: main, tip } = await defaultBranch(host, target);
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
     host,
     target,
-    'pulls?state=open&per_page=2&head=' + selector,
-    '[.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}]',
+    `pulls?state=open&per_page=${PULLS_PER_PAGE}&head=` + selector,
+    'if type == "array" then [.[] | {number,state,draft,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,base:.base.sha}] else . end',
   );
-  const pull = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
-  const refused =
-    !pull ||
-    !Number.isSafeInteger(pull.number) ||
-    pull.number < 1 ||
-    pull.state !== 'open' ||
-    typeof pull.draft !== 'boolean' ||
-    (purpose === 'deliver' && pull.draft) ||
-    pull.branch !== branch ||
-    typeof pull.source !== 'string' ||
-    pull.source.toLowerCase() !== name.toLowerCase() ||
-    pull.target !== pull.source ||
-    pull.ref !== 'main' ||
+  if (!Array.isArray(rows)) throw genericPullRefusal(purpose, main);
+  const branchLabel = safeBranch(branch) ? `branch ${branch}` : 'this branch';
+
+  if (rows.length === 0) {
+    // Only look for a merged closed PR when no open PR exists, strictly within the same repository.
+    // Paginate through closed PRs for this head so an already-merged PR past the first page is not
+    // missed; fail closed if any page is unreadable, malformed, or unexhausted.
+    const isClosedRow = (entry: unknown): entry is ClosedPullRow =>
+      isRecord(entry) &&
+      isPullNumber(entry.number) &&
+      entry.state === 'closed' &&
+      typeof entry.branch === 'string' &&
+      entry.branch.trim().length > 0 &&
+      typeof entry.ref === 'string' &&
+      entry.ref.trim().length > 0 &&
+      typeof entry.head === 'string' &&
+      COMMIT_ID.test(entry.head) &&
+      (entry.source === null || typeof entry.source === 'string') &&
+      (entry.target === null || typeof entry.target === 'string') &&
+      (entry.merged === null ||
+        (typeof entry.merged === 'string' &&
+          ISO_TIMESTAMP.test(entry.merged) &&
+          !Number.isNaN(Date.parse(entry.merged)))) &&
+      (entry.commit === null ||
+        (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit))) &&
+      (entry.merged === null || (typeof entry.commit === 'string' && COMMIT_ID.test(entry.commit)));
+
+    const closedRows: ClosedPullRow[] = [];
+    let exhausted = false;
+    for (let page = 1; page <= CLOSED_PULLS_MAX_PAGES; page += 1) {
+      const endpoint =
+        page === 1
+          ? `pulls?state=closed&per_page=${PULLS_PER_PAGE}&head=` + selector
+          : `pulls?state=closed&per_page=${PULLS_PER_PAGE}&page=${page}&head=` + selector;
+      let pageRows: unknown;
+      try {
+        pageRows = await readGithub(
+          host,
+          target,
+          endpoint,
+          'if type == "array" then [.[] | {number,state,merged:.merged_at,branch:.head.ref,source:.head.repo.full_name,head:.head.sha,target:.base.repo.full_name,ref:.base.ref,commit:.merge_commit_sha}] else . end',
+        );
+      } catch (error) {
+        if (error instanceof GithubReadError && error.failure === 'rate_limit') {
+          throw new CliRefusal(
+            'github_unavailable',
+            cures.closedLookupFailed(branchLabel, main, true, error.retryAfter),
+          );
+        }
+        throw new CliRefusal(
+          'github_unavailable',
+          cures.closedLookupFailed(branchLabel, main, false),
+        );
+      }
+      if (!Array.isArray(pageRows) || !pageRows.every(isClosedRow)) {
+        throw new CliRefusal(
+          'github_unavailable',
+          cures.closedLookupFailed(branchLabel, main, false),
+        );
+      }
+      closedRows.push(...pageRows);
+      const matchedOnPage = pageRows.some(
+        (entry) =>
+          entry.merged !== null &&
+          entry.branch === branch &&
+          entry.head === head &&
+          isSameRepo(entry, name) &&
+          entry.ref === main,
+      );
+      if (matchedOnPage || pageRows.length < PULLS_PER_PAGE) {
+        exhausted = true;
+        break;
+      }
+    }
+    const mergedRows = closedRows.filter(
+      (entry): entry is ClosedPullRow & { number: number; commit: string } =>
+        entry.merged !== null &&
+        entry.branch === branch &&
+        entry.head === head &&
+        isSameRepo(entry, name) &&
+        typeof entry.commit === 'string' &&
+        COMMIT_ID.test(entry.commit),
+    );
+    const mergedToMain = mergedRows.find((entry) => entry.ref === main);
+    if (mergedToMain) {
+      throw new CliRefusal(
+        'pull_refused',
+        `Pull request #${mergedToMain.number} to ${main} is already merged (commit ${mergedToMain.commit}). Nothing left to deliver.`,
+      );
+    }
+    if (!exhausted) {
+      throw new CliRefusal(
+        'github_unavailable',
+        cures.closedLookupFailed(branchLabel, main, false),
+      );
+    }
+    const mergedElsewhere = mergedRows[0];
+    if (mergedElsewhere) {
+      const other = safeBranch(mergedElsewhere.ref);
+      throw new CliRefusal(
+        'pull_refused',
+        `Pull request #${mergedElsewhere.number} was merged into ${other ?? 'another branch'}, not the default branch ${main} (commit ${mergedElsewhere.commit}). Nothing reached ${main} yet; deliver from ${other ?? 'that branch'} or open a pull request to ${main}.`,
+      );
+    }
+    if (branch === main) {
+      throw new CliRefusal(
+        'pull_refused',
+        `This checkout is on the default branch ${main}. Create a branch for your change, push it, and open a pull request to ${main} in the same repository.`,
+      );
+    }
+    throw new CliRefusal(
+      'pull_refused',
+      `No open pull request found for ${branchLabel} to ${main}. Push this branch and open one pull request to ${main} in the same repository.`,
+    );
+  }
+
+  const sameRepo = rows.filter(
+    (entry): entry is OpenPullRow & { number: number } =>
+      isRecord(entry) &&
+      isPullNumber(entry.number) &&
+      entry.state === 'open' &&
+      entry.branch === branch &&
+      isSameRepo(entry, name),
+  );
+  if (rows.length > 1) {
+    if (sameRepo.length > 1) {
+      const listed = sameRepo
+        .map((entry) => `#${entry.number} (to ${safeBranch(entry.ref) ?? 'another branch'})`)
+        .join(', ');
+      throw new CliRefusal(
+        'pull_refused',
+        `Found ${sameRepo.length}${sameRepo.length >= PULLS_PER_PAGE ? '+' : ''} open pull requests for ${branchLabel}: ${listed}. Keep only one open pull request to ${main} in the same repository and try again.`,
+      );
+    }
+    throw genericPullRefusal(purpose, main);
+  }
+  if (sameRepo.length !== 1) throw genericPullRefusal(purpose, main);
+
+  const pull = sameRepo[0]!;
+  if (pull.ref !== main) {
+    const other = safeBranch(pull.ref);
+    throw new CliRefusal(
+      'pull_refused',
+      `Pull request #${pull.number} targets ${other ?? 'another branch'}, not the default branch ${main}. Retarget pull request #${pull.number} to ${main} in this repository.`,
+    );
+  }
+  if (typeof pull.draft !== 'boolean') throw genericPullRefusal(purpose, main);
+  if (purpose === 'deliver' && pull.draft)
+    throw new CliRefusal(
+      'pull_refused',
+      `Pull request #${pull.number} to ${main} is still a draft. Mark it ready for review and run "temrax deliver" again.`,
+    );
+  if (
     typeof pull.base !== 'string' ||
-    !/^[a-f0-9]{40}$/u.test(pull.base) ||
-    (purpose === 'deliver' && pull.base === head);
-  if (!refused && pull.head !== head)
+    !COMMIT_ID.test(pull.base) ||
+    (purpose === 'deliver' && (pull.base === head || tip === head))
+  )
+    throw genericPullRefusal(purpose, main);
+  if (pull.head !== head)
     throw new CliRefusal(
       'pull_refused',
       'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
     );
-  if (refused)
+  return { number: pull.number, base: tip, pullBase: pull.base, head, main };
+}
+
+/**
+ * Evaluates `baseChangeImpact` from `@temrax/verify` on the predicted merge commit before running
+ * tests, reusing the exact recheck rule and checkout lifecycle of `gate.ts`.
+ */
+export async function baseImpactBeforeVerify(
+  host: Host,
+  repo: GitRepository,
+  configuration: BaseConfiguration,
+  pullBase: string,
+  merge: { readonly commit: string; readonly tree: string },
+  moved: readonly string[],
+) {
+  if (moved.length === 0) return null;
+  const environment = stepEnvironment(
+    host.platform,
+    host.environment,
+    configuration.settings.stack.environment,
+  );
+  if (environment === null)
     throw new CliRefusal(
-      'pull_refused',
-      purpose === 'qa'
-        ? 'Push this branch and open one pull request to main in the same repository.'
-        : 'Push this branch and make exactly one same-repository pull request to main ready.',
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
     );
-  return { number: pull.number as number, base: pull.base as string, head };
+  const places = placesOf(host.home);
+  createPrivateFolder(places.state, host.platform, host.environment);
+  const parent = join(places.state, 'gate', 'checkouts');
+  mkdirSync(parent, { recursive: true });
+  const folder = newCheckout(parent, 'recheck');
+  try {
+    try {
+      await addCheckout(repo, merge.commit, folder);
+    } catch (error) {
+      if (error instanceof LocalGitFailure)
+        throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
+      throw error;
+    }
+    const checkout = { repository: folder, git: repo.git };
+    return await ownCheckout(host, folder, async (verifying) => {
+      const adapter = installedAdapter(host, checkout, configuration, merge.tree, {
+        profile: { environment },
+        places: verifying,
+      });
+      return await baseChangeImpact(
+        { repository: repo, base: pullBase, adapter },
+        moved,
+        configuration.digest,
+      );
+    });
+  } finally {
+    await removeCheckout(repo, folder);
+    forgetMaker(folder);
+  }
 }
 
 export async function deliver(argv: readonly string[], host: Host) {
@@ -194,13 +568,21 @@ export async function deliver(argv: readonly string[], host: Host) {
 }
 
 export async function deliverProject(host: Host, target: Project) {
-  let pullRequest: number | null = null;
-  const exit = await decide(host, target, (config, number) => {
-    if (collectsAfterDelivery(config)) pullRequest = number;
+  const delivered: { readonly pullRequest: number; readonly main: string }[] = [];
+  const exit = await decide(host, target, (config, pullRequest, main) => {
+    if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
   });
   const { repo, name, gh } = target;
-  if (pullRequest !== null)
-    startCollection(host, { checkout: repo.repository, name, pullRequest, git: repo.git, gh });
+  const completed = delivered[0];
+  if (completed !== undefined)
+    startCollection(host, {
+      checkout: repo.repository,
+      name,
+      pullRequest: completed.pullRequest,
+      main: `refs/remotes/origin/${completed.main}`,
+      git: repo.git,
+      gh,
+    });
   return exit;
 }
 
@@ -212,16 +594,19 @@ async function checkLanding(
   host: Host,
   { name, gh, repo }: Project,
   base: string,
+  main: string,
   python?: string,
 ) {
   try {
     const runner = host.github?.(gh) ?? ghCommand({ program: gh });
     await readPersonalTarget({ repository: name, runner });
   } catch (error) {
+    if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+      throw githubUnavailable('rate_limit', error.retryAfter, name);
     if (error instanceof AdapterRefusal && error.reason === 'queue_required')
       throw new CliRefusal(
         error.reason,
-        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
+        `${cures.queueRequiredFor(main)} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
       );
   }
 }
@@ -229,11 +614,12 @@ async function checkLanding(
 async function decide(
   host: Host,
   target: Project,
-  configured: (config: EffectiveConfig, pullRequest: number) => void,
+  configured: (config: EffectiveConfig, pullRequest: number, main: string) => void,
 ) {
   const { repo, name, gh, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
   let unusable: string | null = null;
+  rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
     if (isGitFailure(error)) throw new CliRefusal('git_failed', gitCure(repo.git));
     // Fetching the base again does not cure what it says about test commands.
@@ -243,7 +629,7 @@ async function decide(
     )
       throw new CliRefusal(
         error.stop,
-        `The configuration on main cannot be used: ${JSON.stringify(error.detail)}`,
+        `The configuration on ${pull.main} cannot be used: ${JSON.stringify(error.detail)}`,
       );
     // A base that is not here yet has the sentence below. Every other stop names its own cause.
     if (error instanceof PlanStopped && error.stop !== 'base_unresolved')
@@ -251,10 +637,12 @@ async function decide(
     return null;
   });
   const base = configuration ? await mergeBase(repo, pull.base, head) : null;
-  if (!configuration || !base || base === head)
+  if (!configuration || !base)
+    throw new CliRefusal('base_changed', unusable ?? staleBaseHint(pull.main));
+  if (base === head)
     throw new CliRefusal(
       'base_changed',
-      unusable ?? 'Fetch the current base, include it in this branch and verify again.',
+      `This branch has no commits ahead of ${pull.main}. Commit your changes and run "temrax deliver" again.`,
     );
   if (
     operationSettings(configuration.config).mode !== 'single-user' ||
@@ -270,13 +658,14 @@ async function decide(
     if (!previous || previous.digest !== configuration.digest)
       throw new CliRefusal(
         'base_changed',
-        'Include the current main configuration before delivery.',
+        `Include the current configuration of ${pull.main} before delivery.`,
       );
   }
   // The gate needs this merge in any case. What keeps Git from it is said before the tests.
-  const merged = await mergeTree(repo, pull.base, head).catch((error: unknown) => {
+  const merged = await mergeCommit(repo, pull.base, head).catch((error: unknown) => {
     throw error instanceof LocalGitFailure ? mergeRefused(error, repo.git) : error;
   });
+  let moved: readonly string[] = [];
   if (base !== pull.base) {
     if ('conflict' in merged) {
       host.write(
@@ -293,21 +682,45 @@ async function decide(
       return EXIT.domainBlocked;
     }
     const authored = new Set(await changedPaths(repo, base, head));
-    if ((await changedPaths(repo, base, pull.base)).some((path) => authored.has(path)))
+    moved = await changedPaths(repo, base, pull.base);
+    if (moved.some((path) => authored.has(path)))
       throw new CliRefusal(
         'base_changed',
-        'Include overlapping changes from main before delivery.',
+        `Include overlapping changes from ${pull.main} before delivery.`,
       );
   }
   const python =
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
-  await checkLanding(host, target, base, python);
-  configured(configuration.config, pull.number);
+  await checkLanding(host, target, base, pull.main, python);
+  if (base !== pull.base && !('conflict' in merged)) {
+    const impact = await baseImpactBeforeVerify(
+      host,
+      repo,
+      configuration,
+      pull.base,
+      merged,
+      moved,
+    );
+    if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (pull.pullBase !== pull.base)
+      throw new CliRefusal(
+        'base_changed',
+        `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "temrax deliver" again.`,
+      );
+  } else if (pull.pullBase !== pull.base) {
+    throw new CliRefusal(
+      'base_changed',
+      `GitHub still records an older base for pull request #${pull.number} than ${pull.main}. Push or wait a few seconds for GitHub to refresh the pull request, then run "temrax deliver" again.`,
+    );
+  }
+  configured(configuration.config, pull.number, pull.main);
+  host.terminal?.()?.show(cures.deliveryStartNotice);
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
+  let originalCases: VerifiedCases | null = null;
   let line = '{}';
   const verification = await verifyMerge(
     host,
@@ -315,15 +728,17 @@ async function decide(
     base,
     repositoryHead(),
     python,
-    (digest) => {
+    (digest, cases) => {
       original = digest;
+      originalCases = cases;
     },
     (written) => {
       line = written;
     },
   );
   // The user sees what verification knows: where it stopped, why, what failed and what to do next.
-  const { stage, stopped, reason, detail, hint, failures, commands, retried } = JSON.parse(line);
+  const { stage, stopped, reason, detail, hint, environmentHint, failures, commands, retried } =
+    JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(retried === undefined ? {} : { retried }),
@@ -347,6 +762,7 @@ async function decide(
         // JSON leaves out what verification did not say.
         detail,
         hint,
+        ...(environmentHint === undefined ? {} : { environmentHint }),
         failures,
         ...found,
       }),
@@ -355,12 +771,54 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const answering: Host =
-    Object.keys(found).length === 0
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  let verifiedCases: VerifiedCases | null = originalCases;
+  if (verifiedCases === null && verification?.execution?.outcome === 'executed') {
+    let passed = 0;
+    let skipped = 0;
+    let counted = false;
+    for (const entry of verification.execution.obligations) {
+      if ('cases' in entry && entry.cases !== null) {
+        passed += entry.cases.passed;
+        skipped += entry.cases.skipped;
+        counted = true;
+      }
+    }
+    if (counted) verifiedCases = { passed, skipped };
+  }
+  const answering: Host = {
+    ...host,
+    write: (answer) => {
+      const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const message =
+        parsed['outcome'] === 'merged'
+          ? deliveryMergedMessage({
+              cases: verifiedCases,
+              head,
+              pullRequest: pull.number,
+              branch: pull.main,
+            })
+          : undefined;
+      const rawReport = parsed['report'];
+      const report =
+        rawReport !== null &&
+        typeof rawReport === 'object' &&
+        !Array.isArray(rawReport) &&
+        'status' in rawReport &&
+        (rawReport.status === 'reported' || rawReport.status === 'repeated')
+          ? {
+              ...rawReport,
+              where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
+            }
+          : rawReport;
+      host.write(
+        JSON.stringify({
+          ...(message === undefined ? {} : { message }),
+          ...parsed,
+          ...(rawReport === undefined ? {} : { report }),
+          ...found,
+        }),
+      );
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

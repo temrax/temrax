@@ -14,6 +14,7 @@ import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { FAILED, makeRepository, PASSED, TOOL, type Files } from './test-command.ts';
 import { gitPath, makeHost } from './world.ts';
 import {
+  defaultBranchAnswer,
   enqueueAnswer,
   landingAnswer,
   ok,
@@ -83,9 +84,11 @@ export async function setup(
     | 'observing'
     | 'moved'
     | 'counted' = 'pass',
-  /** Whether main has a merge queue. */
-  queue = false,
+  /** Whether main has a merge queue, or the default branch name. */
+  queueOrMain: boolean | string = false,
 ) {
+  const queue = typeof queueOrMain === 'boolean' ? queueOrMain : false;
+  const main = typeof queueOrMain === 'string' ? queueOrMain : 'main';
   const own = mode === 'command' || mode === 'failing-command' || mode === 'cached-command';
   const world = await gateWorld(t, {
     ...(own ? { configText: await setUp(t, commandProject()) } : {}),
@@ -163,34 +166,48 @@ export async function setup(
     draft: false,
     head,
     base,
-    ref: 'main',
+    ref: main,
   };
+  // What GitHub reports as the default branch of the repository; a test may switch it.
+  // When `tip` is set separately from `row.base`, the fixture reproduces GitHub leaving a PR's
+  // `.base.sha` / `baseRefOid` at an older commit after the default branch moved.
+  const remote: { main: string; tip?: string } = { main };
   let lastMerge = '';
+  let advanced = false;
   let hook: (() => void) | undefined;
+  let landingHook: (() => void) | undefined;
   const service = platform({
     read: () => {
       hook?.();
+      const tip = remote.tip ?? row.base;
       return ok(
         pullAnswer(
           {
             headRefOid: row.head,
-            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : row.base } },
+            baseRefName: row.ref,
+            baseRefOid: row.base,
+            baseRef: { target: { oid: mode === 'moved' ? 'd'.repeat(40) : tip } },
           },
-          queue ? {} : { mergeQueue: null },
+          { ...(queue ? {} : { mergeQueue: null }), defaultBranchRef: { name: remote.main } },
         ),
       );
     },
     ...(queue && { enqueue: () => ok(enqueueAnswer()) }),
-    landing: (n) => {
-      const after = n % 2 === 0;
-      const result = landingAnswer(row.base, row.head, after);
-      if (row.base !== base) {
-        const tree = git(work, ['merge-tree', '--write-tree', row.base, row.head]);
+    landing: () => {
+      landingHook?.();
+      const after = advanced;
+      if (after) advanced = false;
+      const tip = remote.tip ?? row.base;
+      const result = landingAnswer(tip, row.head, after, row.ref);
+      result.data.repository.defaultBranchRef.name = remote.main;
+      result.data.repository.pullRequest.baseRefOid = row.base;
+      if (tip !== base && git(work, ['merge-base', tip, row.head]) !== tip) {
+        const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);
         const oid = git(work, [
           'commit-tree',
           tree,
           '-p',
-          row.base,
+          tip,
           '-p',
           row.head,
           '-m',
@@ -206,14 +223,18 @@ export async function setup(
             potentialMergeCommit: {
               oid,
               tree: { oid: tree },
-              parents: { totalCount: 2, nodes: [{ oid: row.base }, { oid: row.head }] },
+              parents: { totalCount: 2, nodes: [{ oid: tip }, { oid: row.head }] },
             },
           });
         }
       }
       return ok(JSON.stringify(result));
     },
-    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    advance: () => {
+      advanced = true;
+      return ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } }));
+    },
+    defaultBranch: () => ok(defaultBranchAnswer(remote.main, remote.tip ?? row.base)),
   });
   let listings = 0;
   // The counted step writes two reports, as Vitest's does. The Node stack answers only for the
@@ -233,89 +254,115 @@ export async function setup(
       .replaceAll(built.id, counted);
     return { ...result, stdout };
   };
-  const hostFor = (rows: unknown): Host => ({
-    ...world.host,
-    execution: (slot) => {
-      if (mode === 'counted' && basename(slot) === 'listing') {
-        const execute = world.host.execution(slot);
-        return async (request) => {
-          listings++;
-          return execute(request);
-        };
-      }
-      if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
-      return async (request) => {
-        const { operation, input } = JSON.parse(request.input);
-        if (operation === 'inventory' || operation === 'evidence') return nodeStack(request);
-        const result = await adapter(request);
-        // The fixture has a trusted adapter that knows this one file cannot
-        // affect tests. Real Node and Python stacks conservatively select all.
-        // The Node runner has no listing. Give the counted fixture a real
-        // listing command so a premature inventory lookup is observable.
-        if (operation === 'steps') {
-          const reply = JSON.parse(result.stdout);
-          assert.equal(reply.outcome, 'answered');
-          for (const entry of reply.output.steps) {
-            const junit = entry.report.path;
-            const json = junit.replace(/\.xml$/, '.results.json');
-            const args = ['runner.mjs', '--outputFile.junit=' + junit, '--outputFile.json=' + json];
-            built = { ...entry.step, id: stepIdentity(entry.step) };
-            entry.step = {
-              ...entry.step,
-              runner: 'vitest',
-              outputs: [json, junit].sort(),
-              command: { ...entry.step.command, args },
-            };
-            counted = stepIdentity(entry.step);
-            entry.listing = {
-              tool: 'node',
-              cwd: '.',
-              stdout: true,
-              report: entry.report.path.replace(/\.xml$/, '.list.json'),
-              args: ['list.mjs'],
-            };
-          }
-          return { ...result, stdout: JSON.stringify(reply) };
-        }
-        if (
-          operation === 'affected' &&
-          input.changed.length === 1 &&
-          input.changed[0] === 'docs/other.md'
-        ) {
-          const reply = JSON.parse(result.stdout);
-          assert.equal(reply.outcome, 'answered');
-          return {
-            ...result,
-            stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+  const hostFor = (rows: unknown, closedRows: unknown = [], onClosed?: () => void): Host => {
+    let openEmpty = false;
+    return {
+      ...world.host,
+      execution: (slot) => {
+        if (mode === 'counted' && basename(slot) === 'listing') {
+          const execute = world.host.execution(slot);
+          return async (request) => {
+            listings++;
+            return execute(request);
           };
         }
-        return result;
-      };
-    },
-    github: () => ({
-      run: async (args, input, limit) => {
-        if (args[0] === 'api' && args[1] === '--hostname') {
-          assert.equal(args[2], 'github.com');
-          assert.equal(
-            args[3],
-            'repos/' + NAME + '/pulls?state=open&per_page=2&head=example-org%3Afeature%2Ffirst',
-          );
-          return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
-        }
-        return service.runner.run(args, input, limit);
+        if (mode !== 'counted' || basename(slot) !== 'adapter') return world.host.execution(slot);
+        return async (request) => {
+          const { operation, input } = JSON.parse(request.input);
+          if (operation === 'inventory' || operation === 'evidence') return nodeStack(request);
+          const result = await adapter(request);
+          // The fixture has a trusted adapter that knows this one file cannot
+          // affect tests. Real Node and Python stacks conservatively select all.
+          // The Node runner has no listing. Give the counted fixture a real
+          // listing command so a premature inventory lookup is observable.
+          if (operation === 'steps') {
+            const reply = JSON.parse(result.stdout);
+            assert.equal(reply.outcome, 'answered');
+            for (const entry of reply.output.steps) {
+              const junit = entry.report.path;
+              const json = junit.replace(/\.xml$/, '.results.json');
+              const args = [
+                'runner.mjs',
+                '--outputFile.junit=' + junit,
+                '--outputFile.json=' + json,
+              ];
+              built = { ...entry.step, id: stepIdentity(entry.step) };
+              entry.step = {
+                ...entry.step,
+                runner: 'vitest',
+                outputs: [json, junit].sort(),
+                command: { ...entry.step.command, args },
+              };
+              counted = stepIdentity(entry.step);
+              entry.listing = {
+                tool: 'node',
+                cwd: '.',
+                stdout: true,
+                report: entry.report.path.replace(/\.xml$/, '.list.json'),
+                args: ['list.mjs'],
+              };
+            }
+            return { ...result, stdout: JSON.stringify(reply) };
+          }
+          if (
+            operation === 'affected' &&
+            input.changed.length === 1 &&
+            input.changed[0] === 'docs/other.md'
+          ) {
+            const reply = JSON.parse(result.stdout);
+            assert.equal(reply.outcome, 'answered');
+            return {
+              ...result,
+              stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+            };
+          }
+          return result;
+        };
       },
-    }),
-  });
+      github: () => ({
+        run: async (args, input, limit) => {
+          if (args[0] === 'api' && args[1] === '--hostname') {
+            assert.equal(args[2], 'github.com');
+            if (
+              args[3] ===
+              'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'
+            ) {
+              openEmpty = Array.isArray(rows) && rows.length === 0;
+              return { exit: 0, stdout: Buffer.from(JSON.stringify(rows)) };
+            }
+            if (
+              args[3] ===
+              'repos/' + NAME + '/pulls?state=closed&per_page=10&head=example-org%3Afeature%2Ffirst'
+            ) {
+              assert.equal(
+                openEmpty,
+                true,
+                'closed pull requests may be queried only after an empty open-PR lookup',
+              );
+              onClosed?.();
+              return { exit: 0, stdout: Buffer.from(JSON.stringify(closedRows)) };
+            }
+            assert.fail('unexpected GitHub API call: ' + args[3]);
+          }
+          return service.runner.run(args, input, limit);
+        },
+      }),
+    };
+  };
   const target = await project(world.host, work, gitPath());
   return {
     world,
     service,
     target,
     row,
+    remote,
     hostFor,
     listings: () => listings,
-    onRead(fn: () => void) {
+    onRead(fn?: () => void) {
       hook = fn;
+    },
+    onLanding(fn?: () => void) {
+      landingHook = fn;
     },
   };
 }

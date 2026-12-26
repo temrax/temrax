@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import {
   readPrivateJournalEntry,
@@ -57,7 +57,7 @@ test('observe binds the local account, shares only measurements and leaves singl
     runs,
   ];
   const output = () => JSON.parse(world.lines.at(-1)!);
-  const report = () => readTeamReport(readFileSync(join(store, output().teamReportJson), 'utf8'));
+  const report = () => readTeamReport(readFileSync(output().teamReportJson, 'utf8'));
   const prefix = 'refs/temrax/observation/operational/';
   git(repository, null, 'config', 'temrax.account', 'First');
   assert.equal(await run(args, world.host), EXIT.passed, world.lines.at(-1));
@@ -88,11 +88,18 @@ test('observe binds the local account, shares only measurements and leaves singl
   assert.deepEqual(snapshot(), before);
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), fact);
   assert.equal(await run(args, world.host), EXIT.passed);
+  for (const field of ['report', 'reportJson', 'teamReport', 'teamReportJson'] as const) {
+    assert.ok(isAbsolute(output()[field]), `${field}: ${output()[field]}`);
+    assert.ok(existsSync(output()[field]), `${field}: ${output()[field]}`);
+    const content = readFileSync(output()[field], 'utf8');
+    if (field.endsWith('Json')) assert.equal(typeof JSON.parse(content), 'object');
+    else assert.match(content, /^# /u);
+  }
   const companion = report();
   assert.equal(companion.people.length, 1);
   assert.equal(companion.people[0]!.account, 'First');
   assert.equal(companion.team.deliveries, 1);
-  const local = JSON.parse(readFileSync(join(store, output().reportJson), 'utf8'));
+  const local = JSON.parse(readFileSync(output().reportJson, 'utf8'));
   assert.deepEqual(companion.team.perDelivery, local.figures.costPerCheckedDelivery.perDelivery);
   assert.ok(companion.team.total?.maxUsd);
   const journal = (ref: string) => git(repository, null, 'show', prefix + ref + ':entries.jsonl');
