@@ -732,18 +732,29 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   ]);
 
   // 7. Non-GitHub origin (must not echo URL, credentials, or host path)
+  const originCreds = ['origin-user', 'origin-pass'];
+  const originAuth = originCreds.join(':');
   git(world.work, [
     'remote',
     'set-url',
     'origin',
-    'https://secret-user:secret-pass@gitlab.example.com/org/repo.git',
+    `https://${originAuth}@gitlab.example.com/org/repo.git`,
   ]);
+  const originLinesStart = world.world.lines.length;
+  const originStdoutStart = world.world.output.stdout.length;
+  const originStderrStart = world.world.output.stderr.length;
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
     assert.match(msg, /not a GitHub repository.*temrax verify run/u);
-    assert.doesNotMatch(msg, /gitlab\.example\.com|secret-user|secret-pass/u);
-    assert.equal(msg.includes(world.work), false);
+    const serialized = JSON.stringify([
+      msg,
+      world.world.lines.slice(originLinesStart),
+      world.world.output.stdout.slice(originStdoutStart),
+      world.world.output.stderr.slice(originStderrStart),
+    ]);
+    assert.doesNotMatch(serialized, /gitlab\.example\.com|origin-user|origin-pass/u);
+    assert.equal(serialized.includes(world.work), false);
     return true;
   });
 

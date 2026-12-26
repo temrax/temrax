@@ -54,53 +54,53 @@ test('row I4: a rate-limited confirmation read is the last one, with no pause af
   assert.deepEqual(waits, []);
 });
 
-test('row DB-1: real Git ref oracle moves only refs/heads/develop and leaves refs/heads/main at base', async (t) => {
-  const { local, git, commit, base } = records(t);
-  const middle = commit({ 'a.txt': 'middle' }, [base]);
-  const head = commit({ 'a.txt': 'new' }, [middle]);
-  const tree = git(['rev-parse', head + '^{tree}']);
-  const mainRef = 'refs/heads/main';
-  const developRef = 'refs/heads/develop';
-  git(['update-ref', mainRef, base]);
-  git(['update-ref', developRef, base]);
-  const tipOf = (ref: string) => git(['rev-parse', ref]);
+test('row DB-1: real Git ref oracle moves only refs/heads/<default> (develop and release/1.0) and leaves refs/heads/main at base', async (t) => {
+  for (const branch of ['develop', 'release/1.0'] as const) {
+    const { local, git, commit, base } = records(t);
+    const middle = commit({ 'a.txt': 'middle' }, [base]);
+    const head = commit({ 'a.txt': 'new' }, [middle]);
+    const tree = git(['rev-parse', head + '^{tree}']);
+    const mainRef = 'refs/heads/main';
+    const targetRef = `refs/heads/${branch}`;
+    git(['update-ref', mainRef, base]);
+    git(['update-ref', targetRef, base]);
+    const tipOf = (ref: string) => git(['rev-parse', ref]);
 
-  const github = platform({
-    read: () => assert.fail('unexpected queue read'),
-    landing: () => {
-      const tip = tipOf(developRef);
-      const answer = landingAnswer(base, head, tip === head, 'develop');
-      answer.data.repository.defaultBranchRef.target.oid = tip;
-      return ok(JSON.stringify(answer));
-    },
-    advance: ({ repository, ref, base: before, head: after, query }) => {
-      assert.equal(repository, 'R_example');
-      assert.equal(ref, developRef);
-      assert.equal(before, base);
-      assert.equal(after, head);
-      assert.equal(query, ADVANCE_MUTATION);
-      assert.match(query!, /force: false/u);
-      git(['update-ref', ref!, after!, before!]);
-      return ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
-    },
-  });
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      landing: () => {
+        const tip = tipOf(targetRef);
+        const answer = landingAnswer(base, head, tip === head, branch);
+        answer.data.repository.defaultBranchRef.target.oid = tip;
+        return ok(JSON.stringify(answer));
+      },
+      advance: ({ repository, ref, base: before, head: after, query }) => {
+        assert.equal(repository, 'R_example');
+        assert.equal(ref, targetRef);
+        assert.equal(before, base);
+        assert.equal(after, head);
+        assert.equal(query, ADVANCE_MUTATION);
+        assert.match(query!, /force: false/u);
+        git(['update-ref', ref!, after!, before!]);
+        return ok('{"data":{"updateRefs":{"clientMutationId":null}}}');
+      },
+    });
 
-  const result = await adapter(github.runner, local, undefined, { target: 'develop' }).fastForward!(
-    {
+    const result = await adapter(github.runner, local, undefined, { target: branch }).fastForward!({
       id: 7,
       base,
       head,
       tree,
-    },
-  );
-  assert.deepEqual(result, {
-    outcome: 'merged',
-    pull: { version: 1, id: 7, state: 'merged', base, head },
-  });
-  assert.equal(tipOf(developRef), head);
-  assert.equal(tipOf(mainRef), base, 'refs/heads/main must remain untouched');
-  assert.equal(github.advances().length, 1);
-  assert.equal(github.enqueues().length, 0);
+    });
+    assert.deepEqual(result, {
+      outcome: 'merged',
+      pull: { version: 1, id: 7, state: 'merged', base, head },
+    });
+    assert.equal(tipOf(targetRef), head, `${targetRef} must advance`);
+    assert.equal(tipOf(mainRef), base, `refs/heads/main must remain untouched for ${branch}`);
+    assert.equal(github.advances().length, 1);
+    assert.equal(github.enqueues().length, 0);
+  }
 });
 
 for (const diverged of [false, true]) {

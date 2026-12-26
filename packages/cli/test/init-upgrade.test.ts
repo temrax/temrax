@@ -247,30 +247,34 @@ test('Finding 4: temrax init renews untouched previous SHIP skill files (LF and 
     assert.deepEqual(second.answer.changed, [], `${label}: repeat init must change nothing`);
   }
 
-  // An edited SHIP skill file (even one word changed) must still be refused with init_conflict
-  // and remain byte-for-byte untouched.
+  // An edited SHIP skill file (even a single byte changed) must still be refused with
+  // init_conflict and remain byte-for-byte untouched.
   for (const editedPath of shipPaths) {
-    const editedContent = oldShipFiles[editedPath]! + '\nCustom team note.\n';
-    const repo = makeProject(t, {
-      ...NODE_BASE,
-      ...oldShipFiles,
-      [editedPath]: editedContent,
-    });
-    const refused = await repo.init();
-    assert.deepEqual(
-      [refused.exit, refused.answer.refusal],
-      [EXIT.refused, 'init_conflict'],
-      `${editedPath} edit must refuse`,
-    );
-    assert.match(
-      String(refused.answer.message),
-      new RegExp(editedPath.replaceAll('.', '\\.'), 'u'),
-    );
-    assert.equal(
-      readFileSync(join(repo.folder, editedPath), 'utf8'),
-      editedContent,
-      `${editedPath} must stay untouched on refusal`,
-    );
+    for (const editedContent of [
+      oldShipFiles[editedPath]! + ' ',
+      oldShipFiles[editedPath]! + '\nCustom team note.\n',
+    ]) {
+      const repo = makeProject(t, {
+        ...NODE_BASE,
+        ...oldShipFiles,
+        [editedPath]: editedContent,
+      });
+      const refused = await repo.init();
+      assert.deepEqual(
+        [refused.exit, refused.answer.refusal],
+        [EXIT.refused, 'init_conflict'],
+        `${editedPath} edit must refuse`,
+      );
+      assert.match(
+        String(refused.answer.message),
+        new RegExp(editedPath.replaceAll('.', '\\.'), 'u'),
+      );
+      assert.equal(
+        readFileSync(join(repo.folder, editedPath), 'utf8'),
+        editedContent,
+        `${editedPath} must stay untouched on refusal`,
+      );
+    }
   }
 });
 
@@ -280,15 +284,20 @@ test('Class guard: temrax init upgrades untouched files from every published rel
   );
 
   // When Git release tags are present locally, verify each pinned fixture matches its tag exactly
-  // and also exercise any newer published tags present in the repository.
+  // and also exercise any newer published tags present in the repository; report as skipped when
+  // no published v* tags exist in this clone (F7 / E5).
   const localTags = (tryGitInRepo(['tag', '--list', 'v*', '--sort=v:refname']) ?? '')
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter((tag) => PUBLISHED_TAG.test(tag));
 
-  if (localTags.length > 0) {
-    const scratch = mkdtempSync(join(makeHost(t).root, 'tag-imports-'));
-    t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  await t.test('local release tags match pinned fixtures', async (sub) => {
+    if (localTags.length === 0) {
+      sub.skip('no published v* Git tags present in this clone');
+      return;
+    }
+    const scratch = mkdtempSync(join(makeHost(sub).root, 'tag-imports-'));
+    sub.after(() => rmSync(scratch, { recursive: true, force: true }));
     for (const tag of localTags) {
       const tagged = await readTaggedSetupFiles(tag, scratch);
       const pinned = releases.get(tag);
@@ -298,9 +307,7 @@ test('Class guard: temrax init upgrades untouched files from every published rel
         releases.set(tag, tagged);
       }
     }
-  } else {
-    t.diagnostic('local release tag cross-check skipped: no published v* Git tags present');
-  }
+  });
 
   for (const [version, release] of releases) {
     const files: Record<string, string> = {

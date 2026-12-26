@@ -961,6 +961,19 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
     [
       {
         number: 4,
+        state: 'open',
+        merged: '2026-12-22T22:00:00Z',
+        branch: row.branch,
+        source: NAME,
+        target: NAME,
+        head: target.head,
+        ref: 'develop',
+        commit: COMMIT_B,
+      },
+    ],
+    [
+      {
+        number: 4,
         state: 'closed',
         merged: '2026-12-22T22:00:00Z',
         branch: row.branch,
@@ -1038,6 +1051,84 @@ test('T25, T26 & T27: pull_refused distinguishes every cause, guards closed PRs,
       stream.includes(badBranchMarker),
       false,
       'invalid branch leaked into output stream',
+    );
+  }
+
+  // LK-1: closed-PR row with title + invalid branch, and proxy HTTP 407 with synthetic user/pass
+  // URL, must leak none of their markers into refusal message, stdout lines, or terminal output.
+  const closedShown: string[] = [];
+  const closedStart = world.world.lines.length;
+  const closedHost: Host = {
+    ...hostFor(
+      [],
+      [
+        {
+          number: 12,
+          state: 'closed',
+          merged: '2026-12-22T22:00:00Z',
+          branch: row.branch,
+          source: NAME,
+          target: NAME,
+          head: target.head,
+          ref: badBranchMarker,
+          commit: COMMIT_B,
+          title: titleMarker,
+        },
+      ],
+    ),
+    terminal: () => ({
+      show: (text: string) => closedShown.push(text),
+      ask: async () => '',
+    }),
+  };
+  await assert.rejects(deliverProject(closedHost, target), (err: unknown) => {
+    assert.ok(err instanceof Error && 'code' in err && err.code === 'pull_refused');
+    assert.equal(err.message.includes(titleMarker), false, 'closed PR title leaked');
+    assert.equal(err.message.includes(badBranchMarker), false, 'closed invalid branch leaked');
+    return true;
+  });
+  for (const stream of [world.world.lines.slice(closedStart).join('\n'), closedShown.join('\n')]) {
+    assert.equal(stream.includes(titleMarker), false, 'closed PR title leaked into stream');
+    assert.equal(
+      stream.includes(badBranchMarker),
+      false,
+      'closed invalid branch leaked into stream',
+    );
+  }
+
+  const proxyShown: string[] = [];
+  const proxyStart = world.world.lines.length;
+  const proxyCreds = ['proxy-user-lk1', 'proxy-pass-lk1'];
+  const proxyAuth = proxyCreds.join(':');
+  const proxyUrl = `http://${proxyAuth}@proxy.example.invalid:8080`;
+  const proxyHost: Host = {
+    ...hostFor([]),
+    github: () => ({
+      run: async () => ({
+        exit: 1,
+        stdout: Buffer.from(`Proxy Authentication Required via ${proxyUrl}`),
+        failure: 'proxy_auth' as const,
+      }),
+    }),
+    terminal: () => ({
+      show: (text: string) => proxyShown.push(text),
+      ask: async () => '',
+    }),
+  };
+  await assert.rejects(deliverProject(proxyHost, target), (err: unknown) => {
+    assert.ok(err instanceof Error && 'code' in err && err.code === 'github_unavailable');
+    assert.match(err.message, /HTTP 407/u);
+    for (const marker of [...proxyCreds, 'proxy.example.invalid']) {
+      assert.equal(err.message.includes(marker), false, `proxy marker ${marker} leaked`);
+    }
+    return true;
+  });
+  const proxySerialized = JSON.stringify([world.world.lines.slice(proxyStart), proxyShown]);
+  for (const marker of [...proxyCreds, 'proxy.example.invalid']) {
+    assert.equal(
+      proxySerialized.includes(marker),
+      false,
+      `proxy marker ${marker} leaked to stream`,
     );
   }
 });

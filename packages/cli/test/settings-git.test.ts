@@ -110,6 +110,22 @@ test('the sentence for a missing Git holds for a command without the option', ()
 
 // Without administrator rights Git for Windows installs into the account, and so does Scoop.
 test('Windows finds a Git in the account after the usual places', () => {
+  const allNine = files();
+  assert.throws(
+    () => gitExecutable(windows, none, allNine.exists, account),
+    (error: unknown) => error instanceof CliRefusal && error.code === 'missing_option',
+  );
+  assert.deepEqual(allNine.asked, [
+    REAL,
+    EARLIER,
+    LAUNCHER,
+    'X:\\people\\dev\\AppData\\Local\\Programs\\Git\\ucrt64\\bin\\git.exe',
+    'X:\\people\\dev\\AppData\\Local\\Programs\\Git\\mingw64\\bin\\git.exe',
+    OWN_INSTALL,
+    'X:\\people\\dev\\scoop\\apps\\git\\current\\ucrt64\\bin\\git.exe',
+    SCOOP_REAL,
+    'X:\\people\\dev\\scoop\\apps\\git\\current\\cmd\\git.exe',
+  ]);
   const own = files(OWN_INSTALL);
   assert.equal(gitExecutable(windows, none, own.exists, account), OWN_INSTALL);
   assert.deepEqual(own.asked.slice(0, 3), [REAL, EARLIER, LAUNCHER]);
@@ -136,9 +152,15 @@ test('an account folder that is no path on a drive gives no place, and Linux/mac
     assert.deepEqual(check.asked, [REAL, EARLIER, LAUNCHER]);
   }
   for (const platform of [linux, darwin] as const) {
+    let accountCalls = 0;
+    const countedAccount = () => {
+      accountCalls++;
+      return 'X:\\people\\dev';
+    };
     const nonWin = files(OWN_INSTALL);
-    assert.throws(() => gitExecutable(platform, none, nonWin.exists, account));
+    assert.throws(() => gitExecutable(platform, none, nonWin.exists, countedAccount));
     assert.deepEqual(nonWin.asked, [LINUX]);
+    assert.equal(accountCalls, 0, `${platform.platform} must never read account folder`);
     assert.doesNotMatch(gitNotFound(platform.platform), /account/u);
   }
   assert.match(gitNotFound('win32'), /Git for Windows or Scoop in your account/u);

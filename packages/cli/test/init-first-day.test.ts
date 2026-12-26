@@ -294,18 +294,10 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
     assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
   });
 
-  // READING-602 Should 2: existing 1.0.0 standard node config stays untouched and prints one note when preset now emits commands.
-  const legacy = repository(t);
-  writeFileSync(
-    legacy.path('package.json'),
-    JSON.stringify({
-      scripts: { test: 'vitest run --reporter=verbose' },
-      devDependencies: { vitest: '4.0.0' },
-    }),
-  );
-  writeFileSync(legacy.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
-  writeFileSync(
-    legacy.path('temrax.config.json'),
+  // READING-602 Should 2 / FD-6: existing 1.0.0 standard node config stays untouched and prints
+  // exactly one upgrade note only when the preset now emits explicit test commands and no
+  // suite-coverage note applies.
+  const legacyConfig =
     JSON.stringify(
       {
         schemaVersion: 7,
@@ -315,13 +307,82 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
       },
       null,
       2,
-    ) + '\n',
+    ) + '\n';
+  const upgradeNotePattern =
+    /kept your existing temrax\.config\.json.*delete temrax\.config\.json and run temrax init again/u;
+
+  const legacy = repository(t);
+  writeFileSync(
+    legacy.path('package.json'),
+    JSON.stringify({
+      scripts: { test: 'vitest run --reporter=verbose' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
   );
+  writeFileSync(legacy.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  writeFileSync(legacy.path('temrax.config.json'), legacyConfig);
   legacy.commit('Legacy 1.0.0 node config on Vitest with extra flag');
   assert.equal(await legacy.init(), EXIT.passed, JSON.stringify(legacy.answer()));
-  assert.match(
-    legacy.shown.join('\n'),
-    /kept your existing temrax\.config\.json.*delete temrax\.config\.json and run temrax init again/u,
+  assert.equal(legacy.read('temrax.config.json'), legacyConfig);
+  assert.equal(
+    legacy.shown.filter((line) => upgradeNotePattern.test(line)).length,
+    1,
+    JSON.stringify(legacy.shown),
+  );
+
+  // FD-6 negative 1: plain built-in Node project (preset emits no explicit commands) -> 0 upgrade notes.
+  const unchangedPreset = repository(t);
+  writeFileSync(
+    unchangedPreset.path('package.json'),
+    JSON.stringify({ scripts: { test: 'node --test' } }),
+  );
+  mkdirSync(unchangedPreset.path('test'), { recursive: true });
+  writeFileSync(
+    unchangedPreset.path('test/a.test.mjs'),
+    "import test from 'node:test';\ntest('ok', () => {});\n",
+  );
+  writeFileSync(unchangedPreset.path('temrax.config.json'), legacyConfig);
+  unchangedPreset.commit('Legacy 1.0.0 plain node --test config');
+  assert.equal(await unchangedPreset.init(), EXIT.passed, JSON.stringify(unchangedPreset.answer()));
+  assert.equal(unchangedPreset.read('temrax.config.json'), legacyConfig);
+  assert.equal(
+    unchangedPreset.shown.filter((line) => upgradeNotePattern.test(line)).length,
+    0,
+    JSON.stringify(unchangedPreset.shown),
+  );
+
+  // FD-6 negative 2: suite-coverage note applies (nested package suite beside root Vitest) -> 0 upgrade notes.
+  const coverageWins = repository(t);
+  writeFileSync(
+    coverageWins.path('package.json'),
+    JSON.stringify({
+      workspaces: ['sub'],
+      scripts: { test: 'vitest run --reporter=verbose' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  );
+  writeFileSync(coverageWins.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
+  mkdirSync(coverageWins.path('sub'), { recursive: true });
+  writeFileSync(
+    coverageWins.path('sub/package.json'),
+    JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+  );
+  writeFileSync(
+    coverageWins.path('sub/a.test.ts'),
+    "import { test } from 'vitest';\ntest('ok', () => {});\n",
+  );
+  writeFileSync(coverageWins.path('temrax.config.json'), legacyConfig);
+  coverageWins.commit('Legacy 1.0.0 JS config with nested package suite');
+  assert.equal(await coverageWins.init(), EXIT.passed, JSON.stringify(coverageWins.answer()));
+  assert.equal(coverageWins.read('temrax.config.json'), legacyConfig);
+  assert.match(coverageWins.shown.join('\n'), /No matching test command in the existing setup/u);
+  assert.equal(
+    coverageWins.shown.filter((line) => upgradeNotePattern.test(line)).length,
+    0,
+    JSON.stringify(coverageWins.shown),
   );
 });
 

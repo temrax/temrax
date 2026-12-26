@@ -540,8 +540,13 @@ test('T13: plain temrax gate merges a PR to develop and refuses a PR to main wit
     hostWith(world, () => wrongGithub.runner),
   );
   assert.equal(wrongExit, EXIT.jobBlocked, JSON.stringify(world.last()));
+  assert.match(world.last().green ?? '', /^[0-9a-f]{64}$/u, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'merge_refused', JSON.stringify(world.last()));
+  assert.equal(world.last().decision?.decision, 'merge', JSON.stringify(world.last()));
+  assert.match(world.last().decision?.digest ?? '', /^[0-9a-f]{64}$/u);
   assert.equal(world.last().merge.refused, 'wrong_target');
   assert.equal(wrongGithub.advances().length, 0);
+  assert.equal(wrongGithub.enqueues().length, 0);
 
   // Twin: PR targeting default branch `develop` merges into `refs/heads/develop`.
   const okGithub = platform({

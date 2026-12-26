@@ -58,6 +58,19 @@ test('a Git in the account is found after the usual places, on Windows alone', (
     ],
   );
   const [usual] = usualGitPlaces('win32');
+  const allAsked: string[] = [];
+  assert.equal(
+    installedGit(
+      'win32',
+      (place) => {
+        allAsked.push(place);
+        return false;
+      },
+      account,
+    ),
+    null,
+  );
+  assert.deepEqual(allAsked, [...usualGitPlaces('win32'), ...places]);
   const own = places[2]!;
   assert.equal(
     installedGit('win32', (place) => place === own, account),
@@ -80,8 +93,19 @@ test('a Git in the account is found after the usual places, on Windows alone', (
       accountGitPlaces('win32', () => folder),
       [],
     );
-  for (const platform of ['linux', 'darwin'] as const)
-    assert.deepEqual(accountGitPlaces(platform, account), []);
+  for (const platform of ['linux', 'darwin'] as const) {
+    let accountCalls = 0;
+    const countedAccount = () => {
+      accountCalls++;
+      return 'X:\\people\\dev';
+    };
+    assert.deepEqual(accountGitPlaces(platform, countedAccount), []);
+    assert.equal(
+      installedGit(platform, () => false, countedAccount),
+      null,
+    );
+    assert.equal(accountCalls, 0, `${platform} must never read account folder`);
+  }
 });
 
 test('CH-2: default accountFolder uses userInfo().homedir and ignores poisoned USERPROFILE/HOME', (t) => {

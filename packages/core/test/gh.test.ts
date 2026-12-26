@@ -535,6 +535,24 @@ test('QA Row I2: exact retry time table from 10:00:00 UTC', () => {
       headers: 'HTTP/2 429',
       expected: { failure: 'rate_limit' },
     },
+    {
+      label: 'RL-1/RL-2 mixed-case 12:00:00 + 60s -> 12:01',
+      now: Date.parse('2026-12-25T12:00:00Z'),
+      headers: 'HTTP/2 429\r\nReTrY-AfTeR: 60',
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T12:01:00Z' },
+    },
+    {
+      label: 'RL-2 12:00:00 + 61s -> 12:02',
+      now: Date.parse('2026-12-25T12:00:00Z'),
+      headers: 'HTTP/2 429\r\nRETRY-AFTER: 61',
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T12:02:00Z' },
+    },
+    {
+      label: 'RL-1/RL-2 mixed-case exhausted reset 12:03:30 + Retry-After 30s -> 12:04',
+      now: Date.parse('2026-12-25T12:00:00Z'),
+      headers: `HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: ${epoch('2026-12-25T12:03:30Z')}\r\nRetry-After: 30`,
+      expected: { failure: 'rate_limit', retryAfter: '2026-12-25T12:04:00Z' },
+    },
   ];
   for (const row of rows) {
     assert.deepEqual(

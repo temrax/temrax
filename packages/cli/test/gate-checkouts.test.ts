@@ -94,6 +94,8 @@ test('where no note proves anything the day decides, to the minute', (t) => {
   checkout(parent, 'merge-young1', DEAD_AFTER_MS - MINUTE);
   checkout(parent, 'merge-old002', DEAD_AFTER_MS + MINUTE, 'no record');
   checkout(parent, 'merge-young2', DEAD_AFTER_MS - MINUTE, JSON.stringify({ pid: 'x' }));
+  // Valid ended PID with missing `created` field alone proves nothing -> age decides (LC-3).
+  checkout(parent, 'merge-young5', DEAD_AFTER_MS - MINUTE, JSON.stringify({ pid: ENDED.pid }));
   checkout(
     parent,
     'merge-young3',
@@ -134,6 +136,8 @@ test('where no note proves anything the day decides, to the minute', (t) => {
     'merge-young3.maker',
     'merge-young4',
     'merge-young4.maker',
+    'merge-young5',
+    'merge-young5.maker',
   ]);
 });
 

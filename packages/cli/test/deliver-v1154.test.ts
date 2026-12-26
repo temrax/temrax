@@ -759,6 +759,9 @@ test('V1.192 company: init and deliver name proxy HTTP 407 and SSO 403 truthfull
       ['init checkDefaultBranch', () => checkDefaultBranch(stubHost, target)],
       ['deliver checkoutPull', () => checkoutPull(stubHost, target, 'deliver')],
     ] as const) {
+      const linesStart = world.world.lines.length;
+      const stdoutStart = world.world.output.stdout.length;
+      const stderrStart = world.world.output.stderr.length;
       await assert.rejects(call, (error: unknown) => {
         assert.ok(error instanceof CliRefusal, `${row.label} (${stage})`);
         assert.equal(error.code, 'github_unavailable', `${row.label} (${stage})`);
@@ -768,8 +771,14 @@ test('V1.192 company: init and deliver name proxy HTTP 407 and SSO 403 truthfull
         for (const pattern of row.mustNotMatch) {
           assert.doesNotMatch(error.message, pattern, `${row.label} (${stage}): ${error.message}`);
         }
+        const serialized = JSON.stringify([
+          error.message,
+          world.world.lines.slice(linesStart),
+          world.world.output.stdout.slice(stdoutStart),
+          world.world.output.stderr.slice(stderrStart),
+        ]);
         for (const canary of canaries) {
-          assert.equal(error.message.includes(canary), false, `leaked ${canary}`);
+          assert.equal(serialized.includes(canary), false, `leaked ${canary}`);
         }
         return true;
       });
