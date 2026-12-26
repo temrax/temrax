@@ -2,8 +2,8 @@
 // The gate, verification, the observer, the router and the local adapter all read the parents that the
 // commits themselves name, so they judge and form the same merge. Repositories are invented.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -49,20 +49,15 @@ test('every part of Temrax reads the parents that the commits name, whatever a g
     },
   );
   const ofWorker = () => {
-    try {
-      const args = ['merge-base', '--is-ancestor', base, head];
-      execFileSync(gitPath(), args, { cwd: repository, env: environment, stdio: 'pipe' });
-      return true;
-    } catch {
-      return false;
-    }
+    const args = ['merge-base', '--is-ancestor', base, head];
+    return spawnSync(gitPath(), args, { cwd: repository, env: environment }).status;
   };
   const answers = async () => {
     const folder = join(root, 'checkout');
     const merge = await mergeCommit(local, base, head);
     assert.ok('commit' in merge);
     await addCheckout(local, merge.commit, folder);
-    const price = execFileSync(gitPath(), ['-C', folder, 'show', 'HEAD:price.txt']).toString();
+    const price = readFileSync(join(folder, 'price.txt'), 'utf8');
     await removeCheckout(local, folder);
     return {
       gate: await mergeTree(local, base, head),
@@ -87,10 +82,7 @@ test('every part of Temrax reads the parents that the commits name, whatever a g
     [without.price, without.diverged, without.forward, without.observer],
     ['price 2\n', 'non_fast_forward', 'head', false],
   );
-  assert.deepEqual(
-    [without.journal, without.adapter, without.worker],
-    [`${head} ${fork}`, 1, false],
-  );
+  assert.deepEqual([without.journal, without.adapter, without.worker], [`${head} ${fork}`, 1, 1]);
 
   mkdirSync(join(repository, '.git', 'info'), { recursive: true });
   writeFileSync(join(repository, '.git', 'info', 'grafts'), `${head} ${base}\n`);

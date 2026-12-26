@@ -139,7 +139,8 @@ passes the same fields on, with the `stage` at which verification stopped:
   entries that are neither committed nor ignored by a `.gitignore` in the project. An ignore list of
   the user's own and `.git/info/exclude` do not count, because they are not part of the commit. When
   all entries are files that an operating system writes by itself, such as `.DS_Store`, it gives the
-  line for `.gitignore`. A folder without a file, such as one that a build tool left, is no entry.
+  line for `.gitignore`. A folder without a file, such as one that a build tool left, is no entry
+  down to 23 levels.
   A file or folder in the checkout that cannot be read is named as well. A step beside it cannot pass,
   and a red one stays red.
   A call of Git that failed is `git_failed`, and the kept result says `interrupted`, since its format has

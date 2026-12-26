@@ -776,7 +776,8 @@ export interface CommitIndex {
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
    * path as Git names it. With `folders`, a folder that holds nothing tracked is one entry ending in
    * `/`, unless a rule of the commit ignores every file and link in it (e.g. `__pycache__/*.pyc` under
-   * `*.py[cod]`). So a folder without any file is never listed: no commit can hold one.
+   * `*.py[cod]`). So a folder without any file is not listed either: no commit can hold one. One that
+   * nobody can look into, or that is deeper than Git can answer for, stays an entry.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
