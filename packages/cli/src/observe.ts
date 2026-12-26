@@ -592,9 +592,17 @@ async function observeSettings(
       throw new CliRefusal('repository_unreadable', 'Git could not resolve the selected main ref.');
     if (error instanceof ConfigRefusal) {
       const Refusal = error.code === 'source_unavailable' ? NotSetUp : CliRefusal;
+      const layer = error.layer ? ` (${error.layer})` : '';
+      const fromDir = options.value('--config-dir') !== undefined;
+      const guidance =
+        error.code !== 'unsupported_version'
+          ? ''
+          : fromDir
+            ? '. Upgrade Temrax to the version this configuration uses, or check the configuration in --config-dir.'
+            : '. Upgrade Temrax to the version this repository uses, or check temrax.config.json on the default branch.';
       throw new Refusal(
         'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+        `the configuration was refused: ${error.code}${layer}${guidance}`,
       );
     }
     throw error;
