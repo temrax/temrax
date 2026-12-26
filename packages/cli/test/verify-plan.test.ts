@@ -3,6 +3,7 @@
 // leaves its step without an inventory, whatever the adapter says of the missing report. A stub
 // adapter and stub executions; invented names and files in the test's own folder.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   readdirSync,
   readFileSync,
@@ -31,11 +32,31 @@ import {
   type PlannedChange,
   type Profile,
 } from '../src/verify-plan.ts';
+import { gitPath } from './support/world.ts';
 
 function folder(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-verify-plan-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
+}
+
+/** An empty folder of a repository with one commit. The repository begins above it, so nothing of Git lies in it. */
+function checkoutFolder(t: TestContext): string {
+  const root = folder(t);
+  const identity = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+  for (const args of [
+    ['init', '--quiet'],
+    [...identity, 'commit', '--quiet', '--allow-empty', '--no-verify', '--message=Start'],
+  ])
+    execFileSync(gitPath(), ['-C', root, ...args], {
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      },
+    });
+  mkdirSync(join(root, 'project'));
+  return join(root, 'project');
 }
 
 const foldsCase = process.platform === 'win32' || process.platform === 'darwin';
@@ -116,7 +137,8 @@ function planned(
   } as unknown as StackAdapter;
   const change = {
     reportRoot,
-    candidate: { repository: checkout, git: 'git' },
+    candidate: { repository: checkout, git: gitPath() },
+    head: 'HEAD',
     basePlan: { steps: [step('listed', tools.command), step('plain', tools.other)] },
     facts: new Map([
       ['listed', { listing: { ...listing, tool: tools.listing } }],
@@ -163,7 +185,7 @@ async function inventoryWith(
   result: ExecutionResult | null,
   tools: readonly string[] = ['example'],
 ) {
-  const checkout = folder(t);
+  const checkout = checkoutFolder(t);
   const root = folder(t);
   const { change, asked } = planned(checkout, root);
   const execution: Execution = async () => {
@@ -227,7 +249,7 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
 
 for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step'] as const) {
   test(`inventory starts only its own bound launcher: ${scenario}`, async (t) => {
-    const checkout = folder(t);
+    const checkout = checkoutFolder(t);
     const manifests: Record<string, string> = {};
     const install = (name: string, version: string, bin: string, file: string) => {
       const path = 'node_modules/' + name;
@@ -296,7 +318,7 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
 }
 
 test('a listing whose report path is a link or an alias does not run and has no inventory', async (t) => {
-  const checkout = folder(t);
+  const checkout = checkoutFolder(t);
   const root = folder(t);
   const { change } = planned(checkout, root);
   let starts = 0;
