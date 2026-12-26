@@ -1,6 +1,6 @@
 // Tests for the Dart and Flutter preset (`docs/technologies/dart.md`).
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -82,6 +82,18 @@ test('Dart package without *_test.dart returns no commands and no notRun', () =>
   );
 });
 
+test('init still asks for a test when the Dart package has none', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'repo');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, { 'pubspec.yaml': 'name: schemas\n', 'lib/schema.dart': 'class Schema {}' });
+  assert.equal(await run(['init', '--repository', folder], host), EXIT.refused);
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unknown');
+  assert.match(answer.message, /but no test\. Add a test/u);
+});
+
 test('standalone Flutter repository stops in init with notRun reason', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'repo');
@@ -96,6 +108,97 @@ test('standalone Flutter repository stops in init with notRun reason', async (t)
   const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
   assert.equal(answer.refusal, 'stack_unknown');
   assert.match(answer.message, /pubspec\.yaml.*junitreport.*FLUTTER_ROOT/u);
+  assert.match(answer.message, /tool\/test_junit\.dart.*docs\/technologies\/dart\.md/u);
+  assert.doesNotMatch(answer.message, /\.\.$/u);
+  assert.doesNotMatch(answer.message, /but no test|Add a test/u);
+  assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
+});
+
+test('native Flutter tests still need a host across Gradle layouts and without a Dart suite', () => {
+  const library = 'id("com.android.library")';
+  const native = {
+    'pubspec.yaml':
+      'flutter:\n  plugin:\n    platforms:\n      android:\n        pluginClass: Sample\n',
+    'example/android/settings.gradle.kts': 'include(":app")',
+    'android/src/test/kotlin/SampleTest.kt': 'class SampleTest {}',
+  };
+  const check = (build: string, settings: string, dart: boolean) =>
+    commands(
+      project({
+        ...native,
+        'android/build.gradle.kts': build,
+        'android/settings.gradle.kts': settings,
+        ...(dart ? { 'test/sample_test.dart': 'void main() {}' } : {}),
+      }),
+    );
+  const original = 'plugins {\n  ' + library + '\n}';
+  for (const [build, settings] of [
+    ['plugins {\n  ' + library + ' // local\n}', ''],
+    [original, '// pluginManagement is in the example app'],
+    [original, 'pluginManagement {}'],
+    [original, 'pluginManagement { repositories { google(); gradlePluginPortal() } }'],
+    [original, 'pluginManagement { plugins { id("org.jetbrains.kotlin.jvm") version "2.0.0" } }'],
+    [original, 'pluginManagement { plugins { ' + library + ' } }'],
+    [original, 'pluginManagement { plugins { ' + library + ' version "" } }'],
+    [original, 'if (false) { plugins { ' + library + ' version "9.0.0" } }'],
+    ['plugins { ' + library + ' }', ''],
+    [original, '/* pluginManagement { } */ rootProject.name = "pluginManagement"'],
+  ] as const)
+    assert.match(String(check(build, settings, true)), /example\/android.*junitreport/u);
+  const only = String(check(original, '', false));
+  assert.match(only, /example\/android/u);
+  assert.doesNotMatch(only, /junitreport/u);
+  assert.equal(
+    typeof check(
+      original,
+      'pluginManagement { plugins { ' + library + ' version "9.0.0" } }',
+      true,
+    ),
+    'object',
+  );
+  assert.equal(typeof check('plugins { ' + library + ' version("9.0.0") }', '', true), 'object');
+  assert.equal(
+    typeof check(
+      original,
+      "pluginManagement { plugins { id 'com.android.library' version '9.0.0' } }",
+      true,
+    ),
+    'object',
+  );
+});
+
+test('a Flutter plugin needs its host app, while a self-contained Android build keeps Gradle', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const folder = join(root, 'plugin');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  const library = 'id("com.android.library")';
+  commitAll(folder, {
+    'pubspec.yaml':
+      'name: sample\ndependencies:\n  flutter:\n    sdk: flutter\nflutter:\n  plugin:\n    platforms:\n      android:\n        pluginClass: Sample\n',
+    'test/sample_test.dart': 'void main() {}',
+    'example/android/settings.gradle.kts': 'include(":app")',
+    'android/build.gradle.kts': 'plugins {\n  ' + library + '\n}\n',
+    'android/src/main/AndroidManifest.xml': '<manifest/>',
+    'android/src/test/kotlin/SampleTest.kt': 'class SampleTest {}',
+  });
+  const setup = () => run(['init', '--repository', folder], host);
+  assert.equal(await setup(), EXIT.refused, lines.at(-1));
+  const answer = JSON.parse(lines.at(-1)!) as { refusal: string; message: string };
+  assert.equal(answer.refusal, 'stack_unsupported');
+  assert.match(answer.message, /example\/android.*Flutter tests only.*junitreport.*FLUTTER_ROOT/u);
+  assert.equal(existsSync(join(folder, 'temrax.config.json')), false);
+
+  commitAll(folder, {
+    'android/build.gradle.kts': 'plugins {\n  ' + library + ' version "9.0.0"\n}\n',
+  });
+  assert.equal(await setup(), EXIT.passed, lines.at(-1));
+  const ready = JSON.parse(lines.at(-1)!) as {
+    commands: { cwd: string; tool: string }[];
+    notRun: { file: string }[];
+  };
+  assert.ok(ready.commands.some(({ cwd, tool }) => cwd === 'android' && tool === 'gradle'));
+  assert.ok(ready.notRun.some(({ file }) => file === 'pubspec.yaml'));
 });
 
 test('mixed repository: Java Maven back end beside a Flutter app configures Maven and names Flutter in notRun', async (t) => {
