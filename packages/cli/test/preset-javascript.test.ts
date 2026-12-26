@@ -7000,4 +7000,87 @@ test('V1.192 services: JS preset forwards DOCKER_HOST when testcontainers or @te
       'DOCKER_HOST',
     ),
   );
+
+  // A skipped Playwright E2E suite in a workspace member must NOT drop DOCKER_HOST when the root
+  // Node or Vitest command still runs that member's unit/integration tests.
+  for (const [label, rootPkg] of [
+    [
+      'root-node',
+      {
+        workspaces: ['packages/*'],
+        scripts: { test: 'node --test' },
+      },
+    ],
+    [
+      'root-vitest',
+      {
+        workspaces: ['packages/*'],
+        scripts: { test: 'vitest run' },
+        devDependencies: { vitest: '3.0.0' },
+      },
+    ],
+    [
+      'root-node-positional-api',
+      {
+        workspaces: ['packages/*'],
+        scripts: { test: 'node --test packages/core/test packages/api/test' },
+      },
+    ],
+  ] as const) {
+    const wsSkippedPw = planPure({
+      'package.json': JSON.stringify(rootPkg),
+      'package-lock.json': NPM_LOCK_V3,
+      'packages/core/package.json': JSON.stringify({ name: '@demo/core' }),
+      'packages/core/test/unit.test.js': '',
+      'packages/api/package.json': JSON.stringify({
+        name: '@demo/api',
+        scripts: { 'test:e2e': 'playwright test' },
+        devDependencies: {
+          testcontainers: '10.18.0',
+          '@playwright/test': '1.52.0',
+        },
+      }),
+      'packages/api/playwright.config.ts': 'export default {};\n',
+      'packages/api/e2e/smoke.spec.ts': '',
+      'packages/api/test/db.test.js': '',
+    });
+    assert.notEqual(typeof wsSkippedPw, 'string', label);
+    assert.ok(
+      (wsSkippedPw as { readonly environment: readonly string[] }).environment.includes(
+        'DOCKER_HOST',
+      ),
+      label,
+    );
+    if (label === 'root-node') {
+      assert.equal((wsSkippedPw as { readonly keepAdapter?: boolean }).keepAdapter, false, label);
+    }
+  }
+
+  // Refusal twin: root positional Node command that only runs packages/core must NOT leak
+  // DOCKER_HOST from a member whose only suite is a skipped Playwright E2E suite.
+  const wsUnreachedPwOnly = planPure({
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { test: 'node --test packages/core/test' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/core/package.json': JSON.stringify({ name: '@demo/core' }),
+    'packages/core/test/unit.test.js': '',
+    'packages/e2e/package.json': JSON.stringify({
+      name: '@demo/e2e',
+      scripts: { 'test:e2e': 'playwright test' },
+      devDependencies: {
+        testcontainers: '10.18.0',
+        '@playwright/test': '1.52.0',
+      },
+    }),
+    'packages/e2e/playwright.config.ts': 'export default {};\n',
+    'packages/e2e/e2e/smoke.spec.ts': '',
+  });
+  assert.notEqual(typeof wsUnreachedPwOnly, 'string');
+  assert.ok(
+    !(wsUnreachedPwOnly as { readonly environment: readonly string[] }).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
 });

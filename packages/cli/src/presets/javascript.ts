@@ -2390,7 +2390,13 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const coveredMembers = new Set(
     planned.filter((target) => target.scope !== '.').map((target) => target.scope),
   );
-  if (jestUsesProjects) for (const member of jestMembers) coveredMembers.add(member.folder);
+  const executedRootMembers = new Set<string>();
+  if (jestUsesProjects) {
+    for (const member of jestMembers) {
+      coveredMembers.add(member.folder);
+      executedRootMembers.add(member.folder);
+    }
+  }
   if (rootPlaywrightCfgArg) {
     for (const member of playwrightMembers) {
       if (
@@ -2398,6 +2404,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         rootPlaywrightCfgArg === `${member.folder}/${member.playwrightConfig}`
       ) {
         coveredMembers.add(member.folder);
+        executedRootMembers.add(member.folder);
       }
     }
   }
@@ -2421,8 +2428,11 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   }
   if (rootNodePositionals.length > 0 && !allCoveredBy.has('node')) {
     for (const member of memberFolders) {
-      if (coveredMembers.has(member)) continue;
       const testFiles = memberJsTestFiles(paths, member);
+      if (testFiles.some((file) => rootNodePositionals.some((arg) => nodeArgReaches(arg, file)))) {
+        executedRootMembers.add(member);
+      }
+      if (coveredMembers.has(member)) continue;
       if (
         testFiles.length > 0 &&
         testFiles.every((file) => rootNodePositionals.some((arg) => nodeArgReaches(arg, file)))
@@ -2436,7 +2446,6 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     .flatMap((target) => (target.args ?? []).filter((arg) => !arg.startsWith('-')));
   if (rootVitestArgs.length > 0 && !allCoveredBy.has('vitest')) {
     for (const member of memberFolders) {
-      if (coveredMembers.has(member)) continue;
       const base = posix.basename(member);
       if (
         rootVitestArgs.some(
@@ -2447,6 +2456,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
             nodeArgReaches(arg, member),
         )
       ) {
+        executedRootMembers.add(member);
         coveredMembers.add(member);
       }
     }
@@ -2742,11 +2752,6 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   const usedNames = new Set<string>();
   const seenKeys = new Set<string>();
   let needsDockerHost = false;
-  const skippedMemberFolders = new Set<string>([
-    ...skippedMemberPlaywright,
-    ...excludedMembers,
-    ...skippedMembers.map((entry) => entry.member.folder),
-  ]);
   const singleLegacy =
     planned.length === 1 &&
     planned[0]!.scope === '.' &&
@@ -2780,9 +2785,9 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
         needsDockerHost = hasDockerTestDependency(memberMap.get(target.scope)?.deps);
       } else {
         for (const member of members) {
-          if (skippedMemberFolders.has(member.folder)) continue;
+          if (excludedMembers.has(member.folder)) continue;
           if (
-            (allCoveredBy.has(target.runner) || coveredMembers.has(member.folder)) &&
+            (allCoveredBy.has(target.runner) || executedRootMembers.has(member.folder)) &&
             hasDockerTestDependency(member.deps)
           ) {
             needsDockerHost = true;
