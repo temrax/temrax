@@ -64,6 +64,7 @@ async function setupFilesFor(
   host: Host,
   files: Awaited<ReturnType<typeof projectFiles>>,
   commands: readonly TestCommandConfig[],
+  own: Parameters<typeof foreignChangesIn>[5],
 ) {
   const present = setupFilesIn(host, root, files.paths, commands);
   // Git stops at a path that it ignores and adds nothing then.
@@ -81,7 +82,7 @@ async function setupFilesFor(
   // Settings that setup cannot read are no file of it, unless somebody broke them since.
   const settings = existsSync(join(root, CLAUDE_SETTINGS)) && !present.includes(CLAUDE_SETTINGS);
   const looked = settings ? [...safe, CLAUDE_SETTINGS] : safe;
-  const foreign = await foreignChangesIn(host, root, files, looked, commands);
+  const foreign = await foreignChangesIn(host, root, files, looked, commands, own);
   // The commands are there for the configuration, so it goes along with a word about the change.
   const taken = safe.filter((path) => path === OWN_FILE || !foreign.includes(path));
   return { taken, ignored, unsafe, foreign };
@@ -460,10 +461,22 @@ export async function changeAgents(
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
   const files = await projectFiles(host, root);
-  const setup = isFirst ? await setupFilesFor(root, git, host, files, commands) : null;
+  /** What this command makes of another version of the file, or `null` when it refuses that one. */
+  const edit = (version: string) => {
+    try {
+      const other = JSON.parse(version) as ConfigFile;
+      const { next } = planFor(other, accepted(version, ''), root);
+      return changesOf(other, next).length === 0 ? version : editJson(version, { ...next });
+    } catch (error) {
+      if (error instanceof CliRefusal || error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+  const own = { edited, edit };
+  const setup = isFirst ? await setupFilesFor(root, git, host, files, commands, own) : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
   const changed =
-    setup?.foreign ?? (await foreignChangesIn(host, root, files, [OWN_FILE], commands));
+    setup?.foreign ?? (await foreignChangesIn(host, root, files, [OWN_FILE], commands, own));
   const foreign = changed.filter((path) => path !== OWN_FILE);
   const branch = await freeBranch(root, git);
 

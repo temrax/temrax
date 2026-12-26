@@ -646,6 +646,21 @@ test('the printed commit holds what setup wrote, and names every other change in
     await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
   ];
   for (const answer of [first, second]) assert.match(answer, more);
+  // Two calls that lead to one result are no other change, also with the version of init staged.
+  await startOver();
+  stage('.');
+  for (const effort of ['xhigh', 'high', 'high', 'xhigh'])
+    assert.doesNotMatch(
+      await apply(
+        project,
+        ...review,
+        '--writers',
+        'claude',
+        '--reviewers',
+        `gpt-6.1-sol:${effort}`,
+      ),
+      more,
+    );
   // So does each state in which these commands would replace what somebody staged, or commit other bytes.
   const own = 'temrax.config.json';
   const staged = (text: string) => {
@@ -678,6 +693,16 @@ test('the printed commit holds what setup wrote, and names every other change in
     change();
     assert.match(await apply(project, ...review, '--writers', 'claude'), more, String(change));
   }
+  // On a system that takes both for one name another one is staged in other letters.
+  await startOver();
+  git('config', 'core.ignorecase', 'true');
+  const [id] = git('hash-object', '-w', 'notes.txt').split('\n');
+  git('update-index', '--add', '--cacheinfo', `100644,${id},claude.md`);
+  assert.match(
+    await apply(project, ...review, '--writers', 'claude'),
+    /Check: A change that is not from temrax init is in CLAUDE\.md, so/u,
+  );
+  git('config', '--unset', 'core.ignorecase');
   // A file of setup below a name that is a file in the index or in the last commit.
   await startOver();
   renameSync(at('.agents'), at('kept'));
@@ -704,7 +729,9 @@ test('the printed commit holds what setup wrote, and names every other change in
   stage('temrax.config.json');
   git('commit', '--quiet', '--message', 'Set up Temrax');
   assert.doesNotMatch(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'), more);
-  assert.match(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:medium'), more);
+  assert.doesNotMatch(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:medium'), more);
+  swap(own, '"single-user"', '"single-user" ');
+  assert.match(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'), more);
 });
 
 test('the end of the QA plans gives an agent by hand nothing, whatever its name is', async (t) => {

@@ -502,7 +502,8 @@ export function setupFilesIn(
 /**
  * Those of `names` with a change that setup did not make, by what Git would commit. A file is none of them only when the
  * working copy is the committed version or exactly what setup makes of it, and nothing else is staged. Setup itself
- * does the work, in a folder of its own. Where it cannot, the file is one of them.
+ * does the work, in a folder of its own. Where it cannot, the file is one of them. The configuration is judged as the
+ * calling command leaves it: `edited`, which has to be what `edit` makes of the version of setup or of the last commit.
  */
 export async function foreignChangesIn(
   host: Host,
@@ -510,6 +511,7 @@ export async function foreignChangesIn(
   files: Parameters<typeof detectProjectStyle>[2],
   names: readonly string[],
   commands: readonly TestCommandConfig[],
+  { edited, edit }: { readonly edited: string; readonly edit: (text: string) => string | null },
 ): Promise<readonly string[]> {
   const own = names.includes(CONFIGURATION) ? await ownSettings(host, root) : null;
   const { eol, licenceHeader } = detectProjectStyle(host, root, files);
@@ -544,7 +546,20 @@ export async function foreignChangesIn(
   // A folder above a file can be a file in the last commit or in the index, and a file a folder.
   const above = [...new Set(names.flatMap((name) => foldersAbove(name)))];
   const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names, ...above));
-  const staged = entriesOf(git('ls-files', '--stage', '-z', '--', ...names, ...above));
+  const isLoose = git('config', '--type=bool', 'core.ignoreCase')?.trim() === 'true';
+  const staged = entriesOf(
+    git(
+      ...(isLoose ? ['--icase-pathspecs'] : []),
+      'ls-files',
+      '--stage',
+      '-z',
+      '--',
+      ...names,
+      ...above,
+    ),
+  );
+  const isNamed = (entry: { name: string }, name: string) =>
+    isLoose ? entry.name.toLowerCase() === name.toLowerCase() : entry.name === name;
   const regular = names.filter((name) =>
     lstatSync(join(root, name), { throwIfNoEntry: false })?.isFile(),
   );
@@ -554,28 +569,32 @@ export async function foreignChangesIn(
   const prefix = git('rev-parse', '--show-prefix')?.trim() ?? '';
   const hasModes =
     host.platform !== 'win32' && git('config', '--type=bool', 'core.fileMode')?.trim() !== 'false';
-  /** Whether the working copy is what setup makes of the committed version. */
-  const isMade = (name: string, isCommitted: boolean, now: string) => {
+  const storedAs = (name: string, file: string) =>
+    git('hash-object', `--path=${name}`, '--', file)?.trim() ?? null;
+  /** Lets setup work on the committed version, and gives the file, or `null` where setup stops. */
+  const madeOf = (name: string, isCommitted: boolean) => {
     const file = join(trial, name);
     if (isCommitted) {
       const text = git('cat-file', '--filters', `HEAD:${prefix}${name}`);
-      if (text === null) return false;
+      if (text === null) return null;
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, text);
+      // A committed configuration belongs to the project. Setup never changes it.
+      if (name === CONFIGURATION) return file;
     }
     try {
       const change = makes.get(name)?.() ?? null;
-      if (change === null || typeof change === 'string') return false;
+      if (change === null || typeof change === 'string') return null;
       if (change.write) writeChange(change);
+      return file;
     } catch (error) {
-      if (error instanceof CliRefusal) return false;
+      if (error instanceof CliRefusal) return null;
       throw error;
     }
-    return (
-      readFileSync(file).equals(readFileSync(join(root, name))) ||
-      git('hash-object', `--path=${name}`, '--', file)?.trim() === now
-    );
   };
+  /** Whether Git stores the same for two files under this name. */
+  const isSame = (name: string, one: string, other: string) =>
+    readFileSync(one).equals(readFileSync(other)) || storedAs(name, one) === storedAs(name, other);
   const isForeign = (name: string) => {
     const now = stored[regular.indexOf(name)];
     if (!now) return true;
@@ -583,7 +602,9 @@ export async function foreignChangesIn(
     if (committed.some((entry) => isAbove(entry) && entry.mode !== '040000')) return true;
     if (staged.some((entry) => isAbove(entry) || entry.name.startsWith(`${name}/`))) return true;
     const old = committed.find((entry) => entry.name === name);
-    const waiting = staged.filter((entry) => entry.name === name);
+    const waiting = staged.filter((entry) => isNamed(entry, name));
+    // The same file under a name in other letters.
+    if (waiting.some((entry) => entry.name !== name)) return true;
     const mode = old?.mode ?? '100644';
     const inWork = hasModes
       ? lstatSync(join(root, name)).mode & 0o100
@@ -593,8 +614,20 @@ export async function foreignChangesIn(
     // `git add` would replace another version that somebody staged, or bring back a file taken out of the index.
     if (waiting.length > 1 || (old && waiting.length === 0)) return true;
     if ([inWork, waiting[0]?.mode ?? mode].some((other) => other !== mode)) return true;
-    if (waiting.some(({ id }) => id !== old?.id && id !== now)) return true;
-    return now !== old?.id && !isMade(name, old !== undefined, now);
+    const isOther = waiting.some(({ id }) => id !== old?.id && id !== now);
+    if (name !== CONFIGURATION) {
+      if (isOther || now === old?.id) return isOther;
+      const made = madeOf(name, old !== undefined);
+      return made === null || !isSame(name, join(root, name), made);
+    }
+    const made = madeOf(name, old !== undefined);
+    if (made === null || (isOther && waiting[0]!.id !== storedAs(name, made))) return true;
+    const text = edit(readFileSync(made, 'utf8'));
+    if (text === null) return true;
+    const [left, right] = [join(trial, 'edited'), join(trial, 'expected')];
+    writeFileSync(left, edited);
+    writeFileSync(right, text);
+    return !isSame(name, left, right);
   };
   try {
     return names.filter(isForeign);
