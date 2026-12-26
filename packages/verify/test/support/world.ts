@@ -44,6 +44,7 @@ export interface ToyRepository {
 export function toyRepository(
   context: TestContext,
   files: Readonly<Record<string, string>> = toyFiles(),
+  objectFormat: 'sha1' | 'sha256' = 'sha1',
 ): ToyRepository {
   const repository = join(temporaryFolder(context, 'repository'), 'toy');
   mkdirSync(repository);
@@ -70,7 +71,7 @@ export function toyRepository(
     run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', message);
     return run('rev-parse', 'HEAD');
   };
-  run('init', '--quiet', '--object-format=sha1');
+  run('init', '--quiet', `--object-format=${objectFormat}`);
   run('config', 'core.autocrlf', 'false');
   commit(files, 'Toy base');
   return { repository, git: gitExecutable, run, feed, write, commit };

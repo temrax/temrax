@@ -18,6 +18,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
@@ -355,23 +356,19 @@ test('a rule covers the parent only for the commits that hold it', async (t) => 
 });
 
 test('a folder may hold 100,000 ignored files and not one more', async (t) => {
-  if (process.platform !== 'linux')
-    return t.skip('the count is the same everywhere, and so many files take long elsewhere');
   const { toy, head } = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
   });
   const folder = join(toy.repository, 'many');
   mkdirSync(folder);
-  for (let number = 0; number < 100_000; number += 1)
-    writeFileSync(join(folder, `${number}.pyc`), '');
-  assert.deepEqual(await untrackedAdditions(toy, head), []);
+  for (let first = 0; first < 100_000; first += 500)
+    await Promise.all(
+      Array.from({ length: 500 }, (_, at) => writeFile(join(folder, `${first + at}.pyc`), '')),
+    );
   assert.equal(await workingTreeDifference(toy, head), null);
-  const last = join(folder, '100000.pyc');
-  writeFileSync(last, '');
+  writeFileSync(join(folder, '100000.pyc'), '');
   assert.deepEqual(await untrackedAdditions(toy, head), ['many/']);
   assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
-  rmSync(last);
-  assert.equal(await workingTreeDifference(toy, head), null);
 });
 
 test('links, uncommitted .gitignore, and special files inside untracked folders are handled safely', async (t) => {

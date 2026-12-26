@@ -449,29 +449,34 @@ function realClone(t: test.TestContext, world: ToyWorld, ...options: string[]) {
   return { path: (name: string) => join(repository, ...name.split('/')), check };
 }
 
-test('a real clone without links is admitted as Git wrote it, and its status agrees', async (t) => {
-  userSettings(t, '');
-  const world = await toyWorld(t);
-  world.toy.run('config', 'core.symlinks', 'false');
-  const links = {
-    HomebrewFormula: 'pkg/brew',
-    'docs/file-link': '../pkg/file.txt',
-    'docs/uni.md': 'docs/über/café.md',
-  };
-  for (const [path, target] of Object.entries(links)) commitSymlink(world, path, target);
-  const clone = realClone(t, world, '--config', 'core.symlinks=false');
-  for (const [path, target] of Object.entries(links)) {
-    assert.equal(lstatSync(clone.path(path)).isFile(), true, path);
-    assert.equal(readFileSync(clone.path(path), 'utf8'), target);
-  }
-  await clone.check('admitted', 'as Git wrote it');
-  for (const [path, target] of Object.entries(links)) {
-    writeFileSync(clone.path(path), `${target}x`);
-    await clone.check('dirty_tree', path);
-    writeFileSync(clone.path(path), target);
-  }
-  await clone.check('admitted', 'restored');
-});
+for (const [objectFormat, length] of [
+  ['sha1', 40],
+  ['sha256', 64],
+] as const)
+  test(`a real ${objectFormat} clone without links is admitted as Git wrote it, and its status agrees`, async (t) => {
+    userSettings(t, '');
+    const world = await toyWorld(t, { objectFormat });
+    assert.equal(world.head.length, length);
+    world.toy.run('config', 'core.symlinks', 'false');
+    const links = {
+      HomebrewFormula: 'pkg/brew',
+      'docs/file-link': '../pkg/file.txt',
+      'docs/uni.md': 'docs/über/café.md',
+    };
+    for (const [path, target] of Object.entries(links)) commitSymlink(world, path, target);
+    const clone = realClone(t, world, '--config', 'core.symlinks=false');
+    for (const [path, target] of Object.entries(links)) {
+      assert.equal(lstatSync(clone.path(path)).isFile(), true, path);
+      assert.equal(readFileSync(clone.path(path), 'utf8'), target);
+    }
+    await clone.check('admitted', 'as Git wrote it');
+    for (const [path, target] of Object.entries(links)) {
+      writeFileSync(clone.path(path), `${target}x`);
+      await clone.check('dirty_tree', path);
+      writeFileSync(clone.path(path), target);
+    }
+    await clone.check('admitted', 'restored');
+  });
 
 test('the setting for links comes from the system, then the user, then the repository', async (t) => {
   const user = userSettings(t, '');
@@ -756,6 +761,8 @@ test('lfs.repositoryformatversion is inert while every other lfs.* and filter.* 
     ['lfs.repositoryformatversion2', '0'],
     ['lfs.repositoryformat', '0'],
     ['lfs.https://example.invalid.repositoryformatversion', '0'],
+    // The one that Git LFS itself writes below an address, from the same manual.
+    ['lfs.https://example.invalid/toy.access', 'basic'],
     ['lfs.customtransfer.evil.path', '/bin/sh'],
     ['filter.lfs.clean', 'git-lfs clean -- %f'],
     ['filter.lfs.smudge', 'git-lfs smudge -- %f'],
