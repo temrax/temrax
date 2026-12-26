@@ -31,6 +31,7 @@ import {
 import { admitPlan, executePlan, type Admission } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
 import { ends, executionWorld } from './support/execution.ts';
+import { linksToFiles } from './support/links.ts';
 import { allGreen } from './support/execution-cases.ts';
 import { temporaryFolder, volumeJunction } from './support/world.ts';
 
@@ -364,6 +365,45 @@ test('a rule covers the parent only for the commits that hold it', async (t) => 
   const later = toy.run('rev-parse', 'HEAD');
   assert.deepEqual(await untrackedAdditions(toy, later), ['.husky/']);
   assert.equal(await workingTreeDifference(toy, later), 'dirty_tree');
+});
+
+test('a link to a file is one entry on every system: clean where a rule of the commit matches it, else a change', async (t) => {
+  if (!linksToFiles(t)) return;
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\nvendor/bundle/\n' },
+  });
+  const { toy, head } = world;
+  const root = toy.repository;
+  const lay = (target: string, path: string) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    symlinkSync(target, join(root, path), 'file');
+    assert.equal(lstatSync(join(root, path)).isSymbolicLink(), true, path);
+  };
+  const says = async (named: readonly string[], what: string) => {
+    assert.deepEqual(await untrackedAdditions(toy, head), named, what);
+    const difference = named.length === 0 ? null : 'dirty_tree';
+    assert.equal(await workingTreeDifference(toy, head), difference, what);
+    assert.equal(reasonOf(await admitPlan(world.admission())), difference ?? 'admitted', what);
+  };
+  // Matched by a rule, wherever they lead, and one in a folder that the commit ignores as a whole.
+  lay('../toy/src/alpha.ts', 'matched/a.pyc');
+  lay('nowhere', 'matched/b.pyc');
+  lay('../../toy/src/alpha.ts', 'vendor/bundle/any');
+  mkdirSync(join(root, 'empty', 'inner'), { recursive: true });
+  await says([], 'matched');
+  // Matched by none: beside a matched one, one that leads nowhere, and one in a folder without a file.
+  for (const [target, path, entry] of [
+    ['../toy/src/alpha.ts', 'matched/notes.txt', 'matched/'],
+    ['nowhere', 'matched/notes.txt', 'matched/'],
+    ['nowhere', 'alone/notes.txt', 'alone/'],
+    ['../../toy/src/alpha.ts', 'empty/inner/notes.txt', 'empty/'],
+    ['../toy/src/alpha.ts', 'vendor/any', 'vendor/'],
+  ] as const) {
+    lay(target, path);
+    await says([entry], `${path} to ${target}`);
+    unlinkSync(join(root, path));
+    await says([], `${path} undone`);
+  }
 });
 
 test('a rule of the commit counts whatever its bytes are, a negated one as well', async (t) => {

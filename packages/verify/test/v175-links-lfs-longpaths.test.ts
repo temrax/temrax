@@ -37,6 +37,7 @@ import {
 import { isTreeIntact, matchesWindowsSymlinkTarget, workingTreeDifference } from '../src/git.ts';
 import { addCheckout, removeCheckout } from '../../vcs-github/src/git.ts';
 import { toyWorld, type ToyWorld } from './support/approved.ts';
+import { linksToFiles } from './support/links.ts';
 import { gitExecutable, temporaryFolder, toyProfile, volumeJunction } from './support/world.ts';
 
 const reasonOf = (admission: Admission) =>
@@ -528,9 +529,33 @@ test('the setting for links comes from the system, then the user, then the repos
   );
   writeFileSync(own, unset);
   assert.equal(await workingTreeDifference(world.toy, head), null);
-  // The same two answers for a file that nobody may read. Windows and root read every file.
+  // The same two answers for a file that cannot be read. No system reads a folder as one.
+  writeFileSync(system, '');
+  const folder = temporaryFolder(t, 'settings-folder');
+  process.env.GIT_CONFIG_GLOBAL = folder;
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  // The value of the system still counts then, and the other way round.
+  writeFileSync(system, text('false'));
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  process.env.GIT_CONFIG_GLOBAL = user;
+  writeFileSync(user, '');
+  process.env.GIT_CONFIG_SYSTEM = folder;
+  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+  writeFileSync(user, text('false'));
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  process.env.GIT_CONFIG_SYSTEM = system;
+  writeFileSync(system, '');
+  renameSync(own, `${own}.aside`);
+  mkdirSync(own);
+  await assert.rejects(
+    () => workingTreeDifference(world.toy, head),
+    (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
+  );
+  rmdirSync(own);
+  renameSync(`${own}.aside`, own);
+  assert.equal(await workingTreeDifference(world.toy, head), null);
+  // Nor one without the right for it. Windows has no such mode, and root reads every file.
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-    writeFileSync(system, '');
     chmodSync(user, 0o000);
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
     chmodSync(user, 0o600);
@@ -1026,124 +1051,121 @@ test('runBounded takes a limit of 0 for 1, so that no task waits forever', async
   assert.deepEqual(done, [1, 2, 3]);
 });
 
-test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and preserves dirty_tree > line endings', async (t) => {
-  const globalCfg = join(temporaryFolder(t, 'walk-global'), 'gitconfig');
-  writeFileSync(globalCfg, '');
-  const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
-  const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
-  process.env.GIT_CONFIG_GLOBAL = globalCfg;
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-  t.after(() => {
-    if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
-    else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
-  });
-
-  const world = await toyWorld(t, {
-    baseFiles: { '.gitignore': 'toy-build-output/\nFile-a.txt\n' },
-  });
-  world.toy.run('config', 'core.symlinks', 'false');
-  world.toy.run('config', 'core.autocrlf', 'false');
-  // 35 folders with three files and a link each. The link lies as a plain file on Windows only.
-  const isReal = process.platform !== 'win32';
-  if (isReal) world.toy.run('config', 'core.symlinks', 'true');
-  const setLink = (path: string, target: string) => {
-    if (!isReal) return world.toy.write({ [path]: target });
-    rmSync(join(world.toy.repository, path), { force: true });
-    symlinkSync(target, join(world.toy.repository, path));
-  };
-  const stubBlob = world.toy.feed('file-a.txt', 'hash-object', '-w', '--stdin');
-  for (let i = 0; i < 35; i++) {
-    const dir = `walk/d-${String(i).padStart(2, '0')}`;
-    const fileA = `${dir}/file-a.txt`;
-    const fileB = `${dir}/file-b.txt`;
-    const fileC = `${dir}/file-c.txt`;
-    const linkPath = `${dir}/link.txt`;
-    const blobC = world.toy.feed(`line-c-${i}\n`, 'hash-object', '-w', '--stdin');
-    const blobA = world.toy.feed(`line-a-${i}\n`, 'hash-object', '-w', '--stdin');
-    const blobB = world.toy.feed(`line-b-${i}\n`, 'hash-object', '-w', '--stdin');
-    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobA},${fileA}`);
-    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobB},${fileB}`);
-    world.toy.run('update-index', '--add', '--cacheinfo', `100644,${blobC},${fileC}`);
-    world.toy.run('update-index', '--add', '--cacheinfo', `120000,${stubBlob},${linkPath}`);
-    world.toy.write({
-      [fileA]: `line-a-${i}\n`,
-      [fileB]: `line-b-${i}\n`,
-      [fileC]: `line-c-${i}\n`,
+for (const isReal of [false, true])
+  test(`bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and preserves dirty_tree > line endings, links as ${isReal ? 'links' : 'text'}`, async (t) => {
+    if (isReal && !linksToFiles(t)) return;
+    const globalCfg = join(temporaryFolder(t, 'walk-global'), 'gitconfig');
+    writeFileSync(globalCfg, '');
+    const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
+    const prevNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
+    process.env.GIT_CONFIG_GLOBAL = globalCfg;
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    t.after(() => {
+      if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+      else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
+      if (prevNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+      else process.env.GIT_CONFIG_NOSYSTEM = prevNoSystem;
     });
-    setLink(linkPath, 'file-a.txt');
-  }
-  world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 35 walk folders');
-  const head = world.toy.run('rev-parse', 'HEAD');
-  assert.ok(TREE_WALK_CONCURRENCY < 35, 'the folders need more than one turn of the pool');
-  assert.equal(await workingTreeDifference(world.toy, head), null);
-  assert.equal(await isTreeIntact(world.toy, head), true);
 
-  // W4: Last tracked file in tree order changed, then deleted, each restored -> dirty_tree, then null.
-  const lastFile = join(world.toy.repository, 'walk', 'd-34', 'file-c.txt');
-  writeFileSync(lastFile, 'line-c-3x\n');
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  writeFileSync(lastFile, 'line-c-34\n');
-  assert.equal(await workingTreeDifference(world.toy, head), null);
-  rmSync(lastFile);
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  writeFileSync(lastFile, 'line-c-34\n');
-  assert.equal(await workingTreeDifference(world.toy, head), null);
-
-  // W5: Last tracked folder listing defect via isTreeIntact (FIFO on POSIX, case-only rename on Windows).
-  const lastFileA = join(world.toy.repository, 'walk', 'd-34', 'file-a.txt');
-  const lastRenamedA = join(world.toy.repository, 'walk', 'd-34', 'File-a.txt');
-  if (process.platform !== 'win32') {
-    const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
-    execFileSync('mkfifo', [fifo]);
-    assert.equal(await isTreeIntact(world.toy, head), false);
-    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-    rmSync(fifo);
-    assert.equal(await isTreeIntact(world.toy, head), true);
+    const world = await toyWorld(t, {
+      baseFiles: { '.gitignore': 'toy-build-output/\nFile-a.txt\n' },
+    });
+    world.toy.run('config', 'core.symlinks', String(isReal));
+    world.toy.run('config', 'core.autocrlf', 'false');
+    // 35 folders with three files and a link each.
+    const setLink = (path: string, target: string) => {
+      if (!isReal) return world.toy.write({ [path]: target });
+      rmSync(join(world.toy.repository, path), { force: true });
+      symlinkSync(target, join(world.toy.repository, path));
+    };
+    const stubBlob = world.toy.feed('file-a.txt', 'hash-object', '-w', '--stdin');
+    const folders = Array.from({ length: 35 }, (_, i) => `walk/d-${String(i).padStart(2, '0')}`);
+    for (const [i, dir] of folders.entries())
+      world.toy.write({
+        [`${dir}/file-a.txt`]: `line-a-${i}\n`,
+        [`${dir}/file-b.txt`]: `line-b-${i}\n`,
+        [`${dir}/file-c.txt`]: `line-c-${i}\n`,
+      });
+    // By force, since the rule for `File-a.txt` matches here where case does not count.
+    world.toy.run('add', '--force', '--', 'walk');
+    const links = folders.map((dir) => `120000 ${stubBlob}\t${dir}/link.txt\n`).join('');
+    world.toy.feed(links, 'update-index', '--index-info');
+    for (const dir of folders) setLink(`${dir}/link.txt`, 'file-a.txt');
+    world.toy.run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Add 35 walk folders');
+    const head = world.toy.run('rev-parse', 'HEAD');
+    assert.equal(world.toy.run('ls-tree', '-r', 'HEAD', 'walk').split('\n').length, 35 * 4);
+    assert.equal(
+      lstatSync(join(world.toy.repository, 'walk/d-34/link.txt')).isSymbolicLink(),
+      isReal,
+    );
+    assert.ok(TREE_WALK_CONCURRENCY < 35, 'the folders need more than one turn of the pool');
     assert.equal(await workingTreeDifference(world.toy, head), null);
-  } else {
-    renameSync(lastFileA, lastRenamedA);
-    assert.equal(await isTreeIntact(world.toy, head), false);
-    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-    renameSync(lastRenamedA, lastFileA);
     assert.equal(await isTreeIntact(world.toy, head), true);
+
+    // W4: Last tracked file in tree order changed, then deleted, each restored -> dirty_tree, then null.
+    const lastFile = join(world.toy.repository, 'walk', 'd-34', 'file-c.txt');
+    writeFileSync(lastFile, 'line-c-3x\n');
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+    writeFileSync(lastFile, 'line-c-34\n');
     assert.equal(await workingTreeDifference(world.toy, head), null);
-  }
-
-  // Only the last tracked link changed.
-  setLink('walk/d-34/link.txt', 'other.txt');
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-  setLink('walk/d-34/link.txt', 'file-a.txt');
-  assert.equal(await workingTreeDifference(world.toy, head), null);
-
-  // W6: CRLF-only -> dirty_tree_line_endings alone, then dirty_tree with stub change or W5 defect.
-  world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\r\n' });
-  assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings');
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree_line_endings');
-
-  // The link beside that file, then the last one of all.
-  for (const link of ['walk/d-00/link.txt', 'walk/d-34/link.txt']) {
-    setLink(link, 'other.txt');
-    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', link);
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', link);
-    setLink(link, 'file-a.txt');
-    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings', link);
-  }
-
-  if (process.platform !== 'win32') {
-    const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
-    execFileSync('mkfifo', [fifo]);
+    rmSync(lastFile);
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-    rmSync(fifo);
-  } else {
-    renameSync(lastFileA, lastRenamedA);
+    writeFileSync(lastFile, 'line-c-34\n');
+    assert.equal(await workingTreeDifference(world.toy, head), null);
+
+    // W5: Last tracked folder listing defect via isTreeIntact (FIFO on POSIX, case-only rename on Windows).
+    const lastFileA = join(world.toy.repository, 'walk', 'd-34', 'file-a.txt');
+    const lastRenamedA = join(world.toy.repository, 'walk', 'd-34', 'File-a.txt');
+    if (process.platform !== 'win32') {
+      const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
+      execFileSync('mkfifo', [fifo]);
+      assert.equal(await isTreeIntact(world.toy, head), false);
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+      rmSync(fifo);
+      assert.equal(await isTreeIntact(world.toy, head), true);
+      assert.equal(await workingTreeDifference(world.toy, head), null);
+    } else {
+      renameSync(lastFileA, lastRenamedA);
+      assert.equal(await isTreeIntact(world.toy, head), false);
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+      renameSync(lastRenamedA, lastFileA);
+      assert.equal(await isTreeIntact(world.toy, head), true);
+      assert.equal(await workingTreeDifference(world.toy, head), null);
+    }
+
+    // Only the last tracked link changed.
+    setLink('walk/d-34/link.txt', 'other.txt');
     assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
-    renameSync(lastRenamedA, lastFileA);
-  }
-  world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\n' });
-  assert.equal(await workingTreeDifference(world.toy, head), null);
-});
+    setLink('walk/d-34/link.txt', 'file-a.txt');
+    assert.equal(await workingTreeDifference(world.toy, head), null);
+
+    // W6: CRLF-only -> dirty_tree_line_endings alone, then dirty_tree with stub change or W5 defect.
+    world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\r\n' });
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings');
+    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree_line_endings');
+
+    // The link beside that file, then the last one of all.
+    for (const link of ['walk/d-00/link.txt', 'walk/d-34/link.txt']) {
+      setLink(link, 'other.txt');
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree', link);
+      assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', link);
+      setLink(link, 'file-a.txt');
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree_line_endings', link);
+    }
+
+    if (process.platform !== 'win32') {
+      const fifo = join(world.toy.repository, 'walk', 'd-34', 'pipe');
+      execFileSync('mkfifo', [fifo]);
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+      rmSync(fifo);
+    } else {
+      renameSync(lastFileA, lastRenamedA);
+      assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+      renameSync(lastRenamedA, lastFileA);
+    }
+    world.toy.write({ 'walk/d-00/file-a.txt': 'line-a-0\n' });
+    assert.equal(await workingTreeDifference(world.toy, head), null);
+  });
 
 test('concurrent walk validates parent directories before reading any child link stub', async (t) => {
   const globalCfg = join(temporaryFolder(t, 'parent-link-global'), 'gitconfig');

@@ -579,50 +579,74 @@ test('the checkouts of confirm and of the gate hold the links and long paths tha
     }
 });
 
-test('with settings of the user that Git cannot parse both checkouts write links in the way of Git', async (t) => {
+test('with settings of the user or the system that nobody can read both checkouts write links in the way of Git', async (t) => {
   if (!linksToFiles(t)) return;
   const world = teamWorld(t);
   symlinkSync('README.md', join(world.repository, 'link.md'));
   git(world, 'add', 'link.md');
   git(world, ...author, 'commit', '--quiet', '-m', 'add a tracked link');
   const head = headOf(world);
-  const saved = process.env.GIT_CONFIG_GLOBAL;
+  assert.match(git(world, 'ls-tree', head, 'link.md'), /^120000 /u);
+  const names = ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'] as const;
+  const saved = names.map((name) => [name, process.env[name]] as const);
   t.after(() => {
-    if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = saved;
+    for (const [name, value] of saved)
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
   });
-  const user = join(world.root, 'broken.gitconfig');
+  const empty = join(world.root, 'empty.settings');
+  writeFileSync(empty, '');
+  delete process.env.GIT_CONFIG_NOSYSTEM;
   const isLink = (checkout: string) => lstatSync(join(checkout, 'link.md')).isSymbolicLink();
-  // The way of Git is what it writes by itself when the user has set nothing: a link, on Windows the text.
-  writeFileSync(user, '');
-  process.env.GIT_CONFIG_GLOBAL = user;
+  // The way of Git is what it writes by itself when nobody has set anything: a link, on Windows the text.
+  process.env.GIT_CONFIG_GLOBAL = empty;
+  process.env.GIT_CONFIG_SYSTEM = empty;
   const plain = join(world.root, 'plain-checkout');
   git(world, 'worktree', 'add', '--quiet', '--detach', plain, head);
   const wayOfGit = isLink(plain);
   if (process.platform !== 'win32') assert.ok(wayOfGit);
   git(world, 'worktree', 'remove', '--force', plain);
   // The value would be another one if it could be read.
-  writeFileSync(user, '[core]\n\tsymlinks = false\n[core\n');
-  const holds = async (checkout: string, commit: string) => {
-    assert.equal(isLink(checkout), wayOfGit);
-    const target = { repository: checkout, git: gitPath() };
-    // The text of a link is clean only where the setting for it can be read.
-    assert.equal(await workingTreeDifference(target, commit), wayOfGit ? null : 'dirty_tree');
-  };
-  let confirmed = '';
-  const exit = await confirm(world.host, request(world, head), async (_host, checkout, merge) => {
-    confirmed = checkout.repository;
-    await holds(confirmed, merge.commit);
-    return EXIT.passed;
-  });
-  assert.equal(exit, EXIT.passed);
-  assert.ok(confirmed !== '' && !existsSync(confirmed));
-  const gate = join(world.root, 'gate-checkout');
+  const unparsed = join(world.root, 'broken.settings');
+  writeFileSync(unparsed, `[core]\n\tsymlinks = ${String(!wayOfGit)}\n[core\n`);
+  // No system reads a folder as a file.
+  const folder = join(world.root, 'folder.settings');
+  mkdirSync(folder);
   const repository = { repository: world.repository, git: gitPath() };
-  await addCheckout(repository, head, gate);
-  await holds(gate, head);
-  await removeCheckout(repository, gate);
-  assert.equal(existsSync(gate), false);
+  for (const scope of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const)
+    for (const [file, ofText] of [
+      // The text of a link is clean only where Git answers on the setting for it. It gives no answer
+      // beside a file that it cannot parse, and the one of the repository beside a folder.
+      [unparsed, 'dirty_tree'],
+      [folder, null],
+    ] as const) {
+      process.env.GIT_CONFIG_GLOBAL = empty;
+      process.env.GIT_CONFIG_SYSTEM = empty;
+      process.env[scope] = file;
+      const what = `${scope} ${file}`;
+      const holds = async (checkout: string, commit: string) => {
+        assert.equal(isLink(checkout), wayOfGit, what);
+        const target = { repository: checkout, git: gitPath() };
+        assert.equal(await workingTreeDifference(target, commit), wayOfGit ? null : ofText, what);
+      };
+      let confirmed = '';
+      const exit = await confirm(
+        world.host,
+        request(world, head),
+        async (_host, checkout, merge) => {
+          confirmed = checkout.repository;
+          await holds(confirmed, merge.commit);
+          return EXIT.passed;
+        },
+      );
+      assert.equal(exit, EXIT.passed, what);
+      assert.ok(confirmed !== '' && !existsSync(confirmed), what);
+      const gate = join(world.root, 'gate-checkout');
+      await addCheckout(repository, head, gate);
+      await holds(gate, head);
+      await removeCheckout(repository, gate);
+      assert.equal(existsSync(gate), false, what);
+    }
 });
 
 test('no program of the user or the repository starts while a checkout is made, though plain Git starts each', async (t) => {
