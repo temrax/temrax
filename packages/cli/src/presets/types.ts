@@ -49,6 +49,8 @@ export interface Preset {
   readonly markers: readonly string[];
   /** Whether `test/` or `tests/` can hold the only project, as for a C++ library of headers. */
   readonly onlyInTests?: boolean;
+  /** Optional count of test files when `commands` returns a refusal string. */
+  readonly refusedTestFiles?: (project: PresetProject) => number;
   readonly commands: (project: PresetProject) => PresetAnswer;
 }
 

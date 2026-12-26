@@ -228,6 +228,7 @@ function isTestFileForTechnology(
   title: string,
   relPath: string,
   read: (path: string) => string | null,
+  refused = false,
 ): boolean {
   if (title === 'Bazel') return isBazelTest(relPath, read);
   if (IGNORED_COUNT_DIRS.test(relPath)) return false;
@@ -241,7 +242,10 @@ function isTestFileForTechnology(
       );
     case 'Python':
       return (
-        /(?:^|\/)(?:test_[^/]*|[^/]*_test|tests)\.py$/u.test(relPath) ||
+        (refused
+          ? /(?:^|\/)(?:test_[^/]*|[^/]*_test|tests)\.py$/u
+          : /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u
+        ).test(relPath) ||
         /(?:^|\/)features\/.*\.feature$/u.test(relPath) ||
         /\.robot$/u.test(relPath)
       );
@@ -306,10 +310,11 @@ function projectTestFileCount(
   project: FoundProject,
   paths: readonly string[],
   read: (path: string) => string | null,
+  refused = false,
 ): number {
   let count = 0;
   for (const rel of below(project.folder, paths)) {
-    if (isTestFileForTechnology(project.preset.title, rel, read)) count += 1;
+    if (isTestFileForTechnology(project.preset.title, rel, read, refused)) count += 1;
   }
   return count;
 }
@@ -388,14 +393,19 @@ export function recognizedCommands(
   const own = { node: 'JavaScript', python: 'Python' };
   const found = projects.map((project, order) => {
     const read = reader(root, project.folder);
+    const projectPaths = below(project.folder, paths);
     const answer = project.preset.commands({
-      paths: below(project.folder, paths),
+      paths: projectPaths,
       read,
     });
-    const testFiles =
-      typeof answer !== 'string' && answer.testFiles !== undefined
-        ? answer.testFiles
-        : projectTestFileCount(project, paths, read);
+    const isRefused = typeof answer === 'string';
+    const genericCount = projectTestFileCount(project, paths, read, isRefused);
+    const testFiles = isRefused
+      ? Math.max(
+          genericCount,
+          project.preset.refusedTestFiles?.({ paths: projectPaths, read }) ?? 0,
+        )
+      : (answer.testFiles ?? genericCount);
     return { project, order, answer, testFiles };
   });
   const refused = found.filter(
