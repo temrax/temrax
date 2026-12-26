@@ -103,8 +103,8 @@ state then shows the reservation retired (`launch-failed`) or the tree cleaned u
 (`crash-cleanup`). A launch that failed on its helper is not waited out: when the first
 cancellation proves neither, the end stays unconfirmed and blocks the job directory. An
 `unconfirmed` state carries `helper` when a helper failure left it unproven. Nothing is retried; a
-failed helper build or verification stays recorded and is the answer to every later provisioning
-of its version.
+failed build of a compiled helper stays recorded and is the answer to every later provisioning
+of its version. A helper that comes ready with the installation keeps no record (see below).
 `identityProbe().lastFailure()` names the failure behind an `unknown` answer. `exerciseHelper()`
 runs the helper verbs from the current version in the helper store, and `policyContext()` reads the Smart App Control state
 as context only.

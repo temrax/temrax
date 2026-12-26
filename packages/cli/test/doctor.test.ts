@@ -958,6 +958,63 @@ test('a helper whose process creation is refused is named by its class; nothing 
 });
 
 test(
+  'a helper refused at its first check gets the advice that fits what the helper store holds',
+  { skip: process.platform === 'darwin' },
+  async (t) => {
+    const world = makeWorld(t);
+    // An empty helper store: the refusal meets the check of a version that was never there.
+    const store = freshHelperStore(t);
+    const refused = (file: string, args?: readonly string[]) =>
+      process.platform === 'win32'
+        ? basename(file) === 'python.exe' && args?.[4] === 'birth'
+        : basename(file) === 'keeper' && args?.length === 0;
+    const original = childProcess.spawnSync;
+    childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
+      refused(file, args)
+        ? {
+            pid: 0,
+            output: [null, '', ''],
+            stdout: '',
+            stderr: '',
+            status: null,
+            signal: null,
+            error: Object.assign(new Error('fixture refusal'), { code: 'UNKNOWN', errno: -4094 }),
+          }
+        : original(file, args ?? [], options ?? {})) as typeof original;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await run(['doctor'], world.host), EXIT.domainBlocked);
+    } finally {
+      childProcess.spawnSync = original;
+      syncBuiltinESMExports();
+    }
+    const result = report(world);
+    const [disposable] = find(result, 'native.helper')!.detail.artifacts as {
+      failure: { cause: { call: string } };
+    }[];
+    assert.equal(disposable?.failure.cause.call, 'verify');
+    const kept = readdirSync(store, { recursive: true, encoding: 'utf8' }).filter((name) =>
+      basename(name).startsWith('failed-'),
+    );
+    const steps = result.operatorSteps.join(' ');
+    // The helper of Windows comes ready with the installation and keeps no failure; a compiled
+    // one keeps it. The advice names the folder to remove only when there is one.
+    if (process.platform === 'win32') {
+      assert.deepEqual(kept, []);
+      assert.doesNotMatch(steps, /failed-|Remove that folder/u);
+      assert.match(
+        steps,
+        /The check of the helper that comes with the installation failed\. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew\./u,
+      );
+    } else {
+      assert.equal(kept.length, 1);
+      assert.match(steps, /a folder named failed- followed by the version/u);
+      assert.doesNotMatch(steps, /Nothing of it is recorded/u);
+    }
+  },
+);
+
+test(
   'a client check without a confirmed end keeps the disposable folder and blocks no other check',
   compiledToyOptions(),
   async (t) => {
