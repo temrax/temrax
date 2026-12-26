@@ -6889,3 +6889,115 @@ test('devEngines.packageManager classifies the package manager and disables pnpm
     'npm',
   );
 });
+
+test('V1.192 services: JS preset forwards DOCKER_HOST when testcontainers or @testcontainers/* is declared', () => {
+  const vitestTc = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0', testcontainers: '10.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/db.test.js': '',
+  });
+  assert.notEqual(typeof vitestTc, 'string');
+  assert.ok(
+    (vitestTc as { readonly environment: readonly string[] }).environment.includes('DOCKER_HOST'),
+  );
+
+  const scopedTc = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0', '@testcontainers/postgresql': '10.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/db.test.js': '',
+  });
+  assert.notEqual(typeof scopedTc, 'string');
+  assert.ok(
+    (scopedTc as { readonly environment: readonly string[] }).environment.includes('DOCKER_HOST'),
+  );
+
+  // Built-in `node --test` with testcontainers switches off keepAdapter so DOCKER_HOST is forwarded.
+  const nodeTc = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'node --test' },
+      devDependencies: { testcontainers: '10.18.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/db.test.js': '',
+  });
+  assert.notEqual(typeof nodeTc, 'string');
+  assert.equal((nodeTc as { readonly keepAdapter?: boolean }).keepAdapter, false);
+  assert.ok(
+    (nodeTc as { readonly environment: readonly string[] }).environment.includes('DOCKER_HOST'),
+  );
+
+  // Refusal twins: plain project, description-only mention, or fake package name must NOT forward DOCKER_HOST.
+  for (const pkg of [
+    {
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+      description: 'uses testcontainers in prose only',
+    },
+    {
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0', 'testcontainers-fake': '1.0.0' },
+    },
+  ]) {
+    const plain = planPure({
+      'package.json': JSON.stringify(pkg),
+      'package-lock.json': NPM_LOCK_V3,
+      'test/db.test.js': '',
+    });
+    assert.notEqual(typeof plain, 'string');
+    assert.ok(
+      !(plain as { readonly environment: readonly string[] }).environment.includes('DOCKER_HOST'),
+    );
+  }
+
+  // Workspace member declaring @testcontainers/* covered by root Vitest forwards DOCKER_HOST.
+  const wsCovered = planPure({
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/api/package.json': JSON.stringify({
+      name: '@demo/api',
+      devDependencies: { '@testcontainers/postgresql': '10.18.0' },
+    }),
+    'packages/api/test/db.test.js': '',
+  });
+  assert.notEqual(typeof wsCovered, 'string');
+  assert.ok(
+    (wsCovered as { readonly environment: readonly string[] }).environment.includes('DOCKER_HOST'),
+  );
+
+  // Excluded workspace member declaring testcontainers must NOT leak DOCKER_HOST to unrelated tested member.
+  const wsExcluded = planPure({
+    'package.json': JSON.stringify({
+      workspaces: ['packages/*'],
+      scripts: { test: 'npm --workspace=packages/core run test' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/core/package.json': JSON.stringify({
+      name: '@demo/core',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'packages/core/test/unit.test.js': '',
+    'packages/infra/package.json': JSON.stringify({
+      name: '@demo/infra',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0', testcontainers: '10.18.0' },
+    }),
+    'packages/infra/test/db.test.js': '',
+  });
+  assert.notEqual(typeof wsExcluded, 'string');
+  assert.ok(
+    !(wsExcluded as { readonly environment: readonly string[] }).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+});

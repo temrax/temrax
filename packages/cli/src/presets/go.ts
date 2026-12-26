@@ -582,6 +582,63 @@ function enclosingWorkFile(
   }
 }
 
+function isDockerTestModule(modPath: string): boolean {
+  return (
+    modPath === 'github.com/testcontainers/testcontainers-go' ||
+    modPath.startsWith('github.com/testcontainers/testcontainers-go/') ||
+    modPath === 'github.com/ory/dockertest' ||
+    modPath.startsWith('github.com/ory/dockertest/')
+  );
+}
+
+/** Whether a module's tracked `go.mod` declares a Docker-based test library in `require`. */
+function requiresDockerTestModule(modFolder: string, read: PresetProject['read']): boolean {
+  const modFile = modFolder === '.' ? 'go.mod' : `${modFolder}/go.mod`;
+  const text = read(modFile);
+  if (text === null) return false;
+  let inRequire = false;
+  const checkLine = (body: string): boolean => {
+    const token = body.trim().split(/\s+/u)[0];
+    if (!token) return false;
+    const unquoted =
+      ((token.startsWith('"') && token.endsWith('"')) ||
+        (token.startsWith('`') && token.endsWith('`'))) &&
+      token.length >= 2
+        ? token.slice(1, -1)
+        : token;
+    return isDockerTestModule(unquoted);
+  };
+  for (const rawLine of text.split(/\r\n|\n|\r/u)) {
+    const line = rawLine.replace(/\/\/.*$/u, '').trim();
+    if (!line) continue;
+    if (inRequire) {
+      const close = line.indexOf(')');
+      if (close !== -1) {
+        if (checkLine(line.slice(0, close))) return true;
+        inRequire = false;
+      } else if (checkLine(line)) {
+        return true;
+      }
+      continue;
+    }
+    const block = /^require\s*\((.*)$/u.exec(line);
+    if (block) {
+      const rest = block[1]!;
+      const close = rest.indexOf(')');
+      if (close !== -1) {
+        if (checkLine(rest.slice(0, close))) return true;
+      } else {
+        if (checkLine(rest)) return true;
+        inRequire = true;
+      }
+      continue;
+    }
+    const single = /^require\s+(.+)$/u.exec(line);
+    if (single && checkLine(single[1]!)) return true;
+  }
+  return false;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const workFiles = workFilesOf(project);
   const commands: PresetCommand[] = [];
@@ -589,6 +646,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const suiteNotRun: NotRun[] = [];
   const allCustomTags = new Map<string, TagFolders>();
   const allSwitchedOffTags = new Map<string, SwitchedOffTagFolders>();
+  let needsDockerHost = false;
 
   for (const mod of modulesOf(project)) {
     const work = enclosingWorkFile(mod.folder, workFiles);
@@ -627,6 +685,9 @@ export function commands(project: PresetProject): PresetAnswer {
     }
     if (/[{}\\]/u.test(mod.folder))
       return `Cannot use Go module folder "${mod.folder}". Name the command with --test-command, --test-format go-json and --test-reports stdout.`;
+    if (!needsDockerHost && requiresDockerTestModule(mod.folder, project.read)) {
+      needsDockerHost = true;
+    }
     commands.push({
       name: 'go-' + (commands.length + 1),
       tool: 'go',
@@ -675,7 +736,11 @@ export function commands(project: PresetProject): PresetAnswer {
 
   return {
     commands,
-    environment: commands.length ? environment : [],
+    environment: commands.length
+      ? needsDockerHost
+        ? [...environment, 'DOCKER_HOST']
+        : environment
+      : [],
     ...(untested.length ? { withoutTests: untested } : {}),
     ...(notRun.length ? { notRun } : {}),
   };
