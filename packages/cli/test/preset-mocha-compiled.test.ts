@@ -108,7 +108,7 @@ test('fast-glob shape: unbuilt compiled out/ refuses printing compile and test c
     `expected 2 commands (test + test:e2e), got ${JSON.stringify(cmds)}`,
   );
   assert.deepEqual(
-    cmds.map((c) => c.args?.[2]),
+    cmds.map((c) => c.args?.[1]),
     ['test', 'test:e2e'],
   );
   const falseSpecNotRun = (ok.answer.notRun ?? []).filter((n) =>
@@ -689,7 +689,7 @@ test('mochaCovers: unfiltered Mocha covers --grep/--fgrep/--invert/--exclude sub
     `expected test + test:zeta only, got ${JSON.stringify(ok.commands)}`,
   );
   assert.deepEqual(
-    ok.commands.map((c) => c.args?.[2]),
+    ok.commands.map((c) => c.args?.[1]),
     ['test', 'test:zeta'],
   );
 });
