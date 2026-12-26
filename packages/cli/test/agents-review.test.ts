@@ -175,10 +175,23 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   assert.deepEqual(reviewersOf(project, [opus, sol]), [NEON]);
   assert.deepEqual(reviewersOf(project, [opus, [...astra, 'co-author']]), [NEON]);
   assert.deepEqual(reviewersOf(project, [opus, both]), [ASTRA, NEON]);
+  assert.deepEqual(reviewersOf(project, [opus, [...neon, 'co-author']]), [ASTRA]);
+  assert.deepEqual(reviewersOf(project, [opus, [...sol, 'writer']]), [NEON]);
+  const helpers = [[...neon, 'co-author'] as const, [...sol, 'writer'] as const];
+  assert.equal(reviewersOf(project, [opus, ...helpers]), 'no_eligible_profile');
+  assert.deepEqual(reviewersOf(project, [astra, neon]), [OPUS, FABLE]);
+  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-so']]), [OPUS, FABLE, NEON]);
+  assert.deepEqual(reviewersOf(project, [claude], 'gemini-4-neon'), [OPUS, ASTRA, CARBON]);
+  assert.deepEqual(reviewersOf(project, [neon], 'claude-fable-5-2'), [ASTRA, OPUS, CARBON]);
   // A chosen list with nobody left does not fall back to the general one.
   hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: ['neon'] };
   project.write(hand);
   assert.equal(reviewersOf(project, [neon]), 'no_eligible_profile');
+  // The same profiles in another order are another list, so the general one counts for both.
+  hand.review.writtenBy[3] = { role: 'review', family: 'gemini', profiles: rest.toReversed() };
+  hand.router.assignments[0].profiles = ['fable', 'neon'];
+  project.write(hand);
+  assert.deepEqual(reviewersOf(project, [astra, neon]), [FABLE]);
 
   // A setup keeps every line of both lists, over a key with its name, too.
   project.write(file);

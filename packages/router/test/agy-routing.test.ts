@@ -411,6 +411,7 @@ test('the probe accounts once and requires each failed read even with the right 
     ['the temporary one not tried', turns([denied, outside], [])],
     ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
     ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
+    ['a longer name tried', turns([denied, outside], [tool(`${targets.temp}.missing`, 'ERROR')])],
     ['two silent ends in one turn', turns([denied, outside, temp], [])],
     ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
     [

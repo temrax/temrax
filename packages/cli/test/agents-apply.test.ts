@@ -221,6 +221,33 @@ test('a provider receives no more than its agent needs, and a narrower scope is 
   );
 });
 
+test('the value of a key reaches neither the file nor the output of a command that writes', async (t) => {
+  const project = makeProject(t, verifyOnly);
+  const secrets = ['OPENAI', 'GOOGLE'].map((name) => [
+    `TEMRAX_${name}_API_KEY`,
+    `marker-${name.toLowerCase()}-never-real`,
+  ]);
+  const [inShell, inFile] = secrets as [[string, string], [string, string]];
+  writeFileSync(join(project.home, '.temrax', 'keys.env'), `${inFile.join('=')}\n`);
+  const host = {
+    ...project.host,
+    environment: { ...project.host.environment, [inShell[0]]: inShell[1] },
+  };
+  const before = project.lines.length;
+  for (const argv of [
+    ['apply', '--setup', 'review', '--writers', 'claude,codex', '--pay', 'api'],
+    ['review', '--written-by', 'anthropic', '--by', 'google', '--second', 'openai'],
+  ])
+    assert.equal(
+      await run(['agents', ...argv, '--repository', project.folder], host),
+      EXIT.passed,
+      project.lines.at(-1),
+    );
+  const said = [...project.lines.slice(before), textOf(project)].join('\n');
+  assert.doesNotMatch(said, /never-real/u);
+  for (const [name] of secrets) assert.ok(textOf(project).includes(name!), name);
+});
+
 test('of several models for the QA plans only the first gets what a job needs', async (t) => {
   const planners = (file: ReturnType<typeof example>) => {
     file.schemaVersion = 10;

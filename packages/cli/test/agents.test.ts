@@ -387,6 +387,23 @@ test('the matrix joins the agents of the clients and of Temrax, in the order of 
   );
 });
 
+test('the section agents changes no other answer, also beside plans and lists for authors', () => {
+  const file = reviewedBy(['openai-review', 'google-review']);
+  file.schemaVersion = 10;
+  file.router.assignments.push({ role: 'qa-engineer', profiles: ['claude-second'] });
+  file.review.familyPolicy.push({ role: 'qa-engineer', policy: 'any' });
+  file.qa = { required: [{ role: 'qa-engineer', paths: 'repository' }] };
+  file.review.writtenBy = [{ role: 'review', family: 'claude', profiles: ['google-review'] }];
+  const { matrix, ...plain } = describe(file);
+  file.agents = [
+    { agent: 'architect', client: 'codex', profiles: ['google-review', 'claude-second'] },
+    { agent: 'helper', client: 'claude-code', callerModel: true },
+  ];
+  const { matrix: stated, ...decided } = describe(file);
+  assert.deepEqual(decided, plain);
+  assert.equal(stated.length, matrix.length + 2);
+});
+
 test('the first word of a name that says something decides its place', () => {
   const file = example();
   // The last one has no such word, so its job decides. An agent of a client like that stands at the end.
