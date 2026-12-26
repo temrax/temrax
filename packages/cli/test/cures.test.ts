@@ -399,4 +399,26 @@ test('V1.192 Step A: missing pytest in a checkout or worktree gives dependency a
     ],
   );
   assert.equal(other, cures.redCommand);
+
+  // Missing pytest plugins or submodules are not missing pytest itself (quoted or bare).
+  for (const plugin of [
+    "ModuleNotFoundError: No module named 'pytest_django'",
+    'ModuleNotFoundError: No module named "pytest_django"',
+    'No module named pytest_django',
+    "ModuleNotFoundError: No module named 'pytest_cov'",
+    'No module named pytest_cov',
+    "ModuleNotFoundError: No module named 'pytest_asyncio'",
+    'No module named pytest_asyncio',
+    "ModuleNotFoundError: No module named 'pytest_mock'",
+    'No module named pytest_mock',
+    "ModuleNotFoundError: No module named 'pytest.helpers'",
+    'No module named pytest.helpers',
+    "ModuleNotFoundError: No module named 'pytest.helpers'; 'pytest' is not a package",
+  ]) {
+    assert.equal(
+      runCure('red_evidence', [], [{ ...command([], '/state/output'), problems: [plugin] }]),
+      cures.redCommand,
+      plugin,
+    );
+  }
 });

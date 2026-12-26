@@ -15,7 +15,7 @@ const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
 const OWN_LIST =
   'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
 const isMissingPytestProblem = (problem: string) =>
-  /No module named ['"]?pytest['"]?/u.test(problem);
+  /\bNo module named\s+(?:'pytest'|"pytest"|pytest)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])/u.test(problem);
 
 function someOf(paths: readonly string[]): string {
   const names = paths.slice(0, NAMED).map((path) => JSON.stringify(path));
