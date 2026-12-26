@@ -363,7 +363,7 @@ decides:
    in a `.gitignore` of the head's tree matches every file and link in it, as `check-ignore` says
    (never `.git/info/exclude` or a negated rule), one without any file included, since no commit can
    hold it, and when it holds no `.gitignore` or `.git` of its own, no path approaching Git's 4096-byte limit, no folder deeper than
-   23 levels (Git's own answer fails there), no special file, no folder that lies elsewhere, on
+   23 levels (Git's own answer fails there), no special file, no folder that nobody can read or that lies elsewhere, on
    Windows no name that ends in a dot, except in a folder further down that such a rule ignores as a
    whole, and at most 100,000 entries; the repository's exclude file and configured exclude files
    are not read). Each tracked name must match the bytes listed in its parent directory,
