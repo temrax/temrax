@@ -172,7 +172,7 @@ function extractXmlFailures(text: string): string | null {
       }
       if (!inCase) continue;
       if (token.kind === 'close' && token.name === 'testcase') {
-        if (caseFailed) out.push(...caseParts);
+        if (caseFailed) appendAll(out, caseParts);
         inCase = false;
         caseFailed = false;
         caseParts = [];
@@ -293,6 +293,10 @@ function collectPlaywrightFailures(suites: readonly unknown[], out: string[]): v
   }
 }
 
+function appendAll(target: string[], items: readonly string[]): void {
+  for (const item of items) target.push(item);
+}
+
 const STRUCTURED_JSON_MARKER =
   /"(?:testResults|assertionResults|suites|numFailedTests|numPassedTests)"\s*:/u;
 
@@ -376,7 +380,7 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
     } else if (action === 'build-fail' && imp !== null) {
       const list = buildOutputs.get(imp);
       if (list !== undefined) {
-        failedOutputs.push(...list);
+        appendAll(failedOutputs, list);
         buildOutputs.delete(imp);
       }
     } else if (pkg !== null) {
@@ -390,7 +394,7 @@ function extractJsonFailures(text: string, truncated: boolean): string | null {
       } else if (action === 'fail') {
         const list = currentOutputs.get(key);
         if (list !== undefined) {
-          failedOutputs.push(...list);
+          appendAll(failedOutputs, list);
           currentOutputs.delete(key);
         }
       } else if (action === 'pass' || action === 'skip') {

@@ -36,6 +36,7 @@ import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   addCheckout,
+  githubTarget,
   LocalGitFailure,
   mergeCommit,
   PlatformUnavailable,
@@ -802,6 +803,7 @@ async function decide(
         }
       : null;
   const { vcs, pull, capabilities } = await readPull(host, source, expected?.main);
+  const targetBranch = expected?.main ?? githubTarget(vcs) ?? 'main';
   const delivery: GateDelivery = {
     ...source,
     qaOrder: orderReader(host, source.adapter, source.name, vcs),
@@ -840,9 +842,9 @@ async function decide(
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
-        // Without a verdict of its own the platform refuses to move a protected main.
+        // Without a verdict of its own the platform refuses to move a protected default branch.
         ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
-          ? { hint: cures.queueRequired }
+          ? { hint: cures.queueRequiredFor(targetBranch) }
           : {}),
       }),
     );

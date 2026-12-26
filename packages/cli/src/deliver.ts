@@ -563,6 +563,7 @@ async function checkLanding(
   host: Host,
   { name, gh, repo }: Project,
   base: string,
+  main: string,
   python?: string,
 ) {
   try {
@@ -574,7 +575,7 @@ async function checkLanding(
     if (error instanceof AdapterRefusal && error.reason === 'queue_required')
       throw new CliRefusal(
         error.reason,
-        `${cures.queueRequired} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
+        `${cures.queueRequiredFor(main)} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
       );
   }
 }
@@ -661,7 +662,7 @@ async function decide(
     configuration.settings.stack.adapter === 'python'
       ? pythonProgram(host, repo.repository)
       : undefined;
-  await checkLanding(host, target, base, python);
+  await checkLanding(host, target, base, pull.main, python);
   if (base !== pull.base && !('conflict' in merged)) {
     const impact = await baseImpactBeforeVerify(
       host,

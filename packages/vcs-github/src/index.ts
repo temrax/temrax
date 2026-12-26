@@ -15,6 +15,7 @@ export {
   githubAppVcs,
   githubCapabilities,
   githubDefaultBranch,
+  githubTarget,
   githubVcs,
   PlatformUnavailable,
   type GitHubRunner,

@@ -7,11 +7,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
-import { defaultBranchAnswer } from '../../vcs-github/test/support/world.ts';
+import { defaultBranchAnswer, landingAnswer } from '../../vcs-github/test/support/world.ts';
+import {
+  configured,
+  fakeGh,
+  ok as okRest,
+  PATHS,
+  repositoryAnswer,
+  rulesAnswer,
+} from '../../vcs-github/test/support/settings-answers.ts';
 import { run } from '../src/cli.ts';
 import { rememberDefaultBranch } from '../src/collection.ts';
 import { cures } from '../src/cures.ts';
-import { checkDefaultBranch, checkoutPull, project } from '../src/deliver.ts';
+import { checkDefaultBranch, checkoutPull, deliverProject, project } from '../src/deliver.ts';
 import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { baseBranchMessage } from '../src/init-advice.ts';
@@ -336,9 +344,218 @@ test('Finding 6: real gh --jq projection preserves non-array {} instead of turni
   // Control twin: when closed lookup actually returns `[]`, checkoutPull still reports no open pull request.
   closedBody = '[]';
   await assert.rejects(checkoutPull(ghHost, target, 'deliver'), (error: unknown) => {
-    assert.ok(error instanceof CliRefusal);
-    assert.equal(error.code, 'pull_refused', error.message);
-    assert.match(error.message, /No open pull request found/u);
+    assert.equal(error instanceof CliRefusal, true);
+    assert.equal((error as CliRefusal).code, 'pull_refused', (error as CliRefusal).message);
+    assert.match((error as CliRefusal).message, /No open pull request found/u);
     return true;
   });
+});
+
+test('Round 2 Finding 2: large (~11 MB) Go test JSON output extracts failure text without RangeError stack overflow', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-r2-finding2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // Build ~140,000 Go JSON Output events (> V8 spread argument limit, ~11 MB) for one failing test
+  // plus a passing control twin of the same size that contains ECONNREFUSED.
+  const line = '{"Action":"output","Package":"example/pkg","Test":"TestBig","Output":"step\\n"}\n';
+  const count = 140_000;
+  const body = line.repeat(count);
+  const envEvent =
+    '{"Action":"output","Package":"example/pkg","Test":"TestBig","Output":"dial tcp 127.0.0.1:5432: connect: ECONNREFUSED\\n"}\n';
+  const failReport = join(dir, 'go-fail.json');
+  writeFileSync(
+    failReport,
+    '{"Action":"run","Package":"example/pkg","Test":"TestBig"}\n' +
+      body +
+      envEvent +
+      '{"Action":"fail","Package":"example/pkg","Test":"TestBig"}\n',
+  );
+  const passReport = join(dir, 'go-pass.json');
+  writeFileSync(
+    passReport,
+    '{"Action":"run","Package":"example/pkg","Test":"TestBig"}\n' +
+      body +
+      envEvent +
+      '{"Action":"pass","Package":"example/pkg","Test":"TestBig"}\n',
+  );
+
+  const failing = (output: string) => ({
+    name: 'go',
+    outcome: 'failed' as const,
+    exit: 1,
+    failed: ['example/pkg/TestBig'] as readonly string[],
+    flaky: [] as readonly string[],
+    problems: [] as readonly string[],
+    stillRunning: [] as readonly { readonly name: string; readonly pid: number }[],
+    output,
+  });
+
+  assert.equal(
+    redEnvironmentHint(cures.redTestOfCommand, [], [failing(failReport)]),
+    cures.redTestOfCommandEnvironment,
+  );
+  // Passing test of the same large size must still return null (never leak passing output).
+  assert.equal(redEnvironmentHint(cures.redTestOfCommand, [], [failing(passReport)]), null);
+});
+
+test('Round 2 Finding 3: doctor refuses mixed default branches between readPersonalTarget and readQueueSettings', async () => {
+  const single = resolveConfig({ project: '{"schemaVersion":7}' });
+  const gh = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
+
+  const makeDoctorHost = (personalBranch: string, restBranch: string): Host => {
+    const answers = configured();
+    answers.set(PATHS.repository, okRest({ ...repositoryAnswer(), default_branch: restBranch }));
+    answers.set(
+      `/repos/temrax/temrax/rules/branches/${encodeURIComponent(restBranch)}?per_page=100`,
+      okRest(rulesAnswer([])),
+    );
+    const rest = fakeGh(answers);
+    return {
+      platform: process.platform,
+      github: () => ({
+        async run(...args: Parameters<typeof rest.runner.run>) {
+          if (args[0].includes('/user')) return { exit: 0, stdout: new Uint8Array() };
+          if (args[0][1] === 'graphql') {
+            return {
+              exit: 0,
+              stdout: Buffer.from(
+                JSON.stringify({
+                  data: {
+                    repository: {
+                      viewerPermission: 'ADMIN',
+                      mergeQueue: { id: 'MQ_example' },
+                      defaultBranchRef: {
+                        name: personalBranch,
+                        target: { oid: 'a'.repeat(40) },
+                        branchProtectionRule: null,
+                        refUpdateRule: null,
+                        rules: { totalCount: 1 },
+                      },
+                    },
+                  },
+                }),
+              ),
+            };
+          }
+          return rest.runner.run(...args);
+        },
+      }),
+    } as unknown as Host;
+  };
+
+  // Mixed branches: personal target says `release/2`, queue settings read says `main` -> must block.
+  const [mixed] = await platformChecks(
+    makeDoctorHost('release/2', 'main'),
+    { gh, repository: 'temrax/temrax' },
+    [single],
+  );
+  assert.equal(mixed?.id, VCS_SETTINGS_CHECK);
+  assert.equal(mixed?.status, 'blocked', JSON.stringify(mixed));
+  assert.equal(mixed?.reason, 'wrong_target', JSON.stringify(mixed));
+  assert.equal(mixed?.detail.path, 'blocked');
+  assert.equal(mixed?.detail.expectedTarget, 'release/2');
+  assert.equal(mixed?.detail.target, 'main');
+
+  // Matching non-main branch control: both reads agree on `release/2` -> passes with queue path.
+  const [matched] = await platformChecks(
+    makeDoctorHost('release/2', 'release/2'),
+    { gh, repository: 'temrax/temrax' },
+    [single],
+  );
+  assert.equal(matched?.id, VCS_SETTINGS_CHECK);
+  assert.equal(matched?.status, 'passed', JSON.stringify(matched));
+  assert.equal(matched?.reason, null);
+  assert.equal(matched?.detail.path, 'queue');
+  assert.equal(matched?.detail.target, 'release/2');
+});
+
+test('Round 2 Finding 13: protected non-main default branch advice names that branch instead of main', async (t) => {
+  const { world, target, row, hostFor } = await setup(t, 'pass', 'develop');
+  const open = '"branchProtectionRule":null';
+  const closed = '"branchProtectionRule":{"id":"rule"}';
+
+  const github = (first: string, landing: string): Host => {
+    const host = hostFor([row]);
+    const runner = host.github!(target.gh);
+    const branchRef = landingAnswer(row.base, row.head, false, 'develop').data.repository
+      .defaultBranchRef;
+    const look = JSON.stringify({
+      data: {
+        repository: {
+          viewerPermission: 'ADMIN',
+          mergeQueue: null,
+          defaultBranchRef: branchRef,
+        },
+      },
+    });
+    return {
+      ...host,
+      github: () => ({
+        async run(...call) {
+          if (call[0].some((word) => word.includes('viewerPermission')))
+            return { exit: 0, stdout: Buffer.from(look.replace(open, first)) };
+          const { exit, stdout } = await runner.run(...call);
+          return {
+            exit,
+            stdout: Buffer.from(Buffer.from(stdout).toString().replace(open, landing)),
+          };
+        },
+      }),
+    };
+  };
+
+  // Early checkLanding refusal on protected `develop` without a merge queue.
+  let earlyMessage = '';
+  await assert.rejects(
+    deliverProject(
+      { ...github(closed, open), execution: () => assert.fail('started tests') },
+      target,
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      earlyMessage = error.message;
+      return error.code === 'queue_required';
+    },
+  );
+  assert.match(earlyMessage, /The develop branch is protected on GitHub/u);
+  assert.match(earlyMessage, /Temrax moves develop itself/u);
+  assert.doesNotMatch(earlyMessage, /\bmain\b/u);
+
+  // Late gate refusal (protected only while tests ran) also names `develop` in `hint`.
+  assert.equal(await deliverProject(github(open, closed), target), EXIT.jobBlocked);
+  const late = world.last();
+  assert.equal(late.merge.refused, 'queue_required');
+  assert.match(String(late.hint), /The develop branch is protected on GitHub/u);
+  assert.match(String(late.hint), /Temrax moves develop itself/u);
+  assert.doesNotMatch(String(late.hint), /\bmain\b/u);
+
+  // Standalone `temrax gate --vcs github` on protected `develop` also names `develop` in `hint`.
+  const green = late.green as string;
+  assert.ok(typeof green === 'string' && green.length === 64);
+  const standalone = await run(
+    [
+      'gate',
+      '--vcs',
+      'github',
+      '--repository',
+      world.work,
+      '--repository-name',
+      NAME,
+      '--pull-request',
+      String(row.number),
+      '--gh',
+      target.gh,
+      '--git',
+      gitPath(),
+      '--green',
+      green,
+    ],
+    github(open, closed),
+  );
+  assert.equal(standalone, EXIT.jobBlocked);
+  const gateOut = world.last();
+  assert.equal(gateOut.merge.refused, 'queue_required');
+  assert.match(String(gateOut.hint), /The develop branch is protected on GitHub/u);
+  assert.match(String(gateOut.hint), /Temrax moves develop itself/u);
+  assert.doesNotMatch(String(gateOut.hint), /\bmain\b/u);
 });

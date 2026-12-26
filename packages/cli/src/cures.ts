@@ -115,6 +115,8 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
+  queueRequiredFor: (branch: string) =>
+    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,

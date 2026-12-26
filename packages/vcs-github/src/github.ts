@@ -219,6 +219,10 @@ class GitHubAdapter implements Vcs {
     return this.#connection.currentAccount();
   }
 
+  target(): string | undefined {
+    return this.#target;
+  }
+
   /** The pull request as the platform holds it now. */
   private async snapshot(id: number): Promise<PlatformPull> {
     const { exit, document, failure, retryAfter } = await this.#connection.graphql(READ_QUERY, {
@@ -482,6 +486,11 @@ export async function githubAppVcs(options: GitHubAppVcsOptions): Promise<Vcs> {
     throw new AdapterRefusal('invalid_repository');
   const installation = await openInstallation(platform, options);
   return new GitHubAdapter(platform, options, installation);
+}
+
+/** The bound default branch of a GitHub adapter, once observed or supplied. */
+export function githubTarget(vcs: Vcs): string | null {
+  return vcs instanceof GitHubAdapter ? (vcs.target() ?? null) : null;
 }
 
 /** Pull text is needed only for QA. Never use a rendered body or a local copy. */

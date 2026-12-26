@@ -138,6 +138,7 @@ export async function platformChecks(
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
 
   let needsServer = team;
+  let expectedTarget: string | null = null;
   let report: QueueSettingsReport;
   try {
     const runner = host.github?.(request.gh) ?? ghCommand({ program: request.gh });
@@ -188,6 +189,7 @@ export async function platformChecks(
             }),
           ];
         }
+        expectedTarget = target;
       }
     }
     report = await readQueueSettings({ repository: request.repository, runner });
@@ -205,6 +207,15 @@ export async function platformChecks(
     return [finding(VCS_SETTINGS_CHECK, reason, needsServer ? {} : { path: 'blocked' })];
   }
   if (!team) {
+    if (expectedTarget !== null && report.target !== null && report.target !== expectedTarget) {
+      return [
+        finding(VCS_SETTINGS_CHECK, 'wrong_target', {
+          ...report,
+          expectedTarget,
+          path: 'blocked',
+        }),
+      ];
+    }
     const problems = needsServer
       ? report.problems
       : report.problems.filter(({ code }) => code !== 'required_workflow_missing');
