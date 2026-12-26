@@ -389,6 +389,10 @@ test(
       if (process.platform !== 'win32')
         for (const name of names)
           assert.ok(['PATH', 'CODEX_HOME', ...temporary, ...own].includes(name), name);
+      assert.deepEqual(
+        temporary.filter((name) => !names.includes(name)),
+        [],
+      );
     }
   },
 );

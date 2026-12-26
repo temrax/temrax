@@ -403,6 +403,11 @@ A provider gets no more than its agent needs: base and candidate for a review, t
 What the project withholds from one provider (`exclude`) is withheld from a new one too.
 The output marks each new release and each protection that ends with `Check`.
 
+The first time, the printed commands also commit the files of `temrax init`. A file goes along only when Git would store the
+committed version or exactly what setup writes there. When somebody changed it since, or staged another version of it, the command
+names the file and leaves it out: look at it and commit it yourself. `temrax.config.json` goes along as a whole, and a
+sentence says so when it held other changes before.
+
 Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
 family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
 A file that asks for several review or QA agents, or for a second review (`review.second.tags`), is refused

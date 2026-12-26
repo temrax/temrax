@@ -276,7 +276,7 @@ function prepareConfiguration(
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
-const CLAUDE_SETTINGS = '.claude/settings.json';
+export const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
 const MAXIMUM_REFUSALS = 3;
@@ -489,7 +489,7 @@ export function setupFilesIn(
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
-    ...(newToolLines(host, root, paths, textIn(root)) === 'none' ? [] : [GITIGNORE]),
+    ...(newToolLines(host, root, paths, textIn(root)).length === 0 ? [] : [GITIGNORE]),
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
@@ -499,9 +499,9 @@ export function setupFilesIn(
 }
 
 /**
- * Those of `names` with a change that setup did not make. Setup itself says what it makes of the committed version,
- * in a folder of its own, and only that or the committed version is none. The configuration is never among them: it is
- * the file that the commands write and show.
+ * Those of `names` with a change that setup did not make, by what Git would commit. A file is none of them only when the
+ * working copy is the committed version or exactly what setup makes of it, and nothing else is staged. Setup itself
+ * does the work, in a folder of its own. Where it cannot, the file is one of them.
  */
 export function foreignChangesIn(
   host: Host,
@@ -513,9 +513,12 @@ export function foreignChangesIn(
   const { eol, licenceHeader } = detectProjectStyle(host, root, files);
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
-  const makes = new Map<string, () => PreparedChange | null>([
+  const git = (...args: string[]) => runGit(host, root, args);
+  const toolLines = newToolLines(host, root, files.paths, textIn(root)).toSorted();
+  const makes = new Map<string, () => PreparedChange | string | null>([
     [agents, () => prepareProcedure(trial, agents, eol, licenceHeader)],
     [CLAUDE_SETTINGS, () => prepareSettings(trial, eol)],
+    [GITIGNORE, () => ignoreChange(trial, toolLines, eol, false)],
     ...imports.map(
       ({ name, text }) =>
         [name, () => prepare(trial, name, text, true, eol, licenceHeader)] as const,
@@ -528,40 +531,80 @@ export function foreignChangesIn(
       name === null ? [] : [[name, () => prepare(trial, name, text, false, eol)] as const],
     ),
   ]);
-  /** What setup makes of a committed version, or `null` where it stops. */
-  const madeOf = (name: string, committed: string | null) => {
-    if (committed !== null) {
-      mkdirSync(dirname(join(trial, name)), { recursive: true });
-      writeFileSync(join(trial, name), committed);
+  /** Each file by its name with `<mode> <what Git stores>`, once more for every version that waits to be joined. */
+  const entriesOf = (list: string | null) =>
+    (list ?? '').split('\0').flatMap((entry) => {
+      const [, mode, id, name] =
+        /^(\d+) (?:\w+ )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]+)$/u.exec(entry) ?? [];
+      return name === undefined ? [] : [{ name, mode: mode!, id: id! }];
+    });
+  const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names));
+  const staged = entriesOf(git('ls-files', '--stage', '-z', '--', ...names));
+  const regular = names.filter((name) =>
+    lstatSync(join(root, name), { throwIfNoEntry: false })?.isFile(),
+  );
+  // The same as `git add` would store, with the line ends that it sets.
+  const stored =
+    regular.length === 0 ? [] : (git('hash-object', '--', ...regular) ?? '').split('\n');
+  const prefix = git('rev-parse', '--show-prefix')?.trim() ?? '';
+  const hasModes =
+    host.platform !== 'win32' && git('config', '--type=bool', 'core.fileMode')?.trim() !== 'false';
+  /** Whether the working copy is what setup makes of the committed version. */
+  const isMade = (name: string, isCommitted: boolean, now: string) => {
+    const file = join(trial, name);
+    if (isCommitted) {
+      const text = git('cat-file', '--filters', `HEAD:${prefix}${name}`);
+      if (text === null) return false;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
     }
     try {
-      const change = makes.get(name)?.();
-      if (!change) return null;
-      return change.whole && change.write ? change.write : (change.previous ?? '') + change.write;
+      const change = makes.get(name)?.() ?? null;
+      if (change === null || typeof change === 'string') return false;
+      if (change.write) writeChange(change);
     } catch (error) {
-      if (error instanceof CliRefusal) return null;
+      if (error instanceof CliRefusal) return false;
       throw error;
     }
-  };
-  const shown = (revision: string) => {
-    const text = runGit(host, root, ['show', revision]);
-    return text === null ? null : lines(text);
+    return (
+      readFileSync(file).equals(readFileSync(join(root, name))) ||
+      git('hash-object', `--path=${name}`, '--', file)?.trim() === now
+    );
   };
   const isForeign = (name: string) => {
-    const [committed, staged] = [shown(`HEAD:./${name}`), shown(`:./${name}`)];
-    const text = textIn(root)(name);
-    // Git could not show the committed one, or a link stands in its place.
-    if (text === null || (committed === null && files.paths.includes(name))) return true;
-    const now = lines(text);
-    if (staged !== null && staged !== committed && staged !== now) return true;
-    if (name === GITIGNORE) return newToolLines(host, root, files.paths, textIn(root)) !== 'only';
-    const made = now === committed ? null : madeOf(name, committed);
-    return now !== committed && (made === null || now !== lines(made));
+    const now = stored[regular.indexOf(name)];
+    if (!now) return true;
+    const old = committed.find((entry) => entry.name === name);
+    const waiting = staged.filter((entry) => entry.name === name);
+    const mode = old?.mode ?? '100644';
+    const inWork = hasModes
+      ? lstatSync(join(root, name)).mode & 0o100
+        ? '100755'
+        : '100644'
+      : mode;
+    // `git add` would replace another version that somebody staged, or bring back a file taken out of the index.
+    if (waiting.length > 1 || (old && waiting.length === 0)) return true;
+    if ([inWork, waiting[0]?.mode ?? mode].some((other) => other !== mode)) return true;
+    if (waiting.some(({ id }) => id !== old?.id && id !== now)) return true;
+    return now !== old?.id && !isMade(name, old !== undefined, now);
   };
   try {
-    return names.filter((name) => name !== 'temrax.config.json' && isForeign(name));
+    return names.filter(isForeign);
   } finally {
     rmSync(trial, { recursive: true, force: true });
+  }
+}
+
+/** Whether the configuration holds more than setup writes by itself, or than the last commit has. */
+export async function holdsMoreThanSetup(host: Host, root: string, text: string, isFirst: boolean) {
+  if (!isFirst)
+    return lines(runGit(host, root, ['show', `HEAD:./temrax.config.json`]) ?? '') !== lines(text);
+  try {
+    const { settings } = await stackSettings(host, root, parseOptions([], COMMAND_OPTIONS), true);
+    return lines(settings) !== lines(text);
+  } catch (error) {
+    if (error instanceof CliRefusal) return true;
+    throw error;
   }
 }
 
@@ -667,7 +710,13 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
  * adapter. Every other project gets test commands: the ones it already has, the ones the caller
  * names or the ones of the presets.
  */
-async function stackSettings(host: Host, root: string, options: ParsedOptions) {
+async function stackSettings(
+  host: Host,
+  root: string,
+  options: ParsedOptions,
+  /** As if no configuration were there. */
+  isFresh = false,
+) {
   const own = stackOf(root);
   const adapter = own === 'node' || own === 'python' ? own : null;
   const withStack = (stack: object) => ({
@@ -696,11 +745,12 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
 
   const named = namedCommands(options, files);
   if (named) return { ...withCommands(named), files };
-  const kept = ownCommands(root);
+  const kept = isFresh ? null : ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
   const { setup, notCovered, notRun } = recognized(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
+    !isFresh &&
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     lines(readFileSync(file, 'utf8')) === lines(standard.settings);

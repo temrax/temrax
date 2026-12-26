@@ -277,38 +277,22 @@ export function ignoreChange(
   return { name: GITIGNORE, file, previous, stat, write, whole: false };
 }
 
-/**
- * Whether what is new in the `.gitignore` in the root, against the committed one, holds lines that setup adds to that
- * one here: `none`, `only` such lines, or `mixed` with a change of somebody else.
- */
+/** The lines of the `.gitignore` in the root that the committed one lacks and that setup adds to that one here. */
 export function newToolLines(
   host: Host,
   root: string,
   paths: readonly string[],
   read: Read,
-): 'none' | 'only' | 'mixed' {
+): readonly string[] {
   const file = join(root, GITIGNORE);
-  // Setup writes no other file than such a one.
-  if (!isFile(file) || lstatSync(file).nlink !== 1) return 'none';
-  const linesOf = (text: string) =>
-    text === '' ? [] : text.replace(/\r?\n$/u, '').split(/\r?\n/u);
-  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]);
-  // Git could not show the committed one.
-  if (rules === null && paths.includes(GITIGNORE)) return 'none';
-  const text = readFileSync(file, 'utf8');
-  const [committed, now] = [linesOf(rules ?? ''), linesOf(text)];
-  const added = now.filter((line) => !committed.includes(line));
-  if (added.length === 0) return 'none';
-  const { lines } = toolFolders(host, root, paths, read, rules ?? '');
-  if (!added.some((line) => lines.includes(line))) return 'none';
-  const behind = now.slice(committed.length);
-  const isOnly =
-    // Two texts that are no UTF-8 can differ and read the same.
-    !/[\0\ufffd]/u.test(text) &&
-    committed.every((line, at) => line === now[at]) &&
-    new Set(behind).size === behind.length &&
-    behind.every((line) => lines.includes(line));
-  return isOnly ? 'only' : 'mixed';
+  if (!isFile(file)) return [];
+  const linesOf = (text: string) => text.split(/\r?\n/u);
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '';
+  const committed = linesOf(rules);
+  const added = linesOf(readFileSync(file, 'utf8')).filter((line) => !committed.includes(line));
+  if (added.length === 0) return [];
+  const { lines } = toolFolders(host, root, paths, read, rules);
+  return lines.filter((line) => added.includes(line));
 }
 
 /** What setup says about them. `reason` is there when it has not written the lines. */

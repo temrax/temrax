@@ -1,5 +1,5 @@
 // `temrax agents apply`: writes one of three setups into `temrax.config.json` in the working folder.
-// It uses no Git, writes only what the reader of Temrax accepts, and only when every named writer
+// It changes nothing in Git, writes only what the reader of Temrax accepts, and only when every named writer
 // has a reviewer of another family.
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -17,7 +17,7 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
-import { foreignChangesIn, setupFilesIn } from '../init.ts';
+import { CLAUDE_SETTINGS, foreignChangesIn, holdsMoreThanSetup, setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
@@ -78,7 +78,13 @@ function setupFilesFor(
   const unsafe = kept.filter((path) => shellWord(path) === null);
   // What somebody else has changed since the setup is theirs to commit.
   const safe = kept.filter((path) => !unsafe.includes(path));
-  const foreign = foreignChangesIn(host, root, files, safe, commands);
+  // Settings that setup cannot read are no file of it, unless somebody broke them since.
+  const settings = existsSync(join(root, CLAUDE_SETTINGS)) && !present.includes(CLAUDE_SETTINGS);
+  const looked = [
+    ...safe.filter((name) => name !== OWN_FILE),
+    ...(settings ? [CLAUDE_SETTINGS] : []),
+  ];
+  const foreign = foreignChangesIn(host, root, files, looked, commands);
   return { taken: safe.filter((path) => !foreign.includes(path)), ignored, unsafe, foreign };
 }
 
@@ -458,6 +464,7 @@ export async function changeAgents(
     ? setupFilesFor(root, git, host, await projectFiles(host, root), commands)
     : null;
   const { ignored: left = [], unsafe = [], foreign = [] } = setup ?? {};
+  const isMore = await holdsMoreThanSetup(host, root, text, isFirst);
   const branch = await freeBranch(root, git);
 
   if (changes.length > 0) replaceFile(root, text, edited);
@@ -472,6 +479,14 @@ export async function changeAgents(
               {
                 check: false,
                 text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+              },
+            ]
+          : []),
+        ...(isMore
+          ? [
+              {
+                check: false,
+                text: `${OWN_FILE} already held changes that are not committed and that temrax init does not write by itself. The commands below commit the whole file, so look at it first.`,
               },
             ]
           : []),

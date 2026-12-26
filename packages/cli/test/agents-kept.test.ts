@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   appendFileSync,
+  chmodSync,
   linkSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -473,7 +475,7 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     assert.ok(tools.changed.includes('.gitignore'));
     const own = after === undefined ? [] : ['.gitignore'];
     const isNamed = /Check: A change that is not from temrax init is in \.gitignore, so/u;
-    assert.equal(isNamed.test(tools.answer), own.length > 0 && gone !== 'two names');
+    assert.equal(isNamed.test(tools.answer), own.length > 0);
     assert.deepEqual(
       tools.inCommit,
       tools.changed.filter((path) => !own.includes(path)),
@@ -513,7 +515,7 @@ const second = {
   ...{ model: 'claude-fable-5-2', effort: 'high' },
 };
 
-test('a change of somebody else in a file of setup stays theirs to commit, staged or not', async (t) => {
+test('the printed commit holds what setup wrote, and names every other change in a file of setup', async (t) => {
   const project = makeProject(t, verifyOnly);
   const { folder } = project;
   const git = (...args: string[]) =>
@@ -531,6 +533,7 @@ test('a change of somebody else in a file of setup stays theirs to commit, stage
     ['GEMINI.md', '# Mine too\n'],
     ['.claude/settings.json', '{ "model": "opus" }\n'],
     ['CMakeLists.txt', 'project(toy)\nenable_testing()\nadd_test(NAME toy COMMAND toy)\n'],
+    ['notes.txt', 'Notes.\n'],
   ] as const)
     writeFileSync(at(path), text);
   git('add', '--all');
@@ -538,16 +541,22 @@ test('a change of somebody else in a file of setup stays theirs to commit, stage
   const without = git('rev-parse', 'HEAD').trim();
   const stage = (path: string) => git('add', '--', path);
   const add = (path: string, text = '\nMine.\n') => appendFileSync(at(path), text);
+  const swap = (path: string, from: string, to: string) =>
+    writeFileSync(at(path), read(path).replaceAll(from, to));
+  const settings = '.claude/settings.json';
   const skill = '.claude/skills/temrax-spec/SKILL.md';
-  for (const [path, change] of [
+  const more = /temrax\.config\.json already held changes .* look at it first\./u;
+  /** The file that stays out, what happens between `init` and the command, and what waits afterwards. */
+  const cases: readonly (readonly [string | null, () => void, string?])[] = [
     [null, () => {}],
-    // The same file with the line ends of another system.
-    [null, () => writeFileSync(at('AGENTS.md'), read('AGENTS.md').replaceAll('\n', '\r\n'))],
-    [null, () => stage('AGENTS.md')],
-    ['AGENTS.md', () => add('AGENTS.md')],
-    ['AGENTS.md', () => (add('AGENTS.md'), stage('AGENTS.md'))],
-    ['AGENTS.md', () => add('AGENTS.md', '\n')],
-    ['AGENTS.md', () => writeFileSync(at('AGENTS.md'), read('AGENTS.md').replace('# Rules', ''))],
+    [null, () => stage('.')],
+    ['AGENTS.md', () => add('AGENTS.md'), ' M AGENTS.md'],
+    ['AGENTS.md', () => (add('AGENTS.md'), stage('AGENTS.md')), 'M  AGENTS.md'],
+    // A blank line, another line end and a line taken out are changes, too.
+    ['AGENTS.md', () => add('AGENTS.md', '\n'), ' M AGENTS.md'],
+    ['AGENTS.md', () => swap('AGENTS.md', '\n', '\r\n'), ' M AGENTS.md'],
+    ['AGENTS.md', () => swap('AGENTS.md', '# Rules\n', ''), ' M AGENTS.md'],
+    // Another version is staged than the one in the folder, which setup wrote.
     [
       'AGENTS.md',
       () => {
@@ -556,27 +565,49 @@ test('a change of somebody else in a file of setup stays theirs to commit, stage
         stage('AGENTS.md');
         writeFileSync(at('AGENTS.md'), ours);
       },
+      'MM AGENTS.md',
     ],
-    ['CLAUDE.md', () => add('CLAUDE.md')],
-    ['GEMINI.md', () => add('GEMINI.md')],
-    [skill, () => add(skill)],
-    ['.cmake/temrax-ctest.cmake', () => add('.cmake/temrax-ctest.cmake', '# Mine.\n')],
     [
-      '.claude/settings.json',
-      () => {
-        const settings = JSON.parse(read('.claude/settings.json'));
-        settings.permissions.allow = ['Read(mine)'];
-        writeFileSync(at('.claude/settings.json'), JSON.stringify(settings, null, 2) + '\n');
-        stage('.claude/settings.json');
-      },
+      'AGENTS.md',
+      () => git('rm', '--quiet', '--cached', 'AGENTS.md'),
+      'D  AGENTS.md\n?? AGENTS.md',
     ],
-  ] as const) {
+    ['CLAUDE.md', () => add('CLAUDE.md'), ' M CLAUDE.md'],
+    ['GEMINI.md', () => add('GEMINI.md'), ' M GEMINI.md'],
+    [skill, () => add(skill), `?? ${skill}`],
+    ['.cmake/temrax-ctest.cmake', () => add('.cmake/temrax-ctest.cmake', '# Mine.\n')],
+    [settings, () => (swap(settings, '"opus"', '"fable"'), stage(settings)), `M  ${settings}`],
+    // Setup cannot read this one any more.
+    [settings, () => add(settings, '}'), ` M ${settings}`],
+    ...(process.platform === 'win32'
+      ? []
+      : ([
+          ['AGENTS.md', () => chmodSync(at('AGENTS.md'), 0o755), ' M AGENTS.md'],
+          [
+            skill,
+            () => {
+              renameSync(at(skill), at('elsewhere.md'));
+              symlinkSync(at('elsewhere.md'), at(skill));
+            },
+            `?? ${skill}\n?? elsewhere.md`,
+          ],
+        ] as const)),
+    // Files that are none of the setup's, in each state.
+    [null, () => (writeFileSync(at('new.txt'), 'New.\n'), stage('new.txt')), 'A  new.txt'],
+    [null, () => git('mv', 'notes.txt', 'renamed.txt'), 'R  notes.txt -> renamed.txt'],
+    [null, () => git('rm', '--quiet', 'notes.txt'), 'D  notes.txt'],
+    [null, () => add('notes.txt'), ' M notes.txt'],
+  ];
+  const startOver = async () => {
     git('reset', '--quiet', '--hard', without);
     git('clean', '--quiet', '-dfx');
     const { exit, text } = await project.run('init', '--repository', folder);
     assert.equal(exit, EXIT.passed, text);
-    const { changed } = JSON.parse(text) as { changed: string[] };
-    if (path) assert.ok(changed.includes(path), text);
+    return (JSON.parse(text) as { changed: string[] }).changed.toSorted();
+  };
+  for (const [index, [path, change, waiting = path ? `?? ${path}` : '']] of cases.entries()) {
+    const changed = await startOver();
+    if (path) assert.ok(changed.includes(path), path);
     change();
     const left = path === null ? null : read(path);
     const answer = await apply(project, ...review, '--writers', 'claude');
@@ -585,16 +616,41 @@ test('a change of somebody else in a file of setup stays theirs to commit, stage
     )!;
     runPrinted(folder, first!);
     runPrinted(folder, commit!, 'cmd');
-    const inCommit = git('show', '--name-only', '--format=', 'HEAD').trim().split('\n');
-    const expected = changed.filter((name) => name !== path).toSorted();
-    assert.deepEqual(inCommit.toSorted(), expected, answer);
+    const inCommit = git('show', '--name-only', '--no-renames', '--format=', 'HEAD').trim();
+    const expected = changed.filter((name) => name !== path);
+    assert.deepEqual(inCommit.split('\n').toSorted(), expected, `${index}: ${answer}`);
     const [, named] =
       /Check: A change that is not from temrax init is in (.*), so/u.exec(answer) ?? [];
-    assert.equal(named ?? null, path);
+    assert.equal(named ?? null, path, String(index));
     if (path) assert.equal(read(path), left);
-    const waiting = git('status', '--porcelain', '--untracked-files=all').trim();
-    assert.equal(waiting.slice(waiting.lastIndexOf(' ') + 1), path ?? '');
+    const status = git('status', '--porcelain', '--untracked-files=all').trimEnd();
+    assert.equal(status, waiting, String(index));
+    assert.doesNotMatch(answer, more);
   }
+
+  // Git stores the same with either line end when it converts them.
+  git('config', 'core.autocrlf', 'input');
+  let changed = await startOver();
+  swap('AGENTS.md', '\n', '\r\n');
+  assert.doesNotMatch(
+    await apply(project, ...review, '--writers', 'claude'),
+    /not from temrax init is/u,
+  );
+  git('config', 'core.autocrlf', 'false');
+  // The configuration goes along as a whole, so other changes in it get a sentence.
+  changed = await startOver();
+  swap('temrax.config.json', '"single-user"', '"single-user" ');
+  const [first, second] = [
+    await apply(project, ...review, '--writers', 'claude'),
+    await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'),
+  ];
+  for (const answer of [first, second]) assert.match(answer, more);
+  assert.ok(changed.includes('temrax.config.json'));
+  const [, line] = /\n {2}(git add .*)\n/u.exec(second)!;
+  runPrinted(folder, line!);
+  git('commit', '--quiet', '--message', 'Set up Temrax');
+  assert.doesNotMatch(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:xhigh'), more);
+  assert.match(await apply(project, ...review, '--reviewers', 'gpt-6.1-sol:high'), more);
 });
 
 test('the end of the QA plans gives an agent by hand nothing, whatever its name is', async (t) => {
