@@ -16,6 +16,7 @@ import { choice as oneOf, parseOptions, requiredValue } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
+import { projectFiles } from '../commands/setup.ts';
 import { setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
@@ -61,9 +62,10 @@ function setupFilesFor(
   root: string,
   git: string,
   host: Host,
+  paths: readonly string[],
   commands: readonly TestCommandConfig[],
 ) {
-  const present = setupFilesIn(host, root, commands);
+  const present = setupFilesIn(host, root, paths, commands);
   // Git stops at a path that it ignores and adds nothing then.
   const { stdout } = spawnSync(git, ['check-ignore', '-z', '--stdin'], {
     ...{ cwd: root, windowsHide: true, encoding: 'utf8' },
@@ -449,7 +451,8 @@ export async function changeAgents(
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const setup = isFirst ? setupFilesFor(root, git, host, commands) : null;
+  const committed = isFirst ? (await projectFiles(host, root)).paths : [];
+  const setup = isFirst ? setupFilesFor(root, git, host, committed, commands) : null;
   const { ignored: left = [], unsafe = [] } = setup ?? {};
   const branch = await freeBranch(root, git);
 

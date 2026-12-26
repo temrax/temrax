@@ -105,6 +105,10 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
     /\n {2}OpenAI +claude-opus-5-6:high +claude-fable-5-2:high +review\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u,
   );
   assert.equal(text.match(/only gpt-6\.1-sol/gu)!.length, 1);
+  const table = (await project.show()).text;
+  assert.match(table, /\n {2}Anthropic +gpt-6\.3-astra:high +- +review\n/u);
+  assert.match(table, /\n {2}Google +claude-opus-5-6:high +claude-fable-5-2:high +review\n/u);
+  assert.match(table, /\n {2}Anthropic +claude-opus-5-6:high +- +second-review\n/u);
   const shown = await project.show({}, '--all');
   assert.match(shown.text, /\n {2}review \(work of Google\) 2 +claude-fable-5-2:high /u);
   assert.match(shown.text, /\n {4}only gpt-6\.1-sol +claude-opus-5-6:high +- +review\n/u);
@@ -170,6 +174,20 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   const byCommand = chosen();
   project.write(hand);
   assert.deepEqual(chosen(), byCommand);
+  // The general list alone does the same for the two vendors whose own one is equal to it.
+  const lists = hand.review.writtenBy;
+  const whole = (await project.show()).text;
+  hand.review.writtenBy = lists.filter(
+    ({ role, family }: { role: string; family?: string }) =>
+      role !== 'review' || (family !== 'gpt' && family !== 'gemini'),
+  );
+  project.write(hand);
+  assert.deepEqual(chosen(), byCommand);
+  const pairs = (text: string) => text.match(/\n(?: {2}\w| {4}only ).*:high .* +review(?=\n)/gu);
+  assert.equal(pairs(whole)!.length, 4);
+  assert.deepEqual(pairs((await project.show()).text), pairs(whole));
+  hand.review.writtenBy = lists;
+  project.write(hand);
   // Works by more than one, against the general list Opus, Fable, Neon.
   const opus = ['claude', 'claude-opus-5-5'] as const;
   const both = ['claude', 'claude-fable-5-2'] as const;
@@ -181,7 +199,8 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   const helpers = [[...neon, 'co-author'] as const, [...sol, 'writer'] as const];
   assert.equal(reviewersOf(project, [opus, ...helpers]), 'no_eligible_profile');
   assert.deepEqual(reviewersOf(project, [astra, neon]), [OPUS, FABLE]);
-  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-so']]), [OPUS, FABLE, NEON]);
+  for (const model of ['gpt-6.1-so', 'gpt-6.1-sol-mini'])
+    assert.deepEqual(reviewersOf(project, [['gpt', model]]), [OPUS, FABLE, NEON], model);
   assert.deepEqual(reviewersOf(project, [claude], 'gemini-4-neon'), [OPUS, ASTRA, CARBON]);
   assert.deepEqual(reviewersOf(project, [neon], 'claude-fable-5-2'), [ASTRA, OPUS, CARBON]);
   // A chosen list with nobody left does not fall back to the general one.

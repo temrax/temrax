@@ -309,9 +309,12 @@ test('after the sign a move in the checkout, of the checkout or a failed watch c
     const quiet = system({});
     const checkout = await openCheckout(await smallView(), ownFolder(t), quiet.watch);
     assert.equal(await checkout.intact(), true);
+    // What the client does in its own folder beside it hides none of them.
+    quiet.beside(checkout.path, 'rename', basename(temporaryFolder(checkout.path)));
     if (change === 'inside') quiet.inside('candidate/a.txt');
     else if (change === 'ancestor') quiet.ancestor(checkout.path);
     else quiet.fail();
+    quiet.beside(checkout.path, 'rename', basename(temporaryFolder(checkout.path)));
     assert.equal(await checkout.intact(), false, change);
     await checkout.remove();
   }

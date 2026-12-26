@@ -587,6 +587,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     operations: ['review'],
     usageFormat: 'codex-exec-json',
     readsView: 'checkout',
+    // The reading test takes a refused command from this record as an attempt only when its line is one plain read
+    // of exactly the file asked for (`readsExactly` in the probe of the CLI).
     toolTrace: true,
     confinement: options.confinement ?? { kind: 'strict' },
     attempt,

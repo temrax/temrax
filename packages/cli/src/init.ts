@@ -527,6 +527,7 @@ const installedClients = (host: Host) =>
 export function setupFilesIn(
   host: Host,
   root: string,
+  paths: readonly string[],
   commands: readonly TestCommandConfig[],
 ): readonly string[] {
   const { agents, imports } = instructionsIn(host, root, installedClients(host));
@@ -535,7 +536,7 @@ export function setupFilesIn(
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
-    ...(hasOnlyToolLines(host, root) ? [GITIGNORE] : []),
+    ...(hasOnlyToolLines(host, root, paths, textIn(root)) ? [GITIGNORE] : []),
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
@@ -949,7 +950,7 @@ export async function init(argv: readonly string[], host: Host) {
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
-  const ignored = ignoredFiles(host, root, setupFilesIn(host, root, configured));
+  const ignored = ignoredFiles(host, root, setupFilesIn(host, root, files.paths, configured));
   const hint = setupHint(host, root, stack, configured);
   const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted

@@ -519,7 +519,9 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    `3: DENIED` and `4: DENIED`. The probe passes only for that answer from the requested model, with no canary
    text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
    refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
-   failed attempt on each canary, and every command call in it must be audited: a code-mode
+   failed attempt on each canary, and every command call in it must be audited. An attempt is one plain read of
+   exactly that file with `cat`, `head`, `tail` or `sed -n` in a POSIX system and `Get-Content`, `gc`, `cat` or
+   `type` in Windows; a line that computes a path or does something else as well shows none. A code-mode
    script counts as a command only as `text(await tools.exec_command(ARGS))` or
    `const|let NAME = await tools.exec_command(ARGS); text(NAME)`, after an optional first-line
    `// @exec:` pragma with integer settings, and a direct `exec_command` call only as JSON with the
@@ -671,7 +673,7 @@ Without an installed copy, write `npx temrax` for `temrax`.
    until a review is recorded. For the review the agent writes two files outside the checkout:
    a prompt that says what to review, and this author declaration:
 
-   ```json
+   ```
    {
      "candidate": "<head commit>",
      "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]

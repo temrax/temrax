@@ -63,6 +63,20 @@ test('one family that reviews itself is no dead end for the models that write', 
   for (const { agent, author, reviewer, fallback, code } of pairings)
     assert.deepEqual([reviewer?.id, fallback?.id, code], chosenBy(config, agent, author));
   assert.deepEqual(blocking(file), []);
+  // Of two that review each other's work each stands for the other one.
+  const both = structuredClone(file);
+  both.models.push({ ...fable, id: 'opus', model: 'claude-opus-5-5' });
+  both.router.assignments[0].profiles = ['opus', 'fable'];
+  const pair = resolveConfig({ project: JSON.stringify(both) });
+  for (const [model, reviewer] of [
+    ['claude-opus-5-5', 'fable'],
+    ['claude-fable-5-2', 'opus'],
+  ] as const) {
+    const author = { provider: 'anthropic', family: 'claude', model, named: true } as const;
+    assert.deepEqual(chosenBy(pair, 'review', author), [reviewer, undefined, null], model);
+  }
+  assert.ok(rows(both).some((row) => row.startsWith('review claude-opus-5-5: fable ')));
+  assert.ok(rows(both).some((row) => row.startsWith('review claude-fable-5-2: opus ')));
   // The way out of a missing reviewer is none that this mode refuses.
   file.router.assignments[0].profiles = ['fable'];
   file.models.push(neon);
@@ -265,6 +279,15 @@ test('the text says STOPS for what ends every review, and Check for what another
   assert.equal(checked.exit, EXIT.passed);
   assert.match(checked.text, /\n {2}Check: .* \(unsupported_profile\)\n {4}Next: /u);
   assert.doesNotMatch(checked.text, /STOPS|delivery_mode/u);
+
+  // Nobody reviews the work of a second writer, and that of the first one still has its reviewer.
+  const second = example();
+  second.models.push({ ...second.models[0], id: 'codex-author' });
+  project.write(second);
+  const served = await project.show();
+  assert.equal(served.exit, EXIT.passed);
+  assert.match(served.text, /\n {2}Check: .* \(no_eligible_profile\)\n {4}Next: /u);
+  assert.doesNotMatch(served.text, /STOPS/u);
 
   // No agent can write a QA plan.
   file.models[0].effort = 'high';

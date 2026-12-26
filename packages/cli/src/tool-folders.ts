@@ -105,7 +105,13 @@ const FILES: ReadonlySet<string> = new Set([CLAUDE_FILE, ...OWN_FILES]);
 const EGG_INFO = /\.egg-info$/u;
 
 /** Each folder or file that a tool leaves in the project, there already or still to come, with its line. */
-function leftovers(host: Host, root: string, paths: readonly string[], read: Read) {
+function leftovers(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+  listing = BESIDE,
+) {
   const own = paths.filter((path) => !FOREIGN.test(path));
   const all = new Set(own);
   // Setup installs its part for Claude Code in every project. A session can start in a folder below.
@@ -123,7 +129,7 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
   for (const folder of OWN_FOLDERS)
     if (lstatSync(join(root, folder), { throwIfNoEntry: false })?.isDirectory())
       lines.set(folder, lineOf(folder));
-  const beside = (runGit(host, root, BESIDE) ?? '').split('\0');
+  const beside = (runGit(host, root, listing) ?? '').split('\0');
   for (const entry of beside) {
     const folder = entry.endsWith('/') ? entry.slice(0, -1) : '';
     const name = posix.basename(folder);
@@ -149,8 +155,12 @@ function leftovers(host: Host, root: string, paths: readonly string[], read: Rea
 
 const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
 
-/** Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. */
-function lay(root: string, trial: string, places: Iterable<string>): void {
+/**
+ * Lays what each tool will leave into `trial`, with the ignore files of the project on the way there. `rules` stand
+ * for the one in the root.
+ */
+function lay(root: string, trial: string, places: Iterable<string>, rules?: string): void {
+  if (rules !== undefined) writeFileSync(join(trial, GITIGNORE), rules);
   for (const place of places) {
     const file = FILES.has(place);
     mkdirSync(join(trial, file ? posix.dirname(place) : place), { recursive: true });
@@ -173,7 +183,8 @@ export interface ToolFolders {
 
 /**
  * The lines for the folders of the project's tools. Git judges them itself, in a folder of our own with the index of the
- * project: its rules are too many to reckon here, and a tool may not have run yet.
+ * project: its rules are too many to reckon here, and a tool may not have run yet. With `rules` they are the lines that
+ * a `.gitignore` of this text in the root lacks, whatever stands there now.
  */
 export function toolFolders(
   host: Host,
@@ -182,13 +193,16 @@ export function toolFolders(
   read: Read,
   /** The files that setup writes. A folder of theirs is committed with them. */
   setup: readonly string[] = [],
+  rules?: string,
 ): ToolFolders {
   const gitDir = runGit(host, root, ['rev-parse', '--absolute-git-dir'])?.trim();
   if (gitDir === undefined) return { lines: [], open: [] };
-  const { lines: lineAt, hidden } = leftovers(host, root, paths, read);
+  // What stands there now may hide a folder already.
+  const listing = rules === undefined ? BESIDE : BESIDE.slice(0, -1);
+  const { lines: lineAt, hidden } = leftovers(host, root, paths, read, listing);
   const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
   try {
-    lay(root, trial, [...lineAt.keys(), ...hidden]);
+    lay(root, trial, [...lineAt.keys(), ...hidden], rules);
     const git = (...args: string[]) =>
       runGit(host, trial, [
         ...['-c', 'core.longpaths=true', '-c', 'core.quotePath=false'],
@@ -230,8 +244,8 @@ export function toolFolders(
       (line) =>
         runGit(host, root, ['ls-files', '--cached', '--ignored', `--exclude=${line}`]) === '',
     );
-    const rules = join(trial, GITIGNORE);
-    if (wanted.length > 0) appendFileSync(rules, `\n${wanted.join('\n')}\n`);
+    const inTrial = join(trial, GITIGNORE);
+    if (wanted.length > 0) appendFileSync(inTrial, `\n${wanted.join('\n')}\n`);
     const after = stops(hidden);
     const left = new Set(lacking(after));
     const helped = before
@@ -301,23 +315,32 @@ export function ignoreChange(
 }
 
 /**
- * Whether the `.gitignore` in the root has lines for such folders that are not committed, and nothing else that is
- * new. Then it is a file of the setup. With a change of somebody else in it, it stays theirs to commit.
+ * Whether everything that is new in the `.gitignore` in the root is a line that setup adds to the committed one here.
+ * Then it is a file of the setup. With a change of somebody else in it, it stays theirs to commit.
  */
-export function hasOnlyToolLines(host: Host, root: string): boolean {
+export function hasOnlyToolLines(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  read: Read,
+): boolean {
   const file = join(root, GITIGNORE);
-  if (!isFile(file)) return false;
+  // Setup writes no other file than such a one.
+  if (!isFile(file) || lstatSync(file).nlink !== 1) return false;
   const linesOf = (text: string) =>
     text === '' ? [] : text.replace(/\r?\n$/u, '').split(/\r?\n/u);
-  const committed = linesOf(runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]) ?? '');
-  const now = linesOf(readFileSync(file, 'utf8'));
+  const rules = runGit(host, root, ['show', `HEAD:./${GITIGNORE}`]);
+  // Git could not show the committed one.
+  if (rules === null && paths.includes(GITIGNORE)) return false;
+  const text = readFileSync(file, 'utf8');
+  // Two texts that are no UTF-8 can differ and read the same.
+  if (/[\0\ufffd]/u.test(text)) return false;
+  const [committed, now] = [linesOf(rules ?? ''), linesOf(text)];
   const added = now.slice(committed.length);
-  const known = TOOL_FOLDERS.map(lineOf);
-  return (
-    added.length > 0 &&
-    committed.every((line, at) => line === now[at]) &&
-    added.every((line) => known.includes(line) || line.endsWith('/_/'))
-  );
+  if (added.length === 0 || new Set(added).size < added.length) return false;
+  if (committed.some((line, at) => line !== now[at])) return false;
+  const { lines } = toolFolders(host, root, paths, read, [], rules ?? '');
+  return added.every((line) => lines.includes(line));
 }
 
 /** What setup says about them. `reason` is there when it has not written the lines. */
