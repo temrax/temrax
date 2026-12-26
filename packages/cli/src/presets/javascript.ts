@@ -2345,15 +2345,18 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   );
   const rootHasPlaywrightE2e =
     isRealTestScript(rootScripts['test:e2e']) && /\bplaywright\b/u.test(rootScripts['test:e2e']);
+  const runsDefaultBrowser = (args: readonly string[]) => {
+    if (restrictsBrowserSuite(args)) return false;
+    const config = configArgFrom(args);
+    return !rootPlaywrightConfig || !config || config === rootPlaywrightConfig;
+  };
   const aliasRunsDefault = Object.entries(rootScripts).some(([key, value]) => {
     const alias = playwrightAlias(key, value);
-    if (!alias || restrictsBrowserSuite(alias.args)) return false;
-    const config = configArgFrom(alias.args);
-    return !rootPlaywrightConfig || !config || config === rootPlaywrightConfig;
+    return alias && runsDefaultBrowser(alias.args);
   });
+  let pendingBrowser: PlannedTarget | undefined;
   if (
     !hasPlanned('playwright', '.') &&
-    (!aliasRunsDefault || rootHasPlaywrightE2e) &&
     (rootPlaywrightConfig ||
       (rootDeps.has('@playwright/test') &&
         !playwrightMembers.length &&
@@ -2368,21 +2371,21 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       !parsed.conflict &&
       !restrictsBrowserSuite(parsed.args) &&
       (!rootPlaywrightConfig || !configArgFrom(parsed.args));
-    planned.push(
-      useE2eScript
-        ? {
-            runner: 'playwright',
-            scope: '.',
-            scriptKey: 'test:e2e',
-            args: parsed.args,
-            wrapped: parsed.wrapped,
-          }
-        : {
-            runner: 'playwright',
-            scope: '.',
-            ...(rootPlaywrightConfig ? { config: rootPlaywrightConfig } : {}),
-          },
-    );
+    const browser: PlannedTarget = useE2eScript
+      ? {
+          runner: 'playwright',
+          scope: '.',
+          scriptKey: 'test:e2e',
+          args: parsed.args,
+          wrapped: parsed.wrapped,
+        }
+      : {
+          runner: 'playwright',
+          scope: '.',
+          ...(rootPlaywrightConfig ? { config: rootPlaywrightConfig } : {}),
+        };
+    if (aliasRunsDefault && !rootHasPlaywrightE2e) pendingBrowser = browser;
+    else planned.push(browser);
   }
   const rootPlaywrightCfgArg =
     singleRoot?.runner === 'playwright' ? configArgFrom(singleRoot.args ?? []) : null;
@@ -2614,6 +2617,18 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       }
     }
   }
+  // A declared alias may be skipped, for example when it has a lifecycle hook.
+  // Only a scheduled equivalent can take the place of the default browser run.
+  if (
+    pendingBrowser &&
+    !planned.some(
+      (target) =>
+        target.runner === 'playwright' &&
+        target.scope === '.' &&
+        runsDefaultBrowser(target.args ?? []),
+    )
+  )
+    planned.push(pendingBrowser);
   if (
     vitestBrowserSkipped &&
     rootVitestConfig &&

@@ -155,3 +155,27 @@ test('Bun types alone imply no tests', () => {
     assert.equal(tested.commands[0]!.tool, 'bun');
   }
 });
+
+test('Only a scheduled Playwright alias can replace the default browser run', () => {
+  for (const hook of ['', 'pree2e', 'poste2e']) {
+    const result = planPure({
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'node --test tests/*.test.ts',
+          e2e: 'playwright test',
+          ...(hook ? { [hook]: 'npm run build' } : {}),
+        },
+        devDependencies: { '@playwright/test': '1.50.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'playwright.config.ts': "export default {testDir:'./e2e'};",
+      'tests/cart.test.ts': "test('cart', () => {});",
+      'e2e/home.spec.ts': "import { test } from '@playwright/test';",
+    });
+    const browser = result.commands.filter((command) => command.reports === 'stdout');
+    assert.equal(browser.length, 1, hook);
+    assert.equal(browser[0]!.tool, hook ? 'npx' : 'npm');
+    assert.equal(browser[0]!.args!.includes('e2e'), !hook);
+    assert.equal(result.commands.filter((command) => command.tool === 'node').length, 1);
+  }
+});
