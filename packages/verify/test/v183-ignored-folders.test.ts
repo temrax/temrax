@@ -227,6 +227,44 @@ test('a parent with nothing but folders that the commit ignores whole is no chan
   assert.deepEqual(await untrackedAdditions(world.toy, world.toy.run('rev-parse', 'HEAD')), []);
 });
 
+test('a folder that nobody can read is no change where the commit ignores it whole, and one anywhere else', async (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0)
+    return t.skip('here every folder can be read');
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\nvendor/bundle/\n*.rb\n' },
+  });
+  const { toy, head } = world;
+  toy.write({ 'vendor/bundle/deep/a.rb': 'x\n', 'vendor/other/a.rb': 'x\n' });
+  symlinkSync('a.rb', join(toy.repository, 'vendor/bundle/deep/link'));
+  assert.equal(await workingTreeDifference(toy, head), null);
+  // Without the right to list it, and with that right alone.
+  for (const mode of [0o000, 0o444])
+    for (const [path, difference] of [
+      ['vendor/bundle', null],
+      ['vendor/bundle/deep', null],
+      // The rule for the files in it cannot say what else lies there.
+      ['vendor/other', mode === 0o000 ? 'dirty_tree' : null],
+      ['vendor', 'dirty_tree'],
+    ] as const) {
+      const folder = join(toy.repository, path);
+      chmodSync(folder, mode);
+      const label = `${path} ${mode.toString(8)}`;
+      try {
+        assert.equal(await workingTreeDifference(toy, head), difference, label);
+        assert.deepEqual(
+          await untrackedAdditions(toy, head),
+          difference === null ? [] : ['vendor/'],
+          label,
+        );
+        const admission = reasonOf(await admitPlan(world.admission()));
+        assert.equal(admission, difference ?? 'admitted', label);
+      } finally {
+        chmodSync(folder, 0o755);
+      }
+    }
+  assert.equal(await workingTreeDifference(toy, head), null);
+});
+
 test('a rule that no commit holds covers no parent, though it names the folder in it', async (t) => {
   const world = await toyWorld(t);
   const root = world.toy.repository;

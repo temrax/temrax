@@ -724,17 +724,27 @@ async function ignoredByCommit(
 
 /**
  * What a rule has to ignore in an untracked folder: every file and link in it, without following a link,
- * and the folder itself for one with something that no rule for a file can cover. That is an own
- * `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot answer for it, on
- * Windows a name that ends in a dot, or a folder that lies somewhere else. None when it holds nothing but
- * folders, `null` when it cannot be read or holds too much. That Git lists nothing in a folder is no
+ * and the folder itself for one that nobody can read or with something that no rule for a file can cover.
+ * That is an own `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot answer
+ * for it, on Windows a name that ends in a dot, or a folder that lies somewhere else. None when it holds
+ * nothing but folders, `null` when it holds too much. That Git lists nothing in a folder is no
  * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is looked into.
  */
 async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
   const found: string[] = [];
   let budget = 100_000;
-  // Whether the folder itself can be looked into.
+  // Whether a rule can answer for what is in the folder or for the folder itself.
   const walk = async (path: string): Promise<boolean> => {
+    try {
+      return await look(path);
+    } catch (error) {
+      if (budget < 0) throw error;
+      // Nobody can look into it, so only a rule for the folder itself covers it.
+      found.push(path);
+      return true;
+    }
+  };
+  const look = async (path: string): Promise<boolean> => {
     const whole = () => {
       found.push(path);
       return true;
