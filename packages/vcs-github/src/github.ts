@@ -277,10 +277,16 @@ class GitHubAdapter implements Vcs {
     if (pull.state === 'merged' && base !== pull.base) throw new AdapterRefusal('base_mismatch');
     const merged = await mergeTree(this.local, base, head);
     if ('conflict' in merged || merged.tree !== tree) throw new AdapterRefusal('tree_mismatch');
-    // The state: repeats answer again only on a matching binding.
-    if (pull.state === 'merged') return { outcome: 'merged', pull };
+    // The state: repeats answer again only on a matching binding and the bound target branch.
+    if (pull.state === 'merged') {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'merged', pull };
+    }
     // A queue entry is the entry of the pull request's head, which the binding matched.
-    if (pull.state === 'queued') return { outcome: 'enqueued', pull };
+    if (pull.state === 'queued') {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'enqueued', pull };
+    }
     if (pull.state !== 'ready') throw new AdapterRefusal('wrong_state');
     // The target: its branch, its tip, and a merge queue; never a direct merge.
     if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
@@ -408,7 +414,10 @@ class GitHubAdapter implements Vcs {
       throw error;
     }
     const pull = pullOf(id, platform);
-    if (pull.state === 'queued' && pull.head === head) return { outcome: 'enqueued', pull };
+    if (pull.state === 'queued' && pull.head === head) {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'enqueued', pull };
+    }
     if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
     if (pull.state !== 'merged' && pull.base !== base) throw new AdapterRefusal('stale_base');
     throw new AdapterRefusal('wrong_state');

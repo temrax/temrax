@@ -1,13 +1,131 @@
-// Strict-reading regression test for #502 Finding 2:
-// GitHubQueueReader must bind the first observed default branch and refuse wrong_target if a
-// subsequent read reports a different default branch.
+// Strict-reading regression tests for #502 Findings 1 and 2:
+// - Finding 1: merged/queued pull requests targeting another branch refuse wrong_target on first
+//   read and on re-read after a refused enqueue, while matching target succeeds and draft on
+//   another branch stays wrong_state.
+// - Finding 2: GitHubQueueReader binds the first observed default branch and refuses wrong_target
+//   if a subsequent read reports a different default branch.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import { githubQueue } from '../src/index.ts';
 import { B, ENTRY_ID, entry, H, Q, queueAnswer } from './support/queue-world.ts';
+import { adapter, ENTRY, ok, platform, pullAnswer, records } from './support/world.ts';
 
 const NAME = 'example-org/example-repo';
+
+test('Finding 1: retargeted merged or queued pull request refuses wrong_target before success', async (t) => {
+  const world = records(t);
+  const tree = world.git(['merge-tree', '--write-tree', world.base, world.head]);
+  const request = { id: 7, base: world.base, head: world.head, tree };
+
+  const makePull = (overrides: Record<string, unknown>) =>
+    ok(
+      pullAnswer(
+        {
+          state: 'OPEN',
+          isDraft: false,
+          headRefOid: world.head,
+          baseRefName: 'release',
+          baseRef: { target: { oid: world.base } },
+          mergeCommit: null,
+          mergeQueueEntry: null,
+          ...overrides,
+        },
+        { defaultBranchRef: { name: 'develop' } },
+      ),
+    );
+
+  // 1. Step 3: MERGED on another branch ('release' vs bound 'develop') -> wrong_target (not merged)
+  const mergedOther = adapter(
+    platform({
+      read: () =>
+        makePull({
+          state: 'MERGED',
+          baseRef: null,
+          mergeCommit: { oid: 'a'.repeat(40), parents: { nodes: [{ oid: world.base }] } },
+        }),
+    }).runner,
+    world.local,
+  );
+  await assert.rejects(mergedOther.merge(request), (err: unknown) => {
+    assert.ok(err instanceof AdapterRefusal);
+    assert.equal(err.reason, 'wrong_target');
+    return true;
+  });
+
+  // 2. Step 3: QUEUED on another branch ('release' vs bound 'develop') -> wrong_target (not enqueued)
+  const queuedOther = adapter(
+    platform({ read: () => makePull({ mergeQueueEntry: ENTRY }) }).runner,
+    world.local,
+  );
+  await assert.rejects(queuedOther.merge(request), (err: unknown) => {
+    assert.ok(err instanceof AdapterRefusal);
+    assert.equal(err.reason, 'wrong_target');
+    return true;
+  });
+
+  // 3. Step 5: refused enqueue re-read sees QUEUED on another branch -> wrong_target (not enqueued)
+  const rereadQueuedOther = adapter(
+    platform({
+      read: (count) =>
+        count === 1
+          ? makePull({ baseRefName: 'develop' })
+          : makePull({ baseRefName: 'release', mergeQueueEntry: ENTRY }),
+      enqueue: () =>
+        ok(JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: null } } })),
+    }).runner,
+    world.local,
+  );
+  await assert.rejects(rereadQueuedOther.merge(request), (err: unknown) => {
+    assert.ok(err instanceof AdapterRefusal);
+    assert.equal(err.reason, 'wrong_target');
+    return true;
+  });
+
+  // Controls: matching target succeeds; draft on another branch stays wrong_state.
+  const mergedTarget = adapter(
+    platform({
+      read: () =>
+        makePull({
+          state: 'MERGED',
+          baseRefName: 'develop',
+          baseRef: null,
+          mergeCommit: { oid: 'a'.repeat(40), parents: { nodes: [{ oid: world.base }] } },
+        }),
+    }).runner,
+    world.local,
+  );
+  assert.equal((await mergedTarget.merge(request)).outcome, 'merged');
+
+  const queuedTarget = adapter(
+    platform({ read: () => makePull({ baseRefName: 'develop', mergeQueueEntry: ENTRY }) }).runner,
+    world.local,
+  );
+  assert.equal((await queuedTarget.merge(request)).outcome, 'enqueued');
+
+  const rereadQueuedTarget = adapter(
+    platform({
+      read: (count) =>
+        count === 1
+          ? makePull({ baseRefName: 'develop' })
+          : makePull({ baseRefName: 'develop', mergeQueueEntry: ENTRY }),
+      enqueue: () =>
+        ok(JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: null } } })),
+    }).runner,
+    world.local,
+  );
+  assert.equal((await rereadQueuedTarget.merge(request)).outcome, 'enqueued');
+
+  const draftOther = adapter(
+    platform({ read: () => makePull({ isDraft: true }) }).runner,
+    world.local,
+  );
+  await assert.rejects(draftOther.merge(request), (err: unknown) => {
+    assert.ok(err instanceof AdapterRefusal);
+    assert.equal(err.reason, 'wrong_state');
+    return true;
+  });
+});
 
 test('Finding 2: GitHubQueueReader binds first observed default branch and refuses wrong_target on switch', async () => {
   const makeQueueDoc = (branch: string) => queueAnswer([entry()], B, false, branch);
