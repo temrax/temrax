@@ -631,8 +631,11 @@ looked up on the search path and no place comes from the environment: `--git` as
 platform's usual place. On Windows that is the real program below `C:\Program Files\Git`,
 `ucrt64\bin\git.exe` (Git for Windows 2.56 and later) or `mingw64\bin\git.exe` (earlier), else the
 launcher `cmd\git.exe`, which starts the real one as a child and so costs a second process per
-call; elsewhere it is `/usr/bin/git`. With none of them present
-the command refuses and asks for `--git`.
+call; elsewhere it is `/usr/bin/git`. After that folder come the two in the user's account where
+Git lands without administrator rights, with the same three files in each:
+`AppData\Local\Programs\Git` (Git for Windows) and `scoop\apps\git\current` (Scoop). The
+account folder is the one Windows names, not a variable. With none of them present the command
+refuses and names the places; `init` and `deliver` take no `--git`.
 
 ### Subscription work
 
@@ -1367,7 +1370,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (est
   green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
   the project requires one, and the sentence names the level where the records show it. After a
-  delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
+  delivery run `git fetch` first, since `observe` reads the fetched default branch of `origin` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
@@ -1434,8 +1437,12 @@ one. A copy that cannot be written is named in the output as the warning `result
 neither the result nor the exit code. Outside a checkout the call is refused before anything is read
 or written (`missing_option`). `observe emit` still needs the repository and the root.
 
-1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
-   (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
+1. **Configuration** from `temrax.config.json` at the commit selected by `--main`.
+   The default is the remembered default branch from delivery when that ref resolves in Git,
+   otherwise `refs/remotes/origin/main` when it resolves, or the branch that
+   `refs/remotes/origin/HEAD` names when `refs/remotes/origin/main` is absent (a clone records
+   `origin/HEAD`, and `git remote set-head origin --auto` updates it). An explicit `--config-dir`
+   supplies settings instead.
    Collection and `observe emit` both use this rule. An unresolved ref or unreadable
    configuration never selects settings from the working tree. Version 2 uses the
    `observation` section (destination,
@@ -1443,7 +1450,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
    defaults apply (`file`, namespace `observation`, free text off, paths pseudonymized, predicate
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
    not know exits 3 (`predicate_unknown`).
-2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
+2. **Deliveries** from Git: merges on `--main` (the default is the one of step 1) whose subject
    names a pull request, and commits that a stored merge decision let onto it (a fast-forward or a
    merge commit of `temrax deliver`, whatever the subject says). A delivery is named by its pull
    request number. With `--delivery-pattern` it is the subject's first word when the pattern matches

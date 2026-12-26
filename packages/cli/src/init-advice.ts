@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { temraxCommand, temraxInvocation } from './cli-name.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -41,15 +42,25 @@ const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
 const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;
 
+const withCli = (text: string) => text.replaceAll('temrax ', `${temraxInvocation()} `);
+
+export const generalCommandHint = (): string => withCli(GENERAL_COMMAND_HINT);
+
+export const notARepositoryAdvice = (): string =>
+  `This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "${temraxCommand('init')}" in its root folder.`;
+
+export const subfolderAdvice = (): string =>
+  `Run "${temraxCommand('init')}" from the root folder of your Git repository, not a subfolder.`;
+
 /** A name alone cannot establish which program collects tests or produces reports. */
 export function unknownProject(paths: readonly string[]): CliRefusal {
   const python = paths.find((path) => PYTHON_TEST.test(path));
   const shell = paths.find((path) => SHELL_TEST.test(path));
-  let hint = GENERAL_COMMAND_HINT;
+  let hint = generalCommandHint();
   if (python !== undefined) {
-    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(TECHNOLOGY_HINTS['Python']!)}`;
+    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(withCli(TECHNOLOGY_HINTS['Python']!))}`;
   } else if (shell !== undefined) {
-    hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${GENERAL_COMMAND_HINT}`;
+    hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${generalCommandHint()}`;
   }
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
@@ -61,15 +72,15 @@ export function hintForTechnology(title: string, sample?: PresetCommand): string
   if (sample && title === 'Java or Kotlin')
     return 'Name one command that runs them all with --test-command and its JUnit XML files with --test-reports.';
   const knownHint = TECHNOLOGY_HINTS[title];
-  if (knownHint) return knownHint;
+  if (knownHint) return withCli(knownHint);
   if (sample) {
     const line = [sample.tool, ...(sample.args ?? [])].join(' ');
     const reports =
       sample.reports === 'stdout' ? 'stdout' : (sample.reports[0]?.files ?? '{reports}/tests.xml');
     const format = sample.format === 'junit-xml' ? '' : ` --test-format ${sample.format}`;
-    return `Name the test command, for example: temrax init --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
+    return `Name the test command, for example: ${temraxCommand('init')} --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
   }
-  return GENERAL_COMMAND_HINT;
+  return generalCommandHint();
 }
 
 /** Runs Git read-only with `core.fsmonitor=false` so repository hooks/monitors never run. */
@@ -88,8 +99,16 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
   }
 }
 
+export const NOT_A_REPOSITORY_ADVICE =
+  'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+
 export const SUBFOLDER_ADVICE =
   'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+
+/** Whether `root` is outside every Git repository. */
+export function isOutsideRepository(host: Host, root: string): boolean {
+  return runGit(host, root, ['rev-parse', '--show-toplevel']) === null;
+}
 
 /** Whether `root` lies below the top folder of a Git repository. */
 export function isBelowRepositoryRoot(host: Host, root: string): boolean {
@@ -99,10 +118,9 @@ export function isBelowRepositoryRoot(host: Host, root: string): boolean {
 
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
   const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+  if (top === null) return notARepositoryAdvice();
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return subfolderAdvice();
   } catch {
     /* Fall through to remote check. */
   }
@@ -114,24 +132,24 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
     '--untracked-files=no',
   ]);
   if (status?.startsWith('# branch.oid (initial)'))
-    return 'Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "temrax init".';
+    return `Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "${temraxCommand('init')}".`;
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
-    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
+    return `This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "${temraxCommand('init')}".`;
   // Never echo the remote URL itself in case it contains credentials.
   if (
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
   )
-    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com.';
+    return `The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com; use "${temraxCommand('verify run')}" for local verification, or point "origin" to github.com.`;
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
-    return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
+    return `This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`;
   return fallback;
 }
 
-export function baseBranchMessage(branch: string): string {
-  return branch !== 'main'
-    ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Local "main" differs from GitHub. Run "git fetch origin", then "git rev-list --left-right --count main...origin/main" (ahead, behind). If only behind, run "git pull --ff-only origin main". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.';
+export function baseBranchMessage(branch: string, main = 'main'): string {
+  return branch !== main
+    ? `You are on branch "${branch}", not the default branch "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`
+    : `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
 }
 
 /** A clean status can hide files through personal rules that verification cannot rely on. */
@@ -238,4 +256,4 @@ export function submodulesOf(host: Host, root: string): readonly string[] {
 
 /** Setup writes its files also in such a project, but no verification starts there. */
 export const submoduleNote = (submodules: readonly string[]): string =>
-  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "temrax verify run" will stop with "unsupported_submodule".`;
+  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "${temraxCommand('verify run')}" will stop with "unsupported_submodule".`;

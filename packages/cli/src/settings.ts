@@ -1,4 +1,4 @@
-import { usualGitPlaces } from '@temrax/vcs-local';
+import { accountGitPlaces, usualGitPlaces } from '@temrax/vcs-local';
 import { existsSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { Host } from './host.ts';
@@ -40,23 +40,39 @@ function linuxPath(value: string, name: string): string {
   return value;
 }
 
-// The Git executable: the option as given, else the first usual place that exists. Git is never
+/**
+ * What a person reads when Git is not where Temrax looks. It holds for every command: some take
+ * `--git`, and `init` and `deliver` take no place for Git at all.
+ */
+export function gitNotFound(platform: NodeJS.Platform): string {
+  const account = platform === 'win32' ? ', or Git for Windows or Scoop in your account' : '';
+  return `Git is not at its usual place (${usualGitPlaces(platform).join(', ')}${account}), and Temrax does not look for it on the search path. Install Git there, or name yours with --git <path> where the command takes that option: temrax init and temrax deliver do not.`;
+}
+
+/**
+ * Every place Temrax looks for Git, in order: the usual ones, then on Windows the two in the
+ * account, where Git lands without administrator rights. `account` is the account folder.
+ */
+export function gitPlaces(
+  platform: NodeJS.Platform,
+  account?: () => string | undefined,
+): readonly string[] {
+  return [...usualGitPlaces(platform), ...accountGitPlaces(platform, account)];
+}
+
+// The Git executable: the option as given, else the first of its places that exists. Git is never
 // looked up on the search path, which a candidate could steer, and no place is derived from the
-// environment. `exists` is the file check; tests replace it.
+// environment. `exists` is the file check and `account` the account folder; tests replace them.
 export function gitExecutable(
   host: Pick<Host, 'platform'>,
   options: ParsedOptions,
   exists: (path: string) => boolean = existsSync,
+  account?: () => string | undefined,
 ): string {
   const given = options.value('--git');
   if (given !== undefined) return hostPath(host, given, '--git');
-  const usual = usualGitPlaces(host.platform);
-  const found = usual.find((place) => exists(place));
-  if (found === undefined)
-    throw new CliRefusal(
-      'missing_option',
-      `option --git is required: Git is not at its usual place (${usual.join(', ')})`,
-    );
+  const found = gitPlaces(host.platform, account).find((place) => exists(place));
+  if (found === undefined) throw new CliRefusal('missing_option', gitNotFound(host.platform));
   return found;
 }
 
