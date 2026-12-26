@@ -266,7 +266,7 @@ export function workspaceFolders(
   paths: readonly string[],
   read: PresetProject['read'],
   root: Manifest | null,
-): string[] {
+): string[] | string {
   const patterns: string[] = [];
   const pnpmYaml = read('pnpm-workspace.yaml');
   if (pnpmYaml !== null) {
@@ -274,8 +274,19 @@ export function workspaceFolders(
     for (const line of pnpmYaml.split(/\r?\n/u)) {
       const clean = line.replace(/\s+#.*$/u, '').trimEnd();
       if (!clean.trim() || clean.trimStart().startsWith('#')) continue;
-      if (!/^\s/u.test(clean)) inPackages = /^packages\s*:\s*$/u.test(clean);
-      else if (inPackages) {
+      if (!/^\s/u.test(clean)) {
+        inPackages = /^packages\s*:\s*$/u.test(clean);
+        if (/^packages\s*:\s*\[/u.test(clean)) {
+          const body = /^packages\s*:\s*\[(.*)\]\s*(?:#.*)?$/u.exec(line)?.[1];
+          const items = body === undefined ? null : splitTopLevelItems(body);
+          if (!items) {
+            return 'Temrax cannot read the inline packages list in pnpm-workspace.yaml, so put each pattern on its own line.';
+          }
+          for (const item of items) {
+            patterns.push(item.replace(/^(['"])(.*)\1$/u, '$2'));
+          }
+        }
+      } else if (inPackages) {
         const entry = /^\s+-\s+(.+)$/u
           .exec(clean)?.[1]
           ?.trim()

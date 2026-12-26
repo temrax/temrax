@@ -277,24 +277,23 @@ function emitTarget(
 
   const args = target.args ?? [];
   if (target.runner === 'node') {
-    if (!isRoot && !member) {
-      return {
-        cwd: target.scope,
-        ...makeCommand('node', [
-          '--test-reporter=junit',
-          `--test-reporter-destination=${file}`,
-          ...args,
-        ]),
-      };
+    const useMemberCwd = !isRoot && (!member || pm === 'npm');
+    const scoped = member
+      ? scopeNodeArgs(target.scope, useMemberCwd ? nodePositionalArgs(args) : args)
+      : args;
+    if (typeof scoped === 'string') {
+      return refuse(
+        `Found unsupported path argument "${scoped}" in "${target.scope}/package.json".`,
+      );
     }
-    const scoped = isRoot ? args : scopeNodeArgs(target.scope, args);
-    return typeof scoped === 'string'
-      ? refuse(`Found unsupported path argument "${scoped}" in "${target.scope}/package.json".`)
-      : makeCommand('node', [
-          '--test-reporter=junit',
-          `--test-reporter-destination=${file}`,
-          ...scoped,
-        ]);
+    return {
+      ...(useMemberCwd ? { cwd: target.scope } : {}),
+      ...makeCommand('node', [
+        '--test-reporter=junit',
+        `--test-reporter-destination=${file}`,
+        ...(useMemberCwd ? args : scoped),
+      ]),
+    };
   }
   if (target.runner === 'vitest') {
     const cfg = !isRoot ? (target.config ?? member?.vitestConfig) : undefined;
@@ -380,6 +379,12 @@ function emitTarget(
 const SEPARATE_PLAYWRIGHT_KEYS = ['playwright', 'e2e', 'test:e2e'] as const;
 const E2E_UNSUPPORTED = new Set(['cypress']);
 const CYPRESS_CONFIG = /^cypress\.config\.[cm]?[jt]s$/u;
+
+function playwrightAlias(key: string, value: string) {
+  if (key !== 'e2e' && key !== 'playwright') return null;
+  const parsed = inspectScriptLink(value);
+  return parsed.kind === 'runner' && parsed.runner === 'playwright' ? parsed : null;
+}
 
 function separatePlaywrightScript(
   member: WorkspaceMember,
@@ -674,7 +679,8 @@ function scanExtraScripts(
       if (entry.scope === scope && entry.scriptKey) collectCalled(entry.scriptKey);
     }
     for (const key of orderedKeys) {
-      if (!/^test[:_-]/u.test(key) || !isRealTestScript(scripts[key])) {
+      if (!isRealTestScript(scripts[key])) continue;
+      if (!/^test[:_-]/u.test(key) && !(scope === '.' && playwrightAlias(key, scripts[key]))) {
         continue;
       }
       if (scope !== '.' && key === 'test:e2e' && skippedMemberPlaywright.has(scope)) continue;
@@ -1640,6 +1646,8 @@ function specMatchesTrackedFile(
   return false;
 }
 
+const MOCHA_DEFAULT_EXTENSIONS = ['js', 'cjs', 'mjs'];
+
 function bareMochaSelectsTests(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -1647,7 +1655,7 @@ function bareMochaSelectsTests(
 ): boolean {
   const specs: string[] = [];
   let recursive = false;
-  let extensions: readonly string[] = ['js', 'cjs', 'mjs'];
+  let extensions: readonly string[] = MOCHA_DEFAULT_EXTENSIONS;
 
   const applyRecord = (record: Manifest) => {
     specs.push(...normalizeMochaSpecs(record['spec']));
@@ -1793,6 +1801,7 @@ export function commands(project: PresetProject): PresetAnswer {
   if (typeof answer !== 'string') return answer;
   const root = paths.includes('package.json') ? readManifest(read, 'package.json') : null;
   const memberFolders = workspaceFolders(paths, read, root);
+  if (typeof memberFolders === 'string') return memberFolders;
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
   const pnpmConfigArgs =
@@ -1865,6 +1874,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   }
 
   const memberFolders = workspaceFolders(paths, read, root);
+  if (typeof memberFolders === 'string') return memberFolders;
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   if (typeof pmResult === 'string') return pmResult;
   const {
@@ -2042,6 +2052,15 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       );
     });
   const memberHasTests = (folder: string) => memberJsTestFiles(paths, folder).length > 0;
+  const mochaExtensions = new Set(MOCHA_DEFAULT_EXTENSIONS);
+  const hasMochaTests = (folder: string) => {
+    const dir = folder === '.' ? 'test' : `${folder}/test`;
+    return (
+      !memberMap.has(dir) &&
+      !nestedDirs.has(dir) &&
+      paths.some((file) => pathMatchesDirWithExt(file, dir, false, mochaExtensions))
+    );
+  };
   const memberHasPlaywrightTests = (folder: string) =>
     memberJsTestFiles(paths, folder).some((file) => hasPlaywrightRuntimeImport(read(file) ?? ''));
   const memberHasNoOtherRunner = (m: WorkspaceMember, runner: TestRunner) =>
@@ -2073,7 +2092,9 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     (m) =>
       m.mochaConfig ||
       m.manifest['mocha'] !== undefined ||
-      (m.deps.has('mocha') && memberHasNoOtherRunner(m, 'mocha') && memberHasTests(m.folder)) ||
+      (m.deps.has('mocha') &&
+        memberHasNoOtherRunner(m, 'mocha') &&
+        (memberHasTests(m.folder) || hasMochaTests(m.folder))) ||
       memberHasRunner(m, 'mocha') ||
       Object.entries(scriptsOf(m.manifest)).some(
         ([k, v]) => /^test(?:[:_-]|$)/u.test(k) && /\bmocha\b/u.test(v),
@@ -2160,7 +2181,8 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           splitFlag(arg)[0],
         ),
       ));
-  let jestUsesProjects = false;
+  let memberOnlyJest = false;
+  let jestProjects: string[] = [];
 
   if (!rootExpanded) {
     const useMemberVitest =
@@ -2222,14 +2244,16 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       jestMembers.length > 0 ||
       singleRoot?.runner === 'jest'
     ) {
-      jestUsesProjects =
+      memberOnlyJest =
         !hasPlanned('jest', '.') && !rootHasJest && jestMembers.length > 0 && !rootSelectsScope;
-      if (jestUsesProjects) {
-        planned.push({ runner: 'jest', scope: '.', projects: jestMembers.map((m) => m.folder) });
+      if (memberOnlyJest) {
+        jestProjects = jestMembers.filter((m) => !memberHasRunner(m, 'jest')).map((m) => m.folder);
+        if (jestProjects.length)
+          planned.push({ runner: 'jest', scope: '.', projects: jestProjects });
       } else if (!hasPlanned('jest', '.')) {
         planned.push({ runner: 'jest', scope: '.' });
       }
-      if (!jestUsesProjects && !rootSelectsScope) allCoveredBy.add('jest');
+      if (!memberOnlyJest && !rootSelectsScope) allCoveredBy.add('jest');
     }
     const membersHoldMocha =
       mochaMembers.length > 0 &&
@@ -2239,7 +2263,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       !hasPlanned('mocha', '.') &&
       ((rootHasMocha && !membersHoldMocha) ||
         (rootDeps.has('mocha') &&
-          (rootHasJsTests || rootHasTestScriptFor(/\bmocha\b/u)) &&
+          (rootHasJsTests || hasMochaTests('.') || rootHasTestScriptFor(/\bmocha\b/u)) &&
           !mochaMembers.length &&
           !memberOwnScripts.size &&
           !planned.length))
@@ -2273,10 +2297,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       pm === 'bun' &&
       !planned.length &&
       !memberOwnScripts.size &&
-      (allDeps.has('@types/bun') ||
-        allDeps.has('bun-types') ||
-        Boolean(bunfig && /^\s*\[test(?:\.|\])/mu.test(bunfig)) ||
-        Boolean(findJsTestFile(paths)))
+      (Boolean(bunfig && /^\s*\[test(?:\.|\])/mu.test(bunfig)) || Boolean(findJsTestFile(paths)))
     ) {
       planned.push({ runner: 'bun', scope: '.' });
     }
@@ -2297,8 +2318,15 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   );
   const rootHasPlaywrightE2e =
     isRealTestScript(rootScripts['test:e2e']) && /\bplaywright\b/u.test(rootScripts['test:e2e']);
+  const aliasRunsDefault = Object.entries(rootScripts).some(([key, value]) => {
+    const alias = playwrightAlias(key, value);
+    if (!alias) return false;
+    const config = configArgFrom(alias.args);
+    return !rootPlaywrightConfig || !config || config === rootPlaywrightConfig;
+  });
   if (
     !hasPlanned('playwright', '.') &&
+    (!aliasRunsDefault || rootHasPlaywrightE2e) &&
     (rootPlaywrightConfig ||
       (rootDeps.has('@playwright/test') &&
         !playwrightMembers.length &&
@@ -2432,11 +2460,9 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     planned.filter((target) => target.scope !== '.').map((target) => target.scope),
   );
   const executedRootMembers = new Set<string>();
-  if (jestUsesProjects) {
-    for (const member of jestMembers) {
-      coveredMembers.add(member.folder);
-      executedRootMembers.add(member.folder);
-    }
+  for (const folder of jestProjects) {
+    coveredMembers.add(folder);
+    executedRootMembers.add(folder);
   }
   if (rootPlaywrightCfgArg) {
     for (const member of playwrightMembers) {
@@ -2771,7 +2797,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       skippedRootScripts,
       rootTargets.length > 0,
       memberOwnScripts,
-      jestUsesProjects,
+      jestProjects.length > 0,
       rootVitestConfig,
       rootVitestInfo,
       nestedDirs,
@@ -2930,11 +2956,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
       }
     }
   }
-  if (
-    jestUsesProjects &&
-    !allCoveredBy.size &&
-    planned.every((target) => target.runner === 'jest')
-  ) {
+  if (memberOnlyJest && !allCoveredBy.size && planned.every((target) => target.runner === 'jest')) {
     const rootTestFile = paths.find(
       (entry) =>
         !memberFolders.some((member) => entry.startsWith(`${member}/`)) &&
