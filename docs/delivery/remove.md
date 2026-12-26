@@ -12,17 +12,17 @@ command here touches a file that Temrax did not write or extend.
 ## Setup is not committed yet
 
 `temrax init` lists every file it wrote or extended under `changed`. Delete `temrax.config.json` and
-the Temrax skill folders that setup created fresh (in a project where `.claude/skills` is a symlink
-to `.agents/skills`, only one copy exists):
+the skill files that setup created fresh by exact file name (never delete whole folders recursively,
+so any file of yours sharing a skill folder stays untouched):
 
 ```sh
-rm -rf temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define .claude/skills/temrax-ship .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
+rm -f temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
 ```
 
-In Windows PowerShell, `rm -rf` fails because `rm` is an alias for `Remove-Item`. Use:
+In Windows PowerShell, `rm -f` fails because `rm` is an alias for `Remove-Item`. Use:
 
 ```powershell
-Remove-Item -Recurse -Force -ErrorAction Ignore temrax.config.json, .claude/skills/temrax-spec, .claude/skills/temrax-define, .claude/skills/temrax-ship, .agents/skills/temrax-spec, .agents/skills/temrax-define, .agents/skills/temrax-ship
+'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-spec/agents/openai.yaml','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-define/agents/openai.yaml','.claude/skills/temrax-ship/SKILL.md','.claude/skills/temrax-ship/agents/openai.yaml','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
 ```
 
 If `changed` also named a new helper file such as `.config/nextest.toml` or
@@ -64,12 +64,13 @@ changed later (via `temrax agents apply` or an upgrade from 1.0.0), or because `
 `.gitignore` was edited. Run `git revert --abort` and take the parts out by hand:
 
 ```sh
-git rm -r --ignore-unmatch temrax.config.json .claude/skills/temrax-spec .claude/skills/temrax-define .claude/skills/temrax-ship .agents/skills/temrax-spec .agents/skills/temrax-define .agents/skills/temrax-ship
+git rm --ignore-unmatch temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
 ```
 
-`--ignore-unmatch` keeps the command working when `.claude/skills` is a symlink to `.agents/skills`
-or when a 1.0.0 project never had skill folders. The command works as written in bash, Git Bash and
-PowerShell.
+Naming the exact files instead of `git rm -r` keeps any file of yours that shares a skill folder,
+and `--ignore-unmatch` keeps the command working when `.claude/skills` or `.agents/skills` is a
+symlink to the other or when a 1.0.0 project never had skill files. The command works as written in
+bash, Git Bash and PowerShell.
 
 Three to five files remain that Temrax extended or created.
 
@@ -111,7 +112,7 @@ for (const [file, body] of [
   if (!stat || !stat.isFile()) continue;
   const text = fs.readFileSync(file, 'utf8');
   const pattern = new RegExp(
-    `(?:(?:\\r?\\n){1,2}^${body}[ \\t]*(?=\\r?\\n|$)|^(?:\\uFEFF)?${body}[ \\t]*(?:\\r?\\n)*)`,
+    `(?:(?:\\r?\\n){1,2}^${body}[ \\t]*(?=\\r?\\n|$)|^(?:\\uFEFF)?${body}[ \\t]*(?:(?:\\r?\\n)+|$))`,
     'mu',
   );
   const next = text.replace(pattern, '');
