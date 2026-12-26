@@ -81,6 +81,36 @@ const scriptWith = (
   ...END,
 ];
 
+test('Swift in the CMake project needs Ninja unless the preset chooses a generator', () => {
+  const files = (declaration: string) => ({
+    'CMakeLists.txt': `${declaration}\ninclude(CTest)\nadd_test(NAME version COMMAND swift --version)\n`,
+  });
+  const swift = files('project(Shop VERSION 1.0 LANGUAGES C\n  Swift)');
+  assert.deepEqual(commandOf(swift).args, scriptWith('Ninja'));
+  assert.deepEqual(commandOf(files('project(Shop Swift)')).args, scriptWith('Ninja'));
+  for (const line of [
+    'project(Swift CXX)',
+    'project(Shop DESCRIPTION "Swift" LANGUAGES C)',
+    'project(Shop LANGUAGES C DESCRIPTION "Swift")',
+    '# project(Shop Swift)\nproject(Shop C)',
+  ])
+    assert.deepEqual(commandOf(files(line)).args, scriptWith('Unix Makefiles'));
+  const preset = (generator?: string) =>
+    presetFile({
+      version: 3,
+      configurePresets: [{ name: 'ci', generator }],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    });
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset() }).args,
+    scriptWith('Ninja', [], ['--preset=ci']),
+  );
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset('Xcode') }).args,
+    scriptWith(null, ['--config', 'Debug'], ['--preset=ci']),
+  );
+});
+
 test('a CMake project is built in a new folder outside the checkout and then tested', () => {
   const { environment, ...command } = commandOf(shop);
   assert.deepEqual(command, {
