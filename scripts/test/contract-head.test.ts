@@ -72,6 +72,8 @@ function versionFive(): string {
     observation,
     ...(Object.keys(security).length === 0 ? {} : { security }),
     schemaVersion: 5,
+    // Only version 10 allows more than ten rounds.
+    review: { ...own.review, rounds: Math.min(own.review.rounds, 10) },
     mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] },
   };
   return `${JSON.stringify(five, null, 2)}\n`;
