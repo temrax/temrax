@@ -159,6 +159,31 @@ test('dangerous remote.* keys and worktree-scoped remote smuggling refuse with e
   );
 });
 
+test('each setting that acts is named by itself, in the repository and in a worktree', async (t) => {
+  const { toy } = await toyWorld(t);
+  toy.run('config', 'extensions.worktreeConfig', 'true');
+  const linked = join(temporaryFolder(t, 'v183-linked'), 'tree');
+  toy.run('worktree', 'add', '--quiet', '--detach', linked, 'HEAD');
+  const tree = { repository: linked, git: toy.git };
+  const inTree = (...args: string[]) =>
+    execFileSync(toy.git, ['-C', linked, 'config', '--worktree', ...args], { stdio: 'pipe' });
+  const acting = ['uploadpack', 'receivepack', 'vcs', 'proxy', 'proxyauthmethod', 'serveroption'];
+  for (const key of [
+    ...['origin', 'a.b'].flatMap((name) => acting.map((variable) => `remote.${name}.${variable}`)),
+    ...['branch.main.mergeoptions', 'branch.feat/v1.0.mergeoptions'],
+    ...['branch.example', 'remote.example'],
+  ]) {
+    toy.run('config', key, 'x');
+    assert.deepEqual(await untrustedConfigurationKeys(toy), [key]);
+    toy.run('config', '--unset', key);
+    assert.deepEqual(await untrustedConfigurationKeys(toy), [], key);
+    inTree(key, 'x');
+    assert.deepEqual(await untrustedConfigurationKeys(tree), [key], 'worktree');
+    inTree('--unset', key);
+    assert.deepEqual(await untrustedConfigurationKeys(tree), [], key);
+  }
+});
+
 test('remote names resembling a URL, SCP address or path refuse whatever key they hold', async (t) => {
   const world = await toyWorld(t);
   const { toy } = world;

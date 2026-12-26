@@ -108,7 +108,7 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
       );
       assert.deepEqual(again.detail.submodules, FOLDERS, what);
       assert.ok(again.detail.hint.length > 0, `${op} ${what}`);
-      assert.equal(executions(), 0, `${op} ${what}`);
+      assert.deepEqual([adapterCalls(), executions()], [0, 0], `${op} ${what}`);
     }
   };
   await refusesAll('without the key');
@@ -132,7 +132,7 @@ test('verify plan and verify run refuse unsorted gitlinks without running the st
     const refused = world.line();
     assert.equal(refused.refusal, 'unsafe_git_configuration');
     assert.match(refused.message, /reads: "core\.pager"\. Remove/u);
-    assert.equal(executions(), 0);
+    assert.deepEqual([adapterCalls(), executions()], [0, 0]);
     git(world.repository, ['config', '--unset', 'core.pager']);
   }
 });

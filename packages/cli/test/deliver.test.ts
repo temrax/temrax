@@ -154,11 +154,12 @@ test('a project with its own test command goes into the merge queue of main, and
 test('a delivery names every refused setting, however many there are, and starts nothing', async (t) => {
   const { world, service, row, hostFor } = await setup(t);
   typedIn(t, world.work);
-  const keys = ['one', 'two'].flatMap((remote) =>
-    ['proxy', 'receivepack', 'serveroption', 'uploadpack', 'vcs'].map(
-      (name) => `remote.${remote}.${name}`,
-    ),
-  );
+  const acting = ['proxy', 'receivepack', 'serveroption', 'uploadpack', 'vcs'];
+  // Of three points of the list: what a branch may not say, a name like a path, what a remote may not.
+  const keys = [
+    ...['branch.two.mergeoptions', 'remote.a/b.url'],
+    ...['one', 'two'].flatMap((remote) => acting.map((name) => `remote.${remote}.${name}`)),
+  ];
   for (const key of keys) git(world.work, ['config', key, 'x']);
   const message = cures.gitSettings(keys);
   for (const key of keys) assert.ok(message.includes(JSON.stringify(key)), key);

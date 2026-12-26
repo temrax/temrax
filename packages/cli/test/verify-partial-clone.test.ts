@@ -106,14 +106,18 @@ test('a real partial clone passes temrax verify run while adding remote.origin.u
 
 test('verify plan and verify run name every refused setting, however many there are', async (t) => {
   const world = verifyWorld(t);
-  const keys = ['proxy', 'receivepack', 'serverOption', 'uploadpack', 'vcs'].flatMap((name) =>
-    ['one', 'two'].map((remote) => `remote.${remote}.${name}`),
-  );
+  // Of three points of the list: what a remote may not say, what a branch may not, a name like a path.
+  const keys = [
+    ...['proxy', 'receivepack', 'serverOption', 'uploadpack', 'vcs'].flatMap((name) =>
+      ['one', 'two'].map((remote) => `remote.${remote}.${name}`),
+    ),
+    ...['branch.two.mergeoptions', 'remote.a/b.url'],
+  ];
   for (const key of keys) git(world.repository, ['config', key, 'x']);
   const refused = keys
     .map((key) => key.replace('serverOption', 'serveroption'))
     .sort((one, two) => (one < two ? -1 : 1));
-  assert.equal(refused.length, 10);
+  assert.equal(refused.length, 12);
   assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.domainBlocked);
   const plan = world.line();
   assert.equal(plan.reason, 'unsafe_git_configuration');

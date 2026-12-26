@@ -60,17 +60,25 @@ for (const [what, when, code, before, expected] of [
   ['leaves the link and adds a file', 'list', helper, 'link', 'dirty_tree'],
   ['adds a file alone', 'list', helper, null, 'dirty_tree'],
   ['adds one that everybody sees', 'list', write('src/.gitignore', 'x\n'), null, 'dirty_tree'],
+  ['adds one to the root', 'list', write('.gitignore', HIDING) + helper, null, 'list'],
+  ['changes the one of the root', 'list', write('.gitignore', HIDING), own, 'list'],
+  ['takes away the one of the root', 'list', "rmSync('.gitignore');", own, 'list'],
+  ['writes the one of the root as it was', 'list', write('.gitignore', own), own, null],
+  ['leaves the one of the root', 'never', '', own, null],
   ['adds one only as a step', 'run', write('src/.gitignore', HIDING) + helper, null, 'stale_plan'],
 ] as const)
   test(`listing and ignore files: a test file ${what}`, async (t) => {
     if (before === 'link' && process.platform === 'win32')
       return t.skip('a link to a file needs a right of its own there');
+    const root = what.includes('the root');
+    // Without rules of the commit in the root the packages are tracked files.
+    const rules = `node_modules/\nout/\n${before === 'link' ? 'src/.gitignore\n' : ''}`;
     const w = verifyWorld(
       t,
       { schemaVersion: 7, evidence: { verify: { effectLevel: 'required' } } },
       {
         // The commit ignores the link itself, or its presence would be a change.
-        '.gitignore': `node_modules/\nout/\n${before === 'link' ? 'src/.gitignore\n' : ''}`,
+        ...(root ? {} : { '.gitignore': rules }),
         'src/rules.txt': HIDING,
         'package.json': JSON.stringify({ private: true, devDependencies: { vitest: '5.1.2' } }),
         'src/view.test.mjs': `import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -92,7 +100,7 @@ if (process.env.MODE === '${when}') { ${code} }
     git('add', '--force', 'out/keep');
     const author = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
     git(...author, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy folder');
-    const ignoring = join(w.repository, 'src/.gitignore');
+    const ignoring = join(w.repository, root ? '.gitignore' : 'src/.gitignore');
     if (before === 'link') symlinkSync('rules.txt', ignoring);
     else if (before !== null) writeFileSync(ignoring, before);
     const command = ['verify', 'run', '--repository', w.repository, '--base', w.base];
@@ -110,6 +118,6 @@ if (process.env.MODE === '${when}') { ${code} }
       existsSync(join(w.repository, 'src/helper.mjs')),
       code.includes("'src/helper.mjs'"),
     );
-    if (what === 'takes it away') assert.ok(!existsSync(ignoring));
+    if (what.startsWith('takes ')) assert.ok(!existsSync(ignoring));
     if (code.includes(HIDING_TEXT)) assert.equal(readFileSync(ignoring, 'utf8'), HIDING);
   });

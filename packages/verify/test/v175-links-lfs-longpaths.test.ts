@@ -998,6 +998,19 @@ test('runBounded answers with the failure of a task that had waited, and starts 
   assert.deepEqual(begun, [0, 1, 2, 3]);
 });
 
+test('runBounded takes a limit of 0 for 1, so that no task waits forever', async () => {
+  const done: number[] = [];
+  let active = 0;
+  await runBounded([1, 2, 3], 0, async (item) => {
+    active += 1;
+    assert.equal(active, 1);
+    await Promise.resolve();
+    active -= 1;
+    done.push(item);
+  });
+  assert.deepEqual(done, [1, 2, 3]);
+});
+
 test('bounded concurrent tree walk checks >=70 files in >=35 folders (W4-W6) and preserves dirty_tree > line endings', async (t) => {
   const globalCfg = join(temporaryFolder(t, 'walk-global'), 'gitconfig');
   writeFileSync(globalCfg, '');

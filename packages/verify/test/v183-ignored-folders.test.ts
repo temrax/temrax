@@ -355,6 +355,44 @@ test('a rule covers the parent only for the commits that hold it', async (t) => 
   assert.equal(await workingTreeDifference(toy, later), 'dirty_tree');
 });
 
+test('an ignored file at a limit is clean, and one beyond it makes its folder a change', async (t) => {
+  const { toy, head } = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+  });
+  const root = toy.repository;
+  // A path below `long` that has this many bytes from the root of the file system.
+  const ofBytes = (bytes: number) => {
+    let left = bytes - Buffer.byteLength(join(root, 'long'), 'utf8') - 1;
+    const parts = ['long'];
+    for (; left > 240; left -= 201) parts.push('d'.repeat(200));
+    const path = [...parts, `${'d'.repeat(left - 4)}.pyc`].join('/');
+    assert.equal(Buffer.byteLength(join(root, path), 'utf8'), bytes);
+    return path;
+  };
+  // 23 folders above the file, and 24.
+  const pairs = [[`deep/${'d/'.repeat(22)}a.pyc`, `deep/${'d/'.repeat(23)}a.pyc`]];
+  // macOS opens no path of more than 1,024 bytes, and only Windows takes `a.` for `a`.
+  if (process.platform !== 'darwin') pairs.push([ofBytes(3899), ofBytes(3900)]);
+  if (process.platform === 'win32') pairs.push(['dot/a/x.pyc', 'dot/a./x.pyc']);
+  for (const [within, beyond] of pairs as [string, string][]) {
+    const [inside, outside] = [within, beyond].map((path) => join(root, ...path.split('/')));
+    mkdirSync(dirname(inside!), { recursive: true });
+    writeFileSync(inside!, 'x');
+    const clean = async () => {
+      assert.deepEqual(await untrackedAdditions(toy, head), [], within);
+      assert.equal(await workingTreeDifference(toy, head), null, within);
+    };
+    await clean();
+    mkdirSync(dirname(outside!), { recursive: true });
+    writeFileSync(outside!, 'x');
+    assert.deepEqual(await untrackedAdditions(toy, head), [`${within.split('/')[0]}/`], beyond);
+    assert.equal(await workingTreeDifference(toy, head), 'dirty_tree', beyond);
+    unlinkSync(outside!);
+    if (dirname(outside!) !== dirname(inside!)) rmdirSync(dirname(outside!));
+    await clean();
+  }
+});
+
 test('a folder may hold 100,000 ignored files and not one more', async (t) => {
   // The count is the same code everywhere. A hosted Windows runner needs 40 seconds for so many files.
   if (process.platform === 'win32') return t.skip('the order asks for the number elsewhere');
@@ -374,6 +412,13 @@ test('a folder may hold 100,000 ignored files and not one more', async (t) => {
   assert.deepEqual(await untrackedAdditions(toy, head), ['many/']);
   assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
   rmSync(last);
+  assert.equal(await workingTreeDifference(toy, head), null);
+  // A folder counts as a file does.
+  const more = join(folder, 'more');
+  mkdirSync(more);
+  assert.deepEqual(await untrackedAdditions(toy, head), ['many/']);
+  assert.equal(await workingTreeDifference(toy, head), 'dirty_tree');
+  rmSync(more, { recursive: true });
   assert.equal(await workingTreeDifference(toy, head), null);
 });
 
