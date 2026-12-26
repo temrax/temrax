@@ -1,8 +1,18 @@
 {
   "name": "@temrax/runner-node",
   "version": "1.0.0",
+  "description": "Node.js built-in test runner plugin (node --test) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "nodejs",
+    "test-runner"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",

@@ -1,8 +1,17 @@
 {
   "name": "@temrax/verify",
   "version": "1.0.0",
+  "description": "Verification planning, execution, reuse and record stores for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "verification"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",
