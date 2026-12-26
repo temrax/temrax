@@ -1342,6 +1342,7 @@ async function operateIn(
             hint: cures.notListed,
             plan: view,
             steps: count.steps,
+            ...(pythonEnvironment ? { pythonEnvironment } : {}),
           }),
         );
         return EXIT.domainBlocked;
@@ -1394,6 +1395,7 @@ async function operateIn(
             reason,
           })),
           growth: { ...approval.growth, approver: approval.growth.approver !== null },
+          ...(pythonEnvironment ? { pythonEnvironment } : {}),
         }),
       );
       return EXIT.passed;
