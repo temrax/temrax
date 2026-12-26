@@ -47,7 +47,7 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       'red_evidence',
       [],
       [command([], '/state/output')],
-      /before .*dependencies are not installed.*worktree.*under "output" shows/u,
+      /before .*dependencies are not installed.*worktree.* under "output" shows/u,
     ],
     ['red_evidence', [], [command([])], /before .* printed nothing/u],
     // V1.192: missing PHP runner launcher (including custom Composer bin-dir) names composer install cautiously.
