@@ -291,7 +291,7 @@ test('an empty folder that leads to an output nobody made counts for the reuse',
   assert.equal(reasonOf(await again(5), world, 'build'), 'outputs_changed');
 });
 
-test('the empty report folder of an earlier run is no change for an output that nobody made there', async (t) => {
+test('a step with an empty folder above its outputs runs again, that of its own report included', async (t) => {
   const groups = toyGroups().map((group) => ({
     ...group,
     steps: group.steps.map((step) =>
@@ -305,7 +305,14 @@ test('the empty report folder of an earlier run is no change for an output that 
   mkdirSync(join(world.world.toy.repository, '.toy-reports'));
   const twin = executed(await executePlan(input));
   // The first test step finds the folder empty, the second one the report of the first.
-  for (const member of ['beta', 'alpha']) assert.ok(reusedOf(twin, world, member), member);
+  assert.equal(twin.verdict, 'passed');
+  assert.equal(reasonOf(twin, world, 'beta'), 'outputs_changed');
+  assert.ok(reusedOf(twin, world, 'alpha'));
+  assert.equal(callsOf(world, 'beta'), 2);
+  // The valid twin: without the folder, as a command leaves it that clears the reports.
+  const cleared = executed(await executePlan(withReuse(world, allGreen, 3)));
+  for (const member of ['beta', 'alpha']) assert.ok(reusedOf(cleared, world, member), member);
+  assert.equal(callsOf(world, 'beta'), 2);
 });
 
 test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {

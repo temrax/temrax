@@ -576,8 +576,6 @@ function outputManifest(
     // leaves that folder out.
     while (path.includes('/') && !lstatSync(local(checkout, path), { throwIfNoEntry: false })) {
       path = path.slice(0, path.lastIndexOf('/'));
-      // The folder of the report is made for every run.
-      if (report?.startsWith(path + '/')) break;
       if (isEmptyFolder(local(checkout, path))) files.push([path, 'empty folder']);
     }
   }
