@@ -119,6 +119,15 @@ Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it do
 has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
 `GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
 `context.fileName`, stay as they are.
+Some tools fill a folder anew and hide it with a `.gitignore` of its own: Husky writes `.husky/_/` at every
+`npm install`, pytest, Hypothesis, ruff and mypy keep a cache, and uv makes `.venv/`. `git status` shows
+none of them, but a verification stops there, because it counts only what a `.gitignore` of the project ignores. Where
+the project uses such a tool, or its folder lies there, setup adds the missing line to the `.gitignore` in the root.
+`gitignore` names the lines. When setup cannot add them, because the file is a link, has uncommitted changes or
+cannot be written, `written` is `false` there and the output says what to add. A line that would cover a tracked file or help nowhere is never added.
+`open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or
+Husky has no committed hook yet. Git lists `.husky/` as a whole then, and a line for it would hide every hook to come, so commit
+the first hook before the first verification.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`

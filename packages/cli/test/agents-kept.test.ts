@@ -2,7 +2,15 @@
 // for a writer, end a review by hand, lay a file out anew, or print a command that cannot run.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -315,9 +323,10 @@ test('the printed commands run where Git ignores a folder, follows a link or has
       { encoding: 'utf8', stdio: 'pipe' },
     );
   /** Runs the printed commands, and gives the files of init and those in the commit. */
-  const setUp = async () => {
+  const setUp = async (between = () => {}) => {
     const { exit, text } = await project.run('init', '--repository', folder);
     assert.equal(exit, EXIT.passed, text);
+    between();
     const answer = await apply(project, ...review, '--writers', 'claude');
     const [, add, commit] = /\n {2}(git add .*)\n {2}(git commit -m "Set up Temrax" .*)\n/u.exec(
       answer,
@@ -397,6 +406,43 @@ test('the printed commands run where Git ignores a folder, follows a link or has
     odd.changed.filter((path) => !path.startsWith('of $(')),
   );
   assert.equal(git('tag'), '');
+
+  // Init adds lines for folders that a tool hides itself. They go along, and what somebody else wrote there does not.
+  const lines = '.ruff_cache/\n.tools/husky/_/\n';
+  for (const [before, after] of [
+    [undefined, undefined],
+    ['dist/', undefined],
+    ['dist/\r\n', undefined],
+    ['dist/\n', 'mine/\n'],
+  ]) {
+    git('reset', '--quiet', '--hard', without);
+    git('clean', '--quiet', '-dfx');
+    const manifest = { scripts: { prepare: 'husky .tools/husky' } };
+    writeFileSync(join(folder, 'package.json'), JSON.stringify(manifest));
+    writeFileSync(join(folder, 'ruff.toml'), '');
+    writeFileSync(join(folder, 'go.mod'), 'module example.org/x\n');
+    writeFileSync(join(folder, 'x_test.go'), 'package x\n\nfunc TestX(t *testing.T) {}\n');
+    mkdirSync(join(folder, '.tools/husky'), { recursive: true });
+    writeFileSync(join(folder, '.tools/husky/pre-commit'), '');
+    if (before !== undefined) writeFileSync(join(folder, '.gitignore'), before);
+    git('add', '--all');
+    git('commit', '--quiet', '--message', 'with tools');
+    const tools = await setUp(() => {
+      if (after !== undefined) appendFileSync(join(folder, '.gitignore'), after);
+    });
+    assert.ok(tools.changed.includes('.gitignore'));
+    const own = after === undefined ? [] : ['.gitignore'];
+    assert.deepEqual(
+      tools.inCommit,
+      tools.changed.filter((path) => !own.includes(path)),
+    );
+    assert.equal(
+      git('status', '--porcelain', '--untracked-files=all'),
+      own.map((path) => ` M ${path}\n`).join(''),
+    );
+    const rules = readFileSync(join(folder, '.gitignore'), 'utf8').replaceAll('\r', '');
+    assert.ok(rules.endsWith(`${lines}${after ?? ''}`), rules);
+  }
   linkSkills('shared/last');
   await setUp();
 

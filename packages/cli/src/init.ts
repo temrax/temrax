@@ -31,6 +31,13 @@ import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
 import {
+  GITIGNORE,
+  hasOnlyToolLines,
+  ignoreChange,
+  toolFolders,
+  toolNotes,
+} from './tool-folders.ts';
+import {
   applyLineEnding,
   detectProjectStyle,
   existingLineEnding,
@@ -485,6 +492,7 @@ export function setupFilesIn(
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
+    ...(hasOnlyToolLines(host, root) ? [GITIGNORE] : []),
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
@@ -499,6 +507,12 @@ function stackOf(root: string) {
   const python = has('pyproject.toml') || has('pytest.ini') || has('requirements.txt');
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
+
+/** The text of an ordinary file of the project, or `null`. */
+const textIn = (root: string) => (path: string) => {
+  const file = join(root, path);
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, 'utf8') : null;
+};
 
 const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
   `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
@@ -627,16 +641,10 @@ async function stackSettings(host: Host, root: string, options: ParsedOptions) {
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     lines(readFileSync(file, 'utf8')) === lines(standard.settings);
   if (setup && !isSetUp) {
-    const readFile = (relative: string) => {
-      const full = join(root, relative);
-      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
-        ? readFileSync(full, 'utf8')
-        : null;
-    };
     return {
       ...withCommands(setup),
       profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
-      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      externalNote: javascriptExternalNote(setup.commands, paths, textIn(root)),
       rustNote: nextestNote(setup.commands),
       notRun,
       files,
@@ -752,7 +760,7 @@ export async function init(argv: readonly string[], host: Host) {
     if (skills.folders[usual].kind === 'conflict') conflict(usual);
   const skipped = skills.files.filter(({ target }) => target === null);
   const notInstalled = skipped.map(({ name }) => name);
-  const wanted = [
+  const wanted: PreparedChange[] = [
     prepareConfiguration(root, settings, stack, style.eol),
     agents,
     ...instructions.imports.map(({ name, text }) =>
@@ -764,6 +772,13 @@ export async function init(argv: readonly string[], host: Host) {
     ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
   ];
+  const dirty = uncommittedPaths(host, root);
+  const tools = toolFolders(host, root, files.paths, textIn(root));
+  const ignoring =
+    tools.lines.length === 0
+      ? null
+      : ignoreChange(root, tools.lines, style.eol, dirty?.files.has(GITIGNORE) ?? false);
+  if (ignoring !== null && typeof ignoring !== 'string') wanted.push(ignoring);
   const planned = wanted.filter((change) => change.write);
   const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
   const seen = new Set<string>();
@@ -775,7 +790,6 @@ export async function init(argv: readonly string[], host: Host) {
     changes.push(change);
   }
 
-  const dirty = uncommittedPaths(host, root);
   if (dirty !== null && changes.length > 0) {
     const dirtyTargets = changes
       .filter(({ name, previous }) => {
@@ -835,6 +849,15 @@ export async function init(argv: readonly string[], host: Host) {
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
       ...(ignored.length > 0 ? { ignored: ignored.map(({ name }) => name) } : {}),
+      ...(tools.lines.length + tools.open.length === 0
+        ? {}
+        : {
+            gitignore: {
+              lines: tools.lines,
+              written: ignoring !== null && typeof ignoring !== 'string',
+              ...(tools.open.length > 0 ? { open: tools.open } : {}),
+            },
+          }),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
@@ -876,6 +899,7 @@ export async function init(argv: readonly string[], host: Host) {
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
+    ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0
       ? [ignoredNote(ignored, ['temrax.config.json', ...helpersOf(configured)])]
       : []),
