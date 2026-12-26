@@ -2,6 +2,7 @@
 // `dart test` and `flutter test` write JSON lines (`--file-reporter json:` / `--machine`), not
 // JUnit XML, without `junitreport`. Tested packages are named in `notRun` with the `junitreport`
 // setup line so mixed repositories stay configurable while standalone repositories stop with it.
+import { tokenizeGradle } from './java-gradle-settings.ts';
 import { folderWord, type NotRun, type PresetAnswer, type PresetProject } from './types.ts';
 
 export const title = 'Dart or Flutter';
@@ -28,9 +29,30 @@ function needsAndroidHost({ paths, read }: PresetProject, folder: string): boole
     return false;
   const pubspec = (read(prefix + 'pubspec.yaml') ?? '').replace(/#.*$/gmu, '');
   if (!isFlutter(pubspec) || !/^\s+plugin:\s+platforms:\s/mu.test(pubspec)) return false;
-  if (!/^\s*id\("com\.android\.library"\)[ \t]*$/mu.test(read(build) ?? '')) return false;
+  const tokens = tokenizeGradle(read(build) ?? '');
+  const unversioned = tokens.some(
+    (token, i) =>
+      token.kind === 'ident' &&
+      token.value === 'id' &&
+      tokens[i + 1]?.value === '(' &&
+      tokens[i + 2]?.kind === 'string' &&
+      tokens[i + 2]?.value === 'com.android.library' &&
+      tokens[i + 3]?.value === ')' &&
+      tokens[i + 4]?.value !== 'version' &&
+      !(tokens[i + 4]?.value === '.' && tokens[i + 5]?.value === 'version'),
+  );
+  if (!unversioned) return false;
   for (const file of ['settings.gradle.kts', 'settings.gradle']) {
-    if (paths.includes(android + file) && /pluginManagement/u.test(read(android + file) ?? ''))
+    if (!paths.includes(android + file)) continue;
+    const settings = tokenizeGradle(read(android + file) ?? '');
+    if (
+      settings.some(
+        (token, i) =>
+          token.kind === 'ident' &&
+          token.value === 'pluginManagement' &&
+          settings[i + 1]?.value === '{',
+      )
+    )
       return false;
   }
   return true;
@@ -83,13 +105,16 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       };
     });
 
-  for (const item of notRun) {
-    if (unit.has(item.folder) && needsAndroidHost({ paths, read }, item.folder))
-      return (
-        `The Flutter plugin in "${item.folder}" has native tests. Gradle in android/ alone may fail to resolve com.android.library. ` +
-        'Run native tests through the host app in example/android and name all required commands together. ' +
-        `For Flutter tests only, excluding native tests, use this setup. ${item.reason}`
-      );
+  for (const folder of folders) {
+    if (!needsAndroidHost({ paths, read }, folder)) continue;
+    const item = notRun.find((entry) => entry.folder === folder);
+    return (
+      `The Flutter plugin in "${folder}" has native tests. Gradle in android/ alone may fail to resolve com.android.library. ` +
+      'Run native tests through the host app in example/android and name all required commands together.' +
+      (item
+        ? ` For Flutter tests only, excluding native tests, use this setup. ${item.reason}`
+        : '')
+    );
   }
   return notRun.length > 0
     ? { commands: [], environment: [], notRun }

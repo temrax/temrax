@@ -64,7 +64,7 @@ type Token =
     }
   | { readonly kind: 'punct'; readonly value: string; readonly line: number };
 
-function tokenizeGradle(source: string): readonly Token[] {
+export function tokenizeGradle(source: string): readonly Token[] {
   const tokens: Token[] = [];
   let i = 0;
   let line = 1;

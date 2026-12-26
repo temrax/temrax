@@ -114,6 +114,45 @@ test('standalone Flutter repository stops in init with notRun reason', async (t)
   assert.equal(answer.message.match(/--test-command\b/gu)?.length, 1);
 });
 
+test('native Flutter tests still need a host across Gradle layouts and without a Dart suite', () => {
+  const library = 'id("com.android.library")';
+  const native = {
+    'pubspec.yaml':
+      'flutter:\n  plugin:\n    platforms:\n      android:\n        pluginClass: Sample\n',
+    'example/android/settings.gradle.kts': 'include(":app")',
+    'android/src/test/kotlin/SampleTest.kt': 'class SampleTest {}',
+  };
+  const check = (build: string, settings: string, dart: boolean) =>
+    commands(
+      project({
+        ...native,
+        'android/build.gradle.kts': build,
+        'android/settings.gradle.kts': settings,
+        ...(dart ? { 'test/sample_test.dart': 'void main() {}' } : {}),
+      }),
+    );
+  const original = 'plugins {\n  ' + library + '\n}';
+  for (const [build, settings] of [
+    ['plugins {\n  ' + library + ' // local\n}', ''],
+    [original, '// pluginManagement is in the example app'],
+    ['plugins { ' + library + ' }', ''],
+    [original, '/* pluginManagement { } */ rootProject.name = "pluginManagement"'],
+  ] as const)
+    assert.match(String(check(build, settings, true)), /example\/android.*junitreport/u);
+  const only = String(check(original, '', false));
+  assert.match(only, /example\/android/u);
+  assert.doesNotMatch(only, /junitreport/u);
+  assert.equal(
+    typeof check(
+      original,
+      'pluginManagement { plugins { ' + library + ' version "9.0.0" } }',
+      true,
+    ),
+    'object',
+  );
+  assert.equal(typeof check('plugins { ' + library + ' version("9.0.0") }', '', true), 'object');
+});
+
 test('a Flutter plugin needs its host app, while a self-contained Android build keeps Gradle', async (t) => {
   const { root, host, lines } = makeHost(t);
   const folder = join(root, 'plugin');
