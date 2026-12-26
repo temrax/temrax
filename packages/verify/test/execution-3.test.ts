@@ -660,6 +660,34 @@ test('a step that puts an ignore file in place of a link to its bytes changes th
   }
 });
 
+test('a step that changes nothing but the form of an ignore file changes the tree', async (t) => {
+  if (process.platform === 'win32')
+    return t.skip('a link to a file needs a right of its own there');
+  const rules = '.gitignore\n';
+  for (const [before, after] of [
+    ['file', 'link'],
+    ['link', 'file'],
+    ['file', 'file'],
+    ['link', 'link'],
+  ] as const) {
+    const baseFiles = { '.gitignore': 'toy/.gitignore\n', 'toy/rules.txt': rules };
+    const world = await executionWorld(t, { baseFiles });
+    const file = join(world.world.toy.repository, 'toy/.gitignore');
+    const lay = (form: 'file' | 'link') => {
+      rmSync(file, { force: true });
+      if (form === 'link') symlinkSync('rules.txt', file);
+      else writeFileSync(file, rules);
+      assert.equal(readFileSync(file, 'utf8'), rules);
+    };
+    lay(before);
+    const build = ends(0, undefined, () => lay(after));
+    const run = executed(await executePlan(world.input({ ...allGreen, build })));
+    const step = result(run, world, 'build');
+    const reason = step.outcome === 'blocked' ? step.reason : step.outcome;
+    assert.equal(reason, before === after ? 'passed' : 'tree_changed', `${before}, ${after}`);
+  }
+});
+
 test("a new folder that the tree's own rules ignore whole may hold an ignore file of its own", async (t) => {
   // As a test runner's cache folder with its own ignore file, in a folder the tree ignores.
   const world = await executionWorld(t);

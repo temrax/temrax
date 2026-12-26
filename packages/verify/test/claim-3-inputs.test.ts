@@ -135,6 +135,44 @@ test('a checkout without a link text, an empty folder or a name that is no text 
   assert.equal(await bytes(world, before.outputs), outputs);
 });
 
+test('ignored files and outputs are bound in the order of their paths, a link by its target', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { ...group, steps: [buildStep({ outputs: ['toy-build-output/app/'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const { toy } = world.world;
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+  // A link to a file needs a right of its own on Windows, so there the first one is a file as well.
+  const lay = (folder: string) => {
+    toy.write({ [`${folder}/z.txt`]: `${folder}\n` });
+    if (process.platform === 'win32') toy.write({ [`${folder}/a.txt`]: 'a\n' });
+    else symlinkSync('z.txt', join(toy.repository, folder, 'a.txt'));
+  };
+  const pairs = (folder: string) => [
+    [`${folder}/a.txt`, process.platform === 'win32' ? sha256('a\n') : 'link:z.txt'],
+    [`${folder}/z.txt`, sha256(`${folder}\n`)],
+  ];
+  lay('toy-build-output/shared');
+  const build = ends(0, undefined, () => lay('toy-build-output/app'));
+  const run = executed(await executePlan(world.input({ ...allGreen, build })));
+  const entries = toy
+    .run('ls-tree', '-r', 'HEAD')
+    .split('\n')
+    .map((line) => /^(\d+) \w+ (\w+)\t(.+)$/u.exec(line)!)
+    .map(([, mode, object, path]) => [path, mode, object]);
+  const ignored = sha256(JSON.stringify(pairs('toy-build-output/shared')));
+  const tree = toy.run('rev-parse', 'HEAD^{tree}');
+  const first = loadJournal(world.journalRoot, run.run).dispatches[0]!;
+  const dispatch = JSON.parse(await bytes(world, first.dispatch));
+  const inputs = JSON.stringify({ entries, ignored, inputs: 'repository', tree });
+  assert.equal(dispatch.effective.inputs, sha256(inputs));
+  const files = pairs('toy-build-output/app');
+  const outputs = JSON.stringify({ files, outputs: ['toy-build-output/app/'] });
+  assert.equal(await bytes(world, sha256(outputs)), outputs);
+});
+
 test('a tracked link and the file with its text are two inputs', async (t) => {
   if (process.platform === 'win32')
     return t.skip('a link to a file needs a right of its own there');

@@ -528,6 +528,21 @@ test('the setting for links comes from the system, then the user, then the repos
   );
   writeFileSync(own, unset);
   assert.equal(await workingTreeDifference(world.toy, head), null);
+  // The same two answers for a file that nobody may read. Windows and root read every file.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    writeFileSync(system, '');
+    chmodSync(user, 0o000);
+    assert.equal(await workingTreeDifference(world.toy, head), 'dirty_tree');
+    chmodSync(user, 0o600);
+    assert.equal(await workingTreeDifference(world.toy, head), null);
+    chmodSync(own, 0o000);
+    await assert.rejects(
+      () => workingTreeDifference(world.toy, head),
+      (error: unknown) => error instanceof VerifyRefusal && error.code === 'git_failed',
+    );
+    chmodSync(own, 0o600);
+    assert.equal(await workingTreeDifference(world.toy, head), null);
+  }
   // What a caller hands over in the environment is not read, in neither direction.
   const handOver = (value: string) => {
     process.env.GIT_CONFIG_COUNT = '1';

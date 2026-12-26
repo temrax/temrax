@@ -114,9 +114,17 @@ test('one file in a folder without any makes it a change, at any depth and besid
   writeFileSync(join(root, 'mix', 'a.pyc'), 'pyc');
   assert.equal(await workingTreeDifference(world.toy, world.head), null);
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  const list = join(temporaryFolder(t, 'v195-list'), 'list');
+  const cleanAgain = async (what: string) => {
+    assert.deepEqual(await untrackedAdditions(world.toy, world.head), [], what);
+    assert.equal(await workingTreeDifference(world.toy, world.head), null, what);
+    // Admission takes no list of the user from the settings of the repository.
+    world.toy.run('config', '--unset', 'core.excludesFile');
+    assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted', what);
+    world.toy.run('config', 'core.excludesFile', list);
+  };
   // One file in the deepest folder, also a hidden one and one that only a list of the user ignores.
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n*.excl\n');
-  const list = join(temporaryFolder(t, 'v195-list'), 'list');
   writeFileSync(list, '*.user\n');
   world.toy.run('config', 'core.excludesFile', list);
   execFileSync(world.toy.git, ['-C', root, 'check-ignore', '--quiet', 'flat/only.user']);
@@ -133,8 +141,7 @@ test('one file in a folder without any makes it a change, at any depth and besid
       assert.deepEqual(await untrackedAdditions(world.toy, world.head), [entry], name);
       assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree', name);
       rmSync(file);
-      assert.deepEqual(await untrackedAdditions(world.toy, world.head), [], name);
-      assert.equal(await workingTreeDifference(world.toy, world.head), null, name);
+      await cleanAgain(`${folder}/${name}`);
     }
   // A folder with the name of an ignore file or of a repository is something, though it is empty.
   for (const name of ['.gitignore', '.git']) {
@@ -143,6 +150,7 @@ test('one file in a folder without any makes it a change, at any depth and besid
     assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/'], name);
     assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree', name);
     rmdirSync(named);
+    await cleanAgain(name);
   }
   // A link is something, wherever it leads, and so is a folder that nobody can read.
   const outside = temporaryFolder(t, 'v195-outside');
@@ -151,15 +159,15 @@ test('one file in a folder without any makes it a change, at any depth and besid
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
   assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
   unlinkSync(link);
+  await cleanAgain('link');
   if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     const closed = join(root, 'outer', 'inner');
     chmodSync(closed, 0o000);
     assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['outer/']);
     assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
     chmodSync(closed, 0o755);
+    await cleanAgain('closed');
   }
-  assert.deepEqual(await untrackedAdditions(world.toy, world.head), []);
-  assert.equal(await workingTreeDifference(world.toy, world.head), null);
 });
 
 test('the folders of common tools pass with the rules that their projects bring, and only with those', async (t) => {
@@ -280,14 +288,17 @@ test('a rule that no commit holds covers no parent, though it names the folder i
   const root = world.toy.repository;
   world.toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
+  assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
   appendFileSync(join(root, '.git', 'info', 'exclude'), '\n.husky/_/\n');
   assert.deepEqual(await untrackedAdditions(world.toy, world.head), ['.husky/']);
+  assert.equal(await workingTreeDifference(world.toy, world.head), 'dirty_tree');
   // A rule of the commit that a later rule takes back covers nothing either.
   const back = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n.husky/_/\n!.husky/_/\n' },
   });
   back.toy.write({ '.husky/_/.gitignore': '*', '.husky/_/husky.sh': 'x\n' });
   assert.deepEqual(await untrackedAdditions(back.toy, back.head), ['.husky/']);
+  assert.equal(await workingTreeDifference(back.toy, back.head), 'dirty_tree');
 });
 
 test('a tracked rule file with another spelling frees no folder', async (t) => {

@@ -16,13 +16,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { untrackedAdditions } from '@temrax/verify';
+import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { buildFolders } from '../src/jvm-tools.ts';
 import { EXIT } from '../src/outcome.ts';
 import { declaredFolders } from '../src/python-tools.ts';
 import { git } from './support/gate-world.ts';
 import { project } from './support/init-project.ts';
 import { commitAll, type Files } from './support/test-command.ts';
-import { gitPath } from './support/world.ts';
+import { PROJECT } from './support/verify.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 type Project = ReturnType<typeof project>;
 
@@ -680,5 +683,35 @@ test('a parent of nothing but folders that the commit ignores is a stop only wit
       (await beside(one)).filter((entry) => entry.startsWith('vendor')),
       own ? ['vendor/'] : [],
     );
+  }
+});
+
+test('setup and the run after it say the same about such a parent', async (t) => {
+  for (const own of [false, true]) {
+    const { root, host, lines } = makeHost(t);
+    const folder = join(root, 'project');
+    mkdirSync(folder);
+    git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+    commitAll(folder, { ...PROJECT, '.gitignore': 'vendor/bundle/\n' });
+    mkdirSync(join(folder, 'vendor', 'bundle'), { recursive: true });
+    writeFileSync(join(folder, 'vendor', 'bundle', '.gitignore'), '*\n');
+    if (own) writeFileSync(join(folder, 'vendor', '.gitignore'), '*\n');
+    const terminal = () => ({ show: () => {}, ask: async () => '' });
+    const setup = await run(['init', '--repository', folder], { ...host, terminal });
+    assert.equal(setup, EXIT.passed, lines.at(-1));
+    const open = [{ folder: 'vendor/', reason: 'it hides itself with a .gitignore of its own' }];
+    assert.deepEqual(JSON.parse(lines.at(-1)!).gitignore?.open, own ? open : undefined);
+    commitAll(folder, {});
+    const base = git(folder, ['rev-parse', 'HEAD']);
+    commitAll(folder, { 'notes.txt': 'x\n' });
+    const verify = ['verify', 'run', '--repository', folder, '--base', base];
+    const exit = await run([...verify, '--git', gitPath()], host);
+    const { reason, hint } = JSON.parse(lines.at(-1)!);
+    if (own)
+      assert.deepEqual(
+        [exit, reason, hint],
+        [EXIT.domainBlocked, 'dirty_tree', cures.untracked(['vendor/'])],
+      );
+    else assert.equal(exit, EXIT.passed, lines.at(-1));
   }
 });

@@ -46,7 +46,7 @@ function checkoutFolder(t: TestContext): string {
   const identity = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
   for (const args of [
     ['init', '--quiet'],
-    [...identity, 'commit', '--quiet', '--allow-empty', '--no-verify', '--message=Start'],
+    [...identity, 'commit', '--quiet', '--allow-empty', '--message=Start'],
   ])
     execFileSync(gitPath(), ['-C', root, ...args], {
       env: {
