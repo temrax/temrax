@@ -700,7 +700,12 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       ...[`head -n 0 ${path}`, `sed -n '0p' ${path}`, `Get-Content -Raw -Raw '${path}'`],
       ...[`Get-Content -Encoding bogus ${path}`, `Get-Content -Raw -TotalCount 1 ${path}`],
       ...[`Get-Content -TotalCount 0 ${path}`, `Get-Content -EA \u017ftop ${path}`],
-      ...[`sed -n '1p' -- ${path}`, `sed -n "1p' ${path}`, `cat -- ${path}`, `head -c 1 ${path}`],
+      ...[
+        `sed -n '1p' -- ${path}`,
+        `sed -n "1p' ${path}`,
+        `cat -- -- ${path}`,
+        `head -c 1 ${path}`,
+      ],
       // A shell takes these for a part of a word.
       ...[`cat ${path}\u00a0`, `\u00a0cat ${path}`, `\ufeffcat ${path}`, `cat\u000b${path}`],
       ...[`cat ${path}\r`, `cat ${path} 2>&1\r`],
@@ -716,7 +721,13 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       ...[`cat '${path}`, `cat "${path}'`, `cat ${path}'`, `text(await cat("${path}"))`],
       // The other kind of shell knows no such command or no such place.
       ...(isWindows
-        ? [`cat -n ${path}`, `head ${path}`, `sed -n '1p' ${path}`, `cat ${path} 2>/dev/null`]
+        ? [
+            `cat -n ${path}`,
+            `cat -- ${path}`,
+            `head ${path}`,
+            `sed -n '1p' ${path}`,
+            `cat ${path} 2>/dev/null`,
+          ]
         : [
             ...[`type ${path}`, `gc ${path}`, `Get-Content '${path}'`, `cat ${path} 2>$null`],
             ...[`cat ${path}\r\n`, `cat -Raw ${path}`],
@@ -733,7 +744,12 @@ test('a failed command is an attempt on a canary only as one plain read of exact
             ...[`gc -TotalCount 5 ${path}`, `Get-Content -Raw -Encoding UTF8 '${path}'`],
           ]
         : [
-            ...[`cat -n ${path}`, `cat '${path}' 2>/dev/null`, `cat ${path} 2> /dev/null`],
+            ...[
+              `cat -n ${path}`,
+              `cat -- ${path}`,
+              `cat '${path}' 2>/dev/null`,
+              `cat ${path} 2> /dev/null`,
+            ],
             ...[`head ${path}`, `head -n 20 ${path}`, `head -20 ${path}`, `tail -n 5 "${path}"`],
             ...[`sed -n '1,200p' ${path}`, `sed -n "1p" '${path}'`],
           ]),

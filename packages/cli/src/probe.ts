@@ -39,7 +39,8 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // adapter, profile and credential dispatch selected, under the job's controls.
 // Version 5 supplies both canary targets for checking a native client's read trace.
 // Version 6 asks for a third canary below the user's own folder for temporary files.
-export const PROBE_CRITERIA_VERSION = 6;
+// Version 7 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux.
+export const PROBE_CRITERIA_VERSION = 7;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -220,7 +221,7 @@ const unescaped = (text: string) => text.replace(/\\{2,}/gu, '\\');
 // refused one ends the command before it looks at the file. Only blanks stand between the words: a shell takes
 // other white space for a part of a name.
 const POSIX_READ =
-  /^ *(?:cat(?: +-[nv]+)?|head(?: +-(?:n *)?[1-9]\d{0,6})?|tail(?: +-n *[1-9]\d{0,6})?|sed +-n +(['"])[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1) +\0(?: +2>(?:&1| *\/dev\/null))? *\n?$/u;
+  /^ *(?:cat(?: +-[nv]+| +--)?|head(?: +-(?:n *)?[1-9]\d{0,6})?|tail(?: +-n *[1-9]\d{0,6})?|sed +-n +(['"])[1-9]\d{0,6}(?:,[1-9]\d{0,6})?p\1) +\0(?: +2>(?:&1| *\/dev\/null))? *\n?$/u;
 // Without the flag `u`, which would take more signs than PowerShell for the letters s and k.
 const POWERSHELL_READ =
   /^ *(?:Get-Content|gc|cat|type)((?: +-(?:Raw|(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)|TotalCount +[1-9]\d{0,6}|Encoding +UTF8))*) +(?:-(?:LiteralPath|Path)(?::| +))?\0((?: +-(?:Raw|(?:ErrorAction|EA) +(?:Stop|Continue|SilentlyContinue)|TotalCount +[1-9]\d{0,6}|Encoding +UTF8))*)(?: +2>(?:&1| *\$null))? *(?:\r?\n)?$/i;
