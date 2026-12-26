@@ -61,19 +61,25 @@ for (const [preset, files] of [
   });
 }
 
-function turboAdvice(name: string, test = 'turbo run test') {
+function turboAdvice(
+  name: string | null,
+  test = 'turbo run test',
+  deps = name === null ? [] : ['^' + name],
+) {
+  const scripts: Record<string, string> = { test };
+  if (name !== null) scripts[name] = deps.includes('^' + name) ? 'turbo run build' : 'tsc';
   const files: Record<string, string> = {
     'package.json': JSON.stringify({
       private: true,
-      scripts: { [name]: 'turbo run build', test },
+      scripts,
       devDependencies: { turbo: '2.5.0', vitest: '4.0.0' },
     }),
     'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
     'pnpm-lock.yaml': 'lockfileVersion: 9.0\n',
-    'turbo.json': JSON.stringify({ tasks: { test: { dependsOn: ['^' + name] } } }),
+    'turbo.json': JSON.stringify({ tasks: { generate: {}, lint: {}, test: { dependsOn: deps } } }),
     'packages/a/package.json': JSON.stringify({
       name: '@app/a',
-      scripts: { test: 'vitest run', build: 'tsc' },
+      scripts: { test: 'vitest run', build: 'tsc', generate: 'tsc -b', lint: 'eslint .' },
     }),
   };
   const answer = javascript({
@@ -91,6 +97,27 @@ test('Turbo names are one shell word and unsuitable names stay in prose', () => 
     const advice = turboAdvice(name);
     assert.ok(advice.includes(name));
     assert.doesNotMatch(advice, /pnpm run/u);
+  }
+});
+
+test('Turbo names every required task and never substitutes an unrelated root build', () => {
+  for (const root of ['build', null]) {
+    const advice = turboAdvice(root, 'turbo run test', ['generate', 'lint']);
+    assert.match(advice, /pnpm exec turbo run generate lint` before temrax deliver/u);
+    assert.doesNotMatch(advice, /pnpm run build/u);
+  }
+  assert.match(
+    turboAdvice('build', 'turbo run test', ['generate']),
+    /pnpm exec turbo run generate`/u,
+  );
+  assert.match(
+    turboAdvice(null, 'turbo run test', ['^generate', 'lint tools']),
+    /turbo run generate "lint tools"/u,
+  );
+  for (const name of ['lint$task', '-clean', '//#tools']) {
+    const advice = turboAdvice('build', 'turbo run test', ['generate', name]);
+    assert.ok(advice.includes(name));
+    assert.doesNotMatch(advice, /pnpm (?:run|exec)/u);
   }
 });
 

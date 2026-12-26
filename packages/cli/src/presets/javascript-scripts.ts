@@ -958,10 +958,12 @@ function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string 
     const script = shellWord(normalized[0]!);
     return script === null ? null : `${pmCmd} run ${script}`;
   }
-  if (Object.hasOwn(ctx.rootScripts, 'build')) return `${pmCmd} run build`;
-  const firstTask = shellWord(normalized[0] ?? 'build');
-  if (firstTask === null) return null;
-  return pmCmd === 'npm' ? `npx turbo run ${firstTask}` : `${pmCmd} exec turbo run ${firstTask}`;
+  // Dropping a package or root qualifier changes which scripts run.
+  if (deps.some((dep) => dep.includes('#'))) return null;
+  const tasks = normalized.map(shellWord);
+  if (tasks.includes(null)) return null;
+  const runner = pmCmd === 'npm' ? 'npx' : `${pmCmd} exec`;
+  return `${runner} turbo run ${tasks.join(' ')}`;
 }
 
 function expandTaskRunner(
