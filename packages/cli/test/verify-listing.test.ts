@@ -2,7 +2,8 @@
 // little as what a step writes: a listing that adds, changes or takes away an ignore file of nobody's
 // commit says nothing. The project, its runner and its reports are invented.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -75,6 +76,13 @@ if (process.env.MODE === '${when}') { ${code} }
         'node_modules/vitest/vitest.mjs': launcher,
       },
     );
+    // A tracked file in the ignored folder makes Git name what lies beside it one by one.
+    const git = (...args: string[]) => execFileSync(gitPath(), ['-C', w.repository, ...args]);
+    mkdirSync(join(w.repository, 'out'));
+    writeFileSync(join(w.repository, 'out/keep'), '');
+    git('add', '--force', 'out/keep');
+    const author = ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid'];
+    git(...author, '-c', 'commit.gpgsign=false', 'commit', '--quiet', '-m', 'Toy folder');
     const ignoring = join(w.repository, 'src/.gitignore');
     if (before !== null) writeFileSync(ignoring, before);
     const command = ['verify', 'run', '--repository', w.repository, '--base', w.base];
