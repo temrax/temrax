@@ -12,8 +12,10 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   utimesSync,
   watch,
@@ -385,14 +387,27 @@ test('the note of a step goes when its slot has let it go, whatever that leaves 
     const hold = await noted.acquire({ request: 'load' }, { label: 'test' });
     // Records that prove no end, as a removal leaves them that another program disturbed.
     mkdirSync(records, { recursive: true });
-    // Beside the note of who started the verification.
+    // Beside the note of who started the verification (and Linux birth-time metadata when known).
+    const real = realpathSync.native(path);
+    let top = real;
+    while (!existsSync(join(top, '.git')) && dirname(top) !== top) top = dirname(top);
+    const { birthtimeNs, ctimeNs } = statSync(existsSync(join(top, '.git')) ? top : real, {
+      bigint: true,
+    });
+    const hasBirth = process.platform === 'linux' && birthtimeNs > 0n && birthtimeNs < ctimeNs;
+    const expectedBase = hasBirth ? ['checkout-birth'] : [];
     const notes = () =>
-      readdirSync(places.jobs).filter((name) => name !== 'starter' && name !== 'checkout-birth');
+      readdirSync(places.jobs)
+        .filter((name) => name !== 'starter')
+        .sort();
     await assert.rejects(hold.release());
-    assert.deepEqual(notes(), [`step-${acquisition}-default`]);
+    assert.deepEqual(notes(), [...expectedBase, `step-${acquisition}-default`].sort());
+    if (hasBirth) {
+      assert.equal(readFileSync(join(places.jobs, 'checkout-birth'), 'utf8'), `${birthtimeNs}\n`);
+    }
     confirmed = true;
     await hold.release();
-    assert.deepEqual(notes(), []);
+    assert.deepEqual(notes(), expectedBase);
   });
   assert.equal(await ownCheckout(host, path, async () => 'started'), 'started');
 });
