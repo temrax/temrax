@@ -591,7 +591,7 @@ export async function blobsAt(
 
 /**
  * Every commit reachable from the tips and not from the main line (or from one of its commits),
- * with its tree and committer time.
+ * with its tree, its committer time and when its author wrote it.
  */
 export function commitsOffMain(repository: string, tips: readonly string[], main: string) {
   checked(
@@ -601,7 +601,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%ct',
+    '--format=%H%x00%T%x00%ct%x00%at',
     ...tips,
     '--not',
     main,

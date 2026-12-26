@@ -14,6 +14,7 @@ import {
   type CostPart,
   type DeliveryAnalysis,
   type ProcessView,
+  type SetupDay,
   type UsageMeasurement,
 } from '@temrax/observer';
 import { sumValuations, type Valuation } from '@temrax/pricing';
@@ -159,6 +160,8 @@ export interface Outcome {
   /** Blockers and majors of all finished reviews. `null`: not known for each of them. */
   readonly findings: number | null;
   readonly complete: boolean;
+  /** Its recorded work began before the project got Temrax, so earlier sessions can be left out. */
+  readonly begunBefore: boolean;
   /** It landed, and nothing on this computer names the head of its branch. */
   readonly headless: boolean;
   /** Missing records by `dimension/reason`. */
@@ -212,6 +215,8 @@ export interface CostModel {
   readonly unfetched: number;
   /** Usage that belongs to no outcome, by UTC day, so a period can take its share. */
   readonly unbound: readonly { readonly day: string | null; readonly cost: Amount }[];
+  /** Set where this call left out sessions that ended before the project got Temrax. */
+  readonly setup: SetupDay | null;
   /**
    * Whether the main line got a commit without a pull request since that usage began. It can be a change
    * that somebody merged on GitHub, and Git holds nothing that says so.
@@ -633,6 +638,13 @@ function spansOf(events: readonly ObserverEvent[]): Outcome['spans'] {
   );
 }
 
+/** What a session did within a day before the setup is read in any case. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The first of the moments that are known. A call takes no list this long as its arguments. */
+const firstMoment = (moments: readonly number[]) =>
+  moments.reduce((first, moment) => (moment < first ? moment : first), Infinity);
+
 const RECORDS = [
   { role: 'qa', operation: 'qa', store: 'role-result' },
   { role: 'review', operation: 'review', store: 'verdict' },
@@ -661,7 +673,7 @@ function absenceOf(
   const kinds = [...recorded, workers].map(({ moments, ...kind }) => ({
     ...kind,
     known: moments.length > 0,
-    since: moments.length > 0 ? Math.min(...moments) : -Infinity,
+    since: moments.length > 0 ? firstMoment(moments) : -Infinity,
     never: moments.length === 0 && !keys.some((key) => key.role === kind.role),
   }));
   return (landed: number | null) => {
@@ -961,6 +973,14 @@ export function costModel(
             missing.size + Object.keys(cost.gaps).length === 0)) &&
         implementer !== null &&
         work.every((entry) => entry.cost !== null),
+      begunBefore:
+        view.setup !== undefined &&
+        firstMoment(usages.map((usage) => Date.parse(usage.event.occurredAt ?? ''))) <
+          Date.parse(view.setup.setUpAt) - DAY_MS &&
+        !(
+          Date.parse(latest(landed.map((merge) => merge.mergedAt)) ?? '') <
+          Date.parse(view.setup.setUpAt)
+        ),
       headless: landed.some((merge) => view.headless.has(merge.pullRequest)),
       missing: Object.fromEntries(missing),
       evidence: {
@@ -988,19 +1008,18 @@ export function costModel(
       verification.length + reviews.length + gate.length > 0,
   );
   const recordedSet = new Set(recorded);
-  const first = Math.min(...recorded.map((item) => Date.parse(item.landedAt ?? '') || Infinity));
+  const first = firstMoment(recorded.map((item) => Date.parse(item.landedAt ?? '')));
   const counted = outcomes.filter(
     (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
-  const begun = Math.min(
-    ...unbound.map(({ event }) => Date.parse(event.occurredAt ?? '') || Infinity),
-  );
+  const begun = firstMoment(unbound.map(({ event }) => Date.parse(event.occurredAt ?? '')));
   const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
   return {
     outcomes: counted,
     earlier: outcomes.length - counted.length,
     unfetched: view.unfetched,
     unbound: [...days].map(([day, usages]) => ({ day, cost: amountOfAll(usages) })),
+    setup: view.setup ?? null,
     unnamed: view.unnamed.some((at) => Date.parse(at) >= begun),
     current: currentOf(view, duties),
     matrix: [...CLIENT_ROLES.map((role) => ({ role, name: null })), ...duties.keys],

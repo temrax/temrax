@@ -126,6 +126,8 @@ export interface CollectOptions {
   readonly staleLockAfterMs?: number;
   /** The journal's lines that this run has validated already, each with its entry. */
   readonly seen?: Map<string, JournalEntry>;
+  /** Called for each file of the inbox, while a long collection goes on. */
+  readonly working?: () => void;
 }
 
 /** The destination the settings name, for one stream's layout. */
@@ -343,6 +345,7 @@ async function readInbox(
     .filter((name) => inboxFilePattern.test(name))
     .sort();
   for (const name of names) {
+    options.working?.();
     const path = join(folder, name);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat || stat.isDirectory()) continue;
@@ -569,7 +572,10 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         throw error;
       }
       lease.guard();
-      for (const path of inbox.consumed) removeEntry(path);
+      for (const path of inbox.consumed) {
+        options.working?.();
+        removeEntry(path);
+      }
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',

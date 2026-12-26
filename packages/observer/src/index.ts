@@ -47,10 +47,12 @@ export {
 } from './destination.ts';
 export { fileDestination } from './file-destination.ts';
 export { leaveOutKnown } from './known-events.ts';
+export { readSetupDay, type SetupDay } from './setup-day.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
 export { observerProgram } from './git-program.ts';
 export { currentCostNames } from './previous-costs.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
+export { sessionMemory } from './session-memory.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export {
   DECISION_STORE,

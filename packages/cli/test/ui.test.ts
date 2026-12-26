@@ -15,7 +15,12 @@ import {
 import { resolveConfig, reviewSettings, workSettings } from '@temrax/core/config';
 import { reasonCodes } from '@temrax/gate';
 import { checkCatalog } from '@temrax/pricing';
-import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  readJournalEntry,
+  type JournalEntry,
+  readObserverEvent,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
 import {
   event,
   journal,
@@ -331,6 +336,65 @@ test('the page says that a change may be missing only when main got a commit wit
   );
   const nothing = costModel({ ...whole, measurements: bound, unnamed: [at(24)] });
   assert.deepEqual([nothing.unbound.length, nothing.unnamed], [0, false]);
+});
+
+test('a project with 200,000 answers from before Temrax gets its page', () => {
+  const whole = view();
+  const [name] = [...whole.measurements].find(([, { delivery }]) => delivery === undefined)!;
+  const line = whole.lines.find((text) => readJournalEntry(text).event.eventId === name)!;
+  const entry = readJournalEntry(line);
+  const names = Array.from({ length: 200_000 }, (_, index) => sha256(`answer ${index}`));
+  const model = costModel({
+    ...whole,
+    lines: names,
+    readEntry: (eventId) => ({ ...entry, event: { ...entry.event, eventId } }) as JournalEntry,
+    measurements: new Map(names.map((id) => [id, whole.measurements.get(name)!])),
+    unnamed: ['2026-01-03T00:00:00Z'],
+  });
+  const [day, ...others] = model.unbound;
+  assert.deepEqual([day!.cost.valued, others.length, model.unnamed], [200_000, 0, true]);
+});
+
+/** What the page's own pieces draw, as text. */
+function drawn(script: string, data: object): string {
+  const node = () => {
+    const self = {
+      textContent: '',
+      setAttribute() {},
+      addEventListener() {},
+      append(...children: (string | { textContent: string })[]) {
+        for (const child of children)
+          self.textContent += typeof child === 'string' ? child : child.textContent;
+      },
+    };
+    return self;
+  };
+  const document = {
+    getElementById: () => ({ textContent: JSON.stringify(data) }),
+    createElement: node,
+  };
+  const pieces = runInNewContext(`${read('parts.js')};[${script}].flat(Infinity)`, { document });
+  return [...pieces].flatMap((piece) => piece?.textContent ?? []).join('\n');
+}
+
+test('the page says since when it reads, and that another collection is still running', () => {
+  const setup = { setUpAt: '2026-06-10T10:00:00.000Z', since: '2026-06-09T10:00:00.000Z' };
+  const standing = (journal: object, cost: object | null = { setup: null }) =>
+    drawn('standing()', { ...FACTS, journal: { ...FACTS.journal, ...journal }, cost });
+  assert.match(
+    standing({}, { setup }),
+    /\nTemrax was set up on 2026-06-10\. Sessions last used before 2026-06-09 are not read\.$/u,
+  );
+  assert.doesNotMatch(standing({}), /set up/u);
+  assert.doesNotMatch(standing({}, null), /set up/u);
+  const busy = { state: 'stored', code: 'busy' };
+  assert.match(
+    standing(busy),
+    /still running.*Nothing was stored before, so costs are missing here\./su,
+  );
+  const last = { ...busy, lastCollection: '2026-06-11T10:00:00.000Z' };
+  assert.match(standing(last), /still running.*from 2026-06-11 10:00 UTC\. Run temrax ui again/su);
+  assert.match(standing({ ...last, code: 'failed' }), /Not refreshed.*stopped with failed/su);
 });
 
 test('the page names what lists the merged pull requests, and only where a change can be missing', () => {

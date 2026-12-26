@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
   fileDestination,
@@ -38,7 +38,9 @@ async function history(
       await run(['observe', ...target, '--root', folder, ...extra], world.host),
       EXIT.passed,
     );
-    return JSON.parse(readFileSync(join(folder, last().reportJson), 'utf8')) as ObservationReport;
+    return JSON.parse(
+      readFileSync(resolve(folder, last().reportJson), 'utf8'),
+    ) as ObservationReport;
   };
   const source = join(world.root, 'first');
   mkdirSync(source);
