@@ -208,6 +208,10 @@ test('ambiguous, foreign, draft or stale pulls stop before executing the project
     message: cures.gitSettings(['core.sshcommand']),
   });
   git(world.work, ['config', '--unset', 'core.sshCommand']);
+  // Each one is named, however many there are, since every one has to go.
+  const many = ['url', 'proxy', 'vcs', 'uploadpack', 'receivepack', 'promisor', 'fetch'];
+  const list = cures.gitSettings(many.map((name) => `remote.origin.${name}`));
+  for (const name of many) assert.ok(list.includes(`"remote.origin.${name}"`), name);
   // A sign-in in such a key reaches nobody, neither here nor from a run.
   const signIn = ['name-mark', 'word-mark'];
   const canary = signIn.join(':');
