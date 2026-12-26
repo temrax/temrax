@@ -63,7 +63,13 @@ test('a run whose output cannot be kept ends like one whose output is kept', asy
   assert.ok(free!.kept.every((entry) => entry !== undefined));
   assert.deepEqual(blocked!.kept, [undefined, undefined]);
   assert.deepEqual([silent!.kept[0], silent!.kept[1].length], [undefined, 1]);
-  for (const { told } of [blocked!, silent!]) assert.deepEqual(told, free!.told);
+  assert.equal(free!.told.hint, cures.redTestOfCommand);
+  for (const { told } of [blocked!, silent!]) {
+    assert.equal(told.hint, cures.redTestOfSilentCommand);
+    const { hint: _expectedHint, ...expectedRest } = free!.told;
+    const { hint: _actualHint, ...actualRest } = told;
+    assert.deepEqual(actualRest, expectedRest);
+  }
   assert.deepEqual([free!.told.reason, free!.told.answer.failed], ['red_evidence', ['keeps']]);
 });
 
