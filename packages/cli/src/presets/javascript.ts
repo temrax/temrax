@@ -214,6 +214,9 @@ function emitTarget(
   });
 
   if (target.scriptKey && !directFallback) {
+    // Only Playwright writes XML to stdout. A manager banner would corrupt it.
+    // For file reports, --silent would also hide errors such as ERR_PNPM_UNSUPPORTED_ENGINE.
+    const suppressBanner = target.runner === 'playwright' ? ['--silent'] : [];
     const flags = reportFlags(target, file, name);
     if (
       UNSAFE_FOR_SCRIPTS.test(target.scriptKey) ||
@@ -224,11 +227,11 @@ function emitTarget(
     }
     if (isRoot) {
       if (pm === 'npm')
-        return makeCommand('npm', ['--silent', 'run', target.scriptKey, '--', ...flags]);
+        return makeCommand('npm', [...suppressBanner, 'run', target.scriptKey, '--', ...flags]);
       if (pm === 'yarn4') return makeCommand('yarn', ['run', target.scriptKey, ...flags]);
       return makeCommand(pm === 'yarn1' ? 'yarn' : pm, [
         ...pnpmConfigArgs,
-        '--silent',
+        ...suppressBanner,
         'run',
         target.scriptKey,
         ...flags,
@@ -237,10 +240,10 @@ function emitTarget(
     if (!member) {
       const cmdArgs =
         pm === 'npm'
-          ? ['--silent', 'run', target.scriptKey, '--', ...flags]
+          ? [...suppressBanner, 'run', target.scriptKey, '--', ...flags]
           : pm === 'yarn4'
             ? ['run', target.scriptKey, ...flags]
-            : [...pnpmConfigArgs, '--silent', 'run', target.scriptKey, ...flags];
+            : [...pnpmConfigArgs, ...suppressBanner, 'run', target.scriptKey, ...flags];
       return {
         cwd: target.scope,
         ...makeCommand(pm === 'yarn1' || pm === 'yarn4' ? 'yarn' : pm, cmdArgs),
@@ -248,7 +251,7 @@ function emitTarget(
     }
     if (pm === 'npm') {
       return makeCommand('npm', [
-        '--silent',
+        ...suppressBanner,
         `--workspace=${target.scope}`,
         'run',
         target.scriptKey,
@@ -262,7 +265,7 @@ function emitTarget(
         : ['--dir', target.scope];
       return makeCommand('pnpm', [
         ...pnpmConfigArgs,
-        '--silent',
+        ...suppressBanner,
         ...selector,
         'run',
         target.scriptKey,
@@ -271,7 +274,7 @@ function emitTarget(
     }
     if (pm === 'bun') {
       return makeCommand('bun', [
-        '--silent',
+        ...suppressBanner,
         '--cwd',
         target.scope,
         'run',
@@ -314,7 +317,6 @@ function emitTarget(
         : ['--dir', target.scope];
       return makeCommand('pnpm', [
         ...pnpmConfigArgs,
-        '--silent',
         ...selector,
         'exec',
         'vitest',
