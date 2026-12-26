@@ -212,8 +212,11 @@ test('row A8: doctor exits 1 on a branch mismatch and reads an agreeing branch b
   writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":7}');
   const rules = '/repos/temrax/temrax/rules/branches/release%2F2?per_page=100';
   const defaultBranchRef = {
-    ...{ name: 'release/2', target: { oid: 'a'.repeat(40) }, rules: { totalCount: 1 } },
-    ...{ branchProtectionRule: null, refUpdateRule: null },
+    name: 'release/2',
+    target: { oid: 'a'.repeat(40) },
+    rules: { totalCount: 1 },
+    branchProtectionRule: null,
+    refUpdateRule: null,
   };
   const target = { viewerPermission: 'ADMIN', mergeQueue: { id: 'MQ_example' }, defaultBranchRef };
   const gh = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
