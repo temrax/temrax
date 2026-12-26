@@ -35,14 +35,15 @@ const BAZEL_TEST = /^[ \t]*\w*test\s*\(/mu;
 const BAZEL_ADVICE =
   'Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. Then run `temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/**/*.xml"`.';
 
+export function isBazelTest(path: string, read: (path: string) => string | null): boolean {
+  return !passedOver.test(path) && BAZEL_FILE.test(path) && BAZEL_TEST.test(read(path) ?? '');
+}
+
 const bazel: Preset = {
   title: 'Bazel',
   markers: ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel'],
   commands: ({ paths, read }) => {
-    const file = paths.find(
-      (path) =>
-        !passedOver.test(path) && BAZEL_FILE.test(path) && BAZEL_TEST.test(read(path) ?? ''),
-    );
+    const file = paths.find((path) => isBazelTest(path, read));
     if (file === undefined) return { commands: [], environment: [] };
     return `Found Bazel tests in ${file}. ${BAZEL_ADVICE}`;
   },

@@ -15,7 +15,12 @@ import type { Host } from '../host.ts';
 import { parseOptions, type OptionSpec, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
 import { PYTHON_PROJECT_FILES, PYTHON_TEST_COMMAND } from '../init-advice.ts';
-import { findProjects, type FoundProject, type TestsNotRun } from '../presets/index.ts';
+import {
+  findProjects,
+  isBazelTest,
+  type FoundProject,
+  type TestsNotRun,
+} from '../presets/index.ts';
 import { gitExecutable } from '../settings.ts';
 import { commandWords } from './command-line.ts';
 import { below, RUN_FOLDER } from './patterns.ts';
@@ -224,6 +229,7 @@ function isTestFileForTechnology(
   relPath: string,
   read: (path: string) => string | null,
 ): boolean {
+  if (title === 'Bazel') return isBazelTest(relPath, read);
   if (IGNORED_COUNT_DIRS.test(relPath)) return false;
   switch (title) {
     case 'JavaScript':
@@ -286,11 +292,6 @@ function isTestFileForTechnology(
       );
     case 'Dart or Flutter':
       return /_test\.dart$/u.test(relPath);
-    case 'Bazel':
-      return (
-        /(?:^|\/)BUILD(?:\.bazel)?$/u.test(relPath) &&
-        /^[ \t]*\w*test\s*\(/mu.test(read(relPath) ?? '')
-      );
     default:
       return (
         /(?:^|\/)(?:tests?|specs?|__tests__)\//iu.test(relPath) ||
@@ -423,7 +424,9 @@ export function recognizedCommands(
   if (refused.length > 0 || markerlessPython.length > 0) {
     const activeCovered = new Set(covered);
     // A root marker alone does not cover a suite. A test command can use custom filenames.
-    if (kept && kept.testFiles > 0) activeCovered.add(kept);
+    // JavaScript presets already list every runnable command in covered. A tests/ helper alone is no command.
+    if (kept && kept.project.preset.title !== 'JavaScript' && kept.testFiles > 0)
+      activeCovered.add(kept);
     const coveredTestFiles = [...activeCovered].reduce((sum, item) => sum + item.testFiles, 0);
     const refusedTestFiles =
       refused.reduce((sum, item) => sum + item.testFiles, 0) +
