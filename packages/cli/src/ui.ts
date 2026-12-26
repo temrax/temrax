@@ -103,6 +103,7 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const opened =
     !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
+  if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   host.write(
     JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
   );
