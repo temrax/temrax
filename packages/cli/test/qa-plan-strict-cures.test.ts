@@ -1,5 +1,5 @@
-// Cures for V1.124 strict-reading findings 1, 4 and 5:
-// 1. Context-sensitive secret matches involving a table's first cell never echo the row ID.
+// Cures for V1.124 findings:
+// 1. No part of the matched line (including table row IDs) ever appears in any note, refusal, or CLI output.
 // 4. Blocking QA reports (`owner_needed`, `blocked`) are never auto-corrected into `finished`.
 // 5. Unusable `state_missing` answers are checked against configured patterns before display.
 import assert from 'node:assert/strict';
@@ -29,42 +29,161 @@ async function viewWith(secretPatterns: readonly string[] = []): Promise<ReviewV
   });
 }
 
-test('finding 1: context-sensitive match involving the first table cell never echoes the row ID', async () => {
-  const cases: readonly { pattern: string; row: string; body: string }[] = [
-    { pattern: String.raw`Q[0-9]{4}(?= \|)`, row: 'Q1234', body: '| Q1234 | clean |' },
-    { pattern: String.raw`Q[0-9]{4}(?= \|)`, row: 'Q1234', body: '| Q1234 | Q9999 |' },
-    { pattern: String.raw`Q[0-9]{4}(?= \| )`, row: 'Q1234', body: '| Q1234 | Q9999 | ' },
-    { pattern: String.raw`\|\s*Q[0-9]{4}\s*\|`, row: 'Q1234', body: '| Q1234 | clean |' },
-    { pattern: String.raw`Q[0-9]{4}\s*\|\s*clean`, row: 'Q1234', body: '| Q1234 | clean |' },
+test('whatever the pattern, no part of the matched line stands in the note, refusal, or CLI output', async () => {
+  const url = ['https', '//user:pw9x7q@host.invalid/x'].join(':');
+  const diffHeader = ['diff', '--git a/x b/x'].join(' ');
+  const cases: readonly {
+    label: string;
+    patterns: readonly string[];
+    body: string;
+    forbidden: readonly string[];
+  }[] = [
+    // Five pattern classes in one table: greedy span across cells, full-line anchor, multi-pattern
+    // overlap, lookbehind from cell 1, and clean-cell secret/diff controls.
     {
-      pattern: String.raw`Q[0-9]{4}\s*\|\s*clean`,
-      row: 'Q1234',
+      label: 'greedy configured pattern spanning cell 1 and suffix',
+      patterns: ['Q[0-9]{4}.*END'],
+      body: '| Q1234 | Q5678 END |',
+      forbidden: ['Q1234', 'Q5678', 'END'],
+    },
+    {
+      label: 'full-line anchored configured pattern',
+      patterns: [String.raw`^.*END \|$`],
+      body: '| Q1234 | Q5678 END |',
+      forbidden: ['Q1234', 'Q5678', 'END'],
+    },
+    {
+      label: 'two overlapping configured patterns across cell 1 and suffix',
+      patterns: [String.raw`Q1234.*\|`, 'Q5678 END'],
+      body: '| Q1234 | Q5678 END |',
+      forbidden: ['Q1234', 'Q5678', 'END'],
+    },
+    {
+      label: 'lookbehind configured pattern anchored on cell 1',
+      patterns: [String.raw`(?<=Q1234 \| )Q5678 END`],
+      body: '| Q1234 | Q5678 END |',
+      forbidden: ['Q1234', 'Q5678', 'END'],
+    },
+    {
+      label: 'configured pattern in later cell only (cell 1 still never echoed)',
+      patterns: ['Q5678 END'],
+      body: '| Q1234 | Q5678 END |',
+      forbidden: ['Q1234', 'Q5678', 'END'],
+    },
+    // Additional context-sensitive and fixed-recognizer table rows.
+    {
+      label: 'lookahead on pipe after cell 1',
+      patterns: [String.raw`Q[0-9]{4}(?= \|)`],
+      body: '| Q1234 | clean |',
+      forbidden: ['Q1234', 'clean'],
+    },
+    {
+      label: 'lookahead on pipe with second ID',
+      patterns: [String.raw`Q[0-9]{4}(?= \|)`],
+      body: '| Q1234 | Q9999 |',
+      forbidden: ['Q1234', 'Q9999'],
+    },
+    {
+      label: 'lookahead on pipe-space',
+      patterns: [String.raw`Q[0-9]{4}(?= \| )`],
+      body: '| Q1234 | Q9999 | ',
+      forbidden: ['Q1234', 'Q9999'],
+    },
+    {
+      label: 'delimited cell 1',
+      patterns: [String.raw`\|\s*Q[0-9]{4}\s*\|`],
+      body: '| Q1234 | clean |',
+      forbidden: ['Q1234', 'clean'],
+    },
+    {
+      label: 'cell 1 plus second cell',
+      patterns: [String.raw`Q[0-9]{4}\s*\|\s*clean`],
       body: '| Q1234 | clean | Q5678 | clean |',
+      forbidden: ['Q1234', 'Q5678', 'clean'],
+    },
+    {
+      label: 'fixed URL-with-password recognizer in table row',
+      patterns: [],
+      body: `| B14c | open ${url} |`,
+      forbidden: ['B14c', 'pw9x7q', url],
+    },
+    {
+      label: 'raw diff header in table row',
+      patterns: [],
+      body: `| B14d | ${diffHeader} |`,
+      forbidden: ['B14d', diffHeader],
     },
   ];
   for (const item of cases) {
-    const review = await viewWith([item.pattern]);
+    const review = await viewWith(item.patterns);
     const caught = placedObjection(review, item.body);
-    assert.notEqual(caught, null, item.pattern);
-    assert.equal(caught!.place, 'line 1', `${item.pattern} on ${item.body}`);
+    assert.notEqual(caught, null, item.label);
+    assert.equal(caught!.place, 'line 1', `${item.label}: ${caught!.place}`);
     const messages = [
       correctionNote(caught!),
       planRefusal(caught!),
       orderRefusal(caught!),
       reviewRefusal(review, item.body, '', [{ role: 'qa', body: item.body }])!,
+      reviewRefusal(review, item.body, item.body, [])!,
+      reviewRefusal(review, item.body, 'Prompt.', [])!,
     ];
-    for (const msg of messages)
-      assert.ok(!msg.includes(item.row), `${item.pattern} leaked ${item.row}: ${msg}`);
+    for (const msg of messages) {
+      assert.match(msg, /\bline 1\b/u, `${item.label}: expected line 1 in ${msg}`);
+      assert.doesNotMatch(msg, /\brow\b/iu, `${item.label}: unexpected row in ${msg}`);
+      for (const token of item.forbidden)
+        assert.ok(!msg.includes(token), `${item.label} leaked ${token}: ${msg}`);
+    }
   }
-  // Control: a genuinely clean row ID stays named when the match stands in a later cell.
-  const plain = await viewWith();
-  const url = ['https', '//user:pw9x7q@host.invalid/x'].join(':');
-  assert.equal(placedObjection(plain, `| B14c | open ${url} |`)?.place, 'row B14c (line 1)');
-  assert.equal(
-    placedObjection(plain, `| B14c | clean | open ${url} |`)?.place,
-    'row B14c (line 1)',
-  );
 });
+
+test(
+  'CLI qa correction note, refusal message, and serialized output never repeat any part of the line',
+  compiledToyOptions(),
+  async (t) => {
+    const none = undefined;
+    // All five pattern classes through real `temrax qa`; bracket classes keep `temrax.config.json`
+    // itself from self-redacting while matching the exact same strings.
+    const patternSets: readonly (readonly string[])[] = [
+      ['Q[0-9]{4}.*END'],
+      [String.raw`^.*END \|$`],
+      [String.raw`Q123[4].*\|`, 'Q567[8] END'],
+      [String.raw`(?<=Q123[4] \| )Q567[8] END`],
+      ['Q567[8] END'],
+    ];
+    for (const patterns of patternSets) {
+      const label = patterns.join(' + ');
+      const w = await setup(
+        t,
+        false,
+        2,
+        ['src/'],
+        none,
+        none,
+        false,
+        false,
+        none,
+        false,
+        none,
+        patterns,
+      );
+      const dirty = 'finished\n| ID | Check |\n|---|---|\n| Q1234 | Q5678 END |';
+      w.stub.behave({ billing: 'subscription', answer: dirty, corrected: dirty });
+      const { exit, line } = await w.invoke('qa');
+      assert.equal(exit, EXIT.jobBlocked, label);
+      assert.equal(line.results[0].cause, 'plan_refused', label);
+      assert.equal(w.calls().length, 2, label);
+      const secondInput = w.calls()[1]!.input;
+      const refusalMsg = String(line.results[0].message);
+      const serialized = JSON.stringify(line);
+      assert.match(secondInput, /line 4 held text that looks like a match of a configured secret/u);
+      assert.match(refusalMsg, /again after one correction \(line 4\)\./u);
+      for (const output of [secondInput, refusalMsg, serialized]) {
+        for (const token of ['Q1234', 'Q5678', 'END'])
+          assert.ok(!output.includes(token), `${label} leaked ${token}: ${output}`);
+      }
+    }
+  },
+);
 
 test(
   'finding 4: owner_needed and blocked QA reports are never auto-corrected into finished',

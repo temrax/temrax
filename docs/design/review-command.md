@@ -212,7 +212,7 @@ nothing. A failed job after binding records `blocked` and can be retried.
 A finished plan can be included in later review requests, so `temrax qa` asks the router's
 rule for a request about the plan before recording it: a diff header or secret-like content,
 also an invented example. A finished plan with such text is not recorded. The QA role is told
-once which row or line (or `several lines together` for a multiline match) held what kind of
+once which line (or `several lines together` for a multiline match) held what kind of
 text, never the text, and plans again in a separate correction job that rereads the same base
 view under the same role and release rules. If that plan is caught as well, the command ends
 with `plan_refused`, stores no QA role result or plan (while keeping both planning job

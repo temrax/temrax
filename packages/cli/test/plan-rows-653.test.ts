@@ -1032,7 +1032,7 @@ test(
 // Part B cures (#2, #3, #9) and QA-plan row assertions (B1-B13)
 // ============================================================================
 
-test('Part B — Cures #2, #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholder, missing-plan heading order, and 16 vs 17 char row IDs', async () => {
+test('Part B — Cures #2, #3 & #9 (B8/B9/B12): trailing scope newline, no dash placeholder, missing-plan heading order, and line-only placement', async () => {
   // Cure #2: pattern requiring the trailing newline after `## Review scope`.
   const scopeNl = await makeView(['See also\\n\\n## Review scope\\n']);
   const bodyNl = '# Test plan\nSee also';
@@ -1092,15 +1092,13 @@ test('Part B — Cures #2, #3 & #9 (B8/B9/B12): trailing scope newline, no dash 
     assert.equal(planObjection(twoRoles, 'first', '# Plan\nSAFE-END', ['second']), null);
   }
 
-  // B9: exact line 4 matrix including 16-character (accepted) vs 17-character (rejected) row IDs.
+  // B9: exact line 4 matrix — always `line 4` for single-line matches (never echoing any table cell
+  // or row ID), and `several lines together` for a multiline match.
   const v9 = await makeView(['MARK-999']);
   const four = (line4: string) => ['# Plan', '| ID | Check |', '|---|---|', line4].join('\n');
   const id16 = 'A'.repeat(16);
   const id17 = 'A'.repeat(17);
-  assert.equal(
-    placedObjection(v9, four(`| ${id16} | uses MARK-999 |`))?.place,
-    `row ${id16} (line 4)`,
-  );
+  assert.equal(placedObjection(v9, four(`| ${id16} | uses MARK-999 |`))?.place, 'line 4');
   assert.equal(placedObjection(v9, four(`| ${id17} | uses MARK-999 |`))?.place, 'line 4');
   assert.equal(placedObjection(v9, four('| MARK-999 | clean |'))?.place, 'line 4');
   assert.equal(placedObjection(v9, four('| unsafe label | uses MARK-999 |'))?.place, 'line 4');
@@ -1260,7 +1258,9 @@ test(
       const refused = await w.invoke('qa');
       assert.equal(refused.exit, EXIT.jobBlocked);
       assert.equal(refused.line.results[0].cause, 'plan_refused');
-      assert.match(refused.line.results[0].message, /row B14d \(line 4\)/u);
+      assert.match(refused.line.results[0].message, /again after one correction \(line 4\)\./u);
+      assert.ok(!refused.line.results[0].message.includes('B14d'));
+      assert.ok(!w.calls()[1]!.input.includes('B14c'));
       assert.deepEqual(await w.records(), []);
       assert.deepEqual(storedReports(w), []);
       assert.equal(w.calls().length, 2);
@@ -1477,8 +1477,9 @@ test(
       assert.equal(w.stub.calls().length, beforeCalls);
       assert.equal(
         blocked.line.message,
-        'The QA plan for qa holds text that looks like an API key, row B14c (line 4) of the plan. Run temrax qa again for a plan without it.',
+        'The QA plan for qa holds text that looks like an API key, line 4 of the plan. Run temrax qa again for a plan without it.',
       );
+      assert.ok(!blocked.line.message.includes('B14c'));
       assert.ok(!JSON.stringify(blocked.line).includes(leaked));
 
       // Multiline-only match wholly inside directly stored QA plan.

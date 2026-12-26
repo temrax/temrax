@@ -32,16 +32,16 @@ test(
       records.map((record) => [record.state, record.binding.assignment.round]),
       [['finished', 1]],
     );
-    // Two planning calls: the second is told row and kind, never the text.
+    // Two planning calls: the second is told line and kind, never any text from the line.
     const [first, second, ...more] = w.calls();
     assert.deepEqual(more, []);
     assert.ok(!/^Correction$/mu.test(first!.input));
     assert.match(second!.input, /^Correction$/mu);
     assert.match(
       second!.input,
-      /row B14c \(line \d+\) held text that looks like an address with a user and a password/u,
+      /line 4 held text that looks like an address with a user and a password/u,
     );
-    assert.ok(!second!.input.includes(address));
+    assert.ok(!second!.input.includes('B14c') && !second!.input.includes(address));
     // The correction stands ahead of the order, which is never read as an instruction.
     assert.ok(second!.input.indexOf('\nCorrection\n') < second!.input.indexOf('TITLE-MARK'));
   },
@@ -60,9 +60,9 @@ test(
     assert.equal(line.results[0].plan, undefined);
     assert.match(
       line.results[0].message,
-      /again after one correction \(row B14c \(line \d+\)\)\. Nothing was recorded.*Run temrax qa again/u,
+      /again after one correction \(line 4\)\. Nothing was recorded.*Run temrax qa again/u,
     );
-    assert.ok(!JSON.stringify(line).includes(address));
+    assert.ok(!JSON.stringify(line).includes('B14c') && !JSON.stringify(line).includes(address));
     assert.deepEqual(await w.records(), []);
     assert.equal(w.calls().length, 2);
     // Both jobs ran and may have cost something: each keeps its job record and its result, without
