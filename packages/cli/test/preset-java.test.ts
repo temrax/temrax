@@ -2,14 +2,19 @@
 // real reports of Maven 3.10.3 and Gradle 9.9.4 (`docs/technologies/java.md`).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { run } from '../src/cli.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { requiredModules } from '../src/commands/patterns.ts';
 import { checkCommands } from '../src/commands/setup.ts';
+import { EXIT } from '../src/outcome.ts';
 import { commands, javaSetupNotes, markers } from '../src/presets/java.ts';
+import { git } from './support/gate-world.ts';
+import { commitAll } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 const project = (files: Readonly<Record<string, string>>) => ({
   paths: Object.keys(files),
@@ -1275,4 +1280,313 @@ test('V1.159 Gradle: splits colliding test XML tasks, keeps non-colliding twins 
       label,
     );
   }
+});
+
+test('V1.192: forwards DOCKER_HOST when Maven or Gradle declares Testcontainers or Quarkus, and leaves plain projects unchanged', async (t) => {
+  const mavenWithTc = commands(
+    project({
+      'pom.xml':
+        '<project><dependencies><dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof mavenWithTc, 'string');
+  const tcAnswer = mavenWithTc as Exclude<typeof mavenWithTc, string>;
+  assert.deepEqual(tcAnswer.environment, [
+    'JAVA_HOME',
+    'MAVEN_USER_HOME',
+    'MVNW_REPOURL',
+    'DOCKER_HOST',
+  ]);
+  assert.doesNotThrow(() =>
+    checkCommands(
+      JSON.stringify({
+        schemaVersion: 10,
+        evidence: {
+          stack: {
+            adapter: 'command',
+            commands: tcAnswer.commands,
+            environment: tcAnswer.environment,
+          },
+        },
+      }),
+    ),
+  );
+
+  const mavenWithSpringTc = commands(
+    project({
+      'pom.xml':
+        '<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId></dependency></dependencies></project>',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof mavenWithSpringTc, 'string');
+  assert.ok(
+    (mavenWithSpringTc as Exclude<typeof mavenWithSpringTc, string>).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+
+  const mavenWithQuarkus = commands(
+    project({
+      'pom.xml':
+        '<project><dependencyManagement><dependencies><dependency><groupId>io.quarkus.platform</groupId><artifactId>quarkus-bom</artifactId></dependency></dependencies></dependencyManagement></project>',
+      'src/test/java/GreetingResourceTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof mavenWithQuarkus, 'string');
+  assert.ok(
+    (mavenWithQuarkus as Exclude<typeof mavenWithQuarkus, string>).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+
+  const gradleWithTc = commands(
+    project({
+      'build.gradle.kts':
+        'plugins { java }\ndependencies {\n  testImplementation(\n    "org.testcontainers:junit-jupiter:1.20.4"\n  )\n}',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof gradleWithTc, 'string');
+  assert.deepEqual((gradleWithTc as Exclude<typeof gradleWithTc, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+    'DOCKER_HOST',
+  ]);
+
+  const gradleGroovyMap = commands(
+    project({
+      'build.gradle':
+        "plugins { id 'java' }\ndependencies { testImplementation group: 'org.testcontainers', name: 'junit-jupiter' }",
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof gradleGroovyMap, 'string');
+  assert.ok(
+    (gradleGroovyMap as Exclude<typeof gradleGroovyMap, string>).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+
+  const gradleCatalogQuarkus = commands(
+    project({
+      'settings.gradle.kts': 'rootProject.name = "demo"',
+      'build.gradle.kts': 'plugins { java }',
+      'gradle/libs.versions.toml':
+        '[plugins]\nquarkus = { id = "io.quarkus", version = "3.18.4" }\n',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof gradleCatalogQuarkus, 'string');
+  assert.ok(
+    (gradleCatalogQuarkus as Exclude<typeof gradleCatalogQuarkus, string>).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+
+  const gradleCatalogSpringTc = commands(
+    project({
+      'settings.gradle.kts': 'rootProject.name = "demo"',
+      'build.gradle.kts': 'plugins { java }',
+      'gradle/libs.versions.toml':
+        '[libraries]\nspring-tc = { group = "org.springframework.boot", name = "spring-boot-testcontainers" }\n',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof gradleCatalogSpringTc, 'string');
+  assert.ok(
+    (gradleCatalogSpringTc as Exclude<typeof gradleCatalogSpringTc, string>).environment.includes(
+      'DOCKER_HOST',
+    ),
+  );
+
+  // Android host unit tests and KMP jvmTest also receive DOCKER_HOST when declaring Testcontainers.
+  const androidWithTc = commands(
+    project({
+      'settings.gradle.kts': 'include(":lib")',
+      'lib/build.gradle.kts': [
+        'plugins { id("com.android.library") }',
+        'dependencies { testImplementation("org.testcontainers:junit-jupiter:1.20.4") }',
+      ].join('\n'),
+      'lib/src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof androidWithTc, 'string');
+  assert.deepEqual((androidWithTc as Exclude<typeof androidWithTc, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+    'ANDROID_HOME',
+    'ANDROID_SDK_ROOT',
+    'DOCKER_HOST',
+  ]);
+
+  const kmpWithTc = commands(
+    project({
+      'settings.gradle.kts': 'rootProject.name = "shared"',
+      'build.gradle.kts': [
+        'plugins { kotlin("multiplatform") }',
+        'kotlin {',
+        '  jvm()',
+        '  sourceSets {',
+        '    jvmTest.dependencies { implementation("org.testcontainers:junit-jupiter:1.20.4") }',
+        '  }',
+        '}',
+      ].join('\n'),
+      'src/jvmTest/kotlin/AppTest.kt': '@Test fun ok() {}',
+    }),
+  );
+  assert.notEqual(typeof kmpWithTc, 'string');
+  assert.deepEqual((kmpWithTc as Exclude<typeof kmpWithTc, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+    'DOCKER_HOST',
+  ]);
+
+  // Negative controls: plain builds, commented declarations (including trailing TOML comments),
+  // bare artifact names under another groupId, Gradle description text, and test-fixture pom.xml must not add DOCKER_HOST.
+  const plainMaven = commands(
+    project({
+      'pom.xml':
+        '<project><description>org.testcontainers</description><!-- <dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId></dependency> --><dependencies><dependency><groupId>org.example</groupId><artifactId>testcontainers</artifactId></dependency><dependency><groupId>com.example</groupId><artifactId>spring-boot-testcontainers</artifactId></dependency><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
+      'src/test/resources/fixture/pom.xml':
+        '<project><dependencies><dependency><groupId>org.testcontainers</groupId><artifactId>junit-jupiter</artifactId></dependency></dependencies></project>',
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof plainMaven, 'string');
+  assert.deepEqual((plainMaven as Exclude<typeof plainMaven, string>).environment, [
+    'JAVA_HOME',
+    'MAVEN_USER_HOME',
+    'MVNW_REPOURL',
+  ]);
+
+  const plainGradle = commands(
+    project({
+      'build.gradle.kts':
+        'plugins { java }\ndescription = "org.testcontainers"\nval note = "org.testcontainers:junit-jupiter:1.20.4"\n// testImplementation("org.testcontainers:junit-jupiter:1.20.4")\n/* io.quarkus */',
+      'gradle/libs.versions.toml': [
+        '[versions]',
+        'note = "org.testcontainers:junit-jupiter:1.20.4"',
+        '[libraries]',
+        'other = { group = "org.example", name = "spring-boot-testcontainers" }',
+        'comment = "plain"# quarkus = { id = "io.quarkus", version = "3.18.4" }',
+        '# testcontainers = "org.testcontainers:junit-jupiter:1.20.4"',
+      ].join('\n'),
+      'src/test/java/AppTest.java': '@Test void ok() {}',
+    }),
+  );
+  assert.notEqual(typeof plainGradle, 'string');
+  assert.deepEqual((plainGradle as Exclude<typeof plainGradle, string>).environment, [
+    'JAVA_HOME',
+    'GRADLE_USER_HOME',
+  ]);
+
+  // End-to-end `temrax init` writes DOCKER_HOST into temrax.config.json for a Testcontainers Maven repo.
+  const created = makeHost(t);
+  const folder = join(created.root, 'spring-tc-init');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, {
+    'pom.xml':
+      '<project><dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-testcontainers</artifactId></dependency></dependencies></project>',
+    'src/test/java/AppTest.java': '@Test void ok() {}',
+  });
+  assert.equal(await run(['init', '--repository', folder], created.host), EXIT.passed);
+  const written = JSON.parse(readFileSync(join(folder, 'temrax.config.json'), 'utf8')) as {
+    evidence: { stack: { environment: string[] } };
+  };
+  assert.ok(
+    written.evidence.stack.environment.includes('DOCKER_HOST'),
+    JSON.stringify(written.evidence.stack.environment),
+  );
+});
+
+test('V1.192: javaSetupNotes warns about ANDROID_HOME for separate worktrees on Android projects without tracked local.properties', async (t) => {
+  const androidFiles: Record<string, string> = {
+    'settings.gradle.kts': 'include(":app")',
+    'gradle/libs.versions.toml':
+      '[plugins]\nandroid-application = { id = "com.android.application", version = "8.7.3" }\n',
+    'app/build.gradle.kts': 'plugins { alias(libs.plugins.android.application) }',
+    'app/src/main/AndroidManifest.xml': '<manifest />',
+    'app/src/test/java/CalcTest.kt': 'class CalcTest',
+    gradlew: '#!/bin/sh\n',
+    'gradlew.bat': '@echo off\r\n',
+  };
+  const gradleCmd = [
+    {
+      name: 'gradle',
+      tool: './gradlew',
+      args: ['testDebugUnitTest'],
+      format: 'junit-xml' as const,
+      reports: [{ files: '{module}/build/test-results/testDebugUnitTest/TEST-*.xml' }],
+    },
+  ];
+  const androidNotes = javaSetupNotes(
+    gradleCmd,
+    Object.keys(androidFiles),
+    (p) => androidFiles[p] ?? null,
+  );
+  assert.ok(
+    androidNotes.some((n) => n.includes('ANDROID_HOME') && n.includes('local.properties')),
+    `expected Android worktree note, got: ${JSON.stringify(androidNotes)}`,
+  );
+
+  // Negative control 1: tracked local.properties suppresses the note.
+  const trackedLocal: Record<string, string> = {
+    ...androidFiles,
+    'local.properties': 'sdk.dir=/opt/android\n',
+  };
+  const trackedNotes = javaSetupNotes(
+    gradleCmd,
+    Object.keys(trackedLocal),
+    (p) => trackedLocal[p] ?? null,
+  );
+  assert.ok(
+    !trackedNotes.some((n) => n.includes('local.properties')),
+    `expected no Android note when local.properties is tracked: ${JSON.stringify(trackedNotes)}`,
+  );
+
+  // Negative control 2: plain Kotlin/JVM Gradle project with commented Android plugin,
+  // unused catalog entry, root `apply false`, and a test-fixture AndroidManifest.xml emits no Android note.
+  const plainFiles: Record<string, string> = {
+    'settings.gradle.kts': 'include(":app")',
+    'build.gradle.kts': 'plugins { id("com.android.application") version "8.7.3" apply false }\n',
+    'app/build.gradle.kts': 'plugins { kotlin("jvm") }\n// id("com.android.application")',
+    'gradle/libs.versions.toml':
+      '[plugins]\nandroid = { id = "com.android.application", version = "8.7.3" }\n',
+    'app/src/test/resources/fixture/src/main/AndroidManifest.xml': '<manifest />',
+    'app/src/test/kotlin/AppTest.kt': 'class AppTest',
+    gradlew: '#!/bin/sh\n',
+    'gradlew.bat': '@echo off\r\n',
+  };
+  const plainNotes = javaSetupNotes(
+    gradleCmd,
+    Object.keys(plainFiles),
+    (p) => plainFiles[p] ?? null,
+  );
+  assert.ok(
+    !plainNotes.some((n) => n.includes('local.properties')),
+    `expected no Android note on plain Kotlin Gradle project: ${JSON.stringify(plainNotes)}`,
+  );
+
+  // End-to-end `temrax init` prints the ANDROID_HOME worktree note on an Android project without local.properties.
+  const created = makeHost(t);
+  const shown: string[] = [];
+  const host = {
+    ...created.host,
+    terminal: () => ({
+      show: (text: string) => shown.push(text),
+      ask: async () => '',
+    }),
+  };
+  const folder = join(created.root, 'android-init-note');
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(folder, {
+    ...androidFiles,
+    'gradle/wrapper/gradle-wrapper.jar': '',
+  });
+  assert.equal(await run(['init', '--repository', folder], host), EXIT.passed);
+  assert.match(shown.join('\n'), /ANDROID_HOME.*local\.properties/u);
 });

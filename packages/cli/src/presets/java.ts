@@ -2,6 +2,7 @@
 // XML by themselves, one file per test class and one folder per module, so it needs no reader.
 // It decides from tracked paths and small build files alone and starts no process.
 
+import { posix } from 'node:path';
 import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
@@ -306,16 +307,178 @@ function testsOf(project: PresetProject, tool: BuildTool) {
   };
 }
 
+const stripXmlComments = (text: string) => text.replace(/<!--[\s\S]*?-->/gu, '');
+
+function stripTomlComments(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      let quote: string | null = null;
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]!;
+        if (quote !== null) {
+          if (ch === '\\' && quote === '"') i += 1;
+          else if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '#') {
+          return line.slice(0, i);
+        }
+      }
+      return line;
+    })
+    .join('\n');
+}
+
+const stripGradleComments = (text: string) =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//gu, '')
+    .split('\n')
+    .map((line) => line.replace(/^\s*\/\/.*$/u, '').replace(/(?<!:)\/\/.*$/u, ''))
+    .join('\n');
+
+const MAVEN_DOCKER_GROUP = /^(?:org\.testcontainers|io\.quarkus(?:\.platform)?)$/u;
+
+function mavenDeclaresDockerTesting(raw: string): boolean {
+  const xml = stripXmlComments(raw);
+  for (const match of xml.matchAll(/<dependency\b[^>]*>([\s\S]*?)<\/dependency>/gu)) {
+    const body = match[1]!;
+    const groupId = /<groupId>\s*([^<\s]+)\s*<\/groupId>/u.exec(body)?.[1];
+    const artifactId = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/u.exec(body)?.[1];
+    if (groupId && MAVEN_DOCKER_GROUP.test(groupId)) return true;
+    if (groupId === 'org.springframework.boot' && artifactId === 'spring-boot-testcontainers')
+      return true;
+  }
+  for (const match of xml.matchAll(/<plugin\b[^>]*>([\s\S]*?)<\/plugin>/gu)) {
+    const groupId = /<groupId>\s*([^<\s]+)\s*<\/groupId>/u.exec(match[1]!)?.[1];
+    if (groupId && /^io\.quarkus(?:\.platform)?$/u.test(groupId)) return true;
+  }
+  return false;
+}
+
+const GRADLE_PLUGIN_QUARKUS =
+  /\b(?:id|apply\s*\(?\s*plugin\s*[:=])\s*\(?\s*["']io\.quarkus(?:\.[^"']*)?["']/u;
+const GRADLE_DEP_CALL =
+  /\b(?:[A-Za-z0-9_]*(?:Implementation|Api|CompileOnly|RuntimeOnly|Compile|Runtime)|implementation|api|compileOnly|runtimeOnly|classpath|platform|enforcedPlatform|add)\b/gu;
+const GRADLE_DOCKER_COORD =
+  /["'](?:(?:org\.testcontainers|io\.quarkus(?:\.platform)?):[A-Za-z0-9_.-]+|org\.springframework\.boot:spring-boot-testcontainers)(?::[^"']*)?["']/u;
+const GRADLE_DOCKER_GROUP_MAP =
+  /\bgroup\s*[:=]\s*["'](?:org\.testcontainers|io\.quarkus(?:\.platform)?)["']/u;
+const GRADLE_SPRING_TC_MAP =
+  /\bgroup\s*[:=]\s*["']org\.springframework\.boot["'][\s\S]*?\bname\s*[:=]\s*["']spring-boot-testcontainers["']|\bname\s*[:=]\s*["']spring-boot-testcontainers["'][\s\S]*?\bgroup\s*[:=]\s*["']org\.springframework\.boot["']/u;
+
+function gradleArgsSlice(source: string, afterCall: number): string {
+  let i = afterCall;
+  while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i += 1;
+  if (source[i] === '(') {
+    let depth = 1;
+    const start = i + 1;
+    i += 1;
+    while (i < source.length && depth > 0) {
+      if (source[i] === '(') depth += 1;
+      else if (source[i] === ')') depth -= 1;
+      i += 1;
+    }
+    return source.slice(start, depth === 0 ? i - 1 : i);
+  }
+  const lineEnd = source.indexOf('\n', i);
+  return lineEnd === -1 ? source.slice(i) : source.slice(i, lineEnd);
+}
+
+function gradleScriptDeclaresDockerTesting(raw: string): boolean {
+  const cleaned = stripGradleComments(raw);
+  if (GRADLE_PLUGIN_QUARKUS.test(cleaned)) return true;
+  for (const match of cleaned.matchAll(GRADLE_DEP_CALL)) {
+    const args = gradleArgsSlice(cleaned, match.index! + match[0].length);
+    if (
+      GRADLE_DOCKER_COORD.test(args) ||
+      GRADLE_DOCKER_GROUP_MAP.test(args) ||
+      GRADLE_SPRING_TC_MAP.test(args)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function gradleCatalogDeclaresDockerTesting(raw: string): boolean {
+  let section = '';
+  for (const rawLine of stripTomlComments(raw).split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      section = line;
+      continue;
+    }
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const rhs = line.slice(eq + 1).trim();
+    if (section === '[plugins]') {
+      const id =
+        /\bid\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1] ??
+        /^["']([^"':]+):[^"']+["']$/u.exec(rhs)?.[1];
+      if (id && /^io\.quarkus(?:\.|$)/u.test(id)) return true;
+    } else if (section === '[libraries]') {
+      const moduleCoord =
+        /\bmodule\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1] ?? /^["']([^"']+)["']$/u.exec(rhs)?.[1];
+      if (
+        moduleCoord &&
+        /^(?:(?:org\.testcontainers|io\.quarkus(?:\.platform)?):[A-Za-z0-9_.-]+|org\.springframework\.boot:spring-boot-testcontainers)(?::|$)/u.test(
+          moduleCoord,
+        )
+      ) {
+        return true;
+      }
+      const group = /\bgroup\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1];
+      const name = /\bname\s*=\s*["']([^"']+)["']/u.exec(rhs)?.[1];
+      if (group && MAVEN_DOCKER_GROUP.test(group)) return true;
+      if (group === 'org.springframework.boot' && name === 'spring-boot-testcontainers')
+        return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a Maven or Gradle project declares Testcontainers or Quarkus (Dev Services). */
+function usesDockerTesting(project: PresetProject, tool: BuildTool): boolean {
+  for (const path of project.paths) {
+    if (/(?:^|\/)src\//u.test(path)) continue;
+    const base = posix.basename(path);
+    if (tool === maven) {
+      if (base !== 'pom.xml') continue;
+      const raw = project.read(path);
+      if (raw !== null && mavenDeclaresDockerTesting(raw)) return true;
+    } else {
+      const isToml = /^gradle\/[^/]+\.versions\.toml$/u.test(path);
+      if (!isToml && base !== 'build.gradle' && base !== 'build.gradle.kts') continue;
+      const raw = project.read(path);
+      if (raw === null) continue;
+      if (isToml ? gradleCatalogDeclaresDockerTesting(raw) : gradleScriptDeclaresDockerTesting(raw))
+        return true;
+    }
+  }
+  return false;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const tool = buildTool(project);
   if (typeof tool === 'string') return tool;
   if (tool === gradle && isAndroidOrMultiplatform(project)) {
     const wrapper = scriptOf(gradle, project.paths) && wrapperOf(gradle, project.paths);
-    return androidOrMultiplatformCommands(project, {
+    const answer = androidOrMultiplatformCommands(project, {
       tool: toolName(gradle, project.paths),
       ...(wrapper ? { wrapper } : {}),
       baseArgs: gradleBaseArgs,
     });
+    if (
+      typeof answer !== 'string' &&
+      answer.commands.length > 0 &&
+      !answer.environment.includes('DOCKER_HOST') &&
+      usesDockerTesting(project, gradle)
+    ) {
+      return { ...answer, environment: [...answer.environment, 'DOCKER_HOST'] };
+    }
+    return answer;
   }
   const {
     notRun,
@@ -401,7 +564,9 @@ export function commands(project: PresetProject): PresetAnswer {
       },
       ...extraCommands,
     ],
-    environment: tool.environment,
+    environment: usesDockerTesting(project, tool)
+      ? [...tool.environment, 'DOCKER_HOST']
+      : tool.environment,
     ...left,
   };
 }
