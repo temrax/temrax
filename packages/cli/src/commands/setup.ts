@@ -235,7 +235,7 @@ function isTestFileForTechnology(
       );
     case 'Python':
       return (
-        /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u.test(relPath) ||
+        /(?:^|\/)(?:test_[^/]*|[^/]*_test|tests)\.py$/u.test(relPath) ||
         /(?:^|\/)features\/.*\.feature$/u.test(relPath) ||
         /\.robot$/u.test(relPath)
       );
