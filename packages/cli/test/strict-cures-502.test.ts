@@ -987,6 +987,11 @@ test('Round 1 Major 5: passing Go JSON with non-JSON stderr or retained truncati
   writeFileSync(goWithStderr, `${passingGo}\ngo: warning: non-json stderr line\n`);
   assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goWithStderr)]), null);
 
+  // 1b. Passing Go JSON preceded by a compiler diagnostic starting with `<` -> must stay null.
+  const goWithAngleDiag = join(dir, 'go-angle-diag.log');
+  writeFileSync(goWithAngleDiag, `<command-line>: warning: diagnostics\n${passingGo}\n`);
+  assert.equal(redEnvironmentHint(cures.redCommand, [], [failing(goWithAngleDiag)]), null);
+
   // 2. Passing Go JSON preceded by retained-output truncation notice -> must stay null.
   const goTruncated = join(dir, 'go-trunc.log');
   writeFileSync(goTruncated, `[4096 earlier bytes are left out]\n${passingGo}\n`);

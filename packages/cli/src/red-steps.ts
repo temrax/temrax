@@ -430,12 +430,14 @@ function extractFailureText(text: string, truncated: boolean): string | null {
   const body = headTruncated ? text.replace(RETAINED_TRUNCATION_NOTICE, '') : text;
   const trimmed = body.trimStart();
   if (trimmed.startsWith('<')) {
-    if (truncated || headTruncated) {
-      return STRUCTURED_XML_MARKER.test(trimmed) ? '' : null;
+    if (STRUCTURED_XML_MARKER.test(trimmed)) {
+      if (truncated || headTruncated) return '';
+      return extractXmlFailures(trimmed) ?? '';
     }
-    const xml = extractXmlFailures(trimmed);
-    if (xml !== null) return xml;
-    return STRUCTURED_XML_MARKER.test(trimmed) ? '' : null;
+    if (!truncated && !headTruncated) {
+      const xml = extractXmlFailures(trimmed);
+      if (xml !== null) return xml;
+    }
   }
   if (trimmed.startsWith('{')) return extractJsonFailures(trimmed, truncated, headTruncated);
   // A retained-output truncation banner or leading non-JSON stderr line can precede structured

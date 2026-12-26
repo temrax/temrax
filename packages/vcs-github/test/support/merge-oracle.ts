@@ -281,7 +281,11 @@ function firstReadPairScenarios(): readonly MergeScenario[] {
 /** A sent enqueue, each answer, and after an answer without an entry every read again. */
 function enqueueScenarios(): readonly MergeScenario[] {
   const sent = firstReadScenario(firstReadFactors(readyPull));
-  const readsAgain: readonly Read[] = [...unreadable, ...pairsFrom(queuedPull, pullDomains)];
+  const readsAgain: readonly Read[] = [
+    ...unreadable,
+    ...pairsFrom(queuedPull, pullDomains),
+    ...pairsFrom(mergedPull, pullDomains),
+  ];
   const withoutEntry = (['no-entry', 'error'] as const).flatMap((enqueue) =>
     readsAgain.map((second) => ({ ...sent, enqueue, second })),
   );
