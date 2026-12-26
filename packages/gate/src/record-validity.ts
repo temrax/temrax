@@ -1,4 +1,5 @@
 import type { EffectiveConfig } from '@temrax/core/config';
+import { protectedImport, sameRequiredPaths } from './required.ts';
 import { reviewContent } from './review-content.ts';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
@@ -8,7 +9,7 @@ import {
   verdictValidity,
   type Validity,
 } from '@temrax/review';
-import type { RoleResult, Verdict } from '@temrax/schema/governance';
+import type { ReviewContentKey, RoleResult, Verdict } from '@temrax/schema/governance';
 import { failureOf, type ValidityFailure } from './validity-failure.ts';
 
 interface Pair {
@@ -58,6 +59,7 @@ export async function recordValidity(
   sources: {
     content?: {
       readonly config: EffectiveConfig;
+      configAt(base: string): Promise<EffectiveConfig>;
       readonly contract: ContractHead | null;
       readonly merge?: string;
       readonly authored?: readonly string[] | null;
@@ -125,7 +127,25 @@ export async function recordValidity(
         reviewContent(current.review, config, role, contract, context.authored),
         profile,
       );
-      return compareContent(role, original, key, {
+      if (base !== subject.base && !sameRequiredPaths(await context.configAt(base), config)) {
+        const paths = key.judged.map((unit) => unit.path);
+        return {
+          status: 'stale',
+          reasons: [{ code: 'base_moved_in_view', paths }],
+          delta: { role, paths },
+        };
+      }
+      // Keep the released view and stored key intact. Only v4 carries both import projections.
+      const comparable = (value: ReviewContentKey) =>
+        record.schemaVersion === 4
+          ? {
+              ...value,
+              imports: value.imports.filter(
+                (unit) => unit.base !== unit.candidate || protectedImport(config, unit.path),
+              ),
+            }
+          : value;
+      return compareContent(role, comparable(original), comparable(key), {
         headMoved: subject.head !== head,
         baseMoved: subject.base !== base,
       });

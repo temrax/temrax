@@ -3,6 +3,11 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
+## Review coverage
+
+A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
+A computed path or an unrecognized alias can leave even a protected dependency out of the key.
+
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own

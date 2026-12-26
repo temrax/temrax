@@ -1247,6 +1247,126 @@ test('readVerdicts matches the oracle on filters, order, round conflicts and sto
   checkAll(misses);
 });
 
+test('the base decides which import edits matter across roles and whether the rules moved', async () => {
+  const objects = memoryObjects();
+  const file = 'src/main.ts';
+  const helper = 'lib/helper.ts';
+  const other = 'lib/other.ts';
+  const before = { [file]: 'old', [helper]: 'first', [other]: 'first' };
+  const patch = { [file]: "import '../lib/helper.ts'; import '../lib/other.ts';" };
+  const security = { exclude: [], secretPatterns: [] };
+  const view = (files: typeof before, exclude: string[] = []) =>
+    buildView({
+      objects,
+      security: { ...security, exclude },
+      base: objects.commit(files),
+      candidate: objects.commit({ ...files, ...patch }),
+    });
+  const original = await view(before);
+  const current = await view({ ...before, [helper]: 'second', [other]: 'second' });
+  const contract = contractHead();
+  const role = 'review';
+  const legacy = storedVerdict({ role, base: original.base, head: original.candidate });
+  for (const [paths, expected] of [
+    [['unrelated.ts'], []],
+    [[helper], [helper]],
+    [['LIB/'], [helper, other]],
+    ['repository', [helper, other]],
+  ] as const) {
+    const required = [
+      { role, paths: [file] },
+      { role: 'second-review', paths },
+    ];
+    const config = gateConfig({ version: 8, required });
+    const record: Verdict = {
+      ...legacy,
+      schemaVersion: 4,
+      team: null,
+      toolRevision: '1.0.0',
+      contentKey: contentKey(reviewContent(original, config, role, contract), legacy.profile.used),
+    };
+    assert.deepEqual(
+      record.contentKey.imports.map((unit) => unit.path),
+      [helper, other],
+    );
+    // A withheld directory is a single unit. It must still bind a protected child.
+    if (paths !== 'repository' && (paths[0] === helper || !expected.length)) {
+      const hidden = await view(before, ['lib']);
+      const next = await view({ ...before, [helper]: 'second' }, ['lib']);
+      const key = contentKey(reviewContent(hidden, config, role, contract), legacy.profile.used);
+      assert.deepEqual(
+        key.imports.map((unit) => unit.path),
+        ['lib/'],
+      );
+      const answer = await recordValidity(
+        { ...record, contentKey: key },
+        { base: next.base, head: next.candidate },
+        {
+          content: { config, contract, configAt: async () => config },
+          viewOf: async () => ({ sha256: next.sha256, paths: [], review: next }),
+          changes: async () => assert.fail('unexpected pair fallback'),
+        },
+      );
+      assert.equal(answer.status, expected.length ? 'stale' : 'effective');
+    }
+    const check = (configAt: (base: string) => Promise<typeof config>) =>
+      recordValidity(
+        record,
+        { base: current.base, head: current.candidate },
+        {
+          content: { config, contract, configAt },
+          viewOf: async () => ({ sha256: current.sha256, paths: [], review: current }),
+          changes: async () => assert.fail('unexpected legacy comparison'),
+        },
+      );
+    const answer = await check(async (base) => {
+      assert.equal(base, original.base);
+      return config;
+    });
+    assert.equal(answer.status, expected.length ? 'stale' : 'effective');
+    if (answer.status === 'stale') assert.deepEqual(answer.delta.paths, expected);
+    if (!expected.length) {
+      // Older records must first match the original release and still bind every import.
+      const historical = { sha256: original.sha256, paths: [helper, other, file] };
+      const old = storedVerdict({
+        role,
+        base: original.base,
+        head: original.candidate,
+        view: historical,
+      });
+      assert.ok(old.schemaVersion < 4);
+      const previous = await recordValidity(
+        old,
+        { base: current.base, head: current.candidate },
+        {
+          content: { config, contract, configAt: async () => config },
+          viewOf: async (pair) =>
+            pair.head === original.candidate
+              ? { ...historical, review: original }
+              : { sha256: current.sha256, paths: [], review: current },
+          changes: async () => assert.fail('unexpected pair fallback'),
+        },
+      );
+      assert.equal(previous.status, 'stale');
+      if (previous.status === 'stale') assert.deepEqual(previous.delta.paths, [helper, other]);
+      const withQa = gateConfig({
+        version: 8,
+        required,
+        extra: { qa: { required: [{ role: 'qa', paths: ['tests/'] }] } },
+      });
+      assert.equal((await check(async () => withQa)).status, 'stale');
+      assert.equal(
+        (
+          await check(async () => {
+            throw new Error('missing old configuration');
+          })
+        ).status,
+        'unknown',
+      );
+    }
+  }
+});
+
 // Keep the original pair matrix for the historical reader. Exercise the content
 // matrix through the public validity reader, on objects with independently varied IDs.
 test('270 content cases across role scopes, Git movement and readability', async () => {
@@ -1315,7 +1435,7 @@ test('270 content cases across role scopes, Git movement and readability', async
             record,
             { base, head },
             {
-              content: { config: current, contract },
+              content: { config: current, configAt: async () => config, contract },
               viewOf: async (pair) => {
                 if (!readable) throw new Error('missing input');
                 const review = await buildView({

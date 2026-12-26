@@ -2,7 +2,7 @@ import { fromVersion8, reviewSettings, type EffectiveConfig } from '@temrax/core
 import { readProfileStanding } from '@temrax/review';
 import type { RoleResult } from '@temrax/schema/governance';
 import { baseConfiguration, changedPaths, mergeBase, type GitRepository } from '@temrax/verify';
-import { coveredPaths } from './required.ts';
+import { coveredPaths, sameRequiredPaths } from './required.ts';
 import type { Received, GateValidity } from './types.ts';
 
 type Stored = Pick<Received<RoleResult>, 'digest' | 'record'>;
@@ -32,10 +32,11 @@ export async function qaResults(
     };
     if (binding.request !== order || binding.head !== binding.base) return stale;
     if (!current) return { status: 'unknown' };
-    if (binding.base === current) return { status: 'effective' };
+    if (binding.base === current && current === subject.base) return { status: 'effective' };
     try {
       if (!changes.has(binding.base)) changes.set(binding.base, movement(binding.base));
       const { paths, bound } = await changes.get(binding.base)!;
+      if (!sameRequiredPaths(bound, config)) return stale;
       for (const layer of [bound, config]) {
         const entry =
           fromVersion8(layer) &&

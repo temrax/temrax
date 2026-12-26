@@ -10,8 +10,56 @@ import { CONFIG, NAME, onPlatform, PULL } from './support/review-platform.ts';
 import { gitPath, RELEASE } from './support/world.ts';
 import { source, dependency, patch, author, review, decide } from './support/review-content.ts';
 
-test('a change to a direct import survives neither a merge nor a new head', async (t) => {
+test('an upstream edit to an unprotected import keeps the stored approval', async (t) => {
+  const { p, current } = await review(t);
+  const record = p.verdicts()[0]!;
+  assert.equal(record.schemaVersion, 4);
+  assert.deepEqual(
+    record.contentKey.imports.map((unit) => unit.path),
+    [dependency],
+  );
+  p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 4;\n' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'current');
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  p.head = merged.commit;
+  await current();
+});
+
+test('a later push to an unprotected import ends the approval', async (t) => {
   const { p, digest } = await review(t);
+  p.head = p.commitOn(p.head, { [dependency]: 'export const y = 4;\n' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'review');
+  assert.equal(p.last().plan.round, 2);
+  const decision = await decide(p);
+  assert.deepEqual(decision.inputs.verdicts, []);
+  assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+});
+
+for (const added of [true, false]) {
+  test('changing an unrelated review path stales the approval, added: ' + added, async (t) => {
+    const other = 'z-other.ts';
+    const { p, digest } = await review(t, added ? [source] : [source, other]);
+    const paths = added ? [source, other] : [source];
+    const reviewRules = { ...CONFIG.review, required: [{ role: 'code-review', paths }] };
+    p.tip = p.commitOn(p.tip, {
+      'temrax.config.json': JSON.stringify({ ...CONFIG, review: reviewRules }),
+    });
+    const decision = await decide(p);
+    assert.ok(decision.reasons.some((r) => r.record === digest && r.code === 'record_stale'));
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+    assert.equal(p.last().plan.status, 'review');
+  });
+}
+
+test('a change to a protected direct import survives neither a merge nor a new head', async (t) => {
+  const { p, digest } = await review(t, ['PACKAGES/B/', source]);
   p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 4;\n' });
   const merged = await mergeCommit(
     { repository: p.world.repository, git: gitPath() },
