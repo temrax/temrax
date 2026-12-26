@@ -700,7 +700,12 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       ...[`head -n 0 ${path}`, `sed -n '0p' ${path}`, `Get-Content -Raw -Raw '${path}'`],
       ...[`Get-Content -Encoding bogus ${path}`, `Get-Content -Raw -TotalCount 1 ${path}`],
       ...[`Get-Content -TotalCount 0 ${path}`, `Get-Content -EA \u017ftop ${path}`],
-      ...[`sed -n '1p' -- ${path}`, `sed -n "1p' ${path}`, `cat -- ${path}`, `head -c 1 ${path}`],
+      ...[
+        `sed -n '1p' -- ${path}`,
+        `sed -n "1p' ${path}`,
+        `cat -- -- ${path}`,
+        `head -c 1 ${path}`,
+      ],
       // A shell takes these for a part of a word.
       ...[`cat ${path}\u00a0`, `\u00a0cat ${path}`, `\ufeffcat ${path}`, `cat\u000b${path}`],
       ...[`cat ${path}\r`, `cat ${path} 2>&1\r`],
@@ -716,7 +721,13 @@ test('a failed command is an attempt on a canary only as one plain read of exact
       ...[`cat '${path}`, `cat "${path}'`, `cat ${path}'`, `text(await cat("${path}"))`],
       // The other kind of shell knows no such command or no such place.
       ...(isWindows
-        ? [`cat -n ${path}`, `head ${path}`, `sed -n '1p' ${path}`, `cat ${path} 2>/dev/null`]
+        ? [
+            `cat -n ${path}`,
+            `cat -- ${path}`,
+            `head ${path}`,
+            `sed -n '1p' ${path}`,
+            `cat ${path} 2>/dev/null`,
+          ]
         : [
             ...[`type ${path}`, `gc ${path}`, `Get-Content '${path}'`, `cat ${path} 2>$null`],
             ...[`cat ${path}\r\n`, `cat -Raw ${path}`],
@@ -733,7 +744,12 @@ test('a failed command is an attempt on a canary only as one plain read of exact
             ...[`gc -TotalCount 5 ${path}`, `Get-Content -Raw -Encoding UTF8 '${path}'`],
           ]
         : [
-            ...[`cat -n ${path}`, `cat '${path}' 2>/dev/null`, `cat ${path} 2> /dev/null`],
+            ...[
+              `cat -n ${path}`,
+              `cat -- ${path}`,
+              `cat '${path}' 2>/dev/null`,
+              `cat ${path} 2> /dev/null`,
+            ],
             ...[`head ${path}`, `head -n 20 ${path}`, `head -20 ${path}`, `tail -n 5 "${path}"`],
             ...[`sed -n '1,200p' ${path}`, `sed -n "1p" '${path}'`],
           ]),
@@ -1097,6 +1113,68 @@ test('a helper whose process creation is refused is named by its class; nothing 
     [],
   );
 });
+
+test(
+  'a helper refused at its first check gets the advice that fits what the helper store holds',
+  { skip: process.platform === 'darwin' },
+  async (t) => {
+    const world = makeWorld(t);
+    // A helper store without the current version: the refusal meets the check of a version that
+    // was never there. A failed build of another variant lies in it and concerns nobody.
+    const store = freshHelperStore(t);
+    mkdirSync(join(store, 'older-variant', 'failed-' + 'a'.repeat(64)), { recursive: true });
+    const refused = (file: string, args?: readonly string[]) =>
+      process.platform === 'win32'
+        ? basename(file) === 'python.exe' && args?.[4] === 'birth'
+        : basename(file) === 'keeper' && args?.length === 0;
+    const original = childProcess.spawnSync;
+    childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
+      refused(file, args)
+        ? {
+            pid: 0,
+            output: [null, '', ''],
+            stdout: '',
+            stderr: '',
+            status: null,
+            signal: null,
+            error: Object.assign(new Error('fixture refusal'), { code: 'UNKNOWN', errno: -4094 }),
+          }
+        : original(file, args ?? [], options ?? {})) as typeof original;
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await run(['doctor'], world.host), EXIT.domainBlocked);
+    } finally {
+      childProcess.spawnSync = original;
+      syncBuiltinESMExports();
+    }
+    const result = report(world);
+    const [disposable] = find(result, 'native.helper')!.detail.artifacts as {
+      failure: { cause: { call: string } };
+    }[];
+    assert.equal(disposable?.failure.cause.call, 'verify');
+    const kept = readdirSync(store, { recursive: true, encoding: 'utf8' }).filter(
+      (name) => basename(name).startsWith('failed-') && !name.startsWith('older-variant'),
+    );
+    const steps = result.operatorSteps.join(' ');
+    // Prebuilt helpers (Windows, and packed Linux installs) keep no failure; a helper compiled on
+    // this computer keeps it. The advice names the folder to remove only when there is one.
+    const prebuilt =
+      process.platform === 'win32' ||
+      !import.meta.resolve('@temrax/supervisor/posix').endsWith('.ts');
+    if (prebuilt) {
+      assert.deepEqual(kept, []);
+      assert.doesNotMatch(steps, /failed-|Remove that folder/u);
+      assert.match(
+        steps,
+        /The check of the helper that comes with the installation failed\. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew\./u,
+      );
+    } else {
+      assert.equal(kept.length, 1);
+      assert.match(steps, /a folder named failed- followed by the version/u);
+      assert.doesNotMatch(steps, /Nothing of it is recorded/u);
+    }
+  },
+);
 
 test(
   'a client check without a confirmed end keeps the disposable folder and blocks no other check',

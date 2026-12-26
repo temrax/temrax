@@ -68,6 +68,41 @@ export function carriesRawDiff(text: string): boolean {
     .some((line) => RAW_DIFF_SIGNATURE.some((pattern) => pattern.test(line)));
 }
 
+/** Why the router refuses to send a text, and where; it never holds the text that matched. */
+export interface RequestObjection {
+  readonly reason: 'raw_diff' | 'secret';
+  /** What was found, in words: a diff header, or the kind of secret-like content. */
+  readonly kind: string;
+  /** The first line (from 1) that matches on its own; null when only several lines together do. */
+  readonly line: number | null;
+}
+
+const LINE_END = /\r\n|[\n\r\u0085\u2028\u2029]/u;
+
+/**
+ * The one question `bindRequest` decides by, for a caller that wants to know before it binds:
+ * whether a request bound to `view` that holds `text` is refused. A raw diff counts first, as in
+ * `bindRequest`.
+ */
+export function requestObjection(view: ReviewView, text: string): RequestObjection | null {
+  const rules = rulesOf(view);
+  const lines = text.split(LINE_END);
+  const lineOf = (matches: (line: string) => boolean) => {
+    const found = lines.findIndex(matches);
+    return found === -1 ? null : found + 1;
+  };
+  if (carriesRawDiff(text))
+    return { reason: 'raw_diff', kind: 'a diff header', line: lineOf(carriesRawDiff) };
+  const kind = rules.secretKind(text);
+  if (kind === null) return null;
+  return { reason: 'secret', kind, line: lineOf((line) => rules.secretKind(line) === kind) };
+}
+
+const REFUSAL_TEXT = {
+  raw_diff: 'the request embeds a raw diff; code reaches the model only through the view',
+  secret: 'the request holds secret-like content',
+} as const;
+
 const bound = new WeakSet<BoundRequest>();
 
 export function isBoundRequest(value: unknown): value is BoundRequest {
@@ -113,11 +148,10 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
     input.prompt,
     ...attachments.flatMap((attachment) => [attachment.name, attachment.text]),
   ];
-  if (texts.some(carriesRawDiff))
-    throw refuse('the request embeds a raw diff; code reaches the model only through the view');
-  const rules = rulesOf(view);
-  if (texts.some((text) => rules.secret(text)))
-    throw refuse('the request holds secret-like content');
+  // A raw diff in any text counts before secret-like content in any text.
+  const objections = texts.flatMap((text) => requestObjection(view, text) ?? []);
+  const objection = objections.find(({ reason }) => reason === 'raw_diff') ?? objections[0];
+  if (objection !== undefined) throw refuse(REFUSAL_TEXT[objection.reason]);
 
   const items = viewItems(view);
   const required = new Set(input.required ?? []);
