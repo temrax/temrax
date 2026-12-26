@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { temraxCommand, temraxInvocation } from '../src/cli-name.ts';
 import { baseCure, cures } from '../src/cures.ts';
 import { baseBranchMessage, diagnoseCheckoutRefusal, submoduleNote } from '../src/init-advice.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -156,4 +157,33 @@ test('V1.211 (4): init final line names .gitignore when init changed it and omit
     shown.join('\n'),
     /Next, review the setup files with your client before committing them\./u,
   );
+});
+
+test('V1.211 (1): published dist/src layout under _npx resolves package.json at package root', (t) => {
+  const { root } = makeHost(t);
+  const manifest = JSON.stringify({ name: 'temrax', version: '1.2.3' }) + '\n';
+
+  // 1. Normal installed dist/src layout (not under _npx) stays bare `temrax`.
+  const normalPkg = join(root, 'installed', 'temrax');
+  mkdirSync(join(normalPkg, 'dist', 'src'), { recursive: true });
+  writeFileSync(join(normalPkg, 'package.json'), manifest);
+  const normalModule = join(normalPkg, 'dist', 'src', 'cli-name.js');
+  assert.equal(temraxInvocation(normalModule, normalModule), 'temrax');
+  assert.equal(temraxCommand('init', normalModule, normalModule), 'temrax init');
+
+  // 2. Source layout under _npx (`<pkg>/src/cli-name.ts` -> `../package.json`).
+  const npxSrcPkg = join(root, 'cache', '_npx', 'src123', 'node_modules', 'temrax');
+  mkdirSync(join(npxSrcPkg, 'src'), { recursive: true });
+  writeFileSync(join(npxSrcPkg, 'package.json'), manifest);
+  const npxSrcModule = join(npxSrcPkg, 'src', 'cli-name.ts');
+  assert.equal(temraxInvocation(npxSrcModule, npxSrcModule), 'npx temrax@1.2.3');
+  assert.equal(temraxCommand('init', npxSrcModule, npxSrcModule), 'npx temrax@1.2.3 init');
+
+  // 3. Packed published layout under _npx (`<pkg>/dist/src/cli-name.js` -> `../../package.json`, no dist/package.json).
+  const npxDistPkg = join(root, 'cache', '_npx', 'dist456', 'node_modules', 'temrax');
+  mkdirSync(join(npxDistPkg, 'dist', 'src'), { recursive: true });
+  writeFileSync(join(npxDistPkg, 'package.json'), manifest);
+  const npxDistModule = join(npxDistPkg, 'dist', 'src', 'cli-name.js');
+  assert.equal(temraxInvocation(npxDistModule, npxDistModule), 'npx temrax@1.2.3');
+  assert.equal(temraxCommand('init', npxDistModule, npxDistModule), 'npx temrax@1.2.3 init');
 });

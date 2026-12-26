@@ -148,7 +148,7 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
 
 export function baseBranchMessage(branch: string, main = 'main'): string {
   return branch !== main
-    ? `You are on branch "${branch}", not the default branch "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`
+    ? `You are on branch "${branch}", not "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`
     : `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
 }
 

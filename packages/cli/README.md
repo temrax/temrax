@@ -1438,8 +1438,7 @@ neither the result nor the exit code. Outside a checkout the call is refused bef
 or written (`missing_option`). `observe emit` still needs the repository and the root.
 
 1. **Configuration** from `temrax.config.json` at the commit selected by `--main`.
-   The default is the remembered default branch from delivery when that ref resolves in Git,
-   otherwise `refs/remotes/origin/main` when it resolves, or the branch that
+   The default is `refs/remotes/origin/main` when it resolves in Git, or the branch that
    `refs/remotes/origin/HEAD` names when `refs/remotes/origin/main` is absent (a clone records
    `origin/HEAD`, and `git remote set-head origin --auto` updates it). An explicit `--config-dir`
    supplies settings instead.

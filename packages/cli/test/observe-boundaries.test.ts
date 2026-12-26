@@ -211,8 +211,9 @@ test('observe resolves origin/HEAD, prefers origin/main when both exist unless a
   assert.equal(existsSync(join(obsRoot, '.temrax', 'main-preferred')), true);
   assert.match(
     w.output.stderr,
-    /Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)/u,
+    /^Using refs\/remotes\/origin\/main instead of origin\/HEAD \(refs\/remotes\/origin\/master\)\. Pass --main refs\/remotes\/origin\/master if another branch is the default\.$/mu,
   );
+  assert.doesNotMatch(w.output.stderr, /remembers GitHub's default branch/u);
 
   // Git-flow: once `deliver` remembers GitHub's default branch (`develop`), standalone `observe`
   // (and `ui` via `observeBase`) uses `origin/develop` even when `origin/main` also exists.
