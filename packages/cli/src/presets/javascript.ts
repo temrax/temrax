@@ -2728,10 +2728,25 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     );
   }
 
+  function hasDockerTestDependency(deps: ReadonlySet<string> | undefined): boolean {
+    if (!deps) return false;
+    if (deps.has('testcontainers')) return true;
+    for (const dep of deps) {
+      if (dep.startsWith('@testcontainers/')) return true;
+    }
+    return false;
+  }
+
   const result: PresetCommand[] = [];
   const environment: string[] = [];
   const usedNames = new Set<string>();
   const seenKeys = new Set<string>();
+  let needsDockerHost = false;
+  const skippedMemberFolders = new Set<string>([
+    ...skippedMemberPlaywright,
+    ...excludedMembers,
+    ...skippedMembers.map((entry) => entry.member.folder),
+  ]);
   const singleLegacy =
     planned.length === 1 &&
     planned[0]!.scope === '.' &&
@@ -2758,6 +2773,27 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     if (command.reports === 'stdout' && !environment.includes('PLAYWRIGHT_BROWSERS_PATH')) {
       environment.push('PLAYWRIGHT_BROWSERS_PATH');
     }
+    if (!needsDockerHost) {
+      if (hasDockerTestDependency(rootDeps)) {
+        needsDockerHost = true;
+      } else if (target.scope !== '.') {
+        needsDockerHost = hasDockerTestDependency(memberMap.get(target.scope)?.deps);
+      } else {
+        for (const member of members) {
+          if (skippedMemberFolders.has(member.folder)) continue;
+          if (
+            (allCoveredBy.has(target.runner) || coveredMembers.has(member.folder)) &&
+            hasDockerTestDependency(member.deps)
+          ) {
+            needsDockerHost = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (needsDockerHost && !environment.includes('DOCKER_HOST')) {
+    environment.push('DOCKER_HOST');
   }
 
   if (result.length > MAX_COMMANDS) {
@@ -2906,7 +2942,11 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
   return {
     commands: result,
     environment,
-    keepAdapter: (pm === 'npm' || pm === 'pnpm') && !disablePnpmVersionManage && fitsLegacy,
+    keepAdapter:
+      (pm === 'npm' || pm === 'pnpm') &&
+      !disablePnpmVersionManage &&
+      fitsLegacy &&
+      !needsDockerHost,
     ...(notRun.length ? { notRun } : {}),
   };
 }
