@@ -53,7 +53,7 @@ test('a stopped delivery says where, why and what to do next', async (t) => {
   assert.equal(untested.detail.hint, cures.noNodeTest);
 });
 
-test('V1.127 Part A: merged delivery starts with message, red delivery omits environmentHint, and terminal notice stays quiet for programs', async (t) => {
+test('V1.127 Part A: merged delivery starts with message, red delivery names no environment guess, and terminal notice stays quiet for programs', async (t) => {
   // 1. Merged delivery puts `message` first on fresh run and reused green run; terminal notice prints only when a terminal exists.
   const { world, target, row, hostFor } = await setup(t);
   const terminalLines: string[] = [];
