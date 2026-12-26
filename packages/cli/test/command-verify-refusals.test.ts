@@ -58,7 +58,10 @@ test('a base without a usable setup says what is missing and where to change it'
   assert.equal(await run([...verify, base], host), EXIT.refused);
   const missing = JSON.parse(lines.at(-1)!);
   assert.equal(missing.refusal, 'configuration_refused');
-  assert.match(missing.message, /has no temrax\.config\.json\..*default branch/u);
+  assert.equal(
+    missing.message,
+    'The base commit has no temrax.config.json. If the file is missing, run temrax init. If it exists, run "git check-ignore -v -- temrax.config.json" in the project root to see the rule. If Git ignores it, review the file and run "git add -f temrax.config.json" or add "!temrax.config.json" at the end of .gitignore and stage both files. Commit the setup on the default branch and retry with the new base.',
+  );
   // Planning alone keeps its own exit code and says the same.
   const plan = ['verify', 'plan', '--repository', repository, '--base', base];
   assert.equal(await run(plan, host), EXIT.domainBlocked);
