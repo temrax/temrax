@@ -1012,15 +1012,10 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
     pwCommands[1]!.args!.find((arg) => arg.startsWith('--output=')),
   );
 
-  // Member Vitest with scripts runs via Yarn workspace / Bun --cwd; config-only stays direct npx.
+  // Bun runs in the member directory. Yarn selects it by workspace name.
   for (const [label, lock, expectedTool, expectedPrefix] of [
     ['Yarn', { 'yarn.lock': YARN_CLASSIC_LOCK }, 'yarn', ['workspace', '@sample/a', 'run', 'test']],
-    [
-      'Bun',
-      { 'bun.lock': '{ "lockfileVersion": 2 }\n' },
-      'bun',
-      ['--silent', '--cwd', 'packages/a', 'run', 'test'],
-    ],
+    ['Bun', { 'bun.lock': '{ "lockfileVersion": 2 }\n' }, 'bun', ['--silent', 'run', 'test']],
   ] as const) {
     const memberVitest = project(t, {
       'package.json': JSON.stringify({
@@ -1039,6 +1034,12 @@ test('init covers member Playwright and Vitest configs, unique long names, extra
     const cmds = memberVitest.stack().commands!;
     assert.equal(cmds.length, 2, label);
     assert.equal(cmds[0]!.tool, expectedTool, label);
+    if (label === 'Bun') {
+      assert.deepEqual(
+        cmds.map((cmd) => cmd.cwd),
+        ['packages/a', 'packages/b'],
+      );
+    }
     assert.deepEqual(cmds[0]!.args!.slice(0, expectedPrefix.length), [...expectedPrefix], label);
   }
 
@@ -2779,7 +2780,7 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   assert.equal(bfRes.exit, EXIT.passed, JSON.stringify(bfRes.answer));
   assert.equal(bunFilterShape.stack().commands!.length, 1);
   assert.equal(bunFilterShape.stack().commands![0]!.tool, 'bun');
-  assert.ok(bunFilterShape.stack().commands![0]!.args!.includes('packages/lib'));
+  assert.equal(bunFilterShape.stack().commands![0]!.cwd, 'packages/lib');
   assert.ok(
     (bfRes.answer.notRun as { folder: string }[]).some((entry) => entry.folder === 'packages/e2e'),
   );
@@ -3881,10 +3882,9 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
     {
       name: 'bun-packages-web',
       tool: 'bun',
+      cwd: 'packages/web',
       args: [
         '--silent',
-        '--cwd',
-        'packages/web',
         'run',
         'test',
         '--reporter=junit',
