@@ -116,6 +116,9 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
 }
 
+/** The empty folder for temporary files of the attempt that reads `checkout`: beside it, never in it. */
+export const temporaryFolder = (checkout: string): string => `${checkout}-temp`;
+
 const NOT_WRITTEN = 'the view could not be written';
 
 export async function openCheckout(
@@ -126,10 +129,14 @@ export async function openCheckout(
   if (!isAbsolute(parent) || (await realpath(parent)) !== resolve(parent))
     throw new CheckoutRefusal('the checkout root must be an absolute canonical directory');
   const root = await mkdtemp(join(parent, 'view-'));
+  // What the client left there may still be open for a moment. That is no reason to lose its answer.
+  const removeTemporary = () =>
+    rm(temporaryFolder(root), { recursive: true, force: true }).catch(() => undefined);
   let watching: FolderWatch | undefined;
   try {
     await writeView(view, root);
     await setModes(root, FILE_MODE, DIRECTORY_MODE);
+    await mkdir(temporaryFolder(root), { mode: 0o700 });
     const expected = await fingerprint(root);
     const lineage = await ancestry(root);
     const unchanged = async () =>
@@ -165,12 +172,14 @@ export async function openCheckout(
         retain();
         await setModes(root, 0o644, 0o755);
         await rm(root, { recursive: true, force: true });
+        await removeTemporary();
       },
     };
   } catch (error) {
     watching?.close();
     await setModes(root, 0o644, 0o755).catch(() => undefined);
     await rm(root, { recursive: true, force: true });
+    await removeTemporary();
     throw error instanceof CheckoutRefusal ? error : new CheckoutRefusal(NOT_WRITTEN);
   }
 }

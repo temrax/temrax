@@ -24,6 +24,7 @@ import {
   checkStoreRef,
   isDigestName,
   readStoreBlob,
+  readStoreBlobs,
   readStoreEntries,
   readStoreOrigin,
   readStoreTip,
@@ -113,30 +114,50 @@ export async function approvalStoreOrigin(store: ApprovalStore): Promise<string 
   return tip === null ? null : readStoreOrigin(store, tip, broken);
 }
 
+// One call of Git answers at most 256 MiB, and no record is larger than 8 MiB.
+const recordsPerRead = 30;
+
 /**
- * Reads a stored record by its digest; `null` when the store holds none. A blob whose bytes do not
- * hash to its name, or that is not the canonical text of a record of the kind, refuses.
+ * Reads stored records of one kind by their digests, all from one tip of the store. The store does
+ * not hold a digest that the answer leaves out. A blob whose bytes do not hash to its name, or that
+ * is not the canonical text of a record of the kind, refuses the whole reading.
  */
+export async function readStoredRecords<K extends VerifyRecordKind>(
+  store: ApprovalStore,
+  digests: Iterable<string>,
+  kind: K,
+): Promise<ReadonlyMap<string, VerifyRecords[K]>> {
+  const records = new Map<string, VerifyRecords[K]>();
+  const named = [...new Set(digests)].filter(isDigestName);
+  if (named.length === 0) return records;
+  await checkStoreRef(store, broken);
+  const tip = await readStoreTip(store, broken);
+  if (tip === null) return records;
+  const entries = await readStoreEntries(store, tip, broken);
+  const held = named.filter((digest) => entries.has(digest));
+  for (let from = 0; from < held.length; from += recordsPerRead) {
+    const part = held.slice(from, from + recordsPerRead);
+    for (const [digest, bytes] of await readStoreBlobs(store, part, entries)) {
+      // A blob under its own digest that is not the canonical text of a record of the kind was not
+      // written by this store.
+      try {
+        records.set(digest, readCanonicalRecord(decodeText(bytes), kind));
+      } catch (error) {
+        if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+        throw error;
+      }
+    }
+  }
+  return records;
+}
+
+/** The stored record a digest names, read as `readStoredRecords` reads; `null` when there is none. */
 export async function readStoredRecord<K extends VerifyRecordKind>(
   store: ApprovalStore,
   digest: string,
   kind: K,
 ): Promise<VerifyRecords[K] | null> {
-  if (!isDigestName(digest)) return null;
-  await checkStoreRef(store, broken);
-  const tip = await readStoreTip(store, broken);
-  if (tip === null) return null;
-  const blob = (await readStoreEntries(store, tip, broken)).get(digest);
-  if (blob === undefined) return null;
-  const bytes = await readStoreBlob(store, digest, blob);
-  // A blob under its own digest that is not the canonical text of a record of the kind was not
-  // written by this store.
-  try {
-    return readCanonicalRecord(decodeText(bytes), kind);
-  } catch (error) {
-    if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-    throw error;
-  }
+  return (await readStoredRecords(store, [digest], kind)).get(digest) ?? null;
 }
 
 /** The approval a digest names, or `null` when the store holds none. */

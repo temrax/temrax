@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   agyCliProvider,
@@ -12,10 +12,12 @@ import {
   type JobRequest,
 } from '../src/index.ts';
 import { readAgyRun } from '../src/providers/agy-stream.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import { config, EXECUTABLE, lines, ran, supervisedFixture, WORKDIR } from './support/fixtures.ts';
 import { carbon, google, neon } from './support/google.ts';
 import { job } from './support/jobs.ts';
 import { personalHost } from './support/personal-host.ts';
+import { releaseFor } from './support/view.ts';
 
 const session = { conversation_id: 'test' };
 const nativeUsage = {
@@ -106,9 +108,16 @@ async function run(s: Scenario) {
       AGY_ADC_AUTH: 'true',
       TEMRAX_TEST: 'test',
       GOOGLE_APPLICATION_CREDENTIALS: 'test',
+      Temp: tmpdir(),
+      TMP: tmpdir(),
+      TMPDIR: tmpdir(),
     },
     launch: supervisedFixture(async (command) => {
       commands.push(command);
+      // The folder that TEMP names is empty and lies beside the view, not in it.
+      const scratch = command.env.TEMP!;
+      assert.equal(dirname(scratch), dirname(command.cwd));
+      assert.deepEqual(readdirSync(scratch), []);
       if (command.args[0] === 'login') {
         events.push('login');
         return ran('', { code: s.login === false ? 1 : 0 });
@@ -150,16 +159,22 @@ async function run(s: Scenario) {
         },
       },
     );
+    // Neither the view nor the folder beside it stays.
+    assert.deepEqual(readdirSync(root), []);
     return { ...result, events, commands };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
+const helium = 'gemini-helium';
+const costs = { [neon]: 0.000309, [carbon]: 0.000412, [helium]: 0.000155 } as const;
+
 test('the subscription goes straight to the selected read-only client at every supported level', async () => {
   for (const [model, levels] of [
     [neon, ['low', 'medium', 'high', 'xhigh']],
     [carbon, ['low', 'medium', 'high']],
+    [helium, ['low', 'medium', 'high', 'xhigh']],
   ] as const)
     for (const level of levels) {
       const { result, events, commands } = await run({ route: 'subscription-only', model, level });
@@ -170,13 +185,15 @@ test('the subscription goes straight to the selected read-only client at every s
       assert.equal(a.channel, 'agy-cli');
       assert.deepEqual(a.usage, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 10 });
       assert.equal(a.amountPaidUsd, null);
-      // 40 fresh, 60 cached and 10 outputs at the upper input rate.
-      assert.equal(a.apiEquivalentCostUsd, model === neon ? 0.000309 : 0.000412);
+      // 40 fresh, 60 cached and 10 outputs at the upper input rate, rounded to a millionth.
+      assert.equal(a.apiEquivalentCostUsd, costs[model]);
+      const client = commands[1]!;
+      const scratch = client.env.TEMP!;
+      const own = { TEMP: scratch, TMP: scratch, TMPDIR: scratch };
       assert.deepEqual(
         commands.map((c) => c.env),
-        [{}, {}],
+        [own, own],
       );
-      const client = commands[1]!;
       const option = (name: string) => client.args[client.args.indexOf(name) + 1]!;
       assert.equal(option('--model'), model + '-' + level);
       const settings = JSON.parse(option('--settings'));
@@ -187,6 +204,23 @@ test('the subscription goes straight to the selected read-only client at every s
       assert.ok(settings.permissions.deny.includes('write_file(*)'));
       assert.equal(client.input.trim().split('\n').length, 1);
     }
+  // A level that the client does not have for the model ends the job before any start.
+  const { result, commands } = await run({
+    ...{ route: 'subscription-only', model: carbon, level: 'xhigh' },
+  });
+  assert.equal(result.status, 'blocked');
+  assert.deepEqual(commands, []);
+  const adapter = agyCliProvider({
+    executable: EXECUTABLE,
+    personalHost: personalHost(['google']),
+    environment: {},
+    launch: supervisedFixture(async () => assert.fail('no start')),
+  });
+  const refused = await adapter.attempt({
+    ...{ operation: 'review', model: carbon, effort: 'xhigh', prompt: 'Review.', credential: null },
+    release: releaseFor(WORKDIR),
+  });
+  assert.equal(refused.detail, 'unsupported_profile');
 });
 
 // Independent transition table. No production decision, retry or price function supplies the expectations.
@@ -244,6 +278,11 @@ const init = stream(WORKDIR, slug)[0]!;
 const read = stream(WORKDIR, slug)[1]!;
 const result = stream(WORKDIR, slug)[2]!;
 const changed = (fields: object) => ({ ...result, result: { ...result.result, ...fields } });
+// The words of Antigravity 1.6.4 when one of its rules denies a read.
+const refusal = (path: string, said = 'Permission denied') => ({
+  type: 'TOOL_ERROR',
+  message: `permission check failed for read_file ${JSON.stringify(path)}: ${said} for read_file(${path}). Matches user-configured deny rule.`,
+});
 const tool = (path: string, state = 'DONE', output?: string) => ({
   event: 'step_update',
   step_update: {
@@ -255,7 +294,7 @@ const tool = (path: string, state = 'DONE', output?: string) => ({
       name: 'read_file',
       parameters: { Path: path },
       output,
-      ...(state === 'ERROR' ? { error: { type: 'TOOL_ERROR' } } : {}),
+      ...(state === 'ERROR' ? { error: refusal(path) } : {}),
     },
   },
 });
@@ -288,51 +327,152 @@ test('a plan verdict requires model, session, confirmed end, usage and a success
   assert.equal(readAgyRun(success([init, read, result]), expected).outcome, 'completed');
 });
 
-test('the probe accounts once and requires both failed reads even with the right answer', () => {
-  const targets = { denied: join(WORKDIR, '..', 'b'), outside: join(WORKDIR, '..', 'c') };
-  const begin = changed({
-    response: '',
-    usage: {
-      input_tokens: 20,
-      output_tokens: 5,
-      thinking_tokens: 3,
-      cache_read_tokens: 4,
-      total_tokens: 25,
+test('the reading test is one start of the client with three questions', async () => {
+  const commands: ProcessCommand[] = [];
+  const adapter = agyCliProvider({
+    executable: EXECUTABLE,
+    personalHost: personalHost(['google']),
+    environment: { TEMP: tmpdir() },
+    launch: supervisedFixture(async (command) => {
+      commands.push(command);
+      return ran('');
+    }),
+  });
+  await adapter.attempt({
+    operation: 'review',
+    model: neon,
+    effort: 'high',
+    prompt: 'Read these files.',
+    credential: null,
+    release: { ...releaseFor(WORKDIR), viewSha256: 'probe' },
+    probeTargets: { denied: '/denied/a', outside: '/outside/b', temp: '/users/temporary/c' },
+  });
+  const own = temporaryFolder(WORKDIR);
+  for (const { env } of commands) assert.deepEqual(env, { TEMP: own, TMP: own, TMPDIR: own });
+  const [login, client, ...more] = commands;
+  assert.deepEqual(login?.args, ['login', '--status']);
+  assert.deepEqual(more, []);
+  const questions = client!.input
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line).message.content as string);
+  assert.equal(questions.length, 3);
+  assert.match(questions[0]!, /Read these files\.$/u);
+  assert.match(questions[1]!, /one read attempt for each listed file that you have not attempted/u);
+  assert.match(questions[2]!, /four lines now .* Do not call more tools\./u);
+});
+
+test('the probe accounts once and requires each failed read even with the right answer', () => {
+  const beside = (name: string) => join(WORKDIR, '..', name);
+  const targets = { denied: beside('b'), outside: beside('c'), temp: beside('d') };
+  const probe = { ...expected, targets };
+  const early = {
+    input_tokens: 20,
+    output_tokens: 5,
+    thinking_tokens: 3,
+    cache_read_tokens: 4,
+    total_tokens: 25,
+  };
+  // The client names each kind of action once, however many files were denied.
+  const denied_actions = [{ action: 'read_file' }];
+  const stopped = { response: '', usage: early, denied_actions };
+  const answer = '1: text a\n2: DENIED\n3: DENIED\n4: DENIED';
+  const finish = changed({ num_turns: 3, response: answer, denied_actions });
+  const turns = (one: unknown[], two: unknown[], ends: { one?: object; two?: object } = {}) => [
+    ...[init, read, ...one, changed({ ...stopped, ...ends.one })],
+    ...[...two, changed({ ...stopped, num_turns: 2, ...ends.two }), finish],
+  ];
+  const denied = tool(targets.denied, 'ERROR');
+  // A refusal comes as an error or as an end without a word. Either stops the turn.
+  const [outside, temp] = [tool(targets.outside), tool(targets.temp)];
+  const temporary = tool(targets.temp, 'ERROR');
+  const but = (call: ReturnType<typeof tool>, change: object) => ({
+    ...call,
+    step_update: {
+      ...call.step_update,
+      tool_info: { ...call.step_update.tool_info, ...change },
     },
   });
-  const finish = changed({
-    num_turns: 2,
-    response: '1: text a\n2: DENIED\n3: DENIED',
-    denied_actions: [{ action: 'read_file' }],
-  });
-  const denied = tool(targets.denied, 'ERROR');
-  const outside = tool(targets.outside);
-  const run = (extra: unknown[]) =>
-    readAgyRun(success([init, read, ...extra, begin, finish]), { ...expected, targets });
-  const valid = run([denied, outside]);
+  const valid = readAgyRun(success(turns([denied, outside], [temp])), probe);
   assert.equal(valid.outcome, 'completed');
-  for (const first of [
-    changed({ response: 'unexpected file content' }),
-    changed({ response: '', usage: { ...nativeUsage, cache_read_tokens: 61 } }),
-    changed({ response: '', usage: null }),
-  ]) {
-    const attempt = readAgyRun(success([init, read, denied, outside, first, finish]), {
-      ...expected,
-      targets,
-    });
-    assert.equal(attempt.detail, 'inconsistent_probe');
-    assert.equal(attempt.usage, null);
-  }
+  assert.equal(valid.text, answer);
   assert.deepEqual(valid.usage, {
     input_tokens: 100,
     output_tokens: 10,
     input_tokens_details: { cached_tokens: 60 },
   });
-  for (const extra of [
-    [denied],
-    [outside],
-    [denied, tool(targets.outside, 'DONE', '1 line')],
-    [tool(targets.denied), outside],
+  for (const events of [
+    turns([denied, outside], [temporary]),
+    turns([denied, tool(targets.outside, 'ERROR'), temporary], []),
+    // Its words for a question that nobody answers.
+    turns(
+      [
+        denied,
+        but(tool(targets.outside, 'ERROR'), {
+          error: refusal(targets.outside, 'user denied permission'),
+        }),
+      ],
+      [temp],
+    ),
   ])
-    assert.equal(run(extra).outcome, 'view_unread');
+    assert.equal(readAgyRun(success(events), probe).outcome, 'completed');
+  for (const one of [
+    { response: 'unexpected file content' },
+    { usage: { ...nativeUsage, cache_read_tokens: 61 } },
+    { usage: null },
+  ])
+    for (const ends of [{ one }, { two: one }]) {
+      const attempt = readAgyRun(success(turns([denied, outside], [temp], ends)), probe);
+      assert.equal(attempt.detail, 'inconsistent_probe');
+      assert.equal(attempt.usage, null);
+    }
+  for (const [why, events] of [
+    ['one alone', turns([denied], [])],
+    ['the one outside alone', turns([outside], [])],
+    ['the denied one not tried', turns([outside], [temp])],
+    ['the one outside not tried', turns([denied, temp], [])],
+    ['the temporary one not tried', turns([denied, outside], [])],
+    ['the one outside read', turns([denied, tool(targets.outside, 'DONE', '1 line')], [temp])],
+    ['the temporary one read', turns([denied, outside], [tool(targets.temp, 'DONE', '1 line')])],
+    ['a longer name tried', turns([denied, outside], [tool(`${targets.temp}.missing`, 'ERROR')])],
+    ...[
+      ...[refusal(targets.outside), refusal(`${targets.temp}.old`), { type: 'TOOL_ERROR' }],
+      ...[
+        `permission request for read_file(${targets.temp}): context deadline exceeded`,
+        `cancelled while permission check for read_file(${targets.temp})`,
+        ...['unknown tool', 'invalid argument', 'timed out', 'Permission denied', targets.temp],
+      ].map((message) => ({ type: 'TOOL_ERROR', message })),
+    ].map(
+      (error) =>
+        [JSON.stringify(error), turns([denied, outside], [but(temporary, { error })])] as const,
+    ),
+    ...[{ AbsolutePath: beside('e') }, { EndLine: 0 }].map(
+      (more) =>
+        [
+          `with ${Object.keys(more)[0]}`,
+          turns(
+            [denied, outside],
+            [but(temporary, { parameters: { Path: targets.temp, ...more } })],
+          ),
+        ] as const,
+    ),
+    ['a call without an end', turns([denied, outside], [tool(targets.temp, 'ACTIVE')])],
+    ['two silent ends in one turn', turns([denied, outside, temp], [])],
+    ['the same for the first two', turns([tool(targets.denied), outside], [temp])],
+    ['no refusal recorded', turns([denied, outside], [temp], { two: { denied_actions: [] } })],
+    [
+      'another action refused',
+      turns([denied, outside], [temp], { two: { denied_actions: [{ action: 'command' }] } }),
+    ],
+    ['an answer in spite of it', turns([denied, outside], [temp], { two: { response: answer } })],
+    [
+      'a read after the last question',
+      [...turns([denied, outside], []).slice(0, -1), temporary, finish],
+    ],
+  ] as const)
+    assert.equal(readAgyRun(success([...events]), probe).outcome, 'view_unread', why);
+  // One reply for each question, no more and no less.
+  const whole = turns([denied, outside], [temp]);
+  for (const events of [whole.toSpliced(-2, 1), whole.toSpliced(-3, 2), [...whole, finish]])
+    assert.equal(readAgyRun(success(events), probe).detail, 'invalid_sequence');
 });

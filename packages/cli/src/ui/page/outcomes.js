@@ -368,7 +368,12 @@ function outcomeTable(area, items, view, { limit, linked, onSort, onMore, clear 
       'div',
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'outcomes' }, 'Outcomes'),
-      muted(area.table, ' ', earlierChanges()),
+      muted(
+        'Each row shows a recorded change. An interrupted run or a failed test without a known pull request may have no row. ',
+        area.table,
+        ' ',
+        earlierChanges(),
+      ),
     ),
     h(
       'table',

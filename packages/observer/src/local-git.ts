@@ -98,10 +98,13 @@ function runBuffer(
     const child = execFile(
       program,
       [
-        // Neither a watcher of files nor the program that checks signatures starts here.
-        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
-          (setting) => ['-c', setting],
-        ),
+        // No project hooks, file watcher or signature helper during a read.
+        ...[
+          'protocol.allow=never',
+          `core.hooksPath=${join(import.meta.filename, 'hooks')}`,
+          'core.fsmonitor=false',
+          'log.showSignature=false',
+        ].flatMap((setting) => ['-c', setting]),
         ...args,
       ],
       {
@@ -262,6 +265,7 @@ export async function offMainGraph(
 /**
  * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
  * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ * Every commit stands before its parents, whatever their clocks say.
  */
 export async function rangeGraph(
   repository: string,
@@ -271,6 +275,7 @@ export async function rangeGraph(
   checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
   const args = [
     'rev-list',
+    '--topo-order',
     '--parents',
     tip,
     ...(exclude.length > 0 ? ['--not', ...exclude] : []),
@@ -504,7 +509,16 @@ export async function changedFiles(
   const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
   if (commits.length === 0) return files;
   // A renamed file counts with both names.
-  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const args = [
+    'diff-tree',
+    '--stdin',
+    '--root',
+    '-r',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+  ];
   const input = commits
     .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
     .join('');
@@ -577,7 +591,7 @@ export async function blobsAt(
 
 /**
  * Every commit reachable from the tips and not from the main line (or from one of its commits),
- * with its tree and committer time.
+ * with its tree, its committer time and when its author wrote it.
  */
 export function commitsOffMain(repository: string, tips: readonly string[], main: string) {
   checked(
@@ -587,7 +601,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%ct',
+    '--format=%H%x00%T%x00%ct%x00%at',
     ...tips,
     '--not',
     main,

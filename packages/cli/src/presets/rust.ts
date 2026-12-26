@@ -1,12 +1,13 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { shellWord } from '../shell-word.ts';
 import { holdsTest, nightlyFeatureFile, packageTests, type PackageTests } from './rust-tests.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Rust';
 export const markers = ['Cargo.toml'];
 
-const profile = '.config/nextest.toml';
+export const profile = '.config/nextest.toml';
 /** The profile that writes the report of a run, and the place of that report. */
 interface ReportProfile {
   readonly name: 'ci' | 'default';
@@ -15,16 +16,16 @@ interface ReportProfile {
 const ownProfile: ReportProfile = { name: 'ci', report: 'target/nextest/ci/junit.xml' };
 const junitTable = '[profile.ci.junit]';
 const junitPath = "path = 'junit.xml'";
-// A refusal is printed as JSON, which would escape double quotes.
+
 const usage =
   `To name the command yourself, commit ${profile} with the line ${junitTable} and below it ${junitPath}, then run ` +
-  `\`temrax init --test-command 'cargo nextest run --profile ci --workspace' --test-reports '${ownProfile.report}'\`. ` +
+  `\`temrax init --test-command "cargo nextest run --profile ci --workspace" --test-reports "${ownProfile.report}"\`. ` +
   'Add --test-folder for a workspace below the repository root.';
 const environment = ['CARGO_HOME', 'RUSTUP_HOME', 'APPDATA', 'INCLUDE', 'LIB', 'LIBPATH'];
 
 // Keep multiline values opaque. A description may contain convincing table
 // headers or assignments. Neither comments nor quoted examples open a block.
-function declarations(text: string): string[] | null {
+export function declarations(text: string): string[] | null {
   const lines: string[] = [];
   let delimiter = '';
   for (const line of text.split(/\r?\n/u)) {
@@ -133,11 +134,41 @@ function missingReport(text: string | null): string {
   return `${profile} writes no JUnit report that Temrax can read, and Temrax does not change a file you committed. ${change}. Commit the file and run temrax init again.`;
 }
 
-function packageCommand(
+const MAX_WORKSPACE_EXCLUDES = 26;
+
+const isRootLiteral = (raw: string) => {
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && /^(?:\.\/)*\.?$/u.test(trimmed);
+};
+
+const isRootOnlyDefault = (defaults: readonly string[]) =>
+  defaults.length === 0 || (defaults.length === 1 && isRootLiteral(defaults[0]!));
+
+function workspaceMemberSelection(
+  folder: string,
   name: string,
+  defaults: readonly string[],
+  nightlyExcludes: readonly string[],
+): readonly string[] | null {
+  if (folder !== '.') return ['--manifest-path', `${folder}/Cargo.toml`];
+  if (isRootOnlyDefault(defaults)) return ['--manifest-path', 'Cargo.toml'];
+  // When `[workspace].default-members` selects other folders, `--manifest-path Cargo.toml`
+  // would target those defaults instead of the root package; `--workspace -E package(=<name>)`
+  // avoids `-p <name>` ambiguity against crates.io namesakes while excluding nightly crates.
+  if (nightlyExcludes.length <= MAX_WORKSPACE_EXCLUDES)
+    return [
+      '--workspace',
+      ...nightlyExcludes.flatMap((member) => ['--exclude', member]),
+      '-E',
+      `package(=${name})`,
+    ];
+  return null;
+}
+
+function packageCommand(
+  selection: readonly string[],
   index: number,
   locked: boolean,
-  inWorkspace: boolean,
   { name: profileName, report }: ReportProfile,
 ): PresetCommand {
   return {
@@ -153,7 +184,7 @@ function packageCommand(
       '--no-tests',
       'fail',
       '--ignore-default-filter',
-      ...(inWorkspace ? ['-p', name] : []),
+      ...selection,
     ],
     format: 'junit-xml',
     reports: [{ files: report }],
@@ -533,7 +564,10 @@ function leftOutOf(
   { ignoredFiles, features }: PackageTests,
   { folder, manifest, prefix }: Readonly<Record<'folder' | 'manifest' | 'prefix', string>>,
 ): readonly NotRun[] {
-  const options = features.map((feature) => prefix + feature).join(',');
+  const names = features.map((feature) => prefix + feature);
+  const options = names.every((name) => /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.+/-]*$/u.test(name))
+    ? shellWord(names.join(','))
+    : null;
   const [first, ...others] = ignoredFiles;
   const more = others.length === 0 ? '' : `, as in ${others.length} more of its files`;
   return [
@@ -543,7 +577,9 @@ function leftOutOf(
           {
             folder,
             file: manifest,
-            reason: `has tests that wait for features which are off by default: ${features.join(', ')} (--features ${options} turns them on)`,
+            reason:
+              `has tests that wait for features which are off by default: ${features.join(', ')}` +
+              (options ? ` (--features ${options} turns them on)` : ''),
           },
         ]),
     ...(first === undefined
@@ -590,13 +626,28 @@ const untrackedMembers = ({ members }: Workspace, tracked: ReadonlySet<string>) 
     .filter((member) => !/[*?[]/u.test(member) && !tracked.has(posix.join(member, 'Cargo.toml')));
 
 const SHOWN_FOLDERS = 5;
-function mostlyLeft(left: readonly string[]): string {
+function mostlyLeft(
+  left: readonly string[],
+  workspace: Workspace | null,
+  read: PresetProject['read'],
+): string {
   const more = left.length - SHOWN_FOLDERS;
   const folders = left.slice(0, SHOWN_FOLDERS).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const isIndependent = (folder: string) =>
+    workspace === null ||
+    isExcluded(folder, workspace) ||
+    table(declarations(read(posix.join(folder, 'Cargo.toml')) ?? ''), '[workspace]') !== null;
+  const hasOmitted = left.some((folder) => !isIndependent(folder));
+  const guidance = hasOmitted
+    ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
+      `or make each independent (list it in [workspace].exclude or add [workspace] to its Cargo.toml), commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`
+    : `Otherwise check which of those independent projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`;
   return (
     `Most Rust tests are in projects that the workspace of Cargo.toml does not hold: ${folders}. ` +
     'If a script of your own runs them, name it with --test-command and its reports with --test-reports. ' +
-    'Otherwise name one command for each project and its folder with --test-folder.'
+    guidance
   );
 }
 
@@ -620,6 +671,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const selected = new Map<string, string>();
   const memberFolders = new Set<string>();
   const nightlyMembers: { readonly folder: string; readonly file: string }[] = [];
+  const nightlyExcludes: string[] = [];
   const names = new Set<string>();
   const withoutTests: string[] = [];
   const outsiders: string[] = [];
@@ -680,28 +732,30 @@ export function commands(project: PresetProject): PresetAnswer {
         reason: 'has doc tests, which cargo nextest does not run because they write no report',
       });
     }
+    const texts = new Map((sources.get(folder) ?? []).map((path) => [path, project.read(path)]));
+    const on = featuresOn(lines, asked.get(name) ?? []);
+    const isOn = (it: string) => on.has(it);
+    const nightlyFile = !nightlyToolchain
+      ? ((file !== 'Cargo.toml' && needsNightly(lines) ? file : null) ??
+        nightlyFeatureFile(
+          texts,
+          isOn,
+          packageCrateRoots(lines, pkg, workspaceEdition, folder, name, texts, isOn),
+        ))
+      : null;
     if (!tested.has(folder)) {
       withoutTests.push(folder);
+      if (file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);
       continue;
     }
-    const texts = new Map(sources.get(folder)!.map((path) => [path, project.read(path)]));
-    const on = featuresOn(lines, asked.get(name) ?? []);
-    const tests = packageTests(texts, (it) => on.has(it), requiredFeatures(lines, folder));
+    const tests = packageTests(texts, isOn, requiredFeatures(lines, folder));
     const prefix = workspace === null ? '' : `${name}/`;
-    const isOn = (it: string) => on.has(it);
-    const nightlyFile =
-      !nightlyToolchain && tests.runs
-        ? ((file !== 'Cargo.toml' && needsNightly(lines) ? file : null) ??
-          nightlyFeatureFile(
-            texts,
-            isOn,
-            packageCrateRoots(lines, pkg, workspaceEdition, folder, name, texts, isOn),
-          ))
-        : null;
-    if (nightlyFile !== null) {
+    if (tests.runs && nightlyFile !== null) {
       nightlyMembers.push({ folder, file: nightlyFile });
+      if (file !== 'Cargo.toml') nightlyExcludes.push(name);
       continue;
     }
+    if (!tests.runs && file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);
     notRun.push(...leftOutOf(tests, { folder, manifest: file, prefix }));
     if (tests.runs) selected.set(folder, name);
   }
@@ -724,7 +778,7 @@ export function commands(project: PresetProject): PresetAnswer {
     testedOutside.some((folder) => isWithin(folder, parent)),
   );
   if (left.length > 0 && testFiles(testedOutside) > testFiles(selected.keys()))
-    return mostlyLeft(left);
+    return mostlyLeft(left, workspace, project.read);
   if (names.size === 0)
     return `The workspace in Cargo.toml names no member with a package here. ${usage}`;
   if (selected.size === 0 && nightlyMembers.length > 0)
@@ -751,12 +805,18 @@ export function commands(project: PresetProject): PresetAnswer {
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
   if (reporting === null && selected.size > 0)
     return `${missingReport(configuration)} ${prepareNextest(locked)}`;
-  const commands =
-    reporting === null
-      ? []
-      : [...selected.values()].map((name, index) =>
-          packageCommand(name, index + 1, locked, workspace !== null, reporting),
-        );
+  const commands: PresetCommand[] = [];
+  if (reporting !== null) {
+    let index = 0;
+    for (const [folder, name] of selected.entries()) {
+      const selection =
+        workspace === null ? [] : workspaceMemberSelection(folder, name, defaults, nightlyExcludes);
+      if (selection === null)
+        return `Cannot select the root package "${name}" in Cargo.toml without exceeding the command argument limit while default-members excludes too many nightly siblings. ${usage}`;
+      index += 1;
+      commands.push(packageCommand(selection, index, locked, reporting));
+    }
+  }
   return {
     commands,
     environment: commands.length ? environment : [],

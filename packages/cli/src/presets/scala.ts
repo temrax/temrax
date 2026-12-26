@@ -82,7 +82,7 @@ function setupLine(
 ): string {
   const command = [tool, ...args].join(' ');
   const envFlags = environment.map((name) => ` --test-environment ${name}`).join('');
-  return `temrax init --test-command '${command}' --test-reports '${reports}'${envFlags}`;
+  return `temrax init --test-command "${command}" --test-reports "${reports}"${envFlags}`;
 }
 
 /** Integration tests under `src/it/` that `sbt test` does not run. */

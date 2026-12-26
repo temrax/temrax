@@ -7,6 +7,7 @@ import {
   type ObservedPreset,
   type RefusedPreset,
 } from './account.ts';
+import { onlyCTestModule } from './cmake-folders.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -20,6 +21,7 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
@@ -82,12 +84,80 @@ interface FoundMetadata {
 const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
 
 function standaloneSuitePreset(title: string): Preset {
+  const advice =
+    title === 'Lua'
+      ? 'Check which Lua test runner the project uses (such as busted with --output=junit, specl, luaunit, or a Makefile test target), ensure it writes JUnit XML, and pass --test-command and --test-reports.'
+      : 'Name the test command with --test-command and --test-reports.';
   return {
     title,
     markers: [],
-    commands: () =>
-      `Temrax has no preset for ${title} yet. Name the test command with --test-command and --test-reports.`,
+    commands: () => `Temrax has no preset for ${title} yet. ${advice}`,
   };
+}
+
+interface PrintedOption {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The options of `temrax init` that follow each other in a sentence from `start` on, and their end. */
+function printedOptions(text: string, start: number) {
+  // The value is one word. A full stop behind a bare one belongs to the sentence.
+  const option = /(--test-[a-z]+) ("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'`]*[^\s"'`.,;:)])/uy;
+  const options: PrintedOption[] = [];
+  let end = start;
+  for (let at = start; ; at = end + 1) {
+    option.lastIndex = at;
+    const found = option.exec(text);
+    if (!found) return { options, end };
+    options.push({ name: found[1]!, value: found[2]! });
+    end = option.lastIndex;
+    if (text[end] !== ' ') return { options, end };
+  }
+}
+
+/**
+ * Somebody types a printed example in the root, and the project is in `folder` below it. A preset
+ * knows its project only, so a folder that its example names already counts from there.
+ */
+export function inFolder(text: string, folder: string): string {
+  if (folder === '.') return text;
+  let said = '';
+  let from = 0;
+  for (let at = text.indexOf('--test-'); at >= 0; at = text.indexOf('--test-', at)) {
+    const { options, end } = printedOptions(text, at);
+    // Without a command in quotes the sentence speaks about the options.
+    if (!options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value))) {
+      at++;
+      continue;
+    }
+    if (!options.some(({ name }) => name === '--test-folder'))
+      options.push({ name: '--test-folder', value: '.' });
+    const typed: PrintedOption[] = [];
+    for (const option of options) {
+      if (option.name !== '--test-folder') {
+        typed.push(option);
+        continue;
+      }
+      const path = posix.join(folder, option.value.replace(/^(["'])(.*)\1$/u, '$2'));
+      const value = shellWord(path);
+      if (value === null)
+        return `Name the test command and reports for ${path} and give its path with --test-folder.`;
+      typed.push({ name: option.name, value });
+    }
+    said += text.slice(from, at) + typed.map(({ name, value }) => `${name} ${value}`).join(' ');
+    from = end;
+    at = end;
+  }
+  return said + text.slice(from);
+}
+
+/** A refusal that prints no example still has to say where the command runs. */
+function refusalIn(folder: string, text: string): string {
+  const named = inFolder(text, folder);
+  if (folder === '.' || !named.includes('--test-command') || named.includes('--test-folder'))
+    return named;
+  return `${named} Add --test-folder with "${folder}", since the command runs there.`;
 }
 
 function normalizeCommandCwd(folder: string, command: PresetCommand): PresetCommand {
@@ -120,7 +190,8 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
       if (meta === undefined) {
         for (const path of project.paths) fallbackPaths.add(posix.join(folder, path));
       }
-      const answer = preset.commands(project);
+      const given = preset.commands(project);
+      const answer = typeof given === 'string' ? refusalIn(folder, given) : given;
       if (typeof answer === 'string') {
         refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {
@@ -129,7 +200,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
-            reason,
+            reason: inFolder(reason, folder),
           });
         }
         observed.push({
@@ -223,6 +294,34 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
     }
   }
-  metadataByFound.set(found, { paths, standaloneOnly });
-  return found;
+  const projects = found.map((entry): FoundProject => {
+    if (entry.preset !== cpp) return entry;
+    const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
+    if (!others.length) return entry;
+    const commands: Preset['commands'] = (project) => {
+      const answer = cpp.commands(project);
+      if (
+        typeof answer === 'string' ||
+        answer.commands.length !== 1 ||
+        answer.commands[0]?.name !== 'ctest' ||
+        answer.commands[0].cwd ||
+        !onlyCTestModule(project)
+      )
+        return answer;
+      const tested = others.some(({ preset }) => {
+        const other = preset.commands(project);
+        return typeof other !== 'string' && other.commands.length > 0;
+      });
+      if (!tested) return answer;
+      const note = {
+        folder: '.',
+        file: 'CMakeLists.txt',
+        reason: 'includes CTest but no tracked CMake file registers a test',
+      };
+      return { commands: [], environment: [], notRun: [...(answer.notRun ?? []), note] };
+    };
+    return { folder: entry.folder, preset: { ...cpp, commands } };
+  });
+  metadataByFound.set(projects, { paths, standaloneOnly });
+  return projects;
 }

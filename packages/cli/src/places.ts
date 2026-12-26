@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, sep } from 'node:path';
 import { rootState } from './observe-root.ts';
 
 // Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
@@ -89,9 +89,17 @@ export function createPrivateFolder(
   platform: NodeJS.Platform,
   environment: Environment,
 ): void {
+  // An elevated Windows process gives new folders to Administrators. Create missing parents
+  // separately so that each new folder, including state, has the user as its owner.
+  if (platform === 'win32') {
+    const parent = dirname(path);
+    if (parent !== path && !existsSync(parent)) createPrivateFolder(parent, platform, environment);
+  }
   const created = mkdirSync(path, { recursive: true, mode: 0o700 });
   if (created === undefined || platform !== 'win32') return;
-  grantAlone(environment, created, windowsUser(environment).sid);
+  const { sid } = windowsUser(environment);
+  grantAlone(environment, created, sid);
+  windowsTool(environment, 'icacls.exe', created, '/setowner', `*${sid}`);
 }
 
 /**

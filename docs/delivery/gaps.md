@@ -118,6 +118,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
   steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
+- **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
+  Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
+  also when the first one is unavailable.
 
 ## Verification and local trust
 

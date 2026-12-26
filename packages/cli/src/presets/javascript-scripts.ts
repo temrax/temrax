@@ -4,6 +4,7 @@
 // contradicting flags, build/check links, dynamic filters, and unhandled orchestrators by name.
 import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
+import { shellWord } from '../shell-word.ts';
 import {
   MOCHA_BUILTIN_REPORTERS,
   OWN_LAUNCHER_REFUSAL,
@@ -380,6 +381,8 @@ function followPrefixHop(
 function unsupportedOrchestrator(words: readonly string[]): string | null {
   const inner = stripExecutor(words);
   if (inner[0] === 'nx') return 'nx';
+  if (inner[0] === 'lerna') return 'lerna';
+  if (inner[0] === 'rush') return 'rush';
   if (words[0] === 'yarn' && (words[1] === 'workspace' || words[1] === 'workspaces')) {
     return `yarn ${words[1]}`;
   }
@@ -534,30 +537,68 @@ const MOCHA_VALUE_FLAG =
 
 function parseMochaSpecInfo(args: readonly string[]) {
   const positionals: string[] = [];
-  let hasFilterOrSpecFlag = false;
+  const extensions: string[] = [];
+  const loaders: string[] = [];
+  let hasNarrowingFilter = false;
+  let hasSpecOrFileFlag = false;
   let recursive = false;
+  let noConfig = false;
   let config: string | null = null;
+  let ui: string | null = null;
+  let pkg: string | null = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg.startsWith('-')) {
       const [flag, inline] = splitFlag(arg);
       if (flag === '--recursive') recursive = true;
+      if (flag === '--no-config') noConfig = true;
       if (flag === '--config') config = inline ?? args[index + 1] ?? null;
-      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore|-spec|-file)$/u.test(flag)) {
-        hasFilterOrSpecFlag = true;
+      if (flag === '--extension') {
+        const val = inline ?? args[index + 1];
+        if (val) {
+          for (const ext of val.split(',')) {
+            const clean = ext.trim().replace(/^\./u, '').toLowerCase();
+            if (clean) extensions.push(clean);
+          }
+        }
+      }
+      if (/^-(?:r|-require|-import|-loader)$/u.test(flag)) {
+        const val = inline ?? args[index + 1];
+        if (val) loaders.push(`${flag === '-r' ? '--require' : flag}=${val}`);
+      }
+      if (flag === '-u' || flag === '--ui') ui = inline ?? args[index + 1] ?? null;
+      if (flag === '--package') pkg = inline ?? args[index + 1] ?? null;
+      if (/^-(?:g|-grep|f|-fgrep|i|-invert|-exclude|-ignore)$/u.test(flag)) {
+        hasNarrowingFilter = true;
+      }
+      if (/^--(?:spec|file)$/u.test(flag)) {
+        hasSpecOrFileFlag = true;
       }
       if (inline === undefined && MOCHA_VALUE_FLAG.test(flag)) index += 1;
       continue;
     }
     positionals.push(arg.replace(/^\.\//u, '').replace(/\/+$/u, ''));
   }
-  return { positionals, hasFilterOrSpecFlag, recursive, config };
+  return {
+    positionals,
+    extensions: [...new Set(extensions)].sort(),
+    loaders: [...new Set(loaders)].sort(),
+    ui,
+    pkg,
+    hasNarrowingFilter,
+    hasSpecOrFileFlag,
+    recursive,
+    noConfig,
+    config,
+  };
 }
 
 /**
  * Whether an already-planned Mocha command runs every test file that a candidate Mocha command runs.
- * Exact normalized-argument matches always count; otherwise only when both pass explicit spec paths,
- * neither filters/reconfigures differently, and every candidate path is among the existing paths.
+ * Exact normalized-argument matches always count; otherwise an unfiltered existing command covers a
+ * candidate on the same config, extensions, and loaders when every candidate spec path is included
+ * in the existing spec paths (including when the candidate narrows with `--grep`, `--fgrep`,
+ * `--invert`, or `--exclude`).
  */
 export function mochaCovers(
   existingArgs: readonly string[],
@@ -569,11 +610,18 @@ export function mochaCovers(
   if (existNorm === candNorm) return true;
   const exist = parseMochaSpecInfo(existingArgs);
   const cand = parseMochaSpecInfo(candidateArgs);
-  if (exist.hasFilterOrSpecFlag || cand.hasFilterOrSpecFlag) return false;
+  if (exist.hasNarrowingFilter || exist.hasSpecOrFileFlag || cand.hasSpecOrFileFlag) return false;
   if (cand.recursive && !exist.recursive) return false;
+  if (exist.noConfig !== cand.noConfig) return false;
   const existCfg = exist.config ?? existingConfig ?? null;
   if (cand.config !== null && cand.config !== existCfg) return false;
   if (cand.config === null && exist.config !== null) return false;
+  if (exist.extensions.join('\0') !== cand.extensions.join('\0')) return false;
+  if (cand.loaders.some((loader) => !exist.loaders.includes(loader))) return false;
+  if (exist.ui !== cand.ui || exist.pkg !== cand.pkg) return false;
+  if (exist.positionals.length === 0 && cand.positionals.length === 0) {
+    return cand.hasNarrowingFilter;
+  }
   if (exist.positionals.length === 0 || cand.positionals.length === 0) return false;
   return cand.positionals.every((path) => exist.positionals.includes(path));
 }
@@ -773,7 +821,7 @@ export function inspectScriptLink(link: string) {
     rest.some((token) => /^\/.+\/[a-z]*$/u.test(token)) &&
     !rest.some((token) => /^-(?:r|F|C)$|^--(?:recursive|filter|dir)(?:=|$)/u.test(token))
   ) {
-    return { kind: 'pnpm-regex' as const, rest };
+    return { kind: 'pnpm-regex' as const, rest, wrapped };
   }
   const skippedOrchestrator = unsupportedOrchestrator(rest);
   if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
@@ -787,7 +835,7 @@ export function inspectScriptLink(link: string) {
     ) {
       return { kind: 'check' as const, label: rest.join(' '), pure: false };
     }
-    return { kind: 'task' as const, taskRunner };
+    return { kind: 'task' as const, taskRunner, wrapped };
   }
 
   const matchedRunner = (
@@ -903,15 +951,27 @@ function pushSkippedChecks(
   });
 }
 
-function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string {
+function turboBuildCommand(ctx: ScriptContext, deps: readonly string[]): string | null {
   const pmCmd = ctx.pm === 'yarn1' || ctx.pm === 'yarn4' ? 'yarn' : (ctx.pm ?? 'npm');
-  const normalized = deps.map((dep) => dep.replace(/^(?:\^|\/\/#)/u, ''));
-  if (normalized.length === 1 && Object.hasOwn(ctx.rootScripts, normalized[0]!)) {
-    return `${pmCmd} run ${normalized[0]!}`;
+  if (deps.length === 1) {
+    const dependency = deps[0]!;
+    const root = dependency.startsWith('//#');
+    const name = root ? dependency.slice(3) : dependency.replace(/^\^/u, '');
+    const script = shellWord(name);
+    if (!script) return null;
+    // A same-named root script need not run the member task. Only use a known forwarder.
+    if (
+      Object.hasOwn(ctx.rootScripts, name) &&
+      (root || (script === name && ctx.rootScripts[name] === `turbo run ${name}`))
+    )
+      return `${pmCmd} run ${script}`;
   }
-  if (Object.hasOwn(ctx.rootScripts, 'build')) return `${pmCmd} run build`;
-  const firstTask = normalized[0] ?? 'build';
-  return pmCmd === 'npm' ? `npx turbo run ${firstTask}` : `${pmCmd} exec turbo run ${firstTask}`;
+  // Dropping a package or root qualifier changes which scripts run.
+  if (deps.some((dep) => dep.includes('#'))) return null;
+  const tasks = deps.map((dep) => shellWord(dep.replace(/^\^/u, '')));
+  if (tasks.includes(null)) return null;
+  const runner = pmCmd === 'npm' ? 'npx' : `${pmCmd} exec`;
+  return `${runner} turbo run ${tasks.join(' ')}`;
 }
 
 function expandTaskRunner(
@@ -929,7 +989,10 @@ function expandTaskRunner(
   }
   const matched = filterMembers(ctx.members, spec.filters);
   if (typeof matched === 'string') {
-    return refuse(`Script "${key}" in ${file} uses dynamic filter "${matched}".`);
+    return (
+      `Script "${key}" in ${file} uses dynamic filter "${matched}", whose package set depends on the workspace graph or Git history. ` +
+      "Check which workspace packages that filter selects and each package's test script, then pass --test-command, --test-reports and --test-folder for each package with tests."
+    );
   }
   const targets: PlannedTarget[] = [];
   const nextPassthrough = [...spec.passthrough, ...passthrough];
@@ -1014,7 +1077,11 @@ function expandTaskRunner(
     ctx.notRun.push({
       folder: '.',
       file: 'turbo.json',
-      reason: `declares dependsOn (${uniqueDeps.join(', ')}) for "${spec.tasks.join(', ')}"; run "${buildCmd}" before temrax deliver`,
+      reason:
+        `declares dependsOn (${uniqueDeps.join(', ')}) for "${spec.tasks.join(', ')}"; ` +
+        (buildCmd === null
+          ? 'run the listed prerequisites before temrax deliver'
+          : `run \`${buildCmd}\` before temrax deliver`),
     });
   }
   return targets;
@@ -1481,8 +1548,8 @@ function applyLifecycleHooks(
     for (const { hookKey, hookValue } of hooks) {
       const allowed =
         single.runner === 'playwright'
-          ? isPureScriptText(hookKey, hookValue, scripts, depth + 1, localVisited)
-          : isPrepScriptText(hookKey, hookValue, scripts, depth + 1, localVisited);
+          ? isPureScriptText(hookKey, hookValue, scripts, 0, localVisited)
+          : isPrepScriptText(hookKey, hookValue, scripts, 0, localVisited);
       if (!allowed) {
         return refuse(
           `Script "${key}" in ${manifestPath(scope)} has lifecycle hook "${hookKey}" ("${hookValue}"), which cannot run safely alongside the reported test command.`,
@@ -1585,12 +1652,36 @@ function resolveSingleLink(
   if (parsed.kind === 'shell') return fail('uses shell syntax.');
   if (parsed.kind === 'unsupported')
     return refuse(`Temrax has no preset for ${parsed.runner} yet.`);
-  if (parsed.kind === 'orchestrator')
+  if (parsed.kind === 'orchestrator') {
+    if (parsed.tool === 'lerna') {
+      return (
+        `Script "${key}" in ${manifestPath(scope)} uses "lerna", which Temrax does not expand. ` +
+        'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+      );
+    }
+    if (parsed.tool === 'rush') {
+      return (
+        `Script "${key}" in ${manifestPath(scope)} uses "rush", which Temrax does not expand. ` +
+        'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+      );
+    }
     return fail(`uses "${parsed.tool}", which Temrax does not expand.`);
+  }
   if (parsed.kind === 'check') return fail(`includes build or check step "${parsed.label}".`);
-  if (parsed.kind === 'task')
+  if (parsed.kind === 'task') {
+    if (parsed.wrapped) {
+      return fail(
+        `uses environment values or a loader in front of "${parsed.taskRunner.tool}", which would be lost when Temrax expands its member commands. Move those values into each member's test script instead.`,
+      );
+    }
     return expandTaskRunner(ctx, scope, key, parsed.taskRunner, depth, passthrough, visited);
+  }
   if (parsed.kind === 'run-all') {
+    if (parsed.wrapped) {
+      return fail(
+        'uses environment values or a loader in front of a script runner, which would be lost when Temrax expands its scripts. Move those values into each called test script instead.',
+      );
+    }
     if (depth >= 2) return fail('nests script runners too deeply.');
     const names = expandRunAll(parsed.rest, key, scripts);
     if (!names) return fail(`references unexpanded pattern "${text}".`);
@@ -1666,6 +1757,11 @@ function resolveSingleLink(
     return fail(`references unexpanded pattern "${text}".`);
   }
   if (parsed.kind === 'pnpm-regex') {
+    if (parsed.wrapped) {
+      return fail(
+        'uses environment values or a loader in front of a script pattern, which would be lost when Temrax expands its scripts. Move those values into each matched test script instead.',
+      );
+    }
     if (depth >= 2) return fail('nests script runners too deeply.');
     const expanded = expandPnpmScriptRegex(parsed.rest, key, scripts);
     if (!expanded || expanded.keys.length === 0) {
@@ -1960,7 +2056,7 @@ export function resolveScript(
       ctx.notRun?.push({
         folder: scope,
         file: manifestPath(scope),
-        reason: `runs ${buildCommands.map((cmd) => `"${cmd}"`).join(', ')} before "${last.raw}" in "${key}"; run "${buildCommands.join(' && ')}" before temrax deliver`,
+        reason: `runs ${buildCommands.map((cmd) => JSON.stringify(cmd)).join(', ')} before "${last.raw}" in "${key}"; run the build steps in that order before temrax deliver`,
       });
       return finish(last.result, [...chainSkippedChecks, ...prefixSkipped]);
     }
@@ -2014,6 +2110,13 @@ export function resolveScript(
     (entry) => entry.result === null && !isPureCheckLink(entry.raw, key, scripts, 0, localVisited),
   );
   if (nonCheckLink) {
+    if (nonCheckLink.linkHop) {
+      const target = nonCheckLink.linkHop.value.trim().replace(/\s+/gu, ' ').replaceAll('"', "'");
+      const shown = target.length > 80 ? `${target.slice(0, 77)}...` : target;
+      return fail(
+        `includes "${nonCheckLink.raw}" (script "${nonCheckLink.linkHop.key}" runs "${shown}"), which is not a recognized test runner. Check whether that command can write JUnit XML reports.`,
+      );
+    }
     return fail(`includes "${nonCheckLink.raw}", which is not a recognized test runner.`);
   }
   const firstError = resolved.find((entry) => typeof entry.result === 'string');

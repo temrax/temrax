@@ -1,15 +1,28 @@
 // The one sentence a person reads after `temrax observe` (REQ-OBS-004): the cost of a verified
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
-import { cents, type FigureView, type ObservationReport, type OutcomeLevels } from './report.ts';
+import {
+  cents,
+  exact,
+  type FigureView,
+  type ObservationReport,
+  type OutcomeLevels,
+} from './report.ts';
 
 const changes = (count: number) => (count === 1 ? 'change' : 'changes');
 
-function amountOf({ perDelivery, total }: FigureView): string | null {
+type Bounds = Pick<FigureView, 'perDelivery'> & {
+  readonly total: Pick<FigureView['total'], 'method'>;
+};
+
+function amountOf({ perDelivery, total }: Bounds): string | null {
   const min = perDelivery?.minUsd ?? null;
   const max = perDelivery?.maxUsd ?? null;
   const atLeast = min !== null && Number(min) > 0 ? cents(min, false) : null;
-  if (total.method === 'lower' || max === null)
-    return atLeast === null ? null : `at least ${atLeast} USD`;
+  if (total.method === 'lower' || max === null) {
+    if (min === null || atLeast === null) return null;
+    // An unknown upper bound can exceed a cent even when the known minimum does not.
+    return `at least ${atLeast === '0.00' ? exact(min) : atLeast} USD`;
+  }
   if (min === max)
     return Number(max) < 0.01 ? 'less than 0.01 USD' : `${Number(max).toFixed(2)} USD`;
   const atMost = cents(max, true);
@@ -50,9 +63,37 @@ const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
     .flatMap((gaps) => Object.keys(gaps))
     .some((gap) => !gap.startsWith('time/'));
 
+/**
+ * What went into changes that did not land verified. The cost of a verified one does not hold it. The page
+ * adds the work of no change to it, so it has other words there.
+ */
+function spentWithout({ deliveries }: ObservationReport, more: string): string {
+  const lost = deliveries.filter((item) => item.state !== 'checked' && item.cost.valued > 0);
+  if (lost.length === 0) return '';
+  const sum = (ends: readonly (string | null)[]) =>
+    ends.includes(null) ? null : ends.reduce((all, end) => all + Number(end), 0).toFixed(9);
+  const amount = amountOf({
+    perDelivery: {
+      minUsd: sum(lost.map(({ cost }) => cost.minUsd ?? '0')),
+      maxUsd: sum(lost.map(({ cost }) => cost.maxUsd)),
+    },
+    total: { method: lost.some(({ cost }) => cost.method === 'lower') ? 'lower' : 'interval' },
+  });
+  if (amount === null) return '';
+  const said = `${amount}${more} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
+  return said[0]!.toUpperCase() + said.slice(1);
+}
+
 export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): string {
-  const figure = report.figures.costPerCheckedDelivery;
+  const { costPerCheckedDelivery: figure } = report.figures;
   const amount = figure.state === 'unknown' ? null : amountOf(figure);
+  const line = costLine(report, levels, amount);
+  const spent = spentWithout(report, amount === null ? '' : ' more');
+  return spent === '' ? line : `${line.replace(/\.$/u, '')}. ${spent}`;
+}
+
+function costLine(report: ObservationReport, levels: OutcomeLevels, amount: string | null): string {
+  const figure = report.figures.costPerCheckedDelivery;
   if (amount === null) return `Cost per verified outcome: unknown. ${unknownReason(report)}`;
   const verified = report.deliveries.filter((item) => item.state === 'checked');
   const counted = verified.filter((item) => item.cost.valued > 0);

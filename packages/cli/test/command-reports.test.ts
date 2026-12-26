@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs, {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -12,11 +13,12 @@ import fs, {
   writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
-import { indexPath } from '../src/commands/judge.ts';
+import { copyPath, indexPath, reportFolder } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
 import { searchFiles } from '../src/commands/report-files.ts';
 import { git } from './support/gate-world.ts';
@@ -277,7 +279,7 @@ test('a file behind a link is neither deleted nor read', async (t) => {
     for (const place of ['target', 'target/inner'])
       for (const write of [{}, written]) {
         let outside = '';
-        const { evidence } = await runOnce(
+        const { evidence, repository } = await runOnce(
           t,
           command({ reports }),
           plan({ write }),
@@ -290,6 +292,9 @@ test('a file behind a link is neither deleted nor read', async (t) => {
           },
         );
         assert.equal(readFileSync(join(outside, 'old.xml'), 'utf8'), FAILED);
+        const entry = join(repository, place);
+        assert.ok(lstatSync(entry).isSymbolicLink());
+        assert.equal(fs.realpathSync.native(entry), outside);
         // Only a report in a real folder counts.
         const real = place === 'target/inner' && Object.keys(write).length > 0;
         assert.deepEqual(evidence, real ? ONE : 'tool_failed');
@@ -301,13 +306,16 @@ test(
   { skip: process.platform === 'win32' ? 'file links need a privilege on Windows' : false },
   async (t) => {
     let outside = '';
-    const { evidence } = await runOnce(t, command(), plan({}), (repository, root) => {
+    const { evidence, repository } = await runOnce(t, command(), plan({}), (repository, root) => {
       outside = join(root, 'old.xml');
       writeFileSync(outside, PASSED);
       mkdirSync(join(repository, 'target'));
       symlinkSync(outside, join(repository, 'target/old.xml'));
     });
     assert.equal(readFileSync(outside, 'utf8'), PASSED);
+    const entry = join(repository, 'target/old.xml');
+    assert.ok(lstatSync(entry).isSymbolicLink());
+    assert.equal(fs.realpathSync.native(entry), outside);
     assert.equal(evidence, 'tool_failed');
   },
 );
@@ -486,3 +494,23 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
   }
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the private report folder replaces a link to a ${kind} directory with fresh reports`, async (t) => {
+    const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+    const result = await runOnce(
+      t,
+      own,
+      plan({ write: { '{reports}/a.xml': PASSED } }),
+      (_repository, root) => {
+        const folder = join(root, 'private', reportFolder(own.name));
+        mkdirSync(dirname(folder), { recursive: true });
+        plantLink(t, kind, folder);
+      },
+    );
+    assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+    assert.equal(result.exit, 0);
+    assert.equal(readFileSync(join(result.reports, copyPath(own.name, 0)), 'utf8'), PASSED);
+    assert.deepEqual(result.evidence, ONE);
+  });
+}

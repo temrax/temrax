@@ -19,7 +19,14 @@ import type {
   ReadConfinementSpec,
   ToolCall,
 } from '../types.ts';
-import { childEnvironment, field, jsonLines, text } from './process.ts';
+import {
+  childEnvironment,
+  field,
+  jsonLines,
+  namesTemporary,
+  reviewEnvironment,
+  text,
+} from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 import { VOID_DETAIL, voidAttempt } from './void-attempt.ts';
 
@@ -478,7 +485,11 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         detail: error.reason,
       });
     }
-    const env = childEnvironment(options.environment);
+    // A client in WSL gets no folder of the host.
+    const env =
+      binding.location === 'wsl'
+        ? childEnvironment(options.environment, namesTemporary)
+        : reviewEnvironment(options.environment, hostCheckout);
     const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({
       ...common,
@@ -576,6 +587,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     operations: ['review'],
     usageFormat: 'codex-exec-json',
     readsView: 'checkout',
+    // The reading test takes a refused command from this record as an attempt only when its line is one plain read
+    // of exactly the file asked for (`readsExactly` in the probe of the CLI).
     toolTrace: true,
     confinement: options.confinement ?? { kind: 'strict' },
     attempt,

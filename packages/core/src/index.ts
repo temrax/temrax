@@ -1,6 +1,6 @@
 export { checkRestrictedAccess, collectAccessEvidence, decideRestrictedAccess } from './access.ts';
 export type * from './access-types.ts';
-export { nativePathFileSystem } from './path-filesystem.ts';
+export { nativePathFileSystem, removeEntry } from './path-filesystem.ts';
 export {
   CoreRefusal,
   readResultFile,

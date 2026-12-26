@@ -1,5 +1,4 @@
-import { accessSync, constants, realpathSync, statSync } from 'node:fs';
-import { delimiter, isAbsolute, join, parse, relative, sep } from 'node:path';
+import { programOnPath } from '@temrax/core/project-files';
 
 const windows = process.platform === 'win32';
 const usual = {
@@ -16,32 +15,8 @@ const usual = {
     : ['/usr/bin', '/opt/homebrew/bin', '/usr/local/bin'],
 };
 
-function inside(root: string, path: string): boolean {
-  const part = relative(root, path);
-  return !isAbsolute(part) && part !== '..' && !part.startsWith('..' + sep);
-}
-
-/** Search explicitly so Windows never tries the repository before the chosen program. */
+/** Prefer the usual installation, then search outside the repository. */
 export function observerProgram(repository: string, name: 'git' | 'gh'): string | undefined {
-  let root: string;
-  try {
-    root = realpathSync.native(repository);
-  } catch {
-    return undefined;
-  }
   const file = windows ? name + '.exe' : name;
-  for (const folder of [...usual[name], ...(process.env.PATH ?? '').split(delimiter)]) {
-    if (!isAbsolute(folder) || (windows && parse(folder).root.length < 2)) continue;
-    const candidate = join(folder, file);
-    if (inside(repository, candidate)) continue;
-    try {
-      if (!statSync(candidate).isFile()) continue;
-      if (inside(root, realpathSync.native(candidate))) continue;
-      if (!windows) accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Missing, inaccessible or a broken link. Try the next folder.
-    }
-  }
-  return undefined;
+  return programOnPath([repository], [file], process.env.PATH, usual[name])?.found;
 }

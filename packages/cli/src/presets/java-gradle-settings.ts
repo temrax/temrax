@@ -3,6 +3,7 @@
 import { posix } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { below } from '../commands/patterns.ts';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
 const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
@@ -64,7 +65,7 @@ type Token =
     }
   | { readonly kind: 'punct'; readonly value: string; readonly line: number };
 
-function tokenizeGradle(source: string): readonly Token[] {
+export function tokenizeGradle(source: string): readonly Token[] {
   const tokens: Token[] = [];
   let i = 0;
   let line = 1;
@@ -287,6 +288,7 @@ function parseProjectDirAssignment(
 export interface GradleSettingsSummary {
   readonly file: string;
   readonly dynamic: boolean;
+  readonly projectDirs: ReadonlyMap<string, string>;
   readonly unconditionalDirs: ReadonlySet<string>;
   readonly conditionalDirs: ReadonlySet<string>;
   readonly includedBuilds: ReadonlySet<string>;
@@ -411,6 +413,7 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
     return {
       file,
       dynamic: true,
+      projectDirs: new Map(),
       unconditionalDirs: new Set(),
       conditionalDirs: new Set(),
       includedBuilds: new Set(),
@@ -631,7 +634,7 @@ export function inspectGradleSettings(project: PresetProject): GradleSettingsSum
     addProjectDirs(path, projectDirs, dirs);
     for (const dir of dirs) if (!unconditionalDirs.has(dir)) conditionalDirs.add(dir);
   }
-  return { file, dynamic, unconditionalDirs, conditionalDirs, includedBuilds };
+  return { file, dynamic, projectDirs, unconditionalDirs, conditionalDirs, includedBuilds };
 }
 
 export interface GradleModuleCoverage {
@@ -837,6 +840,86 @@ function relativeTo(base: string, target: string): string | null {
   return target.startsWith(`${base}/`) ? target.slice(base.length + 1) : null;
 }
 
+/** Gradle names tasks by project path, even when settings moves a project to another folder. */
+function exclusionExample(summary: GradleSettingsSummary | null, folder: string): string {
+  if (!summary || summary.dynamic) return '';
+  const mapped = [...summary.projectDirs].filter(([, directory]) => directory === folder);
+  if (mapped.length > 1) return '';
+  const project = mapped[0]?.[0] ?? ':' + folder.replaceAll('/', ':');
+  if (
+    project
+      .slice(1)
+      .split(':')
+      .some((part) => shellWord(part) !== part)
+  )
+    return '';
+  return ` (for example -x ${project}:test)`;
+}
+
+const ANDROID_MANIFEST = /^(?:(.*?)\/)?src\/[^/]+\/AndroidManifest\.xml$/u;
+const ANDROID_PLUGIN_ID =
+  /^com\.android\.(?:application|library|test|dynamic-feature|kotlin\.multiplatform\.library)$/u;
+
+function catalogAndroidAliases(
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): ReadonlySet<string> {
+  const aliases = new Set<string>();
+  for (const path of paths) {
+    const match = versionCatalog.exec(path);
+    if (!match) continue;
+    const catalog = match[1]!;
+    let inPlugins = false;
+    for (const raw of (read(path) ?? '').split('\n')) {
+      const line = raw.replace(/#.*$/u, '').trim();
+      if (!line) continue;
+      if (line.startsWith('[')) {
+        inPlugins = line === '[plugins]';
+        continue;
+      }
+      if (!inPlugins) continue;
+      const entry = /^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/u.exec(line);
+      if (!entry) continue;
+      const id =
+        /\bid\s*=\s*["']([^"']+)["']/u.exec(entry[2]!)?.[1] ??
+        /^["']([^"':]+):[^"']+["']$/u.exec(entry[2]!.trim())?.[1];
+      if (id && ANDROID_PLUGIN_ID.test(id)) {
+        aliases.add(`${catalog}.plugins.${entry[1]!.replace(/[-_]/gu, '.')}`);
+      }
+    }
+  }
+  return aliases;
+}
+
+function hasAndroidModule(
+  relPaths: readonly string[],
+  readInGradle: (rel: string) => string | null,
+): boolean {
+  for (const rel of relPaths) {
+    const manifest = ANDROID_MANIFEST.exec(rel);
+    if (manifest && isModuleFolder(manifest[1] ?? '.')) return true;
+  }
+  const androidAliases = catalogAndroidAliases(relPaths, readInGradle);
+  for (const rel of relPaths) {
+    if (/(?:^|\/)src\//u.test(rel) || !/\.gradle(?:\.kts)?$/u.test(rel)) continue;
+    const raw = readInGradle(rel);
+    if (raw === null) continue;
+    for (const line of stripGradleComments(raw).split('\n')) {
+      if (/\bapply\s*\(\s*false\s*\)|\bapply\s+false\b/u.test(line)) continue;
+      for (const match of line.matchAll(/\bid\s*\(?\s*["']([^"']+)["']/gu)) {
+        if (ANDROID_PLUGIN_ID.test(match[1]!)) return true;
+      }
+      for (const match of line.matchAll(/\bapply\s*\(?\s*plugin\s*[:=]\s*["']([^"']+)["']/gu)) {
+        if (ANDROID_PLUGIN_ID.test(match[1]!)) return true;
+      }
+      for (const match of line.matchAll(/\balias\s*\(?\s*([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)/gu)) {
+        if (androidAliases.has(match[1]!)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** One-line setup notes for Java frontend overlap and dynamic Gradle settings. */
 export function javaSetupNotes(
   configured: readonly TestCommandConfig[],
@@ -905,9 +988,9 @@ export function javaSetupNotes(
             'Gradle configures frontend tasks alongside the JavaScript test command, which may run frontend tests twice; exclude the frontend task in --test-command if needed.',
           );
         } else {
-          const task = `:${folder.split('/').join(':')}:test`;
+          const example = exclusionExample(summary, folder);
           notes.push(
-            `Gradle includes module "${folder}" with frontend tasks alongside the JavaScript test command, which may run frontend tests twice; exclude its task (for example -x ${task}) in --test-command if needed.`,
+            `Gradle includes module "${folder}" with frontend tasks alongside the JavaScript test command, which may run frontend tests twice; exclude its task${example} in --test-command if needed.`,
           );
         }
       }
@@ -950,6 +1033,13 @@ export function javaSetupNotes(
     ) {
       notes.push(
         'Gradle task "test" runs every Android variant (each test class is reported once per variant); name one variant task with --test-command to run it once.',
+      );
+    }
+
+    // Android Studio puts sdk.dir only in gitignored local.properties, which git worktree add does not copy.
+    if (!relPaths.includes('local.properties') && hasAndroidModule(relPaths, readInGradle)) {
+      notes.push(
+        'Android builds in separate Git worktrees need ANDROID_HOME or ANDROID_SDK_ROOT set in the environment, because gitignored local.properties is not copied into new worktrees.',
       );
     }
   }

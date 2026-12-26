@@ -2,11 +2,22 @@
 // is called from.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { installedGit, usualGitPlaces } from '../src/git-program.ts';
+import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 
 const GIT_SOURCE = new URL('../src/git.ts', import.meta.url).href;
 
@@ -48,6 +59,59 @@ test(
     assert.deepEqual(real, [], 'a real Git that the list of usual places does not name');
   },
 );
+
+test('a nonstandard Git must come from outside the worktree and package folders', (t) => {
+  const git = installedGit();
+  if (git === null) return t.skip('no standard Git to link');
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-search-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const checkout = join(root, 'project');
+  const cwd = join(checkout, 'nested');
+  mkdirSync(cwd, { recursive: true });
+  mkdirSync(join(checkout, '.git'));
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const excluded = excludedPrograms(checkout, [name], cwd);
+  const bins = [join(checkout, 'bin'), join(root, 'node_modules', 'linked')];
+  for (const bin of bins) symlinkSync(dirname(git), bin, 'junction');
+  // The bare store has its own exclusion, independent of the checkout containing cwd.
+  const store = join(root, 'store');
+  execFileSync(git, ['init', '--quiet', '--bare', '--template=', '--initial-branch=main', store], {
+    windowsHide: true,
+  });
+  const standIn = join(store, name);
+  if (process.platform === 'win32')
+    copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), standIn);
+  else writeFileSync(standIn, '#!/bin/sh\n: > "$0.started"\nexit 2\n', { mode: 0o755 });
+  const outside = join(root, 'outside');
+  symlinkSync(dirname(git), outside, 'junction');
+  const answer = printedIn(
+    cwd,
+    `import { git, gitInstallation } from ${JSON.stringify(GIT_SOURCE)};
+    import assert from 'node:assert/strict';
+    import { channel } from 'node:diagnostics_channel';
+    const starts = [];
+    channel('child_process').subscribe(({process}) => starts.push(process));
+    const read = () => git(${JSON.stringify(store)}, ['symbolic-ref', 'HEAD']);
+    process.env.PATH = ${JSON.stringify(outside)};
+    await read();
+    assert.deepEqual(starts.splice(0).map(child => child.spawnfile), [${JSON.stringify(git)}]);
+    gitInstallation.find = () => null;
+    process.env.PATH = ${JSON.stringify(store)};
+    await assert.rejects(read(), /Git was not found/);
+    assert.deepEqual(starts, []);
+    process.env.PATH = ${JSON.stringify([...excluded.entries, '../bin', ...bins].join(delimiter))};
+    await assert.rejects(read(), /Git was not found/);
+    assert.deepEqual(starts, []);
+    process.env.PATH += ${JSON.stringify(delimiter + outside)};
+    const result = await read();
+    assert.equal(result.code, 0);
+    assert.deepEqual(starts.map(child => child.spawnfile), [${JSON.stringify(join(outside, name))}]);
+    console.log(result.output.trim());`,
+  );
+  assert.equal(answer.trim(), 'refs/heads/main');
+  assert.equal(existsSync(standIn + '.started'), false);
+  excluded.untouched();
+});
 
 /** A folder with a harmless Windows program under the name of Git, as a current folder would hold it. */
 function folderWithStandIn(t: TestContext): string {

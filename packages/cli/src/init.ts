@@ -4,6 +4,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readlinkSync,
@@ -15,9 +16,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
@@ -29,6 +32,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
+import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -42,6 +46,8 @@ import {
   diagnoseCheckoutRefusal,
   GENERAL_COMMAND_HINT,
   hintForTechnology,
+  ignoredFiles,
+  ignoredNote,
   isBelowRepositoryRoot,
   lowercaseFirst,
   runGit,
@@ -63,10 +69,10 @@ import {
   type CommandSetup,
 } from './commands/setup.ts';
 import { COMMAND_STACK, commandsOf } from './commands/settings.ts';
-import { cmakeScripts } from './presets/cpp.ts';
-import { findProjects, notingNotRun, type TestsNotRun } from './presets/index.ts';
+import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
+import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
-import { nextestNote, nextestProfiles } from './presets/rust.ts';
+import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -271,7 +277,8 @@ function prepareConfiguration(
   return { name: 'temrax.config.json', file, previous, stat, write, whole: false };
 }
 
-const CLAUDE_SETTINGS = '.claude/settings.json';
+const CONFIGURATION = 'temrax.config.json';
+export const CLAUDE_SETTINGS = '.claude/settings.json';
 const CLAUDE_SKILLS = '.claude/skills';
 const AGENTS_SKILLS = '.agents/skills';
 
@@ -353,6 +360,29 @@ function resolveSkillsFolder(
   return { kind: 'follow', folder };
 }
 
+/**
+ * The files of the skills and where each of them belongs: below its usual folder, or below what a link there
+ * leads to. `target` is `null` where the link takes none.
+ */
+function skillsIn(host: Host, root: string) {
+  const folders = {
+    [CLAUDE_SKILLS]: resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS),
+    [AGENTS_SKILLS]: resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS),
+  } as const;
+  const files = skillFiles.map(({ name, text }) => {
+    const usual = name.startsWith(`${CLAUDE_SKILLS}/`) ? CLAUDE_SKILLS : AGENTS_SKILLS;
+    const found = folders[usual];
+    const target =
+      found.kind === 'default'
+        ? name
+        : found.kind === 'follow'
+          ? posix.join(found.folder, name.slice(usual.length + 1))
+          : null;
+    return { name, text, usual, target };
+  });
+  return { folders, files };
+}
+
 /** The settings with our restrictions, or `null` when somebody has to add them by hand. */
 function prepareSettings(root: string, eol: LineEnding = '\n') {
   const stat = lstatSync(join(root, CLAUDE_SETTINGS), { throwIfNoEntry: false });
@@ -387,7 +417,7 @@ export function instructionFile(
   return linked && lstatSync(join(root, other), { throwIfNoEntry: false })?.isFile() ? other : name;
 }
 
-function onPath(host: Host, name: string) {
+export function onPath(host: Host, name: string) {
   const dirs = (host.environment.PATH ?? '')
     .split(delimiter)
     .filter((p) => isAbsolute(p) && !/(?:^|[\\/])node_modules(?:[\\/]|$)/iu.test(p));
@@ -426,12 +456,219 @@ function needsGeminiImport(root: string, clients: readonly string[], agents: str
   return !entry(GEMINI_FILE)?.isSymbolicLink() && !geminiReadsAgents(root);
 }
 
+/** The file that holds the procedure, and those that import it for a client that reads another one. */
+function instructionsIn(host: Host, root: string, clients: readonly string[]) {
+  const agents = instructionFile(host.platform, root, 'AGENTS.md');
+  const claude = instructionFile(host.platform, root, 'CLAUDE.md');
+  const imports = [
+    // One text for all clients needs no import.
+    ...(claude === agents ? [] : [{ name: claude, text: '@AGENTS.md' }]),
+    ...(needsGeminiImport(root, clients, agents)
+      ? [{ name: GEMINI_FILE, text: '@./AGENTS.md' }]
+      : []),
+  ];
+  return { agents, imports };
+}
+
+const installedClients = (host: Host) =>
+  ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
+
+/**
+ * Every file of the setup in this project, whoever wrote it first. Setup and each command that names its files
+ * read them here, so none of them can miss one.
+ */
+export function setupFilesIn(
+  host: Host,
+  root: string,
+  paths: readonly string[],
+  commands: readonly TestCommandConfig[],
+): readonly string[] {
+  const { agents, imports } = instructionsIn(host, root, installedClients(host));
+  const names = [
+    ...['temrax.config.json', agents, ...imports.map(({ name }) => name)],
+    CLAUDE_SETTINGS,
+    ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
+    ...helpersOf(commands),
+    ...(newToolLines(host, root, paths, textIn(root)).length === 0 ? [] : [GITIGNORE]),
+  ];
+  const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
+  return [...new Set(names)].filter(
+    // Settings that setup cannot read stay as somebody else has them.
+    (name) => isThere(name) && (name !== CLAUDE_SETTINGS || prepareSettings(root) !== null),
+  );
+}
+
+/**
+ * Those of `names` with a change that setup did not make, by what Git would commit. A file is none of them only when the
+ * working copy is the committed version or exactly what setup makes of it, and nothing else is staged. Setup itself
+ * does the work, in a folder of its own. Where it cannot, the file is one of them. The configuration is judged as the
+ * calling command leaves it: `edited`, which has to be what `edit` makes of the version of setup or of the last commit.
+ */
+export async function foreignChangesIn(
+  host: Host,
+  root: string,
+  files: Parameters<typeof detectProjectStyle>[2],
+  names: readonly string[],
+  commands: readonly TestCommandConfig[],
+  { edited, edit }: { readonly edited: string; readonly edit: (text: string) => string | null },
+): Promise<readonly string[]> {
+  const own = names.includes(CONFIGURATION) ? await ownSettings(host, root) : null;
+  const { eol, licenceHeader } = detectProjectStyle(host, root, files);
+  const { agents, imports } = instructionsIn(host, root, installedClients(host));
+  const work = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  // The project has a folder of its own there, since a file of it can have any name.
+  const trial = join(work, 'project');
+  mkdirSync(trial);
+  const git = (...args: string[]) => runGit(host, root, args);
+  const toolLines = newToolLines(host, root, files.paths, textIn(root)).toSorted();
+  const makes = new Map<string, () => PreparedChange | string | null>([
+    [CONFIGURATION, () => own && prepareConfiguration(trial, own.settings, own.stack, eol)],
+    [agents, () => prepareProcedure(trial, agents, eol, licenceHeader)],
+    [CLAUDE_SETTINGS, () => prepareSettings(trial, eol)],
+    [GITIGNORE, () => ignoreChange(trial, toolLines, eol, false)],
+    ...imports.map(
+      ({ name, text }) =>
+        [name, () => prepare(trial, name, text, true, eol, licenceHeader)] as const,
+    ),
+    ...[
+      ...skillsIn(host, root).files.map(({ target, text }) => ({ name: target, text })),
+      ...cmakeScripts(commands),
+      ...nextestProfiles(commands, []),
+    ].flatMap(({ name, text }) =>
+      name === null ? [] : [[name, () => prepare(trial, name, text, false, eol)] as const],
+    ),
+  ]);
+  /** Each file by its name with `<mode> <what Git stores>`, once more for every version that waits to be joined. */
+  const entriesOf = (list: string | null) =>
+    (list ?? '').split('\0').flatMap((entry) => {
+      const [, mode, id, name] =
+        /^(\d+) (?:\w+ )?([0-9a-f]{40,64})(?: \d)?\t([\s\S]+)$/u.exec(entry) ?? [];
+      return name === undefined ? [] : [{ name, mode: mode!, id: id! }];
+    });
+  // A folder above a file can be a file in the last commit or in the index, and a file a folder.
+  const above = [...new Set(names.flatMap((name) => foldersAbove(name)))];
+  const committed = entriesOf(git('ls-tree', '-z', 'HEAD', '--', ...names, ...above));
+  const isLoose = git('config', '--type=bool', 'core.ignoreCase')?.trim() === 'true';
+  const staged = entriesOf(
+    git(
+      ...(isLoose ? ['--icase-pathspecs'] : []),
+      'ls-files',
+      '--stage',
+      '-z',
+      '--',
+      ...names,
+      ...above,
+    ),
+  );
+  const isNamed = (entry: { name: string }, name: string) =>
+    isLoose ? entry.name.toLowerCase() === name.toLowerCase() : entry.name === name;
+  const regular = names.filter((name) =>
+    lstatSync(join(root, name), { throwIfNoEntry: false })?.isFile(),
+  );
+  // The same as `git add` would store, with the line ends that it sets.
+  const stored =
+    regular.length === 0 ? [] : (git('hash-object', '--', ...regular) ?? '').split('\n');
+  const prefix = git('rev-parse', '--show-prefix')?.trim() ?? '';
+  const hasModes =
+    host.platform !== 'win32' && git('config', '--type=bool', 'core.fileMode')?.trim() !== 'false';
+  const storedAs = (name: string, file: string) =>
+    git('hash-object', `--path=${name}`, '--', file)?.trim() ?? null;
+  /** Lets setup work on the committed version, and gives the file, or `null` where setup stops. */
+  const madeOf = (name: string, isCommitted: boolean) => {
+    const file = join(trial, name);
+    if (isCommitted) {
+      const text = git('cat-file', '--filters', `HEAD:${prefix}${name}`);
+      if (text === null) return null;
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, text);
+      // A committed configuration belongs to the project. Setup never changes it.
+      if (name === CONFIGURATION) return file;
+    }
+    try {
+      const change = makes.get(name)?.() ?? null;
+      if (change === null || typeof change === 'string') return null;
+      if (change.write) writeChange(change);
+      return file;
+    } catch (error) {
+      if (error instanceof CliRefusal) return null;
+      throw error;
+    }
+  };
+  /** Whether Git stores the same for two files under this name. */
+  const isSame = (name: string, one: string, other: string) =>
+    readFileSync(one).equals(readFileSync(other)) || storedAs(name, one) === storedAs(name, other);
+  const isForeign = (name: string) => {
+    const now = stored[regular.indexOf(name)];
+    if (!now) return true;
+    const isAbove = (entry: { name: string }) => foldersAbove(name).includes(entry.name);
+    if (committed.some((entry) => isAbove(entry) && entry.mode !== '040000')) return true;
+    if (staged.some((entry) => isAbove(entry) || entry.name.startsWith(`${name}/`))) return true;
+    const old = committed.find((entry) => entry.name === name);
+    const waiting = staged.filter((entry) => isNamed(entry, name));
+    // The same file under a name in other letters.
+    if (waiting.some((entry) => entry.name !== name)) return true;
+    const mode = old?.mode ?? '100644';
+    const inWork = hasModes
+      ? lstatSync(join(root, name)).mode & 0o100
+        ? '100755'
+        : '100644'
+      : mode;
+    // `git add` would replace another version that somebody staged, or bring back a file taken out of the index.
+    if (waiting.length > 1 || (old && waiting.length === 0)) return true;
+    if ([inWork, waiting[0]?.mode ?? mode].some((other) => other !== mode)) return true;
+    if (name !== CONFIGURATION) {
+      if (waiting.some(({ id }) => id !== old?.id && id !== now)) return true;
+      if (now === old?.id) return false;
+      const made = madeOf(name, old !== undefined);
+      return made === null || !isSame(name, join(root, name), made);
+    }
+    const made = madeOf(name, old !== undefined);
+    const text = made === null ? null : edit(readFileSync(made, 'utf8'));
+    if (made === null || text === null) return true;
+    const [left, right] = [join(work, 'edited'), join(work, 'expected')];
+    writeFileSync(left, edited);
+    writeFileSync(right, text);
+    // The command writes the file anew, so `git add` replaces what is staged, the version in the folder included.
+    const known = [old?.id, storedAs(name, made), storedAs(name, left)];
+    if (waiting.some(({ id }) => !known.includes(id))) return true;
+    return !isSame(name, left, right);
+  };
+  try {
+    return names.filter(isForeign);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** The configuration that setup writes here without options, or `null` where it stops. */
+async function ownSettings(host: Host, root: string) {
+  try {
+    return await stackSettings(host, root, parseOptions([], COMMAND_OPTIONS), true);
+  } catch (error) {
+    if (error instanceof CliRefusal) return null;
+    throw error;
+  }
+}
+
+/** `a` and `a/b` for `a/b/c`. */
+const foldersAbove = (name: string) =>
+  name
+    .split('/')
+    .slice(0, -1)
+    .map((_, at, parts) => parts.slice(0, at + 1).join('/'));
+
 function stackOf(root: string) {
   const has = (file: string) => lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile();
   const node = has('package.json');
   const python = has('pyproject.toml') || has('pytest.ini') || has('requirements.txt');
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
+
+/** The text of an ordinary file of the project, or `null`. */
+const textIn = (root: string) => (path: string) => {
+  const file = join(root, path);
+  return lstatSync(file, { throwIfNoEntry: false })?.isFile() ? readFileSync(file, 'utf8') : null;
+};
 
 const notRunText = ({ technology, folder, file, reason }: TestsNotRun) =>
   `${technology} tests in "${folder}" do not run: "${file}" ${reason}.`;
@@ -510,8 +747,8 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
-      const commandHint =
-        titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : GENERAL_COMMAND_HINT;
+      const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
       const base = `Found ${places}, but no test${folders ? ' in ' + folders : ''}. Add a test and run "temrax init" again, or ${lowercaseFirst(commandHint)}`;
       const parts = notRun.length > 0 ? [base, ...notRun.map(notRunText)] : [base];
       throw new CliRefusal(error.code, parts.join(' '));
@@ -530,6 +767,8 @@ async function stackSettings(
   host: Host,
   root: string,
   options: ParsedOptions,
+  /** As if no configuration were there. */
+  isFresh = false,
   recognize: typeof recognized = recognized,
 ) {
   const own = stackOf(root);
@@ -570,25 +809,20 @@ async function stackSettings(
 
   const named = namedCommands(options, files);
   if (named) return { ...withCommands(named), files };
-  const kept = ownCommands(root);
+  const kept = isFresh ? null : ownCommands(root);
   if (kept) return { ...standard, stack: COMMAND_STACK, settings: kept, files };
   const { setup, notCovered, notes: presetNotes, notRun } = recognize(root, paths, adapter);
   const file = join(root, 'temrax.config.json');
   const isSetUp =
+    !isFresh &&
     adapter !== null &&
     lstatSync(file, { throwIfNoEntry: false })?.isFile() &&
     lines(readFileSync(file, 'utf8')) === lines(standard.settings);
   if (setup && !isSetUp) {
-    const readFile = (relative: string) => {
-      const full = join(root, relative);
-      return lstatSync(full, { throwIfNoEntry: false })?.isFile()
-        ? readFileSync(full, 'utf8')
-        : null;
-    };
     return {
       ...withCommands(setup, presetNotes),
       profiles: [...nextestProfiles(setup.commands, paths), ...cmakeScripts(setup.commands)],
-      externalNote: javascriptExternalNote(setup.commands, paths, readFile),
+      externalNote: javascriptExternalNote(setup.commands, paths, textIn(root)),
       rustNote: nextestNote(setup.commands),
       notRun,
       files,
@@ -644,6 +878,13 @@ function unwritten(name: string, error: unknown): unknown {
   );
 }
 
+/** The files beside the configuration that a command does not start without. */
+const helpersOf = (commands: readonly TestCommandConfig[]) =>
+  commands.flatMap(({ cwd = '.', tool, args = [] }) => [
+    ...(args.includes(CTEST_SCRIPT) ? [posix.join(cwd, CTEST_SCRIPT)] : []),
+    ...(tool === 'cargo' && args[0] === 'nextest' ? [posix.join(cwd, NEXTEST_PROFILE)] : []),
+  ]);
+
 export async function init(
   argv: readonly string[],
   host: Host,
@@ -656,14 +897,14 @@ export async function init(
   // A subfolder holds another project than the repository, so this comes before any look at it.
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', SUBFOLDER_ADVICE);
-  const selected = await stackSettings(host, root, options, recognize);
+  const selected = await stackSettings(host, root, options, false, recognize);
   const { stack, settings, commands, notCovered, presetNotes, files } = selected;
   const profiles = 'profiles' in selected ? selected.profiles : [];
   const externalNote = 'externalNote' in selected ? selected.externalNote : null;
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const notRun = 'notRun' in selected ? selected.notRun : [];
   const style = detectProjectStyle(host, root, files);
-  const clients = ['claude', 'codex', 'agy', 'gemini'].filter((name) => onPath(host, name));
+  const clients = installedClients(host);
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
@@ -693,62 +934,40 @@ export async function init(
   }
 
   // Check all destinations before the first write. No existing file is ever truncated.
-  const agents = prepareProcedure(
-    root,
-    instructionFile(host.platform, root, 'AGENTS.md'),
-    style.eol,
-    style.licenceHeader,
-  );
-  const claude = instructionFile(host.platform, root, 'CLAUDE.md');
+  const instructions = instructionsIn(host, root, clients);
+  const agents = prepareProcedure(root, instructions.agents, style.eol, style.licenceHeader);
   const restrictions = prepareSettings(root, style.eol);
-  const claudeSkills = resolveSkillsFolder(host, root, CLAUDE_SKILLS, AGENTS_SKILLS);
-  if (claudeSkills.kind === 'conflict') conflict(CLAUDE_SKILLS);
-  const agentsSkills = resolveSkillsFolder(host, root, AGENTS_SKILLS, CLAUDE_SKILLS);
-  if (agentsSkills.kind === 'conflict') conflict(AGENTS_SKILLS);
-  const notInstalled: string[] = [];
-  const skippedClaude: string[] = [];
-  const skippedAgents: string[] = [];
-  const preparedSkills: PreparedChange[] = [];
-  for (const { name, text } of skillFiles) {
-    if (name.startsWith(`${CLAUDE_SKILLS}/`)) {
-      if (claudeSkills.kind === 'skip') {
-        notInstalled.push(name);
-        skippedClaude.push(name);
-        continue;
-      }
-      if (claudeSkills.kind === 'follow') {
-        const targetName = posix.join(claudeSkills.folder, name.slice(CLAUDE_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
-        continue;
-      }
-    } else if (name.startsWith(`${AGENTS_SKILLS}/`)) {
-      if (agentsSkills.kind === 'skip') {
-        notInstalled.push(name);
-        skippedAgents.push(name);
-        continue;
-      }
-      if (agentsSkills.kind === 'follow') {
-        const targetName = posix.join(agentsSkills.folder, name.slice(AGENTS_SKILLS.length + 1));
-        preparedSkills.push(prepare(root, targetName, text, false, style.eol));
-        continue;
-      }
-    }
-    preparedSkills.push(prepare(root, name, text, false, style.eol));
-  }
-  const planned = [
+  const skills = skillsIn(host, root);
+  for (const usual of [CLAUDE_SKILLS, AGENTS_SKILLS] as const)
+    if (skills.folders[usual].kind === 'conflict') conflict(usual);
+  const skipped = skills.files.filter(({ target }) => target === null);
+  const notInstalled = skipped.map(({ name }) => name);
+  const wanted: PreparedChange[] = [
     prepareConfiguration(root, settings, stack, style.eol),
     agents,
-    // One text for all clients needs no import.
-    ...(claude === agents.name
-      ? []
-      : [prepare(root, claude, '@AGENTS.md', true, style.eol, style.licenceHeader)]),
-    ...(needsGeminiImport(root, clients, agents.name)
-      ? [prepare(root, GEMINI_FILE, '@./AGENTS.md', true, style.eol, style.licenceHeader)]
-      : []),
+    ...instructions.imports.map(({ name, text }) =>
+      prepare(root, name, text, true, style.eol, style.licenceHeader),
+    ),
     ...(restrictions ? [restrictions] : []),
-    ...preparedSkills,
+    ...skills.files.flatMap(({ text, target }) =>
+      target === null ? [] : [prepare(root, target, text, false, style.eol)],
+    ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
-  ].filter((change) => change.write);
+  ];
+  const dirty = uncommittedPaths(host, root);
+  const tools = toolFolders(
+    host,
+    root,
+    files.paths,
+    textIn(root),
+    wanted.map(({ name }) => name),
+  );
+  const ignoring =
+    tools.lines.length === 0
+      ? null
+      : ignoreChange(root, tools.lines, style.eol, dirty?.files.has(GITIGNORE) ?? false);
+  if (ignoring !== null && typeof ignoring !== 'string') wanted.push(ignoring);
+  const planned = wanted.filter((change) => change.write);
   const norm = (path: string) => (host.platform === 'win32' ? path.toLowerCase() : path);
   const seen = new Set<string>();
   const changes: PreparedChange[] = [];
@@ -759,7 +978,6 @@ export async function init(
     changes.push(change);
   }
 
-  const dirty = uncommittedPaths(host, root);
   if (dirty !== null && changes.length > 0) {
     const dirtyTargets = changes
       .filter(({ name, previous }) => {
@@ -793,6 +1011,7 @@ export async function init(
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
   const configured = commandsOf(evidenceSettings(resolveConfig({ project: settings })).stack);
+  const ignored = ignoredFiles(host, root, setupFilesIn(host, root, files.paths, configured));
   const hint = setupHint(host, root, stack, configured);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}.`
@@ -817,6 +1036,16 @@ export async function init(
       ...(changes.length === 0 ? { message: 'Already set up.' } : {}),
       ...(extended.length > 0 ? { extended } : {}),
       ...(notInstalled.length > 0 ? { notInstalled } : {}),
+      ...(ignored.length > 0 ? { ignored: ignored.map(({ name }) => name) } : {}),
+      ...(tools.lines.length + tools.open.length === 0
+        ? {}
+        : {
+            gitignore: {
+              lines: tools.lines,
+              written: ignoring !== null && typeof ignoring !== 'string',
+              ...(tools.open.length > 0 ? { open: tools.open } : {}),
+            },
+          }),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
@@ -834,12 +1063,13 @@ export async function init(
           ]
         : []),
     ...notRun.map(notRunText),
-    ...(skippedClaude.length > 0 && claudeSkills.kind === 'skip'
-      ? [`Temrax did not install ${skippedClaude.join(', ')}: ${claudeSkills.reason}.`]
-      : []),
-    ...(skippedAgents.length > 0 && agentsSkills.kind === 'skip'
-      ? [`Temrax did not install ${skippedAgents.join(', ')}: ${agentsSkills.reason}.`]
-      : []),
+    ...([CLAUDE_SKILLS, AGENTS_SKILLS] as const).flatMap((usual) => {
+      const found = skills.folders[usual];
+      const names = skipped.flatMap((file) => (file.usual === usual ? [file.name] : []));
+      return found.kind === 'skip'
+        ? [`Temrax did not install ${names.join(', ')}: ${found.reason}.`]
+        : [];
+    }),
     ...(externalNote ? [externalNote] : []),
     ...(rustNote ? [rustNote] : []),
     ...(scripts.length > 0
@@ -858,6 +1088,10 @@ export async function init(
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
+    ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
+    ...(ignored.length > 0
+      ? [ignoredNote(ignored, ['temrax.config.json', ...helpersOf(configured)])]
+      : []),
     ...(otherChangesNote ? [otherChangesNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(changed.includes(agents.name)

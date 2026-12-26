@@ -17,6 +17,7 @@ import { basename, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { buildView, CheckoutRefusal, openCheckout } from '../src/index.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import { watchFolder, type WatchSystem } from '../src/view/folder-watch.ts';
 import { memoryObjects } from './support/objects.ts';
 import { checkoutRoot, security } from './support/view.ts';
@@ -163,6 +164,9 @@ function ownFolder(t: TestContext): string {
   return folder;
 }
 
+/** An attempt has two folders: the view and one for the temporary files of the client. */
+const foldersOf = (checkout: string) => [basename(checkout), basename(temporaryFolder(checkout))];
+
 /** After the end nothing may be written any more, also when time goes on. */
 async function expectOnly(
   names: readonly string[],
@@ -170,13 +174,13 @@ async function expectOnly(
   played: ReturnType<typeof system>,
 ): Promise<void> {
   const time = () => statSync(parent, { bigint: true }).mtimeNs;
-  assert.deepEqual(readdirSync(parent), names);
+  assert.deepEqual(readdirSync(parent).sort(), names);
   const before = time();
   // First one more turn of the writing, then far beyond the limit.
   for (const ms of [20, 60_000]) {
     played.advance(ms);
     await delay(30);
-    assert.deepEqual(readdirSync(parent), names);
+    assert.deepEqual(readdirSync(parent).sort(), names);
     assert.equal(time(), before, 'nothing came and went either');
   }
 }
@@ -187,6 +191,33 @@ async function smallView() {
   const candidate = objects.commit({ 'a.txt': 'two\n' });
   return buildView({ objects, base, candidate, security });
 }
+
+test('what a client does with its folder for temporary files does not touch the view', async (t) => {
+  for (const played of [undefined, system({})]) {
+    const checkout = await openCheckout(await smallView(), ownFolder(t), played?.watch);
+    try {
+      const temporary = temporaryFolder(checkout.path);
+      writeFileSync(join(temporary, 'a'), 'one');
+      writeFileSync(join(temporary, 'a'), 'another');
+      renameSync(join(temporary, 'a'), join(temporary, 'b'));
+      await rm(temporary, { recursive: true });
+      mkdirSync(temporary);
+      played?.beside(checkout.path, 'rename', basename(temporary));
+      // Time for the real system to report it.
+      if (!played) await delay(500);
+      assert.equal(await checkout.intact(), true);
+      // A change in the view beside it still counts. The view is there to be read only.
+      const folder = join(checkout.path, 'candidate');
+      chmodSync(folder, 0o755);
+      writeFileSync(join(folder, 'added.txt'), 'from the client');
+      chmodSync(folder, 0o555);
+      assert.equal(await checkout.intact(), false);
+    } finally {
+      // An open watch would keep the process of a failed test alive.
+      await checkout.remove();
+    }
+  }
+});
 
 test('late reports of our own writing do not count, and the sign leaves nothing behind', async (t) => {
   const parent = ownFolder(t);
@@ -201,7 +232,7 @@ test('late reports of our own writing do not count, and the sign leaves nothing 
   const checkout = await openCheckout(await smallView(), parent, late.watch);
   assert.equal(await checkout.intact(), true);
   assert.equal(late.open(), late.watchers(), 'closing one watcher would start the others anew');
-  await expectOnly([basename(checkout.path)], parent, late);
+  await expectOnly(foldersOf(checkout.path), parent, late);
   // The system reports late that the sign is gone.
   late.beside(checkout.path, 'rename', sign);
   assert.equal(await checkout.intact(), true);
@@ -278,9 +309,12 @@ test('after the sign a move in the checkout, of the checkout or a failed watch c
     const quiet = system({});
     const checkout = await openCheckout(await smallView(), ownFolder(t), quiet.watch);
     assert.equal(await checkout.intact(), true);
+    // What the client does in its own folder beside it hides none of them.
+    quiet.beside(checkout.path, 'rename', basename(temporaryFolder(checkout.path)));
     if (change === 'inside') quiet.inside('candidate/a.txt');
     else if (change === 'ancestor') quiet.ancestor(checkout.path);
     else quiet.fail();
+    quiet.beside(checkout.path, 'rename', basename(temporaryFolder(checkout.path)));
     assert.equal(await checkout.intact(), false, change);
     await checkout.remove();
   }
@@ -308,7 +342,7 @@ test('a sign that the system missed is written again', async (t) => {
   const checkout = await openCheckout(await smallView(), parent, missing.watch);
   assert.ok(missing.writes() >= 4, `${missing.writes()} writes`);
   assert.equal(await checkout.intact(), true);
-  await expectOnly([basename(checkout.path)], parent, missing);
+  await expectOnly(foldersOf(checkout.path), parent, missing);
   await checkout.remove();
 });
 
@@ -542,7 +576,7 @@ test('Linux and Windows ask for no sign, and every event since the start counts'
     assert.equal(direct.clock(), 0, 'it did not wait');
     assert.equal(direct.open(), direct.watchers(), 'every watcher is still open');
     assert.equal(await checkout.intact(), true);
-    await expectOnly([basename(checkout.path)], parent, direct);
+    await expectOnly(foldersOf(checkout.path), parent, direct);
     direct.inside('candidate/a.txt');
     assert.equal(await checkout.intact(), false);
     await checkout.remove();

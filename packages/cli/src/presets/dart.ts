@@ -2,6 +2,7 @@
 // `dart test` and `flutter test` write JSON lines (`--file-reporter json:` / `--machine`), not
 // JUnit XML, without `junitreport`. Tested packages are named in `notRun` with the `junitreport`
 // setup line so mixed repositories stay configurable while standalone repositories stop with it.
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Dart or Flutter';
@@ -48,7 +49,8 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       const env = flutter
         ? ' --test-environment PUB_CACHE --test-environment FLUTTER_ROOT --test-environment DART_SDK'
         : ' --test-environment PUB_CACHE --test-environment DART_SDK';
-      const folderFlag = folder === '.' ? '' : ` --test-folder ${folder}`;
+      const word = shellWord(folder);
+      const folderFlag = folder === '.' ? '' : ` --test-folder ${word}`;
       const subfolderHint =
         folder === '.' ? ' For a subfolder add --test-folder with its name.' : '';
       const deviceNote = device.has(folder)
@@ -60,7 +62,9 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
         reason:
           `\`${runner}\` writes JSON lines (--file-reporter json:), not JUnit XML, without \`junitreport\`.${deviceNote} ` +
           'Activate `junitreport` (`dart pub global activate junitreport`), see docs/technologies/dart.md, and run ' +
-          `\`temrax init${folderFlag} --test-command 'dart run tool/test_junit.dart {reports}/junit.xml' --test-reports '{reports}/junit.xml'${env}\`.${subfolderHint}`,
+          (word === null
+            ? `the test command for ${folder} with --test-folder and --test-reports.`
+            : `\`temrax init${folderFlag} --test-command "dart run tool/test_junit.dart {reports}/junit.xml" --test-reports "{reports}/junit.xml"${env}\`.${subfolderHint}`),
       };
     });
 

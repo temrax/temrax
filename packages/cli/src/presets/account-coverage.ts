@@ -2032,6 +2032,85 @@ function readMochaConfigRules(
   return null;
 }
 
+function readTsConfigLayout(
+  targetDir: string,
+  ctx: AccountCoverageContext,
+): { readonly outDir: string; readonly rootDir: string | null } | null {
+  let current: string | null = targetDir === '.' ? 'tsconfig.json' : `${targetDir}/tsconfig.json`;
+  let outDir: string | null = null;
+  let rootDir: string | null = null;
+  const visited = new Set<string>();
+
+  for (let hop = 0; hop < 4 && current && !visited.has(current); hop += 1) {
+    visited.add(current);
+    if (!ctx.pathSet.has(current)) break;
+    const raw = ctx.read(current);
+    if (raw === null) break;
+    let obj: Record<string, unknown> | null = null;
+    try {
+      const parsed: unknown = JSON.parse(stripJsComments(raw).replace(/,\s*([}\]])/gu, '$1'));
+      obj = isRecord(parsed) ? parsed : null;
+    } catch {
+      break;
+    }
+    if (!obj) break;
+    const opts = isRecord(obj['compilerOptions']) ? obj['compilerOptions'] : null;
+    if (opts) {
+      if (outDir === null && typeof opts['outDir'] === 'string' && opts['outDir'].trim()) {
+        outDir = opts['outDir']
+          .trim()
+          .replaceAll('\\', '/')
+          .replace(/^\.\//u, '')
+          .replace(/\/+$/u, '');
+      }
+      if (rootDir === null && typeof opts['rootDir'] === 'string' && opts['rootDir'].trim()) {
+        rootDir = opts['rootDir']
+          .trim()
+          .replaceAll('\\', '/')
+          .replace(/^\.\//u, '')
+          .replace(/\/+$/u, '');
+      }
+    }
+    const ext = typeof obj['extends'] === 'string' ? obj['extends'].trim() : null;
+    if (!ext || !ext.startsWith('.')) break;
+    const dir = posix.dirname(current);
+    let next = posix.normalize(dir === '.' ? ext : `${dir}/${ext}`);
+    if (!next.endsWith('.json') && ctx.pathSet.has(`${next}.json`)) next = `${next}.json`;
+    current = next;
+  }
+
+  if (!outDir || outDir === '.' || outDir.startsWith('..') || outDir.startsWith('/')) return null;
+  return { outDir, rootDir };
+}
+
+function compiledTsOutputPaths(
+  targetDir: string,
+  relPath: string,
+  ctx: AccountCoverageContext,
+): string[] {
+  if (/\.d\.[cm]?ts$/u.test(relPath) || !/\.[cm]?tsx?$/u.test(relPath)) return [];
+  const layout = readTsConfigLayout(targetDir, ctx);
+  if (!layout) return [];
+  const compiledExt = relPath
+    .replace(/\.mts$/u, '.mjs')
+    .replace(/\.cts$/u, '.cjs')
+    .replace(/\.tsx?$/u, '.js');
+  const candidates: string[] = [];
+  if (layout.rootDir && layout.rootDir !== '.') {
+    if (compiledExt.startsWith(`${layout.rootDir}/`)) {
+      candidates.push(`${layout.outDir}/${compiledExt.slice(layout.rootDir.length + 1)}`);
+    }
+  } else if (layout.rootDir === '.') {
+    candidates.push(`${layout.outDir}/${compiledExt}`);
+  } else {
+    candidates.push(`${layout.outDir}/${compiledExt}`);
+    if (compiledExt.startsWith('src/')) {
+      candidates.push(`${layout.outDir}/${compiledExt.slice(4)}`);
+    }
+  }
+  return candidates;
+}
+
 function mochaCoversFile(
   args: readonly string[],
   targetDir: string,
@@ -2104,11 +2183,18 @@ function mochaCoversFile(
   const effectiveSpecs = specs.length > 0 ? specs : (config?.specs ?? []);
   const effectiveRecursive = recursive || (config?.recursive ?? false);
 
-  if (effectiveExcludes.length > 0 && excludeGlobListExcludesFile(effectiveExcludes, [relPath])) {
-    return false;
-  }
+  const candidates = [relPath, ...compiledTsOutputPaths(targetDir, relPath, ctx)];
+  const activeCandidates =
+    effectiveExcludes.length > 0
+      ? candidates.filter(
+          (candidate) => !excludeGlobListExcludesFile(effectiveExcludes, [candidate]),
+        )
+      : candidates;
+  if (activeCandidates.length === 0) return false;
   if (effectiveSpecs.length > 0) {
-    return effectiveSpecs.some((spec) => mochaSpecMatches(spec, relPath, effectiveRecursive));
+    return effectiveSpecs.some((spec) =>
+      activeCandidates.some((candidate) => mochaSpecMatches(spec, candidate, effectiveRecursive)),
+    );
   }
   return true;
 }
@@ -2250,7 +2336,10 @@ function singleJsRunnerCoversFile(
   if (resolved.runner === 'node') {
     const positionals = nodePositionalTestArgs(resolved.args);
     if (positionals.length > 0) {
-      return positionals.some((pat) => pathPatternMatches(pat, relPath));
+      const candidates = [relPath, ...compiledTsOutputPaths(targetDir, relPath, ctx)];
+      return positionals.some((pat) =>
+        candidates.some((candidate) => pathPatternMatches(pat, candidate)),
+      );
     }
     return true;
   }
