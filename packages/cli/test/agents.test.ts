@@ -418,7 +418,7 @@ test('the first word of a name that says something decides its place', () => {
   delete file.review.required;
   file.agents = [
     ...['note-taker', 'define-author', 'runner-x', 'architect', 'helper-review', 'advisor'],
-    ...['work-y', 'implementer-z'],
+    ...['work-y', 'implementer-z', 'coder', 'senior-architect', 'helper-architect'],
   ].map((agent) => ({
     ...{ agent, client: 'codex', profiles: ['openai-review'] },
   }));
@@ -426,6 +426,7 @@ test('the first word of a name that says something decides its place', () => {
     describe(file).matrix.map(({ agent }) => agent),
     [
       'architect',
+      'senior-architect',
       'define-author',
       'harness-architect',
       'qa-engineer',
@@ -434,11 +435,13 @@ test('the first word of a name that says something decides its place', () => {
       'advisor',
       'co-author',
       'helper-review',
+      'helper-architect',
       'runner-x',
       'second-review',
       'security',
       'image-checker',
       'note-taker',
+      'coder',
     ],
   );
   // One that plans tests stands with QA, whatever its name is.

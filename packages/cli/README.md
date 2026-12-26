@@ -665,7 +665,7 @@ Without an installed copy, write `npx temrax` for `temrax`.
    until a review is recorded. For the review the agent writes two files outside the checkout:
    a prompt that says what to review, and this author declaration:
 
-   ```json
+   ```
    {
      "candidate": "<head commit>",
      "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]

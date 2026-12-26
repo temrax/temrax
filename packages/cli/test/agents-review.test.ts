@@ -199,7 +199,8 @@ test('a whole matrix of reviewers for three vendors and one model chooses exactl
   const helpers = [[...neon, 'co-author'] as const, [...sol, 'writer'] as const];
   assert.equal(reviewersOf(project, [opus, ...helpers]), 'no_eligible_profile');
   assert.deepEqual(reviewersOf(project, [astra, neon]), [OPUS, FABLE]);
-  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-so']]), [OPUS, FABLE, NEON]);
+  for (const model of ['gpt-6.1-so', 'gpt-6.1-sol-mini'])
+    assert.deepEqual(reviewersOf(project, [['gpt', model]]), [OPUS, FABLE, NEON], model);
   assert.deepEqual(reviewersOf(project, [claude], 'gemini-4-neon'), [OPUS, ASTRA, CARBON]);
   assert.deepEqual(reviewersOf(project, [neon], 'claude-fable-5-2'), [ASTRA, OPUS, CARBON]);
   // A chosen list with nobody left does not fall back to the general one.

@@ -41,6 +41,15 @@ async function putBeside(t: TestContext, bytes: Uint8Array, other: (entry: strin
 
 const bytes = Buffer.from('toy report\n');
 
+test('the same bytes twice leave one entry and nothing else', async (t) => {
+  const root = temporaryFolder(t, 'evidence');
+  const store = localEvidenceStore(root);
+  const digests = [await store.put(bytes), await store.put(bytes)];
+  assert.deepEqual(digests, [sha256(bytes), sha256(bytes)]);
+  assert.deepEqual(readdirSync(root), [digests[0]!.slice(0, 2)]);
+  assert.deepEqual(readdirSync(join(root, digests[0]!.slice(0, 2))), [digests[0]]);
+});
+
 test('after a refused rename an entry with exactly these bytes is the answer', async (t) => {
   const put = await putBeside(t, bytes, (entry) => writeFileSync(entry, bytes));
   assert.equal(put.answer, put.digest);
