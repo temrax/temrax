@@ -400,8 +400,9 @@ test('setup adds the folders that plugins of a build leave', async (t) => {
     ['.kotlin/'],
   );
   commitAll(one.folder, {});
-  // Git shows nothing of an empty folder, and a verification lists it.
+  // With a file in it, since a folder without any is no entry in the first place.
   mkdirSync(join(one.folder, '.kotlin', 'sessions'), { recursive: true });
+  writeFileSync(join(one.folder, '.kotlin', 'sessions', 'one'), '');
   assert.deepEqual(await beside(one), []);
   // A build folder of Meson has the name that somebody gave it. A line for it holds in the root only.
   const meson = project(t, { ...go, 'sub/x.c': '' });
