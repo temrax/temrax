@@ -24,8 +24,10 @@ import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
 
+// Existing projects can define test targets here, but these folders do not start new projects.
+const testFolder = /(?:^|\/)(?:tests?|__tests__)\//u;
 const BAZEL_FILE = /(?:^|\/)BUILD(?:\.bazel)?$/u;
 const BAZEL_TEST = /^[ \t]*\w*test\s*\(/mu;
 const BAZEL_ADVICE =
@@ -176,7 +178,7 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
 
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
 export function findProjects(paths: readonly string[]): readonly FoundProject[] {
-  const own = paths.filter((path) => !passedOver.test(path));
+  const own = paths.filter((path) => !passedOver.test(path) && !testFolder.test(path));
   const found: FoundProject[] = presets.flatMap((preset) => {
     const markers = preset.markers.map(
       (marker) =>
