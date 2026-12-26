@@ -295,13 +295,13 @@ test('V1.114 Go: negated-tag embed fallback adds -tags, side e2e folders and bui
       folder: 'test/bench',
       file: 'test/bench/main_test.go',
       reason:
-        'is left out because the folder is named bench; to run it too, add `--test-command "go test -json ./test/bench/..." --test-format go-json --test-reports stdout`',
+        'is left out because the folder is named bench. To include it, keep all other project commands and use these Go options together `--test-command "go test -json ./test/bench/..." --test-format go-json --test-reports stdout --test-command "go test -json -count=1 -run=. -skip= -short=false -tags noweb ./client/... ./pkg/... ./server/..." --test-format go-json --test-reports stdout --test-environment GOPATH --test-environment GOMODCACHE --test-environment GOCACHE --test-environment GOPRIVATE --test-environment XDG_CACHE_HOME --test-environment APPDATA`',
     },
     {
       folder: 'test/e2e',
       file: 'test/e2e/compatibility/compat_test.go',
       reason:
-        'is left out because the folder is named e2e; to run it too, add `--test-command "go test -json ./test/e2e/..." --test-format go-json --test-reports stdout`',
+        'is left out because the folder is named e2e. To include it, keep all other project commands and use these Go options together `--test-command "go test -json ./test/e2e/..." --test-format go-json --test-reports stdout --test-command "go test -json -count=1 -run=. -skip= -short=false -tags noweb ./client/... ./pkg/... ./server/..." --test-format go-json --test-reports stdout --test-environment GOPATH --test-environment GOMODCACHE --test-environment GOCACHE --test-environment GOPRIVATE --test-environment XDG_CACHE_HOME --test-environment APPDATA`',
     },
   ]);
 
