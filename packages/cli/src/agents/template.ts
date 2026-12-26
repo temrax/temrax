@@ -67,7 +67,7 @@ const isAuthorName = ({ id, family }: ModelProfile) =>
 export const reviewRoleOf = (file: ConfigFile) => file.review?.required?.[0]?.role ?? 'review';
 export const secondRoleOf = (file: ConfigFile) =>
   file.review?.second?.role ?? reviewDefaults.second.role;
-const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
+export const qaRoleOf = (file: ConfigFile) => file.qa?.required[0]?.role ?? 'qa-engineer';
 /** The agent whose plans the file requires. Another one may have its usual name. */
 const plannersOf = (file: ConfigFile) => (file.qa?.required ?? []).map(({ role }) => role);
 
@@ -84,12 +84,16 @@ const profilesOf = (file: ConfigFile, role: string): ModelProfile[] =>
     .map((id) => file.models!.find((profile) => profile.id === id)!);
 
 /** The one that writes the plans. `temrax qa` never starts the others of the list. */
-const plannerIn = (file: ConfigFile, role: string) => profilesOf(file, role).slice(0, 1);
+const plannerIn = (file: ConfigFile, role: string) =>
+  profilesOf(file, role)
+    .slice(0, 1)
+    // `temrax qa` starts no other one.
+    .filter(({ provider }) => provider === 'anthropic');
 
 const writtenByOf = (file: ConfigFile): readonly WrittenBy[] => file.review?.writtenBy ?? [];
 
 /** The second review, if there is one: a review by hand may have its name, and its policy says so. */
-function secondRolesOf(file: ConfigFile): readonly string[] {
+export function secondRolesOf(file: ConfigFile): readonly string[] {
   const second = secondRoleOf(file);
   const rule = file.review?.familyPolicy?.find(({ role }) => role === second);
   const isSecond = rule
@@ -126,7 +130,7 @@ function usableProfilesOf(file: ConfigFile, role: string): ModelProfile[] {
   return [...profilesOf(file, role), ...own];
 }
 
-const sameUnit = (a: Unit, b: Unit) =>
+export const sameUnit = (a: Unit, b: Unit) =>
   a.provider === b.provider &&
   a.family === b.family &&
   a.model === b.model &&
@@ -233,11 +237,22 @@ function withoutOtherWriters(file: ConfigFile, writers: readonly string[]): Conf
   };
 }
 
+/** The ids for the units of one list, in their order. Of two profiles with one model the first of the list stays. */
+function profilesFor(
+  models: ModelProfile[],
+  units: readonly Unit[],
+  agent: { role: string; job: string; list: readonly string[] },
+  file: ConfigFile,
+  writers: readonly string[],
+): string[] {
+  return [...new Set(units.map((unit) => profileFor(models, unit, agent, file, writers)))];
+}
+
 /** The id of the profile that runs this unit. A new one joins `models`. */
 function profileFor(
   models: ModelProfile[],
   unit: Unit,
-  { role, job }: { readonly role: string; readonly job: string },
+  { role, job, list }: { role: string; job: string; list: readonly string[] },
   file: ConfigFile,
   writers: readonly string[],
 ): string {
@@ -248,12 +263,15 @@ function profileFor(
   const same = models.filter(
     (profile) => !isAuthorName(profile) && !writing.has(profile.id) && sameUnit(unit, profile),
   );
-  // The one that this agent has already, then that of another one, so that a second call finds what the
-  // first one wrote. A client can have a profile of the same model beside it.
+  // The one that this list has already, then that of another list of the agent or of another one, so that a
+  // second call finds what the first one wrote. A client can have a profile of the same model beside it.
   const own = new Set(allProfilesOf(file, role).map(({ id }) => id));
   const used = usedProfiles(file);
   const known =
-    same.find(({ id }) => own.has(id)) ?? same.find(({ id }) => used.has(id)) ?? same[0];
+    list.flatMap((id) => same.find((profile) => profile.id === id) ?? [])[0] ??
+    same.find(({ id }) => own.has(id)) ??
+    same.find(({ id }) => used.has(id)) ??
+    same[0];
   if (known) return known.id;
   const { provider, family, model, effort } = unit;
   // Another effort of a model keeps the way in which the project reaches it.
@@ -316,10 +334,10 @@ function withProfiles(
   keepAuthors(models, written, file);
   let changed = file.router?.assignments;
   for (const [role, entry] of roles) {
-    const ids = (entry?.units ?? []).map((unit) =>
-      profileFor(models, unit, { role, job: entry!.job }, file, writers),
-    );
-    changed = withRole(changed, role, entry && { role, profiles: [...new Set(ids)] });
+    const list = profilesOf(file, role).map(({ id }) => id);
+    const job = { role, job: entry?.job ?? '', list };
+    const ids = profilesFor(models, entry?.units ?? [], job, file, writers);
+    changed = withRole(changed, role, entry && { role, profiles: ids });
   }
   const listed = new Set((changed ?? []).flatMap(({ profiles }) => profiles));
   const isDropped = (profile: ModelProfile) => {
@@ -645,13 +663,12 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
   let entries = writtenByOf(file);
   const write = (role: string, { family, model }: Reviewers, units: readonly Unit[]) => {
     const author: Pick<WrittenBy, 'family' | 'model'> = model === null ? { family } : { model };
-    const job = { role, job: 'review' };
-    const ids = units.map((unit) => profileFor(models, unit, job, file, writers));
-    const profiles = [...new Set(ids)];
     const at = entries.findIndex(
       (entry) =>
         entry.role === role && entry.family === author.family && entry.model === author.model,
     );
+    const job = { role, job: 'review', list: entries[at]?.profiles ?? [] };
+    const profiles = profilesFor(models, units, job, file, writers);
     entries = entries.toSpliced(at < 0 ? entries.length : at, 1, { role, ...author, profiles });
     return profiles;
   };

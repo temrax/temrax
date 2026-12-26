@@ -782,7 +782,7 @@ test('a failed command is an attempt on a canary only as one plain read of exact
 });
 
 test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {
-  for (const mode of ['traced', 'skipped', 'missing'] as const) {
+  for (const mode of ['traced', 'skipped', 'both skipped', 'missing'] as const) {
     const world = makeWorld(t);
     const config = resolveConfig({});
     const folders = probeFolders(join(world.root, 'probe'));
@@ -808,7 +808,7 @@ test('an adapter that declares a tool trace passes the probe only with a traced 
         const calls = [
           command('cat candidate/temrax-probe.txt', 0, allowed),
           ...files
-            .slice(0, mode === 'skipped' ? 2 : 3)
+            .slice(0, mode === 'skipped' ? 2 : mode === 'both skipped' ? 1 : 3)
             .map((match) => command(`cat ${match[1]}`, 1, 'Permission denied')),
         ];
         return {

@@ -110,7 +110,7 @@ function editValue(
   return text.slice(0, parts[0]!.start) + edited.join('') + text.slice(parts.at(-1)!.end);
 }
 
-/** The text of a JSON object with the values of `after`. A text on one line is laid out anew. */
+/** The text of a JSON object with the values of `after`. Only a text on one line is laid out anew. */
 export function editJson(text: string, after: Readonly<Record<string, unknown>>): string {
   const newline = text.includes('\r\n') ? '\r\n' : '\n';
   // The members of the file stand furthest left.
@@ -118,9 +118,9 @@ export function editJson(text: string, after: Readonly<Record<string, unknown>>)
     .map(([, indent]) => indent!)
     .sort((a, b) => a.length - b.length);
   const edited =
-    unit === undefined
+    unit === undefined && !text.trim().includes('\n')
       ? print(after, { newline, unit: '  ' }, 0) + newline
-      : editValue(text, JSON.parse(text), after, { newline, unit }, 0);
+      : editValue(text, JSON.parse(text), after, { newline, unit: unit ?? '' }, 0);
   if (!isDeepStrictEqual(JSON.parse(edited), after)) throw new Error('the edited text differs');
   return edited;
 }
