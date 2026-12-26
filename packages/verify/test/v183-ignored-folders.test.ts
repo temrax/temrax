@@ -70,7 +70,37 @@ test('an untracked folder holding only ignored files (including nested) is clean
   assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
 });
 
-test('a folder without a file is no change, at any depth and beside ignored files; one file makes it one', async (t) => {
+test('truly empty folders (flat, nested, or sibling beside ignored files) are no change', async (t) => {
+  const world = await toyWorld(t, {
+    baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
+  });
+  const root = world.toy.repository;
+
+  // Flat truly empty folder.
+  mkdirSync(join(root, 'truly-empty'));
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  rmSync(join(root, 'truly-empty'), { recursive: true });
+
+  // Nested truly empty folder (`outer/inner/`).
+  mkdirSync(join(root, 'outer', 'inner'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  rmSync(join(root, 'outer'), { recursive: true });
+
+  // Sibling empty subfolder beside an ignored-only branch (`mix/has/a.pyc` + `mix/empty/`).
+  mkdirSync(join(root, 'mix', 'has'), { recursive: true });
+  writeFileSync(join(root, 'mix', 'has', 'a.pyc'), 'pyc');
+  mkdirSync(join(root, 'mix', 'empty'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+  // A file in the empty sibling is a change.
+  writeFileSync(join(root, 'mix', 'empty', 'file'), '');
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
+
+  // Removing the sibling lets the ignored-only branch pass cleanly.
+  rmSync(join(root, 'mix', 'empty'), { recursive: true });
+  assert.equal(reasonOf(await admitPlan(world.admission())), 'admitted');
+});
+
+test('one file in a folder without any makes it a change, at any depth and beside ignored files', async (t) => {
   const world = await toyWorld(t, {
     baseFiles: { '.gitignore': 'toy-build-output/\n*.pyc\n' },
   });
@@ -87,6 +117,7 @@ test('a folder without a file is no change, at any depth and beside ignored file
     ['flat', 'flat/'],
     ['toy/static', 'toy/static/'],
     ['outer/inner', 'outer/'],
+    ['mix/empty', 'mix/'],
     ['mix/a/b/c', 'mix/'],
   ] as const)
     for (const name of ['file', '.hidden', 'only.excl']) {
