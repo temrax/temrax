@@ -4,6 +4,7 @@ import {
   fstatSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readlinkSync,
@@ -15,6 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { join, delimiter, dirname, isAbsolute, posix, relative, resolve, sep } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -30,13 +32,7 @@ import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
 import { skillFiles } from './skills.ts';
 import { setupHint } from './setup-hint.ts';
-import {
-  GITIGNORE,
-  hasOnlyToolLines,
-  ignoreChange,
-  toolFolders,
-  toolNotes,
-} from './tool-folders.ts';
+import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import {
   applyLineEnding,
   detectProjectStyle,
@@ -493,13 +489,80 @@ export function setupFilesIn(
     CLAUDE_SETTINGS,
     ...skillsIn(host, root).files.flatMap(({ target }) => target ?? []),
     ...helpersOf(commands),
-    ...(hasOnlyToolLines(host, root, paths, textIn(root)) ? [GITIGNORE] : []),
+    ...(newToolLines(host, root, paths, textIn(root)) === 'none' ? [] : [GITIGNORE]),
   ];
   const isThere = (name: string) => lstatSync(join(root, name), { throwIfNoEntry: false });
   return [...new Set(names)].filter(
     // Settings that setup cannot read stay as somebody else has them.
     (name) => isThere(name) && (name !== CLAUDE_SETTINGS || prepareSettings(root) !== null),
   );
+}
+
+/**
+ * Those of `names` with a change that setup did not make. Setup itself says what it makes of the committed version,
+ * in a folder of its own, and only that or the committed version is none. The configuration is never among them: it is
+ * the file that the commands write and show.
+ */
+export function foreignChangesIn(
+  host: Host,
+  root: string,
+  files: Parameters<typeof detectProjectStyle>[2],
+  names: readonly string[],
+  commands: readonly TestCommandConfig[],
+): readonly string[] {
+  const { eol, licenceHeader } = detectProjectStyle(host, root, files);
+  const { agents, imports } = instructionsIn(host, root, installedClients(host));
+  const trial = mkdtempSync(join(tmpdir(), 'temrax-init-'));
+  const makes = new Map<string, () => PreparedChange | null>([
+    [agents, () => prepareProcedure(trial, agents, eol, licenceHeader)],
+    [CLAUDE_SETTINGS, () => prepareSettings(trial, eol)],
+    ...imports.map(
+      ({ name, text }) =>
+        [name, () => prepare(trial, name, text, true, eol, licenceHeader)] as const,
+    ),
+    ...[
+      ...skillsIn(host, root).files.map(({ target, text }) => ({ name: target, text })),
+      ...cmakeScripts(commands),
+      ...nextestProfiles(commands, []),
+    ].flatMap(({ name, text }) =>
+      name === null ? [] : [[name, () => prepare(trial, name, text, false, eol)] as const],
+    ),
+  ]);
+  /** What setup makes of a committed version, or `null` where it stops. */
+  const madeOf = (name: string, committed: string | null) => {
+    if (committed !== null) {
+      mkdirSync(dirname(join(trial, name)), { recursive: true });
+      writeFileSync(join(trial, name), committed);
+    }
+    try {
+      const change = makes.get(name)?.();
+      if (!change) return null;
+      return change.whole && change.write ? change.write : (change.previous ?? '') + change.write;
+    } catch (error) {
+      if (error instanceof CliRefusal) return null;
+      throw error;
+    }
+  };
+  const shown = (revision: string) => {
+    const text = runGit(host, root, ['show', revision]);
+    return text === null ? null : lines(text);
+  };
+  const isForeign = (name: string) => {
+    const [committed, staged] = [shown(`HEAD:./${name}`), shown(`:./${name}`)];
+    const text = textIn(root)(name);
+    // Git could not show the committed one, or a link stands in its place.
+    if (text === null || (committed === null && files.paths.includes(name))) return true;
+    const now = lines(text);
+    if (staged !== null && staged !== committed && staged !== now) return true;
+    if (name === GITIGNORE) return newToolLines(host, root, files.paths, textIn(root)) !== 'only';
+    const made = now === committed ? null : madeOf(name, committed);
+    return now !== committed && (made === null || now !== lines(made));
+  };
+  try {
+    return names.filter((name) => name !== 'temrax.config.json' && isForeign(name));
+  } finally {
+    rmSync(trial, { recursive: true, force: true });
+  }
 }
 
 function stackOf(root: string) {

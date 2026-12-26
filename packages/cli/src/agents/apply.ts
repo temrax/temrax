@@ -17,7 +17,7 @@ import type { ParsedOptions } from '../options.ts';
 import { CliRefusal, EXIT } from '../outcome.ts';
 import type { ExitCode } from '../outcome.ts';
 import { projectFiles } from '../commands/setup.ts';
-import { setupFilesIn } from '../init.ts';
+import { foreignChangesIn, setupFilesIn } from '../init.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
@@ -62,10 +62,10 @@ function setupFilesFor(
   root: string,
   git: string,
   host: Host,
-  paths: readonly string[],
+  files: Awaited<ReturnType<typeof projectFiles>>,
   commands: readonly TestCommandConfig[],
 ) {
-  const present = setupFilesIn(host, root, paths, commands);
+  const present = setupFilesIn(host, root, files.paths, commands);
   // Git stops at a path that it ignores and adds nothing then.
   const { stdout } = spawnSync(git, ['check-ignore', '-z', '--stdin'], {
     ...{ cwd: root, windowsHide: true, encoding: 'utf8' },
@@ -76,7 +76,10 @@ function setupFilesFor(
   const kept = present.filter((path) => !named.has(path));
   // No command holds a name that a shell or Git would read in another way.
   const unsafe = kept.filter((path) => shellWord(path) === null);
-  return { taken: kept.filter((path) => !unsafe.includes(path)), ignored, unsafe };
+  // What somebody else has changed since the setup is theirs to commit.
+  const safe = kept.filter((path) => !unsafe.includes(path));
+  const foreign = foreignChangesIn(host, root, files, safe, commands);
+  return { taken: safe.filter((path) => !foreign.includes(path)), ignored, unsafe, foreign };
 }
 
 export const invalid = (name: string, takes: string) =>
@@ -451,9 +454,10 @@ export async function changeAgents(
   const head = await resolveCommit({ repository: root, git }, 'HEAD');
   const isFirst = head === null || !(await isCommitted(root, head, git));
   const commands = plan.next.evidence?.stack?.commands ?? [];
-  const committed = isFirst ? (await projectFiles(host, root)).paths : [];
-  const setup = isFirst ? setupFilesFor(root, git, host, committed, commands) : null;
-  const { ignored: left = [], unsafe = [] } = setup ?? {};
+  const setup = isFirst
+    ? setupFilesFor(root, git, host, await projectFiles(host, root), commands)
+    : null;
+  const { ignored: left = [], unsafe = [], foreign = [] } = setup ?? {};
   const branch = await freeBranch(root, git);
 
   if (changes.length > 0) replaceFile(root, text, edited);
@@ -468,6 +472,14 @@ export async function changeAgents(
               {
                 check: false,
                 text: `Git ignores ${left.join(', ')}, so the commands below leave that out.`,
+              },
+            ]
+          : []),
+        ...(foreign.length > 0
+          ? [
+              {
+                check: true,
+                text: `A change that is not from temrax init is in ${foreign.join(', ')}, so the commands below leave that out. Look at it and commit it as well: the setup needs these files.`,
               },
             ]
           : []),

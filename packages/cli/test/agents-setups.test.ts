@@ -521,7 +521,7 @@ test('a first setup commits the profile that nextest needs', async (t) => {
       { stdio: 'pipe' },
     );
   mkdirSync(join(folder, '.config'));
-  writeFileSync(join(folder, '.config/nextest.toml'), '[profile.temrax]\n');
+  writeFileSync(join(folder, '.config/nextest.toml'), '[profile.ci.junit]\npath = "junit.xml"\n');
   const command = { name: 'rust', cwd: '.', tool: 'cargo', format: 'junit' };
   const commands = [
     { ...command, args: ['nextest', 'run', '--profile', 'temrax'], reports: [{ files: 'r.xml' }] },
