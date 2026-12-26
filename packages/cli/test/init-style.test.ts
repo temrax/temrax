@@ -342,12 +342,21 @@ test('init matches CRLF only when tracked root text files agree, preserves exist
 
 test('init matches tracked Prettier, Biome and EditorConfig indentation and stays quiet after reformatting', async (t) => {
   const prettierBin = createRequire(import.meta.url).resolve('prettier/bin/prettier.cjs');
-  const checkPrettier = (dir: string, files: readonly string[]) =>
-    execFileSync(process.execPath, [prettierBin, '--check', ...files], {
+  const checkPrettier = (dir: string, files: readonly string[]) => {
+    // `#674` adds `.gitignore` to every project; Prettier has no parser for `.gitignore`, so verify it directly.
+    const formattable = files.filter((file) => file !== '.gitignore');
+    if (files.includes('.gitignore')) {
+      assert.equal(
+        readFileSync(join(dir, '.gitignore'), 'utf8'),
+        '**/.claude/settings.local.json\n',
+      );
+    }
+    return execFileSync(process.execPath, [prettierBin, '--check', ...formattable], {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+  };
 
   // 1. Prettier tabWidth: 4 with both Vitest + Playwright (inline "environment": ["PLAYWRIGHT_BROWSERS_PATH"]).
   {
