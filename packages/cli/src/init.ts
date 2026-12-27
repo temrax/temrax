@@ -35,6 +35,7 @@ import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import {
   type ClientHost,
+  clientAdvice,
   deniedAccess,
   hasReadOnlyEmptyParent,
   macAdvice,
@@ -1450,9 +1451,13 @@ export function unwritten(
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   if (error instanceof CliRefusal || typeof code !== 'string') return error;
   if (host.platform === 'linux') {
-    if (deniedAccess(error))
-      return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
-    if (code === 'ENOENT' && root !== undefined && hasReadOnlyEmptyParent(root, name))
+    if (
+      (clientAdvice(host) !== null && deniedAccess(error)) ||
+      code === 'EROFS' ||
+      ((code === 'ENOENT' || deniedAccess(error)) &&
+        root !== undefined &&
+        hasReadOnlyEmptyParent(root, name))
+    )
       return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
   }
   return new CliRefusal(

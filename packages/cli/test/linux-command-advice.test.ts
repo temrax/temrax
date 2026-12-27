@@ -84,8 +84,8 @@ for (const code of ['EROFS', 'EACCES', 'EPERM']) {
           denyMkdir(t, (folder) => folder === tmp || folder.startsWith(tmp), code);
           const exit = await doctor([], { ...host, ...context });
           assert.equal(exit, EXIT.domainBlocked);
-          const payload = JSON.parse(lines.at(-1)!) as { steps?: readonly string[] };
-          const joined = (payload.steps ?? []).join('\n');
+          const payload = JSON.parse(lines.at(-1)!) as { operatorSteps?: readonly string[] };
+          const joined = (payload.operatorSteps ?? []).join('\n');
           assert.match(
             joined,
             context.environment['SANDBOX_RUNTIME'] ||
@@ -365,6 +365,16 @@ test('init explains Linux sandbox read-only empty .agents mount and /dev/null pl
   assert.match(markedErofs.message, /What setup wrote before it stays\./u);
   assert.match(markedErofs.message, advice);
   assert.doesNotMatch(markedErofs.message, /Nothing was changed/iu);
+
+  // Valid twin: ordinary EACCES on a read-only file on unmarked Linux keeps the standard init_unwritten message.
+  const eacces = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+  const ordinaryEacces = unwritten('AGENTS.md', eacces, linux(), repoDir);
+  assert.ok(ordinaryEacces instanceof Error);
+  assert.match(
+    ordinaryEacces.message,
+    /^Temrax could not write AGENTS\.md \(EACCES\)\. .* run temrax init again\.$/u,
+  );
+  assert.doesNotMatch(ordinaryEacces.message, /sandbox/iu);
 
   // Valid twin: ordinary ENOENT outside a read-only empty sandbox folder keeps standard message.
   const ordinaryEnoent = unwritten('missing/file.txt', enoent, linux(), repoDir);
