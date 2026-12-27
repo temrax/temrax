@@ -42,7 +42,12 @@ export type PytestEvidence =
       };
       readonly files: readonly PytestFileEvidence[];
     }
-  | { readonly outcome: 'refused'; readonly reason: PytestEvidenceRefusal };
+  | {
+      readonly outcome: 'refused';
+      readonly reason: PytestEvidenceRefusal;
+      /** First reported case name outside the listing (without memory addresses), on `foreign_case`. */
+      readonly firstForeign?: string;
+    };
 
 export interface PytestReport {
   readonly exact?: boolean;
@@ -92,7 +97,48 @@ export function membersCollide(members: readonly string[]): boolean {
   });
 }
 
+const ADDRESS_PLACEHOLDER = '\u0000';
+// Only complete repr forms can identify a process-local address. In particular,
+// a comparison sign or a colon in user-supplied text never opens an address span.
+const identifier = String.raw`[_\p{ID_Start}]\p{ID_Continue}*`;
+const qualifier = `(?:(?:${identifier}|<locals>)\\.)*`;
+const typeName = qualifier + identifier;
+const functionName = `${qualifier}(?:${identifier}|<lambda>)`;
+const className = qualifier + String.raw`[\p{Lu}\p{Lt}]\p{ID_Continue}*`;
+const address = / at 0x[0-9a-fA-F]{4,}/gu;
+const representation = new RegExp(
+  [
+    `<function ${functionName}${address.source}>`,
+    `<(?:async_)?generator object ${qualifier}(?:${identifier}|<genexpr>|<lambda>)${address.source}>`,
+    `<(?:${typeName} object|${className})${address.source}>`,
+    `<cell${address.source}: (?:empty|${typeName} object${address.source})>`,
+  ].join('|'),
+  'gu',
+);
+
+function replaceMemoryAddresses(text: string, replacement: string): string {
+  const bracket = text.indexOf('[');
+  if (bracket < 0 || !text.endsWith(']') || !text.includes(' at 0x', bracket)) return text;
+  const parameters = text.slice(bracket);
+  return (
+    text.slice(0, bracket) +
+    parameters.replace(representation, (repr) => repr.replace(address, replacement))
+  );
+}
+
+/** Removes per-process Python memory addresses from a pytest node ID or JUnit case name. */
+export function stripMemoryAddress(text: string): string {
+  return replaceMemoryAddresses(text, '');
+}
+
 const keyOf = (classname: string, name: string) => JSON.stringify([classname, name]);
+const matchKeyOf = (classname: string, name: string) =>
+  keyOf(classname, replaceMemoryAddresses(name, ADDRESS_PLACEHOLDER));
+
+const foreignNameOf = ({ classname, name }: JUnitCase) => {
+  const clean = stripMemoryAddress(name);
+  return classname ? `${classname} ${clean}` : clean;
+};
 
 /** Each listed ID must resolve to a distinct JUnit entry, even before an omission. */
 export function listedPairs(cases: readonly string[]) {
@@ -104,6 +150,35 @@ export function listedPairs(cases: readonly string[]) {
     listed.set(key, nodeId);
   }
   return listed;
+}
+
+/**
+ * Deterministic exact case IDs for a listing: address-free node IDs keep `caseIdentity('pytest', [nodeId])`,
+ * while address-bearing IDs drop their per-process hex addresses and disambiguate identical shapes by order.
+ */
+export function listedCaseIds(cases: readonly string[]): ReadonlyMap<string, string> | null {
+  if (listedPairs(cases) === null) return null;
+  const totals = new Map<string, number>();
+  const normalizedByNode = new Map<string, string>();
+  for (const nodeId of cases) {
+    const normalized = replaceMemoryAddresses(nodeId, ADDRESS_PLACEHOLDER);
+    normalizedByNode.set(nodeId, normalized);
+    totals.set(normalized, (totals.get(normalized) ?? 0) + 1);
+  }
+  const seen = new Map<string, number>();
+  const ids = new Map<string, string>();
+  for (const nodeId of cases) {
+    const normalized = normalizedByNode.get(nodeId)!;
+    const total = totals.get(normalized)!;
+    if (total === 1) {
+      ids.set(nodeId, caseIdentity('pytest', [normalized]));
+    } else {
+      const slot = (seen.get(normalized) ?? 0) + 1;
+      seen.set(normalized, slot);
+      ids.set(nodeId, caseIdentity('pytest', [normalized, String(slot)]));
+    }
+  }
+  return ids;
 }
 
 type Count = 'passed' | 'failed' | 'skipped';
@@ -139,8 +214,11 @@ function caseCount(entries: readonly JUnitCase[]): Count | PytestEvidenceRefusal
 }
 
 /**
- * pytest writes one suite holding every case, with its counts exactly: `tests` the written
- * entries, `failures`, `errors` and `skipped` the entries with each mark (pytest's own tally).
+ * pytest writes one suite holding every case, with its counts: `failures`, `errors` and `skipped`
+ * match the marked entries exactly, while `tests` is at least the written `<testcase>` count
+ * (pytest 9's built-in subtests plugin increments `tests` for passing `unittest.TestCase.subTest`
+ * calls without emitting extra `<testcase>` elements; missing or extra cases are still caught by
+ * exact matching against the listing).
  */
 function countsAgree(report: JUnitReport): boolean {
   if (report.suites !== 1 || report.cases.some((testcase) => testcase.suites.length !== 1))
@@ -150,15 +228,18 @@ function countsAgree(report: JUnitReport): boolean {
     report.cases.filter((testcase) => testcase.outcome === outcome).length;
   return (
     counts !== undefined &&
-    counts.tests === report.cases.length &&
+    counts.tests !== null &&
+    counts.tests >= report.cases.length &&
     counts.failures === marked('failed') &&
     counts.errors === marked('errored') &&
     counts.skipped === marked('skipped')
   );
 }
 
-function refused(reason: PytestEvidenceRefusal): PytestEvidence {
-  return { outcome: 'refused', reason };
+function refused(reason: PytestEvidenceRefusal, firstForeign?: string): PytestEvidence {
+  return firstForeign === undefined
+    ? { outcome: 'refused', reason }
+    : { outcome: 'refused', reason, firstForeign };
 }
 
 /** Reads the evidence of one finished pytest step against its listing. */
@@ -169,7 +250,7 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
   if (listing.outcome === 'refused') return refused('unreadable_listing');
   let report: JUnitReport;
   try {
-    report = readJUnit(input.report);
+    report = readJUnit(input.report, { allowExtraSuiteTests: true });
   } catch (error) {
     if (error instanceof JUnitRefusal) return refused('unreadable_report');
     throw error;
@@ -183,25 +264,59 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     testcase.file === member ||
     testcase.file === member.split('/').join(separator);
   // Each listed case's expected pair, and each member's file entry, must name one thing.
-  const listed = listedPairs(listing.cases);
-  if (!listed) return refused('ambiguous_case');
+  const exactIds = listedCaseIds(listing.cases);
+  if (exactIds === null) return refused('ambiguous_case');
+  const listedGroups = new Map<string, { readonly member: string; readonly nodeIds: string[] }>();
+  const matchKeyByNode = new Map<string, string>();
+  for (const nodeId of listing.cases) {
+    const { classname, name } = junitIdentity(nodeId);
+    const mKey = matchKeyOf(classname, name);
+    matchKeyByNode.set(nodeId, mKey);
+    const member = nodeId.slice(0, nodeId.indexOf('::'));
+    const group = listedGroups.get(mKey);
+    if (group === undefined) listedGroups.set(mKey, { member, nodeIds: [nodeId] });
+    else group.nodeIds.push(nodeId);
+  }
   const entries = new Map(
     input.members.map((member) => [keyOf('', junitIdentity(member).name), member] as const),
   );
-  const reported = new Map<string, JUnitCase[]>(listing.cases.map((nodeId) => [nodeId, []]));
+  // Within one match group, bucket reported elements by exact raw `testcase.name` so a failed call
+  // and failed teardown of one address-bearing case pair up without collapsing distinct cases.
+  const reported = new Map<
+    string,
+    Map<string, { readonly firstIndex: number; readonly cases: JUnitCase[] }>
+  >([...listedGroups.keys()].map((mKey) => [mKey, new Map()]));
   const entered = new Set<string>();
-  for (const testcase of report.cases) {
-    const key = keyOf(testcase.classname ?? '', testcase.name);
-    const nodeId = listed.get(key);
-    if (nodeId !== undefined) {
-      if (!fileAgrees(testcase, nodeId.slice(0, nodeId.indexOf('::'))))
-        return refused('foreign_case');
-      reported.get(nodeId)!.push(testcase);
+  const earliestForeign: { value: { readonly index: number; readonly name: string } | null } = {
+    value: null,
+  };
+  const recordForeign = (index: number, testcase: JUnitCase) => {
+    if (earliestForeign.value === null || index < earliestForeign.value.index)
+      earliestForeign.value = { index, name: foreignNameOf(testcase) };
+  };
+  for (let reportIndex = 0; reportIndex < report.cases.length; reportIndex += 1) {
+    const testcase = report.cases[reportIndex]!;
+    const mKey = matchKeyOf(testcase.classname ?? '', testcase.name);
+    const group = listedGroups.get(mKey);
+    if (group !== undefined) {
+      if (!fileAgrees(testcase, group.member)) {
+        recordForeign(reportIndex, testcase);
+        continue;
+      }
+      const byRaw = reported.get(mKey)!;
+      const bucket = byRaw.get(testcase.name);
+      if (bucket === undefined)
+        byRaw.set(testcase.name, { firstIndex: reportIndex, cases: [testcase] });
+      else bucket.cases.push(testcase);
       continue;
     }
     // Not a listed case: only pytest's entry for a member's file, once, may stand here.
-    const member = testcase.classname === '' ? entries.get(key) : undefined;
-    if (member === undefined || !fileAgrees(testcase, member)) return refused('foreign_case');
+    const rawKey = keyOf(testcase.classname ?? '', testcase.name);
+    const member = testcase.classname === '' ? entries.get(rawKey) : undefined;
+    if (member === undefined || !fileAgrees(testcase, member)) {
+      recordForeign(reportIndex, testcase);
+      continue;
+    }
     if (entered.has(member)) return refused('repeated_case');
     entered.add(member);
     if (testcase.outcome === 'errored') return refused('collection_error');
@@ -210,15 +325,41 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
       return refused('unreadable_report');
     if (listing.files.get(member)!.length > 0) return refused('inconsistent_report');
   }
+  const resolvedCounts = new Map<string, Count[]>();
+  let hasMissing = false;
+  for (const [mKey, group] of listedGroups) {
+    const byRaw = reported.get(mKey)!;
+    const counts: Count[] = [];
+    for (const bucket of byRaw.values()) {
+      const count = caseCount(bucket.cases);
+      if (count !== 'passed' && count !== 'failed' && count !== 'skipped') return refused(count);
+      counts.push(count);
+    }
+    if (counts.length > group.nodeIds.length) {
+      const extraBucket = [...byRaw.values()][group.nodeIds.length]!;
+      recordForeign(extraBucket.firstIndex, extraBucket.cases[0]!);
+      continue;
+    }
+    if (counts.length < group.nodeIds.length) {
+      hasMissing = true;
+      continue;
+    }
+    resolvedCounts.set(mKey, counts);
+  }
+  if (earliestForeign.value !== null) return refused('foreign_case', earliestForeign.value.name);
+  if (hasMissing) return refused('missing_case');
+  const cursors = new Map<string, number>();
   const files: PytestFileEvidence[] = [];
   for (const [path, nodeIds] of listing.files) {
     const detail: CaseDetail[] = [];
     const tally = { passed: 0, failed: 0, skipped: 0 };
     for (const nodeId of nodeIds) {
-      const count = caseCount(reported.get(nodeId)!);
-      if (count !== 'passed' && count !== 'failed' && count !== 'skipped') return refused(count);
+      const mKey = matchKeyByNode.get(nodeId)!;
+      const cursor = cursors.get(mKey) ?? 0;
+      cursors.set(mKey, cursor + 1);
+      const count = resolvedCounts.get(mKey)![cursor]!;
       tally[count] += 1;
-      if (input.exact) detail.push({ id: caseIdentity('pytest', [nodeId]), outcome: count });
+      if (input.exact) detail.push({ id: exactIds.get(nodeId)!, outcome: count });
     }
     files.push({ path, cases: nodeIds.length, ...tally, ...(input.exact ? { detail } : {}) });
   }

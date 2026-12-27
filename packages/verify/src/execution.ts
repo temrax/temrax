@@ -7,6 +7,7 @@
 // names: head, tree, no foreign file, the environment and the tools. A run never turns green without
 // usable results or cases, never retries a helper, supervisor or slot failure, and stops at red
 // evidence or at any end it cannot confirm.
+import { isUtf8 } from 'node:buffer';
 import {
   lstatSync,
   mkdirSync,
@@ -59,6 +60,7 @@ import {
   commitIndex,
   isTreeIntact,
   isWorkingTreeClean,
+  openedName,
   resolveCommit,
   trackedEntries,
   untrackedEntries,
@@ -82,10 +84,14 @@ import {
   type RunDispatch,
 } from './reuse.ts';
 
-/** How the core starts a step's `tool`: an absolute executable and its leading arguments. */
+/**
+ * How the core starts a step's `tool`: an absolute executable, its leading arguments, and any
+ * extra regular files whose bytes belong to the tool's identity (such as a Python `pyvenv.cfg`).
+ */
 export interface ToolCommand {
   readonly executable: string;
   readonly args: readonly string[];
+  readonly files?: readonly string[];
 }
 /** One admitted step with what the stack adapter's `steps` answer said about it. */
 export interface Obligation {
@@ -289,25 +295,76 @@ function fileDigest(path: string): string {
   return sha256(readFileSync(path));
 }
 
-function toolDigest(tool: ToolCommand): string {
+function executableDigest(path: string, allowSymlink: boolean): string {
+  const status = lstatSync(path);
+  if (status.isFile()) return sha256(readFileSync(path));
+  if (allowSymlink && status.isSymbolicLink()) {
+    const link = readlinkSync(path);
+    let real: string;
+    try {
+      real = realpathSync.native(path);
+    } catch {
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    }
+    if (!lstatSync(real).isFile())
+      throw new TypeError('A linked tool executable must resolve to a regular file');
+    return sha256(
+      canonicalJson({
+        kind: 'symlink',
+        link,
+        real,
+        target: sha256(readFileSync(real)),
+      }),
+    );
+  }
+  throw new TypeError(
+    allowSymlink
+      ? 'A tool executable must be a regular file or a symlink to one'
+      : 'A tool file must be a regular file',
+  );
+}
+
+function toolDigest(tool: ToolCommand, allowSymlink = false): string {
   if (!isAbsolute(tool.executable)) throw new TypeError('A tool executable must be absolute');
-  const files = tool.args.filter((arg) => isAbsolute(arg)).map((arg) => [arg, fileDigest(arg)]);
+  const seen = new Set<string>();
+  const argFiles = tool.args
+    .filter((arg) => isAbsolute(arg))
+    .map((arg) => {
+      seen.add(arg);
+      return [arg, fileDigest(arg)] as const;
+    });
+  const extraFiles = [...new Set(tool.files ?? [])].sort().flatMap((path) => {
+    if (!isAbsolute(path)) throw new TypeError('A tool file must be absolute');
+    const digest = fileDigest(path);
+    return seen.has(path) ? [] : ([[path, digest]] as const);
+  });
+  const files = [...argFiles, ...extraFiles];
   return sha256(
-    canonicalJson({ executable: fileDigest(tool.executable), args: [...tool.args], files }),
+    canonicalJson({
+      executable: executableDigest(tool.executable, allowSymlink),
+      args: [...tool.args],
+      files,
+    }),
   );
 }
 
 /**
  * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
- * every tool with the SHA-256 of its executable and of each absolute file among its arguments, read
- * now. The binding's `profile` must be this digest before every dispatch: a plan approved for one
- * profile never runs with another, and a tool file changed during the run stops it.
+ * every tool with the digest of its executable (regular file, or for Python a verified symlink
+ * with its link and resolved target bytes), of each absolute file among its arguments and of any
+ * bound auxiliary files, read now. The digest must match the binding both before and
+ * after every dispatch, including the final command.
  */
 export function environmentProfileDigest(
   environment: Readonly<Record<string, string>>,
   tools: ReadonlyMap<string, ToolCommand>,
 ): string {
-  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
+  const toolDigests = [...tools.keys()]
+    .sort()
+    .map((name) => [
+      name,
+      toolDigest(tools.get(name)!, name === 'python' || name.startsWith('python:')),
+    ]);
   return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
 }
 
@@ -364,36 +421,75 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
   return true;
 }
 
+/** Whether an entry is a `.gitignore` file by the name that any of our file systems opens as one. */
+const isIgnoreFile = (entry: string) => openedName(entry.split('/').at(-1)!) === '.gitignore';
+
 /**
- * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth, the name
- * compared without regard to case or Unicode form (a case-insensitive file system opens `.GITIGNORE`
- * as the folder's `.gitignore`). A folder too large to walk counts as holding one (fail closed).
+ * The folders of an untracked entry that hold a `.gitignore` file, each named without a look below it:
+ * the one that such a file lies in, or those in a folder. `null` for one in the root, and for a folder
+ * that is too large or cannot be read (fail closed).
  */
-function holdsIgnoreFile(checkout: string, entry: string): boolean {
-  const name = entry.replace(/\/$/u, '');
-  if (!entry.endsWith('/')) return folded(name.split('/').at(-1)!) === '.gitignore';
+function ignoringFolders(checkout: string, entry: string): string[] | null {
+  if (!entry.endsWith('/')) {
+    if (!isIgnoreFile(entry)) return [];
+    return entry.includes('/') ? [entry.slice(0, entry.lastIndexOf('/'))] : null;
+  }
+  const found: string[] = [];
   let budget = 100000;
-  const walk = (folder: string): boolean => {
-    let names: string[];
-    try {
-      names = readdirSync(folder);
-    } catch {
-      return true;
-    }
-    for (const child of names) {
-      if ((budget -= 1) < 0) return true;
-      if (folded(child) === '.gitignore') return true;
-      const path = join(folder, child);
-      try {
-        const status = lstatSync(path);
-        if (status.isDirectory() && walk(path)) return true;
-      } catch {
-        return true;
-      }
-    }
-    return false;
+  const walk = (folder: string) => {
+    const names = readdirSync(local(checkout, folder));
+    if ((budget -= names.length) < 0) throw new Error('The folder holds too much');
+    if (names.some(isIgnoreFile)) found.push(folder);
+    else
+      for (const name of names)
+        if (lstatSync(local(checkout, `${folder}/${name}`)).isDirectory())
+          walk(`${folder}/${name}`);
   };
-  return walk(local(checkout, name));
+  try {
+    walk(entry.replace(/\/$/u, ''));
+    return found;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The digest of an untracked ignore file, `null` for any other entry and for one that cannot be read. Git
+ * reads no rules through a link, so a link answers as one and never as the file it leads to.
+ */
+function ignoreFileDigest(checkout: string, entry: string): string | null {
+  if (entry.endsWith('/') || !isIgnoreFile(entry)) return null;
+  try {
+    const path = local(checkout, entry);
+    return lstatSync(path).isSymbolicLink() ? 'link' : sha256(readFileSync(path));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ignore files that stand in no commit and lie in the root or beside tracked files, where Git names
+ * them one by one, with their bytes, as one text to compare: without those in a folder that the commit
+ * ignores as a whole. A folder with one of its own counts as a change by itself (`contentsOf` in
+ * `git.ts`), so it is not read here. The planning compares once before the first and once after the last
+ * listing. When a listing takes the ignore file out of a folder of its own, or a second one undoes what
+ * the first did, the two texts are equal: what is left is the commit, at most with an empty folder and
+ * with what an ignore file that was there before hides, also when that came later.
+ */
+export async function hidingIgnoreFiles(checkout: GitRepository, commit: string): Promise<string> {
+  const index = commitIndex(checkout, commit);
+  try {
+    const found: [string, string | null][] = [];
+    for (const entry of await index.untrackedEntries()) {
+      if (entry.endsWith('/') || !isIgnoreFile(entry)) continue;
+      const folders = ignoringFolders(checkout.repository, entry);
+      if (folders === null || !(await index.ignoresFolders(folders)))
+        found.push([entry, ignoreFileDigest(checkout.repository, entry)]);
+    }
+    return canonicalJson(found);
+  } finally {
+    await index.close();
+  }
 }
 
 /**
@@ -402,6 +498,8 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
  * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
  * outputs and report: what a step writes as its result is not its input. A report taken over is put
  * back on disk from the store, so later steps find and bind what its original left there.
+ * An empty folder counts by its path, since a step can find it there, except one that only leads to the
+ * step's own outputs.
  * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
  * unbound). `entries` is the list of every untracked entry (`CommitIndex.untrackedEntries`) read
  * right before, with nothing written in between; the files themselves are read here.
@@ -448,9 +546,18 @@ function untrackedState(
         unbound = true;
       }
     } else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
-    else if (status.isDirectory())
-      for (const name of readdirSync(file).sort()) visit(path + '/' + name);
-    else items.push([path, 'special']);
+    else if (status.isDirectory()) {
+      const names = readdirSync(file, { encoding: 'buffer' });
+      if (names.length === 0 && !own.some((mine) => mine.startsWith(path + '/')))
+        items.push([path, 'empty folder']);
+      for (const name of names)
+        if (isUtf8(name)) visit(`${path}/${name.toString()}`);
+        else {
+          // Two such names can read the same, so nothing binds the file, only that there is one.
+          unbound = true;
+          items.push([path, 'a name that is no UTF-8']);
+        }
+    } else items.push([path, 'special']);
   };
   for (const entry of entries) visit(entry.replace(/\/$/u, ''));
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
@@ -466,6 +573,14 @@ function prepareOutputs(checkout: string, paths: readonly string[], report: stri
     const parts = report.split('/');
     if (parts.length > 1)
       mkdirSync(local(checkout, parts.slice(0, -1).join('/')), { recursive: true });
+  }
+}
+
+function isEmptyFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
   }
 }
 
@@ -501,10 +616,24 @@ function outputManifest(
       }
       files.push([path, (inside ? 'link:' : 'outside:') + target]);
     } else if (status.isFile()) files.push([path, sha256(readFileSync(local(checkout, path)))]);
-    else if (status.isDirectory())
-      for (const name of readdirSync(local(checkout, path)).sort()) walk(path + '/' + name);
+    else if (status.isDirectory()) {
+      const names = readdirSync(local(checkout, path), { encoding: 'buffer' });
+      if (names.length === 0) files.push([path, 'empty folder']);
+      for (const name of names)
+        if (isUtf8(name)) walk(`${path}/${name.toString()}`);
+        else files.push([path, 'outside:a name that is no UTF-8']);
+    }
   };
-  for (const output of outputs) walk(trimmed(output));
+  for (const output of outputs) {
+    let path = trimmed(output);
+    walk(path);
+    // The step may need the folder that an output it did not make would lie in, and `untrackedState`
+    // leaves that folder out.
+    while (path.includes('/') && !lstatSync(local(checkout, path), { throwIfNoEntry: false })) {
+      path = path.slice(0, path.lastIndexOf('/'));
+      if (isEmptyFolder(local(checkout, path))) files.push([path, 'empty folder']);
+    }
+  }
   files.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
   return canonicalJson({ outputs: [...outputs], files });
 }
@@ -675,6 +804,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     binding,
     journal: null,
     tracked: [],
+    linkTexts: '',
     policy: null,
     now,
     sequence: 0,
@@ -683,7 +813,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     reports: input.obligations.flatMap((entry) =>
       entry.report === null ? [] : [trimmed(entry.report.path)],
     ),
-    baseline: new Set(),
+    baseline: new Map(),
     locked: [],
     releases: [],
     stop: false,
@@ -703,6 +833,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     };
 
   context.tracked = await trackedEntries(checkout, binding.head);
+  context.linkTexts = canonicalJson(linkTexts(checkout.repository, context.tracked));
   // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
   if (casePlan === null && input.reuse !== undefined && records !== null) {
     if (!grantCovers(input.reuse.grant, records.basePlan)) context.reuseState = 'tier_unqualified';
@@ -759,6 +890,8 @@ interface RunContext {
   readonly binding: PlanBinding;
   journal: JournalWriter | null;
   tracked: readonly TrackedEntry[];
+  /** The tracked links that lay in the checkout as text at the start (`linkTexts`). */
+  linkTexts: string;
   policy: PolicyState | null;
   readonly now: () => Date;
   sequence: number;
@@ -767,8 +900,11 @@ interface RunContext {
   readonly written: Set<string>;
   /** The report paths of every obligation of the run. */
   readonly reports: readonly string[];
-  /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
-  baseline: ReadonlySet<string>;
+  /**
+   * Every untracked entry at the start, without ignore rules, wholly untracked folders as one, each with
+   * the digest of its bytes when it is an ignore file.
+   */
+  baseline: ReadonlyMap<string, string | null>;
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
@@ -787,22 +923,37 @@ interface RunContext {
  * `entries` keeps the check's own list of every untracked entry once it was read.
  */
 interface Moment {
-  readonly when: 'before' | 'after';
   readonly index: CommitIndex;
   entries: readonly string[] | null;
 }
 
 /** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
-function openMoment(context: RunContext, when: Moment['when']): Moment {
-  return { when, index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+function openMoment(context: RunContext): Moment {
+  return { index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+}
+
+/**
+ * The tracked links that lie in the checkout as a file with their text (`core.symlinks=false`). That
+ * is clean, but a step reads something else there than through the link. One that nobody can look at
+ * counts as well.
+ */
+function linkTexts(checkout: string, tracked: readonly TrackedEntry[]): readonly string[] {
+  const isText = (path: string) => {
+    try {
+      return lstatSync(local(checkout, path), { throwIfNoEntry: false })?.isFile() === true;
+    } catch {
+      return true;
+    }
+  };
+  return tracked.flatMap(({ mode, path }) => (mode === '120000' && isText(path) ? [path] : []));
 }
 
 /**
  * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
  * start the working tree must be exactly clean (as at admission); before and after each dispatch it
  * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
- * reports of obligations already dispatched. Before the start and before each dispatch the
- * environment and the tools, read again, must give the bound profile digest.
+ * reports of obligations already dispatched. At each of these checks, read the environment
+ * and the tools again to compare them with the bound profile digest.
  */
 async function boundState(
   context: RunContext,
@@ -810,25 +961,29 @@ async function boundState(
 ): Promise<'tree_changed' | 'profile_changed' | null> {
   const { input, binding } = context;
   const checkout = input.checkout;
-  const moment = at === 'start' ? at : at.when;
-  if (moment !== 'after') {
-    let profile: string;
-    try {
-      profile = environmentProfileDigest(input.environment, input.tools);
-    } catch {
+  try {
+    if (environmentProfileDigest(input.environment, input.tools) !== binding.profile)
       return 'profile_changed';
-    }
-    if (profile !== binding.profile) return 'profile_changed';
+  } catch {
+    return 'profile_changed';
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
     if (!(await isWorkingTreeClean(checkout, binding.head))) return 'tree_changed';
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
-    context.baseline = new Set(await untrackedEntries(checkout, binding.head));
+    context.baseline = new Map(
+      (await untrackedEntries(checkout, binding.head)).map((entry) => [
+        entry,
+        ignoreFileDigest(checkout.repository, entry),
+      ]),
+    );
     return null;
   }
   if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
+  // Both forms of a link are clean, but a later command would read something else than an earlier one.
+  if (canonicalJson(linkTexts(checkout.repository, context.tracked)) !== context.linkTexts)
+    return 'tree_changed';
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
@@ -839,13 +994,24 @@ async function boundState(
   // file is foreign wherever it lies, a declared output or report included, since its rules reach
   // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
   // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
-  // untracked entries it does not ignore): its own ignore file hides nothing more.
+  // untracked entries it does not ignore): its own ignore file hides nothing more. A folder that was
+  // there at the start was clean then, so one that is listed now has got something, an ignore file
+  // of its own included. An ignore file that was there and now says something else is a new one.
   const shown = new Set(await at.index.untrackedFiles(true));
   at.entries = await at.index.untrackedEntries();
-  for (const entry of at.entries) {
-    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
-    if (!entry.endsWith('/')) return 'tree_changed';
-    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+  const isForeign = (entry: string) =>
+    entry.endsWith('/')
+      ? shown.has(entry) || files.some((path) => path.startsWith(entry))
+      : context.baseline.get(entry) !== ignoreFileDigest(checkout.repository, entry);
+  // Without an ignore file that took something back in, a new file could be hidden as well.
+  const entries = new Set(at.entries);
+  const gone = [...context.baseline.keys()].filter(
+    (entry) => !entry.endsWith('/') && !entries.has(entry),
+  );
+  for (const entry of [...at.entries.filter(isForeign), ...gone]) {
+    // One in a folder that the commit ignores as a whole hides nothing more, as in `node_modules/`.
+    const folders = ignoringFolders(checkout.repository, entry);
+    if (folders === null || !(await at.index.ignoresFolders(folders))) return 'tree_changed';
   }
   return null;
 }
@@ -1068,7 +1234,7 @@ async function dispatchOnce(
   if (step.needs.window && context.hold?.window !== true)
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
-  const checkBefore = openMoment(context, 'before');
+  const checkBefore = openMoment(context);
   let entriesBefore: readonly string[];
   try {
     const before = await boundState(context, checkBefore);
@@ -1099,9 +1265,16 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest, series),
+      inputs: inputsDigest(
+        checkout,
+        binding.tree,
+        step,
+        context.tracked,
+        inputsBefore.digest,
+        series,
+      ),
       environment: sha256(canonicalJson(sortedEntries(environment))),
-      tool: toolDigest(tool),
+      tool: toolDigest(tool, step.command.tool === 'python'),
     },
     acquisition: hold.acquisition,
     startedAt: context.now().toISOString(),
@@ -1155,23 +1328,27 @@ async function dispatchOnce(
     context.locked.push(hold.acquisition);
     context.hold = null;
   }
-  const checkAfter = openMoment(context, 'after');
-  let tree: ExecutionRecordV2['tree'];
+  const checkAfter = openMoment(context);
+  let mismatch: Awaited<ReturnType<typeof boundState>>;
   let entriesAfter: readonly string[] | null;
   try {
-    tree = ended
-      ? (await boundState(context, checkAfter)) === null
-        ? 'intact'
-        : 'changed'
-      : 'unknown';
+    mismatch = ended ? await boundState(context, checkAfter) : null;
     // Nothing is written between the check's list of the untracked entries and the inputs below,
     // so the check's own list serves.
-    entriesAfter = ended
-      ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
-      : null;
+    entriesAfter =
+      ended && mismatch !== 'profile_changed'
+        ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
+        : null;
   } finally {
     await checkAfter.index.close();
   }
+  // The profile check precedes the tree check. An unexamined tree cannot support reuse.
+  const tree: ExecutionRecordV2['tree'] =
+    !ended || mismatch === 'profile_changed'
+      ? 'unknown'
+      : mismatch === 'tree_changed'
+        ? 'changed'
+        : 'intact';
   // The inputs right after the command, beside those right before it: an original whose inputs
   // moved while it ran is never taken over. The files are read once the moment's index is gone.
   const after =
@@ -1185,7 +1362,14 @@ async function dispatchOnce(
         ? null
         : {
             before: dispatch.effective.inputs,
-            after: inputsDigest(binding.tree, step, context.tracked, after.digest, series),
+            after: inputsDigest(
+              checkout,
+              binding.tree,
+              step,
+              context.tracked,
+              after.digest,
+              series,
+            ),
           },
     kind: 'verify-execution',
     dispatch: dispatchDigest,
@@ -1307,9 +1491,7 @@ async function dispatchOnce(
   });
   const done = attemptOf(recordDigestValue);
   ran(passed && tree === 'intact');
-  // A command that changed the bound tree leaves nothing to trust after it.
-  if (tree !== 'intact')
-    return { kind: 'blocked', attempt: done, reason: 'tree_changed', stop: true };
+  if (mismatch !== null) return { kind: 'blocked', attempt: done, reason: mismatch, stop: true };
   if (refusal && exit === 0) return { kind: 'blocked', attempt: done, reason: refusal, stop: true };
   if (passed) return { kind: 'passed', attempt: done, cases, evidence };
   // Red evidence: the command failed or its report names failed cases.
@@ -1322,13 +1504,14 @@ async function dispatchOnce(
  * The digest of a step's effective inputs (REQ-VERIFY-007): the bound tree's object ID (a step may
  * read any tracked file, shared configuration, lock files and the runner's configuration included,
  * whatever its declared scope, so the scope never narrows what is bound), the step's input scope with
- * every tracked file and link within it by path, mode and object, and the state of every untracked
- * file (`untrackedState`). The run starts only on a
- * clean checkout, so every untracked file a step can read was written during the run (by an earlier
- * step) or is ignored; both are in the untracked state. The environment and the tool are bound by
- * their own digests.
+ * every tracked file and link within it by path, mode and object, every tracked link that lies in the
+ * checkout as a file with its text, and the state of every untracked file (`untrackedState`). The run
+ * starts only on a clean checkout, so every untracked file a step can read was written during the run
+ * (by an earlier step) or is ignored; both are in the untracked state. The environment and the tool are
+ * bound by their own digests.
  */
 function inputsDigest(
+  checkout: string,
   tree: string,
   step: StepBody,
   tracked: readonly TrackedEntry[],
@@ -1338,7 +1521,10 @@ function inputsDigest(
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && scopeCovers(step.inputs, entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  const text = canonicalJson({ tree, inputs: step.inputs, entries, ignored });
+  // Only such links are named, so every other digest is what it was.
+  const texts = linkTexts(checkout, tracked);
+  const laid = texts.length === 0 ? {} : { texts };
+  const text = canonicalJson({ tree, inputs: step.inputs, entries, ignored, ...laid });
   // Older runs did not withhold the pair for an unbound intermediate link.
   return sha256(series ? 'command-series-v1\n' + text : text);
 }
@@ -1363,7 +1549,7 @@ async function reuseOriginal(
   if (step.resources.length > 0) return fresh('inputs_changed');
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   if (!args || (external && !safe())) return fresh('outputs_changed');
-  const check = openMoment(context, 'before');
+  const check = openMoment(context);
   let index: Awaited<ReturnType<typeof indexJournals>>;
   let entries: readonly string[];
   try {
@@ -1401,6 +1587,7 @@ async function reuseOriginal(
       },
       effective: {
         inputs: inputsDigest(
+          input.checkout.repository,
           binding.tree,
           step,
           context.tracked,
@@ -1408,7 +1595,7 @@ async function reuseOriginal(
           commandSeries(input),
         ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
-        tool: toolDigest(tool),
+        tool: toolDigest(tool, step.command.tool === 'python'),
       },
       host: input.host.host,
       platform: input.host.platform,
@@ -1614,13 +1801,21 @@ export async function currentReceipts(
     const paths = external ? [] : [...step.outputs, ...(report ? [report.path] : [])].map(trimmed);
     if (paths.some((path) => !pathIsSafe(checkout.repository, tracked, path))) return false;
     const { effective } = original.dispatch;
-    if (effective.tool !== toolDigest(tool) || effective.environment !== environment) return false;
+    if (
+      effective.tool !== toolDigest(tool, step.command.tool === 'python') ||
+      effective.environment !== environment
+    )
+      return false;
     if (series) commands.push(original);
     else {
       const state = untrackedState(checkout, paths, entries);
       if (
         state.unbound ||
-        !leftInputs(index, original, inputsDigest(binding.tree, step, tracked, state.digest))
+        !leftInputs(
+          index,
+          original,
+          inputsDigest(checkout.repository, binding.tree, step, tracked, state.digest),
+        )
       )
         return false;
     }
@@ -1639,7 +1834,7 @@ export async function currentReceipts(
     return continuousInputs(
       index,
       commands,
-      inputsDigest(binding.tree, steps[0]!, tracked, state.digest, true),
+      inputsDigest(checkout.repository, binding.tree, steps[0]!, tracked, state.digest, true),
     );
   }
   return true;

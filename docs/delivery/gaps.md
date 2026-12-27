@@ -26,13 +26,10 @@ Read these limits alongside the [guarantees](guarantees.md). The
   requires that check, so it does not support project test commands yet.
 - **Output of a red test command.** The answer names the failed cases and the file with what the
   command printed. It does not show the text itself, and Temrax never deletes that file.
-- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
-  automatic preset setup for Jest, Yarn and Bun is still pending. See the
-  [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
-  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
-  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
-  checks, but no Yarn or Bun project is qualified yet.
+- **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
+  Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
+  and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)
+  for other limits, including Bun settings that override the report path.
 
 ## Qualification
 
@@ -204,7 +201,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
 - **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
   end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
   73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
-  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  trees instead of rescanning all paths per project, lists all refusals largest-first, and
   follows or reports tracked `.claude/skills` links.
 - **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
   full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
@@ -214,7 +211,7 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
   checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
   `lfs.repositoryformatversion` into `.git/config`.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+- **More than 64 test commands and very long histories:** Automatic setup stops above 64 test
   commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
   in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
   windowed history collection lands.

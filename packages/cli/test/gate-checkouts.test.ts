@@ -162,17 +162,31 @@ test('a link of a checkout name is removed as a link: what it points to stays wh
   assert.deepEqual(readdirSync(elsewhere), ['.git', 'kept.txt']);
 });
 
+async function holdFolderOpen(cwd: string) {
+  const child = spawn(
+    process.execPath,
+    ['-e', 'process.stdout.write("ready\\n"); setInterval(() => {}, 60_000);'],
+    { cwd, stdio: ['ignore', 'pipe', 'ignore'] },
+  );
+  await new Promise<void>((resolve, reject) => {
+    let seen = '';
+    child.stdout.on('data', (chunk) => {
+      seen += String(chunk);
+      if (seen.includes('ready')) resolve();
+    });
+    child.once('error', reject);
+    child.once('exit', (code) => reject(new Error(`holder exited early (${String(code)})`)));
+  });
+  return child;
+}
+
 test('a checkout that a program holds open at the first try is gone after the second', async (t) => {
   const parent = parentOf(t);
   const folder = checkout(parent, 'merge-held01', MINUTE, JSON.stringify(ENDED));
   mkdirSync(join(folder, 'src'));
   writeFileSync(join(folder, 'src', 'a.txt'), 'a\n');
   // A program of this test stands inside, as a test does that outlived its gate.
-  const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-    cwd: join(folder, 'src'),
-    stdio: 'ignore',
-  });
-  await once(inside, 'spawn');
+  const inside = await holdFolderOpen(join(folder, 'src'));
   try {
     removeDeadCheckouts(parent, probe, NOW);
   } finally {
@@ -202,11 +216,7 @@ test('G6: an interrupted partial removal without a maker note preserves age so t
     utimesSync(folder, old, old);
     const before = statSync(folder);
 
-    const inside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
-      cwd: join(folder, 'src'),
-      stdio: 'ignore',
-    });
-    await once(inside, 'spawn');
+    const inside = await holdFolderOpen(join(folder, 'src'));
     try {
       removeDeadCheckouts(parent, null, now);
     } finally {
@@ -254,6 +264,60 @@ test('G6: an interrupted partial removal without a maker note preserves age so t
 
   // Calling again immediately (same timestamp `now`, no maker note) must finish removal instead of
   // waiting another full day due to a renewed folder mtime.
+  removeDeadCheckouts(parent, null, now);
+  assert.deepEqual(readdirSync(parent), []);
+});
+
+test('a checkout whose root folder itself stays held open keeps its .git pointer and age for the next call', async (t) => {
+  const parent = parentOf(t);
+  const now = Date.now();
+  const folder = join(parent, 'merge-held03');
+  const pointerText = 'gitdir: /invented/repository/worktrees/merge-held03\n';
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, '.git'), pointerText);
+  const sibling = join(folder, 'a.txt');
+  writeFileSync(sibling, 'removed before root rmdir fails\n');
+  const old = new Date(Math.floor((now - DEAD_AFTER_MS - MINUTE) / 1000) * 1000);
+  utimesSync(folder, old, old);
+  const before = statSync(folder);
+
+  if (process.platform === 'win32') {
+    const inside = await holdFolderOpen(folder);
+    try {
+      removeDeadCheckouts(parent, null, now);
+    } finally {
+      inside.kill();
+      await once(inside, 'exit');
+    }
+  } else {
+    if (process.getuid?.() === 0) {
+      return t.skip('root can remove directories inside read-only parents');
+    }
+    t.after(() => {
+      try {
+        chmodSync(parent, 0o755);
+      } catch {
+        // Already removed.
+      }
+    });
+    chmodSync(parent, 0o555);
+    try {
+      removeDeadCheckouts(parent, null, now);
+    } finally {
+      chmodSync(parent, 0o755);
+    }
+  }
+
+  const after = statSync(folder);
+  assert.equal(existsSync(sibling), false, 'sibling file was removed');
+  assert.equal(
+    readFileSync(join(folder, '.git'), 'utf8'),
+    pointerText,
+    '.git pointer stayed intact so the next call still recognizes the checkout',
+  );
+  assert.equal(after.mtimeMs, before.mtimeMs, 'folder mtime restored to original');
+  assert.equal(after.atimeMs, before.atimeMs, 'folder atime restored to original');
+
   removeDeadCheckouts(parent, null, now);
   assert.deepEqual(readdirSync(parent), []);
 });

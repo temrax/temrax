@@ -155,6 +155,12 @@ export const previousProcedures = [
 // shorter ones.
 export const procedure = [
   [
+    `For Python, activate a trusted external \`venv --copies\` with pytest.
+Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
+    `For Python, activate a trusted external \`python3 -m venv\` with pytest.
+\`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
+  ],
+  [
     'In a team, start with the authorized contract.\n',
     `In a team, start with the authorized contract.
 Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.

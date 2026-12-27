@@ -269,22 +269,26 @@ export interface Applied {
   /** The main branch, or `null` when Git has no record of it. */
   readonly main: string | null;
   readonly inEffect: boolean;
-  /** The name of a new branch that is still free. */
-  readonly branch: string;
-  /** Whether the main branch asks for a review of a change of this file. */
-  readonly isReviewed: boolean;
-  /** The files of `temrax init` to commit with it, or `null` when the file is committed already. */
-  readonly setupFiles: readonly string[] | null;
+  readonly next:
+    | { readonly kind: 'setup'; readonly files: readonly string[] }
+    | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
+    | {
+        readonly kind: 'pr';
+        readonly branch: string;
+        readonly isReviewed: boolean;
+        readonly needsQa: boolean;
+      };
 }
 
 // The commands work in PowerShell, cmd and a POSIX shell alike. A commit names its files, so what somebody
 // has staged beside them stays out.
-const delivery = (branch: string) => [
+const delivery = (branch: string, needsQa: boolean) => [
   `git switch -c ${branch}`,
   'git add temrax.config.json',
   'git commit -m "Set who reviews changes" temrax.config.json',
   `git push -u origin ${branch}`,
   'gh pr create --fill',
+  ...(needsQa ? ['temrax qa'] : []),
   'temrax deliver',
 ];
 
@@ -294,20 +298,29 @@ const setup = (files: readonly string[]) => {
   return [`git add ${words}`, `git commit -m "Set up Temrax" ${words}`, 'git push'];
 };
 
-function deliveryLines({ main, inEffect, branch, isReviewed, setupFiles }: Applied): string[] {
+function deliveryLines({ main, inEffect, next }: Applied): string[] {
   const place = main ?? 'the main branch';
   if (inEffect) return [`It is in effect on ${place}, as last fetched.`];
+  if (next.kind === 'wait') {
+    if (next.reason === 'missing')
+      return [`Bring the setup commit with temrax.config.json to ${place} first.`];
+    if (next.reason === 'refused')
+      return [`Correct the invalid temrax.config.json on ${place} first.`];
+    return ["Git cannot identify origin's main branch, so fetch the default branch first."];
+  }
   // Without the file there is nothing to bring, and a commit without names would take what is staged.
-  if (setupFiles && !setupFiles.includes('temrax.config.json'))
+  if (next.kind === 'setup' && !next.files.includes('temrax.config.json'))
     return [
       `Not in effect yet. Git ignores temrax.config.json, so it cannot come to ${place}. Take it out of the ignored files and run this command again.`,
     ];
   return [
-    setupFiles
+    next.kind === 'setup'
       ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
       : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
-    ...(setupFiles ? setup(setupFiles) : delivery(branch)).map((line) => `  ${line}`),
-    ...(isReviewed && !setupFiles
+    ...(next.kind === 'setup' ? setup(next.files) : delivery(next.branch, next.needsQa)).map(
+      (line) => `  ${line}`,
+    ),
+    ...(next.kind === 'pr' && next.isReviewed
       ? [
           `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,
         ]

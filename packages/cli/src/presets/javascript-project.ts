@@ -73,7 +73,7 @@ export const OWN_LAUNCHER_REFUSAL =
   '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one). ' +
   SCRIPT_REPORT_HINT;
 
-export const MAX_COMMANDS = 32;
+export { MAXIMUM_COMMANDS as MAX_COMMANDS } from '../commands/limits.ts';
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
   jest: 'Name its test command, for example --test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
   vitest:
@@ -163,7 +163,10 @@ export const UNSUPPORTED_RUNNERS = [
 export function readManifest(read: PresetProject['read'], path: string): Manifest | null {
   try {
     const text = read(path);
-    const parsed: unknown = text === null ? null : JSON.parse(text);
+    if (text === null) return null;
+    const parsed: unknown = JSON.parse(
+      posix.basename(path) === 'package.json' ? text.replace(/^\uFEFF/u, '') : text,
+    );
     return isRecord(parsed) ? parsed : null;
   } catch {
     return null;
@@ -2082,13 +2085,15 @@ const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
 };
 
 export function folderExample(runner: TestRunner | 'deno' | 'generic', dir: string): string {
+  const together =
+    'a command, report, format and folder for every suite in one setup ("." for the root). Naming only this folder can replace the root tests.';
   const word = shellWord(dir);
-  if (word === null) return `the command and reports for ${dir} and its path with --test-folder`;
+  if (word === null) return `${together} Give the path to ${dir} with --test-folder`;
   const options =
     runner === 'generic'
       ? '--test-command "<command>" --test-reports "<path>"'
       : RUNNER_FLAG_EXAMPLES[runner];
-  return `${options} --test-folder ${word}`;
+  return `${together} An example for this folder is ${options} --test-folder ${word}`;
 }
 
 function hasNonEmptyRecord(value: unknown): boolean {
@@ -2330,7 +2335,7 @@ export function inspectNestedProjects(
         !candidate.hasRealTestScript && !candidate.hasConfig
           ? `is a separate JavaScript folder outside workspaces with no test script; to include it, pass ${add}`
           : `is a separate JavaScript project outside workspaces; to include it, pass ${add}`;
-      const refusal = `Found a nested JavaScript project with tests in "${dir}" outside workspaces. Name its test command, for example ${add}.`;
+      const refusal = `Found a nested JavaScript project with tests in "${dir}" outside workspaces. Pass ${add}.`;
       nested.push({
         folder: dir,
         file: candidate.file,
@@ -2355,7 +2360,7 @@ export function inspectNestedProjects(
         hasConfig: true,
         runner: 'deno',
         reason: `uses Deno outside workspaces (no preset yet); to include it, pass ${add}`,
-        refusal: `Found Deno configuration (${candidate.file}). Temrax has no preset for Deno yet. Name its test command, for example ${add}.`,
+        refusal: `Found Deno configuration (${candidate.file}). Temrax has no preset for Deno yet. Pass ${add}.`,
       });
       nestedDirs.add(dir);
     } else {
@@ -2368,7 +2373,7 @@ export function inspectNestedProjects(
         hasConfig: false,
         runner: 'generic',
         reason: 'is unreadable and could not be checked for tests',
-        refusal: `Its ${dir}/package.json is unreadable. Name its test command, for example ${folderExample('generic', dir)}.`,
+        refusal: `Its ${dir}/package.json is unreadable. Pass ${folderExample('generic', dir)}.`,
       });
       nestedDirs.add(dir);
     }

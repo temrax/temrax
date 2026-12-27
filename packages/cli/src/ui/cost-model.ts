@@ -209,12 +209,19 @@ export interface Evidence {
 
 export interface CostModel {
   readonly outcomes: readonly Outcome[];
-  /** Changes that landed before the first one with any record. The outcomes leave them out. */
+  /** Changes without a record before setup or, if unknown, before the first recorded landing. */
   readonly earlier: number;
+  /** Without either date the excluded changes may have landed after setup. */
+  readonly startKnown: boolean;
   /** Pull requests the gate let through that the local copy of the main line does not hold. */
   readonly unfetched: number;
-  /** Usage that belongs to no outcome, by UTC day, so a period can take its share. */
-  readonly unbound: readonly { readonly day: string | null; readonly cost: Amount }[];
+  /** A rolling period can split a UTC day, so only simultaneous calls share an amount. */
+  readonly unbound: readonly {
+    readonly at: string | null;
+    readonly day: string | null;
+    readonly cost: Amount;
+    readonly unpricedModels: readonly string[];
+  }[];
   /** Set where this call left out sessions that ended before the project got Temrax. */
   readonly setup: SetupDay | null;
   /**
@@ -291,6 +298,22 @@ interface Usage {
 
 const keyOf = ({ model, effort }: Setup) => JSON.stringify([model, effort]);
 const amountOfAll = (usages: readonly Usage[]) => amountOf(usages.map((usage) => usage.valuation));
+
+function unboundCosts(usages: readonly Usage[]): CostModel['unbound'] {
+  const calls = Map.groupBy(usages, ({ event }) => event.occurredAt);
+  return [...calls].map(([at, group]) => {
+    const models = new Set<string>();
+    for (const { valuation, setup } of group)
+      if (valuation.status === 'gap' && valuation.reason === 'model_not_in_catalog')
+        models.add(setup.model);
+    return {
+      at,
+      day: at?.slice(0, 10) ?? null,
+      cost: amountOfAll(group),
+      unpricedModels: [...models],
+    };
+  });
+}
 
 function tokensOf(usages: readonly Usage[]): Tokens {
   const counts = usages.map(({ event }) => event.payload.tokens);
@@ -832,6 +855,7 @@ export function costModel(
   plans: ReadonlySet<string> = new Set(),
 ): CostModel {
   const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
+  const cutoff = view.leftOut ? view.setup : undefined;
   const bound = new Map<string, Usage[]>();
   const unbound: Usage[] = [];
   const stored = view.runs?.events ?? [];
@@ -974,12 +998,12 @@ export function costModel(
         implementer !== null &&
         work.every((entry) => entry.cost !== null),
       begunBefore:
-        view.setup !== undefined &&
+        cutoff !== undefined &&
         firstMoment(usages.map((usage) => Date.parse(usage.event.occurredAt ?? ''))) <
-          Date.parse(view.setup.setUpAt) - DAY_MS &&
+          Date.parse(cutoff.setUpAt) - DAY_MS &&
         !(
           Date.parse(latest(landed.map((merge) => merge.mergedAt)) ?? '') <
-          Date.parse(view.setup.setUpAt)
+          Date.parse(cutoff.setUpAt)
         ),
       headless: landed.some((merge) => view.headless.has(merge.pullRequest)),
       missing: Object.fromEntries(missing),
@@ -1008,18 +1032,20 @@ export function costModel(
       verification.length + reviews.length + gate.length > 0,
   );
   const recordedSet = new Set(recorded);
-  const first = firstMoment(recorded.map((item) => Date.parse(item.landedAt ?? '')));
+  const first = view.setup
+    ? Date.parse(view.setup.setUpAt)
+    : firstMoment(recorded.map((item) => Date.parse(item.landedAt ?? '')));
   const counted = outcomes.filter(
     (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
   const begun = firstMoment(unbound.map(({ event }) => Date.parse(event.occurredAt ?? '')));
-  const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
   return {
     outcomes: counted,
     earlier: outcomes.length - counted.length,
+    startKnown: Number.isFinite(first),
     unfetched: view.unfetched,
-    unbound: [...days].map(([day, usages]) => ({ day, cost: amountOfAll(usages) })),
-    setup: view.setup ?? null,
+    unbound: unboundCosts(unbound),
+    setup: cutoff ?? null,
     unnamed: view.unnamed.some((at) => Date.parse(at) >= begun),
     current: currentOf(view, duties),
     matrix: [...CLIENT_ROLES.map((role) => ({ role, name: null })), ...duties.keys],

@@ -475,6 +475,7 @@ test('V1.154 (b): rate limit during post-write confirmation stops after 1 read w
         assert.equal(error.code, 'vcs_unavailable');
         assertRateMessage(error.message, /from 13:00 UTC/u);
         assert.match(error.message, /confirmation/u);
+        assert.match(error.message, /branch update may already have landed/u);
         assert.match(error.message, /inspect the pull request/u);
         return true;
       },

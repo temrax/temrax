@@ -122,13 +122,26 @@ export function removeDeadCheckouts(parent: string, probe: Makers, now: number =
           rmdirSync(folder);
         }
       } else if (entry.isDirectory() && isCheckout(folder)) {
-        // A program that still stands inside can hold a part back. The pointer stays until
-        // everything else is gone, so what is left is still known as a checkout the next time.
+        // A program that still stands inside can hold a part or the folder itself back. The pointer
+        // stays until everything else is gone, and is restored if removing the folder fails so what
+        // is left is still known as a checkout the next time.
+        const pointer = join(folder, POINTER);
+        const pointerText = readFileSync(pointer, 'utf8');
         try {
           for (const inside of readdirSync(folder))
             if (inside !== POINTER) rmSync(join(folder, inside), { recursive: true, force: true });
-          rmSync(folder, { recursive: true, force: true });
+          unlinkSync(pointer);
+          rmdirSync(folder);
         } catch {
+          try {
+            if (
+              lstatSync(folder, { throwIfNoEntry: false })?.isDirectory() &&
+              lstatSync(pointer, { throwIfNoEntry: false }) === undefined
+            )
+              writeFileSync(pointer, pointerText, { flag: 'wx' });
+          } catch {
+            // Folder may already be gone or inaccessible.
+          }
           // Partial removal renews the folder's mtime; restore the original timestamps so a
           // checkout without a maker note is finished on the next call rather than waiting a day.
           try {

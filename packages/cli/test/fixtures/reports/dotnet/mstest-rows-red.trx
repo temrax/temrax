@@ -1,0 +1,20 @@
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="1bd6ac8b-3f0a-4b82-9fd5-5aa5d68bfc11" testId="6f8aa159-bc67-bd0d-bb8b-782f7a583af6" testName="Zero" outcome="Passed" />
+    <UnitTestResult executionId="e0425f64-018c-4c83-9f2c-0c9d8b2248b7" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total" outcome="Failed" resultType="DataDrivenTest">
+      <InnerResults>
+        <UnitTestResult executionId="34b3a60a-f79d-4079-ad7b-7606d45f60ed" parentExecutionId="e0425f64-018c-4c83-9f2c-0c9d8b2248b7" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total (2,3,5)" outcome="Passed" dataRowInfo="1" resultType="DataDrivenDataRow" />
+        <UnitTestResult executionId="ed2b3a5d-c31f-48ed-8432-f62e92abf90d" parentExecutionId="e0425f64-018c-4c83-9f2c-0c9d8b2248b7" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total (3,4,8)" outcome="Failed" dataRowInfo="2" resultType="DataDrivenDataRow">
+          <Output>
+            <ErrorInfo>
+              <Message>Assert.AreEqual failed. Expected:&lt;8&gt;. Actual:&lt;7&gt;.</Message>
+            </ErrorInfo>
+          </Output>
+        </UnitTestResult>
+      </InnerResults>
+    </UnitTestResult>
+  </Results>
+  <ResultSummary outcome="Failed">
+    <Counters total="3" executed="3" passed="2" failed="1" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>

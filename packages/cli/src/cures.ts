@@ -2,6 +2,7 @@
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
+import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import type { RedStep } from './red-steps.ts';
 
@@ -99,11 +100,16 @@ export const cures = {
   notOnPath: (tool: string) =>
     `Temrax cannot find a usable "${tool}" on its PATH. If it works in your shell, start Temrax with the same PATH. Otherwise, install it or add its folder to PATH.`,
   notListed:
-    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
+    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error. Temrax also stops here when a test file changed a .gitignore that is not committed while its tests were listed.',
   noReport:
     'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
     'The run gave no test result: make sure that at least one test runs and is not skipped.',
+  foreignCase: (name: string) =>
+    `Tests ran, but their names were not in the listing, starting with ${JSON.stringify(name)}.`.replaceAll(
+      /\p{Cc}/gu,
+      '?',
+    ),
   untracked: (paths: readonly string[]) => {
     const found = `The checkout holds what is neither committed nor ignored by a .gitignore in the project: ${someOf(paths)}.`;
     // An entry that ends in "/" is a folder and has no name here.
@@ -114,13 +120,14 @@ export const cures = {
   },
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
-  queueRequired:
-    'The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.',
+  get queueRequired(): string {
+    return `The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`;
+  },
   queueRequiredFor: (branch: string) =>
-    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with temrax verify run and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
+    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
-    `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
+    `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
   deliveryStartNotice:
@@ -153,8 +160,8 @@ export const cures = {
   rateLimitedAfterWrite: (retryAfter?: string) => {
     const at = formatUtcMinute(retryAfter);
     return at === null
-      ? 'GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.'
-      : `GitHub rate-limited confirmation of this delivery. Your work and any saved verification are kept; inspect the pull request and try again from ${at} before retrying.`;
+      ? 'GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.'
+      : `GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and try again from ${at} before retrying.`;
   },
   closedLookupFailed: (
     branchLabel: string,
@@ -168,7 +175,7 @@ export const cures = {
         ? `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and wait at least a minute before opening a new one.`
         : `GitHub rate-limited checking whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub and try again from ${at} before opening a new one.`;
     }
-    return `No open pull request was found for ${branchLabel}, and Temrax could not check whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub before opening a new pull request or running "temrax deliver" again.`;
+    return `No open pull request was found for ${branchLabel}, and Temrax could not check whether a pull request for ${branchLabel} was already merged into ${main}. Your work and any saved verification are kept; inspect your pull requests on GitHub before opening a new pull request or running "${temraxCommand('deliver')}" again.`;
   },
 } as const;
 
@@ -183,7 +190,7 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
   switch (stop) {
     case 'configuration_refused':
       if (detail['code'] === 'source_unavailable')
-        return 'The base commit has no temrax.config.json. If the file is missing, run temrax init. If it exists, run "git check-ignore -v -- temrax.config.json" in the project root to see the rule. If Git ignores it, review the file and run "git add -f temrax.config.json" or add "!temrax.config.json" at the end of .gitignore and stage both files. Commit the setup on the default branch and retry with the new base.';
+        return `The base commit has no temrax.config.json. If the file is missing, run ${temraxCommand('init')}. If it exists, run "git check-ignore -v -- temrax.config.json" in the project root to see the rule. If Git ignores it, review the file and run "git add -f temrax.config.json" or add "!temrax.config.json" at the end of .gitignore and stage both files. Commit the setup on the default branch and retry with the new base.`;
       if (detail['code'] === 'unsupported_version')
         return 'This version of Temrax does not support the schemaVersion of temrax.config.json on the base commit (unsupported_version). Upgrade Temrax to the version this repository uses, or check temrax.config.json on the default branch.';
       return `Temrax cannot use the temrax.config.json of the base commit (${String(detail['code'])}). Correct it on the default branch first.`;
@@ -222,6 +229,8 @@ export function runCure(
   unread: readonly string[] = [],
   /** The time a run may take, when this one used it up. */
   limitMs: number | null = null,
+  /** First reported test name that was not in the listing (`foreign_case`), when known. */
+  foreignCase: string | null = null,
 ): string | null {
   switch (reason) {
     case 'interrupted':
@@ -232,6 +241,7 @@ export function runCure(
       return reason === 'inventory_missing' ? cures.notListed : null;
     case 'no_results':
       if (unread.length > 0) return cures.unread(unread);
+      if (foreignCase !== null) return cures.foreignCase(foreignCase);
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {

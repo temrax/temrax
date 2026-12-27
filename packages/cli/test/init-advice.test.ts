@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,38 @@ test('init excludes untouched personal files from force-add advice', async (t) =
   assert.doesNotMatch(shown.join('\n'), /git add --force .*?(CLAUDE|GEMINI)\.md/u);
 });
 
+test('init avoids a reverse import from CLAUDE.md', async (t) => {
+  gitReplies(t, () => '');
+  const notes = '# Project rules\n';
+  for (const [instructions, existing, expected] of [
+    ['@CLAUDE.md\n', null, null],
+    ['\uFEFF# Rules\r\n  @./CLAUDE.md  \r\n', notes, notes],
+    ['See CLAUDE.md and `@CLAUDE.md` for examples.\n', null, '@AGENTS.md\n'],
+    ['Example:\n\n```md\n@CLAUDE.md\n```\n', notes, notes + '\n@AGENTS.md\n'],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'temrax-imports-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const agents = join(root, 'AGENTS.md');
+    const claude = join(root, 'CLAUDE.md');
+    writeFileSync(join(root, 'package.json'), '{}');
+    writeFileSync(agents, instructions);
+    if (existing) writeFileSync(claude, existing);
+    const host = {
+      ...processHost(),
+      home: root,
+      environment: {},
+      write: () => {},
+      terminal: () => null,
+    };
+    for (let run = 0; run < 2; run++) {
+      await init(['--repository', root], host);
+      assert.ok(readFileSync(agents, 'utf8').startsWith(instructions));
+      assert.match(readFileSync(agents, 'utf8'), /<!-- temrax:start -->/u);
+      assert.equal(existsSync(claude) ? readFileSync(claude, 'utf8') : null, expected);
+    }
+  }
+});
+
 test('an unborn branch needs a first commit before publication', (t) => {
   const root = process.cwd();
   gitReplies(t, (args) => {
@@ -72,4 +104,29 @@ test('main advice separates ahead, behind and diverged histories', () => {
   assert.match(hint, /ahead.*publish/iu);
   assert.match(hint, /diverged.*reconcile/iu);
   assert.match(baseBranchMessage('feature'), /git switch main/u);
+});
+
+test('setup uses the worktree that already has main', (t) => {
+  const root = process.cwd();
+  const host = processHost();
+  let worktrees = 'worktree private-path\0branch refs/heads/main\0\0';
+  gitReplies(t, (args) => {
+    if (args.includes('--show-toplevel')) return root;
+    if (args.includes('remote')) return 'https://github.com/example/app.git';
+    if (args.includes('worktree')) return worktrees;
+    throw new Error('detached');
+  });
+  for (const message of [
+    baseBranchMessage('feature', { host, root }),
+    diagnoseCheckoutRefusal(host, root, 'unknown'),
+  ]) {
+    assert.match(message, /main.*worktree.*temrax init/u);
+    assert.doesNotMatch(message, /git switch|private-path/u);
+  }
+  worktrees = 'worktree here\0branch refs/heads/maintenance\0\0';
+  assert.match(baseBranchMessage('feature', { host, root }), /git switch main/u);
+  worktrees = '';
+  const unknown = baseBranchMessage('feature', { host, root });
+  assert.match(unknown, /git worktree list/u);
+  assert.doesNotMatch(unknown, /git switch/u);
 });

@@ -452,6 +452,23 @@ test('a project that cannot be planned hears what to add or to change', () => {
   );
 });
 
+test('foreign_case names the first unmatched test and sanitizes control characters', () => {
+  const bell = String.fromCharCode(7);
+  const escape = String.fromCharCode(0x9b);
+  assert.equal(
+    runCure('no_results', [], undefined, [], [], null, 'tests.test_x test_other'),
+    'Tests ran, but their names were not in the listing, starting with "tests.test_x test_other".',
+  );
+  assert.equal(
+    runCure('no_results', [], undefined, [], ['secret.py'], null, 'tests.test_x test_other'),
+    cures.unread(['secret.py']),
+  );
+  assert.equal(
+    cures.foreignCase(`tests.test_x bad${escape}31m${bell}`),
+    'Tests ran, but their names were not in the listing, starting with "tests.test_x bad?31m\\u0007".',
+  );
+});
+
 test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, and fallback counts', () => {
   assert.equal(
     deliveryMergedMessage({
@@ -482,12 +499,29 @@ test('V1.127 Part A: deliveryMergedMessage formats plural, singular, skipped, an
   );
   assert.equal(
     deliveryMergedMessage({
+      cases: { passed: 1, skipped: 2 },
+      head: '1234567890abcdef1234567890abcdef12345678',
+      pullRequest: 3,
+      branch: 'release',
+    }),
+    '1 test passed (2 skipped) on commit 1234567. Pull request #3 is merged into release.',
+  );
+  assert.equal(
+    deliveryMergedMessage({
       cases: null,
       head: '9876543210abcdef9876543210abcdef98765432',
       pullRequest: 9,
       branch: 'main',
     }),
     'Tests passed on commit 9876543. Pull request #9 is merged into main.',
+  );
+  assert.equal(
+    cures.rateLimitedAfterWrite(),
+    'GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and wait at least a minute before retrying.',
+  );
+  assert.equal(
+    cures.rateLimitedAfterWrite('2026-12-26T12:04:00Z'),
+    'GitHub rate-limited confirmation of this delivery; the branch update may already have landed. Your work and any saved verification are kept; inspect the pull request and try again from 12:04 UTC before retrying.',
   );
 });
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig, reviewSettings } from '@temrax/core/config';
@@ -186,7 +186,8 @@ test('setup explains why a competing pnpm lock blocks a retained Node type check
   assert.equal(read(p.folder), original);
   assert.match(again.answer.hint, /package-lock\.json.*pnpm-lock\.yaml.*remove/iu);
   const shown = p.shown();
-  assert.doesNotMatch(shown, /lockfile ignored/iu);
+  assert.doesNotMatch(shown, /lockfile ignored|ignored.*lockfile/iu);
+  assert.doesNotMatch(JSON.stringify(again.answer), /ignored.*lockfile|lockfile ignored/iu);
   assert.match(shown, /package-lock\.json.*pnpm-lock\.yaml.*remove/iu);
 });
 
@@ -218,4 +219,67 @@ test('a retained version 9 Node adapter names the Go suite after a package manag
   assert.match(result.answer.hint, /go/iu);
   assert.doesNotMatch(result.answer.message, /Already set up/u);
   assert.match(p.shown(), /go.*evidence.stack/iu);
+});
+
+test('retained PHP commands still report newly excluded tests on ordinary and JSON setup', async (t) => {
+  const p = project(t, {
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'tests/TaxTest.php': '<?php class TaxTest {}',
+  });
+  assert.equal((await p.init()).exit, 0);
+  const saved = read(p.folder);
+  commitAll(p.folder, { 'src/OrderTest.php': '<?php class OrderTest {}' });
+  p.shown();
+  for (const flags of [[], ['--json']]) {
+    const result = await p.init(...flags);
+    assert.equal(result.exit, 0);
+    assert.match(JSON.stringify(result.answer), /src\/OrderTest.php/u);
+    if (!flags.length) assert.match(p.shown(), /src\/OrderTest.php/u);
+    else assert.equal(p.shown(), '');
+    assert.equal(read(p.folder), saved);
+  }
+});
+
+test('init refuses a Node manifest with a leading UTF-8 mark before writing', async (t) => {
+  const text = JSON.stringify({ scripts: { test: 'node --test' } });
+  for (const prefix of ['', '\uFEFF', '\uFEFF\uFEFF']) {
+    const p = project(t, {
+      'package.json': prefix + text,
+      'sum.test.js': "require('node:test')('sum',()=>{})",
+    });
+    const result = await p.init('--json');
+    if (!prefix) {
+      assert.equal(result.exit, 0);
+      assert.equal(result.answer.stack, 'node');
+      continue;
+    }
+    assert.equal(result.exit, 3);
+    assert.match(result.answer.message, /package\.json.*UTF-8.*BOM/u);
+    for (const name of [configuration, 'AGENTS.md', 'CLAUDE.md'])
+      assert.equal(existsSync(join(p.folder, name)), false);
+    assert.equal(readFileSync(join(p.folder, 'package.json'), 'utf8'), prefix + text);
+  }
+});
+
+test('a refused setup lists competing lockfile paths in JSON', async (t) => {
+  const p = project(t, {
+    'package.json': '{}',
+    'test.mts': '',
+    'package-lock.json': '{}',
+    'pnpm-lock.yaml': '',
+    'yarn.lock': '',
+  });
+  const plain = await p.init();
+  assert.equal(plain.exit, 3);
+  assert.match(plain.answer.message, /competing lockfiles.*--json/iu);
+  const full = await p.init('--json');
+  assert.equal(full.exit, 3);
+  assert.equal(full.answer.refusal, plain.answer.refusal);
+  assert.doesNotMatch(full.answer.message, /temrax init --json/u);
+  assert.deepEqual(full.answer.notRun?.map(({ file }: { file: string }) => file).sort(), [
+    'pnpm-lock.yaml',
+    'test.mts',
+    'yarn.lock',
+  ]);
+  assert.equal(existsSync(join(p.folder, configuration)), false);
 });

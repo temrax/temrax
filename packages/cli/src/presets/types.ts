@@ -8,6 +8,12 @@ export interface PresetProject {
   readonly paths: readonly string[];
   /** The text of a tracked file, or `null` when it cannot be read. */
   readonly read: (path: string) => string | null;
+  /** For a project in a folder of its own: where it stands, and the tracked files around it. */
+  readonly repository?: {
+    readonly folder: string;
+    readonly paths: readonly string[];
+    readonly read: (path: string) => string | null;
+  };
 }
 
 /** A command relative to the project folder; `init` adds `cwd` (or prefixes an existing one) and the folder of `wrapper`. */
@@ -32,9 +38,13 @@ export type PresetAnswer =
        * Defaults to `true` when omitted; set `false` when the preset's commands take over.
        */
       readonly keepAdapter?: boolean;
+      /** Optional notes printed by `temrax init` without changing the written configuration. */
+      readonly notes?: readonly string[];
       /** Project-relative folders left out because they have no tests. */
       readonly withoutTests?: readonly string[];
       readonly notRun?: readonly NotRun[];
+      /** Number of test files this preset actually represents when it knows better than generic filename heuristics. */
+      readonly testFiles?: number;
     }
   | string;
 
@@ -45,6 +55,8 @@ export interface Preset {
   readonly markers: readonly string[];
   /** Whether `test/` or `tests/` can hold the only project, as for a C++ library of headers. */
   readonly onlyInTests?: boolean;
+  /** Optional count of test files when `commands` returns a refusal string. */
+  readonly refusedTestFiles?: (project: PresetProject) => number;
   readonly commands: (project: PresetProject) => PresetAnswer;
 }
 

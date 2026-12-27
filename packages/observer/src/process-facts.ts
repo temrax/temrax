@@ -3,6 +3,7 @@ import type { ObserverEvent } from '@temrax/schema/observer-event';
 import { instant } from './event-content.ts';
 import type { DeliveryFacts } from './predicates.ts';
 import type { ChangeSize, ProcessRevision, ProcessState } from './process-state.ts';
+import { WINDOW_SOURCE } from './work-windows.ts';
 
 export interface RoleRun {
   readonly role: string | null;
@@ -98,7 +99,11 @@ function deliveryStart(
     const { phase, activity, edge } = event.payload;
     if (phase !== 'delivery' || activity !== 'work' || edge !== 'start') continue;
     // A window can open long before anybody works in it.
-    const at = worked.get(event.payload.span) ?? Date.parse(event.occurredAt);
+    const at =
+      event.source.adapter === WINDOW_SOURCE
+        ? worked.get(event.payload.span)
+        : Date.parse(event.occurredAt);
+    if (at === undefined) continue;
     if (start === null || at < start) start = at;
   }
   return start;

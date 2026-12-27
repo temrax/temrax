@@ -634,6 +634,6 @@ test('V1.127 Part C: init hint opens with "Setup is in place. The tests cannot r
   assert.doesNotMatch(readyTerminal, /schemaVersion|collectAfterDelivery/u);
   assert.match(
     readyTerminal,
-    /Next, review the setup files with your client before committing them\./u,
+    /Next, review the setup files and \.gitignore with your client before committing them\./u,
   );
 });

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
 import { checkoutOf, programOnPath } from '@temrax/core/project-files';
 import { installedGit } from './git-program.ts';
 
@@ -12,6 +13,8 @@ export function git(directory: string, args: string[], input?: string): Promise<
 export const gitProcess = { run: runGit };
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+// A graft file that can never exist: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
 
 /** Seam for the place of the installed Git. */
 export const gitInstallation = { find: () => installedGit() };
@@ -40,6 +43,7 @@ async function runGit(directory: string, args: string[], input?: string): Promis
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     LC_ALL: 'C',
