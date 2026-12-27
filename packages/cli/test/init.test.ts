@@ -147,7 +147,7 @@ test('the three commands are the same for every client and wait for the user', a
       );
     // The collection that a delivery starts in the background asks for the same three things.
     const collects =
-      '`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>`';
+      '`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>`';
     assert.equal(text.includes(collects), name === 'temrax-ship');
     for (const [minute, call] of calls.entries()) {
       const at = new Date(Date.UTC(2030, 0, 2, hour, minute)).toISOString();
@@ -356,7 +356,10 @@ test('flag-free init checks the stack, checkout, default branch and launcher bef
   const remote = { name: 'main', tip: '' };
   const service = platform({
     read: () => assert.fail('setup reads no pull request'),
-    defaultBranch: () => ({ exit: 0, stdout: defaultBranchAnswer(remote.name, remote.tip) }),
+    defaultBranch: () => ({
+      exit: 0,
+      stdout: defaultBranchAnswer(remote.name, remote.tip, NAME),
+    }),
   });
   const workRoot = join(host.home, '.temrax', 'state', 'tmp');
   let launches = 0;
@@ -878,7 +881,7 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     github: () => ({
       run: async () => ({
         exit: 0,
-        stdout: Buffer.from(defaultBranchAnswer('main', '0'.repeat(40))),
+        stdout: Buffer.from(defaultBranchAnswer('main', '0'.repeat(40), NAME)),
       }),
     }),
   };

@@ -131,7 +131,7 @@ export async function setup(
       ),
     landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
-    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base)),
+    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base, NAME)),
   });
   let platformCalls = 0;
   const host: typeof w.host = {

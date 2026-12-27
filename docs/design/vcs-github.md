@@ -145,8 +145,20 @@ The adapter recomputes the merge locally and reads GitHub's `potentialMergeCommi
 It requires exactly two parents in order (current base, PR head) and the same tree.
 Only that server commit can advance the branch in this case. The plain gate still
 requires the head to include the base. The ready PR must belong to the same repository and target its
-unprotected [default branch](#the-target-branch). A fresh read checks the branch name and tip,
-the PR and both classic protection and active rules. Missing evidence stops the update.
+[default branch](#the-target-branch). One fresh read holds the branch name and tip,
+the PR, the classic protection and every active rule. Missing evidence stops the update.
+
+The rules allow the update when all of this holds. Everything else is [handed over](#the-hand-over).
+
+- Every rule has the type `CREATION`, `DELETION` or `NON_FAST_FORWARD`, which an update from the checked base
+  that is never forced cannot break. A type outside this list, known or not, does not allow it.
+- The list is complete: as many rules as `totalCount` says, 100 at most. `Ref.rules` holds the
+  [active rules of the repository and of the organization](https://docs.github.com/en/graphql/reference/repos#ref).
+- A classic protection asks for no approving review, status check, signed commit, linear history, resolved
+  conversation or deployment, restricts no push and does not lock the branch. Its other options refine one
+  of these. GitHub shows `requiresStrictStatusChecks` as true in a protection without any required check.
+- The account can read that protection. An account without admin rights gets no `branchProtectionRule`,
+  only a `refUpdateRule`, which does not show every option.
 
 One [conditional ref update](https://docs.github.com/en/graphql/reference/git#updaterefs)
 names that repository, the expected base and the exact commit selected above. A plain fast-forward could
@@ -160,6 +172,39 @@ the adapter reads both again up to five times. It waits half a second, one, 1.5,
 seconds.
 A clear refusal from GitHub, a mismatch, or lack of confirmation gives `update_unconfirmed` and exit 2.
 Inspect the branch and PR before proceeding. The command never repeats the write.
+
+### What the repository takes
+
+The settings of a repository say in which form a pull request may land: a merge commit, a squash or a
+rebase. GitHub does not apply them to an update of a branch, and Temrax does. It lands the commits of a pull request as they
+are, so it lands them only where a merge that the settings allow would bring them as they are:
+
+| The settings allow        | Temrax lands                            |
+| ------------------------- | --------------------------------------- |
+| merge commits             | every change                            |
+| rebases, no merge commits | a change without a merge commit         |
+| squashes alone            | a change of one commit that is no merge |
+
+Behind a base that moved it is GitHub's merge commit that would land, so merge commits have to be allowed. Every
+other change is [handed over](#the-hand-over), although no rule asks for it.
+
+### The hand-over
+
+An administrator's update passes over some rules without a word. So a rule that Temrax does not count as
+harmless is GitHub's to apply, whoever runs the gate. `fastForward` answers `verified` then, with the name of the
+branch, the merge methods that are allowed and what the branch asks, and sends nothing. The gate says it in words, with the
+names of the required checks, because `gh pr merge` often gives the same sentence for different policy reasons. All other checks come first, so a
+stale base, another head or another tree is refused as before a landing.
+
+- The methods are those that the repository allows, in the order squash, merge commit, rebase, less those
+  that a `PULL_REQUEST` rule does not name, the merge commit under a linear history and the rebase where
+  signed commits are asked, because GitHub
+  [does not sign the commits of a rebase](https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification#signature-verification-for-rebase-and-merge). Rules that this account
+  cannot see can forbid one more. GitHub refuses it then.
+- The gate prints the first one as `gh pr merge` with `--match-head-commit`, never with an option that passes over a
+  rule or merges later. GitHub takes no expected base: a base that moves before the merge is the
+  caller's to notice, and the answer names it.
+- The decision record is the one of a landing. What landed is read later by `temrax observe`.
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
 them after the enqueue. The queue's own required check verifies that commit. Binding the decision to
@@ -416,8 +461,9 @@ and no gate run; the exit of the failed call when marking ready or enqueuing fai
 
 For a single user, `doctor --vcs github` checks the sign-in with a silent account request.
 Without a required queue gate, a read-only query checks write access and the landing path.
-A fast-forward needs the same unprotected default branch as the gate. The gate still checks
-the actual PR, tree and base at delivery. If the branch has a queue, its rules apply.
+It reads the rules and merge settings of the default branch as the gate does: the path is `fast-forward`
+where the rules allow an update and the settings allow merge commits or rebases, and `hand-over` elsewhere
+(including repositories where squashes alone are allowed), and both pass. The gate still checks the actual PR, tree and base at delivery. If the branch has a queue, its rules apply.
 The absence of a bound server workflow is an error for a team or a required queue gate.
 
 `readQueueSettings` checks the queue and its workflow (REQ-VCS-005 and REQ-TEAM-003).

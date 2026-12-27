@@ -126,7 +126,7 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
   };
   const service = platform({
     read: () => ok(pullAnswer({ headRefOid: row.head, baseRef: { target: { oid: row.base } } })),
-    defaultBranch: () => ok(defaultBranchAnswer('main', github.tip ?? row.base)),
+    defaultBranch: () => ok(defaultBranchAnswer('main', github.tip ?? row.base, NAME)),
   });
   const host: Host = {
     ...p.host,

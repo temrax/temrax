@@ -45,9 +45,21 @@ test('V1.211 (1): advice across cures, init-advice, init, and observe prints npx
     'Initial',
   ]);
 
+  const verifiedSample = {
+    repository: 'owner/repo',
+    id: 1,
+    target: 'develop',
+    base: 'a'.repeat(40),
+    head: 'b'.repeat(40),
+    merge: 'gh pr merge 1 --repo owner/repo --squash --match-head-commit ' + 'b'.repeat(40),
+    asks: [{ name: 'pull_request' }],
+    shape: { commits: 1, hasMerge: false },
+    folder: null,
+  } as const;
+
   // Outside _npx: bare temrax command is preserved everywhere.
-  assert.match(cures.queueRequired, /\btemrax verify run\b/u);
-  assert.doesNotMatch(cures.queueRequired, /\bnpx temrax@/u);
+  assert.match(cures.verified(verifiedSample), /\btemrax deliver\b/u);
+  assert.doesNotMatch(cures.verified(verifiedSample), /\bnpx temrax@/u);
   assert.match(
     baseCure('configuration_refused', { code: 'source_unavailable' })!,
     /\btemrax init\b/u,
@@ -64,11 +76,8 @@ test('V1.211 (1): advice across cures, init-advice, init, and observe prints npx
     'npm-cache\\_npx\\a1b2c3d4\\node_modules\\temrax\\dist\\main.js',
   ]) {
     withNpxArgv(t, npxPath);
-    assert.ok(cures.queueRequired.includes(`${expectedPrefix} verify run`), cures.queueRequired);
-    assert.ok(
-      cures.queueRequiredFor('develop').includes(`${expectedPrefix} verify run`),
-      cures.queueRequiredFor('develop'),
-    );
+    const verifiedHint = cures.verified(verifiedSample);
+    assert.ok(verifiedHint.includes(`${expectedPrefix} deliver`), verifiedHint);
     assert.ok(
       cures.closedLookupFailed('feature', 'main', false).includes(`"${expectedPrefix} deliver"`),
     );

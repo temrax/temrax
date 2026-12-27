@@ -330,17 +330,20 @@ test('V1.154 (b): deliver reports all four rate-limit forms clearly and never bl
   );
 });
 
-test('V1.154 (b): preflight checkLanding rate limit stops before tests start', async (t) => {
-  const { world, target, row, hostFor } = await setup(t);
+test('V1.154 (b): a rate limit on the open pull request lookup stops before tests start', async (t) => {
+  const { world, target, row, hostFor } = await setup(t, 'command');
   const startsFile = join(world.world.root, 'starts');
   const stub = makeStandIn(world.world.file, 'preflight-403.mjs', RATE_SPECS.primary403!.spec);
+  let reads = 0;
   const baseHost = hostFor([row]);
   const host: Host = {
     ...baseHost,
     github: (program) => ({
       run: async (args, input, limit) => {
-        const query = args.find((arg) => arg.startsWith('query='))?.slice(6);
-        if (query === PERSONAL_QUERY) return stub.run(args, input, limit);
+        if (args[3]?.includes('/pulls?state=open&')) {
+          reads++;
+          return stub.run(args, input, limit);
+        }
         return baseHost.github!(program).run(args, input, limit);
       },
     }),
@@ -352,6 +355,7 @@ test('V1.154 (b): preflight checkLanding rate limit stops before tests start', a
     assertRateMessage(error.message, /from 13:00 UTC/u);
     return true;
   });
+  assert.equal(reads, 1);
   assert.equal(
     existsSync(startsFile),
     false,
