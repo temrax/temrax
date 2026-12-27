@@ -3,7 +3,15 @@
 // duplicated or malformed field refuses, and nothing of an answer is used before it passed its
 // reader. `docs/design/vcs-github.md` is the note.
 import type { GhFailure } from '@temrax/core';
-import { AdapterRefusal, isAppAccount, isVcsAccount, type MergeRequest } from '@temrax/core/vcs';
+import {
+  AdapterRefusal,
+  type BranchDemand,
+  type CommitShape,
+  isAppAccount,
+  isVcsAccount,
+  type MergeMethod,
+  type MergeRequest,
+} from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
 /** A platform call that did not complete or failed in a way no answer names. */
@@ -35,7 +43,7 @@ export function readAccountAnswer(document: Json, appSlug?: string): string {
 /** The default branch and its tip, before a pull request is known. */
 export const DEFAULT_BRANCH_QUERY =
   'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
-  'defaultBranchRef { name target { oid } } } }';
+  'nameWithOwner defaultBranchRef { name target { oid } } } }';
 
 /**
  * The pull read: the pull request, the name of the default branch and whether that branch has a
@@ -48,15 +56,42 @@ export const READ_QUERY =
   'baseRef { target { oid } } mergeCommit { oid parents(first: 2) { nodes { oid } } } ' +
   'mergeQueueEntry { id } } } }';
 
-/** A direct update is restricted to the default branch with no effective protection. */
+/**
+ * The options of a classic protection that ask for something before an update. Each other option only
+ * refines one of these or concerns a forced push, a deletion or the creation of a branch.
+ */
+const CLASSIC_LIMITS = [
+  'requiresApprovingReviews',
+  'requiresStatusChecks',
+  'requiresCommitSignatures',
+  'requiresLinearHistory',
+  'requiresConversationResolution',
+  'requiresDeployments',
+  'restrictsPushes',
+  'lockBranch',
+] as const;
+/** What a classic protection says about its limits. */
+const CLASSIC_DETAILS = [
+  'requiredApprovingReviewCount',
+  'requiresCodeOwnerReviews',
+  'requiredStatusCheckContexts',
+] as const;
+/** The rules that an update from the checked base, never a forced one, cannot break. */
+const HARMLESS_RULES: ReadonlySet<string> = new Set(['CREATION', 'DELETION', 'NON_FAST_FORWARD']);
+
+/** The default branch with every rule that applies to it, the inherited ones included. */
 const defaultBranch =
-  'defaultBranchRef { name target { oid } branchProtectionRule { id } ' +
-  'refUpdateRule { __typename } rules(first: 1) { totalCount } }';
+  'squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed ' +
+  `defaultBranchRef { name target { oid } branchProtectionRule { ${[...CLASSIC_LIMITS, ...CLASSIC_DETAILS].join(' ')} } ` +
+  'refUpdateRule { __typename } rules(first: 100) { totalCount nodes { type parameters { ' +
+  '... on PullRequestParameters { allowedMergeMethods requiredApprovingReviewCount ' +
+  'requireCodeOwnerReview } ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } ' +
+  '} } } }';
 
 function landingQuery(proof: string) {
   return (
     'query($owner: String!, $name: String!, $number: Int!) { ' +
-    'repository(owner: $owner, name: $name) { id ' +
+    'repository(owner: $owner, name: $name) { id nameWithOwner ' +
     defaultBranch +
     ' ' +
     'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
@@ -101,6 +136,7 @@ export const QUEUE_QUERY =
 export const ANSWER_LIMIT = 1 << 20;
 
 const objectId = /^[0-9a-f]{40}$/u;
+const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u;
 const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
 export const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
 // A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
@@ -221,12 +257,31 @@ export function readOrderAnswer(document: Json) {
   return exactly(nested(repository, 'pullRequest'), 'title', 'body');
 }
 
-/** Reads the answer of `DEFAULT_BRANCH_QUERY`; the caller decides about an unusual name. */
+/** Whether the answer says only that this account sees no repository of this name. */
+export function isMissingRepository(document: Json | null): boolean {
+  if (document === null || !isObject(document.data) || document.data.repository !== null)
+    return false;
+  const { errors } = document;
+  return (
+    Array.isArray(errors) &&
+    errors.length > 0 &&
+    errors.every((error) => isObject(error) && error.type === 'NOT_FOUND')
+  );
+}
+
+/**
+ * Reads the answer of `DEFAULT_BRANCH_QUERY`; the caller decides about an unusual name. GitHub answers for
+ * the old name of a renamed repository, too, so `repository` says what it is called now.
+ */
 export function readDefaultBranch(document: Json) {
   const data = exactly(nested(exactly(document, 'data'), 'data'), 'repository');
-  const repository = exactly(nested(data, 'repository'), 'defaultBranchRef');
+  const repository = exactly(nested(data, 'repository'), 'nameWithOwner', 'defaultBranchRef');
   const branch = exactly(nested(repository, 'defaultBranchRef'), 'name', 'target');
-  return { name: text(branch, 'name', /./u), tip: oidOf(nested(branch, 'target')) };
+  return {
+    repository: text(repository, 'nameWithOwner', repositoryName),
+    name: text(branch, 'name', /./u),
+    tip: oidOf(nested(branch, 'target')),
+  };
 }
 
 /** Reads the answer of `READ_QUERY` for pull request `id` exactly; any deviation is `invalid_record`. */
@@ -302,17 +357,23 @@ export function landingRepository(
   document: Json,
   request: MergeRequest,
   landed: string | null,
-  needsMerge = false,
-  bound?: string,
+  needsMerge: boolean,
+  bound: string | undefined,
+  expectedRepository: string,
 ) {
   const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
   const repo = exactly(
     nested(exactly(data, 'repository'), 'repository'),
     'id',
+    'nameWithOwner',
+    ...MERGE_SETTINGS,
     'defaultBranchRef',
     'pullRequest',
   );
+  const canonical = text(repo, 'nameWithOwner', repositoryName);
+  if (canonical.toLowerCase() !== expectedRepository.toLowerCase())
+    throw new AdapterRefusal('wrong_target');
   const pull = exactly(
     nested(repo, 'pullRequest'),
     'number',
@@ -337,14 +398,16 @@ export function landingRepository(
     throw new AdapterRefusal('wrong_target');
   if (pull.isMergeQueueEnabled !== false) throw new AdapterRefusal('queue_required');
   if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
-  const tip = unprotectedTip(ref);
+  const { tip, protection } = protectedBranch(repo, ref);
+  // After the write a new rule leaves the landing unconfirmed.
+  if (after && !protection.allowsUpdate) throw new AdapterRefusal('stale_base');
   if (pull.baseRefOid !== request.base || tip !== (landed ?? request.base))
     throw new AdapterRefusal('stale_base');
   if (pull.isDraft !== false) throw new AdapterRefusal('wrong_state');
   const id = text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);
   // An indirect merge can leave an open PR briefly behind the already verified tip.
   if (after && pull.state === 'OPEN' && pull.mergeCommit === null)
-    return { id, branch, pending: true, target: landed };
+    return { id, branch, protection, pending: true, target: landed };
   if (pull.state !== (after ? 'MERGED' : 'OPEN')) throw new AdapterRefusal('wrong_state');
   if (after && exactly(nested(pull, 'mergeCommit'), 'oid').oid !== landed)
     throw new AdapterRefusal('head_mismatch');
@@ -352,7 +415,7 @@ export function landingRepository(
   const target =
     landed ??
     (needsMerge ? checkedMerge(nested(pull, 'potentialMergeCommit'), request) : request.head);
-  return { id, branch, pending: false, target };
+  return { id, branch, protection, pending: false, target };
 }
 
 function checkedMerge(raw: Json, request: MergeRequest) {
@@ -556,16 +619,196 @@ export const PERSONAL_QUERY =
   'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ' +
   `viewerPermission mergeQueue { id } ${defaultBranch} } }`;
 
-function unprotectedTip(branch: Json): string {
-  exactly(branch, 'name', 'target', 'branchProtectionRule', 'refUpdateRule', 'rules');
-  if (
-    branch.branchProtectionRule !== null ||
-    branch.refUpdateRule !== null ||
-    exactly(nested(branch, 'rules'), 'totalCount').totalCount !== 0
-  )
-    throw new AdapterRefusal('queue_required');
-  return oidOf(nested(branch, 'target'));
+/** The merge methods of a repository in the order in which one is suggested. */
+const MERGE_SETTINGS = ['squashMergeAllowed', 'mergeCommitAllowed', 'rebaseMergeAllowed'] as const;
+const METHODS: Readonly<Record<(typeof MERGE_SETTINGS)[number], MergeMethod>> = {
+  squashMergeAllowed: 'squash',
+  mergeCommitAllowed: 'merge',
+  rebaseMergeAllowed: 'rebase',
+};
+
+/** What the default branch leaves to Temrax. */
+export interface Protection {
+  /** Whether no rule stands against moving the branch from its tip to the checked commit. */
+  readonly allowsUpdate: boolean;
+  /** How the rules let a pull request be merged, the preferred way first. */
+  readonly methods: readonly MergeMethod[];
+  /** How the settings of the repository let one be merged, whatever the rules say. */
+  readonly settings: readonly MergeMethod[];
+  /** What the rules ask before a change lands. Empty exactly when they allow the update. */
+  readonly asks: readonly BranchDemand[];
 }
+
+/**
+ * Whether the settings let these commits stand in the branch as they are. A merge commit in the way of
+ * GitHub brings every commit along. A rebase brings them without a merge, a squash brings one alone.
+ */
+export function takesAsIs(
+  settings: readonly MergeMethod[],
+  { commits, hasMerge }: CommitShape,
+): boolean {
+  if (settings.includes('merge')) return true;
+  if (hasMerge) return false;
+  return settings.includes('rebase') || (settings.includes('squash') && commits === 1);
+}
+
+/** The word for each rule of GitHub that has another name in a ruleset than in a classic protection. */
+const DEMANDS: Readonly<Record<string, string>> = {
+  PULL_REQUEST: 'pull_request',
+  REQUIRED_STATUS_CHECKS: 'checks',
+  REQUIRED_SIGNATURES: 'signatures',
+  REQUIRED_LINEAR_HISTORY: 'linear_history',
+  REQUIRED_REVIEW_THREAD_RESOLUTION: 'conversations',
+  REQUIRED_DEPLOYMENTS: 'deployment',
+  UPDATE: 'pushers',
+  LOCK_BRANCH: 'locked',
+  requiresApprovingReviews: 'pull_request',
+  requiresStatusChecks: 'checks',
+  requiresCommitSignatures: 'signatures',
+  requiresLinearHistory: 'linear_history',
+  requiresConversationResolution: 'conversations',
+  requiresDeployments: 'deployment',
+  restrictsPushes: 'pushers',
+  lockBranch: 'locked',
+};
+const demandOf = (rule: string) =>
+  Object.hasOwn(DEMANDS, rule) ? DEMANDS[rule]! : rule.toLowerCase();
+
+/** The approvals that a rule on pull requests or a classic protection asks for. */
+function approvals(count: unknown, byOwner: unknown): BranchDemand[] {
+  if (count !== null && !(Number.isSafeInteger(count) && (count as number) >= 0)) throw invalid();
+  if (byOwner !== null && typeof byOwner !== 'boolean') throw invalid();
+  return [
+    ...(count !== null && (count as number) > 0 ? [{ name: 'approval' }] : []),
+    ...(byOwner === true ? [{ name: 'owner_approval' }] : []),
+  ];
+}
+
+function checkNames(value: unknown): readonly string[] {
+  if (!Array.isArray(value) || !value.every((name) => typeof name === 'string')) throw invalid();
+  return value;
+}
+
+/** Every demand once, in the order in which GitHub names them, with the checks of all its rules. */
+function together(demands: readonly BranchDemand[]): BranchDemand[] {
+  return [...new Set(demands.map(({ name }) => name))].map((name) => {
+    const checks = demands.flatMap((demand) => (demand.name === name ? (demand.checks ?? []) : []));
+    return checks.length === 0 ? { name } : { name, checks: [...new Set(checks)] };
+  });
+}
+
+function flag(object: Json, key: string): boolean {
+  const value = member(object, key);
+  if (typeof value !== 'boolean') throw invalid();
+  return value;
+}
+
+/** One rule of the branch: its type, what it asks, and the merge methods it allows when it names them. */
+function ruleOf(value: unknown) {
+  if (!isObject(value)) throw invalid();
+  const rule = exactly(value, 'type', 'parameters');
+  const type = text(rule, 'type', /^[A-Za-z][A-Za-z0-9_]{0,99}$/u);
+  const parameters = optional(rule, 'parameters');
+  const asks: readonly BranchDemand[] = [{ name: demandOf(type) }];
+  if (parameters === null) return { type, asks, methods: null };
+  if (type === 'REQUIRED_STATUS_CHECKS') {
+    const checks = exactly(parameters, 'requiredStatusChecks').requiredStatusChecks;
+    if (!Array.isArray(checks) || !checks.every(isObject)) throw invalid();
+    const names = checkNames(checks.map((check) => exactly(check, 'context').context));
+    return { type, asks: [{ name: demandOf(type), checks: names }], methods: null };
+  }
+  if (type !== 'PULL_REQUEST') {
+    // Only PULL_REQUEST and REQUIRED_STATUS_CHECKS select parameter fields in the query.
+    exactly(parameters);
+    return { type, asks, methods: null };
+  }
+  const {
+    allowedMergeMethods: methods,
+    requiredApprovingReviewCount: count,
+    requireCodeOwnerReview: byOwner,
+  } = exactly(
+    parameters,
+    'allowedMergeMethods',
+    'requiredApprovingReviewCount',
+    'requireCodeOwnerReview',
+  );
+  const all = [...asks, ...approvals(count, byOwner)];
+  if (methods === null) return { type, asks: all, methods };
+  if (!Array.isArray(methods) || !methods.every((method) => typeof method === 'string'))
+    throw invalid();
+  return { type, asks: all, methods: methods as readonly string[] };
+}
+
+/** What the options of a classic protection ask that this account can read. */
+function classicAsks(classic: Json, limits: readonly string[]): readonly BranchDemand[] {
+  const checks = checkNames(classic.requiredStatusCheckContexts ?? []);
+  const reviews = approvals(classic.requiredApprovingReviewCount, classic.requiresCodeOwnerReviews);
+  return limits.flatMap((limit) =>
+    limit === 'requiresStatusChecks'
+      ? [{ name: demandOf(limit), checks }]
+      : [{ name: demandOf(limit) }, ...(limit === 'requiresApprovingReviews' ? reviews : [])],
+  );
+}
+
+/**
+ * The tip of the default branch with its rules. Only a list of known harmless rules that is complete
+ * allows an update. Any other rule, a type this version does not know, and a classic protection
+ * whose options this account cannot see leave the landing to the platform.
+ */
+function protectedBranch(
+  repo: Json,
+  branch: Json,
+): { readonly tip: string; readonly protection: Protection } {
+  exactly(branch, 'name', 'target', 'branchProtectionRule', 'refUpdateRule', 'rules');
+  const classic = optional(branch, 'branchProtectionRule');
+  if (classic !== null) exactly(classic, ...CLASSIC_LIMITS, ...CLASSIC_DETAILS);
+  const limits = CLASSIC_LIMITS.filter((name) => classic !== null && flag(classic, name));
+  const visible = optional(branch, 'refUpdateRule');
+  if (visible !== null) text(exactly(visible, '__typename'), '__typename', /^RefUpdateRule$/u);
+  // Without admin rights an account sees that there is a protection, and not all that it asks.
+  const isHidden = classic === null && visible !== null;
+  const { totalCount, nodes } = exactly(nested(branch, 'rules'), 'totalCount', 'nodes');
+  if (
+    !Array.isArray(nodes) ||
+    typeof totalCount !== 'number' ||
+    !Number.isSafeInteger(totalCount) ||
+    totalCount < 0 ||
+    nodes.length > 100 ||
+    nodes.length > totalCount
+  )
+    throw invalid();
+  const rules = nodes.map(ruleOf);
+  const isLinear =
+    limits.includes('requiresLinearHistory') ||
+    rules.some(({ type }) => type === 'REQUIRED_LINEAR_HISTORY');
+  // GitHub signs a squash and a merge commit. The commits of a rebase it writes without a signature.
+  const isSigned =
+    limits.includes('requiresCommitSignatures') ||
+    rules.some(({ type }) => type === 'REQUIRED_SIGNATURES');
+  const settings = MERGE_SETTINGS.filter((name) => flag(repo, name)).map((name) => METHODS[name]);
+  const asks = together([
+    ...rules.flatMap((rule) => (HARMLESS_RULES.has(rule.type) ? [] : rule.asks)),
+    ...(classic === null ? [] : classicAsks(classic, limits)),
+    ...(isHidden ? [{ name: 'hidden' }] : []),
+    ...(totalCount === nodes.length ? [] : [{ name: 'unlisted' }]),
+  ]);
+  return {
+    tip: oidOf(nested(branch, 'target')),
+    protection: {
+      allowsUpdate: asks.length === 0,
+      settings,
+      asks,
+      methods: settings.filter(
+        (method) =>
+          !(isLinear && method === 'merge') &&
+          !(isSigned && method === 'rebase') &&
+          rules.every(({ methods }) => methods === null || methods.includes(method.toUpperCase())),
+      ),
+    },
+  };
+}
+
+const SEVERAL: CommitShape = { commits: 2, hasMerge: false };
 
 /** A read-only account or an unreadable branch cannot establish a personal landing path. */
 export function personalTarget(document: Json) {
@@ -574,6 +817,7 @@ export function personalTarget(document: Json) {
     nested(exactly(data, 'repository'), 'repository'),
     'viewerPermission',
     'mergeQueue',
+    ...MERGE_SETTINGS,
     'defaultBranchRef',
   );
   const branch = nested(repo, 'defaultBranchRef');
@@ -587,6 +831,8 @@ export function personalTarget(document: Json) {
     text(exactly(queue, 'id'), 'id', entryId);
     return { path: 'queue', target } as const;
   }
-  unprotectedTip(branch);
-  return { path: 'fast-forward', target } as const;
+  const { protection } = protectedBranch(repo, branch);
+  // Most changes have more than one commit, so a repository that only squashes lands them itself.
+  const lands = protection.allowsUpdate && takesAsIs(protection.settings, SEVERAL);
+  return { path: lands ? 'fast-forward' : 'hand-over', target } as const;
 }

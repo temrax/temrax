@@ -1,11 +1,13 @@
 // The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. Only the single-user gate
-// can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
+// can select a conditional fast-forward, on a default branch whose rules allow it.
+// `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
 import { classifyGhResult, type GhFailure, type GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
+  HandOver,
   MergeRequest,
   MergeResult,
   PullRequest,
@@ -22,6 +24,7 @@ import {
   LANDING_QUERY,
   MERGE_LANDING_QUERY,
   landingRepository,
+  takesAsIs,
   updateRefused,
   ANSWER_LIMIT,
   readAccountAnswer,
@@ -31,6 +34,7 @@ import {
   ENQUEUE_MUTATION,
   enqueuedEntry,
   isMissingPull,
+  isMissingRepository,
   PlatformUnavailable,
   READ_QUERY,
   readDefaultBranch,
@@ -38,7 +42,7 @@ import {
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
-import { checkAdvance, mergeTree, type LocalRepository } from './git.ts';
+import { checkAdvance, commitShape, mergeTree, type LocalRepository } from './git.ts';
 import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
 export type GitHubRunner = GhRunner;
@@ -168,6 +172,7 @@ export async function githubDefaultBranch(
   if (failure === 'rate_limit')
     throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
   if (failure === 'sso') throw new PlatformUnavailable('GitHub SSO authorization required', 'sso');
+  if (exit !== 0 && isMissingRepository(document)) throw new AdapterRefusal('missing_repository');
   if (exit !== 0)
     throw new PlatformUnavailable('the GitHub default branch read failed', failure, retryAfter);
   if (document === null) throw new AdapterRefusal('invalid_record');
@@ -199,7 +204,7 @@ class GitHubAdapter implements Vcs {
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
   private readonly pause: NonNullable<GitHubVcsOptions['pause']>;
-  readonly fastForward?: Vcs['merge'];
+  readonly fastForward?: NonNullable<Vcs['fastForward']>;
 
   constructor(
     platform: PlatformTarget,
@@ -314,7 +319,7 @@ class GitHubAdapter implements Vcs {
     return this.afterRefusedEnqueue(id, base, head);
   }
 
-  private async advance(request: MergeRequest): Promise<MergeResult> {
+  private async advance(request: MergeRequest): Promise<MergeResult | HandOver> {
     const { id, base, head, tree } = request;
     if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
       throw new AdapterRefusal('invalid_input');
@@ -342,11 +347,32 @@ class GitHubAdapter implements Vcs {
       if (exit !== 0 && landed !== null)
         throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      const landing = landingRepository(document, request, landed, needsMerge, this.#target);
+      const landing = landingRepository(
+        document,
+        request,
+        landed,
+        needsMerge,
+        this.#target,
+        `${this.owner}/${this.name}`,
+      );
       this.#target = landing.branch;
       return landing;
     };
-    const { id: repository, branch, target } = await read(null);
+    const { id: repository, branch, protection, target } = await read(null);
+    const own = await commitShape(this.local, base, head);
+    // Behind a moved base it is GitHub's merge commit that would land.
+    const shape = kind === 'merge' ? { ...own, hasMerge: true } : own;
+    // Another rule is GitHub's to apply, also where this account could pass over it. So is a form of the
+    // change that the repository does not take: the squash of several commits, or a rebase without a merge.
+    if (!protection.allowsUpdate || !takesAsIs(protection.settings, shape))
+      return {
+        outcome: 'verified',
+        pull: { version: 1, id, base, head, state: 'ready' },
+        target: branch,
+        methods: protection.methods,
+        asks: protection.asks,
+        shape,
+      };
     // Once sent, the update may have landed even if the answer is lost or the PR still looks open.
     let refused = false;
     let limited: { readonly retryAfter?: string } | null = null;
@@ -392,7 +418,8 @@ class GitHubAdapter implements Vcs {
             throw error;
           });
           if (observed === null) continue;
-          if (observed.id !== repository) break;
+          // Settings that no longer take this form leave the landing unconfirmed, as a new rule does.
+          if (observed.id !== repository || !takesAsIs(observed.protection.settings, shape)) break;
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
         }

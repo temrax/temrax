@@ -203,10 +203,23 @@ async function runResponses(
   request.signal?.addEventListener('abort', stopOnCaller);
   const started = clock();
   const deadline = request.deadline ?? started + limits.turnMs;
-  const timer = setTimeout(
-    () => controller.abort(),
-    Math.max(0, Math.min(deadline - started, 2147483647)),
-  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // With the real clock, `setTimeout` can wake before `Date.now()` reaches `deadline` when the
+  // event loop's cached tick lags behind wall time; re-arm until the clock reaches `deadline` so
+  // the job does not report an early abort as a non-time limit.
+  const arm = () => {
+    if (controller.signal.aborted) return;
+    const left = deadline - clock();
+    if (left <= 0) {
+      controller.abort();
+      return;
+    }
+    timer = setTimeout(
+      options.clock ? () => controller.abort() : arm,
+      Math.min(Math.ceil(left), 2_147_483_647),
+    );
+  };
+  arm();
   const expiry = () =>
     request.signal?.aborted
       ? report('interrupted', { detail: 'aborted' })
@@ -550,7 +563,7 @@ async function runResponses(
     if (halted) return { ...halted, ...known, ...(budgetReached ? { budgetReached: true } : {}) };
     return report('completed', { ...known, text: answer });
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
     request.signal?.removeEventListener('abort', stopOnCaller);
   }
 }

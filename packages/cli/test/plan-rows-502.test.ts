@@ -211,11 +211,18 @@ test('row A8: doctor exits 1 on a branch mismatch and reads an agreeing branch b
   const defaultBranchRef = {
     name: 'release/2',
     target: { oid: 'a'.repeat(40) },
-    rules: { totalCount: 1 },
+    rules: { totalCount: 1, nodes: [] },
     branchProtectionRule: null,
     refUpdateRule: null,
   };
-  const target = { viewerPermission: 'ADMIN', mergeQueue: { id: 'MQ_example' }, defaultBranchRef };
+  const target = {
+    viewerPermission: 'ADMIN',
+    mergeQueue: { id: 'MQ_example' },
+    mergeCommitAllowed: true,
+    squashMergeAllowed: true,
+    rebaseMergeAllowed: true,
+    defaultBranchRef,
+  };
   const gh = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
   const doctor = async (settingsBranch: string) => {

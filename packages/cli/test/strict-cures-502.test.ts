@@ -132,7 +132,7 @@ test('Finding 11: checkDefaultBranch and baseBranchMessage name the real default
     github: () => ({
       run: async () => ({
         exit: 0,
-        stdout: Buffer.from(defaultBranchAnswer('develop', remoteTip)),
+        stdout: Buffer.from(defaultBranchAnswer('develop', remoteTip, NAME)),
       }),
     }),
   };
@@ -291,7 +291,7 @@ test('Finding 6: real gh --jq projection preserves non-array {} instead of turni
     github: () => ({
       run: async (args) => {
         if (args.includes('graphql')) {
-          return { exit: 0, stdout: Buffer.from(defaultBranchAnswer('main', head)) };
+          return { exit: 0, stdout: Buffer.from(defaultBranchAnswer('main', head, NAME)) };
         }
         const resource = args.find((a) => a.startsWith('repos/'))!;
         const jqIndex = args.indexOf('--jq');
@@ -356,12 +356,15 @@ test('Round 2 Finding 3: doctor refuses mixed default branches between readPerso
                     repository: {
                       viewerPermission: 'ADMIN',
                       mergeQueue: { id: 'MQ_example' },
+                      mergeCommitAllowed: true,
+                      squashMergeAllowed: true,
+                      rebaseMergeAllowed: true,
                       defaultBranchRef: {
                         name: personalBranch,
                         target: { oid: 'a'.repeat(40) },
                         branchProtectionRule: null,
                         refUpdateRule: null,
-                        rules: { totalCount: 1 },
+                        rules: { totalCount: 1, nodes: [] },
                       },
                     },
                   },
@@ -403,29 +406,18 @@ test('Round 2 Finding 3: doctor refuses mixed default branches between readPerso
 
 test('Round 2 Finding 13: protected non-main default branch advice names that branch instead of main', async (t) => {
   const { world, target, row, hostFor } = await setup(t, 'pass', 'develop');
-  const open = '"branchProtectionRule":null';
-  const closed = '"branchProtectionRule":{"id":"rule"}';
+  const open = '"refUpdateRule":null';
+  const closed = '"refUpdateRule":{"__typename":"RefUpdateRule"}';
+  let writes = 0;
 
-  const github = (first: string, landing: string): Host => {
+  const github = (landing: string): Host => {
     const host = hostFor([row]);
     const runner = host.github!(target.gh);
-    const branchRef = landingAnswer(row.base, row.head, false, 'develop').data.repository
-      .defaultBranchRef;
-    const look = JSON.stringify({
-      data: {
-        repository: {
-          viewerPermission: 'ADMIN',
-          mergeQueue: null,
-          defaultBranchRef: branchRef,
-        },
-      },
-    });
     return {
       ...host,
       github: () => ({
         async run(...call) {
-          if (call[0].some((word) => word.includes('viewerPermission')))
-            return { exit: 0, stdout: Buffer.from(look.replace(open, first)) };
+          if (call[0].some((word) => word.includes('updateRefs'))) writes += 1;
           const { exit, stdout } = await runner.run(...call);
           return {
             exit,
@@ -436,33 +428,38 @@ test('Round 2 Finding 13: protected non-main default branch advice names that br
     };
   };
 
-  // Early checkLanding refusal on protected `develop` without a merge queue.
-  let earlyMessage = '';
-  await assert.rejects(
-    deliverProject(
-      { ...github(closed, open), execution: () => assert.fail('started tests') },
-      target,
-    ),
-    (error: unknown) => {
-      assert.ok(error instanceof CliRefusal);
-      earlyMessage = error.message;
-      return error.code === 'queue_required';
-    },
-  );
-  assert.match(earlyMessage, /The develop branch is protected on GitHub/u);
-  assert.match(earlyMessage, /Temrax moves develop itself/u);
-  assert.doesNotMatch(earlyMessage, /\bmain\b/u);
+  const assertDevelopHandOver = (out: Record<string, unknown>) => {
+    assert.equal(out['outcome'], 'verified');
+    assert.deepEqual(out['merge'], { outcome: 'verified', state: 'ready' });
+    const hint = String(out['hint']);
+    assert.match(hint, /^Nothing has landed yet\./u);
+    assert.match(hint, /rules of develop to GitHub/u);
+    assert.match(hint, /First check that develop still points to/u);
+    assert.match(hint, /branch or develop has moved/u);
+    assert.doesNotMatch(hint, /\bmain\b/u);
+    const next = out['next'] as { readonly merge: string; readonly collect: string };
+    assert.equal(
+      next.merge,
+      `gh pr merge ${row.number} --repo ${NAME} --squash --match-head-commit ${row.head}`,
+    );
+    assert.match(next.collect, /--main refs\/remotes\/origin\/develop\b/u);
+    assert.doesNotMatch(next.collect, /\brefs\/remotes\/origin\/main\b/u);
+  };
 
-  // Late gate refusal (protected only while tests ran) also names `develop` in `hint`.
-  assert.equal(await deliverProject(github(open, closed), target), EXIT.jobBlocked);
-  const late = world.last();
-  assert.equal(late.merge.refused, 'queue_required');
-  assert.match(String(late.hint), /The develop branch is protected on GitHub/u);
-  assert.match(String(late.hint), /Temrax moves develop itself/u);
-  assert.doesNotMatch(String(late.hint), /\bmain\b/u);
+  // Protected `develop` without a merge queue now verifies and hands over naming `develop`.
+  assert.equal(await deliverProject(github(closed), target), EXIT.passed);
+  const first = world.last();
+  assertDevelopHandOver(first);
+  assert.equal(writes, 0);
 
-  // Standalone `temrax gate --vcs github` on protected `develop` also names `develop` in `hint`.
-  const green = late.green as string;
+  // Repeat delivery while `develop` stays protected (reusing green evidence) also hands over naming `develop`.
+  assert.equal(await deliverProject(github(closed), target), EXIT.passed);
+  const repeat = world.last();
+  assertDevelopHandOver(repeat);
+  assert.equal(writes, 0);
+
+  // Standalone `temrax gate --vcs github` on protected `develop` also names `develop` in `hint` and `next.collect`.
+  const green = first.green as string;
   assert.ok(typeof green === 'string' && green.length === 64);
   const standalone = await run(
     [
@@ -482,14 +479,11 @@ test('Round 2 Finding 13: protected non-main default branch advice names that br
       '--green',
       green,
     ],
-    github(open, closed),
+    github(closed),
   );
-  assert.equal(standalone, EXIT.jobBlocked);
-  const gateOut = world.last();
-  assert.equal(gateOut.merge.refused, 'queue_required');
-  assert.match(String(gateOut.hint), /The develop branch is protected on GitHub/u);
-  assert.match(String(gateOut.hint), /Temrax moves develop itself/u);
-  assert.doesNotMatch(String(gateOut.hint), /\bmain\b/u);
+  assert.equal(standalone, EXIT.passed);
+  assertDevelopHandOver(world.last());
+  assert.equal(writes, 0);
 });
 
 test('QA Row C3: verify_stale sets decision.message only for the five base-move reasons and omits it on adapter_refused and broken receipt', async (t) => {

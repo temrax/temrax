@@ -203,21 +203,84 @@ export function platform(answers: {
 }
 
 /** The recorded answer of `DEFAULT_BRANCH_QUERY`. */
-export const defaultBranchAnswer = (name: string, tip: string) =>
-  JSON.stringify({ data: { repository: { defaultBranchRef: { name, target: { oid: tip } } } } });
+export const defaultBranchAnswer = (name: string, tip: string, nameWithOwner = REPOSITORY) =>
+  JSON.stringify({
+    data: { repository: { nameWithOwner, defaultBranchRef: { name, target: { oid: tip } } } },
+  });
 
-/** An unprotected default branch and its same-repository PR, before or after a fast-forward. */
-export function landingAnswer(base: string, head: string, merged = false, main = 'main') {
+/** What GitHub answers for a repository that the account does not see, or that is not there. */
+export const MISSING_REPOSITORY = JSON.stringify({
+  data: { repository: null },
+  errors: [
+    {
+      type: 'NOT_FOUND',
+      path: ['repository'],
+      locations: [{ line: 1, column: 40 }],
+      message: "Could not resolve to a Repository with the name 'example-owner/example-repo'.",
+    },
+  ],
+});
+
+/** What GitHub shows of the rules of a branch: none, or these. */
+export const branchRules = (
+  types: readonly string[] = [],
+  classic: Readonly<Record<string, unknown>> | null = null,
+) => ({
+  branchProtectionRule: classic,
+  refUpdateRule: classic && { __typename: 'RefUpdateRule' },
+  rules: {
+    totalCount: types.length,
+    nodes: types.map((type): object => ({ type, parameters: null })),
+  },
+});
+
+/** The options of a classic protection as Temrax asks for them, with these turned on. */
+export const classicRule = (...on: readonly string[]) => ({
+  requiredApprovingReviewCount: null,
+  requiresCodeOwnerReviews: false,
+  requiredStatusCheckContexts: [],
+  ...Object.fromEntries(
+    [
+      'requiresApprovingReviews',
+      'requiresStatusChecks',
+      'requiresCommitSignatures',
+      'requiresLinearHistory',
+      'requiresConversationResolution',
+      'requiresDeployments',
+      'restrictsPushes',
+      'lockBranch',
+    ].map((name) => [name, on.includes(name)]),
+  ),
+});
+
+/** The parameters of a rule on pull requests that asks for no approval. */
+export const pullParameters = (allowedMergeMethods: readonly string[] | null) => ({
+  allowedMergeMethods,
+  requiredApprovingReviewCount: 0,
+  requireCodeOwnerReview: false,
+});
+
+/** A default branch without a rule and its same-repository PR, before or after a fast-forward. */
+
+export function landingAnswer(
+  base: string,
+  head: string,
+  merged = false,
+  main = 'main',
+  nameWithOwner = REPOSITORY,
+) {
   return {
     data: {
       repository: {
         id: 'R_example',
+        nameWithOwner,
+        squashMergeAllowed: true,
+        mergeCommitAllowed: true,
+        rebaseMergeAllowed: true,
         defaultBranchRef: {
           name: main,
           target: { oid: merged ? head : base },
-          branchProtectionRule: null,
-          refUpdateRule: null,
-          rules: { totalCount: 0 },
+          ...branchRules(),
         },
         pullRequest: {
           number: 7,

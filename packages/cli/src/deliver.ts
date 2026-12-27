@@ -8,17 +8,16 @@ import {
   LocalGitFailure,
   mergeCommit,
   PlatformUnavailable,
-  readPersonalTarget,
   removeCheckout,
 } from '@temrax/vcs-github';
 import { classifyGhResult, ghCommand, type GhFailure } from '@temrax/core';
+import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   mergeGovernanceSettings,
   operationSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
-import { AdapterRefusal } from '@temrax/core/vcs';
 import { otherOrigin } from '@temrax/observer';
 import {
   baseChangeImpact,
@@ -29,6 +28,7 @@ import {
   changedPaths,
   mergeBase,
   repositoryHead,
+  resolveCommit,
   untrustedConfigurationKeys,
   verifierLocation,
   type BaseConfiguration,
@@ -196,7 +196,17 @@ class GithubReadError extends CliRefusal {
   }
 }
 
-const githubUnavailable = (failure?: GhFailure, retryAfter?: string, repository?: string) => {
+// GitHub CLI takes the first of these that is set in place of its own sign-in.
+const TOKEN_VARIABLES = ['GH_TOKEN', 'GITHUB_TOKEN'] as const;
+const tokenVariable = (host: Host) => TOKEN_VARIABLES.find((name) => host.environment[name]);
+
+const githubUnavailable = (
+  host: Host,
+  failure?: GhFailure,
+  retryAfter?: string,
+  repository?: string,
+) => {
+  const variable = tokenVariable(host);
   const view = repository ? `gh repo view ${repository}` : 'gh repo view';
   const message =
     failure === 'rate_limit'
@@ -205,11 +215,13 @@ const githubUnavailable = (failure?: GhFailure, retryAfter?: string, repository?
         ? 'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.'
         : failure === 'sso'
           ? `GitHub refused access to ${repository ?? 'this repository'} because the organization requires single sign-on (SSO) authorization for your GitHub CLI token. Run "${view}" to see GitHub's reason and the link to authorize your token, then try again.`
-          : failure === 'auth'
-            ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
-            : failure === 'network'
-              ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
-              : `Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access, or run "${view}" to see GitHub's response.`;
+          : failure === 'auth' && variable !== undefined
+            ? cures.tokenRefused(variable)
+            : failure === 'auth'
+              ? 'GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".'
+              : failure === 'network'
+                ? 'Cannot reach GitHub over the network. Check your internet connection and try again.'
+                : `Cannot reach GitHub. Check your internet connection, GitHub CLI sign-in, and repository access, or run "${view}" to see GitHub's response.`;
   return new GithubReadError(message, failure, retryAfter);
 };
 
@@ -244,7 +256,27 @@ async function readGithub(
   } catch {
     /* Use a fixed diagnostic below; never print raw gh output. */
   }
-  throw githubUnavailable(failure, retryAfter, target.name);
+  throw githubUnavailable(host, failure, retryAfter, target.name);
+}
+
+/**
+ * What to do when the pull request stands at another commit than the checkout. An editor that fetches by
+ * itself has the commit already, so only the history says which of the two is behind.
+ */
+async function otherHead(repo: GitRepository, own: string, theirs: string): Promise<string> {
+  if ((await resolveCommit(repo, theirs)) === null) return cures.behindGithub;
+  const shared = await mergeBase(repo, own, theirs);
+  if (shared === theirs) return cures.aheadOfGithub;
+  return shared === own ? cures.behindGithub : cures.bothMoved;
+}
+
+/** The origin with this name in place of its own, when nothing but the two names can stand in it. */
+function renamedOrigin(repo: GitRepository, name: string): string | null {
+  const url = readCheckedGit(repo, ['config', '--local', '--get', 'remote.origin.url'])?.trim();
+  const form =
+    /^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[^/]+\/[^/]+$/u;
+  const [, server] = form.exec(url ?? '') ?? [];
+  return server === undefined ? null : `${server}${name}.git`;
 }
 
 /** The only branch a delivery can land on: the default branch GitHub reports for the repository. */
@@ -254,12 +286,24 @@ async function defaultBranch(host: Host, target: Project) {
   try {
     branch = await githubDefaultBranch({ repository: target.name, runner });
   } catch (error) {
+    if (error instanceof AdapterRefusal && error.reason === 'missing_repository')
+      throw new CliRefusal(
+        'github_unavailable',
+        cures.noSuchRepository(target.name, tokenVariable(host)),
+      );
     throw githubUnavailable(
+      host,
       error instanceof PlatformUnavailable ? error.failure : undefined,
       error instanceof PlatformUnavailable ? error.retryAfter : undefined,
       target.name,
     );
   }
+  // Every later question would get the new name back and take it for another repository.
+  if (branch.repository.toLowerCase() !== target.name.toLowerCase())
+    throw new CliRefusal(
+      'checkout_refused',
+      cures.renamed(branch.repository, renamedOrigin(target.repo, branch.repository)),
+    );
   if (!isBranchName(branch.name))
     throw new CliRefusal(
       'branch_unsupported',
@@ -488,17 +532,17 @@ export async function checkoutPull(
       'pull_refused',
       `Pull request #${pull.number} to ${main} is still a draft. Mark it ready for review and run "temrax deliver" again.`,
     );
-  if (
-    typeof pull.base !== 'string' ||
-    !COMMIT_ID.test(pull.base) ||
-    (purpose === 'deliver' && (pull.base === head || tip === head))
-  )
+  if (typeof pull.base !== 'string' || !COMMIT_ID.test(pull.base))
     throw genericPullRefusal(purpose, main);
   if (pull.head !== head)
     throw new CliRefusal(
       'pull_refused',
-      'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
+      typeof pull.head === 'string' && COMMIT_ID.test(pull.head)
+        ? await otherHead(target.repo, head, pull.head)
+        : cures.aheadOfGithub,
     );
+  if (purpose === 'deliver' && (pull.base === head || tip === head))
+    throw genericPullRefusal(purpose, main);
   return { number: pull.number, base: tip, pullBase: pull.base, head, main };
 }
 
@@ -578,31 +622,6 @@ export async function deliverProject(host: Host, target: Project) {
       gh,
     });
   return exit;
-}
-
-/**
- * Refuses a protected main without a merge queue before the tests run. The landing itself asks GitHub
- * again. Whatever else this first look finds, or does not find, is left to that one.
- */
-async function checkLanding(
-  host: Host,
-  { name, gh, repo }: Project,
-  base: string,
-  main: string,
-  python?: string,
-) {
-  try {
-    const runner = host.github?.(gh) ?? ghCommand({ program: gh });
-    await readPersonalTarget({ repository: name, runner });
-  } catch (error) {
-    if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
-      throw githubUnavailable('rate_limit', error.retryAfter, name);
-    if (error instanceof AdapterRefusal && error.reason === 'queue_required')
-      throw new CliRefusal(
-        error.reason,
-        `${cures.queueRequiredFor(main)} The command for this change: temrax verify run --repository "${repo.repository}" --base ${base}${python === undefined ? '' : ` --python "${python}"`}`,
-      );
-  }
 }
 
 async function decide(
@@ -693,7 +712,6 @@ async function decide(
     checkedPython !== undefined && checkedPython.projectEnvironment === undefined
       ? checkedPython.executable
       : undefined;
-  await checkLanding(host, target, base, pull.main, python);
   let noticed = false;
   const showStartNotice = () => {
     if (noticed) return;

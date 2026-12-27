@@ -224,6 +224,28 @@ export async function checkAdvance(
   return tip.stdout.trim() === tree ? 'head' : 'tree_mismatch';
 }
 
+/** What a landing of `head` would add to `base`: the number of commits, and whether one is a merge. */
+export async function commitShape(
+  local: LocalRepository,
+  base: string,
+  head: string,
+): Promise<{ readonly commits: number; readonly hasMerge: boolean }> {
+  await requireCommits(local, base, head);
+  const count = async (...only: readonly string[]) => {
+    const { code, stdout } = await runGit(local, [
+      'rev-list',
+      '--count',
+      ...only,
+      head,
+      `^${base}`,
+    ]);
+    if (code !== 0 || !/^\d{1,15}\s*$/u.test(stdout))
+      throw new LocalGitFailure('Git could not count the commits');
+    return Number(stdout);
+  };
+  return { commits: await count(), hasMerge: (await count('--min-parents=2')) > 0 };
+}
+
 /**
  * The effective `core.symlinks` of a checkout from host + repository configuration, as verification
  * reads it there. The user's configuration can hold for one folder and not for another (`includeIf`),

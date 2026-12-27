@@ -2,6 +2,7 @@
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
 import type { EffectiveConfig } from '@temrax/core/config';
+import type { HandOver } from '@temrax/core/vcs';
 import { deriveRequired } from '@temrax/gate';
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
@@ -71,6 +72,61 @@ const isMissingPhpDependencies = (problem: string) =>
   /^Could not open input file: [^"\s]+[/\\](?:phpunit|pest|simple-phpunit)$/iu.test(problem) ||
   /^Unable to find the `simple-phpunit` script in `[^`\r\n]+`\.\r?$/mu.test(problem);
 
+interface Verified {
+  readonly repository: string;
+  readonly id: number;
+  readonly target: string;
+  readonly base: string;
+  readonly head: string;
+  /** The command that merges, or `null` when the rules allow none that Temrax knows. */
+  readonly merge: string | null;
+  /** What the branch asks before a change lands. Empty when it is the form of the commits. */
+  readonly asks: HandOver['asks'];
+  readonly shape: HandOver['shape'];
+  /** The project, when the command that collects does not name it. */
+  readonly folder: string | null;
+}
+
+const DEMANDS: Readonly<Record<string, string>> = {
+  pull_request: 'a pull request',
+  approval: 'enough approvals by others than its author',
+  owner_approval: 'an approval by a code owner where a changed file has one',
+  signatures: 'a signature that GitHub can verify on every commit',
+  linear_history: 'no merge commit',
+  conversations: 'resolved conversations',
+  deployment: 'a deployment',
+  pushers: 'an account that may push there',
+  locked: 'a branch that is not locked',
+  hidden: 'what only an administrator of the repository can read',
+  unlisted: 'more rules than GitHub listed',
+};
+
+/** What the branch asks, in words. A rule that Temrax does not know keeps the name that GitHub gives it. */
+function demanded(asks: HandOver['asks']): string {
+  return asks
+    .map(({ name, checks = [] }) =>
+      name === 'checks'
+        ? checks.length === 0
+          ? 'passed checks'
+          : `the passed check${checks.length === 1 ? '' : 's'} ${someOf(checks)}`
+        : Object.hasOwn(DEMANDS, name)
+          ? DEMANDS[name]!
+          : `"${name.replaceAll('_', ' ')}"`,
+    )
+    .join(', ');
+}
+
+/** Why GitHub has to land this change: the rules of the branch, or the form of its commits. */
+function whyGithub({ target, asks, shape }: Verified): string {
+  if (asks.length > 0)
+    return `Temrax leaves a landing under the rules of ${target} to GitHub: it has tested and judged the change and changed nothing. They ask at least for: ${demanded(asks)}.`;
+  // Behind a moved base the merge commit is the one that GitHub would write.
+  const has = shape.hasMerge
+    ? 'a merge commit would have to land'
+    : `this branch has ${shape.commits} ${shape.commits === 1 ? 'commit' : 'commits'}`;
+  return `This repository does not take the commits of a branch as they are, and ${has}. So GitHub has to land this change in the form that the settings allow, and Temrax has tested and judged it and changed nothing.`;
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.',
@@ -122,11 +178,37 @@ export const cures = {
   },
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
-  get queueRequired(): string {
-    return `The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`;
+  queueRequired:
+    'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
+  verified: (change: Verified) => {
+    const { repository, id, target, base, head, merge, folder } = change;
+    const deliver = temraxCommand('deliver');
+    return `Nothing has landed yet. ${whyGithub(change)} ${
+      merge === null
+        ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
+        : `First check that ${target} still points to ${base}. If it moved, run ${deliver} again instead. Run the command "merge" under "next" once. It checks the pull request head only. GitHub may create a different commit. Then read whether the pull request is merged, and say so. When GitHub refuses, the command often does not say why: name what is still missing${change.asks.length > 0 ? ' of what the rules ask' : ''}, as the page of the pull request shows it (gh pr view ${id} --repo ${repository} --web), and stop. Never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.`
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run ${deliver} again.${folder === null ? '' : ` Run "collect" in the project folder: ${folder}`}`;
   },
-  queueRequiredFor: (branch: string) =>
-    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
+  /** `address` is the new one in the form that the clone has today, or `null` when it has another form. */
+  renamed: (repository: string, address: string | null) =>
+    `This repository is called ${repository} on GitHub now, and "origin" still has its old name. ${
+      address === null
+        ? 'Put the new name into the address: "git remote get-url origin" shows it and "git remote set-url origin" with the new address changes it.'
+        : `Run: git remote set-url origin "${address}"`
+    } Then start again.`,
+  aheadOfGithub:
+    'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
+  behindGithub:
+    'GitHub shows another commit for this pull request than this checkout has. This branch does not have it, so it came from somewhere else, for example "Update branch", an edit in the browser or a bot. Run "git pull" and start again.',
+  bothMoved:
+    'GitHub shows another commit for this pull request than this checkout has, and each side has commits that the other one lacks. Right after a push wait a few seconds and start again. Otherwise bring both together: "git pull" takes in what GitHub has, and a branch that you have rewritten has to be pushed again.',
+  /** `variable` holds the token that GitHub CLI takes, or is `undefined` when it uses its own sign-in. */
+  noSuchRepository: (repository: string, variable: string | undefined) =>
+    variable === undefined
+      ? `GitHub shows no repository ${repository} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one.`
+      : `GitHub shows no repository ${repository} to the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell, or use a token that can read the repository, and start again.`,
+  tokenRefused: (variable: string) =>
+    `GitHub does not accept the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell and start again.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,

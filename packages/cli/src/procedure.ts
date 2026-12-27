@@ -228,4 +228,15 @@ with \`--author <family>\` if it asks who wrote, its files outside the checkout.
   ],
   [' Defining\na package may still split it. For a public', '\nFor a public'],
   ['A delivery ticks its package in the plan.\n', ''],
+  // A wrong interpreter is named by the refusal itself.
+  ['`TEMRAX_PYTHON` must name its interpreter outside the checkout.\n', ''],
+  [
+    'Obtain required acceptance for this head.\n',
+    `Obtain required acceptance for this head.
+\`verified\` landed nothing. If offered, run \`next.merge\` once. Report GitHub's answer. Never force it.
+`,
+  ],
+  ['For one user, the pull\nrequest is the order.', 'For one user, the PR\nis the order.'],
+  ['Make the smallest change that satisfies the order.', 'Make the smallest change needed.'],
+  ['out of changes and public messages.', 'out of changes and messages.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

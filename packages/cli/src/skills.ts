@@ -208,7 +208,7 @@ A queued change is still waiting. Confirm that the pull request has merged befor
 In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
 request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
 in the background:
-\`temrax observe --fetch --github-repository <owner/repo> --github-pull-request <number>\`.
+\`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
 const previousSpec = spec
@@ -231,12 +231,22 @@ const previousDefine = define
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
+const previousShipWithoutMainFlag = ship.replace(
+  '--main refs/remotes/origin/<default branch> ',
+  '',
+);
+
 const previousShipOnMain = ship.replace(
   'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
   'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
 );
 
-const previousShip = previousShipOnMain.replace(
+const previousShipOnMainWithoutFlag = previousShipWithoutMainFlag.replace(
+  'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+  'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
+);
+
+const previousShip = previousShipOnMainWithoutFlag.replace(
   'order given with this command. If the package already has a pull request, draft or ready, continue\nthere. If it lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.',
   'order given with this command. If the package already has a draft pull request, continue there. If\nthe draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.',
 );
@@ -259,7 +269,7 @@ const commands = [
     'temrax-ship',
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
-    [previousShipOnMain, previousShip],
+    [previousShipWithoutMainFlag, previousShipOnMain, previousShipOnMainWithoutFlag, previousShip],
   ],
 ] as const;
 
