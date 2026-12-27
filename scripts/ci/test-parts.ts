@@ -1,7 +1,7 @@
 // Linux and Windows use the same balance, with their own measurements and part limits.
 // Files go longest first to the part whose predicted end stays earliest, ties to the lower
-// part. Run files in sorted order at the concurrency ci.yml gives Node. Choose the smallest
-// count within five percent of the best end, since the longest file bounds every count.
+// part. Run files in sorted order at the concurrency ci.yml gives Node. With two samples,
+// minimize the worse normalized finish. With one sample keep the five percent allowance.
 
 export type Platform = 'linux' | 'windows';
 export const MAX_PARTS = { linux: 8, windows: 36 } as const;
@@ -9,6 +9,7 @@ export const TIMES_FILE = {
   linux: 'scripts/ci/linux-times.json',
   windows: 'scripts/ci/windows-times.json',
 } as const;
+export const PREVIOUS_WINDOWS_TIMES = 'scripts/ci/windows-times-previous.json';
 /** The weight of a test file with no measured time: above most measured files. */
 export const UNKNOWN_MS = 30_000;
 /** The test files a part runs at once: `--test-concurrency` in ci.yml. */
@@ -46,14 +47,41 @@ export function predictedEnd(files: readonly string[], weight: Weight): number {
   return Math.max(...lanes);
 }
 
-function balance(files: readonly string[], count: number, weight: Weight): string[][] {
+type Times = Readonly<Record<string, number>>;
+type Finish = (files: readonly string[]) => number;
+
+// Compare the two runs at the same machine speed, using only files measured in both.
+// For a new file, use its current time in both estimates. Missing data never alters membership.
+function forecast(files: readonly string[], times: Times, previous?: Times) {
+  const current: Weight = (file) => (Object.hasOwn(times, file) ? times[file]! : UNKNOWN_MS);
+  const single: Finish = (part) => predictedEnd(part, current);
+  const fallback = { finish: single, slack: SLACK };
+  if (!previous) return fallback;
+
+  let now = 0;
+  let then = 0;
+  const shared = new Set<string>();
+  for (const file of files) {
+    if (!Object.hasOwn(times, file) || !Object.hasOwn(previous, file)) continue;
+    if (times[file]! <= 0 || previous[file]! <= 0) continue;
+    shared.add(file);
+    now += times[file]!;
+    then += previous[file]!;
+  }
+  const scale = now / then;
+  if (shared.size < 2 || !Number.isFinite(scale) || scale <= 0) return fallback;
+  const earlier: Weight = (file) => (shared.has(file) ? previous[file]! * scale : current(file));
+  const finish: Finish = (part) => Math.max(single(part), predictedEnd(part, earlier));
+  return { finish, slack: 1 };
+}
+
+function balance(order: readonly string[], count: number, finish: Finish): string[][] {
   const parts: string[][] = Array.from({ length: count }, () => []);
-  const order = [...files].sort((a, b) => weight(b) - weight(a) || byName(a, b));
   for (const file of order) {
     let best = 0;
     let bestEnd = Infinity;
     for (let at = 0; at < count; at++) {
-      const end = predictedEnd([...parts[at]!, file], weight);
+      const end = finish([...parts[at]!, file]);
       if (end < bestEnd) {
         bestEnd = end;
         best = at;
@@ -87,19 +115,24 @@ export function readTimes(text: string | undefined): Readonly<Record<string, num
 export function testParts(
   platform: Platform,
   files: readonly string[],
-  times: Readonly<Record<string, number>>,
+  times: Times,
+  previousWindows?: Times,
 ): string[][] {
   const unique = [...new Set(files)].sort(byName);
   if (unique.length === 0) return [];
-  const weight: Weight = (file) => (Object.hasOwn(times, file) ? times[file]! : UNKNOWN_MS);
+  const { finish, slack } = forecast(
+    unique,
+    times,
+    platform === 'windows' ? previousWindows : undefined,
+  );
+  const lengths = new Map(unique.map((file) => [file, finish([file])]));
+  const order = unique.sort((a, b) => lengths.get(b)! - lengths.get(a)! || byName(a, b));
   const candidates = Array.from({ length: Math.min(MAX_PARTS[platform], unique.length) }, (_, at) =>
-    balance(unique, at + 1, weight),
+    balance(order, at + 1, finish),
   );
-  const ends = candidates.map((parts) =>
-    Math.max(...parts.map((part) => predictedEnd(part, weight))),
-  );
+  const ends = candidates.map((parts) => Math.max(...parts.map(finish)));
   const best = Math.min(...ends);
-  return candidates[ends.findIndex((end) => end <= best * SLACK)]!;
+  return candidates[ends.findIndex((end) => end <= best * slack)]!;
 }
 
 /**
