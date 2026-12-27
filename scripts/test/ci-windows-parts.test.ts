@@ -115,6 +115,35 @@ test('parts: unknown files weigh UNKNOWN_MS and are placed like any other', () =
   assert.deepEqual(testParts('windows', [], {}), []);
 });
 
+test('parts: a slow last file in the other run must not wait behind three earlier ones', () => {
+  const files = ['a', 'b', 'c', 'd'];
+  const current = { a: 30, b: 10, c: 10, d: 10 };
+  const earlier = { a: 100, b: 100, c: 100, d: 300 };
+  // Three lanes. In one part d starts at 10 and ends at 40 in the normalized earlier run.
+  // Separating any of a, b or c allows both runs to end at 30.
+  assert.deepEqual(testParts('windows', files, current), [files]);
+  const parts = testParts('windows', files, current, earlier);
+  assertPartition(parts, files);
+  assert.equal(parts.length, 2);
+  assert.ok(parts.every((part) => part.length <= 3));
+  assert.deepEqual(testParts('windows', [...files].reverse(), current, earlier), parts);
+  assert.deepEqual(testParts('windows', files, current, { a: 10, b: 10, c: 10, d: 30 }), parts);
+  assert.deepEqual(testParts('linux', files, current, earlier), [files]);
+  // A one-second delay is within the old allowance, but both samples can finish at 30.
+  const close = { a: 30, b: 1, c: 1, d: 1 };
+  assert.equal(testParts('windows', files, close, { a: 1, b: 1, c: 1, d: 30 }).length, 2);
+});
+
+test('parts: missing historical times keep new tests and the single-run fallback', () => {
+  const files = ['a', 'b', 'c', 'd'];
+  const current = { a: 30, b: 10, c: 10, d: 10 };
+  const expected = testParts('windows', files, current);
+  const samples: Record<string, number>[] = [{}, { gone: 20 }, { b: 0 }, { a: 300, b: 100 }];
+  for (const previous of samples) {
+    assert.deepEqual(testParts('windows', files, current, previous), expected);
+  }
+});
+
 test('parts: on the real suite and times, balanced parts end before the old shard and in time', () => {
   const files = execFileSync('git', ['ls-files', '-z', 'packages'], { cwd: ROOT, encoding: 'utf8' })
     .split('\0')
