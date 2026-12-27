@@ -54,11 +54,23 @@ function readStdin() {
 }
 
 function spawnGit(args) {
-  return spawn(git, ['-C', repository, ...args], {
+  const child = spawn(git, ['-C', repository, ...args], {
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  // Keep the previous per-process output ceiling without buffering the output.
+  let remaining = 1 << 30;
+  const count = (chunk) => {
+    remaining -= chunk.length;
+    if (remaining < 0) {
+      child.kill();
+      fail(args[0], 'transfer over size limit');
+    }
+  };
+  child.stdout.on('data', count);
+  child.stderr.on('data', count);
+  return child;
 }
 
 function trackStderr(child) {
@@ -96,7 +108,7 @@ function runLines(args) {
       if (settled) return;
       settled = true;
       if (code !== 0) fail(op, errLine());
-      if (carry.length > 0) lines.push(carry);
+      if (carry.length > 0) fail(op, 'incomplete object id');
       resolve(lines);
     });
   });
@@ -156,7 +168,7 @@ function streamNulRecords(args, onRecord) {
       if (settled) return;
       settled = true;
       if (code !== 0) fail(op, errLine());
-      if (pending.length > 0) onRecord(pending);
+      if (pending.length > 0) fail(op, 'incomplete metadata record');
       resolve();
     });
   });
@@ -234,6 +246,7 @@ function streamCatFileBatch(ids, blobsOnly) {
           const parts = line.split(' ');
           if (parts[0] !== expected || parts.length !== 3) abort('object missing');
           if (blobsOnly && parts[1] !== 'blob') abort('git cat-file failed: expected blob object');
+          if (!/^\\d+$/u.test(parts[2])) abort('git cat-file failed: invalid size');
           const size = Number(parts[2]);
           if (!Number.isSafeInteger(size) || size < 0) abort('object missing');
           curId = parts[0];
@@ -308,7 +321,7 @@ function streamCatFileBatch(ids, blobsOnly) {
         fail('cat-file', errLine());
         return;
       }
-      if (idIndex !== ids.length || state !== 0) {
+      if (idIndex !== ids.length || state !== 0 || headerLen !== 0) {
         fail('cat-file', 'incomplete batch stream');
         return;
       }
@@ -330,11 +343,11 @@ function streamBatchSizes(ids) {
     let count = 0;
     const consume = (line) => {
       const [id, type, sizeStr] = line.split(' ');
-      if (!id || !type || sizeStr === undefined) {
+      if (id !== ids[count] || type !== 'blob' || !/^\\d+$/u.test(sizeStr) || !Number.isSafeInteger(Number(sizeStr))) {
         if (!settled) { settled = true; child.kill(); process.stderr.write('object missing\\n'); process.exit(3); }
         return;
       }
-      sizes[id] = type === 'blob' ? Number(sizeStr) : null;
+      sizes[id] = Number(sizeStr);
       count += 1;
     };
     child.stdout.on('data', (chunk) => {
@@ -355,7 +368,7 @@ function streamBatchSizes(ids) {
       if (settled) return;
       settled = true;
       if (code !== 0) fail('cat-file', errLine());
-      if (carry.length > 0) consume(carry);
+      if (carry.length > 0) fail('cat-file', 'incomplete object size');
       if (count !== ids.length) { process.stderr.write('object missing\\n'); process.exit(3); }
       resolve(sizes);
     });
@@ -385,15 +398,22 @@ async function main() {
     if (commits.length !== wantedCommits.length) fail('rev-list', 'fatal: bad object');
     const diffSha256 = baseOnly ? createHash('sha256').digest('hex') : await streamDiffSha256();
 
+    const trees = await runLines(['rev-parse', ...wantedCommits.map((id) => id + '^{tree}')]);
+    if (trees.length !== wantedCommits.length) fail('rev-parse', 'missing tree');
     const baseEntries = [];
     await streamNulRecords(['ls-tree', '-r', '-t', '-l', '-z', '--full-tree', '--end-of-options', base], (rec) => {
       const tab = rec.indexOf(9);
-      if (tab === -1) return;
+      if (tab < 1 || tab === rec.length - 1) fail('ls-tree', 'incomplete entry');
       const meta = rec.subarray(0, tab).toString('latin1').trim().split(/\\s+/u);
-      if (meta.length < 4) return;
+      if (meta.length !== 4) fail('ls-tree', 'incomplete entry');
       const [entryMode, entryType, entryId, sizeToken] = meta;
       const rawPath = rec.subarray(tab + 1).toString('base64');
-      const bytes = entryType === 'blob' && sizeToken !== '-' ? Number(sizeToken) : null;
+      const type = entryMode === '040000' ? 'tree' : entryMode === '160000' ? 'commit' : 'blob';
+      if (entryType !== type || !['040000', '160000', '100644', '100755', '120000'].includes(entryMode))
+        fail('ls-tree', 'invalid entry');
+      const bytes = type === 'blob' ? Number(sizeToken) : null;
+      if (type === 'blob' ? (!/^\\d+$/u.test(sizeToken) || !Number.isSafeInteger(bytes)) : sizeToken !== '-')
+        fail('ls-tree', 'invalid size');
       baseEntries.push([rawPath, entryMode, entryId, bytes]);
     });
 
@@ -406,23 +426,26 @@ async function main() {
         (rec) => {
           if (pendingHeader === null) {
             const text = rec.toString('latin1');
-            if (!text.startsWith(':')) return;
+            if (!text.startsWith(':')) fail('diff', 'invalid raw header');
             const parts = text.slice(1).split(' ');
-            if (parts.length !== 5) return;
+            if (parts.length !== 5) fail('diff', 'incomplete raw header');
             pendingHeader = parts;
           } else {
+            if (!rec.length) fail('diff', 'missing raw path');
             const [oldMode, newMode, oldId, newId, status] = pendingHeader;
             pendingHeader = null;
             diffEntries.push([rec.toString('base64'), status, oldMode, oldId, newMode, newId]);
-            if (newMode === '100644' || newMode === '100755') newBlobIds.add(newId);
+            // A symlink has a blob size in ls-tree. Read only its metadata.
+            if (newMode === '100644' || newMode === '100755' || newMode === '120000') newBlobIds.add(newId);
           }
         },
       );
+      if (pendingHeader !== null) fail('diff', 'missing raw path');
     }
 
     const candidateSizes = await streamBatchSizes([...newBlobIds]);
     process.stdout.write(
-      gzipSync(JSON.stringify({ diffSha256, base: baseEntries, diff: diffEntries, candidateSizes })).toString('base64') + '\\n',
+      gzipSync(JSON.stringify({ trees, diffSha256, base: baseEntries, diff: diffEntries, candidateSizes })).toString('base64') + '\\n',
     );
     return;
   }
@@ -666,6 +689,41 @@ export async function readGitObjects(input: GitReadInput): Promise<GitRead> {
 
 const ZERO_ID = /^0+$/u;
 
+// A clean exit and a complete last record do not prove the stream contained every path.
+// Rebuild each directory with Git's raw name ordering, including empty trees and gitlinks.
+function verifyTrees(entries: readonly RawTreeEntry[], root: unknown, length: number) {
+  const refuse = (): never => {
+    throw new GitReadFailure('output_unreadable');
+  };
+  if (typeof root !== 'string' || root.length !== length || !OBJECT_ID.test(root)) return refuse();
+  const trees = new Map([['', root]]);
+  const children = new Map<string, { sortName: string; record: string }[]>();
+  const paths = new Set<string>();
+  for (const { rawPath, mode, id } of entries) {
+    const path = Buffer.from(rawPath).toString('latin1');
+    const slash = path.lastIndexOf('/');
+    const parent = path.slice(0, slash + 1);
+    const name = path.slice(slash + 1);
+    if (!name || paths.has(path) || id.length !== length || !OBJECT_ID.test(id)) refuse();
+    paths.add(path);
+    if (mode === '040000') trees.set(path + '/', id);
+    const siblings = children.get(parent) ?? [];
+    const sortName = mode === '040000' ? name + '/' : name;
+    const gitMode = mode === '040000' ? '40000' : mode;
+    const rawId = Buffer.from(id, 'hex').toString('latin1');
+    siblings.push({ sortName, record: gitMode + ' ' + name + '\0' + rawId });
+    children.set(parent, siblings);
+  }
+  for (const parent of children.keys()) if (!trees.has(parent)) refuse();
+  for (const [path, id] of trees) {
+    const records = (children.get(path) ?? [])
+      .sort((a, b) => (a.sortName < b.sortName ? -1 : a.sortName > b.sortName ? 1 : 0))
+      .map(({ record }) => record);
+    if (objectId('tree', Buffer.from(records.join(''), 'latin1'), length as 40 | 64) !== id)
+      refuse();
+  }
+}
+
 function decodeRawEntries(raw: unknown): RawTreeEntry[] {
   if (!Array.isArray(raw)) throw new GitReadFailure('output_unreadable');
   const entries: RawTreeEntry[] = [];
@@ -729,6 +787,8 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
     )
       throw new GitReadFailure('output_unreadable');
     const baseEntries = decodeRawEntries(shape.base);
+    if (!Array.isArray(shape.trees)) throw new GitReadFailure('output_unreadable');
+    verifyTrees(baseEntries, shape.trees[0], input.base.length);
     const candidateSizes = shape.candidateSizes as Record<string, number | null>;
     const diffEntries: RawDiffEntry[] = [];
     for (const item of shape.diff) {
@@ -763,14 +823,33 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
     const candidateMap = new Map<string, RawTreeEntry>();
     for (const entry of baseEntries)
       candidateMap.set(Buffer.from(entry.rawPath).toString('base64'), entry);
+    // Git can list an addition before the deletion at the same path. Consume the
+    // original entries first so a missing deletion cannot be hidden by an overwrite.
     for (const change of diffEntries) {
-      const key = Buffer.from(change.rawPath).toString('base64');
-      if (change.status === 'D' || change.candidateMode === null || change.candidateId === null) {
-        // With -t Git can emit a file addition before deleting the old tree at that path.
-        if (candidateMap.get(key)?.mode === change.baseMode) candidateMap.delete(key);
+      if (change.status === 'A') {
+        if (change.baseMode !== null || change.baseId !== null)
+          throw new GitReadFailure('output_unreadable');
         continue;
       }
-      const isBlob = change.candidateMode === '100644' || change.candidateMode === '100755';
+      const key = Buffer.from(change.rawPath).toString('base64');
+      const original = candidateMap.get(key);
+      if (!original || original.id !== change.baseId || original.mode !== change.baseMode)
+        throw new GitReadFailure('output_unreadable');
+      candidateMap.delete(key);
+    }
+    for (const change of diffEntries) {
+      if (change.status === 'D') {
+        if (change.candidateMode !== null || change.candidateId !== null)
+          throw new GitReadFailure('output_unreadable');
+        continue;
+      }
+      const key = Buffer.from(change.rawPath).toString('base64');
+      if (candidateMap.has(key) || change.candidateMode === null || change.candidateId === null)
+        throw new GitReadFailure('output_unreadable');
+      const isBlob =
+        change.candidateMode === '100644' ||
+        change.candidateMode === '100755' ||
+        change.candidateMode === '120000';
       const bytes = isBlob ? (candidateSizes[change.candidateId] ?? null) : null;
       if (isBlob && (typeof bytes !== 'number' || !Number.isSafeInteger(bytes)))
         throw new GitReadFailure('output_unreadable');
@@ -781,10 +860,12 @@ export async function readGitMetadata(input: GitMetadataInput): Promise<GitTreeM
         bytes,
       });
     }
+    const candidate = [...candidateMap.values()];
+    verifyTrees(candidate, shape.trees.at(-1), input.candidate.length);
     return {
       diffSha256: shape.diffSha256,
       base: baseEntries,
-      candidate: [...candidateMap.values()],
+      candidate,
       diff: diffEntries.filter(
         ({ baseMode, candidateMode }) => baseMode !== '040000' && candidateMode !== '040000',
       ),

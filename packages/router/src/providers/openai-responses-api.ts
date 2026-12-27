@@ -3,6 +3,7 @@ import type { Usage } from '@temrax/pricing';
 import { responseBoundUsd, responseUsd } from '../spend.ts';
 import { count, MODEL_PATTERN, report } from '../types.ts';
 import type { AttemptReport, AttemptRequest, Outcome, ProviderAdapter } from '../types.ts';
+import { eventData, isEventStream } from './event-stream.ts';
 import { field, text } from './process.ts';
 
 export const OPENAI_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -12,9 +13,15 @@ export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
 export const INSTRUCTIONS =
   'Answer the request. Read the review view only through the read functions; they hold everything released.';
 
-// The most tokens one model response may generate, reasoning included (`max_output_tokens`). The
-// worst case of a response the bound reserves is this output plus its counted input.
-export const MAX_OUTPUT_TOKENS = 32_000;
+// The most tokens one model response may generate, reasoning included (`max_output_tokens`): what
+// every OpenAI model of the price catalog allows, because a high effort can think for long. Where the
+// budget left does not cover that, a response gets the reduced limit. The worst case of a response the
+// bound reserves is its limit plus its counted input.
+export const MAX_OUTPUT_TOKENS = 128_000;
+export const REDUCED_OUTPUT_TOKENS = 32_000;
+
+// How the detail of an attempt over an API begins whose answer was cut off at its output limit.
+export const OUTPUT_LIMIT = 'output_limit';
 
 // The HTTP transport, `fetch` in production and a stub in tests.
 export type Transport = (url: string, init: RequestInit) => Promise<Response>;
@@ -27,6 +34,7 @@ export interface ReadFunctions {
 }
 
 export interface ResponsesApiLimits {
+  // For OpenAI only the time of an attempt without a deadline. A job has one (`router.timeoutMs`).
   readonly turnMs: number;
   readonly functionCalls: number;
 }
@@ -69,6 +77,15 @@ export function statusOutcome(status: number, error: unknown): Outcome {
   if (status === 400 || status === 422) return 'content_rejected';
   if (status >= 500 && status <= 599) return 'unavailable';
   return 'invalid_response';
+}
+
+// A failure inside a stream that began with status 200. The code decides as the error status would have:
+// the provider's own fault is unavailability. Any other failure of a response that ran stops.
+export function streamOutcome(error: unknown): Outcome {
+  const code = field(error, 'code');
+  if (code === 'server_error') return 'unavailable';
+  if (code === 'rate_limit_exceeded') return 'rate_limited';
+  return limitOutcome(error) ?? 'interrupted';
 }
 
 // The usage of one response in the provider-neutral form: the input and output counts are
@@ -154,6 +171,9 @@ export function refusalItem(item: unknown): boolean {
 // functions. Any other item stops the attempt.
 const REPLAYED = ['reasoning', 'message', 'function_call'];
 
+// The events that end a streamed response. Each holds the whole response, whose status it names.
+const FINAL_EVENTS = ['response.completed', 'response.incomplete', 'response.failed'];
+
 // One review or role call over the OpenAI Responses API. Each model response is one stateless
 // request (`store: false`): the router sends the bound request, the read functions and every
 // earlier output item and function result again, answers every function call of a response once
@@ -182,18 +202,16 @@ async function runResponses(
   if (request.signal?.aborted) controller.abort();
   request.signal?.addEventListener('abort', stopOnCaller);
   const started = clock();
-  const turnBudget = Math.min(
-    limits.turnMs,
-    request.deadline === undefined ? Number.POSITIVE_INFINITY : request.deadline - started,
+  const deadline = request.deadline ?? started + limits.turnMs;
+  const timer = setTimeout(
+    () => controller.abort(),
+    Math.max(0, Math.min(deadline - started, 2147483647)),
   );
-  const timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(turnBudget, 2147483647)));
   const expiry = () =>
     request.signal?.aborted
       ? report('interrupted', { detail: 'aborted' })
       : report('limit_exceeded', { detail: 'turn limit or deadline reached' });
-  const expired = () =>
-    clock() - started > limits.turnMs ||
-    (request.deadline !== undefined && clock() >= request.deadline);
+  const expired = () => clock() >= deadline;
 
   // A request body as JSON text, or null when a value is too deeply nested to write.
   const write = (body: unknown): string | null => {
@@ -213,6 +231,26 @@ async function runResponses(
       body: payload,
       signal: controller.signal,
     });
+    // A response is streamed: Node ends a request that stays silent for five minutes, and a model can
+    // think for longer. The provider shows life in between, and the last event holds the response.
+    if (response.ok && response.body !== null && isEventStream(response)) {
+      for await (const event of eventData(response.body)) {
+        const type = text(field(event, 'type'));
+        if (type !== null && FINAL_EVENTS.includes(type)) {
+          const json = field(event, 'response');
+          const isNamed = type === `response.${text(field(json, 'status'))}`;
+          return { status: response.status, json: isNamed ? json : undefined, isStream: true };
+        }
+        if (type === 'error')
+          return {
+            status: response.status,
+            json: undefined,
+            isStream: true,
+            error: field(event, 'error') ?? event,
+          };
+      }
+      throw new Error('the stream ended without its final event');
+    }
     const raw = await response.text();
     let json: unknown;
     try {
@@ -220,7 +258,7 @@ async function runResponses(
     } catch {
       json = undefined;
     }
-    return { status: response.status, json };
+    return { status: response.status, json, isStream: false };
   };
 
   // What the attempt has spent by its own account, in US dollars: each finished response priced
@@ -298,16 +336,10 @@ async function runResponses(
       // Under a budget the provider counts the input of the next response before it runs; the
       // response starts only when the spend so far and its worst case stay within the budget.
       let worst = 0;
+      let outputLimit = MAX_OUTPUT_TOKENS;
       let counted: number | null = null;
       const counting = write(shape());
-      const creating = write({
-        ...shape(),
-        max_output_tokens: MAX_OUTPUT_TOKENS,
-        store: false,
-        include: ['reasoning.encrypted_content'],
-        stream: false,
-      });
-      if (counting === null || creating === null) {
+      if (counting === null) {
         halt('invalid_response', 'the next request cannot be written');
         break;
       }
@@ -331,7 +363,11 @@ async function runResponses(
           halt('invalid_response', 'the input count has no token count');
           break;
         }
-        worst = responseBoundUsd(spend, counted, MAX_OUTPUT_TOKENS);
+        worst = responseBoundUsd(spend, counted, outputLimit);
+        if (!(spentUsd + worst <= spend.remainingUsd)) {
+          outputLimit = REDUCED_OUTPUT_TOKENS;
+          worst = responseBoundUsd(spend, counted, outputLimit);
+        }
         if (!(spentUsd + worst <= spend.remainingUsd)) {
           budgetReached = true;
           halt(
@@ -344,6 +380,13 @@ async function runResponses(
         }
       }
       first = false;
+      const creating = write({
+        ...shape(),
+        max_output_tokens: outputLimit,
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        stream: true,
+      })!;
       let reply;
       try {
         reply = await post('/responses', creating);
@@ -368,7 +411,7 @@ async function runResponses(
         const tokens = count(value);
         return tokens === undefined || (limit !== null && tokens > limit);
       };
-      const exceeded = beyond(reportedInput, counted) || beyond(reportedOutput, MAX_OUTPUT_TOKENS);
+      const exceeded = beyond(reportedInput, counted) || beyond(reportedOutput, outputLimit);
       if (spend !== undefined) {
         // A completed response within its worst case costs what its usage says. Any other response
         // counts at least at its worst case; one beyond it at the bound of what it reported.
@@ -383,7 +426,7 @@ async function runResponses(
             responseBoundUsd(
               spend,
               Math.max(count(reportedInput) ?? 0, counted ?? 0),
-              Math.max(count(reportedOutput) ?? 0, MAX_OUTPUT_TOKENS),
+              Math.max(count(reportedOutput) ?? 0, outputLimit),
             ),
           );
         spentUsd += charge;
@@ -394,6 +437,10 @@ async function runResponses(
           statusOutcome(reply.status, field(response, 'error')),
           `the response request answered ${reply.status}`,
         );
+        break;
+      }
+      if (reply.error !== undefined) {
+        halt(streamOutcome(reply.error), 'the response ended with an error');
         break;
       }
       if (!response || typeof response !== 'object' || Array.isArray(response)) {
@@ -414,13 +461,17 @@ async function runResponses(
       if (status === 'incomplete') {
         const reason = field(field(response, 'incomplete_details'), 'reason');
         if (reason === 'max_output_tokens')
-          halt('limit_exceeded', 'the response reached its output limit');
+          halt('limit_exceeded', `${OUTPUT_LIMIT}: the response was cut off`);
         else if (reason === 'content_filter') halt('content_rejected', 'the response was filtered');
         else halt('interrupted', 'the response ended incomplete');
         break;
       }
       if (status === 'failed') {
-        halt(limitOutcome(field(response, 'error')) ?? 'interrupted', 'the response failed');
+        const error = field(response, 'error');
+        halt(
+          reply.isStream ? streamOutcome(error) : (limitOutcome(error) ?? 'interrupted'),
+          'the response failed',
+        );
         break;
       }
       if (

@@ -26,7 +26,8 @@ export interface PathIndex {
   readonly byPackageSuffix: ReadonlyMap<string, readonly string[]>;
 }
 
-const SOURCE_ROOT_MARKER = /(?:^|\/)(?:src\/(?:main|test)\/(?:java|kotlin)|java|kotlin|src)\//u;
+const JVM_SOURCE_ROOT = /(?:^|\/)src\/(?:main|test)\/(?:java|kotlin)\//u;
+const SOURCE_ROOT_MARKER = /(?:^|\/)(?:java|kotlin|src)\//u;
 const TS_JS_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts)$/u;
 const TS_JS_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json'];
 
@@ -42,7 +43,7 @@ function addToMap(map: Map<string, string[]>, key: string, value: string): void 
 }
 
 function canonicalSourceSuffix(path: string): string {
-  const match = SOURCE_ROOT_MARKER.exec(path);
+  const match = JVM_SOURCE_ROOT.exec(path) ?? SOURCE_ROOT_MARKER.exec(path);
   return match ? path.slice(match.index + match[0].length) : path;
 }
 
@@ -246,6 +247,13 @@ export function directImportTargets(
         if (pkg !== mod.prefix && !pkg.startsWith(`${mod.prefix}/`)) continue;
         const rel = pkg === mod.prefix ? '' : pkg.slice(mod.prefix.length + 1);
         const dir = mod.dir ? (rel ? `${mod.dir}/${rel}` : mod.dir) : rel;
+        // A withheld directory has a retained tree identity in place of its files.
+        for (let parent = dir; parent; parent = dirOf(parent)) {
+          if (index.paths.has(parent + '/')) {
+            results.add(parent + '/');
+            break;
+          }
+        }
         for (const file of index.byDir.get(dir) ?? [])
           if (file.endsWith('.go') && !file.endsWith('_test.go') && file !== path)
             results.add(file);
@@ -264,7 +272,7 @@ export function directImportTargets(
       if (!match) continue;
       const isStatic = Boolean(match[1]);
       const spec = match[2]!;
-      if (spec.endsWith('.*')) {
+      if (!isStatic && spec.endsWith('.*')) {
         const pkgDir = spec.slice(0, -2).replaceAll('.', '/');
         for (const dir of index.byPackageSuffix.get(pkgDir) ?? []) {
           for (const file of index.byDir.get(dir) ?? [])
@@ -331,12 +339,9 @@ export function directImportTargets(
       if (modDecl) {
         const name = modDecl[1]!;
         const prefix = dir ? `${dir}/` : '';
-        addExact(`${prefix}${name}.rs`);
-        addExact(`${prefix}${name}/mod.rs`);
-        if (!isRootModule) {
-          addExact(`${prefix}${base}/${name}.rs`);
-          addExact(`${prefix}${base}/${name}/mod.rs`);
-        }
+        const owner = isRootModule ? prefix : prefix + base + '/';
+        addExact(owner + name + '.rs');
+        addExact(owner + name + '/mod.rs');
         continue;
       }
       const useCrate =

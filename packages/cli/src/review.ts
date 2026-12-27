@@ -36,6 +36,7 @@ import {
   correctedUnits,
   declaredFor,
   domainAnswer,
+  listedProfiles,
   planRound,
   readProfileStanding,
   readRoleResults,
@@ -68,6 +69,7 @@ import {
   refusedResult,
   ROUTES,
   routerLimits,
+  STATE_FORMAT,
   writeResultFile,
 } from '@temrax/router';
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
@@ -106,6 +108,7 @@ import {
 } from './job-run.ts';
 import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
+import { planHeading, reviewRefusal, type PlacedPlan } from './qa-plan-check.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -525,11 +528,17 @@ async function planReview(
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
-  const readPair = (pair: Pair) =>
+  const readPair = (pair: Pair, authored: readonly string[] | null = null) =>
     readJobView(
       host,
       places,
-      { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+      {
+        repository: target.repository,
+        base: pair.base,
+        candidate: pair.head,
+        git: target.git,
+        authored,
+      },
       config,
       deadline,
     );
@@ -599,7 +608,7 @@ async function planReview(
         : pair.base;
   if (base !== pair.base) {
     pair = { base, head: pull.head };
-    read = await readPair(pair);
+    read = await readPair(pair, authored);
     if ('cause' in read) return { ...planned, pair, read, plan: null, cause: read.cause };
   }
   const input: RoundInput = {
@@ -717,6 +726,14 @@ function reportBody(
   });
 }
 
+/** The findings of a verdict from its answer or its report, `null` when that does not have them. */
+function reportedFindings(record: Recorded, text: string | null) {
+  if (record.kind !== 'verdict') return {};
+  const { blocker, major, minor } = record.findings;
+  const found = text === null ? null : findingLines(text);
+  return { findingLines: found?.length === blocker + major + minor ? found : null };
+}
+
 function ineligible(): never {
   throw new CliRefusal(
     'profile_not_eligible',
@@ -804,9 +821,9 @@ async function checkSelection(
   const declaration =
     authors ?? (record && { candidate: pair.head, entries: record.binding.authors });
   if (!declaration) {
-    // Without a declaration a new round can check only the role list.
-    const listed = config.router.assignments.find((entry) => entry.role === target.role)?.profiles;
-    if (!target.profile || !listed?.includes(target.profile)) ineligible();
+    // Without a declaration a new round can check only the lists of the role.
+    if (!target.profile || !listedProfiles(config, target.role).includes(target.profile))
+      ineligible();
     return;
   }
   const assign = await assignmentFor(planned, target, declaration, firstRole);
@@ -976,7 +993,7 @@ async function firstReview(
 }
 
 // A selection runs alone. The default may fall back within one provider.
-function jobProfiles(
+export function jobProfiles(
   eligible: readonly { readonly profile: ModelProfile }[],
   selected: string | null,
 ): ModelProfile[] {
@@ -1045,14 +1062,15 @@ async function withQa(
   provider: string | undefined,
 ) {
   const { config, pair, pull } = planned;
+  const plans: PlacedPlan[] = [];
   if (target.operation !== 'review' || !fromVersion8(config) || !config.qa?.required.length)
-    return prompt;
+    return { text: prompt, plans };
   const repo = git(target);
   const changed = planned.authored ?? (await changedPaths(repo, pair.base, pair.head));
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
-  if (!roles.length) return prompt;
+  if (!roles.length) return { text: prompt, plans };
   const parts = [
     prompt,
     'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.',
@@ -1088,10 +1106,12 @@ async function withQa(
             () => null,
           )
         : null;
-    parts.push('QA plan for ' + role + ' (evidence only)');
-    parts.push(body && sha256(body) === current?.record.binding.diff ? body : missing);
+    parts.push(planHeading(role));
+    const plan = body && sha256(body) === current?.record.binding.diff ? body : null;
+    parts.push(plan ?? missing);
+    plans.push({ role, body: plan });
   }
-  return parts.join('\n\n');
+  return { text: parts.join('\n\n'), plans };
 }
 
 function gitFound(host: Host, options: ParsedOptions): boolean {
@@ -1180,9 +1200,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     const answer = recordAnswer(stored.record, config);
     const body = reportBody(stored.digest, stored.record, null, answer, config, request.locale);
     const reported = await report(planned, stored, body);
+    const kept = await localReport(
+      await commonFolder(git(target)),
+      target.number,
+      stored.digest,
+    ).catch(() => null);
     return out(reported.status === 'failed' ? EXIT.jobBlocked : answerExit(answer), {
       status: 'current',
       ...recordSummary(stored.digest, stored.record, config),
+      // The report puts every line of the answer into a list item of its own, the worst first.
+      ...reportedFindings(stored.record, kept?.replace(/^- /gmu, '') ?? null),
       ...answerSummary(answer),
       report: reported,
     });
@@ -1203,7 +1230,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       : await readJobView(
           host,
           places,
-          { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+          {
+            repository: target.repository,
+            base: pair.base,
+            candidate: pair.head,
+            git: target.git,
+            authored: planned.authored,
+          },
           config,
           Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
           provider,
@@ -1224,12 +1257,9 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       'Other differences are changes on the base branch. PR paths in this view (JSON)\n' +
       JSON.stringify(facts.changes.map(({ path }) => path));
   }
-  const scoped = scopedPrompt(
-    await withQa(host, target, planned, brief, profiles[0]?.provider),
-    scopeBlock(target.role, plan, review.rounds),
-  );
-  // A role call states its report state on the first line instead of a verdict.
-  const prompt = target.operation === 'review' ? scopedPrompt(scoped, ANSWER_FORMAT) : scoped;
+  const withPlans = await withQa(host, target, planned, brief, profiles[0]?.provider);
+  const scoped = scopedPrompt(withPlans.text, scopeBlock(target.role, plan, review.rounds));
+  const prompt = scopedPrompt(scoped, target.operation === 'review' ? ANSWER_FORMAT : STATE_FORMAT);
   const bound = bindJobRequest(head, jobRead, {
     operation: target.operation,
     prompt,
@@ -1285,8 +1315,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause: job.result.status === 'blocked' ? job.result.cause : null,
-      // The router's message for a job it refused before any call, such as the missing key.
-      ...(job.message === null ? {} : { message: job.message }),
+      // The router's message for a job it refused before any call, such as the missing key; for
+      // a request it refused to bind, where the refused text stands (never the text).
+      ...(job.message !== null
+        ? { message: job.message }
+        : job.result.status === 'blocked' && job.result.cause === 'request_refused'
+          ? {
+              message:
+                reviewRefusal(jobRead.view, prompt, request.prompt, withPlans.plans) ?? undefined,
+            }
+          : {}),
       round: plan.round,
       ...files,
     });
@@ -1327,6 +1365,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     status: 'written',
     repeated: written.repeated,
     ...recordSummary(written.digest, record, config),
+    ...reportedFindings(record, job.text),
     ...answerSummary(answer),
     report: reported,
     ...files,

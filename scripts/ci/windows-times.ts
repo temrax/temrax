@@ -18,7 +18,7 @@ import { TIMES_FILE, isSuiteFile } from './test-parts.ts';
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 /** The measurements a file should rest on; fewer are named in the output. */
 export const WANTED_RUNS = 3;
-/** No file takes longer than the job that runs it (10 minutes): anything above is no measurement. */
+/** The log importer accepts at most ten minutes per file on either platform. */
 export const MAX_FILE_MS = 600_000;
 
 /** A repository-relative path with forward slashes, as the reporter writes it. */

@@ -318,6 +318,7 @@ test('two-phase readGitMetadata and readGitBlobs skip >1 MiB blobs without buffe
     workingFolder: repo.folder,
     // Duplicate IDs are deduplicated cleanly.
     ids: [smallEntry.id, hugeEntry.id, smallEntry.id],
+    maxTotalBytes: Buffer.byteLength('export const x = 2;\n'),
     environment: winEnv(),
     deadline: Date.now() + 60_000,
     maxBlobBytes: MAX_BLOB_BYTES,
@@ -332,7 +333,7 @@ test('two-phase readGitMetadata and readGitBlobs skip >1 MiB blobs without buffe
   assert.equal(batch.oversized.get(hugeEntry.id), bigBuf.length);
   await assert.rejects(() => batch.objects.read(hugeEntry.id), /not an object/u);
 
-  // Transfer ceiling fails closed.
+  // Exactly the same payload no longer fits one byte below its size.
   await assert.rejects(
     readGitBlobs({
       execution: directExecution(),
@@ -343,7 +344,7 @@ test('two-phase readGitMetadata and readGitBlobs skip >1 MiB blobs without buffe
       ids: [smallEntry.id],
       environment: winEnv(),
       deadline: Date.now() + 60_000,
-      maxTotalBytes: 5,
+      maxTotalBytes: Buffer.byteLength('export const x = 2;\n') - 1,
     }),
     (error: unknown) =>
       error instanceof GitReadFailure &&
@@ -461,6 +462,86 @@ test('two-phase reader handles a 55,000-file repository well under the 32 MiB st
   );
 });
 
+test('Git metadata accepts split records and refuses a partial tree or raw delta', async (t) => {
+  const repo = makeRepo(t);
+  repo.write('café.txt', 'first\r\nlast');
+  const base = repo.commit('base');
+  repo.write('café.txt', 'second\r\nlast');
+  let candidate = repo.commit('change');
+  repo.write('café.txt', 'uncommitted');
+  const preload = join(repo.folder, 'chunks.cjs');
+  const read = (fault: string) => {
+    // Keep Git's real output and exit status. Split even the two-byte character in the path.
+    writeFileSync(
+      preload,
+      `const cp = require('node:child_process');
+const { Transform } = require('node:stream');
+const spawn = cp.spawn;
+const fault = ${JSON.stringify(fault)};
+cp.spawn = (file, args, options) => {
+  const child = spawn(file, args, options);
+  if (!args.includes('-z') && !args.includes('cat-file')) return child;
+  const chunks = [];
+  child.stdout = child.stdout.pipe(new Transform({
+    transform(chunk, _, done) { chunks.push(chunk); done(); },
+    flush(done) {
+      let data = Buffer.concat(chunks);
+      if (args.includes('ls-tree') && (fault === 'exact' || fault === 'over')) {
+        // Account for both streams using a repeated chunk, without allocating a GiB.
+        let left = 2 ** 30 - data.length + Number(fault === 'over');
+        const block = Buffer.alloc(65536, 32);
+        while (left > 0) {
+          child.stderr.emit('data', block.subarray(0, left));
+          left -= block.length;
+        }
+      }
+      if (args.includes('cat-file') && fault === 'size') data = data.subarray(0, -1);
+      if (args.includes('ls-tree') && fault === 'bad-size')
+        data = Buffer.from(data.toString('latin1').replace(/\\d+\\t/u, 'BAD\\t'), 'latin1');
+      if (args.includes('--raw') && fault === 'missing-deletion')
+        data = Buffer.from(data.toString('latin1').replace(/:[^\\0]+ D\\0[^\\0]+\\0/u, ''), 'latin1');
+      if (args.includes('--raw') && fault === 'missing-change') data = Buffer.alloc(0);
+      if (args.includes('ls-tree') && fault === 'tree') data = data.subarray(0, -1);
+      if (args.includes('--raw') && fault === 'path') data = data.subarray(0, data.indexOf(0) + 1);
+      if (args.includes('--raw') && fault === 'delta') data = data.subarray(0, -1);
+      for (const b of data) this.push(Buffer.from([b]));
+      done();
+    }
+  }));
+  return child;
+};`,
+    );
+    return readGitMetadata({
+      execution: (command) =>
+        directExecution()({ ...command, args: ['-r', preload, ...command.args] }),
+      git: gitPath(),
+      node: process.execPath,
+      repository: repo.folder,
+      workingFolder: repo.folder,
+      base,
+      candidate,
+      environment: winEnv(),
+      deadline: Date.now() + 60_000,
+    });
+  };
+  const full = await read('none');
+  assert.deepEqual(
+    full.diff.map((entry) => Buffer.from(entry.rawPath).toString()),
+    ['café.txt'],
+  );
+  assert.equal(full.diffSha256, referenceRead(repo.folder, base, candidate).diffSha256);
+  assert.deepEqual(await read('exact'), full);
+  for (const fault of ['tree', 'delta', 'path', 'size', 'over', 'missing-change', 'bad-size'])
+    await assert.rejects(read(fault), GitReadFailure, fault);
+
+  unlinkSync(preload);
+  unlinkSync(join(repo.folder, 'café.txt'));
+  repo.write('café.txt/file', 'child');
+  candidate = repo.commit('Replace a file with a directory');
+  assert.deepEqual((await read('none')).diff.map(({ status }) => status).sort(), ['A', 'D']);
+  await assert.rejects(read('missing-deletion'), GitReadFailure);
+});
+
 test('raw metadata keeps added, moved and deleted gitlinks despite submodule ignore settings', async (t) => {
   const repo = makeRepo(t);
   repo.write('.gitmodules', '[submodule "dep"]\n\tpath = dep\n\turl = ../dep\n\tignore = all\n');
@@ -470,11 +551,16 @@ test('raw metadata keeps added, moved and deleted gitlinks despite submodule ign
   const added = save('add');
   repo.git(['update-index', '--cacheinfo', `160000,${added},dep`]);
   const moved = save('move');
+  const same = save('same tree');
+  repo.git(['update-index', '--force-remove', 'dep']);
+  repo.git(['update-index', '--add', '--cacheinfo', `160000,${added},other`]);
+  const relocated = save('relocate');
   for (const [base, candidate, status, id] of [
     [start, added, 'A', start],
-    [moved, save('same tree'), null, added],
+    [moved, same, null, added],
     [added, moved, 'M', added],
     [moved, start, 'D', null],
+    [moved, relocated, 'relocated', added],
   ] as const) {
     const meta = await readGitMetadata({
       execution: directExecution(),
@@ -489,7 +575,14 @@ test('raw metadata keeps added, moved and deleted gitlinks despite submodule ign
     });
     assert.deepEqual(
       meta.diff.map((d) => [Buffer.from(d.rawPath).toString(), d.status, d.candidateId]),
-      status === null ? [] : [['dep', status, id]],
+      status === null
+        ? []
+        : status === 'relocated'
+          ? [
+              ['dep', 'D', null],
+              ['other', 'A', added],
+            ]
+          : [['dep', status, id]],
     );
     assert.equal(meta.candidate.find((e) => e.mode === '160000')?.id ?? null, id);
     assert.equal(meta.diffSha256, referenceRead(repo.folder, base, candidate).diffSha256);
@@ -511,12 +604,14 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
     repo.write('shrinks.bin', overBuf);
     repo.write('exact.bin', exactBuf);
     repo.write('dir with space/café.txt', 'utf8\n');
+    repo.write('binary.dat', Buffer.from([0, 1, 2]));
+    repo.write('lines.txt', 'first\r\nsecond');
+    repo.write('typed-link', 'ordinary');
     const base = repo.commit('base');
 
     // Candidate exercises: empty file added, mode flip, file->dir, dir->file, identical rename (D+A),
     // size transitions across MAX_BLOB_BYTES, and symlink typechange (T) via update-index.
     repo.write('added-empty.txt', '');
-    repo.git(['update-index', '--chmod=+x', 'mode.sh']);
     unlinkSync(join(repo.folder, 'swap/item'));
     repo.write('swap/item/one.ts', '1\n');
     repo.write('swap/item/two.ts', '2\n');
@@ -527,9 +622,23 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
     repo.write('grows.bin', overBuf);
     repo.write('added-over.bin', overBuf);
     repo.write('shrinks.bin', 'small now');
+    repo.write('binary.dat', Buffer.from([0, 1, 3]));
+    repo.write('lines.txt', 'first\r\nlast');
+    repo.git(['add', '-A']);
+    repo.git(['update-index', '--chmod=+x', 'mode.sh']);
     const linkBlob = repo.git(['hash-object', '-w', '--stdin'], 'empty.txt');
     repo.git(['update-index', '--add', '--cacheinfo', `120000,${linkBlob},typed-link`]);
-    const candidate = repo.commit('candidate');
+    const candidate = repo.git([
+      'commit-tree',
+      repo.git(['write-tree']),
+      '-p',
+      base,
+      '-m',
+      'candidate',
+    ]);
+    const expectedDiff = referenceRead(repo.folder, base, candidate).diffSha256;
+    repo.write('lines.txt', 'different working copy');
+    repo.git(['replace', candidate, base]);
 
     const meta = await readGitMetadata({
       execution: directExecution(),
@@ -543,10 +652,26 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
       deadline: Date.now() + 60_000,
     });
 
+    assert.equal(meta.diffSha256, expectedDiff);
+    assert.ok(meta.diff.some((entry) => entry.status === 'T' && entry.candidateMode === '120000'));
+    assert.ok(
+      meta.diff.some((entry) => entry.baseMode === '100644' && entry.candidateMode === '100755'),
+    );
     // Independent ground-truth ls-tree -r -t -l -z on candidate.
     const truthRaw = spawnSync(
       gitPath(),
-      ['-C', repo.folder, 'ls-tree', '-r', '-t', '-l', '-z', '--full-tree', candidate],
+      [
+        '-C',
+        repo.folder,
+        '--no-replace-objects',
+        'ls-tree',
+        '-r',
+        '-t',
+        '-l',
+        '-z',
+        '--full-tree',
+        candidate,
+      ],
       { env: cleanGitEnv(), maxBuffer: 1 << 26, windowsHide: true },
     ).stdout;
     const truth = truthRaw
@@ -615,6 +740,7 @@ test('two-phase reconstruction matches independent ls-tree across SHA-256, mode 
     assert.equal(baseOnlyMeta.base.length, meta.base.length);
     assert.deepEqual(baseOnlyMeta.candidate, []);
     assert.deepEqual(baseOnlyMeta.diff, []);
+    assert.equal(baseOnlyMeta.diffSha256, createHash('sha256').digest('hex'));
 
     // Wrong object type (commit OID passed to readGitBlobs) fails closed.
     await assert.rejects(
@@ -771,6 +897,17 @@ cp.spawn = () => {
     'hello world\n',
   );
   assert.equal(ok.oversized.get(bigId), bigReal.length);
+
+  await assert.rejects(
+    runWith(Buffer.concat([goodStream, Buffer.from('x')]), [realId, bigId], 1024),
+    GitReadFailure,
+  );
+
+  const emptyId = createHash('sha1').update('blob 0\0').digest('hex');
+  const emptyStream = (size: string) =>
+    runWith(Buffer.from(emptyId + ' blob ' + size + '\n\n'), [emptyId]);
+  assert.equal((await emptyStream('0')).loaded.get(emptyId)?.bytes.length, 0);
+  await assert.rejects(emptyStream(''), GitReadFailure);
 
   // 1. Forged normal blob (1-bit flip) -> fails closed.
   const badSmall = Buffer.from(realBlob);

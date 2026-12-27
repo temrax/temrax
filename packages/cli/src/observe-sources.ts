@@ -16,6 +16,7 @@ import {
   workResultSourceFor,
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
+import type { TestRun } from './observe-refused.ts';
 
 export interface ResultReading {
   readonly candidate: string | null;
@@ -24,6 +25,8 @@ export interface ResultReading {
   /** The job of a QA plan. Its candidate is the merge base, so only its stored record places it. */
   readonly qa?: string;
   readonly work?: ReturnType<typeof workResultBinding>;
+  /** How a test run ended. An event of the journal has no place for the reason. */
+  readonly tested?: TestRun;
 }
 
 /** How one kind of result file is found, bound to its candidate and read. */
@@ -136,8 +139,10 @@ const verifyResults = (input: ResultSourceInput): ResultKind => ({
   adapter: verifyResultSource.adapter,
   inspect(record) {
     try {
+      const { candidate, timing, reason } = parseVerifyResult(textOf(record));
       return {
-        candidate: parseVerifyResult(textOf(record)).candidate,
+        candidate,
+        tested: { head: candidate, at: timing.endedAt, reason },
         sources: [liveVerifyResultSource, verifyTimingSource],
       };
     } catch (error) {

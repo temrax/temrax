@@ -1,5 +1,8 @@
 # Windows keeper on the CPython embeddable runtime: proof
 
+This proof records the original 3.15.2 runtime. The [updated package](releasing.md)
+uses 33 files from CPython 3.15.3 without OpenSSL and SQLite.
+
 **Verdict: meets the contract.** `keeper.py`, a port of the C# keeper to Python with `ctypes`, run
 by the unchanged, signed `python.exe` of the official CPython 3.15.2 embeddable distribution, met
 every case of [windows-job-containment.md](windows-job-containment.md) that the earlier Windows

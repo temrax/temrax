@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -10,10 +10,8 @@ import {
   buildView,
   changesText,
   isIntactView,
-  LISTING_FILE,
   listingText,
   MAX_ENTRIES,
-  openCheckout,
   viewUnits,
   type SecurityRules,
 } from '@temrax/router';
@@ -206,9 +204,7 @@ test('small views retain the pre-streaming fingerprints including withheld direc
 test('55,000-file Git repository builds a filled view with listing.txt under the 32 MiB stdout cap', async (t) => {
   const work = mkdtempSync(join(tmpdir(), 'v176b-55k-'));
   const repo = join(work, 'repo');
-  const checkoutParent = join(work, 'checkouts');
   mkdirSync(repo, { recursive: true });
-  mkdirSync(checkoutParent, { recursive: true });
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const env = cleanGitEnv();
 
@@ -299,11 +295,6 @@ test('55,000-file Git repository builds a filled view with listing.txt under the
   assert.ok(view.files.candidate.some((f) => f.path === 'go.mod'));
   assert.ok(!view.listing.candidate.includes('.env'));
   assert.ok(listingText(view).includes('candidate:zzz/'));
-  void checkoutParent;
-  void openCheckout;
-  void existsSync;
-  void readFileSync;
-  void LISTING_FILE;
 });
 
 test('readView preserves end_unconfirmed and git_read_failed when Phase 2 readGitBlobs fails (B-07)', async (t) => {

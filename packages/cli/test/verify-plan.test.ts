@@ -3,6 +3,7 @@
 // leaves its step without an inventory, whatever the adapter says of the missing report. A stub
 // adapter and stub executions; invented names and files in the test's own folder.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import {
   readdirSync,
   readFileSync,
@@ -22,6 +23,7 @@ import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { integrityOf, lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import type { Host } from '../src/host.ts';
 import {
+  installedAdapter,
   countInventory,
   PlanStopped,
   stepFacts,
@@ -30,11 +32,31 @@ import {
   type PlannedChange,
   type Profile,
 } from '../src/verify-plan.ts';
+import { gitPath } from './support/world.ts';
 
 function folder(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-verify-plan-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
+}
+
+/** An empty folder of a repository with one commit. The repository begins above it, so nothing of Git lies in it. */
+function checkoutFolder(t: TestContext): string {
+  const root = folder(t);
+  const identity = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+  for (const args of [
+    ['init', '--quiet'],
+    [...identity, 'commit', '--quiet', '--allow-empty', '--message=Start'],
+  ])
+    execFileSync(gitPath(), ['-C', root, ...args], {
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      },
+    });
+  mkdirSync(join(root, 'project'));
+  return join(root, 'project');
 }
 
 const foldsCase = process.platform === 'win32' || process.platform === 'darwin';
@@ -115,7 +137,8 @@ function planned(
   } as unknown as StackAdapter;
   const change = {
     reportRoot,
-    candidate: { repository: checkout, git: 'git' },
+    candidate: { repository: checkout, git: gitPath() },
+    head: 'HEAD',
     basePlan: { steps: [step('listed', tools.command), step('plain', tools.other)] },
     facts: new Map([
       ['listed', { listing: { ...listing, tool: tools.listing } }],
@@ -125,6 +148,27 @@ function planned(
   } as unknown as PlannedChange;
   return { change, asked };
 }
+
+/**
+ * Only the places of an owned checkout start an adapter or a listing. The type check holds this at
+ * both calls; nothing runs them.
+ */
+export function refusedStarts(
+  [host, change, profile]: Parameters<typeof countInventory>,
+  [, candidate, configuration]: Parameters<typeof installedAdapter>,
+) {
+  const places = verifyPlaces('/invented');
+  // @ts-expect-error Nobody owns a checkout here, so no adapter may start.
+  installedAdapter(host, candidate, configuration, 'a'.repeat(40), { profile, places });
+  // @ts-expect-error Nobody owns a checkout here, so no listing may start.
+  return countInventory(host, change, profile, places);
+}
+
+const ownPlaces = (state: string) => ({
+  ...verifyPlaces(state),
+  jobs: join(state, 'own'),
+  reports: join(state, 'reports'),
+});
 
 const ended = (code: number | null, confirmedEnd = true): ExecutionResult => ({
   started: true,
@@ -141,7 +185,7 @@ async function inventoryWith(
   result: ExecutionResult | null,
   tools: readonly string[] = ['example'],
 ) {
-  const checkout = folder(t);
+  const checkout = checkoutFolder(t);
   const root = folder(t);
   const { change, asked } = planned(checkout, root);
   const execution: Execution = async () => {
@@ -153,7 +197,7 @@ async function inventoryWith(
     environment: {},
     tools: new Map(tools.map((name) => [name, { executable: process.execPath, args: [] }])),
   };
-  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
   assert.equal(answer.outcome, 'answered');
   const steps = answer.outcome === 'answered' ? answer.output.steps : [];
   return {
@@ -180,7 +224,7 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
   mkdirSync(join(passed.checkout, '.temrax/reports'), { recursive: true });
   writeFileSync(foreign, 'foreign');
   const twin = planned(passed.checkout, folder(t));
-  await countInventory(passed.host, twin.change, passed.profile, verifyPlaces(folder(t)));
+  await countInventory(passed.host, twin.change, passed.profile, ownPlaces(folder(t)));
   assert.deepEqual(twin.asked, [['listed']]);
   assert.equal(readFileSync(foreign, 'utf8'), 'foreign');
   // Exit 1 after a valid listing, an unconfirmed end, no exit code, and no tool: failed, never the
@@ -205,7 +249,7 @@ test('a listing that ended with exit code 0 is the inventory; its failing twins 
 
 for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step'] as const) {
   test(`inventory starts only its own bound launcher: ${scenario}`, async (t) => {
-    const checkout = folder(t);
+    const checkout = checkoutFolder(t);
     const manifests: Record<string, string> = {};
     const install = (name: string, version: string, bin: string, file: string) => {
       const path = 'node_modules/' + name;
@@ -256,7 +300,7 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
       environment: {},
       tools: new Map([['node', { executable: process.execPath, args: ['--no-warnings'] }]]),
     };
-    const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+    const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
     const expected = [
       process.execPath,
       '--no-warnings',
@@ -274,7 +318,7 @@ for (const scenario of ['matching', 'missing', 'integrity_mismatch', 'other step
 }
 
 test('a listing whose report path is a link or an alias does not run and has no inventory', async (t) => {
-  const checkout = folder(t);
+  const checkout = checkoutFolder(t);
   const root = folder(t);
   const { change } = planned(checkout, root);
   let starts = 0;
@@ -291,7 +335,7 @@ test('a listing whose report path is a link or an alias does not run and has no 
   mkdirSync(join(root, '.temrax'), { recursive: true });
   // The reports folder is a file: the path cannot be written.
   writeFileSync(join(root, '.temrax', 'reports'), 'not a folder');
-  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  const answer = await countInventory(host, change, profile, ownPlaces(folder(t)));
   assert.equal(answer.outcome === 'answered' && answer.output.steps[0]!.outcome, 'failed');
   assert.equal(starts, 0);
 });

@@ -5,11 +5,12 @@ import {
   GitObjectError,
   isObjectId,
   MODES,
+  objectId,
   readVerified,
   treeEntries,
 } from './git-objects.ts';
 import type { GitObjects } from './git-objects.ts';
-import { retainEntries, type RetainedEntry } from './units.ts';
+import { overlay, retainEntries, type RetainedEntry } from './units.ts';
 import {
   buildPathIndex,
   directImportTargets,
@@ -325,7 +326,7 @@ function metadataFromStreamed(
 }
 
 // Finds paths that collide in ASCII case with another path or with an ancestor directory spelling.
-function collidingPaths(paths: Iterable<string>): Set<string> {
+function collidingPaths(paths: Iterable<string>, includeDescendants = false): Set<string> {
   const list = [...paths];
   const files = new Map<string, string[]>();
   const directories = new Map<string, Set<string>>();
@@ -349,8 +350,10 @@ function collidingPaths(paths: Iterable<string>): Set<string> {
   for (const path of list) {
     const segments = path.split('/');
     for (let length = 1; length < segments.length; length += 1) {
-      const spellings = directories.get(fold(segments.slice(0, length).join('/')));
-      if (spellings && spellings.size > 1) collisions.add(path);
+      const ancestor = fold(segments.slice(0, length).join('/'));
+      const spellings = directories.get(ancestor);
+      if ((spellings && spellings.size > 1) || (includeDescendants && files.has(ancestor)))
+        collisions.add(path);
     }
   }
   return collisions;
@@ -481,6 +484,8 @@ export function deepFreeze<T>(value: T): T {
 }
 
 export interface ViewInput {
+  /** On a disjoint refresh, resolve imports against the proposed merge. */
+  readonly authored?: readonly string[] | null;
   readonly objects?: GitObjects;
   readonly streamed?: StreamedViewSource;
   readonly base: string;
@@ -497,6 +502,7 @@ function createBlobLoader(
   readonly load: (entries: readonly MetaFile[]) => Promise<void>;
 } {
   const cache = new Map<string, BlobClassification>();
+  const sizes = new Map<string, number>();
   const classify = (bytes: Uint8Array): BlobClassification => {
     const text = blobText(bytes);
     if (bytes.length > MAX_BLOB_BYTES || text === null || hasOverlongLine(text))
@@ -509,6 +515,11 @@ function createBlobLoader(
     const pending: MetaFile[] = [];
     const seen = new Set<string>();
     for (const entry of entries) {
+      if (input.streamed) {
+        if (entry.bytes === null || (sizes.has(entry.id) && sizes.get(entry.id) !== entry.bytes))
+          throw new ViewRefusal('inconsistent blob size');
+        sizes.set(entry.id, entry.bytes);
+      }
       if (cache.has(entry.id) || seen.has(entry.id)) continue;
       seen.add(entry.id);
       pending.push(entry);
@@ -522,12 +533,15 @@ function createBlobLoader(
         if (batch.length === 0) return;
         const { loaded, oversized } = await input.streamed!.readBlobs(batch);
         for (const id of batch) {
-          if (oversized?.has(id)) {
-            cache.set(id, { state: 'unreadable', text: null, bytes: 0 });
-            continue;
-          }
           const bytes = loaded.get(id);
           if (bytes === undefined) throw new ViewRefusal(`missing blob ${id}`);
+          if (
+            oversized?.has(id) ||
+            bytes.length !== sizes.get(id) ||
+            !isObjectId(id) ||
+            objectId('blob', bytes, id.length as 40 | 64) !== id
+          )
+            throw new ViewRefusal('blob does not match its metadata');
           cache.set(id, classify(bytes));
         }
         batch = [];
@@ -701,6 +715,7 @@ function finalizeView(
   retainedSides: Record<Side, Map<string, RetainedEntry>>,
   listing?: Record<Side, string[]>,
 ): ReviewView {
+  if (omissions.length > MAX_ENTRIES) throw new ViewRefusal(`more than ${MAX_ENTRIES} omissions`);
   const hasListing =
     listing !== undefined && (listing.base.length > 0 || listing.candidate.length > 0);
   const content = {
@@ -725,6 +740,18 @@ function finalizeView(
 // Legacy byte-for-byte path for repositories that fit within MAX_ENTRIES and MAX_RELEASED_BYTES.
 async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> {
   const { input, meta, changedPaths, loader, released, providerExcluded } = ctx;
+  // A binary sibling does not collide with a readable changed file. Resolve these pairs
+  // before discovering imports, so the exact selection never needs an unloaded blob.
+  const collisions = { base: new Set<string>(), candidate: new Set<string>() };
+  for (const side of SIDES) {
+    const entries = meta[side].releasable;
+    const possible = collidingPaths(entries.keys(), true);
+    if (!possible.size) continue;
+    await loader.load([...possible].map((path) => entries.get(path)!));
+    collisions[side] = collidingPaths(
+      [...possible].filter((path) => loader.cache.get(entries.get(path)!.id)?.state === 'released'),
+    );
+  }
   const isSelected = (() => {
     if (input.baseOnly) return () => true;
     // Compute case collisions among globally released changed files before running selectViewPaths.
@@ -733,7 +760,7 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
       candidate: new Map(),
     };
     for (const side of SIDES) {
-      const sideCollisions = collidingPaths(meta[side].releasable.keys());
+      const sideCollisions = collisions[side];
       for (const path of changedPaths) {
         const entry = meta[side].releasable.get(path);
         if (!entry || !released.includes(side) || providerExcluded(path)) continue;
@@ -745,31 +772,44 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
     return selectViewPaths(changedPaths, changedTexts);
   })();
 
-  // Check whether the selected releasable set fits within MAX_RELEASED_BYTES before bulk loading.
-  const toLoad: MetaFile[] = [];
-  let knownBytes = 0;
-  let allSizesKnown = true;
+  // Only classified, released bytes count. Stop after the first batch that proves
+  // overflow instead of broadening a fitting workspace on binary sizes alone.
+  let used = 0;
+  const needsGo = changedPaths.some((path) => path.endsWith('.go'));
   for (const side of SIDES) {
-    const sideCollisions = collidingPaths(meta[side].releasable.keys());
-    const sideAllowed = released.includes(side);
-    for (const entry of meta[side].releasable.values()) {
-      const neededForView = isSelected(entry.path);
-      const neededForManifest = /^packages\/[^/]+\/package\.json$/u.test(entry.path);
-      const neededForCollision = sideCollisions.has(entry.path);
-      if (!neededForView && !neededForManifest && !neededForCollision) continue;
-      if (neededForView && sideAllowed && !providerExcluded(entry.path)) {
-        if (entry.bytes === null) allSizesKnown = false;
-        else knownBytes += entry.bytes;
+    let batch: MetaFile[] = [];
+    let batchBytes = 0;
+    let extraModules = 0;
+    const flush = async () => {
+      await loader.load(batch);
+      for (const entry of batch) {
+        if (
+          isSelected(entry.path) &&
+          released.includes(side) &&
+          !providerExcluded(entry.path) &&
+          !collisions[side].has(entry.path)
+        )
+          used += loader.cache.get(entry.id)!.bytes;
       }
-      toLoad.push(entry);
+      batch = [];
+      batchBytes = 0;
+    };
+    for (const entry of meta[side].releasable.values()) {
+      if (!isSelected(entry.path) && !/^packages\/[^/]+\/package\.json$/u.test(entry.path)) {
+        if (!needsGo || !/(?:^|\/)go\.mod$/u.test(entry.path) || extraModules >= MAX_EXTRA_GO_MODS)
+          continue;
+        extraModules++;
+      }
+      batch.push(entry);
+      batchBytes += entry.bytes ?? MAX_BLOB_BYTES;
+      if (batchBytes >= BLOB_BATCH_BYTES) {
+        await flush();
+        if (used > MAX_RELEASED_BYTES) return null;
+      }
     }
+    await flush();
+    if (used > MAX_RELEASED_BYTES) return null;
   }
-
-  // In streamed mode, if known releasable bytes already exceed MAX_RELEASED_BYTES, switch straight
-  // to the filling pipeline without reading excess blobs (unless there are many binary/excluded files).
-  if (allSizesKnown && knownBytes > MAX_RELEASED_BYTES) return null;
-
-  await loader.load(toLoad);
 
   const buildSideUnits = (side: Side): Map<string, Unit> => {
     const units = new Map<string, Unit>();
@@ -819,25 +859,18 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
   };
 
   if (!input.baseOnly) {
-    // Re-evaluate selectViewPaths with the exact post-collision released texts (handles the rare
-    // case where a changed file collided with a non-released sibling).
-    const exactTexts: Record<Side, Map<string, string>> = { base: new Map(), candidate: new Map() };
     for (const side of SIDES)
-      for (const { path } of changes) {
-        const unit = sides[side].get(path);
-        if (unit?.state === 'released' && unit.text !== null) exactTexts[side].set(path, unit.text);
-      }
-    const exactSelected = selectViewPaths(
-      changes.map((c) => c.path),
-      exactTexts,
-    );
-    for (const side of SIDES)
-      for (const path of sides[side].keys()) if (!exactSelected(path)) sides[side].delete(path);
+      for (const path of sides[side].keys()) if (!isSelected(path)) sides[side].delete(path);
   }
 
   const files = { base: releasedFiles(sides.base), candidate: releasedFiles(sides.candidate) };
   const total = [...files.base, ...files.candidate].reduce((sum, file) => sum + file.bytes, 0);
   if (total > MAX_RELEASED_BYTES) return null;
+  if (
+    files.base.length + files.candidate.length > MAX_ENTRIES &&
+    new Set([...files.base, ...files.candidate].map((file) => file.path)).size > MAX_ENTRIES
+  )
+    return null;
 
   const omissions: Omission[] = SIDES.flatMap((side) =>
     [...sides[side].values()]
@@ -880,38 +913,25 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
   }
 
   const loadedUnits: Record<Side, Map<string, Unit>> = { base: new Map(), candidate: new Map() };
-  const loadedPathSets: Record<Side, Set<string>> = { base: new Set(), candidate: new Set() };
-  const sideEntryCounts: Record<Side, number> = { base: 0, candidate: 0 };
+  // The verdict binds one sorted union of released paths across both sides.
+  let admittedPaths = 0;
   let usedBytes = 0;
 
   const admitPath = (path: string, required: boolean): boolean => {
     const entries: { side: Side; entry: MetaFile; classified: BlobClassification }[] = [];
     let deltaBytes = 0;
-    const deltaCount: Record<Side, number> = { base: 0, candidate: 0 };
     for (const side of SIDES) {
       const entry = meta[side].releasable.get(path);
       if (!entry) continue;
       const classified = loader.cache.get(entry.id);
       if (!classified) continue;
-      if (classified.state !== 'released') {
-        meta[side].releasable.delete(path);
-        meta[side].withheld.set(path, {
-          path,
-          mode: entry.mode,
-          id: entry.id,
-          reason: classified.state,
-        });
-        continue;
-      }
+      if (classified.state !== 'released') continue;
       entries.push({ side, entry, classified });
       deltaBytes += classified.bytes;
-      deltaCount[side] += 1;
     }
     if (entries.length === 0) return true;
     const fitsBytes = usedBytes + deltaBytes <= MAX_RELEASED_BYTES;
-    const fitsCount =
-      sideEntryCounts.base + deltaCount.base <= MAX_ENTRIES &&
-      sideEntryCounts.candidate + deltaCount.candidate <= MAX_ENTRIES;
+    const fitsCount = admittedPaths < MAX_ENTRIES;
     if (!fitsBytes || !fitsCount) {
       if (required)
         throw new ViewRefusal(
@@ -927,12 +947,30 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
         state: 'released',
         text: classified.text,
       });
-      loadedPathSets[side].add(path);
-      sideEntryCounts[side] += 1;
     }
+    admittedPaths++;
     usedBytes += deltaBytes;
     return true;
   };
+
+  const withholdClassified = () => {
+    // A manifest or a shared blob may already have been read even when its path
+    // never fit in a batch. Apply every known omission before making the listing.
+    for (const side of SIDES) {
+      for (const [path, entry] of meta[side].releasable) {
+        const classified = loader.cache.get(entry.id);
+        if (!classified || classified.state === 'released') continue;
+        meta[side].releasable.delete(path);
+        meta[side].withheld.set(path, {
+          path,
+          mode: entry.mode,
+          id: entry.id,
+          reason: classified.state,
+        });
+      }
+    }
+  };
+  withholdClassified();
 
   // Tier 1: changed files are always admitted first (fails fast if changed files alone overflow).
   const changedSet = new Set(changedPaths);
@@ -980,9 +1018,25 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
       if (classified?.state === 'released') manifestsBySide[side].set(path, classified.text);
     }
   }
+  const authored = input.authored ? new Set(input.authored) : null;
+  const project = authored && changedPaths.some((path) => !authored.has(path)) ? authored : null;
+  const importManifests = {
+    base: manifestsBySide.base,
+    candidate: project
+      ? overlay(manifestsBySide.base, manifestsBySide.candidate, project)
+      : manifestsBySide.candidate,
+  };
+  const importIndices = project
+    ? {
+        base: buildPathIndex(meta.base.releasable.keys()),
+        candidate: buildPathIndex(
+          overlay(meta.base.releasable, meta.candidate.releasable, project).keys(),
+        ),
+      }
+    : { base: pathIndex, candidate: pathIndex };
   const goModulesBySide = {
-    base: parseGoModules(manifestsBySide.base),
-    candidate: parseGoModules(manifestsBySide.candidate),
+    base: parseGoModules(importManifests.base),
+    candidate: parseGoModules(importManifests.candidate),
   };
 
   // Tier 2: direct 1-hop imports from released changed files on both sides.
@@ -997,8 +1051,9 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
       const classified = loader.cache.get(entry.id);
       if (classified?.state !== 'released') continue;
       docScanTexts.push(classified.text);
-      for (const dep of directImportTargets(path, classified.text, pathIndex, {
-        manifests: manifestsBySide[side],
+      if (project && !project.has(path)) continue;
+      for (const dep of directImportTargets(path, classified.text, importIndices[side], {
+        manifests: importManifests[side],
         goModules: goModulesBySide[side],
       }))
         directImports.add(dep);
@@ -1018,35 +1073,44 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
   // Fill Tiers 2–5 in priority order in bounded blob batches until view limits are full.
   const remaining = fillOrder.filter((path) => !changedSet.has(path));
   let cursor = 0;
-  while (cursor < remaining.length && MAX_RELEASED_BYTES - usedBytes >= 256) {
+  // Even a nearly full view can fit a small import or an empty file.
+  while (cursor < remaining.length) {
     const batchPaths: string[] = [];
     const batchMeta: MetaFile[] = [];
     let estBatchBytes = 0;
     let estBudgetLeft = MAX_RELEASED_BYTES - usedBytes;
-    let estBaseLeft = MAX_ENTRIES - sideEntryCounts.base;
-    let estCandLeft = MAX_ENTRIES - sideEntryCounts.candidate;
+    const remainingPaths = MAX_ENTRIES - admittedPaths;
     const seenOids = new Set<string>();
 
-    while (cursor < remaining.length && estBatchBytes < BLOB_BATCH_BYTES && estBudgetLeft >= 256) {
+    while (
+      cursor < remaining.length &&
+      estBatchBytes < BLOB_BATCH_BYTES &&
+      batchPaths.length < remainingPaths
+    ) {
       const path = remaining[cursor]!;
       cursor += 1;
       const baseEntry = meta.base.releasable.get(path);
       const candEntry = meta.candidate.releasable.get(path);
-      const needBase = baseEntry ? 1 : 0;
-      const needCand = candEntry ? 1 : 0;
-      if (needBase === 0 && needCand === 0) continue;
-      if (needBase > estBaseLeft || needCand > estCandLeft) continue;
+      if (!baseEntry && !candEntry) continue;
       const pathBytes = (baseEntry?.bytes ?? 0) + (candEntry?.bytes ?? 0);
-      if (pathBytes > estBudgetLeft) continue;
+      if (pathBytes > estBudgetLeft) {
+        // A pending file may be withheld. Settle its actual cost before passing
+        // over a higher-priority file that could still fit.
+        if (batchPaths.length && pathBytes <= MAX_RELEASED_BYTES - usedBytes) {
+          cursor--;
+          break;
+        }
+        continue;
+      }
 
       batchPaths.push(path);
       estBudgetLeft -= pathBytes;
-      estBaseLeft -= needBase;
-      estCandLeft -= needCand;
       for (const entry of [baseEntry, candEntry]) {
-        if (!entry || loader.cache.has(entry.id) || seenOids.has(entry.id)) continue;
-        seenOids.add(entry.id);
+        if (!entry) continue;
+        // The loader checks each reference before deduplicating the blob reads.
         batchMeta.push(entry);
+        if (loader.cache.has(entry.id) || seenOids.has(entry.id)) continue;
+        seenOids.add(entry.id);
         estBatchBytes += entry.bytes ?? 65_536;
       }
     }
@@ -1055,6 +1119,8 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
     await loader.load(batchMeta);
     for (const path of batchPaths) admitPath(path, false);
   }
+
+  withholdClassified();
 
   // Build changes over ALL changed paths (loaded + withheld).
   const changeSides: Record<Side, Map<string, Unit>> = { base: new Map(), candidate: new Map() };
@@ -1088,10 +1154,10 @@ async function buildFilledView(ctx: BuildContext): Promise<ReviewView> {
   );
   const listing: Record<Side, string[]> = {
     base: [...meta.base.releasable.keys()]
-      .filter((path) => !loadedPathSets.base.has(path))
+      .filter((path) => !loadedUnits.base.has(path))
       .sort(byBytes),
     candidate: [...meta.candidate.releasable.keys()]
-      .filter((path) => !loadedPathSets.candidate.has(path))
+      .filter((path) => !loadedUnits.candidate.has(path))
       .sort(byBytes),
   };
 

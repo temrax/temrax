@@ -173,12 +173,13 @@ export type {
   StreamedViewSource,
   ViewInput,
 } from './view/view.ts';
-export { bindRequest, carriesRawDiff } from './view/request.ts';
+export { bindRequest, carriesRawDiff, requestObjection } from './view/request.ts';
 export type {
   Attachment,
   BoundOmission,
   BoundRequest,
   RequestInput,
+  RequestObjection,
   ViewBinding,
 } from './view/request.ts';
 export {
@@ -210,5 +211,11 @@ export {
 export type { Binding, DispatchedInput, ResultHead, WorkResultInput } from './result.ts';
 export { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 export type { WorkAttempt, WorkResult } from '@temrax/schema/work-result';
-export { countFindings, findingLines, parseReportState, parseVerdict } from './verdict.ts';
+export {
+  countFindings,
+  findingLines,
+  parseReportState,
+  parseVerdict,
+  STATE_FORMAT,
+} from './verdict.ts';
 export type { FindingCounts, FindingLine, Severity, Verdict, VerdictReading } from './verdict.ts';

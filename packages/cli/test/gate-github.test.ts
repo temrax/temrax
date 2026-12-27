@@ -5,7 +5,7 @@
 // and the merge step's enqueue is answered by a recorded answer. Repositories, records and accounts
 // are invented.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decisionRecord, renderGateReport } from '@temrax/gate';
@@ -98,6 +98,19 @@ test('with CI set to none an observing GitHub gate judges the merge commit and r
   assert.equal(world.last().decision.digest, line.decision.digest);
   assert.equal(world.last().decision.repeated, true);
   assert.deepEqual(world.last().report, { status: 'repeated' });
+});
+
+test('the gate judges the merge that holds what main has changed, whatever a graft file says', async (t) => {
+  const { world, moved, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
+  const merged = git(world.bare, ['merge-tree', '--write-tree', moved, world.head]);
+  mkdirSync(join(world.bare, 'info'), { recursive: true });
+  writeFileSync(join(world.bare, 'info', 'grafts'), `${world.head} ${moved}\n`);
+  // Git by itself forms another one with it.
+  assert.notEqual(git(world.bare, ['merge-tree', '--write-tree', moved, world.head]), merged);
+  assert.equal(await world.run(githubArgs(world, ['--ci', 'none']), host), EXIT.passed);
+  const line = world.last();
+  assert.deepEqual([line.base, line.head, line.tree], [moved, world.head, merged]);
+  assert.equal(git(world.bare, ['show', `${line.tree}:docs/other.md`]), 'another delivery');
 });
 
 test('a draft cannot start verification, and observing verification cannot authorize a merge', async (t) => {

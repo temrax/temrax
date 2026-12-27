@@ -16,6 +16,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { json, message } from '../../router/test/support/openai.ts';
 import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { makeProject } from './support/agents-world.ts';
 import { gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import {
   NAME,
@@ -618,7 +619,11 @@ test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', 
 
 // Profile selection oracle. The expected profiles, calls and verdicts below are a
 // decision table written independently of assignment, routing and record validity.
-function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author']) {
+function selection(
+  t: TestContext,
+  order = ['sol', 'low', 'high', 'claude-author'],
+  writtenBy?: readonly object[],
+) {
   const names = ['low', 'high'].map((effort) => ({
     id: effort,
     effort,
@@ -628,8 +633,19 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
   }));
   const config = {
     ...CONFIG,
-    models: [...CONFIG.models, ...names, { ...names[0]!, id: 'outside', effort: 'medium' }],
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: order }] },
+    ...(writtenBy ? { schemaVersion: 10, review: { ...CONFIG.review, writtenBy } } : {}),
+    models: [
+      ...[...CONFIG.models, ...names],
+      { ...names[0]!, id: 'outside', effort: 'medium' },
+      { ...names[0]!, id: 'elsewhere', effort: 'minimal' },
+    ],
+    router: {
+      ...CONFIG.router,
+      assignments: [
+        { role: 'code-review', profiles: order },
+        { role: 'other', profiles: ['elsewhere'] },
+      ],
+    },
     credentials: {
       names: [...CONFIG.credentials.names, { provider: 'google', name: 'TEMRAX_TEST_GOOGLE' }],
     },
@@ -732,6 +748,140 @@ test('selection oracle: only a listed, independent profile at the base can run',
   assert.equal(record?.profile.used.id, 'high');
   assert.deepEqual(record?.profile.switches, []);
   assert.equal((await p.validity(record!)).status, 'effective');
+});
+
+test('selection oracle: the list of the author decides, by itself, on request and after a failure', async (t) => {
+  const listOf = (family: string, ...profiles: string[]) => ({
+    role: 'code-review',
+    family,
+    profiles,
+  });
+  const others = listOf('gpt', 'claude-author');
+  const { p, config, calls, unavailable, check } = selection(
+    t,
+    ['sol'],
+    [listOf('claude', 'high', 'low'), others],
+  );
+  // Without a declaration any list of the role may hold the named profile.
+  for (const listed of ['high', 'sol'])
+    assert.equal(await check('status', listed), EXIT.passed, JSON.stringify(p.last()));
+  for (const unlisted of ['outside', 'elsewhere']) {
+    assert.equal(await check('status', unlisted), EXIT.refused, unlisted);
+    assert.equal(p.last().refusal, 'profile_not_eligible');
+  }
+  // With one only the list of this author counts.
+  assert.equal(await check('run', 'sol', [author]), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+  unavailable.add('HIGH');
+  assert.equal(await check('run', undefined, [author]), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual(
+    new Set(calls),
+    new Set(['count HIGH', 'review HIGH', 'count LOW', 'review LOW']),
+  );
+  assert.equal(p.verdicts()[0]?.profile.used.id, 'low');
+  // Afterwards only a change of its own list ends the review.
+  const setLists = (...writtenBy: object[]) => {
+    const base = { ...config, review: { ...config.review, writtenBy } };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  setLists(listOf('claude', 'low', 'high'), listOf('gpt', 'high'));
+  assert.equal(await check('status'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().plan.status, 'current');
+  setLists(listOf('claude', 'high'), listOf('gpt', 'low'));
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+});
+
+test('after the ring command review run asks the reviewer that temrax agents names for each vendor', async (t) => {
+  const start = selection(t, ['sol', 'high', 'claude-author']);
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const project = makeProject(t, {
+    ...{ ...start.config, schemaVersion: 10 },
+    review: { ...start.config.review, required },
+  });
+  const ring = [
+    ...['--written-by', 'anthropic', '--by', 'openai'],
+    ...['--written-by', 'openai', '--by', 'google'],
+    ...['--written-by', 'google', '--by', 'anthropic'],
+  ];
+  const { exit, text } = await project.run(
+    'agents',
+    'review',
+    '--repository',
+    project.folder,
+    ...ring,
+  );
+  assert.equal(exit, EXIT.passed, text);
+  const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
+  const file = readFileSync(join(project.folder, 'temrax.config.json'), 'utf8');
+  for (const entry of [
+    author,
+    { kind: 'author', family: 'gpt', model: API_MODEL },
+    { kind: 'author', family: 'gemini', model: 'gemini-4-neon' },
+  ]) {
+    const { p, check } = selection(t);
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': file });
+    p.head = p.commitOn(p.tip, { 'example.ts': 'export const changed = 1;\n' });
+    await check('run', undefined, [entry]);
+    const { attempts } = JSON.parse(readFileSync(p.last().result, 'utf8'));
+    const { reviewer } = workingFolder.matrix.pairings.find(
+      ({ author: written }: { author: { family: string } }) => written.family === entry.family,
+    );
+    if (entry.family === 'gemini') {
+      // Anthropic reviews through its client, and none is given here. No other vendor is asked instead.
+      assert.equal(reviewer.provider, 'anthropic');
+      assert.deepEqual([p.last().cause, attempts], ['route_unsupported', []]);
+      assert.match(p.last().message, /provider anthropic /u);
+      continue;
+    }
+    assert.equal(reviewer.id, { claude: 'sol', gpt: 'high' }[entry.family]);
+    assert.deepEqual(
+      attempts.map(({ model, effort }: { model: string; effort: string }) => [model, effort]),
+      [[reviewer.model, reviewer.effort]],
+    );
+  }
+});
+
+test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {
+  const { p, config, calls, check } = selection(t);
+  assert.equal(await check('run', 'high', [author]), EXIT.passed, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const before = p.verdicts();
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const setLists = (...lists: (readonly [family: string, profile: string])[]) => {
+    const writtenBy = lists.map(([family, id]) => ({
+      role: 'code-review',
+      family,
+      profiles: [id],
+    }));
+    const review = { ...config.review, required, writtenBy };
+    const base = { ...config, schemaVersion: 10, review };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  // Then one for its own author that names the same reviewer.
+  for (const lists of [
+    [['gpt', 'low']],
+    [
+      ['gpt', 'low'],
+      ['claude', 'high'],
+    ],
+  ] as const) {
+    setLists(...lists);
+    for (const sub of ['status', 'run'] as const) {
+      assert.equal(await check(sub), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    }
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [digest]);
+  }
+  assert.deepEqual([calls, p.verdicts()], [[], before]);
+  setLists(['claude', 'low']);
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, []);
 });
 
 test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {

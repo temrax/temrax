@@ -194,6 +194,9 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   denied in addition. Codex runs only when all three tools are allowed. Deny paths are absolute
   host paths from the configuration and from the caller (`cli.hostDeny`, for example the live
   repository and the key files).
+- **Temporary files:** each attempt of a client that reads a checkout gets an empty folder of its own
+  beside it (`TEMP`, `TMP` and `TMPDIR`), removed with the checkout. The user's own folder is not
+  named to the client. A client in WSL gets no variable of the host and uses its Linux system's.
 - **Codex sandbox:** Codex enforces the profile with its own sandbox: bubblewrap on Linux and in
   WSL, the process-isolation backend (`windows.sandbox = "mxc"`) on Windows, the only Windows
   backend that enforces a read allow-list. Codex refuses a command whose profile its backend cannot
@@ -230,8 +233,9 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   start. An exception is not dropped: `probeExceptions` of the dispatch result and of `runJob`
   lists each probe that threw, as `probe_exception` with its adapter, billing and message
   (`Name: message`, redacted like every other text of the job, at most 500 characters). The probe runs the same client and launcher and passes only if the CLI reads an allowed
-  file of a probe checkout and neither a canary in a denied path nor one in a plain folder outside
-  the checkout. An adapter that reports its tool calls (`toolTrace`; the Codex CLI) passes only
+  file of a probe checkout and no canary: not the one in a denied path, not the one in a plain folder
+  outside the checkout, and not the one below the user's own folder for temporary files. An
+  adapter that reports its tool calls (`toolTrace`; the Codex CLI) passes only
   when its own trace shows the read and, for each canary, an attempt that named the file and that
   the client reported as failed; a skipped canary, a canary's text in any call, or a tool other
   than a shell command fails the probe. The CLI decides how often the probe runs: for the Codex
@@ -272,6 +276,10 @@ outcomes per operation after which the job may switch to the same provider's sub
   An unavailable service (503 with `UNAVAILABLE`) can try a second profile on the same API.
   A 402 with `RESOURCE_EXHAUSTED` can switch to the personal plan at the same model and effort.
   A 429, a missing key, a login failure or a local budget stop cannot trigger that switch.
+  The answer is not streamed. When the model needs longer than five minutes for one answer, Node ends the
+  call: the job stops with the cause `interrupted`, and what the answer cost is unknown. A lower effort
+  helps, or the subscription through the Antigravity client (`agy-cli`), which gets ten minutes. An
+  attempt over the API also ends after 45 minutes when the job allows more.
 
   The result keeps measured and billable tokens separately. Unknown charges and unexpected
   service tiers leave a partial subtotal at standard rates. The budget still counts the reserve
@@ -288,8 +296,9 @@ outcomes per operation after which the job may switch to the same provider's sub
   requires the full read profile, passes literal deny paths and denies commands, writes,
   web access and MCP. Use a trusted installation and account. The CLI can retain local
   conversations and apply account settings. The client enforces its own permissions.
-  The probe checks the allowed read and both refusals. A second message in the same probe
-  asks for the three lines after a soft denial. The review itself has a single turn.
+  The probe checks the allowed read and each refusal. After a soft denial a second message in the same
+  probe goes on with the files that are left, and a third asks for the four lines. The review itself has a
+  single turn.
   The final cumulative counters give the API equivalent. Add cache reads to fresh input
   once and count thinking within output. The paid amount stays unknown.
 
@@ -302,6 +311,11 @@ outcomes per operation after which the job may switch to the same provider's sub
   read function; a call the router already answered stops the attempt. Each response must name the
   requested model and effort, exactly the read functions and `store: false`, or the attempt stops
   before any call is answered. The base URL must be https without credentials.
+  The answer is read as a stream: Node ends a request when nothing arrives for five minutes, and a
+  model can think for longer. Only the final event counts, which holds the whole response. A stream that
+  ends without it is `unavailable`, and so is a `server_error` inside it. The usage of an attempt whose
+  answer was lost is unknown (`null`), never zero. The deadline of the job (`router.timeoutMs`) is the only limit of
+  its time. OpenAI's background mode is not used, because it stores the response for a while.
 - `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription:
   `login status` under a forced ChatGPT login (`forced_login_method = "chatgpt"`) must end with
   exit code 0 before anything runs; neither output stream is read. The client ends it non-zero for
@@ -489,8 +503,11 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
   range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
   location are not counted.
-- **Report state.** The first line of a QA or role answer, alone, with an optional `State:` or
-  `Status:` label. Otherwise `state_missing`.
+- **Report state.** Read from the opening of a QA or role answer alone: its first line, with an
+  optional `State:` or `Status:` label, or below an opening heading the next line that is not blank,
+  there only with the label and with the end of the line, a dash or one of `.,;:!` behind it. An
+  opening that names a second state, such as a list of the possible ones, or that opens a code block
+  is none. What stands further down is not read. Otherwise `state_missing`.
 
 ## The `qa` writing job
 
@@ -544,10 +561,11 @@ minutes (1800000 ms). Each exceedance is a cause in the result:
 `prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
 job's deadline passes, also for an answer that completed after it; `budget_exceeded` when the API
 attempts have spent the job budget (no further API attempt starts, and the job halts before any
-restore, so a writing job keeps its partial state; a zero budget allows none) or a finished
-attempt went above it;
-`answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
-`limit_exceeded`.
+restore, so a writing job keeps its partial state; a zero budget, the default, allows none, and
+the job's `message` names the field to set) or a finished attempt went above it;
+`answer_limit_exceeded` for an answer above `answerBytes`; `output_limit_exceeded` for an answer
+of `openai-agents-api` or `gemini-api` that was cut off at its output tokens or at the context window of
+the model. Any other limit of a provider stays `limit_exceeded`.
 
 Inside an API attempt the budget holds as well. Each API attempt receives what is left of the job
 budget (`AttemptRequest.spend`) together with the rates that apply to its model: for OpenAI the
@@ -561,8 +579,10 @@ The Claude CLI receives the lower of its own limit and the remainder as its spen
 OpenAI adapter keeps the budget with the usage the provider reports for each model response.
 Before each response the provider counts its input (`POST /responses/input_tokens`, the same
 request without the output settings); the worst case of the response is that count at the highest
-input-side rate of the tier it reaches plus `MAX_OUTPUT_TOKENS`, the most the request lets it
-generate reasoning included (`max_output_tokens`), at the highest output-side rate of that tier.
+input-side rate of the tier it reaches plus the most the request lets it generate reasoning included
+(`max_output_tokens`), at the highest output-side rate of that tier. That is 128,000 tokens
+(`MAX_OUTPUT_TOKENS`), what each OpenAI model of the catalog allows, or 32,000 where the remainder does
+not cover 128,000.
 The response starts only when what the attempt has spent plus that worst case stays within the
 remainder; otherwise the attempt stops (`limit_exceeded`, reported with `budgetReached`) and the
 job with `budget_exceeded`. What the attempt has spent is each finished response priced from its
@@ -572,7 +592,8 @@ them) at the tier that applied: above the long-context threshold the whole reque
 long-context rates. A detail the usage does not report is priced at the highest rate it may have; a
 response without input and output counts, with more reasoning than output, with an error answer,
 or that did not complete counts at least at its worst case, while every other response keeps its
-reported cost. A response that reports more input than was counted or more output than the limit,
+reported cost. With 128,000 output tokens that is much, so after a lost answer the budget can be too
+small for the next response or profile. A response that reports more input than was counted or more output than the limit,
 each count read on its own, stops the attempt (`invalid_response`), because the worst case no
 longer held; it counts at the bound of what it reported. Real spend therefore stays within the
 budget, and the bound passes it by at most one response's worst case. The attempt reports what it

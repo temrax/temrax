@@ -1,6 +1,13 @@
 // The technologies `temrax init` recognizes beside a plain Node or a plain Python project: one
 // import and one entry each.
 import { posix } from 'node:path';
+import {
+  accountForRepositoryTests,
+  standaloneSuiteTitles,
+  type ObservedPreset,
+  type RefusedPreset,
+} from './account.ts';
+import { onlyCTestModule } from './cmake-folders.ts';
 import * as cpp from './cpp.ts';
 import * as dart from './dart.ts';
 import * as dotnet from './dotnet.ts';
@@ -14,7 +21,33 @@ import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
 import * as swift from './swift.ts';
-import type { NotRun, Preset } from './types.ts';
+import { shellWord } from '../shell-word.ts';
+import type { NotRun, Preset, PresetCommand } from './types.ts';
+
+// Folders that hold copies, samples or test data. A marker there is no project of the repository.
+const passedOver =
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
+
+// Existing projects can define test targets here, but these folders do not start new projects.
+const testFolder = /(?:^|\/)(?:tests?|__tests__)\//u;
+const BAZEL_FILE = /(?:^|\/)BUILD(?:\.bazel)?$/u;
+const BAZEL_TEST = /^[ \t]*\w*test\s*\(/mu;
+const BAZEL_ADVICE =
+  'Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. Then run `temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/**/*.xml"`.';
+
+export function isBazelTest(path: string, read: (path: string) => string | null): boolean {
+  return !passedOver.test(path) && BAZEL_FILE.test(path) && BAZEL_TEST.test(read(path) ?? '');
+}
+
+const bazel: Preset = {
+  title: 'Bazel',
+  markers: ['MODULE.bazel', 'WORKSPACE', 'WORKSPACE.bazel'],
+  commands: ({ paths, read }) => {
+    const file = paths.find((path) => isBazelTest(path, read));
+    if (file === undefined) return { commands: [], environment: [] };
+    return `Found Bazel tests in ${file}. ${BAZEL_ADVICE}`;
+  },
+};
 
 export const presets: readonly Preset[] = [
   java,
@@ -22,6 +55,7 @@ export const presets: readonly Preset[] = [
   go,
   rust,
   cpp,
+  bazel,
   javascript,
   python,
   php,
@@ -32,43 +66,200 @@ export const presets: readonly Preset[] = [
   dart,
 ];
 
-// Folders that hold copies, samples or test data. A marker there is no project of the repository.
-const passedOver =
-  /(?:^|\/)(?:\.github|node_modules|vendor|third_party|tests?|__tests__|testdata|fixtures|examples?|samples?|docs)\//u;
-
 export interface FoundProject {
   readonly preset: Preset;
   /** The project folder, `.` for the repository root. */
   readonly folder: string;
 }
 
+const inTests = /^tests?\/[^/]*$/u;
 export interface TestsNotRun extends NotRun {
   readonly technology: string;
 }
 
-/** The same projects. Each notes in `notRun` what its answer leaves out, by its place in the repository. */
-export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNotRun[]) {
-  return projects.map(({ preset, folder }): FoundProject => {
+interface FoundMetadata {
+  readonly paths: readonly string[];
+  readonly standaloneOnly: boolean;
+}
+
+const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
+
+function standaloneSuitePreset(title: string): Preset {
+  const advice =
+    title === 'Lua'
+      ? 'Check which Lua test runner the project uses (such as busted with --output=junit, specl, luaunit, or a Makefile test target), ensure it writes JUnit XML, and pass --test-command and --test-reports.'
+      : 'Name the test command with --test-command and --test-reports.';
+  return {
+    title,
+    markers: [],
+    commands: () => `Temrax has no preset for ${title} yet. ${advice}`,
+  };
+}
+
+interface PrintedOption {
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The options of `temrax init` that follow each other in a sentence from `start` on, and their end. */
+function printedOptions(text: string, start: number) {
+  // The value is one word. A full stop behind a bare one belongs to the sentence.
+  const option = /(--test-[a-z]+) ("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'`]*[^\s"'`.,;:)])/uy;
+  const options: PrintedOption[] = [];
+  let end = start;
+  for (let at = start; ; at = end + 1) {
+    option.lastIndex = at;
+    const found = option.exec(text);
+    if (!found) return { options, end };
+    options.push({ name: found[1]!, value: found[2]! });
+    end = option.lastIndex;
+    if (text[end] !== ' ') return { options, end };
+  }
+}
+
+/**
+ * Somebody types a printed example in the root, and the project is in `folder` below it. A preset
+ * knows its project only, so a folder that its example names already counts from there.
+ */
+export function inFolder(text: string, folder: string): string {
+  if (folder === '.') return text;
+  let said = '';
+  let from = 0;
+  for (let at = text.indexOf('--test-'); at >= 0; at = text.indexOf('--test-', at)) {
+    const { options, end } = printedOptions(text, at);
+    // Without a command in quotes the sentence speaks about the options.
+    if (!options.some(({ name, value }) => name === '--test-command' && /^["']/u.test(value))) {
+      at++;
+      continue;
+    }
+    if (!options.some(({ name }) => name === '--test-folder')) {
+      // Keep the folder with the last stdout report, before the shared environment.
+      const last = options.findLastIndex(({ name }) => name !== '--test-environment');
+      const report = options[last];
+      const atFolder =
+        report?.name === '--test-reports' && report.value === 'stdout' ? last + 1 : options.length;
+      options.splice(atFolder, 0, { name: '--test-folder', value: '.' });
+    }
+    const typed: PrintedOption[] = [];
+    for (const option of options) {
+      if (option.name !== '--test-folder') {
+        typed.push(option);
+        continue;
+      }
+      const path = posix.join(folder, option.value.replace(/^(["'])(.*)\1$/u, '$2'));
+      const value = shellWord(path);
+      if (value === null)
+        return `Name the test command and reports for ${path} and give its path with --test-folder.`;
+      typed.push({ name: option.name, value });
+    }
+    said += text.slice(from, at) + typed.map(({ name, value }) => `${name} ${value}`).join(' ');
+    from = end;
+    at = end;
+  }
+  return said + text.slice(from);
+}
+
+/** A refusal that prints no example still has to say where the command runs. */
+function refusalIn(folder: string, text: string): string {
+  const named = inFolder(text, folder);
+  if (folder === '.' || !named.includes('--test-command') || named.includes('--test-folder'))
+    return named;
+  return `${named} Add --test-folder with "${folder}", since the command runs there.`;
+}
+
+function normalizeCommandCwd(folder: string, command: PresetCommand): PresetCommand {
+  if (folder === '.') return command;
+  return {
+    ...command,
+    cwd: command.cwd === undefined ? folder : posix.join(folder, command.cwd),
+  };
+}
+
+/**
+ * The same projects. Each notes in `notRun` what its answer leaves out, by its place in the
+ * repository, and after the last preset runs the unified end-of-presets repository test account.
+ */
+export function notingNotRun(
+  projects: readonly FoundProject[],
+  notRun: TestsNotRun[],
+  inferred?: Set<TestsNotRun>,
+) {
+  const meta = metadataByFound.get(projects);
+  const observed: ObservedPreset[] = [];
+  const refusedPresets: RefusedPreset[] = [];
+  const fallbackPaths = new Set<string>();
+  let repoRead: ((path: string) => string | null) | null = null;
+
+  return projects.map(({ preset, folder }, index): FoundProject => {
     const commands: Preset['commands'] = (project) => {
-      const answer = preset.commands(project);
-      if (typeof answer !== 'string') {
-        for (const { folder: module, file, reason } of answer.notRun ?? [])
+      if (repoRead === null) {
+        repoRead =
+          folder === '.'
+            ? project.read
+            : (repoPath: string) => project.read(posix.relative(folder, repoPath));
+      }
+      if (meta === undefined) {
+        for (const path of project.paths) fallbackPaths.add(posix.join(folder, path));
+      }
+      const around = folder === '.' || meta === undefined ? null : { folder, paths: meta.paths };
+      const given = preset.commands(
+        around ? { ...project, repository: { ...around, read: repoRead } } : project,
+      );
+      // A Python example already names its lockfile's folder from the repository root.
+      const origin = (text: string) =>
+        preset === python && text.includes('--test-folder ') ? '.' : folder;
+      const answer = typeof given === 'string' ? refusalIn(origin(given), given) : given;
+      if (typeof answer === 'string') {
+        refusedPresets.push({ folder, technology: preset.title, reason: answer });
+      } else {
+        for (const { folder: module, file, reason } of answer.notRun ?? []) {
           notRun.push({
             technology: preset.title,
             folder: posix.join(folder, module),
             file: posix.join(folder, file),
-            reason,
+            reason: inFolder(reason, origin(reason)),
           });
-        if (folder !== '.' && answer.commands.some((command) => command.cwd !== undefined)) {
-          return {
-            ...answer,
-            commands: answer.commands.map((command) =>
-              command.cwd === undefined
-                ? command
-                : { ...command, cwd: posix.join(folder, command.cwd) },
-            ),
-          };
         }
+        observed.push({
+          folder,
+          technology: preset.title,
+          commands: answer.commands.map((command) => normalizeCommandCwd(folder, command)),
+          withoutTests: (answer.withoutTests ?? []).map((empty) => posix.join(folder, empty)),
+        });
+      }
+
+      if (
+        index === projects.length - 1 &&
+        (refusedPresets.length === 0 || observed.some((entry) => entry.commands.length > 0))
+      ) {
+        const allPaths = meta?.paths ?? [...fallbackPaths].sort();
+        const extra = accountForRepositoryTests({
+          paths: allPaths,
+          read: repoRead ?? (() => null),
+          observed,
+          notRun,
+          refusedPresets,
+          standaloneOnly: meta?.standaloneOnly ?? false,
+        });
+        for (const item of extra) {
+          inferred?.add(item);
+          notRun.push(item);
+        }
+      }
+
+      if (
+        typeof answer !== 'string' &&
+        folder !== '.' &&
+        answer.commands.some((command) => command.cwd !== undefined)
+      ) {
+        return {
+          ...answer,
+          commands: answer.commands.map((command) =>
+            command.cwd === undefined
+              ? command
+              : { ...command, cwd: posix.join(folder, command.cwd) },
+          ),
+        };
       }
       return answer;
     };
@@ -77,9 +268,14 @@ export function notingNotRun(projects: readonly FoundProject[], notRun: TestsNot
 }
 
 /** The outermost folders with a marker of each technology among the tracked `paths`. */
-export function findProjects(paths: readonly string[]): readonly FoundProject[] {
-  const own = paths.filter((path) => !passedOver.test(path));
-  return presets.flatMap((preset) => {
+export function findProjects(
+  paths: readonly string[],
+  read?: (path: string) => string | null,
+): readonly FoundProject[] {
+  const own = paths.filter(
+    (path) => !passedOver.test(path) && !testFolder.test(path) && !javascript.isCopiedMarker(path),
+  );
+  const found: FoundProject[] = presets.flatMap((preset) => {
     const markers = preset.markers.map(
       (marker) =>
         new RegExp(
@@ -92,6 +288,18 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     );
     const matches = (path: string) => markers.some((marker) => marker.test(posix.basename(path)));
     let files = own.filter(matches);
+    if (files.length === 0 && preset.onlyInTests) {
+      const all = paths.filter(matches);
+      if (all.every((path) => inTests.test(path))) files = all;
+    }
+    if (preset === python) {
+      files = files.filter((file) => {
+        const name = posix.basename(file);
+        if (name === 'setup.cfg') return python.hasPytestFilePatterns(read?.(file) ?? '');
+        if (name !== 'environment.yml' && name !== 'environment.yaml') return true;
+        return read !== undefined && python.isCondaPythonEnv(read(file) ?? '');
+      });
+    }
     if (preset === dotnet) {
       // Only an independently detected SDK project can bring in sibling test
       // folders. A fixture inside another stack's tests is not such a marker.
@@ -101,6 +309,14 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
     const folders = new Set(files.map((path) => posix.dirname(path)));
     return [...folders]
       .filter((folder) => {
+        // A plugin that needs its host cannot count standalone Gradle as a covered suite.
+        if (
+          preset === java &&
+          read &&
+          posix.basename(folder) === 'android' &&
+          dart.needsAndroidHost({ paths, read }, posix.dirname(folder))
+        )
+          return false;
         const parts = folder.split('/');
         return (
           folder === '.' ||
@@ -111,4 +327,62 @@ export function findProjects(paths: readonly string[]): readonly FoundProject[] 
       .sort()
       .map((folder) => ({ preset, folder }));
   });
+  let standaloneOnly = false;
+  if (found.length === 0) {
+    const titles = standaloneSuiteTitles(paths);
+    if (titles.length > 0) {
+      standaloneOnly = true;
+      for (const title of titles) found.push({ folder: '.', preset: standaloneSuitePreset(title) });
+    }
+  }
+  const projects = found.map((entry): FoundProject => {
+    if (entry.preset === java) {
+      const dartParent =
+        entry.folder === 'android'
+          ? '.'
+          : entry.folder.endsWith('/android')
+            ? entry.folder.slice(0, -'/android'.length)
+            : null;
+      if (
+        dartParent !== null &&
+        paths.includes(dartParent === '.' ? 'pubspec.yaml' : `${dartParent}/pubspec.yaml`)
+      ) {
+        const commands: Preset['commands'] = (project) => {
+          const read = (repoPath: string) => project.read(posix.relative(entry.folder, repoPath));
+          if (dart.needsAndroidHost({ paths, read }, dartParent))
+            return { commands: [], environment: [] };
+          return java.commands(project);
+        };
+        return { folder: entry.folder, preset: { ...java, commands } };
+      }
+    }
+    if (entry.preset !== cpp) return entry;
+    const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
+    if (!others.length) return entry;
+    const commands: Preset['commands'] = (project) => {
+      const answer = cpp.commands(project);
+      if (
+        typeof answer === 'string' ||
+        answer.commands.length !== 1 ||
+        answer.commands[0]?.name !== 'ctest' ||
+        answer.commands[0].cwd ||
+        !onlyCTestModule(project)
+      )
+        return answer;
+      const tested = others.some(({ preset }) => {
+        const other = preset.commands(project);
+        return typeof other !== 'string' && other.commands.length > 0;
+      });
+      if (!tested) return answer;
+      const note = {
+        folder: '.',
+        file: 'CMakeLists.txt',
+        reason: 'includes CTest but no tracked CMake file registers a test',
+      };
+      return { commands: [], environment: [], notRun: [...(answer.notRun ?? []), note] };
+    };
+    return { folder: entry.folder, preset: { ...cpp, commands } };
+  });
+  metadataByFound.set(projects, { paths, standaloneOnly });
+  return projects;
 }

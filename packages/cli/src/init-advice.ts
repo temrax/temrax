@@ -1,23 +1,28 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { temraxCommand, temraxInvocation } from './cli-name.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
+import { shellWord } from './shell-word.ts';
+
+export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
+export const PYTHON_TEST_COMMAND =
+  'python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml';
 
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
   '.NET':
-    'Name the test command, for example: temrax init --test-command "dotnet test --no-restore --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx".',
+    'If "dotnet test" discovers your tests and supports the TRX logger, run temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx". For a standalone test program, configure it to write JUnit XML and pair its command with that report path instead.',
   'Java or Kotlin':
-    'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".',
+    'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',
-  Python:
-    'Name the test command, for example: temrax init --test-command "python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml".',
+  Python: `Name the test command, for example: temrax init --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml".`,
   PHP: 'Name the test command, for example: temrax init --test-command "php vendor/bin/phpunit --do-not-cache-result --log-junit {reports}/phpunit.xml" --test-reports "{reports}/phpunit.xml".',
   Ruby: 'Name the test command, for example: temrax init --test-command "bundle exec rspec --format json --out {reports}/rspec.json" --test-format rspec-json --test-reports "{reports}/rspec.json".',
   'C or C++':
@@ -33,17 +38,32 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
 };
 
 export const GENERAL_COMMAND_HINT =
-  'Name the test command with --test-command and --test-reports, for example: temrax init --test-command "<command>" --test-reports "<path/to/junit.xml>".';
+  'Check your CI settings for the test command (--test-command) and the JUnit XML file it writes (--test-reports). If you get only plain text, configure the runner to write JUnit XML with one result per test case. If "make test" writes results.xml, run temrax init --test-command "make test" --test-reports "results.xml".';
 
 const PYTHON_TEST = /(?:^|\/)(?:test_[^/]*|[^/]*_test)\.py$/u;
 
-/** `paths` are the files of the project. Tests for pytest say what the finished line has to be. */
+const SHELL_TEST = /(?:^|\/)(?:test(?:[-_.][^/]*)?|[^/]+[-_.]test|tests?\/run)\.sh$/u;
+
+const withCli = (text: string) => text.replaceAll('temrax ', `${temraxInvocation()} `);
+
+export const generalCommandHint = (): string => withCli(GENERAL_COMMAND_HINT);
+
+export const notARepositoryAdvice = (): string =>
+  `This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "${temraxCommand('init')}" in its root folder.`;
+
+export const subfolderAdvice = (): string =>
+  `Run "${temraxCommand('init')}" from the root folder of your Git repository, not a subfolder.`;
+
+/** A name alone cannot establish which program collects tests or produces reports. */
 export function unknownProject(paths: readonly string[]): CliRefusal {
-  const test = paths.find((path) => PYTHON_TEST.test(path));
-  const hint =
-    test === undefined
-      ? GENERAL_COMMAND_HINT
-      : `It has a Python test (${JSON.stringify(test)}), but no pyproject.toml, pytest.ini or requirements.txt. ${TECHNOLOGY_HINTS['Python']}`;
+  const python = paths.find((path) => PYTHON_TEST.test(path));
+  const shell = paths.find((path) => SHELL_TEST.test(path));
+  let hint = generalCommandHint();
+  if (python !== undefined) {
+    hint = `${JSON.stringify(python)} matches a pytest file pattern. Temrax found no ${PYTHON_PROJECT_FILES}. For a custom runner, pass --test-command and --test-reports. Pytest can also run unittest.TestCase tests and write XML. If pytest collects your tests, ${lowercaseFirst(withCli(TECHNOLOGY_HINTS['Python']!))}`;
+  } else if (shell !== undefined) {
+    hint = `Check whether ${JSON.stringify(shell)} runs your tests and where it writes a report. ${generalCommandHint()}`;
+  }
   return new CliRefusal('stack_unknown', `Temrax recognizes no project here. ${hint}`);
 }
 
@@ -51,16 +71,18 @@ export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {
+  if (sample && title === 'Java or Kotlin')
+    return 'Name one command that runs them all with --test-command and its JUnit XML files with --test-reports.';
   const knownHint = TECHNOLOGY_HINTS[title];
-  if (knownHint) return knownHint;
+  if (knownHint) return withCli(knownHint);
   if (sample) {
     const line = [sample.tool, ...(sample.args ?? [])].join(' ');
     const reports =
       sample.reports === 'stdout' ? 'stdout' : (sample.reports[0]?.files ?? '{reports}/tests.xml');
     const format = sample.format === 'junit-xml' ? '' : ` --test-format ${sample.format}`;
-    return `Name the test command, for example: temrax init --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
+    return `Name the test command, for example: ${temraxCommand('init')} --test-command ${JSON.stringify(line)}${format} --test-reports ${JSON.stringify(reports)}.`;
   }
-  return GENERAL_COMMAND_HINT;
+  return generalCommandHint();
 }
 
 /** Runs Git read-only with `core.fsmonitor=false` so repository hooks/monitors never run. */
@@ -79,8 +101,16 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
   }
 }
 
+export const NOT_A_REPOSITORY_ADVICE =
+  'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+
 export const SUBFOLDER_ADVICE =
   'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
+
+/** Whether `root` is outside every Git repository. */
+export function isOutsideRepository(host: Host, root: string): boolean {
+  return runGit(host, root, ['rev-parse', '--show-toplevel']) === null;
+}
 
 /** Whether `root` lies below the top folder of a Git repository. */
 export function isBelowRepositoryRoot(host: Host, root: string): boolean {
@@ -90,30 +120,69 @@ export function isBelowRepositoryRoot(host: Host, root: string): boolean {
 
 export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: string): string {
   const top = runGit(host, root, ['rev-parse', '--show-toplevel']);
-  if (top === null)
-    return 'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+  if (top === null) return notARepositoryAdvice();
   try {
-    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return SUBFOLDER_ADVICE;
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return subfolderAdvice();
   } catch {
     /* Fall through to remote check. */
   }
+  const status = runGit(host, root, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v2',
+    '--branch',
+    '--untracked-files=no',
+  ]);
+  if (status?.startsWith('# branch.oid (initial)'))
+    return `Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "${temraxCommand('init')}".`;
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
-    return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "temrax init".';
+    return `This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and push "main", then run "${temraxCommand('init')}".`;
   // Never echo the remote URL itself in case it contains credentials.
   if (
     !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(remote.trim())
   )
-    return 'The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com.';
+    return `The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com; use "${temraxCommand('verify run')}" for local verification, or point "origin" to github.com.`;
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
-    return 'This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "temrax init" again.';
+    return baseBranchMessage(null, 'main', { host, root });
   return fallback;
 }
 
-export function baseBranchMessage(branch: string): string {
-  return branch !== 'main'
-    ? `You are on branch "${branch}", not the default branch "main". Run "git switch main" and "git pull --ff-only", then run "temrax init" again.`
-    : 'Branch "main" does not match the current main branch on GitHub. Run "git fetch origin" and "git pull --ff-only", then run "temrax init" again.';
+export function baseBranchMessage(
+  branch: string | null,
+  mainOrCheckout?: string | { readonly host: Host; readonly root: string },
+  maybeCheckout?: { readonly host: Host; readonly root: string },
+): string {
+  const main = typeof mainOrCheckout === 'string' ? mainOrCheckout : 'main';
+  const checkout = typeof mainOrCheckout === 'object' ? mainOrCheckout : maybeCheckout;
+  if (branch === main)
+    return `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
+  if (checkout) {
+    const list = runGit(checkout.host, checkout.root, ['worktree', 'list', '--porcelain', '-z']);
+    if (!list?.startsWith('worktree ') || !list.endsWith('\0\0'))
+      return `Temrax cannot locate "${main}", so check "git worktree list".`;
+    if (list.split('\0').includes(`branch refs/heads/${main}`))
+      return `Branch "${main}" is already checked out in another worktree. Run "${temraxCommand('init')}" in the folder marked [${main}] by "git worktree list".`;
+  }
+  const current =
+    branch === null
+      ? 'This checkout is on a detached HEAD, not a branch.'
+      : `You are on branch "${branch}", not "${main}".`;
+  return `${current} Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`;
+}
+
+/** A clean status can hide files through personal rules that verification cannot rely on. */
+export function personalIgnoreNote(host: Host, root: string): string | null {
+  const others = runGit(host, root, [
+    'ls-files',
+    '--others',
+    '--directory',
+    '--no-empty-directory',
+    '--exclude-per-directory=.gitignore',
+    '-z',
+  ]);
+  if (!others) return null;
+  return 'Git status looks clean, but verification sees extra files. After the setup commit, run "git ls-files --others --exclude-per-directory=.gitignore". Review the list. Commit shared files and add project rules for private or generated files to .gitignore.';
 }
 
 export interface UncommittedState {
@@ -144,3 +213,66 @@ export function uncommittedPaths(host: Host, root: string): UncommittedState | n
   }
   return { files, dirs };
 }
+
+export interface IgnoredFile {
+  readonly name: string;
+  /** The ignore file with the line that covers it. */
+  readonly rule: string;
+}
+
+/** Those of the files that Git would leave out of a commit. It never ignores a file that it tracks. */
+export function ignoredFiles(
+  host: Host,
+  root: string,
+  names: readonly string[],
+): readonly IgnoredFile[] {
+  // Without a match, and outside a repository, Git ends with an error.
+  const said = runGit(host, root, [
+    '-c',
+    'core.quotePath=false',
+    'check-ignore',
+    '-v',
+    '--',
+    ...names,
+  ]);
+  return (said ?? '').split('\n').flatMap((line) => {
+    // The drive of a global ignore file on Windows has a colon, too.
+    const match = /^(.+?):(\d+):(.*)\t(.+)$/u.exec(line);
+    // A pattern with "!" takes a file back in.
+    if (!match || match[3]!.startsWith('!')) return [];
+    const [, source, at, pattern, name] = match as unknown as readonly string[];
+    return [{ name: name!, rule: `"${pattern}" in ${source}, line ${at}` }];
+  });
+}
+
+/**
+ * What to do about them. Once a file is tracked, no ignore rule covers it any more, so one command settles it.
+ * An exception in the ignore file would need three lines for a file in an ignored folder.
+ */
+export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly string[]): string {
+  const vital = ignored.map(({ name }) => name).filter((name) => needed.includes(name));
+  const missed =
+    vital.length > 0
+      ? `Without ${vital.join(' and ')} the tests cannot run in any other checkout.`
+      : 'Nobody else would get what stands in there.';
+  const words = ignored.map(({ name }) => shellWord(name));
+  return [
+    'Git ignores files of this setup and would leave them out of the commit:',
+    ...ignored.map(({ name, rule }) => `  ${name} (${rule})`),
+    words.includes(null)
+      ? `${missed} Force Git to add the listed files to the commit.`
+      : `${missed} Add them with: git add --force ${words.join(' ')}`,
+  ].join('\n');
+}
+
+/** The submodules that the project has registered. Git holds each as an entry of its own mode. */
+export function submodulesOf(host: Host, root: string): readonly string[] {
+  return (runGit(host, root, ['ls-files', '--stage', '-z']) ?? '')
+    .split('\0')
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
+}
+
+/** Setup writes its files also in such a project, but no verification starts there. */
+export const submoduleNote = (submodules: readonly string[]): string =>
+  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "${temraxCommand('verify run')}" will stop with "unsupported_submodule".`;

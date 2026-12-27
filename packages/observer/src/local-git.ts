@@ -1,9 +1,11 @@
 // Read-only questions to Git, the authority on what was merged, which branch a worktree had
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
-// of read-only forms; nothing writes a ref, an object, the index or a working tree, and nothing
-// talks to a remote.
-import { isAbsolute, parse } from 'node:path';
+// of read-only forms; nothing writes a ref, an object of the repository, the index or a working tree,
+// and nothing talks to a remote.
 import { execFile } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, parse } from 'node:path';
 import { observerProgram } from './git-program.ts';
 
 export class GitReadFailure extends Error {
@@ -24,6 +26,7 @@ export class GitReadFailure extends Error {
 export const gitReadForms: ReadonlySet<string> = new Set([
   'branch-tips',
   'first-parent-log',
+  'main-log',
   'off-main-graph',
   'range-graph',
   'process-history',
@@ -38,8 +41,11 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'record-blobs',
   'record-additions',
   'known-commits',
+  'origin-default',
   'commit-times',
   'changed-files',
+  'merged-trees',
+  'pull-heads',
   'blobs-at',
   'origin',
   'checked-out',
@@ -47,9 +53,12 @@ export const gitReadForms: ReadonlySet<string> = new Set([
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
-export const refName = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
+export const refName = /^refs\/(?:heads|remotes\/[A-Za-z0-9._-]+)\/[A-Za-z0-9._/-]{1,255}$/u;
 // The local record stores of governance (`refs/temrax/decisions` and its siblings).
 const storeRef = /^refs\/temrax\/[a-z]+(?:-[a-z]+)*$/u;
+
+// A graft file that can never exist: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
 
 function environment(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
@@ -60,6 +69,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
@@ -84,6 +94,7 @@ function runBuffer(
   timeout = 0,
   git?: string,
   input?: string,
+  places: Readonly<Record<string, string>> = {},
 ) {
   if (git !== undefined) checked(isGitPath(git));
   return new Promise<Buffer>((resolve, reject) => {
@@ -92,15 +103,18 @@ function runBuffer(
     const child = execFile(
       program,
       [
-        // Neither a watcher of files nor the program that checks signatures starts here.
-        ...['protocol.allow=never', 'core.fsmonitor=false', 'log.showSignature=false'].flatMap(
-          (setting) => ['-c', setting],
-        ),
+        // No project hooks, file watcher or signature helper during a read.
+        ...[
+          'protocol.allow=never',
+          `core.hooksPath=${join(import.meta.filename, 'hooks')}`,
+          'core.fsmonitor=false',
+          'log.showSignature=false',
+        ].flatMap((setting) => ['-c', setting]),
         ...args,
       ],
       {
         cwd: folder,
-        env: environment(),
+        env: { ...environment(), ...places },
         windowsHide: true,
         encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,
@@ -178,18 +192,25 @@ export async function checkedOutCommit(
   return fullId.test(head.trim()) ? head.trim() : null;
 }
 
-/** Commits of the main line, oldest first: id, tree, committer time, subject, parents. */
-export function firstParentLog(repository: string, main: string): Promise<string> {
-  checked(refName.test(main));
+const COMMIT_LINE = ['--no-show-signature', '--format=%H%x00%T%x00%cI%x00%s%x00%P'];
+
+/**
+ * The commits of a line, oldest first: id, tree, committer time, subject, parents. The line is the main
+ * line, or the one from `since` to a commit.
+ */
+export function firstParentLog(repository: string, line: string, since?: string): Promise<string> {
+  checked(since === undefined ? refName.test(line) : fullId.test(line) && fullId.test(since));
   return run(repository, 'first-parent-log', [
-    'log',
-    '--first-parent',
-    '--reverse',
-    '--no-show-signature',
-    '--format=%H%x00%T%x00%cI%x00%s%x00%P',
-    main,
+    ...['log', '--first-parent', '--reverse', ...COMMIT_LINE, line],
+    ...(since === undefined ? [] : ['--not', since]),
     '--',
   ]);
+}
+
+/** Every commit that the main line holds, in the same form. */
+export function mainLog(repository: string, main: string): Promise<string> {
+  checked(refName.test(main));
+  return run(repository, 'main-log', ['log', ...COMMIT_LINE, main, '--']);
 }
 
 const LAST_SECOND = 253_402_300_799;
@@ -249,6 +270,7 @@ export async function offMainGraph(
 /**
  * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
  * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
+ * Every commit stands before its parents, whatever their clocks say.
  */
 export async function rangeGraph(
   repository: string,
@@ -258,6 +280,7 @@ export async function rangeGraph(
   checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
   const args = [
     'rev-list',
+    '--topo-order',
     '--parents',
     tip,
     ...(exclude.length > 0 ? ['--not', ...exclude] : []),
@@ -339,15 +362,10 @@ export function processLog(
  * The reflog of a worktree's `HEAD`, newest first: selector with Unix time, subject, and the commit
  * and tree `HEAD` moved to.
  */
-export function reflog(worktree: string): Promise<string> {
-  return run(worktree, 'reflog', [
-    'log',
-    '--walk-reflogs',
-    '--date=unix',
-    '--format=%gd%x00%gs%x00%H%x00%T',
-    'HEAD',
-    '--',
-  ]);
+export function reflog(worktree: string, timeout?: number, git?: string): Promise<string> {
+  const format = '--format=%gd%x00%gs%x00%H%x00%T';
+  const args = ['log', '--walk-reflogs', '--date=unix', format, 'HEAD', '--'];
+  return run(worktree, 'reflog', args, timeout, git);
 }
 
 /** Local and remote-tracking branches whose history contains the commit, with their tips. */
@@ -430,20 +448,54 @@ export async function knownCommits(
   return known;
 }
 
+/** The heads of pull requests that somebody fetched from GitHub, by their number. */
+export async function pullHeads(repository: string): Promise<ReadonlyMap<number, string>> {
+  const format = '--format=%(objecttype) %(objectname) %(refname)';
+  const out = await run(repository, 'pull-heads', ['for-each-ref', format, 'refs/pull/']);
+  return new Map(
+    [
+      ...out.matchAll(
+        /^commit ([0-9a-f]{40}|[0-9a-f]{64}) refs\/pull\/([1-9][0-9]{0,8})\/head$/gmu,
+      ),
+    ].map(([, head, number]) => [Number.parseInt(number!, 10), head!]),
+  );
+}
+
+export interface CommitTimes {
+  /** By its author's clock. A rebase and a change of the commit keep it. */
+  readonly written: string;
+  /** When it was put where it stands. */
+  readonly placed: string;
+  /** Who wrote it when: the same for all forms that one commit had. */
+  readonly form: string;
+  /** The address of whoever put it there: for a button of GitHub not the person who pressed it. */
+  readonly by: string;
+}
+
 /** When each commit was written, and when it was put where it stands. A rebase keeps the first one. */
 export async function commitTimes(
   repository: string,
   commits: readonly string[],
-): Promise<ReadonlyMap<string, { readonly written: string; readonly placed: string }>> {
+): Promise<ReadonlyMap<string, CommitTimes>> {
   checked(commits.every((commit) => fullId.test(commit)));
-  const times = new Map<string, { written: string; placed: string }>();
+  const times = new Map<string, CommitTimes>();
   for (let start = 0; start < commits.length; start += 400) {
     const part = commits.slice(start, start + 400);
-    const args = ['rev-list', '--no-walk', '--format=%H%x00%at%x00%ct', ...part, '--'];
+    const args = [
+      'rev-list',
+      '--no-walk',
+      '--format=%H%x00%at%x00%ct%x00%ae%x00%ce',
+      ...part,
+      '--',
+    ];
     for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
-      const [commit, written, placed] = line.split('\0');
+      const [commit, written, placed, author, by] = line.split('\0');
       if (commit && placed !== undefined)
-        times.set(commit, { written: commitTime(written), placed: commitTime(placed) });
+        times.set(commit, {
+          ...{ written: commitTime(written), placed: commitTime(placed) },
+          form: `${written} ${author}`,
+          by: by ?? '',
+        });
     }
   }
   return times;
@@ -462,7 +514,16 @@ export async function changedFiles(
   const files = new Map(commits.map((commit) => [commit, new Set<string>()]));
   if (commits.length === 0) return files;
   // A renamed file counts with both names.
-  const args = ['diff-tree', '--stdin', '--root', '-r', '--no-renames', '--name-only'];
+  const args = [
+    'diff-tree',
+    '--stdin',
+    '--root',
+    '-r',
+    '--no-renames',
+    '--no-ext-diff',
+    '--no-textconv',
+    '--name-only',
+  ];
   const input = commits
     .map((commit) => `${commit} ${since.get(commit) ?? ''}`.trim() + '\n')
     .join('');
@@ -474,6 +535,44 @@ export async function changedFiles(
     else if (line) own?.add(line);
   }
   return files;
+}
+
+/** Whether a part of the history was cut off. Then Git can find another merge base than in a whole clone. */
+export async function isShallow(repository: string): Promise<boolean> {
+  return existsSync(join(await commonGitFolder(repository), 'shallow'));
+}
+
+/**
+ * The files that main would hold after a squash of each head onto a commit, as a tree id. `null`: the two
+ * do not fit together. Git writes what it merges, so it gets a folder of its own for that. The repository
+ * gets nothing. Git can set the time of an object file there to now when a merge gives the same object.
+ */
+export async function mergedTrees(
+  repository: string,
+  pairs: readonly { readonly onto: string; readonly head: string }[],
+): Promise<readonly (string | null)[]> {
+  checked(pairs.every(({ onto, head }) => fullId.test(onto) && fullId.test(head)));
+  if (pairs.length === 0) return [];
+  const objects = join(await commonGitFolder(repository), 'objects');
+  const folder = mkdtempSync(join(tmpdir(), 'temrax-merged-'));
+  try {
+    const args = ['merge-tree', '--write-tree', '--no-messages', '--stdin'];
+    const input = pairs.map(({ onto, head }) => `${onto} ${head}\n`).join('');
+    const places = {
+      GIT_OBJECT_DIRECTORY: folder,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+    };
+    const out = await run(repository, 'merged-trees', args, 0, undefined, input, places);
+    // Each answer is a state, a tree and the files in conflict, and ends with an empty field.
+    const answers = out.split('\0\0').slice(0, -1);
+    if (answers.length !== pairs.length) throw new GitReadFailure('merged-trees', null);
+    return answers.map((answer) => {
+      const [clean, tree] = answer.split('\0');
+      return clean === '1' && tree !== undefined && fullId.test(tree) ? tree : null;
+    });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -497,7 +596,7 @@ export async function blobsAt(
 
 /**
  * Every commit reachable from the tips and not from the main line (or from one of its commits),
- * with its tree and committer time.
+ * with its tree, its committer time and when its author wrote it.
  */
 export function commitsOffMain(repository: string, tips: readonly string[], main: string) {
   checked(
@@ -507,7 +606,7 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
   );
   return run(repository, 'commits-off-main', [
     'log',
-    '--format=%H%x00%T%x00%ct',
+    '--format=%H%x00%T%x00%ct%x00%at',
     ...tips,
     '--not',
     main,
@@ -521,6 +620,21 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
  */
 export function worktrees(repository: string): Promise<string> {
   return run(repository, 'worktrees', ['worktree', 'list', '--porcelain', '-z']);
+}
+
+/**
+ * The remote-tracking ref of the default branch of `origin`, as a clone or `git remote set-head`
+ * recorded it (`refs/remotes/origin/HEAD`), or `null` without such a record.
+ */
+export async function originDefault(repository: string): Promise<string | null> {
+  try {
+    const args = ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'];
+    const ref = (await run(repository, 'origin-default', args)).trimEnd();
+    return refName.test(ref) && ref.startsWith('refs/remotes/origin/') ? ref : null;
+  } catch (error) {
+    if (error instanceof GitReadFailure) return null;
+    throw error;
+  }
 }
 
 /** Every file of a commit's tree: mode, type, object id and path, NUL-separated. */

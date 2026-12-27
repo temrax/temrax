@@ -842,7 +842,11 @@ export const codexRolloutSource: StructureTelemetrySource = Object.freeze({
  */
 export function createCodexRolloutReading(telemetry: ReadingContext) {
   const records: RolloutActivity[] = [];
-  function read(record: TelemetryRecord | TelemetryFile, outside?: OutsideReading) {
+  function read(
+    record: TelemetryRecord | TelemetryFile,
+    outside?: OutsideReading,
+    remember?: (activity: ReturnType<typeof summary>) => void,
+  ) {
     const activity = new RolloutActivity();
     const result = readStructureEvents(
       codexRolloutSource,
@@ -851,8 +855,40 @@ export function createCodexRolloutReading(telemetry: ReadingContext) {
       (context, report) => decodeRollout(record, context, report, activity),
       outside,
     );
-    if (result.accepted) records.push(activity);
+    if (result.accepted) {
+      records.push(activity);
+      remember?.(summary(activity));
+    }
     return result.lines;
+  }
+  // Cross-file markers are joined again even if only one file was updated.
+  // Only helpers need the answer identities. Never retain a rollout's text.
+  function summary(activity: RolloutActivity) {
+    const { link, invalid, markers, repeated, responses } = activity;
+    return {
+      link,
+      invalid: [...invalid],
+      markers: markers.map(({ frame: { telemetry: _, ...frame }, ...rest }) => ({
+        ...rest,
+        frame,
+      })),
+      repeated: repeated.map(({ frame: { telemetry: _, ...frame }, ...rest }) => ({
+        ...rest,
+        frame,
+      })),
+      responses: link ? [...responses] : [],
+    };
+  }
+  function reuse(saved: ReturnType<typeof summary>) {
+    const activity = new RolloutActivity();
+    if (saved.link) activity.link = saved.link;
+    for (const id of saved.invalid) activity.invalid.add(id);
+    for (const id of saved.responses) activity.responses.add(id);
+    for (const item of saved.markers)
+      activity.markers.push({ ...item, frame: { ...item.frame, telemetry } });
+    for (const item of saved.repeated)
+      activity.repeated.push({ ...item, frame: { ...item.frame, telemetry } });
+    records.push(activity);
   }
   function subagentLines() {
     return readStructureEvents(
@@ -866,5 +902,5 @@ export function createCodexRolloutReading(telemetry: ReadingContext) {
       },
     ).lines;
   }
-  return { read, subagentLines };
+  return { read, subagentLines, reuse };
 }

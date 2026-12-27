@@ -27,7 +27,11 @@ interface RetainedSide {
 }
 const retained = new WeakMap<ReviewView, Record<Side, RetainedSide>>();
 
-const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|csproj|rs)$/u;
+const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|rs)$/u;
+
+function retainedSide(entries: Index, manifests: Index): RetainedSide {
+  return { entries, manifests, goModules: parseGoModules(manifests) };
+}
 
 export function retainEntries(
   view: ReviewView,
@@ -36,7 +40,6 @@ export function retainEntries(
   const index = (entries: ReadonlyMap<string, RetainedEntry>): RetainedSide => {
     const result = new Map<string, string>();
     const manifests = new Map<string, string>();
-    const goModTexts = new Map<string, string>();
     for (const [path, entry] of entries) {
       result.set(
         path,
@@ -45,11 +48,15 @@ export function retainEntries(
           .digest('hex'),
       );
       if (entry.state === 'released' && entry.text !== null) {
-        if (/^packages\/[^/]+\/package\.json$/u.test(path)) manifests.set(path, entry.text);
-        if (path === 'go.mod' || path.endsWith('/go.mod')) goModTexts.set(path, entry.text);
+        if (
+          /^packages\/[^/]+\/package\.json$/u.test(path) ||
+          path === 'go.mod' ||
+          path.endsWith('/go.mod')
+        )
+          manifests.set(path, entry.text);
       }
     }
-    return { entries: result, manifests, goModules: parseGoModules(goModTexts) };
+    return retainedSide(result, manifests);
   };
   retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
@@ -155,6 +162,21 @@ function targets(path: string, text: string, side: RetainedSide) {
   return paths;
 }
 
+/** Overlay only the authored change on the incoming protected tree. */
+export function overlay<T>(
+  base: ReadonlyMap<string, T>,
+  candidate: ReadonlyMap<string, T>,
+  changes: ReadonlySet<string>,
+) {
+  const merged = new Map(base);
+  for (const path of changes) {
+    const value = candidate.get(path);
+    if (value === undefined) merged.delete(path);
+    else merged.set(path, value);
+  }
+  return merged;
+}
+
 /** Fingerprint the judged files and their direct context on both sides of the change.
  * A disjoint base refresh shows the branch before integration. Its untouched files
  * come from the base at merge time, including imports changed only by that refresh. */
@@ -165,8 +187,17 @@ export function viewUnits(
 ) {
   const found = retained.get(view);
   if (!found) throw new Error('Unknown review view');
-  const sides = found;
   const changes = new Set(authored);
+  // Resolve imports in the same tree whose entries we fingerprint. On a
+  // disjoint refresh the branch still has the previous workspace manifests.
+  const { base, candidate } = found;
+  const proposed = view.changes.every(({ path }) => changes.has(path))
+    ? candidate
+    : retainedSide(
+        overlay(base.entries, candidate.entries, changes),
+        overlay(base.manifests, candidate.manifests, changes),
+      );
+  const sides = { base, candidate: proposed };
   const selected = new Set(judged);
   const imports = new Set<string>();
   for (const side of ['base', 'candidate'] as const) {
@@ -181,11 +212,11 @@ export function viewUnits(
   function units(paths: Set<string>) {
     return [...paths]
       .sort()
-      .map((path) => {
-        const base = sides.base.entries.get(path) ?? null;
-        const candidate = changes.has(path) ? (sides.candidate.entries.get(path) ?? null) : base;
-        return { path, base, candidate };
-      })
+      .map((path) => ({
+        path,
+        base: base.entries.get(path) ?? null,
+        candidate: proposed.entries.get(path) ?? null,
+      }))
       .filter((unit) => unit.base !== null || unit.candidate !== null);
   }
   return { judged: units(selected), imports: units(imports) };

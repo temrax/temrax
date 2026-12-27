@@ -15,6 +15,7 @@ import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -42,6 +43,7 @@ import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
 import {
   disposableFolder,
+  currentFailedBuild,
   exerciseHelper,
   HELPER_STORE_VARIABLE,
   helperStore,
@@ -54,14 +56,16 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import { personalHostPlace } from './host.ts';
+import { programOnPath } from './commands/profile.ts';
+import { commandsOf } from './commands/settings.ts';
 import { instructionFile, procedureState } from './init.ts';
+import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
-  ADAPTER_NO_ANSWER,
   configurationCheck,
   VERIFY_DOCTOR_OPTIONS,
   verifyChecks,
@@ -69,10 +73,19 @@ import {
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
 import { ciChoice } from './ci.ts';
-import { VCS_DOCTOR_OPTIONS, ciCheck, platformChecks, vcsDoctorRequest } from './doctor-vcs.ts';
+import { cures } from './cures.ts';
+import {
+  VCS_DOCTOR_OPTIONS,
+  VCS_SETTINGS_CHECK,
+  ciCheck,
+  platformChecks,
+  vcsDoctorRequest,
+} from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { verifyJobDirectories } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
+import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
 import { probeAdapter, probeFolders, thrownCall } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -87,7 +100,8 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
-import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
+import { gitAdvice } from './git-version.ts';
+import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
   inspectJobDirectory,
   parseJobDirectoryReport,
@@ -122,6 +136,11 @@ export interface Check {
   readonly detail: Readonly<Record<string, unknown>>;
 }
 
+export interface CommandToolFinding {
+  readonly command: string;
+  readonly tool: string;
+}
+
 export interface DoctorReport {
   readonly procedure: ReturnType<typeof procedureState> | 'unreadable';
   /** What the observer cannot record of each client's work, and why. */
@@ -141,6 +160,8 @@ export interface DoctorReport {
     readonly launchers: readonly LauncherName[];
     readonly clients: readonly string[];
   };
+  // Configured test commands whose program is not on PATH outside the checkout; informational only.
+  readonly missingCommandTools: readonly CommandToolFinding[];
   // What the operator must do; Temrax changes no host or distribution setting.
   readonly operatorSteps: readonly string[];
   // The router job record of the profile probes that ran, or null when none ran or it could not be
@@ -243,6 +264,13 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A rename that Windows refused for the whole wait, of a new helper version or of a job's
+  // reservation: the detail names the cause and the folder after the refusal's own word.
+  const held =
+    /^(?:helper-publish-failed|reservation-held): a(nother program, probably a virus scanner, holds the new files in .+); start again$/u.exec(
+      cause.detail ?? '',
+    );
+  if (held) return `A${held[1]}. Start the command again. No process was started.`;
   // The check returns one status for both ownership and access-list failures.
   if (cause.call === 'owner-check')
     return `Check write access by other accounts on the work folder or helper store. Explicit write grants can remain after inheritance is disabled. Check the folder's access list and ownership before retrying. The check refused ${cause.detail ?? 'a folder'}. No process was started.`;
@@ -287,8 +315,28 @@ const storeName = () => {
   }
 };
 
+const administratorAdvice =
+  'This terminal runs as administrator, so Windows gives new folders to the group Administrators. Open a normal terminal and try again there. If the project was cloned in a terminal opened as administrator, clone it again and keep this folder until your work is moved.';
+
+// Only a slot in this probe's fresh directory qualifies. An existing store or state
+// directory can fail the same check for unrelated ownership or write grants.
+export function explainNewSlot(
+  steps: string[],
+  slot: string,
+  failure: HelperFailureRecord | null,
+  elevation: ReturnType<typeof processElevation>,
+) {
+  if (
+    elevation === 'elevated' &&
+    failure?.cause.call === 'owner-check' &&
+    failure.cause.detail === 'not owned by the user alone, or writable by others: ' + slot &&
+    !steps.includes(administratorAdvice)
+  )
+    steps.unshift(administratorAdvice);
+}
+
 /** Setup needs the real launcher, without running the optional reviewer and client probes. */
-export async function checkLauncher(host: Host) {
+export async function checkLauncher(host: Host, steps: string[] = []) {
   let work: Work | undefined;
   try {
     work = disposableWork(host);
@@ -302,6 +350,8 @@ export async function checkLauncher(host: Host) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
+    if (work && host.platform === 'win32' && error instanceof HelperFailure)
+      explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
   } finally {
     if (work && !work.retained) rmSync(work.folder, { recursive: true, force: true });
@@ -312,7 +362,12 @@ export async function checkLauncher(host: Host) {
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
 // application-control state is context, never the cause.
-async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Check> {
+async function helperCheck(
+  host: Host,
+  work: Work,
+  steps: string[],
+  elevation: ReturnType<typeof processElevation>,
+): Promise<Check> {
   const folder = work.slot('helper');
   const store = exerciseHelper();
   let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
@@ -357,15 +412,17 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  const diagnosis = helperDiagnosis(
-    failures,
-    host.platform === 'win32' ? processElevation() : 'unknown',
-  );
+  const diagnosis = helperDiagnosis(failures, elevation);
+  explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
-  // A build that failed stays recorded in the helper store and is not repeated on its own.
+  // A build that failed stays recorded in the helper store and is not repeated on its own. A
+  // helper that comes ready with the installation keeps no record: the next command checks it
+  // anew. Only the record of the version refused just now counts, not what else the store holds.
   if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
     steps.push(
-      `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`,
+      currentFailedBuild() !== null
+        ? `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`
+        : 'The check of the helper that comes with the installation failed. Nothing of it is recorded: once the cause is fixed, start the command again and the helper is checked anew.',
     );
   // The job through the helper did not end confirmed: that is its own reason, and the disposable
   // folder is kept like any unconfirmed check's.
@@ -572,9 +629,53 @@ async function installationConfig(
     });
   } catch (error) {
     if (error instanceof ConfigRefusal)
-      throw new CliRefusal('config_refused', `the configuration was refused: ${error.code}`);
+      throw new CliRefusal(
+        'config_refused',
+        error.code === 'source_unavailable'
+          ? `Could not find temrax.config.json in --config-dir (${error.code}). Check the folder path, or omit --config-dir to use the repository base.`
+          : `Could not load temrax.config.json from --config-dir (${error.code}). Check the file syntax and settings, or omit --config-dir to use the repository base.`,
+      );
     throw error;
   }
+}
+
+// Project configuration is read safely for informational findings; never crashes or blocks doctor.
+function readProjectConfig(directory: string): EffectiveConfig | null {
+  try {
+    const file = join(directory, 'temrax.config.json');
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return null;
+    const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const current = fstatSync(fd);
+      if (stat.dev !== current.dev || stat.ino !== current.ino || current.nlink !== 1) return null;
+      return resolveConfig({ project: readFileSync(fd, 'utf8') });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return null;
+  }
+}
+
+// Informational finding for configured test commands whose program is not on PATH outside the
+// checkout. Never spawns the tool and never adds a failed check.
+function missingCommandToolsOf(
+  host: Host,
+  config: EffectiveConfig | null,
+  projectDir: string,
+): CommandToolFinding[] {
+  if (config === null) return [];
+  const commands = commandsOf(evidenceSettings(config).stack);
+  if (commands.length === 0) return [];
+  const pathValue = stepEnvironment(host.platform, host.environment)?.['PATH'];
+  const missing: CommandToolFinding[] = [];
+  for (const command of commands) {
+    if (command.tool.startsWith('./')) continue;
+    if (programOnPath(host.platform, pathValue, command.tool, projectDir) === null)
+      missing.push({ command: command.name, tool: command.tool });
+  }
+  return missing;
 }
 
 // Project instructions are an observation. They never change the exit code.
@@ -606,8 +707,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const specs = profileSpecs(options, settings);
   const probeProfiles = options.flag('--probe-profiles');
   if (probeProfiles && specs.length === 0)
-    throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
-  const git = options.value('--git');
+    throw new CliRefusal(
+      'missing_option',
+      '--probe-profiles needs at least one client model and effort, for example: temrax doctor --probe-profiles --claude-model <model> --claude-effort medium.',
+    );
   const verifyRequest = verifyDoctorRequest(host, options);
   const vcsRequest = vcsDoctorRequest(host, options);
   const installed = await installationConfig(host, options);
@@ -633,6 +736,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     const root = join(places.state, 'tmp');
     if (error instanceof HelperFailure) steps.push(helperStep(error.record));
     else if (
+      host.platform === 'win32' &&
+      process.arch === 'arm64' &&
+      error instanceof Error &&
+      error.message === 'unsupported-windows-slot'
+    )
+      steps.push(
+        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
+      );
+    else if (
       error instanceof Error &&
       ['redirected-work-folder', 'redirected-slot'].includes(error.message)
     )
@@ -647,7 +759,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   }
   try {
     // The supervisor's helper, then the native launcher through it.
-    checks.push(await helperCheck(host, work, steps));
+    const elevation = host.platform === 'win32' ? processElevation() : 'unknown';
+    checks.push(await helperCheck(host, work, steps, elevation));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -657,19 +770,29 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(nativeCheck);
     const failure = nativeCheck.detail.helper as HelperFailureRecord | undefined;
     if (failure?.cause.call === 'owner-check') {
+      explainNewSlot(steps, work.slot('launcher'), failure, elevation);
+      const step = helperStep(failure);
+      if (!steps.includes(step)) steps.push(step);
+    } else if (
+      failure?.cause.call === 'reserve' &&
+      failure.cause.detail?.startsWith('reservation-held:')
+    ) {
       const step = helperStep(failure);
       if (!steps.includes(step)) steps.push(step);
     }
     const nativePassed = nativeCheck.status === 'passed';
 
-    if (git !== undefined) {
-      const path = hostPath(host, git, '--git');
+    const gitPath = gitToCheck(host, options);
+    if (gitPath !== null)
       checks.push(
         nativePassed
-          ? await versionCheck('git', native('git'), path, work.folder, env)
+          ? gitVersionCheck(
+              await versionCheck('git', native('git'), gitPath, work.folder, env),
+              gitPath,
+              steps,
+            )
           : check('git', 'not_run', 'launcher_unqualified'),
       );
-    }
 
     // Clients on their launchers.
     if (settings.claude !== undefined)
@@ -720,6 +843,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(
         jobsCheck(id, nativeJobReport(jobDirectory, host, work.snapshot(id)), steps, host.platform),
       );
+    checks.push(verifyJobsCheck(host, places.state, work, steps));
     if (settings.wsl !== undefined) {
       if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
       else {
@@ -741,14 +865,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
     if (verifyRequest !== null) {
-      const verified = await verifyChecks(
-        host,
-        verifyRequest,
-        nativePassed,
-        (name) => host.execution(work.slot(name)),
-        steps,
-        base,
-      );
+      const verified = await verifyChecks(host, verifyRequest, nativePassed, steps, base);
       checks.push(...verified.checks);
     }
 
@@ -906,10 +1023,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
       (entry) =>
-        (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
-        entry.reason === INSPECTION_UNCONFIRMED ||
-        // An adapter answer whose end was not confirmed: its job directory may hold a live process.
-        entry.reason === ADAPTER_NO_ANSWER,
+        // The jobs of a verification and of the CLI do not lie in the disposable folders.
+        (!/^(?:jobs|verify)\./u.test(entry.id) && entry.reason === 'end_unconfirmed') ||
+        entry.reason === INSPECTION_UNCONFIRMED,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(
@@ -943,13 +1059,47 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     jobRecord: string | null,
   ): ExitCode {
     const configDir = options.value('--config-dir');
+    const projectDir =
+      verifyRequest?.candidate.repository ??
+      (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd());
+    const projectConfig = verifyRequest
+      ? (base?.read?.config ?? null)
+      : (installed ?? readProjectConfig(projectDir));
+    const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
+    const rateLimited = checks.find(
+      (entry) => entry.id === VCS_SETTINGS_CHECK && entry.reason === 'rate_limited',
+    );
+    const rateLimitStep =
+      rateLimited === undefined
+        ? []
+        : [
+            cures.rateLimited(
+              typeof rateLimited.detail['retryAfter'] === 'string'
+                ? rateLimited.detail['retryAfter']
+                : undefined,
+            ),
+          ];
+    const proxyAuth = checks.find(
+      (entry) => entry.id === VCS_SETTINGS_CHECK && entry.reason === 'proxy_auth_required',
+    );
+    const proxyAuthStep =
+      proxyAuth === undefined
+        ? []
+        : [
+            'Cannot reach GitHub over the network because the network proxy requires authentication (HTTP 407). Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY) and try again.',
+          ];
+    const operatorSteps = [
+      ...steps,
+      ...rateLimitStep,
+      ...proxyAuthStep,
+      ...missingCommandTools.map(
+        ({ command, tool }) =>
+          `Test command "${command}" in temrax.config.json needs "${tool}", which was not found on PATH outside the checkout. Install "${tool}" and make sure that PATH names its folder.`,
+      ),
+    ];
     const report: DoctorReport = {
       command: 'doctor',
-      procedure: readProcedure(
-        host.platform,
-        verifyRequest?.candidate.repository ??
-          (configDir ? hostPath(host, configDir, '--config-dir') : process.cwd()),
-      ),
+      procedure: readProcedure(host.platform, projectDir),
       exit,
       host: { platform: host.platform, arch: process.arch, node: process.version },
       places: {
@@ -960,7 +1110,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks,
       environmentProbes,
       supportMatrix,
-      operatorSteps: steps,
+      missingCommandTools,
+      operatorSteps,
       recording: recordingOf(host.home),
       jobRecord,
     };
@@ -986,6 +1137,24 @@ async function versionCheck(
   return version === null
     ? check(id, 'blocked', 'version_observation_failed', { executable })
     : check(id, 'passed', null, { executable, version });
+}
+
+/** The Git the other commands would take: the given one, or the one at its usual place if any. */
+function gitToCheck(host: Host, options: ParsedOptions): string | null {
+  try {
+    return gitExecutable(host, options);
+  } catch (error) {
+    if (options.value('--git') === undefined) return null;
+    throw error;
+  }
+}
+
+/** The same check, blocked when no delivery can land with the version it observed. */
+function gitVersionCheck(observed: Check, git: string, steps: string[]): Check {
+  const advice = gitAdvice(String(observed.detail['version'] ?? ''), git);
+  if (advice === null) return observed;
+  steps.push(advice.text);
+  return advice.blocks ? { ...observed, status: 'blocked', reason: 'git_too_old' } : observed;
 }
 
 function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {
@@ -1050,6 +1219,34 @@ function jobsCheck(
       `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
     );
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+// The job directories of verifications, one folder for each (`checkout-owner.ts`). A job that still
+// works concerns no other checkout. One without a confirmed end blocks its checkout and is named.
+function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: string[]): Check {
+  const reports = verifyJobDirectories(verifyPlaces(stateRoot).jobRoot)
+    .map(({ jobDirectory, records }, index) => ({
+      ...nativeJobReport(records, host, work.snapshot(`jobs.verify-${index}`)),
+      jobDirectory,
+    }))
+    // A verification that ended meanwhile removed its folder.
+    .filter(({ jobDirectory }) => existsSync(jobDirectory));
+  const left = reports.filter((report) => {
+    const { status, reason } = jobDirectoryVerdict(report);
+    // One that starts at this moment is at its work, too.
+    const starting = report.state === 'unconfirmed' && report.reason === 'starting';
+    return status === 'blocked' && reason !== 'job_active' && !starting;
+  });
+  const [first] = left.map((report) => jobsCheck('jobs.verify', report, steps, host.platform));
+  if (first !== undefined)
+    return {
+      ...first,
+      detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
+    };
+  const inspected = { jobDirectories: reports.length };
+  return host.platform === 'win32' && reports.length > 0
+    ? check('jobs.verify', 'not_run', 'windows_recovers_on_start', inspected)
+    : check('jobs.verify', 'passed', null, inspected);
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.

@@ -97,7 +97,8 @@ for (const unconfirmed of [true, false])
         // check, one run) and the fallback profile never started.
         assert.equal(result.attempts.length, 0);
         assert.equal(h.commands.length, 2);
-        assert.equal(kept.length, 1);
+        // The view and the folder for temporary files beside it.
+        assert.equal(kept.length, 2);
         // This kept fixture has no live workload; restore its modes for cleanup.
         const writable = (path: string) => {
           if (lstatSync(path).isDirectory()) {

@@ -1,7 +1,7 @@
 // The merge commit a platform pull request is judged at: the merge of its head onto the tip of the
 // target, computed in the local records repository and never pushed. The same base and head always
 // give the same commit: the message, the identity and the dates are fixed. Git runs from a full
-// path, without user or system configuration, hooks, a file-system monitor, replace objects, a
+// path, without user or system configuration, hooks, a file-system monitor, replace objects, grafts, a
 // commit-graph file, signing, lazy fetch or any transport. The merge reads no attributes outside
 // the two commits and fixed merge settings: a repository with local attributes or its own merge
 // drivers is refused, so its merge results depend on base and head alone.
@@ -33,6 +33,8 @@ const objectId = /^[0-9a-f]{40}$/u;
 const noHooks = join(fileURLToPath(import.meta.url), 'no-hooks');
 // An attributes file that can never exist, for the same reason.
 const noAttributes = join(fileURLToPath(import.meta.url), 'no-attributes');
+// And a graft file: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(fileURLToPath(import.meta.url), 'no-grafts');
 // The merge settings every merge uses, whatever the repository's configuration says.
 const mergeSettings = [
   'merge.renormalize=false',
@@ -63,6 +65,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
@@ -78,7 +81,13 @@ interface GitAnswer {
   readonly stdout: string;
 }
 
-function runGit(local: LocalRepository, args: readonly string[], input = ''): Promise<GitAnswer> {
+function runGit(
+  local: LocalRepository,
+  args: readonly string[],
+  input = '',
+  env: NodeJS.ProcessEnv = environment(),
+  extraSettings: readonly string[] = [],
+): Promise<GitAnswer> {
   if (!isAbsolute(local.git) || !isAbsolute(local.repository))
     return Promise.reject(new LocalGitFailure('Git and the repository need full paths'));
   return new Promise((resolve, reject) => {
@@ -97,12 +106,14 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
         'commit.gpgSign=false',
         '-c',
         'i18n.commitEncoding=UTF-8',
+        ...(process.platform === 'win32' ? ['-c', 'core.longpaths=true'] : []),
         ...mergeSettings.flatMap((setting) => ['-c', setting]),
+        ...extraSettings,
         '-C',
         local.repository,
         ...args,
       ],
-      { env: environment(), windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      { env, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
         if (error && (typeof error.code !== 'number' || error.signal)) {
           reject(new LocalGitFailure('Git could not run'));
@@ -112,7 +123,9 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new LocalGitFailure('Git could not run'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new LocalGitFailure('Git could not run'));
     });
     child.stdin?.end(input);
   });
@@ -212,6 +225,25 @@ export async function checkAdvance(
 }
 
 /**
+ * The effective `core.symlinks` of a checkout from host + repository configuration, as verification
+ * reads it there. The user's configuration can hold for one folder and not for another (`includeIf`),
+ * so the checkout itself is asked and not the repository it belongs to.
+ */
+async function symlinkSetting(local: LocalRepository): Promise<readonly string[]> {
+  const env = environment();
+  for (const key of ['GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL']) {
+    if (process.env[key] === undefined) delete env[key];
+    else env[key] = process.env[key];
+  }
+  const answer = await runGit(local, ['config', '--type=bool', '--get', 'core.symlinks'], '', env);
+  // As confirmation reads it: 1 is a setting that nobody made, 128 one that is no boolean.
+  if (answer.code === 1 || answer.code === 128) return [];
+  if (answer.code !== 0) throw new LocalGitFailure('Git could not read core.symlinks');
+  const value = answer.stdout.trim();
+  return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
+}
+
+/**
  * Adds a detached worktree of the repository at `commit` in `folder` (absent or empty), with no
  * hook run: the checkout a recheck of the merge commit reads.
  */
@@ -222,8 +254,24 @@ export async function addCheckout(
 ): Promise<void> {
   await requireCommits(local, commit);
   if (!isAbsolute(folder)) throw new LocalGitFailure('the checkout needs a full path');
-  const answer = await runGit(local, ['worktree', 'add', '--detach', '--quiet', folder, commit]);
-  if (answer.code !== 0) throw new LocalGitFailure('Git could not add the checkout');
+  const args = ['worktree', 'add', '--detach', '--no-checkout', '--quiet', folder, commit];
+  if ((await runGit(local, args)).code !== 0)
+    throw new LocalGitFailure('Git could not add the checkout');
+  const checkout = { ...local, repository: folder };
+  const written = await symlinkSetting(checkout)
+    .then((links) =>
+      runGit(
+        checkout,
+        ['reset', '--hard', '--no-recurse-submodules', '--quiet'],
+        '',
+        environment(),
+        links,
+      ),
+    )
+    .catch(() => null);
+  if (written?.code === 0) return;
+  await removeCheckout(local, folder);
+  throw new LocalGitFailure('Git could not write the checkout');
 }
 
 /** Removes a worktree `addCheckout` added, its folder included; it never throws. */

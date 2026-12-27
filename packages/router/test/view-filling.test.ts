@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
@@ -134,6 +134,22 @@ test('streamed paths withhold private names before reading blobs and keep the ex
   assert.deepEqual(new Set(readCalls.flat()), new Set(expected));
 });
 
+test('line length is measured in UTF-8 bytes independently of file size', async () => {
+  const line = 'é'.repeat(32_768);
+  const { streamed } = makeStreamed({}, { exact: line, over: line + 'x' });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.deepEqual(
+    view.files.candidate.map((f) => [f.path, f.bytes]),
+    [['exact', 65_536]],
+  );
+  assert.deepEqual(view.omissions, [{ item: 'candidate:over', reason: 'unreadable' }]);
+});
+
 test('lightweight lexical imports resolve Go, Java, Kotlin, Python, C#, and Rust without a parser', () => {
   const allPaths = [
     'go.mod',
@@ -256,6 +272,16 @@ test('a withheld directory needs its original tree identity even when its childr
     ['vendor/'],
   );
   assert.equal(readCalls.flat().length, 0);
+  // The raw Git tree mode has no leading zero, unlike the display in ls-tree.
+  const directory = (id: string) =>
+    createHash('sha256')
+      .update(JSON.stringify(['vendor/', '40000', id]))
+      .digest('hex');
+  assert.deepEqual(viewUnits(view, ['vendor/'], ['vendor/']).judged, [
+    { path: 'vendor/', base: directory('a'.repeat(40)), candidate: directory(oid(3)) },
+  ]);
+  const unchanged = await build(streamed.candidate);
+  assert.deepEqual(unchanged.changes, []);
 });
 
 test('a direct import binds its target without following transitive imports', async () => {
@@ -275,6 +301,243 @@ test('a direct import binds its target without following transitive imports', as
     viewUnits(view, [path], [path]).imports.map((unit) => unit.path),
     ['src/direct.ts'],
   );
+});
+
+test('a refreshed Go import follows incoming module roots unless the author changed them', async () => {
+  const file = 'cmd/app.go';
+  const manifest = 'lib/go.mod';
+  const target = 'lib/model/entity.go';
+  const incoming = {
+    [manifest]: 'module example.org/app\n',
+    [target]: 'package model\n',
+    'docs/new.md': 'incoming only',
+  };
+  const proposed = {
+    [file]: 'package main\nimport "example.org/app/model"\n',
+    [manifest]: 'module example.org/old\n',
+    'lib/model/old.go': 'package model\n',
+  };
+  const view = await buildView({
+    streamed: makeStreamed(incoming, proposed).streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  const imports = (authored: string[]) =>
+    viewUnits(view, [file], authored).imports.map((unit) => unit.path);
+  assert.deepEqual(imports([file]), [target]);
+  assert.deepEqual(imports([file, manifest]), []);
+  assert.deepEqual(imports([file, 'lib/model/old.go']), [target, 'lib/model/old.go']);
+});
+
+test('explicit language imports retain exactly their local target on both sides', async () => {
+  for (const [file, body, target] of [
+    ['packages/a/src/app.go', 'package app\nimport "example.org/app/model"\n', 'model/entity.go'],
+    ['src/app.go', 'package app\nimport "example.org/app/model"\n', 'model/entity.go'],
+    ['src/App.java', 'import app.model.Entity;\n', 'src/main/java/app/model/Entity.java'],
+    ['src/App.kt', 'import app.model.Entity\n', 'src/main/kotlin/app/model/Entity.kt'],
+    ['src/lib.rs', 'mod entity;\n', 'src/entity.rs'],
+  ] as const) {
+    const files = { 'go.mod': 'module example.org/app\n', [target]: 'first' };
+    const build = (value: string) => {
+      const base = { ...files, [target]: value };
+      return buildView({
+        streamed: makeStreamed(base, { ...base, [file]: body }).streamed,
+        base: baseId,
+        candidate: candId,
+        security: { exclude: [], secretPatterns: [] },
+      });
+    };
+    const units = async (value: string) => viewUnits(await build(value), [file], [file]);
+    const original = await units('first');
+    assert.deepEqual(
+      original.imports.map((unit) => unit.path),
+      [target],
+      file,
+    );
+    const next = await units('second');
+    assert.deepEqual(next.judged, original.judged);
+    assert.notDeepEqual(next.imports, original.imports);
+  }
+});
+
+test('a streamed blob must match its metadata before classification', async () => {
+  const { streamed } = makeStreamed({ 'a.txt': 'x' }, {});
+  const entry = streamed.base[0]!;
+  const build = (bytes: number, text: string) =>
+    buildView({
+      streamed: {
+        ...streamed,
+        base: [{ ...entry, bytes }],
+        readBlobs: async () => ({ loaded: new Map([[entry.id, Buffer.from(text)]]) }),
+      },
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+  assert.equal((await build(1, 'x')).files.base[0]?.text, 'x');
+  await assert.rejects(build(1, 'y'), ViewRefusal);
+  await assert.rejects(build(2, 'x'), ViewRefusal);
+});
+
+test('a binary sibling cannot hide a workspace import from narrow selection', async () => {
+  for (const binary of [false, true]) {
+    const files: Record<string, string> = { 'packages/b/src/y.ts': 'export const y = 1;' };
+    if (binary) files['packages/a/src/foo.ts'] = '\0';
+    const { streamed } = makeStreamed(files, {
+      ...files,
+      'packages/a/src/Foo.ts': "import '@temrax/b';",
+    });
+    const view = await buildView({
+      streamed,
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+    assert.equal(
+      view.files.base.find((file) => file.path === 'packages/b/src/y.ts')?.text,
+      files['packages/b/src/y.ts'],
+    );
+  }
+});
+
+test('binary files do not widen the view when the released workspace still fits', async () => {
+  const binary = '\0'.repeat(MAX_BLOB_BYTES);
+  const files: Record<string, string> = { 'unrelated.txt': 'outside' };
+  for (let i = 0; i < 32; i++) files['packages/a/' + i + '.dat'] = binary;
+  const { streamed } = makeStreamed(files, { ...files, 'packages/a/src/a.ts': 'export {};' });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.deepEqual(view.files.base, []);
+  assert.deepEqual(
+    view.files.candidate.map((file) => file.path),
+    ['packages/a/src/a.ts'],
+  );
+  assert.equal(view.omissions.length, 64);
+});
+
+test('a file colliding with a directory cannot select an unrelated workspace', async () => {
+  for (const directory of [false, true]) {
+    const files: Record<string, string> = { 'packages/b/src/y.ts': 'export const y = 1;' };
+    if (directory) files['packages/a/src/foo.ts/x'] = 'readable';
+    const { streamed } = makeStreamed(files, {
+      ...files,
+      'packages/a/src/Foo.ts': "import '@temrax/b';",
+    });
+    const view = await buildView({
+      streamed,
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+    assert.equal(
+      view.files.base.some((file) => file.path === 'packages/b/src/y.ts'),
+      !directory,
+    );
+  }
+});
+
+test('each shared blob reference must declare the same size during filling', async () => {
+  const links = Array.from({ length: 49_999 }, (_, i) => ({
+    rawPath: Buffer.from('link-' + i),
+    mode: '120000',
+    id: oid(5),
+    bytes: null,
+  }));
+  const { streamed } = makeStreamed({ 'a.txt': 'x', 'b.txt': 'x' }, {});
+  const read = (bytes: number) =>
+    buildView({
+      streamed: {
+        ...streamed,
+        base: [...links, streamed.base[0]!, { ...streamed.base[1]!, bytes }],
+      },
+      base: baseId,
+      candidate: baseId,
+      baseOnly: true,
+      security: { exclude: [], secretPatterns: [] },
+    });
+  assert.deepEqual(
+    (await read(1)).files.base.map((file) => file.path),
+    ['a.txt', 'b.txt'],
+  );
+  await assert.rejects(read(2), ViewRefusal);
+});
+
+test('a project reference affects filling only and preserves the previous approval units', async () => {
+  const path = 'App/App.csproj';
+  const files = { 'Core/Core.csproj': '<Project />' };
+  const { streamed } = makeStreamed(files, {
+    ...files,
+    [path]: '<ProjectReference Include="../Core/Core.csproj" />',
+  });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.deepEqual(viewUnits(view, [path], [path]).imports, []);
+});
+
+test('the view fits both independent 50,000-item arrays of a review record', async () => {
+  const security = { exclude: [], secretPatterns: [] };
+  const links = Array.from({ length: 50_001 }, (_, i) => ({
+    rawPath: Buffer.from('link-' + i),
+    mode: '120000',
+    id: oid(5),
+    bytes: null,
+  }));
+  const read = (count: number) =>
+    buildView({
+      base: baseId,
+      candidate: baseId,
+      baseOnly: true,
+      security,
+      streamed: {
+        base: links.slice(0, count),
+        candidate: [],
+        readBlobs: async () => assert.fail('links have no released body'),
+      },
+    });
+  assert.equal((await read(50_000)).omissions.length, 50_000);
+  await assert.rejects(read(50_001), ViewRefusal);
+
+  const before: Record<string, string> = {};
+  const after: Record<string, string> = {};
+  for (let i = 0; i < 25_000; i++) {
+    before['old-' + i] = 'old';
+    after['new-' + i] = 'new';
+  }
+  const replace = () =>
+    buildView({
+      streamed: makeStreamed(before, after).streamed,
+      base: baseId,
+      candidate: candId,
+      security,
+    });
+  assert.equal((await replace()).changes.length, 50_000);
+  after['extra.txt'] = 'new';
+  await assert.rejects(replace(), ViewRefusal);
+});
+
+test('base-only QA fills every available entry after an unreadable file', async () => {
+  const files: Record<string, string> = { 'a.txt': '\0' };
+  for (let i = 0; i < MAX_ENTRIES; i++) files['file-' + i + '.txt'] = 'x';
+  const { streamed } = makeStreamed(files, {});
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: baseId,
+    baseOnly: true,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  assert.equal(view.files.base.length, MAX_ENTRIES);
+  assert.equal(view.listing, undefined);
+  assert.deepEqual(view.omissions, [{ item: 'base:a.txt', reason: 'unreadable' }]);
 });
 
 test('a C# namespace suffix does not bind an unrelated directory to the verdict', async () => {
@@ -436,6 +699,13 @@ test('repository exceeding MAX_RELEASED_BYTES fills to 64 MiB in priority order,
   // contentKey (viewUnits): changing an unloaded unimported far file changes listingDigest/view.sha256
   // while viewUnits stays identical! Changing the direct Go import changes viewUnits!
   const unloadedPath = view.listing.candidate.at(-1)!;
+  assert.equal(
+    readFunctions(view).call('read_file', JSON.stringify({ path: unloadedPath })),
+    'refused: not a released file of this side',
+  );
+  const listing = { ...view.listing, candidate: view.listing.candidate.slice(1) };
+  assert.equal(isIntactView({ ...view, listing }), false);
+  assert.equal(isIntactView({ ...view, listing, listingDigest: listingDigestOf(listing) }), false);
   const units1 = viewUnits(view, ['pkg/auth/login.go'], ['pkg/auth/login.go']);
   const mutatedUnloaded = makeStreamed(
     { ...baseFiles, [unloadedPath]: 'different unloaded content', 'zzz/extra-unloaded.txt': 'x' },
@@ -466,6 +736,80 @@ test('repository exceeding MAX_RELEASED_BYTES fills to 64 MiB in priority order,
   assert.notDeepEqual(units3, units1);
 });
 
+test('a limited view spends the last bytes on imports from either side, then context in order', async () => {
+  // Each optional path costs 32 bytes per side. Leave room for one more tier each time.
+  const tiers = [
+    ['z/before.ts', 'z/after.ts'],
+    ['package.json', 'docs/guide.md'],
+    ['src/sibling.ts'],
+    ['a.txt'],
+  ];
+  const files: Record<string, string> = {};
+  for (const path of [...tiers.flat(), 'a/transitive.ts']) files[path] = ' '.repeat(32);
+  files['z/after.ts'] = "import '../a/transitive.ts';".padEnd(32);
+  const fill = (count: number) => ('x'.repeat(63) + '\n').repeat(16384).slice(0, count);
+  const side = (which: string, count: number) => {
+    const source = "import '../z/" + which + ".ts';\n// docs/guide.md\n";
+    const result: Record<string, string> = { ...files, 'src/change.ts': source };
+    for (let i = 0; i < 32; i++) {
+      const size = 1024 * 1024 - (i === 0 ? source.length + count * 32 : 0);
+      result['pad/' + i + '.txt'] = which[0] + fill(size - 1);
+    }
+    return result;
+  };
+  for (let tier = 1; tier <= tiers.length; tier++) {
+    const expected = tiers.slice(0, tier).flat();
+    const { streamed } = makeStreamed(
+      side('before', expected.length),
+      side('after', expected.length),
+    );
+    const view = await buildView({
+      streamed,
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+    for (const name of ['base', 'candidate'] as const) {
+      const selected = view.files[name]
+        .map((f) => f.path)
+        .filter((path) => path !== 'src/change.ts' && !path.startsWith('pad/'));
+      assert.deepEqual(selected, [...expected].sort(), name + ' at tier ' + tier);
+      assert.deepEqual(
+        view.listing?.[name],
+        [...tiers.slice(tier).flat(), 'a/transitive.ts'].sort(),
+      );
+    }
+  }
+});
+
+test('an unreadable optional file leaves the last slot for the next eligible path', async () => {
+  const fill = ('x'.repeat(63) + '\n').repeat(16384);
+  for (const readable of [true, false]) {
+    const side = (prefix: string) => {
+      const files: Record<string, string> = { 'a.txt': readable ? 'a' : '\0', 'b.txt': 'b' };
+      // The changed paths leave exactly one byte on each side.
+      for (let i = 0; i < 32; i++) {
+        files['pad/' + i + '.txt'] = prefix + fill.slice(i === 0 ? 2 : 1);
+      }
+      return files;
+    };
+    const { streamed } = makeStreamed(side('x'), side('y'));
+    const view = await buildView({
+      streamed,
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+    for (const name of ['base', 'candidate'] as const) {
+      assert.deepEqual(
+        view.files[name].filter((file) => !file.path.startsWith('pad/')).map((file) => file.path),
+        [readable ? 'a.txt' : 'b.txt'],
+      );
+      assert.deepEqual(view.listing?.[name], readable ? ['b.txt'] : undefined);
+    }
+  }
+});
+
 test('repository exceeding MAX_ENTRIES fills to 50,000 entries per side and lists the overflow without refusing', async () => {
   const security: SecurityRules = { exclude: [], secretPatterns: [] };
   const baseFiles: Record<string, string> = { 'src/changed.ts': 'export const x = 1;\n' };
@@ -485,15 +829,50 @@ test('repository exceeding MAX_ENTRIES fills to 50,000 entries per side and list
 
 test('refuses when changed files alone exceed MAX_RELEASED_BYTES or MAX_ENTRIES, with valid oversized-blob twin', async () => {
   const security: SecurityRules = { exclude: [], secretPatterns: [] };
-  const bigLine = `${'b'.repeat(79)}\n`;
-  const big = bigLine.repeat(11_520); // ~900 KiB with 80-byte lines
+  const before = ('a'.repeat(63) + '\n').repeat(16384);
+  const after = ('b'.repeat(63) + '\n').repeat(16384);
   const baseFiles: Record<string, string> = {};
   const candFiles: Record<string, string> = {};
-  // 40 changed files × ~900 KiB × 2 sides = ~72 MiB > 64 MiB.
-  for (let i = 0; i < 40; i += 1) {
-    baseFiles[`c/f-${i}.txt`] = `// 1\n${big}`;
-    candFiles[`c/f-${i}.txt`] = `// 2\n${big}`;
+  // 32 changed files of exactly 1 MiB on each side, then one additional byte.
+  for (let i = 0; i < 32; i += 1) {
+    baseFiles[`c/f-${i}.txt`] = before;
+    candFiles[`c/f-${i}.txt`] = after;
   }
+  const exact = await buildView({
+    streamed: makeStreamed(baseFiles, candFiles).streamed,
+    base: baseId,
+    candidate: candId,
+    security,
+  });
+  for (const side of [exact.files.base, exact.files.candidate]) {
+    assert.equal(side.length, 32);
+    assert.equal(
+      side.reduce((sum, file) => sum + file.bytes, 0),
+      32 * 1024 * 1024,
+    );
+  }
+  assert.equal(exact.listing, undefined);
+  // Manifests are read to discover imports even when no optional bytes fit.
+  const extras = { 'other.txt': 'x', 'package.json': '\0', 'AGENTS.md': 'private-marker' };
+  const optional = await buildView({
+    streamed: makeStreamed({ ...baseFiles, ...extras }, { ...candFiles, ...extras }).streamed,
+    base: baseId,
+    candidate: candId,
+    security: { ...security, secretPatterns: ['private-marker'] },
+  });
+  assert.deepEqual(optional.listing, { base: ['other.txt'], candidate: ['other.txt'] });
+  for (const side of ['base', 'candidate']) {
+    assert.ok(
+      optional.omissions.some(
+        (o) => o.item === side + ':package.json' && o.reason === 'unreadable',
+      ),
+    );
+    assert.ok(
+      optional.omissions.some((o) => o.item === side + ':AGENTS.md' && o.reason === 'redacted'),
+    );
+  }
+  assert.deepEqual(optional.files, exact.files);
+  candFiles['extra.txt'] = 'x';
   const { streamed } = makeStreamed(baseFiles, candFiles);
   await assert.rejects(
     buildView({ streamed, base: baseId, candidate: candId, security }),
@@ -518,7 +897,16 @@ test('refuses when changed files alone exceed MAX_RELEASED_BYTES or MAX_ENTRIES,
 
   // Refusal: 50,001 changed files in one commit exceed MAX_ENTRIES.
   const manyChanged: Record<string, string> = {};
-  for (let i = 0; i < MAX_ENTRIES + 1; i += 1) manyChanged[`n/f-${i}.txt`] = 'x';
+  for (let i = 0; i < 50_000; i += 1) manyChanged[`n/f-${i}.txt`] = 'x';
+  const full = await buildView({
+    streamed: makeStreamed({}, manyChanged).streamed,
+    base: baseId,
+    candidate: candId,
+    security,
+  });
+  assert.equal(full.files.candidate.length, 50_000);
+  assert.equal(full.listing, undefined);
+  manyChanged['n/extra.txt'] = 'x';
   const { streamed: entryOverflow } = makeStreamed({}, manyChanged);
   await assert.rejects(
     buildView({ streamed: entryOverflow, base: baseId, candidate: candId, security }),
@@ -714,5 +1102,163 @@ test('Claim 5 & 8 boundaries: case collisions, post-read secrets, tamper detecti
     assert.equal(hits.size, 0, file);
   }
   assert.ok(performance.now() - start < 100);
-  void unlinkSync;
+});
+
+const security = { exclude: [], secretPatterns: [] };
+
+function limited(base: Record<string, string>, head: Record<string, string>) {
+  const block = (' '.repeat(4095) + '\n').repeat(256);
+  const pad: Record<string, { bytes: Uint8Array; mode: string }> = {};
+  const before: Record<string, string> = {};
+  for (let i = 0; i < 32; i++) {
+    const path = `pad/${i}`;
+    const body = i ? block : block.slice(768);
+    before[path] = body;
+    pad[path] = { bytes: Buffer.from(body), mode: '100755' };
+  }
+  return {
+    streamed: makeStreamed({ ...before, ...base }, { ...pad, ...head }).streamed,
+    padding: Object.keys(pad),
+  };
+}
+
+test('refresh fills the same workspace or Go target that approval binds', async () => {
+  const manifest = 'packages/lib/package.json';
+  for (const [file, body, target, metadata] of [
+    [
+      'app.ts',
+      "import '@temrax/lib';",
+      (x: string) => `packages/lib/src/${x}.ts`,
+      (x: string) => ({ [manifest]: JSON.stringify({ exports: `./src/${x}.ts` }) }),
+    ],
+    [
+      'app.go',
+      'package app\nimport _ "example.org/lib"\n',
+      (x: string) => `${x}/lib.go`,
+      (x: string) => ({ [`${x}/go.mod`]: 'module example.org/lib\n' }),
+    ],
+  ] as const) {
+    const shared = {
+      [target('a')]: ' '.repeat(512),
+      [target('z')]: ' '.repeat(513),
+    };
+    const { streamed, padding } = limited(
+      { ...shared, ...metadata('a') },
+      { ...shared, ...metadata('z'), [file]: body },
+    );
+    for (const own of [true, false]) {
+      const authored = [...padding, file];
+      if (own) authored.push(...Object.keys(metadata('a')), ...Object.keys(metadata('z')));
+      const input = { streamed, base: baseId, candidate: candId, security, authored };
+      const view = await buildView(input);
+      const expected = target(own ? 'z' : 'a');
+      assert.ok(viewUnits(view, [file], authored).imports.some((u) => u.path === expected));
+      for (const side of ['base', 'candidate'] as const)
+        assert.ok(
+          view.files[side].some((f) => f.path === expected),
+          expected,
+        );
+    }
+  }
+});
+
+test('Go binds withheld files and retained directories', async () => {
+  const file = 'main.go';
+  const target = 'generated/api.go';
+  const files = { 'go.mod': 'module example.org/app\n', [target]: 'package generated' };
+  const caller = 'package main\nimport _ "example.org/app/generated"\n';
+  for (const excluded of [target, 'generated']) {
+    const imports = async (n: number) => {
+      const { streamed } = makeStreamed(
+        { ...files, [target]: `package generated\n// ${n}` },
+        { ...files, [file]: caller },
+      );
+      const base = streamed.base.map((e) => (e.mode === '040000' ? { ...e, id: oid(n) } : e));
+      const view = await buildView({
+        streamed: { ...streamed, base },
+        base: baseId,
+        candidate: candId,
+        security: { exclude: [excluded], secretPatterns: [] },
+      });
+      return viewUnits(view, [file], [file]).imports;
+    };
+    const first = await imports(3);
+    assert.deepEqual(
+      first.map((u) => u.path),
+      [excluded === target ? target : 'generated/'],
+    );
+    assert.notDeepEqual(await imports(4), first);
+  }
+});
+
+async function checkBinding(file: string, body: string, target: string) {
+  const units = async (value: string) => {
+    const files = { [target]: value };
+    const view = await buildView({
+      streamed: makeStreamed(files, { ...files, [file]: body }).streamed,
+      base: baseId,
+      candidate: candId,
+      security,
+    });
+    return viewUnits(view, [file], [file]);
+  };
+  const first = await units('first');
+  const next = await units('second');
+  assert.deepEqual(
+    first.imports.map((u) => u.path),
+    [target],
+    target,
+  );
+  assert.deepEqual(next.judged, first.judged);
+  assert.notDeepEqual(next.imports, first.imports);
+}
+
+test('JVM roots take precedence over an outer src directory', async () => {
+  for (const [language, ext] of [
+    ['java', 'java'],
+    ['kotlin', 'kt'],
+  ] as const)
+    for (const prefix of ['', 'src/']) {
+      const root = `${prefix}orders/src/main/${language}/`;
+      await checkBinding(
+        root + `App.${ext}`,
+        'import model.Entity;\n',
+        root + `model/Entity.${ext}`,
+      );
+    }
+});
+
+test('Java static imports bind their declaring class', async () => {
+  for (const member of ['value', '*'])
+    await checkBinding(
+      'src/App.java',
+      `import static model.Tools.${member};\n`,
+      'src/main/java/model/Tools.java',
+    );
+});
+
+test('nested Rust modules bind their child but ignore listed siblings', async () => {
+  const file = 'src/orders.rs';
+  const child = 'src/orders/util.rs';
+  const sibling = 'src/util.rs';
+  const imports = async (a: string, b: string) => {
+    const files = {
+      'src/lib.rs': 'mod orders;\nmod util;',
+      [file]: '',
+      [child]: a.padEnd(512),
+      [sibling]: b.padEnd(512),
+    };
+    const { streamed, padding } = limited(files, { ...files, [file]: 'mod util;' });
+    const view = await buildView({ streamed, base: baseId, candidate: candId, security });
+    for (const side of ['base', 'candidate'] as const)
+      assert.deepEqual(view.listing?.[side], [sibling]);
+    return viewUnits(view, [file], [...padding, file]).imports;
+  };
+  const first = await imports('a', 'b');
+  assert.deepEqual(
+    first.map((u) => u.path),
+    [child],
+  );
+  assert.notDeepEqual(await imports('c', 'b'), first);
+  assert.deepEqual(await imports('a', 'c'), first);
 });

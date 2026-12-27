@@ -47,6 +47,7 @@ if (existsSync('build/bad')) process.exitCode = 1;
         write: { [`{reports}/${name}.xml`]: failing && name === 'slow' ? FAILED : PASSED },
         witness: '../starts',
         exit: failing && name === 'slow' ? 1 : 0,
+        ...(failing && name === 'slow' ? { print: 'PRINTED-MARK' } : {}),
       }),
     ]),
   ),
@@ -75,6 +76,10 @@ export async function setup(
     | 'cached-command'
     | 'failing-command'
     | 'red'
+    | 'flaky'
+    | 'reviewed'
+    | 'unread'
+    | 'untested'
     | 'observing'
     | 'moved'
     | 'counted' = 'pass',
@@ -85,7 +90,7 @@ export async function setup(
   const world = await gateWorld(t, {
     ...(own ? { configText: await setUp(t, commandProject()) } : {}),
     config: {
-      required: [],
+      required: mode === 'reviewed' ? [{ role: 'review', paths: ['src/'] }] : [],
       gateEffect: 'required',
       extra: {
         evidence: {
@@ -111,6 +116,13 @@ export async function setup(
           }
         : {
             ...VERIFIED_PROJECT,
+            ...(mode === 'unread' || mode === 'untested'
+              ? {
+                  'package.json': JSON.stringify({
+                    scripts: { test: mode === 'unread' ? 'mocha' : undefined },
+                  }),
+                }
+              : {}),
             ...(mode === 'counted'
               ? {
                   '.gitignore': '.temrax/\nnode_modules/\n',
@@ -133,7 +145,10 @@ export async function setup(
                 : '') +
               (mode === 'red'
                 ? "test('fails',()=>{throw Error('failed')});"
-                : "test('passes',()=>{});"),
+                : mode === 'flaky'
+                  ? "import {existsSync,writeFileSync} from 'node:fs';const once=new URL('../../once',import.meta.url);\n" +
+                    "test('fails once',()=>{if(existsSync(once))return;writeFileSync(once,'');throw Error('failed')});"
+                  : "test('passes',()=>{});"),
           },
   });
   const { work, head, base } = world;

@@ -1,9 +1,10 @@
 // Turns the test commands of the base configuration into tools of the environment profile, after
 // every check that needs no run (`docs/design/test-commands.md`, "Refusals before anything runs").
 // The profile binds the whole command: a plan approved for one command never runs another.
-import { accessSync, constants, lstatSync, realpathSync, statSync } from 'node:fs';
-import { delimiter, extname, isAbsolute, join, relative, sep } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { programOnPath as findProgram } from '@temrax/core/project-files';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
   changedPaths,
@@ -14,8 +15,15 @@ import {
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
+import { cures } from '../cures.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
+import {
+  checkedPathPython,
+  isLinkedWorktree,
+  resolveOptionalPythonEnvironment,
+  resolvePythonEnvironment,
+} from '../python-env.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
 import { commandTool } from './adapter.ts';
 import { below, moduleOf, RUN_FOLDER } from './patterns.ts';
@@ -30,38 +38,14 @@ function toolNames(platform: NodeJS.Platform, name: string): readonly string[] {
   return WINDOWS_ENDINGS.map((ending) => name + ending);
 }
 
-function isInside(folder: string, path: string): boolean {
-  const between = relative(folder, path);
-  return between === '' || (!between.startsWith('..') && !isAbsolute(between));
-}
-
-/**
- * The first program `name` on `path` that the checkout does not supply, as found and as the real
- * file behind it. A folder of installed packages is left out: a change decides what lies there.
- */
+/** Use the same platform endings and checkout exclusions for setup and verification. */
 export function programOnPath(
   platform: NodeJS.Platform,
   path: string | undefined,
   name: string,
   checkout: string,
 ): { readonly found: string; readonly file: string } | null {
-  for (const folder of (path ?? '').split(delimiter)) {
-    if (!isAbsolute(folder) || folder.split(/[\\/]/u).includes('node_modules')) continue;
-    for (const candidate of toolNames(platform, name)) {
-      const found = join(folder, candidate);
-      try {
-        if (!statSync(found).isFile()) continue;
-        if (platform !== 'win32') accessSync(found, constants.X_OK);
-        const file = realpathSync.native(found);
-        const root = realpathSync.native(checkout);
-        if (isInside(root, file) || isInside(root, realpathSync.native(folder))) continue;
-        return { found, file };
-      } catch {
-        // Not there or not to be read: the next folder may have it.
-      }
-    }
-  }
-  return null;
+  return findProgram([checkout], toolNames(platform, name), path);
 }
 
 function wrapperScript(
@@ -116,8 +100,23 @@ export interface CommandProfileInput {
   readonly state: string;
 }
 
+export interface CommandProfileResult extends Profile {
+  readonly pythonEnvironments?: readonly string[];
+}
+
+function isPythonCommandTool(platform: NodeJS.Platform, tool: string): 'python' | 'python3' | null {
+  if (tool === 'python') return 'python';
+  if (tool === 'python3') return 'python3';
+  if (platform === 'win32') {
+    const lower = tool.toLowerCase();
+    if (lower === 'python.exe') return 'python';
+    if (lower === 'python3.exe') return 'python3';
+  }
+  return null;
+}
+
 /** The profile of a project with test commands. Throws `PlanStopped` when one cannot run. */
-export async function commandProfile(input: CommandProfileInput): Promise<Profile> {
+export async function commandProfile(input: CommandProfileInput): Promise<CommandProfileResult> {
   const { host, candidate } = input;
   const { stack } = input.configuration.settings;
   const environment = stepEnvironment(host.platform, host.environment, stack.environment);
@@ -132,6 +131,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
   checkWrappers(commands, await changedPaths(candidate, input.base, head));
   const tree = await treePaths(candidate, head);
   const tools = new Map(input.tools);
+  const pythonEnvironments = new Set<string>();
   for (const command of commands) {
     const { name, cwd = '.', tool, args = [], reports } = command;
     const own = below(cwd, tree);
@@ -142,17 +142,70 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
       if (tracked !== undefined)
         throw new PlanStopped('report_tracked', { command: name, files, path: tracked });
     }
-    const program = tool.startsWith('./')
-      ? null
-      : programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
-    if (!tool.startsWith('./') && program === null)
-      throw new PlanStopped('tool_missing', {
-        command: name,
-        tool,
-        hint: `Install "${tool}" and make sure that PATH names its folder.`,
+    const pythonTool = isPythonCommandTool(host.platform, tool);
+    let start: string;
+    let file: string | null;
+    let boundFiles: readonly string[] = [];
+    let pythonConfigFiles: readonly string[] = [];
+    if (pythonTool !== null) {
+      const checked = resolveOptionalPythonEnvironment(candidate, host.environment, host.platform, {
+        allowFlagHint: false,
+        allowConda: true,
+        cwd,
+        head,
+        toolName: pythonTool,
       });
-    const start =
-      program?.found ?? wrapperScript(host.platform, candidate.repository, command, own);
+      if (checked !== null) {
+        start = checked.executable;
+        file = realpathSync.native(checked.executable);
+        pythonConfigFiles = checked.files;
+        boundFiles = [...new Set([...checked.files, file])];
+        if (checked.projectEnvironment !== undefined) {
+          pythonEnvironments.add(checked.projectEnvironment);
+        }
+      } else if (isLinkedWorktree(candidate, host.platform)) {
+        // A second worktree without an environment gets a clear missing_python refusal instead of
+        // silently falling back to the system Python on PATH.
+        resolvePythonEnvironment(candidate, host.environment, host.platform, {
+          allowFlagHint: false,
+          allowConda: true,
+          cwd,
+          head,
+          toolName: pythonTool,
+        });
+        throw new Error('unreachable');
+      } else {
+        const program = programOnPath(
+          host.platform,
+          environment['PATH'],
+          tool,
+          candidate.repository,
+        );
+        if (program === null)
+          throw new PlanStopped('tool_missing', {
+            command: name,
+            tool,
+            hint: cures.notOnPath(tool),
+          });
+        const validated = checkedPathPython(candidate.repository, program.found, host.platform);
+        start = validated.executable;
+        file = program.file;
+        pythonConfigFiles = validated.files;
+        boundFiles = validated.files.length > 0 ? [...new Set([...validated.files, file])] : [];
+      }
+    } else {
+      const program = tool.startsWith('./')
+        ? null
+        : programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
+      if (!tool.startsWith('./') && program === null)
+        throw new PlanStopped('tool_missing', {
+          command: name,
+          tool,
+          hint: cures.notOnPath(tool),
+        });
+      start = program?.found ?? wrapperScript(host.platform, candidate.repository, command, own);
+      file = program?.file ?? null;
+    }
     if (host.platform === 'win32' && isWindowsScript(start)) {
       const folder = input.state.replaceAll('/', sep);
       const unsafe = args.find((arg) =>
@@ -161,12 +214,25 @@ export async function commandProfile(input: CommandProfileInput): Promise<Profil
       if (unsafe !== undefined || start.includes('%'))
         throw new PlanStopped('argument_unsafe', { command: name, argument: unsafe ?? start });
     }
-    const file = program?.file ?? null;
     const runnable: RunnableCommand = { name, cwd, start, file, args, reports, git: candidate.git };
     tools.set(commandTool(name), {
       executable: host.node,
       args: [runnerProgram(), JSON.stringify(runnable), ...(file === null ? [] : [file])],
+      ...(boundFiles.length > 0 ? { files: boundFiles } : {}),
     });
+    if (pythonTool !== null) {
+      // Bind the selected Python launcher itself (including symlink target and resolved path) so
+      // retargeting the launcher before or during any dispatch invalidates the profile digest.
+      tools.set(`python:${name}`, {
+        executable: start,
+        args: [],
+        ...(pythonConfigFiles.length > 0 ? { files: pythonConfigFiles } : {}),
+      });
+    }
   }
-  return { environment, tools };
+  return {
+    environment,
+    tools,
+    ...(pythonEnvironments.size > 0 ? { pythonEnvironments: [...pythonEnvironments].sort() } : {}),
+  };
 }

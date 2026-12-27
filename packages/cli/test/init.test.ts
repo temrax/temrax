@@ -17,6 +17,7 @@ import { test, type TestContext } from 'node:test';
 import { mergeGovernanceSettings, operationSettings, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
+import { cures } from '../src/cures.ts';
 import { placesOf } from '../src/places.ts';
 import { EXIT } from '../src/outcome.ts';
 import type { Host } from '../src/host.ts';
@@ -430,7 +431,7 @@ test('flag-free init checks the stack, checkout, remote main and launcher before
     assert.equal(launches, 2);
     assertEmptyWorkRoot(workRoot);
     assert.equal(answer.stack, 'node');
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(shown.length, 1);
     assert.match(shown[0]!, /review.*setup files/iu);
     assert.ok(files.every((file) => existsSync(join(dir, file))));
@@ -456,6 +457,7 @@ for (const [index, digest] of [
   'fc53450893235a8b949d923dd34beaeb629bb61d58035f40328b2c8ea5ddc644',
   'f6a7281aedd24923c56758d9c060bd3e4fcb17c1ad5ad4af3f22a49b0c5555c3',
   '0cb0d03abe4287e039a9f9172f24fd26c7bb4f71eb2036a80b157a3437b60501',
+  '06d66917789eafc9c42e751b552e687be01fb8b1308a4576c9ed90913198f72a',
 ].entries()) {
   test(
     'setup renews untouched previous layout ' +
@@ -487,6 +489,8 @@ for (const [index, digest] of [
           updated.includes(`.agents/skills/temrax-spec/SKILL.md`),
           'updated to current block',
         );
+        assert.ok(updated.includes('`python3 -m venv`'), 'advises plain python3 -m venv');
+        assert.ok(!updated.includes('venv --copies'), 'drops broken venv --copies advice');
         if (eol === '\r\n') assert.ok(updated.includes('\r\n## SHIP\r\n'), 'preserved CRLF');
         // Second run is idempotent and reports already set up.
         assert.equal(await p.init(), EXIT.passed);
@@ -522,6 +526,7 @@ test('setup without command-line clients still serves desktop apps and npx users
     command: 'init',
     exit: 0,
     stack: 'node',
+    hint: cures.noNodeTest,
     clients: [],
     hostChecked: false,
     changed: files,
@@ -545,7 +550,7 @@ test('setup without command-line clients still serves desktop apps and npx users
   assert.deepEqual(JSON.parse(lines[1]!).changed, []);
   assert.equal(JSON.parse(lines[1]!).message, 'Already set up.');
   assert.equal(hints.length, 1);
-  assert.match(hints[0]!, /^Already set up\./u);
+  assert.match(hints[0]!, /^Already set up\./mu);
   assert.match(hints[0]!, /open.*client/iu);
   writeFileSync(
     join(dir, 'AGENTS.md'),
@@ -647,6 +652,113 @@ test('init follows a tracked .claude/skills link inside the repository and skips
   }
 });
 
+test('V1.148: init follows a tracked .agents/skills link inside the repository and skips links to .claude/skills or elsewhere', async (t) => {
+  // 1. AutoGPT shape: .agents/skills links directly to .claude/skills (real directory).
+  {
+    const { root, host, lines } = makeHost(t);
+    const shown: string[] = [];
+    const client: Host = {
+      ...host,
+      terminal: () => ({
+        show: (text) => void shown.push(text),
+        ask: async () => assert.fail('setup never prompts'),
+      }),
+    };
+    const dir = join(root, 'autogpt-link');
+    mkdirSync(join(dir, '.claude', 'skills'), { recursive: true });
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, '.claude', 'skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../.claude/skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), '../.claude/skills');
+      git(dir, ['add', 'package.json', '.claude/skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track .agents/skills link']);
+    } else {
+      symlinkSync('../.claude/skills', join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(answer.notInstalled, [
+      '.agents/skills/temrax-spec/SKILL.md',
+      '.agents/skills/temrax-spec/agents/openai.yaml',
+      '.agents/skills/temrax-define/SKILL.md',
+      '.agents/skills/temrax-define/agents/openai.yaml',
+      '.agents/skills/temrax-ship/SKILL.md',
+      '.agents/skills/temrax-ship/agents/openai.yaml',
+    ]);
+    for (const name of ['temrax-spec', 'temrax-define', 'temrax-ship']) {
+      assert.ok(existsSync(join(dir, '.claude', 'skills', name, 'SKILL.md')));
+    }
+    assert.match(shown.join('\n'), /did not install \.agents\/skills\/temrax-spec\/SKILL\.md/u);
+    assert.match(shown.join('\n'), /\.agents\/skills links directly to \.claude\/skills/u);
+    // Second run is idempotent with zero changes.
+    assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
+    assert.deepEqual(JSON.parse(lines.at(-1)!).changed, []);
+  }
+
+  // 2. Link to another shared directory inside the repository: follow it.
+  {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, 'agents-shared');
+    mkdirSync(join(dir, 'shared', 'agent-skills'), { recursive: true });
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    writeFileSync(join(dir, 'shared', 'agent-skills', '.gitkeep'), '');
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], '../shared/agent-skills').trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), '../shared/agent-skills');
+      git(dir, ['add', 'package.json', 'shared/agent-skills/.gitkeep']);
+      git(dir, ['commit', '-qm', 'Track shared .agents/skills link']);
+    } else {
+      symlinkSync('../shared/agent-skills', join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.notInstalled, undefined);
+    assert.ok(existsSync(join(dir, 'shared', 'agent-skills', 'temrax-ship', 'SKILL.md')));
+    assert.ok(
+      existsSync(join(dir, 'shared', 'agent-skills', 'temrax-ship', 'agents', 'openai.yaml')),
+    );
+  }
+
+  // 3. Link pointing outside the repository or into .git: skip safely and write nothing there.
+  for (const [label, target] of [
+    ['outside', '../../outside-agent-skills'],
+    ['dot-git', '../.git'],
+  ] as const) {
+    const { root, host, lines } = makeHost(t);
+    const dir = join(root, `agents-skip-${label}`);
+    mkdirSync(join(dir, '.agents'), { recursive: true });
+    writeFileSync(join(dir, 'package.json'), '{}');
+    if (label === 'outside') mkdirSync(join(root, 'outside-agent-skills'), { recursive: true });
+    else if (process.platform !== 'win32') mkdirSync(join(dir, '.git'), { recursive: true });
+    if (process.platform === 'win32') {
+      git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+      git(dir, ['config', 'core.symlinks', 'false']);
+      const blob = git(dir, ['hash-object', '-w', '--stdin'], target).trim();
+      git(dir, ['update-index', '--add', '--cacheinfo', `120000,${blob},.agents/skills`]);
+      writeFileSync(join(dir, '.agents', 'skills'), target);
+      git(dir, ['add', 'package.json']);
+      git(dir, ['commit', '-qm', `Track ${label} .agents/skills link`]);
+    } else {
+      symlinkSync(target, join(dir, '.agents', 'skills'));
+    }
+    assert.equal(await run(['init', '--repository', dir], host), EXIT.passed, lines.at(-1));
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.ok(answer.notInstalled.includes('.agents/skills/temrax-ship/SKILL.md'));
+    if (label === 'outside') {
+      assert.equal(readdirSync(join(root, 'outside-agent-skills')).length, 0);
+    }
+  }
+});
+
 test('init handles uncommitted changes selectively and never lists a file twice', async (t) => {
   const makeRepo = (name: string) => {
     const { root, host, lines } = makeHost(t);
@@ -668,19 +780,20 @@ test('init handles uncommitted changes selectively and never lists a file twice'
     return { dir, client, lines, shown };
   };
 
-  // 1. Unrelated dirty + untracked files: proceed and warn in one sentence.
+  // 1. Unrelated dirty + untracked files: proceed and explain what verification needs.
   {
     const { dir, client, lines, shown } = makeRepo('unrelated-dirty');
     writeFileSync(join(dir, 'package.json'), '{"name":"demo","version":"1.0.0"}\n');
     writeFileSync(join(dir, 'wip.txt'), 'draft\n');
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed, lines.at(-1));
     const answer = JSON.parse(lines.at(-1)!);
-    assert.deepEqual(answer.changed, files);
+    assert.deepEqual(answer.changed, [...files, '.gitignore']);
     assert.equal(new Set(answer.changed).size, answer.changed.length);
     assert.match(
       answer.note,
       /^Other uncommitted changes are in this folder; commit only these setup files:/u,
     );
+    assert.match(answer.note, /Before verification,.*git status.*\.gitignore/u);
     assert.ok(shown.join('\n').includes(answer.note));
     // Second run with unrelated edits still present: already set up, no refusal, no files touched.
     assert.equal(await run(['init', '--repository', dir], client), EXIT.passed);
@@ -720,7 +833,7 @@ test('init handles uncommitted changes selectively and never lists a file twice'
 });
 
 test('flag-free init explains no repository, no origin, non-GitHub origin, detached HEAD and wrong branch', async (t) => {
-  const { root, host, lines } = makeHost(t);
+  const { root, host, lines, output } = makeHost(t);
   const program =
     process.platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
   const before = process.cwd();
@@ -762,7 +875,8 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.match(JSON.parse(lines.at(-1)!).message, /no "origin" remote.*git remote add origin/u);
 
     // 3. Non-GitHub origin (must not echo credentials or URL)
-    const remoteCredential = ['user', 'secret'].join(':');
+    const words = ['name-mark', 'word-mark'];
+    const remoteCredential = words.join(':');
     git(repo, [
       'remote',
       'add',
@@ -772,7 +886,7 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
-    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /secret|gitlab\.example/u);
+    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /name-mark|word-mark|gitlab\.example/u);
 
     // 4. Detached HEAD with GitHub origin
     git(repo, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
@@ -782,8 +896,30 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
     assert.match(JSON.parse(lines.at(-1)!).message, /detached HEAD.*git switch main/u);
 
-    // 5. Branch other than default (names both git switch and git pull)
+    // A setting that can start a program is named with the way out.
     git(repo, ['checkout', '--quiet', '-b', 'feature/other']);
+    git(repo, ['config', 'core.sshCommand', 'example-ssh']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const { refusal, message } = JSON.parse(lines.at(-1)!);
+    assert.deepEqual(
+      [refusal, message],
+      ['checkout_refused', cures.gitSettings(['core.sshcommand'])],
+    );
+    assert.equal(await run(['deliver'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).message, message);
+    git(repo, ['config', '--unset', 'core.sshCommand']);
+    // A sign-in in its address stays out of the answer.
+    const signIn = `url.https://${remoteCredential}@example.invalid/.insteadOf`;
+    git(repo, ['config', signIn, 'https://example.invalid/']);
+    assert.equal(await run(['init'], client), EXIT.refused);
+    const hidden = cures.gitSettings(['url.https://***@example.invalid/.insteadof']);
+    assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    assert.equal(await run(['deliver'], client), EXIT.refused);
+    assert.equal(JSON.parse(lines.at(-1)!).message, hidden);
+    for (const word of words) assert.ok(!JSON.stringify([lines, output]).includes(word), word);
+    git(repo, ['config', '--unset', signIn]);
+
+    // 5. Branch other than default (names both git switch and git pull)
     assert.equal(await run(['init'], client), EXIT.refused);
     assert.equal(JSON.parse(lines.at(-1)!).refusal, 'base_changed');
     assert.match(
