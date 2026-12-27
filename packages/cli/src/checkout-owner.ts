@@ -383,24 +383,26 @@ export async function ownCheckout<T>(
   const { jobRoot } = places;
   const identity = identityProbe();
   const record = fileSlotBackend(join(jobRoot, 'owners'), identity);
+  // Both operations read under the lock. A denied read can arrive as state_unreadable.
+  // A malformed record that we did read is diagnosed separately by ownersOf.
+  function recordError(error: unknown): never {
+    if (
+      host.platform === 'darwin' &&
+      error instanceof SlotRefusal &&
+      error.code === 'state_unreadable'
+    )
+      throw new CliRefusal(error.code, macAdvice(host, 'read'));
+    throw error;
+  }
   /** Changes the record in one step, from the owners whose process is not proven ended. */
   const change = async (next: (living: readonly Owner[]) => readonly Owner[]) => {
     for (;;) {
-      const text = await record.read().catch((error: unknown) => {
-        // The slot reader also reports a denied read as state_unreadable. Only a record
-        // we could actually read and parse below can justify advice to move it.
-        if (
-          host.platform === 'darwin' &&
-          error instanceof SlotRefusal &&
-          error.code === 'state_unreadable'
-        )
-          throw new CliRefusal(error.code, macAdvice(host, 'read'));
-        throw error;
-      });
+      const text = await record.read().catch(recordError);
       const living = ownersOf(text).filter(
         (owner) => !over.has(owner.run) && identity.state(owner) !== 'ended',
       );
-      if (await record.compareAndSet(text, recordOf(next(living)))) return living;
+      if (await record.compareAndSet(text, recordOf(next(living))).catch(recordError))
+        return living;
     }
   };
 

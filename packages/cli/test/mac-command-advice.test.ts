@@ -98,6 +98,7 @@ test('a mark allows checkout ownership and a readable damaged record keeps its r
   const run = () => ownCheckout(marked, root, async () => 'ran');
   assert.equal(await run(), 'ran');
   const file = join(home, '.temrax', 'state', 'verify', 'jobs', 'owners', 'state.json');
+  const good = fs.readFileSync(file);
   fs.writeFileSync(file, '{}');
   await assert.rejects(run(), {
     code: 'state_unreadable',
@@ -106,9 +107,12 @@ test('a mark allows checkout ownership and a readable damaged record keeps its r
   assert.equal(fs.readFileSync(file, 'utf8'), '{}');
 
   // An unreadable record is different from a record we read and found damaged.
+  fs.writeFileSync(file, good);
+  let remaining = 0;
   const read = fs.readFileSync;
   t.mock.method(fs, 'readFileSync', (path: string, options: BufferEncoding) => {
-    if (path === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    if (path === file && --remaining === 0)
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
     return read(path, options);
   });
   syncBuiltinESMExports();
@@ -116,7 +120,22 @@ test('a mark allows checkout ownership and a readable damaged record keeps its r
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
-  await assert.rejects(run(), { code: 'state_unreadable', message: advice });
+  for (const deniedRead of [1, 2]) {
+    for (const [context, message] of [
+      [marked, advice],
+      [{ ...host, ...mac() }, /sandbox.*may|may.*sandbox/iu],
+    ] as const) {
+      remaining = deniedRead;
+      await assert.rejects(
+        ownCheckout(context, root, async () => assert.fail('started')),
+        {
+          code: 'state_unreadable',
+          message,
+        },
+      );
+      assert.deepEqual(read(file), good);
+    }
+  }
 });
 
 test('a helper start failure never recommends moving owners', async (t) => {
