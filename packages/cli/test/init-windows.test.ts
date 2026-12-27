@@ -79,13 +79,13 @@ test('Windows venv advice uses py.exe when python is absent', (t) => {
   writeFileSync(join(root, 'python.exe'), '', { mode: 0o755 });
   writeFileSync(join(bin, 'py.exe'), '', { mode: 0o755 });
   const launcher = note();
-  assert.match(launcher, /"py -m venv --copies \.\.\\venv"/u);
+  assert.match(launcher, /"py -m venv \.\.\\venv"/u);
   assert.doesNotMatch(launcher, /python -m/iu);
   assert.equal(note({ Path: bin }), launcher);
   assert.doesNotMatch(note({ PATH: bin, Path: root }), / -m venv/u);
   assert.match(note({}), /python is on PATH/u);
   writeFileSync(join(bin, 'python.exe'), '', { mode: 0o755 });
-  assert.match(note(), /"python -m venv --copies \.\.\\venv"/u);
+  assert.match(note(), /"python -m venv \.\.\\venv"/u);
   rmSync(join(bin, 'py.exe'));
   rmSync(join(bin, 'python.exe'));
   assert.match(note(), /outside this checkout/u);
