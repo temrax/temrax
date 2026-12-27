@@ -886,3 +886,32 @@ test('declaredOutputsOf collects later obligations outputs so earlier scans neve
     'settled ignored output declared by a later obligation must never enter cache',
   );
 });
+
+test('async Windows path records unread on EACCES and unbound on ENOENT without caching', async (t) => {
+  const { dir, checkout } = tmpRepo(t);
+  mkdirSync(join(dir, 'target', 'cache'), { recursive: true });
+  const entry = join(dir, 'target', 'cache', 'entry.txt');
+  writeFileSync(entry, 'of a daemon');
+
+  const runWith = async (code: 'EACCES' | 'ENOENT') => {
+    const cache = createIgnoredHashCache({
+      platform: 'win32',
+      lstatFile: async (path) => {
+        if (path === entry) throw Object.assign(new Error(code), { code });
+        return lstatSync(path, { bigint: true });
+      },
+    });
+    return scanUntracked(checkout, ['target/a.xml'], ['target/'], {
+      cache,
+      nonIgnored: new Set(),
+    });
+  };
+
+  const eacces = await runWith('EACCES');
+  assert.deepEqual(eacces.unread, ['target/cache/entry.txt']);
+  assert.equal(eacces.unbound, true);
+
+  const enoent = await runWith('ENOENT');
+  assert.deepEqual(enoent.unread, []);
+  assert.equal(enoent.unbound, true);
+});
