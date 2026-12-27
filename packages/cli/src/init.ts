@@ -97,6 +97,21 @@ import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
 import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
+import {
+  buildTeamWorkflow,
+  checkExistingTeamCompatibility,
+  commandsFromSettings,
+  parseTeamOptions,
+  planCodeowners,
+  readTeamRepository,
+  TEAM_OPTIONS,
+  teamEnforcementWarning,
+  teamSetupNotes,
+  withTeamSwitch,
+  writeTeamRulesets,
+} from './init-team.ts';
+import type { TeamCheckMode } from './init-team-rulesets.ts';
+import { TEAM_WORKFLOW_PATH } from './init-team-template.ts';
 
 const configuration = {
   schemaVersion: 7,
@@ -358,6 +373,7 @@ function prepareConfiguration(
   settings: string,
   stack: string,
   eol: LineEnding = '\n',
+  teamMode: TeamCheckMode | null = null,
 ): PreparedChange {
   const { file, stat, previous } = checkDestination(root, 'temrax.config.json');
   if (previous !== undefined && !sameConfiguration(previous, settings)) {
@@ -367,6 +383,27 @@ function prepareConfiguration(
     if (stack === COMMAND_STACK && untouchedDefault) {
       const write = applyLineEnding(settings, existingLineEnding(previous, eol));
       return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+    }
+    if (teamMode !== null) {
+      let existingMode: unknown;
+      try {
+        existingMode = (JSON.parse(previous) as { teamCheck?: unknown }).teamCheck;
+      } catch {
+        existingMode = 'invalid';
+      }
+      if (existingMode !== undefined && existingMode !== teamMode) {
+        conflict(
+          'temrax.config.json',
+          'teamCheck is already set to another mode; edit "teamCheck" in temrax.config.json directly',
+        );
+      }
+      if (
+        existingMode === undefined &&
+        sameConfiguration(withTeamSwitch(previous, teamMode), settings)
+      ) {
+        const write = applyLineEnding(settings, existingLineEnding(previous, eol));
+        return { name: 'temrax.config.json', file, previous, stat, write, whole: true };
+      }
     }
     conflict(
       'temrax.config.json',
@@ -1399,7 +1436,9 @@ export async function init(
     '--repository': 'value',
     '--json': 'flag',
     ...COMMAND_OPTIONS,
+    ...TEAM_OPTIONS,
   });
+  const team = parseTeamOptions(options);
   const arg = options.value('--repository');
   const root = arg === undefined ? process.cwd() : hostPath(host, arg, '--repository');
   if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory())
@@ -1412,6 +1451,12 @@ export async function init(
     throw new CliRefusal('checkout_refused', notARepositoryAdvice());
   if (arg === undefined && isBelowRepositoryRoot(host, root))
     throw new CliRefusal('checkout_refused', subfolderAdvice());
+  if (team) {
+    // Reject operation.mode "team" on supported schema versions and validate any saved
+    // configuration before discovery, GitHub reads, or any write.
+    checkExistingTeamCompatibility(root);
+    checkExistingConfiguration(root);
+  }
   let selected;
   try {
     selected = await stackSettings(host, root, options, false, recognize);
@@ -1434,7 +1479,10 @@ export async function init(
     );
     return EXIT.refused;
   }
-  const { stack, settings, commands, presetNotes, files } = selected;
+  const { stack, presetNotes, files } = selected;
+  const settings = team ? withTeamSwitch(selected.settings, team.mode) : selected.settings;
+  const commands =
+    selected.commands.length > 0 ? selected.commands : commandsFromSettings(settings);
   const profiles = 'profiles' in selected ? selected.profiles : [];
 
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
@@ -1460,6 +1508,8 @@ export async function init(
           style.yamlIndent.length,
         );
   const clients = installedClients(host);
+  let knownRepoName: string | undefined;
+  let knownGh: string | undefined;
   if (arg === undefined) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
@@ -1473,7 +1523,22 @@ export async function init(
         );
       throw error;
     }
-    await checkDefaultBranch(host, checkout);
+    knownRepoName = checkout.name;
+    knownGh = checkout.gh;
+    if (team) {
+      try {
+        await checkDefaultBranch(host, { ...checkout, branch: 'main' });
+      } catch (error) {
+        if (error instanceof CliRefusal && error.code === 'base_changed')
+          throw new CliRefusal(
+            'base_changed',
+            'This branch is not at the current main branch on GitHub. Start from an up-to-date main branch (run "git fetch origin" and "git switch -c temrax-team-setup origin/main"), then run "temrax init --team" again.',
+          );
+        throw error;
+      }
+    } else {
+      await checkDefaultBranch(host, checkout);
+    }
     const steps: string[] = [];
     if (!(await checkLauncher(host, steps)))
       throw new CliRefusal(
@@ -1481,6 +1546,30 @@ export async function init(
         [...steps, `Run ${temraxCommand('doctor')} to diagnose host supervision.`].join('\n'),
       );
   }
+
+  const teamRepo = team ? await readTeamRepository(host, root, knownRepoName, knownGh) : null;
+  const teamWarning = team && teamRepo ? teamEnforcementWarning(teamRepo, team.mode) : null;
+  const teamWorkflow = team
+    ? prepare(
+        root,
+        TEAM_WORKFLOW_PATH,
+        buildTeamWorkflow(stack, commands, files.paths, root),
+        false,
+        style.eol,
+      )
+    : null;
+  const codeownersPlan = team ? planCodeowners(root, team.owners, commands, style.eol) : null;
+  const codeownersChange: PreparedChange | null =
+    codeownersPlan && codeownersPlan.kind === 'write'
+      ? {
+          name: codeownersPlan.name,
+          file: codeownersPlan.file,
+          previous: codeownersPlan.previous,
+          stat: codeownersPlan.stat,
+          write: codeownersPlan.write,
+          whole: false,
+        }
+      : null;
 
   // Check all destinations before the first write. No existing file is ever truncated.
   const instructions = instructionsIn(host, root, clients);
@@ -1504,7 +1593,7 @@ export async function init(
   const skipped = skills.files.filter(({ target }) => target === null);
   const notInstalled = skipped.map(({ name }) => name);
   const wanted: PreparedChange[] = [
-    prepareConfiguration(root, formattedSettings, stack, style.eol),
+    prepareConfiguration(root, formattedSettings, stack, style.eol, team ? team.mode : null),
     agents,
     ...instructions.imports.map(({ name, text }) =>
       prepare(root, name, text, true, style.eol, style.licenceHeader),
@@ -1514,6 +1603,8 @@ export async function init(
       target === null ? [] : [prepare(root, target, text, false, style.eol, null, previous)],
     ),
     ...profiles.map(({ name, text }) => prepare(root, name, text, false, style.eol)),
+    ...(teamWorkflow ? [teamWorkflow] : []),
+    ...(codeownersChange ? [codeownersChange] : []),
   ];
   const submodules = submodulesOf(host, root);
   const dirty = uncommittedPaths(host, root);
@@ -1557,6 +1648,8 @@ export async function init(
         `Uncommitted changes exist in ${dirtyTargets.join(', ')}. Commit or revert them before running ${temraxCommand('init')}.`,
       );
   }
+  // Validate the final configuration before writing any project file or exporting rulesets.
+  const saved = evidenceSettings(resolveConfig({ project: formattedSettings })).stack;
   const clean = dirty !== null && dirty.files.size === 0 && dirty.dirs.size === 0;
   const hasOtherUncommitted = dirty !== null && !clean && changes.length > 0;
   const personalNote = clean ? personalIgnoreNote(host, root) : null;
@@ -1567,12 +1660,12 @@ export async function init(
       throw unwritten(change.name, error);
     }
   }
+  const teamRulesets = team && teamRepo ? writeTeamRulesets(host, root, teamRepo, team.mode) : null;
   const changed = changes.map((c) => c.name);
   const created = changes.filter(({ previous }) => previous === undefined).map((c) => c.name);
   const extended = changes.filter(({ previous }) => previous !== undefined).map((c) => c.name);
   const scripts = lonelyScripts(commands);
   // Commands that are there already stay out of the answer, but their programs count.
-  const saved = evidenceSettings(resolveConfig({ project: settings })).stack;
   const configured = commandsOf(saved);
   const needed = [CONFIGURATION, ...helpersOf(configured)];
   const externalNote =
@@ -1609,11 +1702,26 @@ export async function init(
     style.hasLicenceOrFormatPlugin && created.length > 0
       ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
       : null;
+  const teamNotes =
+    team && teamRepo && codeownersPlan && teamRulesets
+      ? teamSetupNotes({
+          warning: teamWarning,
+          root,
+          team,
+          repo: teamRepo,
+          commands,
+          paths: files.paths,
+          codeowners: codeownersPlan,
+          rulesets: teamRulesets,
+        })
+      : [];
   host.write(
     JSON.stringify({
       command: 'init',
       exit: EXIT.passed,
       stack,
+      ...(team ? { teamCheck: team.mode } : {}),
+      ...(teamWarning ? { warning: teamWarning } : {}),
       ...(commands.length > 0 ? { commands } : {}),
       ...(notCovered.length > 0 ? { notCovered } : {}),
       ...(notRun.length > 0 ? { notRun } : {}),
@@ -1643,6 +1751,18 @@ export async function init(
             },
           }),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
+      ...(teamRulesets ? { rulesets: { check: teamRulesets.check, main: teamRulesets.main } } : {}),
+      ...(codeownersPlan?.kind === 'proposal'
+        ? {
+            codeownersProposal: {
+              reason: codeownersPlan.reason,
+              lines: codeownersPlan.lines,
+            },
+          }
+        : {}),
+      ...(codeownersPlan?.kind === 'write' && codeownersPlan.appended.length > 0
+        ? { codeownersAppended: codeownersPlan.appended }
+        : {}),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
     }),
   );
@@ -1670,6 +1790,7 @@ export async function init(
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
   const notes = [
+    ...teamNotes,
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),

@@ -75,6 +75,7 @@ import {
 import { roleListCheck } from './doctor-review.ts';
 import { ciChoice } from './ci.ts';
 import { cures } from './cures.ts';
+import { TEAM_CHECK } from './doctor-team.ts';
 import {
   VCS_DOCTOR_OPTIONS,
   VCS_SETTINGS_CHECK,
@@ -1086,7 +1087,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       : (installed ?? readProjectConfig(projectDir));
     const missingCommandTools = missingCommandToolsOf(host, projectConfig, projectDir);
     const rateLimited = checks.find(
-      (entry) => entry.id === VCS_SETTINGS_CHECK && entry.reason === 'rate_limited',
+      (entry) =>
+        (entry.id === VCS_SETTINGS_CHECK || entry.id === TEAM_CHECK) &&
+        entry.reason === 'rate_limited',
     );
     const rateLimitStep =
       rateLimited === undefined

@@ -499,6 +499,31 @@ or the answer is unreadable; a rule of another type only adds a restriction and 
 answer the check cannot read, a full page of rules or a ruleset that does not match its ID is
 `settings_unreadable`, and then nothing else is judged.
 
+### The rules of a team
+
+`readTeamRules` compares the same answers with `teamCheck` of the base. For a private repository it also reads who
+may use its workflows (`/repos/<owner>/<name>/actions/permissions/access`), because GitHub takes the workflow
+rule for a private repository only when that shares its workflows with the organization. It expects:
+
+- a `workflows` rule for `.github/workflows/temrax.yml` of this repository at `refs/heads/main`. A fixed commit does
+  not count, because a change of the file on `main` would never take effect;
+- with `workflow-pr`, the required check `temrax` from GitHub Actions, and a `temrax` status-check rule that asks for an up-to-date
+  branch (across one or more rulesets). The workflow rule alone lets a pull request behind `main` land, which was measured on GitHub on
+  24 December 2026;
+- with `workflow-queue`, a merge queue. Under either value a queue has the grouping strategy `ALLGREEN`, because
+  otherwise it lands an entry that failed when a later one of its group passes;
+- a `pull_request` rule with approval by a code owner, `non_fast_forward` and `deletion`;
+- no exception in the rulesets that hold these rules.
+
+Required files of other repositories say nothing about this one and are passed over.
+
+The first of these gives the state: rules that cannot be read (`unreadable`); neither the workflow rule nor the second
+rule (`prepared`); one of the two without the other (`incomplete`, for the second only while `main` has no queue, since
+with one no pull request lands behind `main`); access that cannot be read (`unreadable`); any
+other finding (`mismatch`); somebody excepted (`exception`); exceptions that cannot be read (`unreadable`). The findings always name everything that
+applies. Only without a finding does `doctor` say that changes are tested. A setting of a shape that is not known
+is unreadable, never absent.
+
 ## Trust boundaries
 
 External, read exactly: GitHub's answers (GraphQL and REST text), the arguments, files (the pin

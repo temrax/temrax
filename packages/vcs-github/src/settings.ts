@@ -112,22 +112,22 @@ const RULES_PAGE = 100;
 const COMMIT = /^[0-9a-f]{40}$/u;
 // A check context as the check's report shows it: printable, without line breaks.
 const CONTEXT = /^[\x20-\x7e]{1,255}$/u;
-const BLOCKING_RULES = ['pull_request', 'non_fast_forward', 'deletion'] as const;
+export const BLOCKING_RULES = ['pull_request', 'non_fast_forward', 'deletion'] as const;
 // The rule types the check judges with their parameters, and those the API gives without any.
 const WITH_PARAMETERS = ['merge_queue', 'pull_request', 'required_status_checks', 'workflows'];
 const WITHOUT_PARAMETERS = ['non_fast_forward', 'deletion'];
 
-type Json = Record<string, unknown>;
-const isObject = (value: unknown): value is Json =>
+export type Json = Record<string, unknown>;
+export const isObject = (value: unknown): value is Json =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-const isId = (value: unknown): value is number =>
+export const isId = (value: unknown): value is number =>
   Number.isSafeInteger(value) && (value as number) > 0;
 
 class Unreadable extends Error {}
 
 // The decoded answer of one GET, or `null` when the call failed or its answer is no JSON document
 // the shared reader accepts (no duplicated or reserved keys, exact numbers).
-async function get(runner: GitHubRunner, host: string, path: string): Promise<unknown> {
+export async function get(runner: GitHubRunner, host: string, path: string): Promise<unknown> {
   const answer = await runner.run(
     ['api', '--hostname', host, '-X', 'GET', '--include', path],
     null,
@@ -175,10 +175,13 @@ export async function readPersonalTarget(
   return personalTarget(document);
 }
 
-/** Reads the settings, read only, and judges them. A call that did not complete throws. */
-export async function readQueueSettings(
-  options: QueueSettingsOptions,
-): Promise<QueueSettingsReport> {
+/**
+ * Reads what the rules of the target branch are, read only: of the named one, or else of the default
+ * branch, which is `null` when it cannot be read. A call that did not complete throws.
+ */
+export async function readRuleAnswers(
+  options: Pick<QueueSettingsOptions, 'repository' | 'host' | 'target' | 'runner'>,
+): Promise<QueueSettingsAnswers & { readonly target: string | null }> {
   const { owner, name, host, target: named } = platformTarget(options);
   const base = `/repos/${owner}/${name}`;
   const repository = await get(options.runner, host, base);
@@ -194,12 +197,16 @@ export async function readQueueSettings(
   const rulesets = new Map<number, unknown>();
   for (const id of rulesetIds(rules))
     rulesets.set(id, await get(options.runner, host, `${base}/rulesets/${id}`));
-  return judgeQueueSettings(
-    { repository, rules, rulesets },
-    `${owner}/${name}`,
-    target,
-    options.workflow,
-  );
+  return { repository, rules, rulesets, target };
+}
+
+/** Reads the settings, read only, and judges them. A call that did not complete throws. */
+export async function readQueueSettings(
+  options: QueueSettingsOptions,
+): Promise<QueueSettingsReport> {
+  const { owner, name } = platformTarget(options);
+  const answers = await readRuleAnswers(options);
+  return judgeQueueSettings(answers, `${owner}/${name}`, answers.target, options.workflow);
 }
 
 function defaultBranch(repository: unknown): string | null {
@@ -217,12 +224,52 @@ function rulesetIds(rules: unknown): number[] {
   return ids;
 }
 
+export interface ActiveRules {
+  readonly repositoryId: number;
+  readonly rules: readonly Json[];
+  /** The rulesets the rules come from, by ID in order of first mention. */
+  readonly rulesets: ReadonlyMap<number, Json>;
+}
+
+export interface UnreadableAnswer {
+  readonly read: 'repository' | 'rules' | 'ruleset';
+  readonly ruleset?: number;
+}
+
 /**
- * Judges the answers. A rule of a type the check judges must have the shape the API gives it, or the
- * answer is unreadable; a rule of a type the check does not know only adds a restriction and is
- * passed over. Any answer the check cannot read is `settings_unreadable`, and then nothing else is
- * judged.
+ * The active rules of the target branch from the answers, or the answer that cannot be read. A rule of
+ * a type the checks judge must have the shape the API gives it. A rule of another type only adds a
+ * restriction and is passed over.
  */
+export function activeRules(answers: QueueSettingsAnswers): ActiveRules | UnreadableAnswer {
+  const { repository, rules } = answers;
+  if (!isObject(repository) || !isId(repository.id)) return { read: 'repository' };
+  if (!Array.isArray(rules) || rules.length >= RULES_PAGE) return { read: 'rules' };
+  for (const rule of rules) {
+    if (!isObject(rule) || typeof rule.type !== 'string' || !isId(rule.ruleset_id))
+      return { read: 'rules' };
+    if (WITH_PARAMETERS.includes(rule.type) && !isObject(rule.parameters)) return { read: 'rules' };
+    if (WITHOUT_PARAMETERS.includes(rule.type) && Object.hasOwn(rule, 'parameters'))
+      return { read: 'rules' };
+  }
+  const rulesets = new Map<number, Json>();
+  for (const id of rulesetIds(rules)) {
+    const ruleset = answers.rulesets.get(id);
+    if (!isObject(ruleset) || ruleset.id !== id) return { read: 'ruleset', ruleset: id };
+    rulesets.set(id, ruleset);
+  }
+  return { repositoryId: repository.id, rules: rules as readonly Json[], rulesets };
+}
+
+/** Whether a ruleset excepts somebody. */
+export function bypassOf(ruleset: Json): 'bypass' | 'bypass_unreadable' | null {
+  const actors = ruleset.bypass_actors;
+  const reader = ruleset.current_user_can_bypass;
+  if (!Array.isArray(actors) || typeof reader !== 'string') return 'bypass_unreadable';
+  return actors.length > 0 || reader !== 'never' ? 'bypass' : null;
+}
+
+/** Judges the answers. With one that cannot be read, nothing else is judged. */
 export function judgeQueueSettings(
   answers: QueueSettingsAnswers,
   repository: string,
@@ -238,40 +285,20 @@ export function judgeQueueSettings(
     notes: [],
     rulesets: [],
   });
-  if (target === null || !isObject(answers.repository) || !isId(answers.repository.id))
-    return unreadable('repository');
-  const repositoryId = answers.repository.id;
-  const rules = answers.rules;
-  if (!Array.isArray(rules) || rules.length >= RULES_PAGE) return unreadable('rules');
-  for (const rule of rules) {
-    if (!isObject(rule) || typeof rule.type !== 'string' || !isId(rule.ruleset_id))
-      return unreadable('rules');
-    if (WITH_PARAMETERS.includes(rule.type) && !isObject(rule.parameters))
-      return unreadable('rules');
-    if (WITHOUT_PARAMETERS.includes(rule.type) && Object.hasOwn(rule, 'parameters'))
-      return unreadable('rules');
-  }
-  const typed = rules as readonly Json[];
-  const ids = rulesetIds(typed);
-  for (const id of ids) {
-    const ruleset = answers.rulesets.get(id);
-    if (!isObject(ruleset) || ruleset.id !== id) return unreadable('ruleset', id);
-  }
+  if (target === null) return unreadable('repository');
+  const active = activeRules(answers);
+  if ('read' in active) return unreadable(active.read, active.ruleset);
+  const { repositoryId, rules, rulesets } = active;
 
   const problems: QueueSettingsFinding[] = [];
-  const of = (type: string) => typed.filter((rule) => rule.type === type);
+  const of = (type: string) => rules.filter((rule) => rule.type === type);
   if (of('merge_queue').length === 0) problems.push({ code: 'queue_missing' });
   for (const rule of BLOCKING_RULES)
     if (of(rule).length === 0) problems.push({ code: 'direct_path', rule });
 
-  for (const id of ids) {
-    const ruleset = answers.rulesets.get(id) as Json;
-    const actors = ruleset.bypass_actors;
-    const reader = ruleset.current_user_can_bypass;
-    if (!Array.isArray(actors) || typeof reader !== 'string')
-      problems.push({ code: 'bypass_unreadable', ruleset: id });
-    else if (actors.length > 0 || reader !== 'never')
-      problems.push({ code: 'bypass', ruleset: id });
+  for (const [id, ruleset] of rulesets) {
+    const code = bypassOf(ruleset);
+    if (code !== null) problems.push({ code, ruleset: id });
   }
 
   const workflows: RequiredWorkflow[] = [];
@@ -332,5 +359,5 @@ export function judgeQueueSettings(
     }
   }
 
-  return { repository, target, problems, workflows, checks, notes, rulesets: ids };
+  return { repository, target, problems, workflows, checks, notes, rulesets: [...rulesets.keys()] };
 }
