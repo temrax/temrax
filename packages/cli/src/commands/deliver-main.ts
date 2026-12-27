@@ -19,13 +19,13 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import type { checkoutPull, project } from './deliver.ts';
-import { checkTipHost } from './github-site.ts';
-import type { Host } from './host.ts';
-import { CliRefusal } from './outcome.ts';
-import { readPull } from './pull-vcs.ts';
-import { fetchCommit, FetchRefusal } from './records-fetch.ts';
-import { checkedBase } from './verify-plan.ts';
+import type { checkoutPull, project } from '../deliver.ts';
+import { checkTipHost } from '../github-site.ts';
+import type { Host } from '../host.ts';
+import { CliRefusal } from '../outcome.ts';
+import { readPull } from '../pull-vcs.ts';
+import { fetchCommit, FetchRefusal } from '../records-fetch.ts';
+import { checkedBase } from '../verify-plan.ts';
 
 type Project = Awaited<ReturnType<typeof project>>;
 type Pull = Awaited<ReturnType<typeof checkoutPull>>;

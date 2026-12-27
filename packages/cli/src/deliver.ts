@@ -62,7 +62,7 @@ import {
   localMergeHint,
   mergeMain,
   type Refresh,
-} from './deliver-main.ts';
+} from './commands/deliver-main.ts';
 
 // Never select a project executable through PATH, including a package manager's bin directory.
 export function installedProgram(paths: readonly string[]) {
