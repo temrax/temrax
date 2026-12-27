@@ -126,9 +126,7 @@ export async function landWithGit(at: World) {
   return {
     exit: step.exit,
     outcome: step.outcome,
-    ...(step.outcome === 'verified'
-      ? handOver(NAME, step.merge, at.world.work, process.platform)
-      : {}),
+    ...(step.outcome === 'verified' ? handOver(NAME, step.merge, null, process.platform) : {}),
   };
 }
 
