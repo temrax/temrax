@@ -6,6 +6,7 @@ import {
   buildPathIndex,
   directImportTargets,
   parseGoModules,
+  retainedImport,
   type GoModuleRoot,
   type PathIndex,
 } from './imports.ts';
@@ -99,9 +100,10 @@ function targets(path: string, text: string, side: RetainedSide) {
     ];
     if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
     if (name.endsWith('.mjs') || name.endsWith('.cjs')) matches.push(name.slice(0, -2) + 'ts');
-    for (const file of matches) if (entries.has(file)) paths.add(file);
-    for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
-      if (entries.has(dir + '/')) paths.add(dir + '/');
+    for (const file of matches) {
+      const hit = retainedImport(file, entries);
+      if (hit) paths.add(hit);
+    }
   }
   if (path.endsWith('.py')) {
     for (const name of pythonModules(path, text)) {
@@ -110,19 +112,15 @@ function targets(path: string, text: string, side: RetainedSide) {
     }
     return paths;
   }
-  if (MULTI_LANG_EXT.test(path)) {
+  const csharp = path.endsWith('.cs') || path.endsWith('.csproj');
+  if (MULTI_LANG_EXT.test(path) || csharp) {
     const pathIndex = (side.pathIndex ??= buildPathIndex(entries.keys()));
     for (const dependency of directImportTargets(path, text, pathIndex, {
       manifests: files,
       goModules: side.goModules,
     })) {
-      paths.add(dependency);
-      for (
-        let dir = posix.dirname(dependency);
-        dir !== '.' && dir !== '/';
-        dir = posix.dirname(dir)
-      )
-        if (entries.has(dir + '/')) paths.add(dir + '/');
+      // Visible C# project references and namespace suffixes guide filling only.
+      if (!csharp || dependency.endsWith('/')) paths.add(dependency);
     }
     return paths;
   }

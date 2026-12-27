@@ -17,7 +17,9 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { recordValidity, reviewContent } from '@temrax/gate';
 import { contentKey } from '@temrax/review';
 import {
+  buildPathIndex,
   buildView,
+  directImportTargets,
   bindRequest,
   LISTING_FILE,
   listingText,
@@ -330,6 +332,52 @@ function approval(first: ReviewView, file: string, target?: string) {
   };
   return { key, replay };
 }
+
+for (const [file, source, hidden, child] of [
+  ['src/lib.rs', 'mod secret;', 'src/secret', 'mod.rs'],
+  ['src/main.rs', 'use crate::secret::nested::Tax;', 'src/secret', 'nested.rs'],
+  ['lib.rs', 'use crate::secret::Tax;', 'secret', 'mod.rs'],
+  ['src/app.ts', "import './secret';", 'src/secret', 'index.ts'],
+  ['app.js', "require('./secret/nested/tax.js');", 'secret', 'nested/tax.js'],
+  ['src/app.py', 'from secret.nested import tax', 'src/secret', 'nested/tax.py'],
+  ['app.go', 'package app\nimport "example.org/store/secret/nested"', 'secret', 'nested/tax.go'],
+  ['App.java', 'import shop.secret.Tax;', 'src/main/java/shop', 'secret/Tax.java'],
+  ['Static.java', 'import static shop.secret.Tax.rate;', 'src/main/java/shop/secret', 'Tax.java'],
+  ['App.kt', 'import shop.secret.*', 'src/main/kotlin/shop/secret', 'Tax.kt'],
+  ['Client.kt', 'import shop.secret.Tax', 'src/main/kotlin/shop', 'secret/Tax.kt'],
+  ['App.cs', 'using Shop.Secret;\nclass App {}', 'src/Shop/Secret', 'Tax.cs'],
+  ['App.csproj', '<ProjectReference Include="Core/Core.csproj" />', 'Core', 'Core.csproj'],
+] as const)
+  test(`withheld import of ${file} tracks only the selected directory`, async () => {
+    const objects = memoryObjects();
+    const target = hidden + '/' + child;
+    const other = hidden + '-old';
+    const index = buildPathIndex([file, hidden + '/', other + '/']);
+    const targets = directImportTargets(file, source, index, {
+      goModules: [{ prefix: 'example.org/store', dir: '' }],
+    });
+    assert.deepEqual([...targets], [hidden + '/']);
+    const read = (revision: string, unrelated: string) => {
+      const files = {
+        'go.mod': 'module example.org/store\n',
+        [target]: revision,
+        [other + '/' + child]: unrelated,
+      };
+      return buildView({
+        objects,
+        base: objects.commit(files),
+        candidate: objects.commit({ ...files, [file]: source }),
+        security: { exclude: [hidden, other], secretPatterns: [] },
+      });
+    };
+    const { key, replay } = approval(await read('before', 'before'), file, target);
+    assert.deepEqual(
+      key.imports.map((entry) => entry.path),
+      [hidden + '/'],
+    );
+    assert.equal(await replay(await read('after', 'before')), 'stale');
+    assert.equal(await replay(await read('before', 'after')), 'effective');
+  });
 
 for (const [file, source, target] of [
   ['client.go', 'package client\nimport "example.org/store/tax"\n', 'tax/rule.go'],

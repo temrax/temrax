@@ -36,6 +36,20 @@ function dirOf(path: string): string {
   return slash === -1 ? '' : path.slice(0, slash);
 }
 
+// A withheld tree has one retained entry in place of its descendants.
+// Try the candidate itself, then its nearest retained directory, including
+// the directory of an implicit index file. Never return a guessed path.
+export function retainedImport(
+  candidate: string,
+  entries: { has(path: string): boolean },
+): string | undefined {
+  if (entries.has(candidate)) return candidate;
+  for (let dir = dirOf(candidate); dir; dir = dirOf(dir)) {
+    if (entries.has(dir + '/')) return dir + '/';
+  }
+  return undefined;
+}
+
 function addToMap(map: Map<string, string[]>, key: string, value: string): void {
   let list = map.get(key);
   if (list === undefined) map.set(key, (list = []));
@@ -60,6 +74,15 @@ export function buildPathIndex(allPaths: Iterable<string>): PathIndex {
 
   for (const path of allPaths) {
     paths.add(path);
+    if (path.endsWith('/')) {
+      // Keep the complete package name. A namespace suffix on its own
+      // is only a hint for filling, never an approval dependency.
+      const suffix = canonicalSourceSuffix(path);
+      if (suffix) {
+        addToMap(byPackageSuffix, 'tree:jvm:' + suffix, path);
+        addToMap(byPackageSuffix, 'tree:cs:' + suffix.toLowerCase(), path);
+      }
+    }
     const dir = dirOf(path);
     addToMap(byDir, dir, path);
     if (path.endsWith('.java') || path.endsWith('.kt') || path.endsWith('.kts')) {
@@ -176,7 +199,12 @@ export function directImportTargets(
   const results = new Set<string>();
   const addExact = (candidate: string) => {
     const normalized = posix.normalize(candidate).replace(/^\.\//u, '');
-    if (normalized !== path && index.paths.has(normalized)) results.add(normalized);
+    const hit = retainedImport(normalized, index.paths);
+    if (hit && hit !== path) results.add(hit);
+  };
+  const addPackageTree = (candidate: string) => {
+    const hit = retainedImport(candidate, index.byPackageSuffix);
+    if (hit) for (const tree of index.byPackageSuffix.get(hit) ?? []) results.add(tree);
   };
   const addRelativeTs = (target: string) => {
     const name = posix.normalize(target).replace(/^\.\//u, '');
@@ -247,13 +275,7 @@ export function directImportTargets(
         if (pkg !== mod.prefix && !pkg.startsWith(`${mod.prefix}/`)) continue;
         const rel = pkg === mod.prefix ? '' : pkg.slice(mod.prefix.length + 1);
         const dir = mod.dir ? (rel ? `${mod.dir}/${rel}` : mod.dir) : rel;
-        // A withheld directory has a retained tree identity in place of its files.
-        for (let parent = dir; parent; parent = dirOf(parent)) {
-          if (index.paths.has(parent + '/')) {
-            results.add(parent + '/');
-            break;
-          }
-        }
+        if (dir) addExact(dir + '/');
         for (const file of index.byDir.get(dir) ?? [])
           if (file.endsWith('.go') && !file.endsWith('_test.go') && file !== path)
             results.add(file);
@@ -274,6 +296,7 @@ export function directImportTargets(
       const spec = match[2]!;
       if (!isStatic && spec.endsWith('.*')) {
         const pkgDir = spec.slice(0, -2).replaceAll('.', '/');
+        addPackageTree('tree:jvm:' + pkgDir + '/');
         for (const dir of index.byPackageSuffix.get(pkgDir) ?? []) {
           for (const file of index.byDir.get(dir) ?? [])
             if ((file.endsWith('.java') || file.endsWith('.kt')) && file !== path)
@@ -288,6 +311,7 @@ export function directImportTargets(
         if (lastSlash !== -1) candidates.push(asPath.slice(0, lastSlash));
       }
       for (const stem of candidates) {
+        addPackageTree('tree:jvm:' + stem);
         for (const ext of ['.java', '.kt']) {
           for (const hit of index.byJvmFileSuffix.get(`${stem}${ext}`) ?? [])
             if (hit !== path) results.add(hit);
@@ -306,6 +330,7 @@ export function directImportTargets(
       if (!match) continue;
       const ns = match[1]!;
       const parts = ns.split('.');
+      addPackageTree('tree:cs:' + parts.join('/').toLowerCase() + '/');
       for (let start = 0; start < parts.length; start += 1) {
         const key = `cs:${parts.slice(start).join('/').toLowerCase()}`;
         const dirs = index.byPackageSuffix.get(key);
@@ -350,8 +375,8 @@ export function directImportTargets(
         const segments = useCrate[1]!.split('::');
         for (let len = segments.length; len >= 1; len -= 1) {
           const rel = segments.slice(0, len).join('/');
-          addExact(`${srcRoot}/${rel}.rs`);
-          addExact(`${srcRoot}/${rel}/mod.rs`);
+          addExact(posix.join(srcRoot, rel + '.rs'));
+          addExact(posix.join(srcRoot, rel, 'mod.rs'));
         }
       }
     }
