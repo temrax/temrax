@@ -15,8 +15,8 @@ import { checkApproval, type ApprovalVerdict } from './approval.ts';
 import { readApproval, type ApprovalStore } from './approval-store.ts';
 import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
+import { commandPlanMatches, readCommandChange, requiresAllCommands } from './command-selection.ts';
 import {
-  changedPaths,
   hasGitlink,
   hasLine,
   isAncestor,
@@ -84,6 +84,7 @@ export type Admission =
       | 'base_not_ancestor'
       | 'untrusted_configuration'
       | 'selection_unknown'
+      | 'uncovered_step'
       | 'unbound_plan'
     >
   | {
@@ -139,12 +140,22 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   )
     return { outcome: 'refused', reason: 'untrusted_configuration' };
   // The plan must describe exactly this change, as Git reports it.
-  const changed = await changedPaths(candidate, base, head);
+  const { changed, recovered } = await readCommandChange(
+    candidate,
+    base,
+    head,
+    configuration.settings.stack,
+  );
   if (
     changed.length !== basePlan.changed.length ||
     changed.some((path, index) => path !== basePlan.changed[index])
   )
     return { outcome: 'refused', reason: 'stale_plan', fields: ['changed'] };
+  if (
+    (recovered || basePlan.adapter.name === 'command-full') &&
+    !commandPlanMatches(basePlan, configuration, changed, recovered)
+  )
+    return { outcome: 'refused', reason: 'uncovered_step' };
   // A change mixing product code with rules starts nothing (REQ-VERIFY-017).
   const guard = mixedChangeGuard(changed, input.layout, configuration.config, input.enforcing);
   if (guard.outcome !== 'passed') return guard;
@@ -191,6 +202,10 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const selected = new Set(
     basePlan.groups.filter((group) => run.has(group.group)).flatMap((group) => group.steps),
   );
+  // The green record must cover every step selected by the base's path rules.
+  const stack = configuration.settings.stack;
+  if (requiresAllCommands(stack) && basePlan.steps.some((step) => !selected.has(step.id)))
+    return { outcome: 'refused', reason: 'uncovered_step' };
   return {
     outcome: 'admitted',
     binding,

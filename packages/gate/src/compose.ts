@@ -19,6 +19,7 @@ import {
 import {
   baseConfiguration,
   changedPaths,
+  selectCommands,
   versionChange,
   usesRepositoryHead,
   gitGovernanceStore,
@@ -221,6 +222,7 @@ async function readVerify(
   input: GateInput,
   configuration: BaseConfiguration,
   contract: ContractInput,
+  onFullCommands: () => void,
 ): Promise<VerifyInput | null> {
   if (input.green === null) return null;
   const { git, subject, verification } = input;
@@ -269,6 +271,7 @@ async function readVerify(
         if (refusal !== null) throw new Refused('verify_refused', refusal);
       }
     }
+    if (answer.fullCommands) onFullCommands();
     return { ...record, recheck: { outcome: 'holds' } };
   });
 }
@@ -359,10 +362,13 @@ async function readAndJudge(input: GateInput) {
   const contract: ContractInput = await reading('verify_refused', () =>
     deliveryContract(git, config, input.contract),
   );
+  let fullCommands = false;
   const verify =
     input.verified !== undefined
       ? input.verified
-      : await readVerify(input, configuration, contract);
+      : await readVerify(input, configuration, contract, () => {
+          fullCommands = true;
+        });
   const { changed, tree, headTree } = await reading('git_failed', async () => {
     await commitOf(git, 'head', subject.head);
     await commitOf(git, 'merge', subject.merge);
@@ -458,6 +464,7 @@ async function readAndJudge(input: GateInput) {
     before,
     judged,
     changed,
+    fullCommands,
     judgement,
     unknownValidity,
     recheckReason,
@@ -505,6 +512,7 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     before,
     judged,
     changed,
+    fullCommands,
     judgement,
     unknownValidity,
     recheckReason,
@@ -547,7 +555,11 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     repeated: added.repeated,
     current,
     judgement,
-    report: renderGateReport(decision, added.digest),
+    report: renderGateReport(
+      decision,
+      added.digest,
+      selectCommands(configuration.settings.stack, fullCommands ? null : changed).skipped,
+    ),
     unknownValidity,
     ...(recheckReason === undefined ? {} : { recheckReason }),
   };

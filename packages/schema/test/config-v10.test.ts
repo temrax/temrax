@@ -108,6 +108,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
     reportPattern,
     modulePattern,
     testCommand,
+    pathScope,
     clientAgent,
     writtenBy,
     ...definitions
@@ -116,6 +117,9 @@ test('configuration 10 adds only the test commands, environment names, one switc
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  assert.deepEqual(pathScope, v9.$defs.requiredReview.properties.paths);
+  assert.deepEqual(definitions.requiredReview.properties.paths, { $ref: '#/$defs/pathScope' });
+  assert.deepEqual(testCommand.properties.paths, definitions.requiredReview.properties.paths);
   assert.ok(clientAgent && agents);
   const { writtenBy: entries, ...review } = definitions.review.properties;
   assert.ok(writtenBy && entries);
@@ -130,6 +134,10 @@ test('configuration 10 adds only the test commands, environment names, one switc
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
+        requiredReview: {
+          ...definitions.requiredReview,
+          properties: { ...definitions.requiredReview.properties, paths: pathScope },
+        },
         stackSettings: { ...definitions.stackSettings, properties: stack },
         review: {
           ...definitions.review,
@@ -240,4 +248,20 @@ test('names of credentials and of variables that change the watching program are
   ])
     assert.equal(code(document({ environment: [name] })), 'environment_name', name);
   assert.equal(code(document({ environment: ['JAVA_HOME', 'java_home'] })), 'invalid_document');
+});
+
+test('command paths use the required review scope', () => {
+  for (const paths of ['repository', ['backend/', 'shared/'], ['Makefile']])
+    assert.equal(code(commands({ ...command, paths })), 'accepted');
+  for (const paths of [[], ['../a'], ['a', 'a'], ['b', 'a'], ['/outside'], [''], 'web/', true])
+    assert.equal(code(commands({ ...command, paths })), 'invalid_document');
+  assert.equal(
+    code(
+      JSON.stringify({
+        schemaVersion: 9,
+        evidence: { stack: { adapter: 'command', commands: [{ ...command, paths: ['web/'] }] } },
+      }),
+    ),
+    'invalid_document',
+  );
 });

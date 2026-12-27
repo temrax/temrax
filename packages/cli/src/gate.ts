@@ -53,6 +53,7 @@ import {
   repositoryHead,
   refTips,
   resolveCommit,
+  readCommandChange,
   treeOf,
   VerifyRefusal,
   type BaseConfiguration,
@@ -275,15 +276,21 @@ async function gateInput(
   const environment = knownEnvironment(host);
   let journal: string;
   let tree: string;
+  let commands;
   try {
     journal = await journalFolder(checkout, configuration.settings.git.approvalRef, verifying);
     tree = await treeOf(checkout, merge);
+    // A serialized recheck plans the current merge against its current base.
+    const { stack } = configuration.settings;
+    if (initialBase !== undefined && stack.adapter === 'command')
+      commands = (await readCommandChange(checkout, pull.base, merge, stack)).commands;
   } catch (error) {
     return stopped(error, checkout);
   }
   // The stack adapter answers for the merge commit's tree: what lands when nothing is ahead.
   const adapter = installedAdapter(host, checkout, configuration, tree, {
     profile: { environment },
+    ...(commands ? { commands } : {}),
     places: verifying,
   });
   const input: GateInput = {
@@ -335,7 +342,15 @@ export function decisionSummary(answer: Decided, main?: string) {
     (assignment) =>
       assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
   )
-    ? 'Run temrax qa for the current order before delivering.'
+    ? decision.reasons.some(
+        (reason) =>
+          (reason.code === 'record_stale' || reason.code === 'assignment_missing') &&
+          answer.judgement.required.assignments.some(
+            (assignment) => assignment.qa && assignment.role === reason.role,
+          ),
+      )
+      ? 'Merge the default branch first if the base moved. Run temrax qa for the current order before delivering.'
+      : 'Run temrax qa for the current order before delivering.'
     : undefined;
   const staleMessage =
     qaMessage === undefined &&

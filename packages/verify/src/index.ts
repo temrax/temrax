@@ -1,4 +1,16 @@
 export {
+  commandStep,
+  expectedCommandPlan,
+  commandTool,
+  commandMember,
+  commandReportFolder,
+  commandIndex,
+  readCommandChange,
+  requiresAllCommands,
+  selectCommands,
+  type CommandSelection,
+} from './command-selection.ts';
+export {
   PublishedStoreRefusal,
   VerifyRefusal,
   type PublishedStoreReason,
@@ -75,6 +87,7 @@ export {
 export {
   classifyChange,
   enforcingCovers,
+  coveredPaths,
   mixedChangeGuard,
   ruleKindOf,
   type ChangeClass,
@@ -85,6 +98,7 @@ export {
 } from './guard.ts';
 export {
   blobBytes,
+  blobContents,
   fileBlob,
   changedPaths,
   versionChange,

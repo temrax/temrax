@@ -5,13 +5,20 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { programOnPath as findProgram } from '@temrax/core/project-files';
+import type { PlanBinding } from '@temrax/schema/verify';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import {
-  changedPaths,
+  commandTool,
+  expectedCommandPlan,
+  recordDigest,
+  selectCommands,
+  treeOf,
+  readCommandChange,
   enforcingCovers,
   resolveCommit,
   treePaths,
   type BaseConfiguration,
+  type CommandSelection,
   type GitRepository,
   type ToolCommand,
 } from '@temrax/verify';
@@ -25,7 +32,6 @@ import {
   resolvePythonEnvironment,
 } from '../python-env.ts';
 import { PlanStopped, stepEnvironment, type Profile } from '../verify-plan.ts';
-import { commandTool } from './adapter.ts';
 import { below, moduleOf, RUN_FOLDER } from './patterns.ts';
 import { isWindowsScript, UNSAFE_FOR_SCRIPTS, type RunnableCommand } from './run-command.ts';
 import { commandsOf } from './settings.ts';
@@ -53,12 +59,13 @@ function wrapperScript(
   checkout: string,
   command: TestCommandConfig,
   own: readonly string[],
+  skipped: CommandSelection['skipped'],
 ): string {
   const prefix = command.cwd === undefined || command.cwd === '.' ? '' : `${command.cwd}/`;
   const names = toolNames(platform, command.tool.slice(2));
   const script = names.find((name) => own.includes(name));
   const missing = (hint: string) =>
-    new PlanStopped('tool_missing', { command: command.name, tool: command.tool, hint });
+    new PlanStopped('tool_missing', { command: command.name, tool: command.tool, hint }, skipped);
   if (script === undefined) throw missing(`Git tracks no "${prefix}${names.join('" or "')}".`);
   if (!command.wrapper!.some((covered) => enforcingCovers(covered, prefix + script)))
     throw missing(`Add "${prefix}${script}" to "wrapper" of this command.`);
@@ -91,6 +98,7 @@ const runnerProgram = () =>
   );
 
 export interface CommandProfileInput {
+  readonly confirmed?: PlanBinding;
   readonly host: Pick<Host, 'platform' | 'environment' | 'node'>;
   readonly candidate: GitRepository;
   readonly configuration: BaseConfiguration;
@@ -127,21 +135,40 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
     );
   const head = await resolveCommit(candidate, 'HEAD');
   if (head === null) throw new PlanStopped('head_unresolved');
-  const commands = commandsOf(stack);
-  checkWrappers(commands, await changedPaths(candidate, input.base, head));
+  let change = await readCommandChange(candidate, input.base, head, stack);
+  // A successful retry must resolve every tool of the exact full plan approved earlier.
+  // The approval itself, environment and coverage are still checked by admission and the gate.
+  const { confirmed } = input;
+  if (
+    confirmed &&
+    !change.recovered &&
+    confirmed.base === input.base &&
+    confirmed.head === head &&
+    stack.commands?.some((command) => Array.isArray(command.paths)) &&
+    confirmed.basePlan ===
+      recordDigest(expectedCommandPlan(input.base, input.configuration, change.changed, true)) &&
+    confirmed.tree === (await treeOf(candidate, head))
+  )
+    change = { changed: change.changed, commands: selectCommands(stack, null), recovered: true };
+  const { changed, commands } = change;
+  checkWrappers(commandsOf(stack), changed);
   const tree = await treePaths(candidate, head);
-  const tools = new Map(input.tools);
-  const pythonEnvironments = new Set<string>();
-  for (const command of commands) {
-    const { name, cwd = '.', tool, args = [], reports } = command;
+  // Tracked reports invalidate the configuration even when this change skips the producer.
+  for (const { name, cwd = '.', reports } of commandsOf(stack)) {
     const own = below(cwd, tree);
-    if (own.length === 0) throw new PlanStopped('folder_missing', { command: name, folder: cwd });
     for (const { files } of reports === 'stdout' ? [] : reports) {
       if (files.startsWith(RUN_FOLDER)) continue;
       const tracked = own.find((path) => moduleOf(files, path) !== null);
       if (tracked !== undefined)
         throw new PlanStopped('report_tracked', { command: name, files, path: tracked });
     }
+  }
+  const tools = new Map(input.tools);
+  const pythonEnvironments = new Set<string>();
+  for (const command of commands.run) {
+    const { name, cwd = '.', tool, args = [], reports } = command;
+    const own = below(cwd, tree);
+    if (own.length === 0) throw new PlanStopped('folder_missing', { command: name, folder: cwd });
     const pythonTool = isPythonCommandTool(host.platform, tool);
     let start: string;
     let file: string | null;
@@ -182,11 +209,11 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
           candidate.repository,
         );
         if (program === null)
-          throw new PlanStopped('tool_missing', {
-            command: name,
-            tool,
-            hint: cures.notOnPath(tool),
-          });
+          throw new PlanStopped(
+            'tool_missing',
+            { command: name, tool, hint: cures.notOnPath(tool) },
+            commands.skipped,
+          );
         const validated = checkedPathPython(candidate.repository, program.found, host.platform);
         start = validated.executable;
         file = program.file;
@@ -198,12 +225,14 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
         ? null
         : programOnPath(host.platform, environment['PATH'], tool, candidate.repository);
       if (!tool.startsWith('./') && program === null)
-        throw new PlanStopped('tool_missing', {
-          command: name,
-          tool,
-          hint: cures.notOnPath(tool),
-        });
-      start = program?.found ?? wrapperScript(host.platform, candidate.repository, command, own);
+        throw new PlanStopped(
+          'tool_missing',
+          { command: name, tool, hint: cures.notOnPath(tool) },
+          commands.skipped,
+        );
+      start =
+        program?.found ??
+        wrapperScript(host.platform, candidate.repository, command, own, commands.skipped);
       file = program?.file ?? null;
     }
     if (host.platform === 'win32' && isWindowsScript(start)) {
@@ -234,5 +263,6 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
     environment,
     tools,
     ...(pythonEnvironments.size > 0 ? { pythonEnvironments: [...pythonEnvironments].sort() } : {}),
+    commandChange: { change, base: input.base, head, digest: input.configuration.digest },
   };
 }

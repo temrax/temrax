@@ -50,6 +50,8 @@ import {
   localAggregateRefusal,
   localEvidenceStore,
   mandatoryGroups,
+  readApproval,
+  requiresAllCommands,
   mixedChangeGuard,
   planBinding,
   planScaffold,
@@ -121,6 +123,7 @@ import {
   boundLaunchers,
   type BoundLaunchers,
   checkedBase,
+  installedAdapter,
   countInventory,
   obligationsOf,
   planCandidate,
@@ -439,8 +442,17 @@ function scaffoldOf(
   return planScaffold({ binding, basePlan: planned.basePlan, inventory: count.inventory });
 }
 
+function requiredGroups(planned: PlannedChange, contract: ContractHead) {
+  const required = new Map<string, string>(mandatoryGroups(planned.basePlan, contract));
+  const { config, settings } = planned.configuration;
+  if (operationSettings(config).mode === 'team' && requiresAllCommands(settings.stack))
+    for (const { group } of planned.basePlan.groups)
+      if (!required.has(group)) required.set(group, 'paths');
+  return required;
+}
+
 function planView(planned: PlannedChange, contract: ContractHead) {
-  const mandatory = mandatoryGroups(planned.basePlan, contract);
+  const mandatory = requiredGroups(planned, contract);
   return {
     adapter: planned.basePlan.adapter,
     checks: planned.checks,
@@ -470,7 +482,7 @@ async function approvalOf(
   merge: PredictedMerge | null,
 ): Promise<PlanApproval> {
   const approving = request.approving!;
-  const mandatory = mandatoryGroups(planned.basePlan, request.contract);
+  const mandatory = requiredGroups(planned, request.contract);
   const groups = new Set(scaffold.groups.map((group) => group.group));
   if (approving.exclude.some((group) => !groups.has(group)))
     throw new CliRefusal('invalid_option', 'option --exclude names a group the plan does not have');
@@ -877,6 +889,22 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   return confirm(host, request, verifyOperation);
 }
 
+// Breadth is independent of the approved run. A scoped adapter cannot see
+// the other commands when the aggregate compares its plan with the whole tree.
+function aggregateAdapter(
+  host: Host,
+  planned: PlannedChange,
+  profile: Profile,
+  places: OwnedPlaces,
+) {
+  if (!planned.commands.skipped.length) return planned.adapter;
+  return installedAdapter(host, planned.candidate, planned.configuration, planned.tree, {
+    profile,
+    places,
+    ...(planned.reportRoot ? { reportRoot: planned.reportRoot } : {}),
+  });
+}
+
 /** The protected job supplies the checkout and stored plan approval. The platform
  * supplies the target and the marker supplies the start, never command-line values. */
 async function aggregateCi(
@@ -961,7 +989,7 @@ async function aggregateIn(
       if (
         !(await approvedAggregatePlan({
           repository: candidate,
-          adapter: planned.adapter,
+          adapter: aggregateAdapter(host, planned, profile, places),
           approvals,
           approval,
           plan,
@@ -1137,7 +1165,19 @@ async function profileOf(
     }
     return { configuration, ...given, pythonEnvironment: null };
   }
+  const approval =
+    request.operation === 'run' &&
+    request.approval &&
+    requiresAllCommands(configuration.settings.stack)
+      ? await readApproval(
+          { ...candidate, ref: configuration.settings.git.approvalRef },
+          request.approval,
+        )
+      : null;
   const commandResult = await commandProfile({
+    ...(approval && approval.binding.contract === recordDigest(request.contract)
+      ? { confirmed: approval.binding }
+      : {}),
     host,
     candidate,
     configuration,
@@ -1148,6 +1188,7 @@ async function profileOf(
   const profile: Profile = {
     environment: commandResult.environment,
     tools: commandResult.tools,
+    ...(commandResult.commandChange ? { commandChange: commandResult.commandChange } : {}),
   };
   return {
     configuration,
@@ -1333,6 +1374,7 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
+          ...(error.skippedCommands.length ? { skippedCommands: error.skippedCommands } : {}),
           detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );
@@ -1353,6 +1395,8 @@ async function operateIn(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    const skipped = planned.commands.skipped;
+    const omissions = skipped.length ? { skippedCommands: skipped } : {};
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
       layout = await layoutOf(planned);
@@ -1371,7 +1415,10 @@ async function operateIn(
         ),
       );
       if (digest) {
-        if (pythonEnvironment) host.write(JSON.stringify({ pythonEnvironment }));
+        if (pythonEnvironment || skipped.length)
+          host.write(
+            JSON.stringify({ ...(pythonEnvironment ? { pythonEnvironment } : {}), ...omissions }),
+          );
         onOriginal(digest, await greenCaseCounts(places.evidence, digest));
         return EXIT.passed;
       }
@@ -1422,6 +1469,7 @@ async function operateIn(
             inventory: cases,
             scaffold: recordDigest(scaffold),
             ...(pythonEnvironment ? { pythonEnvironment } : {}),
+            ...omissions,
           }),
         );
         return EXIT.passed;
@@ -1516,7 +1564,7 @@ async function operateIn(
     };
     using commands = watchCommands(
       planned.reportRoot!,
-      commandsOf(planned.configuration.settings.stack),
+      planned.commands.run,
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
@@ -1539,7 +1587,13 @@ async function operateIn(
     const end =
       window === null
         ? null
-        : await finishWindow(planned, places, journal!, window, verification.green);
+        : await finishWindow(
+            { ...planned, adapter: aggregateAdapter(host, planned, profile, places) },
+            places,
+            journal!,
+            window,
+            verification.green,
+          );
     const file = writeResultFile(places, verification);
     const refresh =
       window &&
@@ -1565,6 +1619,7 @@ async function operateIn(
         plan: view,
         ...runView(verification, planned, dirty),
         ...(await causeView(verification, planned, places, bound.report, commands, dirty)),
+        ...omissions,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(pythonEnvironment ? { pythonEnvironment } : {}),

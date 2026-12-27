@@ -1674,6 +1674,11 @@ export async function init(
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
     ...presetNotes,
+    ...(commands.length > 1
+      ? [
+          'To limit a test command to changes in its folders, add "paths" to it in temrax.config.json, including shared folders.',
+        ]
+      : []),
     ...(stack === COMMAND_STACK
       ? notCovered.map(
           ({ technology, folder }) =>
