@@ -365,6 +365,7 @@ export interface ConfigLayerV10 extends Omit<
   'schemaVersion' | 'observation' | 'review'
 > {
   readonly schemaVersion: 10;
+  readonly teamCheck?: 'workflow-pr' | 'workflow-queue';
   readonly observation?: ObservationConfigV10;
   readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
   readonly agents?: readonly ClientAgent[];
@@ -450,6 +451,8 @@ export type ConfigRefusalCode =
   | 'invalid_reference'
   | 'environment_name'
   | 'agent_routed'
+  | 'team_check_unknown'
+  | 'team_check_mode_conflict'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

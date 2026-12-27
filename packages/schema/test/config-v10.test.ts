@@ -96,7 +96,7 @@ test('only configuration 10 allows up to 50 review rounds', () => {
   for (const rounds of [11, 20]) assert.equal(code(text(9, rounds)), 'invalid_document');
 });
 
-test('configuration 10 adds only the test commands, environment names, one switch, agents of a client, reviewers for an author and up to 50 review rounds', () => {
+test('configuration 10 adds only the test commands, environment names, two switches, agents of a client, reviewers for an author and up to 50 review rounds', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -113,7 +113,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
     writtenBy,
     ...definitions
   } = structuredClone(v10.$defs);
-  const { agents, ...properties } = v10.properties;
+  const { agents, teamCheck, ...properties } = v10.properties;
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
@@ -126,6 +126,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
   assert.equal(review.rounds.maximum, 50);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
+  assert.deepEqual(teamCheck, { enum: ['workflow-pr', 'workflow-queue'] });
   assert.deepEqual(
     {
       ...v10,
@@ -151,6 +152,8 @@ test('configuration 10 adds only the test commands, environment names, one switc
 
 test('a version 10 document names commands, reports and variables; version 9 refuses them', () => {
   for (const text of [
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-pr' }),
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-queue' }),
     commands(command),
     commands(wrapped, command),
     commands({ ...command, args: undefined, reports: 'stdout' }),

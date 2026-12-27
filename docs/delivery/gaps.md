@@ -30,9 +30,11 @@ A computed path or an unrecognized alias can leave even a protected dependency o
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases and the file with what the
-  command printed. It does not show the text itself, and Temrax never deletes that file.
+  requires that check. The separate `teamCheck` workflow can run project commands with
+  `operation.mode` set to `single-user`.
+- **Output of a red test command.** Local delivery names the failed cases and the file with what the
+  command printed (it does not show the text itself, and Temrax never deletes that file). The
+  runner's step summary includes the end of the output.
 - **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
   Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
   and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)

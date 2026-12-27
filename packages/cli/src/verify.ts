@@ -237,6 +237,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  readonly teamCommit?: string;
+  readonly allowedEnvironment?: readonly string[];
   /** The places of a caller that owns the checkout already. */
   readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
@@ -1178,6 +1180,7 @@ async function profileOf(
     ...(approval && approval.binding.contract === recordDigest(request.contract)
       ? { confirmed: approval.binding }
       : {}),
+    ...(request.allowedEnvironment && { allowedEnvironment: request.allowedEnvironment }),
     host,
     candidate,
     configuration,
@@ -1210,6 +1213,8 @@ export async function verifyMerge(
   python?: string,
   onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
   onLine?: (line: string) => void,
+  teamCommit?: string,
+  allowedEnvironment?: readonly string[],
 ): Promise<Verification | null> {
   const options = parseOptions(
     [
@@ -1227,7 +1232,13 @@ export async function verifyMerge(
   let answer: Verification | null = null;
   await verifyOperation(
     { ...host, write: (line) => onLine?.(line) },
-    { ...request, contract, fullSelection: true },
+    {
+      ...request,
+      contract,
+      fullSelection: true,
+      ...(teamCommit ? { teamCommit } : {}),
+      ...(allowedEnvironment && { allowedEnvironment }),
+    },
     null,
     (verification) => {
       answer = verification;
@@ -1320,6 +1331,7 @@ async function operateIn(
     ({ profile, profileDigest, pythonEnvironment } = own);
     planned = await planCandidate({
       configuration: own.configuration,
+      ...(request.teamCommit ? { teamCommit: request.teamCommit } : {}),
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
       reportRoot: reports.open(places.reports),
       host,
@@ -1348,6 +1360,9 @@ async function operateIn(
             stage: 'admission',
             reason: guard.reason,
             admission: guard,
+            ...(planned.commands.skipped.length
+              ? { skippedCommands: planned.commands.skipped }
+              : {}),
           }),
         );
         return EXIT.domainBlocked;

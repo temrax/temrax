@@ -1,5 +1,6 @@
 // What a user has to know about the test commands of a run, beside its verdict
 // (`docs/design/test-commands.md`, "Green, red and blocked" and "The output of a command").
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   closeSync,
   fstatSync,
@@ -30,6 +31,12 @@ const WAIT_MS = 10_000;
 /** The end of a longer output is kept: a build names the cause of its failure there. */
 const KEPT_BYTES = 1024 * 1024;
 
+// A workflow consumes the same judgement and bounded output before its private state goes away.
+export const teamDiagnostics = new AsyncLocalStorage<{
+  counts: Map<string, { passed: number; skipped: number }>;
+  log(name: string, bytes: Buffer): void;
+}>();
+
 export interface CommandAnswer {
   readonly name: string;
   readonly exit: number | null;
@@ -57,19 +64,22 @@ function indexOf(root: string, name: string): ReportIndex | null {
 }
 
 /** The end of a file in the private report folder, reached without a link, and the whole size. */
-function endOf(root: string, path: string): { readonly end: Buffer; readonly size: number } {
-  const none = { end: Buffer.alloc(0), size: 0 };
+function endOf(
+  root: string,
+  path: string,
+  limit: number,
+): { readonly end: Buffer; readonly size: number } | null {
   const file = join(root, ...path.split('/'));
   let descriptor: number;
   try {
-    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return none;
+    if (!lstatSync(file).isFile() || realpathSync.native(file) !== file) return null;
     descriptor = openSync(file, 'r');
   } catch {
-    return none;
+    return null;
   }
   try {
     const { size } = fstatSync(descriptor);
-    const start = Math.max(0, size - KEPT_BYTES);
+    const start = Math.max(0, size - limit);
     const bytes = Buffer.alloc(size - start);
     return { end: bytes.subarray(0, readSync(descriptor, bytes, 0, bytes.length, start)), size };
   } finally {
@@ -84,25 +94,37 @@ function keep(folder: string, name: string, bytes: Uint8Array): string {
   return file;
 }
 
-/** Keeps what the command printed and names the file. The verdict never depends on it. */
+/** Undefined means no capture. The team log consumes the bytes without creating a file. */
 function keepOutput(
   root: string,
   name: string,
   index: ReportIndex | null,
   folder: string,
-): string | undefined {
+): { output?: string } | undefined {
   try {
     // Standard output that is the report itself lies beside the rest. An interrupted run has no
     // index that says so.
+    const team = teamDiagnostics.getStore();
+    // Keep one preceding byte so the workflow can recognise a whole line at the cut.
+    const limit = team ? KEPT_BYTES + 1 : KEPT_BYTES;
     const streams = [
-      ...(index === null || index.expected === 'stdout' ? [endOf(root, copyPath(name, 0))] : []),
-      endOf(root, outputPath(name)),
-    ];
-    const printed = Buffer.concat(streams.map(({ end }) => end)).subarray(-KEPT_BYTES);
-    if (printed.length === 0) return undefined;
+      ...(index === null || index.expected === 'stdout'
+        ? [endOf(root, copyPath(name, 0), limit)]
+        : []),
+      endOf(root, outputPath(name), limit),
+    ].filter((stream) => stream !== null);
+    const printed = Buffer.concat(streams.map(({ end }) => end)).subarray(-limit);
+    // The runner opens its log before launch. A silent timeout still has a capture.
+    if (printed.length === 0) return team && streams.length ? {} : undefined;
+    if (team) {
+      team.log(name, printed);
+      return {};
+    }
     const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
     const notice = left > 0 ? `[${left} earlier bytes are left out]\n` : '';
-    return keep(folder, `output-${name}.log`, Buffer.concat([Buffer.from(notice), printed]));
+    return {
+      output: keep(folder, `output-${name}.log`, Buffer.concat([Buffer.from(notice), printed])),
+    };
   } catch {
     return undefined;
   }
@@ -222,12 +244,23 @@ export function watchCommands(
         // A command that did not run has nothing to say.
         if (reader === null || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
-        const { failed, flaky, problems } =
+        const judged =
           index === null
-            ? { failed: [], flaky: [], problems: ['The command did not finish.'] }
+            ? {
+                passed: 0,
+                skipped: 0,
+                failed: [] as readonly string[],
+                flaky: [] as readonly string[],
+                problems: ['The command did not finish.'],
+              }
             : judgeReports(index, reader, read);
+        const { failed, flaky, problems } = judged;
+        if (index !== null)
+          teamDiagnostics
+            .getStore()
+            ?.counts.set(name, { passed: judged.passed, skipped: judged.skipped });
         const reports =
-          index === null || failed.length === 0
+          teamDiagnostics.getStore() || index === null || failed.length === 0
             ? []
             : keepReports(name, index, reader, read, folder);
         return [
@@ -241,7 +274,7 @@ export function watchCommands(
               name: entry.name,
               pid: entry.pid,
             })),
-            ...(output === undefined ? {} : { output }),
+            ...output,
             ...(reports.length === 0 ? {} : { reports }),
           },
         ];

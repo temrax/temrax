@@ -80,12 +80,16 @@ function wrapperScript(
   return `./${script}`;
 }
 
-/** A change to a wrapper script comes alone, so every other change runs the base's own command. */
-function checkWrappers(commands: readonly TestCommandConfig[], changed: readonly string[]) {
+/** Only the base can define which files count as a standalone wrapper change. */
+export function checkWrappers(
+  commands: readonly TestCommandConfig[],
+  changed: readonly string[],
+  source: 'base' | 'proposed',
+) {
   const covered = commands.flatMap((command) => command.wrapper ?? []);
   const isWrapper = (path: string) => covered.some((prefix) => enforcingCovers(prefix, path));
   const wrapper = changed.filter(isWrapper);
-  if (wrapper.length === 0 || wrapper.length === changed.length) return;
+  if (wrapper.length === 0 || (source === 'base' && wrapper.length === changed.length)) return;
   throw new PlanStopped('wrapper_changed', {
     wrapper,
     hint: 'Deliver the other changes first. Then deliver the wrapper files alone in their own pull request.',
@@ -99,6 +103,8 @@ const runnerProgram = () =>
 
 export interface CommandProfileInput {
   readonly confirmed?: PlanBinding;
+  /** Proposed rules can only request extra names already authorized by the base. */
+  readonly allowedEnvironment?: readonly string[];
   readonly host: Pick<Host, 'platform' | 'environment' | 'node'>;
   readonly candidate: GitRepository;
   readonly configuration: BaseConfiguration;
@@ -127,7 +133,16 @@ function isPythonCommandTool(platform: NodeJS.Platform, tool: string): 'python' 
 export async function commandProfile(input: CommandProfileInput): Promise<CommandProfileResult> {
   const { host, candidate } = input;
   const { stack } = input.configuration.settings;
-  const environment = stepEnvironment(host.platform, host.environment, stack.environment);
+  const allowed = input.allowedEnvironment;
+  const added =
+    allowed === undefined
+      ? stack.environment
+      : stack.environment?.filter((name) =>
+          allowed.some((key) =>
+            host.platform === 'win32' ? key.toLowerCase() === name.toLowerCase() : key === name,
+          ),
+        );
+  const environment = stepEnvironment(host.platform, host.environment, added);
   if (environment === null)
     throw new CliRefusal(
       'environment_ambiguous',
@@ -151,7 +166,7 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
   )
     change = { changed: change.changed, commands: selectCommands(stack, null), recovered: true };
   const { changed, commands } = change;
-  checkWrappers(commandsOf(stack), changed);
+  checkWrappers(commandsOf(stack), changed, 'base');
   const tree = await treePaths(candidate, head);
   // Tracked reports invalidate the configuration even when this change skips the producer.
   for (const { name, cwd = '.', reports } of commandsOf(stack)) {
