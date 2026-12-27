@@ -83,16 +83,20 @@ test('only configuration 10 writes down agents of a client, each once and with a
   assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
 });
 
-test('only configuration 10 allows up to 20 review rounds', () => {
+test('only configuration 10 allows up to 50 review rounds', () => {
   const text = (schemaVersion: number, rounds: unknown) =>
     JSON.stringify({ schemaVersion, review: { rounds } });
   for (const rounds of [1, 10, 11, 12, 20]) assert.equal(code(text(10, rounds)), 'accepted');
-  for (const rounds of [0, 21, 1.5, '12']) assert.equal(code(text(10, rounds)), 'invalid_document');
+  for (let rounds = 21; rounds <= 50; rounds++) {
+    assert.deepEqual(parseConfig(text(10, rounds)), { schemaVersion: 10, review: { rounds } });
+  }
+  for (const rounds of [-1, 0, 51, 1.5, '12'])
+    assert.equal(code(text(10, rounds)), 'invalid_document');
   assert.equal(code(text(9, 10)), 'accepted');
   for (const rounds of [11, 20]) assert.equal(code(text(9, rounds)), 'invalid_document');
 });
 
-test('configuration 10 adds only the test commands, environment names, one switch, agents of a client, reviewers for an author and up to 20 review rounds', () => {
+test('configuration 10 adds only the test commands, environment names, one switch, agents of a client, reviewers for an author and up to 50 review rounds', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -115,7 +119,7 @@ test('configuration 10 adds only the test commands, environment names, one switc
   assert.ok(clientAgent && agents);
   const { writtenBy: entries, ...review } = definitions.review.properties;
   assert.ok(writtenBy && entries);
-  assert.equal(review.rounds.maximum, 20);
+  assert.equal(review.rounds.maximum, 50);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
   assert.deepEqual(
