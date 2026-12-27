@@ -184,6 +184,11 @@ test('an answer the check cannot read is settings_unreadable, and nothing else i
   assert.deepEqual(await unreadable({ [PATHS.repository]: ok({ id: 'x' }) }), [
     { code: 'settings_unreadable', read: 'repository' },
   ]);
+  // Without the name of the default branch no rules are asked for.
+  const nameless = { ...repositoryAnswer(), default_branch: undefined };
+  assert.deepEqual(await unreadable({ [PATHS.repository]: ok(nameless) }), [
+    { code: 'settings_unreadable', read: 'repository' },
+  ]);
   assert.deepEqual(await unreadable({ [PATHS.rules]: failed() }), [
     { code: 'settings_unreadable', read: 'rules' },
   ]);
