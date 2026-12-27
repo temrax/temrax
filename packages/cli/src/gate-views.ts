@@ -41,8 +41,9 @@ export function pairViews(
   repository: GitRepository,
   current?: { readonly view: ReviewView; readonly deadline: number },
 ): GateInput['viewOf'] {
-  return recordViews(async ({ base, head }, security, config) => {
+  return recordViews(async ({ base, head, authored }, security, config) => {
     if (
+      !authored &&
       current !== undefined &&
       current.view.base === base &&
       current.view.candidate === head &&
@@ -52,7 +53,13 @@ export function pairViews(
     const read = await readView(
       host,
       places,
-      { repository: repository.repository, base, candidate: head, git: repository.git },
+      {
+        repository: repository.repository,
+        base,
+        candidate: head,
+        git: repository.git,
+        authored: authored ?? null,
+      },
       security,
       current?.deadline ?? Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
     );
