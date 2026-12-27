@@ -956,6 +956,85 @@ test('concurrent starts install one shared value and a persistent lock permits a
   assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
 });
 
+test('concurrent installation finishing between any two readPair Git calls still verifies cleanly without masking real failures', (t) => {
+  // Windows 1, 2 (between target and main), and 3: concurrent installer writes shared core.hooksPath
+  // after call 2 (target rev-parse), 3 (target config), or 4 (main rev-parse).
+  for (const afterCall of [2, 3, 4]) {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const hooks = slashed(path.join(sandbox.repository, '.githooks'));
+    const count = path.join(sandbox.root, `count-${afterCall}`);
+    writeFileSync(count, '0');
+    observeGit(
+      sandbox,
+      `const n=Number(fs.readFileSync(${JSON.stringify(count)},'utf8'))+1;` +
+        `fs.writeFileSync(${JSON.stringify(count)},String(n));` +
+        `const res=after();` +
+        `if(n===${afterCall}){run(bin,['config','--local','--replace-all','core.hooksPath',${JSON.stringify(hooks)}],{...options,cwd:${JSON.stringify(sandbox.repository)}});}` +
+        `return res;`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 0, `afterCall=${afterCall}: ${result.stderr}`);
+    assert.equal(
+      sandbox.git(['config', '--get-all', 'core.hooksPath']).stdout.trim().split('\n').length,
+      1,
+    );
+    assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+  }
+
+  // Worktree-level override repaired concurrently between target rev-parse and target config.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const hooks = slashed(path.join(sandbox.repository, '.githooks'));
+    const other = path.join(sandbox.root, 'stale-wt-hooks');
+    mkdirSync(other);
+    sandbox.git(['config', '--local', 'core.hooksPath', hooks]);
+    sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+    sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(other)], { cwd: worktree });
+    const count = path.join(sandbox.root, 'count-wt');
+    writeFileSync(count, '0');
+    observeGit(
+      sandbox,
+      `const n=Number(fs.readFileSync(${JSON.stringify(count)},'utf8'))+1;` +
+        `fs.writeFileSync(${JSON.stringify(count)},String(n));` +
+        `const res=after();` +
+        `if(n===2){run(bin,['config','--worktree','--replace-all','core.hooksPath',${JSON.stringify(hooks)}],{...options,cwd:${JSON.stringify(worktree)}});}` +
+        `return res;`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+  }
+
+  // Refusal counterparts: --check never rereads away a torn/missing view, and a global override
+  // still fails even when local core.hooksPath matches main's .githooks.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const hooks = slashed(path.join(sandbox.repository, '.githooks'));
+    const count = path.join(sandbox.root, 'count-check');
+    writeFileSync(count, '0');
+    observeGit(
+      sandbox,
+      `const n=Number(fs.readFileSync(${JSON.stringify(count)},'utf8'))+1;` +
+        `fs.writeFileSync(${JSON.stringify(count)},String(n));` +
+        `const res=after();` +
+        `if(n===3){run(bin,['config','--local','--replace-all','core.hooksPath',${JSON.stringify(hooks)}],{...options,cwd:${JSON.stringify(sandbox.repository)}});}` +
+        `return res;`,
+    );
+    const checked = bootstrap(sandbox, worktree, '--check', '--worktree', worktree);
+    assert.equal(checked.status, 1);
+    assert.match(checked.stderr, /shared core\.hooksPath missing/);
+  }
+  {
+    const { sandbox, worktree } = configured(t);
+    const foreign = path.join(sandbox.root, 'global-hooks');
+    mkdirSync(foreign);
+    sandbox.git(['config', '--global', 'core.hooksPath', slashed(foreign)]);
+    const overridden = bootstrap(sandbox, worktree);
+    assert.equal(overridden.status, 1);
+    assert.match(overridden.stderr, /global core\.hooksPath differs/);
+  }
+});
+
 test('a missing executable, a vanished working directory and a timeout give different causes', (t) => {
   const { sandbox, worktree } = configured(t);
   const noGit = spawnSync(process.execPath, [BOOTSTRAP], {
