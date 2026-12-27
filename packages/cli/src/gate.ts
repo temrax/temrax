@@ -394,7 +394,7 @@ export function decisionSummary(answer: Decided, main?: string) {
  * pull request at the checked head in a way the rules allow, and the one that collects what landed.
  * `folder` is the project when the caller need not be in it.
  */
-function handOver(
+export function handOver(
   repository: string,
   { pull, target, methods: [method], asks, shape }: HandOver,
   folder: string | null,
@@ -418,7 +418,7 @@ function handOver(
   };
 }
 
-function mergeSummary(run: MergeRun) {
+export function mergeSummary(run: MergeRun) {
   if (run.outcome === 'merged' || run.outcome === 'enqueued' || run.outcome === 'verified')
     return { outcome: run.merge.outcome, state: run.merge.pull.state };
   if (run.outcome === 'merge_refused') return { refused: run.reason };

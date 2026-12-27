@@ -13,6 +13,7 @@ import { EXIT } from '../src/outcome.ts';
 import { skillFiles } from '../src/skills.ts';
 import { accountHome } from './support/account-home.ts';
 import { noRead, pullRule, settings as mergeSettings } from './support/deliver-protected.ts';
+import { realDelivery, ruleInMemory } from './support/protected-rows.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { typedIn } from './support/typed-in.ts';
@@ -41,7 +42,7 @@ test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-comm
   });
 
   // Row 12: exact 0, 1, 5 (no "and 0 more"), 6 ("and 1 more"), 8 ("and 3 more"), and classic+ruleset overlap deduplication.
-  for (const [rules, expected, forbidden] of [
+  const checkCases = [
     [ruleset(checkRule()), 'passed checks', /and \d+ more/u],
     [ruleset(checkRule('ci')), 'the passed check "ci"', /and \d+ more/u],
     [
@@ -70,11 +71,13 @@ test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-comm
       'the passed checks "dup", "ruleset-only", "classic-only"',
       /and \d+ more/u,
     ],
-  ] as const) {
+  ] as const;
+  for (const [index, [rules, expected, forbidden]] of checkCases.entries()) {
     at.remote.rules = rules;
     at.remote.merges = mergeSettings(true, true, true);
-    assert.equal(await deliverProject(at.hostFor([at.row]), at.target), EXIT.passed);
-    const { hint, next, outcome } = at.world.last();
+    const line = index === 0 ? await realDelivery(at) : await ruleInMemory(t, at);
+    assert.equal(line.exit, EXIT.passed);
+    const { hint, next, outcome } = line;
     assert.equal(outcome, 'verified');
     assert.ok(hint.includes(`They ask at least for: ${expected}.`), hint);
     assert.doesNotMatch(hint, forbidden);
@@ -89,8 +92,8 @@ test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-comm
   // Row 12 & Row 13: 1-commit branch with all three merge settings disabled -> "this branch has 1 commit" & next.merge: null.
   at.remote.rules = branchRules();
   at.remote.merges = mergeSettings(false, false, false);
-  assert.equal(await deliverProject(at.hostFor([at.row]), at.target), EXIT.passed);
-  const allOff = at.world.last();
+  const allOff = await realDelivery(at);
+  assert.equal(allOff.exit, EXIT.passed);
   assert.equal(allOff.outcome, 'verified');
   assert.equal(allOff.next.merge, null);
   assert.match(allOff.hint, /and this branch has 1 commit\./u);
@@ -105,8 +108,9 @@ test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-comm
   ] as const) {
     at.remote.rules = rules;
     at.remote.merges = merges;
-    assert.equal(await deliverProject(at.hostFor([at.row]), at.target), EXIT.passed);
-    const line = at.world.last();
+    const line = await ruleInMemory(t, at);
+    assert.equal(line.exit, EXIT.passed);
+    assert.ok(line.next && line.hint);
     assert.equal(line.outcome, 'verified');
     assert.equal(line.next.merge, null);
     assert.match(line.hint, /They leave no way to merge that Temrax can name/u);
