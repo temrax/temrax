@@ -234,6 +234,21 @@ const previousDefine = define
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
+const previousShipCurrentBeforeImage = ship.replace(
+  '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
+  '',
+);
+
+const previousShipCurrentWithoutMainFlag = previousShipCurrentBeforeImage.replace(
+  '--main refs/remotes/origin/<default branch> ',
+  '',
+);
+
+const previousShipCurrentOnMain = previousShipCurrentBeforeImage.replace(
+  'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+  'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
+);
+
 const previousShip110 = ship
   .replace('On GitHub, `temrax deliver` evaluates', '`temrax deliver` evaluates')
   .replace(
@@ -291,6 +306,9 @@ const commands = [
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
     [
+      previousShipCurrentBeforeImage,
+      previousShipCurrentWithoutMainFlag,
+      previousShipCurrentOnMain,
       previousShip110,
       previousShipBeforeImage,
       previousShipWithoutMainFlag,
