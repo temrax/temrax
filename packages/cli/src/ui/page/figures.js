@@ -75,7 +75,15 @@ function setupsIn({ work }, role) {
 }
 
 /** The roles in the order of the work. Any other role of the project follows by its name. */
-const ROLE_ORDER = ['architect', 'implementer', 'advisor', 'helper', 'qa', 'review'];
+const ROLE_ORDER = [
+  'architect',
+  'implementer',
+  'advisor',
+  'helper',
+  'qa',
+  'review',
+  'image-checker',
+];
 const rankOf = (role) => (ROLE_ORDER.includes(role) ? ROLE_ORDER.indexOf(role) : ROLE_ORDER.length);
 /** A role of the project that is none of these goes by its configured name. */
 const roleOf = ({ role, name }) => (role === 'other' ? (name ?? role) : role);
@@ -99,6 +107,23 @@ function idleLine(item, { work, absence, demanded, notYet, implementer }) {
     entry.role === role && entry.name === null && (role !== 'implementer' || client === 'router');
   if (work.some(keyless)) return line('unrecorded', 'keyless');
   return absence[role] === 'unused' ? line('unused', null) : line('unrecorded', absence[role]);
+}
+/** Somebody merged it on GitHub by hand, and no session is known that wrote it. */
+const mergedByHand = ({ headless, implementer, evidence }) =>
+  headless && implementer === null && evidence.gate.length === 0;
+/**
+ * What brings the heads for an outcome: its own one, and those of the latest others like it, 20 in all.
+ * Git refuses the whole call for a name that is not there, as when a title ends with the number of an
+ * issue. A pattern that finds nothing is no error. The quotes keep every shell from reading it.
+ */
+function fetchHeads(outcome, outcomes) {
+  const others = outcomes
+    .filter((item) => mergedByHand(item) && item.pullRequest !== outcome.pullRequest)
+    .toSorted((a, b) => Date.parse(b.landedAt) - Date.parse(a.landedAt))
+    .slice(0, 19);
+  const numbers = [outcome, ...others].map((item) => item.pullRequest).toSorted((a, b) => b - a);
+  const heads = numbers.map((number) => `refs/pull/${number}/head*`);
+  return `git fetch origin ${heads.map((head) => `"${head}:${head}"`).join(' ')}`;
 }
 /**
  * One outcome's lines: first what worked, each setup of each role with the largest cost of a role
@@ -136,15 +161,15 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
   return {
     outcomes: model.outcomes.filter(
       (item) =>
-        recent(item.landedAt ?? item.lastUsageAt) &&
+        recent(item.landedAt ?? item.refusedAt ?? item.lastUsageAt) &&
         (result === '' || item.state === result) &&
         roleHas(item, 'implementer', implementer) &&
         roleHas(item, 'review', reviewer) &&
         (item.id.toLowerCase().includes(words) || String(item.pullRequest).includes(words)),
     ),
-    // It has a day, but no result, no setup of an outcome and no number.
+    // Unassigned work has no result, setup of an outcome or number.
     unbound: [result, implementer, reviewer, words].every((value) => value === '')
-      ? model.unbound.filter((item) => recent(item.day === null ? null : `${item.day}T23:59:59Z`))
+      ? model.unbound.filter((item) => recent(item.at))
       : [],
   };
 }
@@ -250,17 +275,24 @@ function summaryOf(outcomes) {
   };
 }
 
+function unboundTotal(entries) {
+  const total = totalOf(costs(entries));
+  return { ...total, sure: Object.keys(total.gaps).length === 0 };
+}
+
 function figuresOf({ outcomes, unbound }) {
   const everything = [...outcomes, ...unbound];
   const count = (state) => outcomes.filter((item) => measurementOf(item) === state).length;
   const measured = outcomes.filter(isMeasured);
-  const sure = measured.length === outcomes.length;
+  const outside = unboundTotal(unbound);
+  const sure = outside.sure && measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
+    refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
-    recorded: totalOf(costs(everything)),
+    recorded: { ...totalOf(costs(everything)), sure },
     lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },
-    unbound: totalOf(costs(unbound)),
+    unbound: outside,
     partial: count('partial'),
     unknown: count('unknown'),
     /** The same figures over those outcomes only in whose cost nothing is unknown. */

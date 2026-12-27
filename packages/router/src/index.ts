@@ -1,5 +1,7 @@
 export { billingRoute, decide, firstBilling, SWITCHABLE } from './billing.ts';
 export type { Action, DecisionInput } from './billing.ts';
+export { checkConnection } from './connection.ts';
+export type { Connection, ConnectionProvider } from './connection.ts';
 export {
   CREDENTIAL_NAME,
   credentialName,
@@ -122,43 +124,84 @@ export { workGitExecutable } from './work/tree.ts';
 export type { WorkStatus } from './work/files.ts';
 export { runCodexWork, runWork } from './work/route.ts';
 export type { WorkCommand } from './work/route.ts';
-export { viewUnits } from './view/units.ts';
+export { isLinkEntry, viewUnits } from './view/units.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';
 export {
   FIXED_EXCLUSIONS,
+  hiddenPathLabel,
   MAX_BLOB_BYTES,
   MAX_LINE_BYTES,
   releaseRules,
 } from './view/release-rules.ts';
-export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release-rules.ts';
+export type {
+  ReleaseRules,
+  SecurityRules,
+  TreeMetadataEntry,
+  WithheldReason,
+} from './view/release-rules.ts';
+export {
+  buildPathIndex,
+  directImportTargets,
+  parseGoModules,
+  type DirectImportContext,
+  type GoModuleRoot,
+  type PathIndex,
+} from './view/imports.ts';
+export {
+  buildFillOrder,
+  discoverModulesAndConfigs,
+  findNamedDocuments,
+  rankByNearness,
+} from './view/filling.ts';
 export {
   buildView,
   changedItems,
+  emptyView,
   isIntactView,
+  listingDigestOf,
+  MAX_ENTRIES,
+  MAX_RELEASED_BYTES,
   VIEW_FORMAT,
   viewItems,
   ViewRefusal,
   rulesDigest,
 } from './view/view.ts';
-export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
-export { bindRequest, carriesRawDiff } from './view/request.ts';
+export type {
+  Change,
+  Omission,
+  ReleasedFile,
+  ReviewView,
+  Side,
+  StreamedViewSource,
+  ViewInput,
+} from './view/view.ts';
+export { bindRequest, carriesRawDiff, requestObjection } from './view/request.ts';
+export { imagePrompt, readImageAnswer, type ImageDecision } from './view/image-answer.ts';
+export {
+  MAX_PICTURE_BYTES,
+  checkPictureCount,
+  bindPictures,
+  type Picture,
+} from './view/pictures.ts';
 export type {
   Attachment,
   BoundOmission,
   BoundRequest,
   RequestInput,
+  RequestObjection,
   ViewBinding,
 } from './view/request.ts';
 export {
   changesText,
+  listingText,
   MAX_ANSWER_BYTES,
   READ_FUNCTION_NAMES,
   readFunctions,
 } from './view/read-functions.ts';
 export { claudeRules, ProfileRefusal, READ_TOOLS, readProfiles } from './view/read-profile.ts';
 export type { ReadProfiles, ReadTool } from './view/read-profile.ts';
-export { CHANGES_FILE, CheckoutRefusal, openCheckout } from './view/checkout.ts';
+export { CHANGES_FILE, CheckoutRefusal, LISTING_FILE, openCheckout } from './view/checkout.ts';
 export type { Checkout } from './view/checkout.ts';
 export { runJob } from './job.ts';
 export type { JobAttempt, JobContext, JobRequest, JobResult } from './job.ts';
@@ -178,5 +221,11 @@ export {
 export type { Binding, DispatchedInput, ResultHead, WorkResultInput } from './result.ts';
 export { parseWorkResult, WorkResultRefusal } from '@temrax/schema/work-result';
 export type { WorkAttempt, WorkResult } from '@temrax/schema/work-result';
-export { countFindings, findingLines, parseReportState, parseVerdict } from './verdict.ts';
+export {
+  countFindings,
+  findingLines,
+  parseReportState,
+  parseVerdict,
+  STATE_FORMAT,
+} from './verdict.ts';
 export type { FindingCounts, FindingLine, Severity, Verdict, VerdictReading } from './verdict.ts';

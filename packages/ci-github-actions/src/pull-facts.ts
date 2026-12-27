@@ -218,7 +218,7 @@ export async function readPullRunTimes(
   )
     throw new CiRefusal('invalid_request');
   const during = subject.event === 'pull_request' ? subject.during : undefined;
-  const api = repositoryApi(repository, runner, target.host);
+  const api = repositoryApi(repository, runner, target.host ?? 'github.com');
   const document = await api.get(
     `/actions/runs?event=${event}&head_sha=${head}&per_page=${pageSize}`,
   );

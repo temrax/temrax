@@ -130,6 +130,7 @@ test('GitHub uses a queue if present and blocks a team delivery without one', as
   assert.equal(await world.run(line, host), EXIT.domainBlocked, JSON.stringify(world.last()));
   assert.equal(world.last().outcome, 'blocked');
   assert.equal(world.last().merge.refused, 'queue_required');
+  assert.match(world.last().hint, /^This landing needs the merge queue .* Team mode always does/u);
   assert.equal(world.last().judgements, 0);
   assert.equal(github.enqueues().length, 0);
   assert.equal(github.advances().length, 0);

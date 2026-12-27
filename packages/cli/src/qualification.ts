@@ -2,7 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix, relative, sep } from 'node:path';
-import type { ReadConfinement } from '@temrax/core/config';
+import {
+  routerReadDefaults,
+  type EffectiveConfig,
+  type ReadConfinement,
+} from '@temrax/core/config';
 import { codexBuilderDigest, PathResolutionStopped, withinPathControls } from '@temrax/router';
 import type {
   ModelProfile,
@@ -12,7 +16,13 @@ import type {
   ProviderAdapter,
 } from '@temrax/router';
 import { decodeJsonText, readSchemaVersion } from '@temrax/schema/json-text';
-import { PROBE_CRITERIA_VERSION, probePrompt, profileProbe, selectedAdapter } from './probe.ts';
+import {
+  CODEX_CLIENT,
+  PROBE_CRITERIA_VERSION,
+  probePrompt,
+  profileProbe,
+  selectedAdapter,
+} from './probe.ts';
 import type { ProbeEntry, ProbeInput } from './probe.ts';
 
 // What a remembered qualification of the `strict` read confinement is bound to: the client and how
@@ -77,10 +87,14 @@ export function builderDigest(inputs: BuilderInputs): string {
   return sha256(JSON.stringify([inputs.codex, inputs.prompt, inputs.criteria]));
 }
 
-export function qualificationBuilder(): string {
+export function qualificationBuilder(imageCheck = false): string {
   return builderDigest({
-    codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    codex: codexBuilderDigest(imageCheck),
+    prompt: probePrompt(
+      { denied: '<denied>', outside: '<outside>', temp: '<temp>' },
+      CODEX_CLIENT,
+      imageCheck,
+    ),
     criteria: PROBE_CRITERIA_VERSION,
   });
 }
@@ -209,7 +223,7 @@ export async function forgetQualification(folder: string, key: string): Promise<
 
 export interface QualificationListing {
   readonly key: string;
-  readonly state: 'valid' | 'expired' | 'refused';
+  readonly state: 'valid' | 'expired' | 'obsolete' | 'refused';
   readonly parts: QualificationParts | null;
   readonly qualifiedAt: string | null;
 }
@@ -219,6 +233,7 @@ export async function listQualifications(
   folder: string,
   now: number,
   maxAgeDays: number,
+  builder?: string,
 ): Promise<QualificationListing[]> {
   let names: string[];
   try {
@@ -237,7 +252,10 @@ export async function listQualifications(
       'record' in stored
         ? {
             key,
-            state: stored.state,
+            state:
+              builder !== undefined && stored.record.parts.builder !== builder
+                ? 'obsolete'
+                : stored.state,
             parts: stored.record.parts,
             qualifiedAt: stored.record.qualifiedAt,
           }
@@ -246,6 +264,42 @@ export async function listQualifications(
   }
   return listings;
 }
+
+export interface PassedCheck {
+  /** Days since then. */
+  readonly age: number;
+  /** What the client said of its version then, such as `codex-cli 1.2.3`. */
+  readonly version: string;
+}
+
+/**
+ * When each model at its effort last passed the check on this computer, as `model:effort`. Only passes
+ * of the check as this version of Temrax makes it count. A job also compares the client and its
+ * version, so it can check once more all the same. Only a start of the client tells its version.
+ */
+export async function passedChecks(
+  folder: string,
+  now: number,
+): Promise<Readonly<Record<string, PassedCheck>>> {
+  const builder = qualificationBuilder();
+  const passed: Record<string, PassedCheck> = {};
+  for (const { state, parts, qualifiedAt } of await listQualifications(
+    folder,
+    now,
+    Infinity,
+    builder,
+  )) {
+    if (state !== 'valid' || parts === null) continue;
+    const unit = `${parts.model}:${parts.effort}`;
+    const age = (now - Date.parse(qualifiedAt!)) / DAY_MS;
+    if (age < (passed[unit]?.age ?? Infinity)) passed[unit] = { age, version: parts.version };
+  }
+  return passed;
+}
+
+/** For how many days a pass counts in this project. */
+export const checkDays = ({ router }: Pick<EffectiveConfig, 'router'>): number =>
+  router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
 
 // The digest of an installation: each regular file below its root as its path relative to the
 // root (`/`-separated) and its SHA-256, in path order.
@@ -437,6 +491,7 @@ export async function codexQualificationAnswer(
   // The job's signal and deadline: a step they stop throws `PathResolutionStopped`, a halt of the
   // job, never a gap that starts a fresh probe.
   controls: PathControls = {},
+  imageCheck = false,
 ): Promise<PartsAnswer> {
   const gap = (reason: PartsGapReason, message: string | null = null): PartsAnswer => ({
     parts: null,
@@ -482,7 +537,7 @@ export async function codexQualificationAnswer(
     installationSha256,
     model: profile.model,
     effort: profile.effort,
-    builder: qualificationBuilder(),
+    builder: qualificationBuilder(imageCheck),
   };
   return isParts(parts) ? { parts, gap: null } : gap('parts_invalid');
 }
@@ -511,8 +566,6 @@ export interface QualifiedProbeInput {
   ) => Promise<PartsAnswer>;
 }
 
-const CODEX = 'codex-cli';
-
 /** The read confinement an adapter runs under: its own, `strict` when it names none. */
 export function adapterConfinement(adapter: ProviderAdapter): ReadConfinement {
   return adapter.confinement?.kind ?? 'strict';
@@ -534,7 +587,7 @@ export function qualifiedProbe(
   return async (request) => {
     const adapter = selectedAdapter(input.probe, request);
     const { profile } = request;
-    if (adapter?.id !== CODEX)
+    if (adapter?.id !== CODEX_CLIENT)
       return profileProbe(input.probe, (entry) => onProbe({ ...entry, qualification: null }))(
         request,
       );

@@ -1,7 +1,7 @@
 // The merge commit a platform pull request is judged at: the merge of its head onto the tip of the
 // target, computed in the local records repository and never pushed. The same base and head always
 // give the same commit: the message, the identity and the dates are fixed. Git runs from a full
-// path, without user or system configuration, hooks, a file-system monitor, replace objects, a
+// path, without user or system configuration, hooks, a file-system monitor, replace objects, grafts, a
 // commit-graph file, signing, lazy fetch or any transport. The merge reads no attributes outside
 // the two commits and fixed merge settings: a repository with local attributes or its own merge
 // drivers is refused, so its merge results depend on base and head alone.
@@ -33,6 +33,8 @@ const objectId = /^[0-9a-f]{40}$/u;
 const noHooks = join(fileURLToPath(import.meta.url), 'no-hooks');
 // An attributes file that can never exist, for the same reason.
 const noAttributes = join(fileURLToPath(import.meta.url), 'no-attributes');
+// And a graft file: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(fileURLToPath(import.meta.url), 'no-grafts');
 // The merge settings every merge uses, whatever the repository's configuration says.
 const mergeSettings = [
   'merge.renormalize=false',
@@ -63,6 +65,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
@@ -120,7 +123,9 @@ function runGit(
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new LocalGitFailure('Git could not run'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new LocalGitFailure('Git could not run'));
     });
     child.stdin?.end(input);
   });
@@ -219,6 +224,28 @@ export async function checkAdvance(
   return tip.stdout.trim() === tree ? 'head' : 'tree_mismatch';
 }
 
+/** What a landing of `head` would add to `base`: the number of commits, and whether one is a merge. */
+export async function commitShape(
+  local: LocalRepository,
+  base: string,
+  head: string,
+): Promise<{ readonly commits: number; readonly hasMerge: boolean }> {
+  await requireCommits(local, base, head);
+  const count = async (...only: readonly string[]) => {
+    const { code, stdout } = await runGit(local, [
+      'rev-list',
+      '--count',
+      ...only,
+      head,
+      `^${base}`,
+    ]);
+    if (code !== 0 || !/^\d{1,15}\s*$/u.test(stdout))
+      throw new LocalGitFailure('Git could not count the commits');
+    return Number(stdout);
+  };
+  return { commits: await count(), hasMerge: (await count('--min-parents=2')) > 0 };
+}
+
 /**
  * The effective `core.symlinks` of a checkout from host + repository configuration, as verification
  * reads it there. The user's configuration can hold for one folder and not for another (`includeIf`),
@@ -231,7 +258,9 @@ async function symlinkSetting(local: LocalRepository): Promise<readonly string[]
     else env[key] = process.env[key];
   }
   const answer = await runGit(local, ['config', '--type=bool', '--get', 'core.symlinks'], '', env);
-  if (answer.code !== 0) return [];
+  // As confirmation reads it: 1 is a setting that nobody made, 128 one that is no boolean.
+  if (answer.code === 1 || answer.code === 128) return [];
+  if (answer.code !== 0) throw new LocalGitFailure('Git could not read core.symlinks');
   const value = answer.stdout.trim();
   return value === 'true' || value === 'false' ? ['-c', `core.symlinks=${value}`] : [];
 }

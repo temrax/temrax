@@ -3,7 +3,7 @@ import { attemptCost, bundledCatalog, modelProvider, priceEntry } from '@temrax/
 import type { AttemptCost, PriceCatalog, Usage } from '@temrax/pricing';
 import type { EffectiveConfig } from '@temrax/schema/config';
 import { billingRoute, decide, firstBilling } from './billing.ts';
-import { credentialName } from './credentials.ts';
+import { assertCredentialOwnership, credentialName } from './credentials.ts';
 import type { CredentialSource } from './credentials.ts';
 import { coversSubscription } from './host.ts';
 import type { PersonalHostAllowance } from './host.ts';
@@ -108,7 +108,8 @@ export interface CliRelease {
 export interface DispatchContext {
   readonly registry: ProviderRegistry;
   readonly credentials: CredentialSource;
-  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'>;
+  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'> &
+    Partial<Pick<EffectiveConfig, 'models'>>;
   readonly cli?: CliRelease;
   readonly catalog?: PriceCatalog;
   readonly clock?: () => number;
@@ -284,6 +285,8 @@ export async function dispatch(
       'attachments_unreleased',
       `the data release does not allow attachments to provider ${jobRelease.provider}; nothing was called`,
     );
+  if (request.bound.imageCheck && jobRelease.provider !== 'openai')
+    throw new RouterRefusal('route_unsupported', 'Only OpenAI supports image checks.');
   // The view must have been built under the release rules of this job's provider.
   if (
     request.bound.view.rules !== rulesDigest(releasedSecurity(context.config.security, jobRelease))
@@ -305,10 +308,18 @@ export async function dispatch(
   // Subscription routes stay personal: a subscription adapter counts only where the host's
   // allowance covers its provider.
   const covered = (provider: string) => coversSubscription(context.personalHost, provider);
-  const find = (provider: string, billing: Billing): ProviderAdapter | null =>
-    billing === 'subscription' && !covered(provider)
-      ? null
-      : registry.find(provider, billing, operation);
+  const find = (provider: string, billing: Billing): ProviderAdapter | null => {
+    if (billing === 'subscription' && !covered(provider)) return null;
+    const adapter = registry.find(provider, billing, operation);
+    if (!request.bound.imageCheck || !adapter) return adapter;
+    const supported =
+      billing === 'api'
+        ? adapter.id === 'openai-agents-api'
+        : adapter.id === 'codex-cli' &&
+          adapter.execution?.workLocation.kind === 'native' &&
+          adapter.readsView === 'checkout';
+    return supported ? adapter : null;
+  };
   if (route === 'subscription-only')
     for (const profile of profiles)
       if (!covered(profile.provider))
@@ -358,6 +369,7 @@ export async function dispatch(
   if (route === 'api-first') {
     for (const profile of profiles) {
       const name = credentialName(context.config, profile);
+      if (name !== null) assertCredentialOwnership(context.config, profile, name);
       const value = name === null ? undefined : context.credentials.read(name);
       if (typeof value !== 'string' || value.trim() === '')
         throw new RouterRefusal(
@@ -584,7 +596,12 @@ export async function dispatch(
         continue;
       }
       try {
-        checkout = await openCheckout(bound.view, context.cli!.checkoutRoot);
+        checkout = await openCheckout(
+          bound.view,
+          context.cli!.checkoutRoot,
+          undefined,
+          bound.imageCheck?.pictures,
+        );
       } catch {
         return stopped('checkout_failed');
       }
@@ -606,6 +623,7 @@ export async function dispatch(
         model: profile.model,
         effort: profile.effort,
         prompt: bound.text,
+        ...(bound.imageCheck ? { pictures: bound.imageCheck.pictures } : {}),
         ...(bound.system === undefined ? {} : { system: bound.system }),
         credential: billing === 'api' ? keys.get(profile.id)! : null,
         release: release(checkout?.path ?? null),

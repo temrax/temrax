@@ -1,7 +1,8 @@
 # Java and Kotlin
 
-Temrax runs the tests of Java and Kotlin projects that build with Maven or Gradle. It runs the whole
-suite on every change and reads the JUnit reports both tools write by themselves. JUnit 4, JUnit 5
+Temrax runs the tests of Java and Kotlin projects that build with Maven or Gradle. By default it
+runs the whole suite on every change (projects can narrow commands with declared paths) and reads
+the JUnit reports both tools write by themselves. JUnit 4, JUnit 5
 and TestNG work the same way. You install nothing extra.
 
 ## Setup
@@ -22,6 +23,10 @@ Kotlin compiler inside the build, put Kotlin's project folder below `build/` and
 build cache extension. Keep them: a process that outlives the build blocks the run, and a cached
 result is no test run.
 
+If you run the command yourself in PowerShell, put quotes around every argument with a `-D` or
+`-P` and an equals sign, such as `"-Dmaven.build.cache.enabled=false"`. PowerShell otherwise splits it
+at the first dot.
+
 Projects that need a choice:
 
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
@@ -41,7 +46,7 @@ Projects that need a choice:
 
 - Every module with unit tests must write a report. For Maven these are classes named `Test*`,
   `*Test`, `*Tests` or `*TestCase` below `src/test` (or a custom `<testSourceDirectory>` declared in
-  or inherited by `pom.xml`), for Gradle all sources below `src/test`.
+  or inherited by `pom.xml`, including properties defined in the POM lineage), for Gradle all sources below `src/test`.
 - A Kotlin file may hold a class of another name. So with Maven every module with a Kotlin file below
   `src/test` must write a report, from unit tests or from integration tests.
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
@@ -62,13 +67,18 @@ this does not start, with the folder, the build file and the reason, under `notR
   `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
   your own such as `skipE2E`), omits a module from root `<modules>` (or places it in a non-default
   profile, keeping its Surefire reports optional; profiles with `<activeByDefault>true</activeByDefault>`
-  stay required), or uses Eclipse Tycho (`eclipse-test-plugin`). When
-  Eclipse Tycho test bundles hold more test files than standard Maven modules, `temrax init` refuses
-  with a Maven command line.
-- Gradle: a build added with `includeBuild` has tests, a folder with `src/test/` is omitted from or
-  only conditionally included in `settings.gradle(.kts)`, a Cucumber task is not part of `check`,
-  or a folder such as `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules
-  dynamically, `temrax init` keeps them required and prints a note naming them.
+  stay required), sets `<testSourceDirectory>` to a property that cannot be resolved from the POM
+  lineage, or uses Eclipse Tycho (`eclipse-test-plugin` or pomless Tycho with `MANIFEST.MF`). When
+  Eclipse Tycho test bundles hold more test files than standard Maven modules, or no covered tests
+  remain beside an unresolved `<testSourceDirectory>` property, `temrax init` refuses with a Maven
+  command line.
+- Gradle: a build added with `includeBuild` has tests (and is left out of the expected report
+  modules so verification does not block on its missing reports; dynamic `includeBuild` expressions
+  in mixed Android or Kotlin Multiplatform builds refuse with a command line to copy), a folder with
+  `src/test/` is omitted from or only conditionally included in `settings.gradle(.kts)`, a Cucumber
+  task is not part of `check`, or a folder such as `src/integrationTest` is not. When
+  `settings.gradle(.kts)` computes modules dynamically, `temrax init` keeps them required and prints
+  a note naming them.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.
@@ -106,12 +116,9 @@ there, download the libraries before Temrax runs.
 - On Linux and macOS the wrapper script must be executable. If it was committed on Windows, run
   `git update-index --chmod=+x gradlew` or the same for `mvnw`.
 - On Windows Temrax finds `mvnw.cmd` and `gradlew.bat` only in small letters. If Git holds another
-  spelling, such as `mvnw.CMD`, verification stops with `tool_missing`. Rename the file with
-  `git mv`.
-- Kotlin leaves the empty folder `.kotlin/sessions` beside your Gradle build. `git status` does not
-  show it, and Temrax then reports `dirty_tree`. The command from `temrax init` avoids it. If you
-  name your own Gradle command or run Gradle yourself in the same checkout, add `.kotlin/` to
-  `.gitignore`.
+  spelling, such as `mvnw.CMD`, or tracks only the POSIX wrapper (`gradlew`/`mvnw`) without its
+  Windows twin, `temrax init` prints a one-line note and verification on Windows stops with
+  `tool_missing`. Commit or rename the lowercase Windows twin with `git mv`.
 - When Maven configures `frontend-maven-plugin` or an included Gradle module configures frontend
   tasks alongside a detected JavaScript test command, `temrax init` prints a one-line note so you
   can pass skip flags (such as `-x :ui:test`) in `--test-command` if the build would otherwise run

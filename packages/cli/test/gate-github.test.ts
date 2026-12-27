@@ -5,7 +5,7 @@
 // and the merge step's enqueue is answered by a recorded answer. Repositories, records and accounts
 // are invented.
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decisionRecord, renderGateReport } from '@temrax/gate';
@@ -22,6 +22,7 @@ import { APPROVER, gateWorld, git, NAME, PULL, type GateWorld } from './support/
 import { gitPath } from './support/world.ts';
 import {
   enqueueAnswer,
+  branchRules,
   landingAnswer,
   MISSING,
   ok,
@@ -98,6 +99,38 @@ test('with CI set to none an observing GitHub gate judges the merge commit and r
   assert.equal(world.last().decision.digest, line.decision.digest);
   assert.equal(world.last().decision.repeated, true);
   assert.deepEqual(world.last().report, { status: 'repeated' });
+});
+
+test('the gate removes the checkout an ended gate left, with its worktree, and no younger one', async (t) => {
+  const { world, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
+  const parent = join(placesOf(world.world.host.home).state, 'gate', 'checkouts');
+  mkdirSync(parent, { recursive: true });
+  // Two real worktrees as an ended gate leaves them: one two days old, one of this minute.
+  for (const name of ['merge-left01', 'merge-left02'])
+    git(world.bare, ['worktree', 'add', '--detach', '--quiet', join(parent, name), world.base]);
+  const before = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  utimesSync(join(parent, 'merge-left01'), before, before);
+  assert.equal(git(world.bare, ['worktree', 'list', '--porcelain']).split('\n\n').length, 4);
+  assert.equal(await world.run(githubArgs(world, ['--ci', 'none']), host), EXIT.passed);
+  assert.deepEqual(checkoutsLeft(world), ['merge-left02']);
+  // Git knows the main folder and the young checkout, and has forgotten the removed one.
+  const known = git(world.bare, ['worktree', 'list', '--porcelain']);
+  assert.equal(known.split('\n\n').length, 3);
+  assert.doesNotMatch(known, /merge-left01/u);
+  assert.match(known, /merge-left02/u);
+});
+
+test('the gate judges the merge that holds what main has changed, whatever a graft file says', async (t) => {
+  const { world, moved, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
+  const merged = git(world.bare, ['merge-tree', '--write-tree', moved, world.head]);
+  mkdirSync(join(world.bare, 'info'), { recursive: true });
+  writeFileSync(join(world.bare, 'info', 'grafts'), `${world.head} ${moved}\n`);
+  // Git by itself forms another one with it.
+  assert.notEqual(git(world.bare, ['merge-tree', '--write-tree', moved, world.head]), merged);
+  assert.equal(await world.run(githubArgs(world, ['--ci', 'none']), host), EXIT.passed);
+  const line = world.last();
+  assert.deepEqual([line.base, line.head, line.tree], [moved, world.head, merged]);
+  assert.equal(git(world.bare, ['show', `${line.tree}:docs/other.md`]), 'another delivery');
 });
 
 test('a draft cannot start verification, and observing verification cannot authorize a merge', async (t) => {
@@ -182,7 +215,47 @@ for (const pass of [false, true]) {
   });
 }
 
-for (const state of ['red', 'merged', 'unconfirmed'] as const) {
+test('while the gate runs, a note beside its checkout names a living process', async (t) => {
+  // The project's own test looks from inside the checkout: it is green only with the note there.
+  const { world, moved } = await onGitHub(t, {
+    config: {
+      required: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    files: {
+      ...VERIFIED_PROJECT,
+      'test/a.test.mjs': [
+        "import test from 'node:test';",
+        "import assert from 'node:assert/strict';",
+        "import { readFileSync } from 'node:fs';",
+        "import { basename } from 'node:path';",
+        "test('the note of the checkout', () => {",
+        '  assert.match(basename(process.cwd()), /^merge-[A-Za-z0-9]{6}$/u);',
+        "  const note = JSON.parse(readFileSync(process.cwd() + '.maker', 'utf8'));",
+        '  assert.doesNotThrow(() => process.kill(note.pid, 0));',
+        "  assert.equal(typeof note.created, 'string');",
+        '});',
+      ].join('\n'),
+    },
+  });
+  const github = platform({
+    read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
+    enqueue: () => ok(enqueueAnswer()),
+  });
+  const args = githubArgs(world);
+  args.splice(args.indexOf('--contract'), 2);
+  args.splice(args.indexOf('--green'), 2);
+  const exit = await world.run(
+    args,
+    hostWith(world, () => github.runner),
+  );
+  assert.equal(exit, EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'enqueued');
+  assert.deepEqual(checkoutsLeft(world), []);
+});
+
+for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
   test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {
     const pass = state !== 'red';
     const world = await gateWorld(t, {
@@ -208,7 +281,9 @@ for (const state of ['red', 'merged', 'unconfirmed'] as const) {
           ),
         ),
       landing: (n) => {
-        const answer = landingAnswer(base, head, n === 2);
+        const answer = landingAnswer(base, head, n === 2, 'main', NAME);
+        if (state === 'protected')
+          Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
         // GitHub can show the new tip before marking the PR merged.
         if (n === 2 && state === 'unconfirmed') {
           answer.data.repository.pullRequest.state = 'OPEN';
@@ -232,15 +307,16 @@ for (const state of ['red', 'merged', 'unconfirmed'] as const) {
       assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
     } else {
       assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
-      assert.equal(line.outcome, pass ? 'merged' : 'blocked');
+      assert.equal(line.outcome, state === 'protected' ? 'verified' : pass ? 'merged' : 'blocked');
     }
+    assert.equal(typeof line.next?.merge, state === 'protected' ? 'string' : 'undefined');
     if (pass) {
       assert.equal(line.tree, git(world.bare, ['rev-parse', head + '^{tree}']));
       assert.match(line.green, /^[a-f0-9]{64}$/u);
     } else assert.equal(line.verification, 'red_evidence');
     assert.deepEqual(
       github.advances().map(({ variables: { base, head } }) => [base, head]),
-      pass ? [[base, head]] : [],
+      pass && state !== 'protected' ? [[base, head]] : [],
     );
     assert.deepEqual(github.enqueues(), []);
     assert.deepEqual(checkoutsLeft(world), []);
@@ -443,4 +519,80 @@ test('the merge step enqueues through the GitHub adapter only at the decided hea
   assert.equal('reason' in direct && direct.reason, 'queue_required');
   assert.equal(direct.exit, EXIT.jobBlocked);
   assert.equal(headTree.github.enqueues().length + noQueue.github.enqueues().length, 0);
+});
+
+test('T13: plain temrax gate merges a PR to develop and refuses a PR to main with zero mutations', async (t) => {
+  const world = await gateWorld(t, {
+    config: {
+      required: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    files: {
+      ...VERIFIED_PROJECT,
+      'test/a.test.mjs': "import test from 'node:test';\ntest('works', () => {});",
+    },
+  });
+  // Fast-forward on unprotected develop: PR to main refuses wrong_target with 0 mutations.
+  const wrongGithub = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          { headRefOid: world.head, baseRefName: 'main', baseRef: { target: { oid: world.base } } },
+          { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+        ),
+      ),
+    landing: () => {
+      const answer = landingAnswer(world.base, world.head, false, 'main', NAME);
+      answer.data.repository.defaultBranchRef.name = 'develop';
+      return ok(JSON.stringify(answer));
+    },
+    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+  });
+  const wrongArgs = githubArgs(world);
+  wrongArgs.splice(wrongArgs.indexOf('--green'), 2);
+  wrongArgs.splice(wrongArgs.indexOf('--contract'), 2);
+  const wrongExit = await world.run(
+    wrongArgs,
+    hostWith(world, () => wrongGithub.runner),
+  );
+  assert.equal(wrongExit, EXIT.jobBlocked, JSON.stringify(world.last()));
+  assert.match(world.last().green ?? '', /^[0-9a-f]{64}$/u, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'merge_refused', JSON.stringify(world.last()));
+  assert.equal(world.last().decision?.decision, 'merge', JSON.stringify(world.last()));
+  assert.match(world.last().decision?.digest ?? '', /^[0-9a-f]{64}$/u);
+  assert.equal(world.last().merge.refused, 'wrong_target');
+  assert.equal(wrongGithub.advances().length, 0);
+  assert.equal(wrongGithub.enqueues().length, 0);
+
+  // Twin: PR targeting default branch `develop` merges into `refs/heads/develop`.
+  const okGithub = platform({
+    read: () =>
+      ok(
+        pullAnswer(
+          {
+            headRefOid: world.head,
+            baseRefName: 'develop',
+            baseRef: { target: { oid: world.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+        ),
+      ),
+    landing: (n) => {
+      const answer = landingAnswer(world.base, world.head, n === 2, 'develop', NAME);
+      answer.data.repository.defaultBranchRef.name = 'develop';
+      return ok(JSON.stringify(answer));
+    },
+    advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+  });
+  const okExit = await world.run(
+    wrongArgs,
+    hostWith(world, () => okGithub.runner),
+  );
+  assert.equal(okExit, EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(world.last().outcome, 'merged');
+  assert.deepEqual(
+    okGithub.advances().map((call) => call.variables.ref),
+    ['refs/heads/develop'],
+  );
 });

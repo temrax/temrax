@@ -122,14 +122,6 @@ List minors in the pull request. Obtain any required acceptance for this head.
 
 const firstStable = withQa(singleUserProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-];
-
 const planning = `## SPEC
 
 For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
@@ -148,4 +140,103 @@ A delivery ticks its own package in the plan.
 Method: \`.agents/skills/temrax-define/SKILL.md\`.
 If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft before building and build tests to its plan.`;
 
-export const procedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+const planningProcedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
+
+export const previousProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+  planningProcedure,
+];
+
+// Each package adds its own pairs. The whole text keeps to 500 words, so new sentences are paid for with
+// shorter ones.
+export const procedure = [
+  [
+    `For Python, activate a trusted external \`venv --copies\` with pytest.
+Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
+    `For Python, activate a trusted external \`python3 -m venv\` with pytest.
+\`TEMRAX_PYTHON\` must name its interpreter outside the checkout.`,
+  ],
+  [
+    'In a team, start with the authorized contract.\n',
+    `In a team, start with the authorized contract.
+Take each agent's model and effort from \`agents\` in \`temrax.config.json\`, if set.
+`,
+  ],
+  [
+    'Open a draft pull request with the package ID first in the title.',
+    // GitHub has no drafts in a private repository of a Free or Pro account.
+    'Open a PR, draft where available, from an empty commit, package ID first.',
+  ],
+  [ready, 'Push the branch. Mark drafts ready only when affected tests pass.'],
+  [
+    'State who needs the change and how to tell it works.',
+    'Identify users and acceptance criteria.',
+  ],
+  ['the matching valid case', 'its valid counterpart'],
+  ['Run the affected\ntests.', 'Run affected\ntests.'],
+  ['from a different family than the authors', 'from another family than the authors'],
+  ['Limit any follow-up', 'Limit follow-up'],
+  ['Obtain any required acceptance', 'Obtain required acceptance'],
+  ['only those files to unprotected main.', 'only those files to the unprotected default branch.'],
+  ['include current main.', 'include its base.'],
+  [
+    'If the base or head changes, refresh both and verify again.',
+    'Verify again if base or head changes.',
+  ],
+  [
+    'Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.',
+    'Watch the merge and later checks. Fix or revert a broken delivery first.',
+  ],
+  [
+    `For a broad request, plan before building. Keep the plan in \`docs/plan/\`: \`PLAN.md\` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
+`,
+    `For a broad request, first write the plan in \`docs/plan/\`: \`PLAN.md\` names outcome, source and
+milestones. Cut milestones along the domain, each with a named user, a usable result and its
+prerequisite. Account for every promise through a milestone, existing behavior or a visible
+remainder. Have the owner confirm the milestones.
+`,
+  ],
+  ['A delivery ticks its own package', 'A delivery ticks its package'],
+  // The worktree lies beside the project folder: inside it, a test tool run in the main checkout counts its
+  // tests too, and a verification there stops at the folder. A client that has a place of its own keeps it.
+  [
+    'Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.',
+    `Give one delivery its own branch and worktree beside the project folder:
+\`git worktree add ../<name> -b <branch>\`. Inside it, test tools count its tests and Temrax stops.
+Without write access beside it, use a branch here. Stay in a worktree your client gave you.
+Keep the main checkout clean.`,
+  ],
+  [
+    `Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from another family than the authors.`,
+    `Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote, its files outside the checkout.`,
+  ],
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  ['List minors in the pull request.', 'List minors in a pull request comment.'],
+  // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
+  [
+    ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',
+    '',
+  ],
+  [' Defining\na package may still split it. For a public', '\nFor a public'],
+  ['A delivery ticks its package in the plan.\n', ''],
+  // A wrong interpreter is named by the refusal itself.
+  ['`TEMRAX_PYTHON` must name its interpreter outside the checkout.\n', ''],
+  [
+    'Obtain required acceptance for this head.\n',
+    `Obtain required acceptance for this head.
+\`verified\` landed nothing. If offered, run \`next.merge\` once. Report GitHub's answer. Never force it.
+`,
+  ],
+  ['For one user, the pull\nrequest is the order.', 'For one user, the PR\nis the order.'],
+  ['Make the smallest change that satisfies the order.', 'Make the smallest change needed.'],
+  ['out of changes and public messages.', 'out of changes and messages.'],
+].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sessionToolCalls } from '../src/launchers/evidence.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import {
   nativeLauncher,
   codexCliProvider,
@@ -259,6 +260,7 @@ test('native model evidence follows the bound Codex home and refuses wrong ident
       effort: 'high',
       toolCalls: [],
       commands: [],
+      inputImages: 0,
     });
     writeFileSync(record, rows(randomUUID(), ['example-model']));
     assert.equal(await env.binding.modelEvidence(thread), null);
@@ -522,6 +524,7 @@ for (const unconfirmed of [true, false]) {
         assert.equal(calls, 1);
         assert.equal(result.cause, unconfirmed ? 'end_unconfirmed' : null);
         assert.equal(existsSync(checkout), unconfirmed);
+        assert.equal(existsSync(temporaryFolder(checkout)), unconfirmed);
       } finally {
         // This retained fixture has no live workload; restore its directory modes for cleanup.
         const writable = (path: string) => {

@@ -858,6 +858,40 @@ function spansOf(
   };
 }
 
+// firstWork finds the next answer or turn after each opening. It may be in another window.
+function windowActivity(events: readonly ObserverEvent[], facts: readonly DeliveryFacts[]) {
+  const worked = new Map(firstWork(events));
+  const dated = new Set<string>();
+  const landings = new Map(
+    facts
+      .filter(({ merges }) => merges.length)
+      .map(({ delivery, merges }) => [
+        delivery,
+        Math.max(...merges.map(({ mergedAt }) => Date.parse(mergedAt))),
+      ]),
+  );
+  for (const event of events) {
+    const { session, delivery } = event.context;
+    if (!session || !event.occurredAt) continue;
+    if (event.source.adapter !== WINDOW_SOURCE) {
+      dated.add(session);
+      continue;
+    }
+    if (event.kind !== 'time_span') continue;
+    const { span, edge } = event.payload;
+    const end = edge === 'end' ? Date.parse(event.occurredAt) : landings.get(delivery ?? '');
+    const first = worked.get(span);
+    if (first !== undefined && end !== undefined && first >= end) worked.delete(span);
+  }
+  // A session with only an undated gap may have worked in the window.
+  const active = (event: ObserverEvent, session: string) =>
+    event.source.adapter !== WINDOW_SOURCE ||
+    event.kind !== 'time_span' ||
+    !dated.has(session) ||
+    worked.has(event.payload.span);
+  return { worked, active };
+}
+
 /** The roles that a session calls inside its own work. */
 const CALLED: ReadonlySet<string> = new Set(['advisor', 'helper']);
 
@@ -1092,15 +1126,19 @@ export function analyze(
     if (deliveryList === undefined) valuedBy.set(delivery, (deliveryList = []));
     deliveryList.push({ valuation, part });
   }
-  // The sessions of a delivery: every session that an event the delivery holds names, whether or
-  // not that event was valued (usage, work windows, gaps, outcomes).
+  const { worked, active } = windowActivity(events, facts);
   const ownByDelivery = new Map<string, ObserverEvent[]>();
   const heldByDelivery = new Map<string, ObserverEvent[]>();
   const sessionGapsBySession = new Map<string, Of<'gap'>[]>();
   const originLinksByDelivery = new Map<string, Set<string>>();
   for (const event of events) {
     const ownId = event.context.delivery;
-    if (ownId !== undefined) {
+    const session = event.context.session;
+    const inWindow = session === undefined || active(event, session);
+    // A hook records an actual visit, including idle time after Stop. Keep its
+    // edges for elapsed time without treating an idle visit as work or usage.
+    const visit = event.source.adapter === WINDOW_SOURCE && event.context.client === 'claude-code';
+    if (ownId !== undefined && (inWindow || visit)) {
       let ownList = ownByDelivery.get(ownId);
       if (ownList === undefined) ownByDelivery.set(ownId, (ownList = []));
       ownList.push(event);
@@ -1110,7 +1148,7 @@ export function analyze(
       let heldList = heldByDelivery.get(delivery);
       if (heldList === undefined) heldByDelivery.set(delivery, (heldList = []));
       heldList.push(event);
-      if (event.context.session !== undefined) {
+      if (event.context.session !== undefined && inWindow) {
         let sessionSet = sessionsBy.get(delivery);
         if (sessionSet === undefined) sessionsBy.set(delivery, (sessionSet = new Set()));
         sessionSet.add(event.context.session);
@@ -1153,7 +1191,6 @@ export function analyze(
   }
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
   const hooks = hookActivity(events);
-  const worked = firstWork(events);
   const historyIndex = indexHistory(history);
   const scopedPredicate =
     predicate === defaultPredicate || predicate === mergedWithRouterApprovalPredicate;

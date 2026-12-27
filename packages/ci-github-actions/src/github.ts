@@ -249,7 +249,7 @@ export async function githubCall(
   return answer.stdout;
 }
 
-export function repositoryApi(repository: string, runner: GhRunner, host = 'github.com') {
+export function repositoryApi(repository: string, runner: GhRunner, host: string) {
   if (typeof repository !== 'string' || !forms.repository.test(repository))
     throw new CiRefusal('invalid_request');
   const base = `repos/${repository}`;
@@ -271,7 +271,7 @@ export function repositoryApi(repository: string, runner: GhRunner, host = 'gith
 
 /** The GitHub calls of the CI adapter on `repository` (`owner/name`) through `runner`. */
 export function actionsApi(repository: string, runner: GhRunner, host?: string): ActionsApi {
-  const { get, call } = repositoryApi(repository, runner, host);
+  const { get, call } = repositoryApi(repository, runner, host ?? 'github.com');
   const checked = (value: string, pattern: RegExp) => {
     if (typeof value !== 'string' || !pattern.test(value)) throw new CiRefusal('invalid_request');
     return value;

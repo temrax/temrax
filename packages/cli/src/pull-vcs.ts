@@ -6,12 +6,19 @@ import { realpathSync } from 'node:fs';
 import { ghCommand } from '@temrax/core';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { AccountReader, PullRequest, PullTarget, Vcs } from '@temrax/core/vcs';
-import { githubAccount, githubAppVcs, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
+import {
+  githubAccount,
+  githubAppVcs,
+  githubDefaultBranch,
+  githubVcs,
+  PlatformUnavailable,
+} from '@temrax/vcs-github';
 import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
-import { githubSite, singleUserOnly } from './github-site.ts';
+import { checkTipHost, githubSite, singleUserOnly } from './github-site.ts';
 import { CI_OPTIONS } from './ci.ts';
+import { cures } from './cures.ts';
 import type { Host } from './host.ts';
 import { choice, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -94,13 +101,14 @@ export async function commonFolder(target: GitRepository): Promise<string> {
 
 /**
  * The adapter. GitHub's keeps its reports in the records repository's common Git directory and
- * computes merge trees there.
+ * computes merge trees there. `main` is the default branch a delivery was bound to.
  */
 export async function openVcs(
   host: Host,
   chosen: PullVcsChoice,
   records: GitRepository,
   name: string,
+  main?: string,
 ): Promise<Vcs> {
   if (chosen.vcs === 'local') return openLocalVcs(records.repository);
   let common: string;
@@ -111,11 +119,14 @@ export async function openVcs(
   }
   const site = await githubSite(records);
   if ('appId' in chosen) singleUserOnly(site.host, 'The GitHub App');
+  if (main !== undefined && site.hostBranch !== undefined && site.hostBranch !== main)
+    throw new CliRefusal('wrong_target', 'Refresh origin/HEAD to match the default branch.');
   const options = {
     host: site.host,
     repository: name,
     local: records,
     reports: localReportStore(common),
+    target: main ?? site.hostBranch,
   };
   if ('appId' in chosen)
     return githubAppVcs({
@@ -126,7 +137,16 @@ export async function openVcs(
       now: host.now,
     });
   const gh = chosen.gh!;
-  return githubVcs({ ...options, runner: host.github?.(gh) ?? ghCommand({ program: gh }) });
+  const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+  // Delivery already checked the tip when it bound the default branch.
+  if (main === undefined && site.hostBranch !== undefined) {
+    const branch = await githubDefaultBranch({ repository: name, host: site.host, runner });
+    if (branch.repository.toLowerCase() !== name.toLowerCase())
+      throw new AdapterRefusal('invalid_repository');
+    if (branch.name !== site.hostBranch) throw new AdapterRefusal('wrong_target');
+    await checkTipHost(records, branch.tip, site.host);
+  }
+  return githubVcs({ ...options, runner });
 }
 
 /** The pull request as the adapter holds it now; a refusal or an unreadable platform refuses. */
@@ -136,23 +156,31 @@ export async function readPull(
   records: GitRepository,
   name: string,
   number: number,
+  main?: string,
 ): Promise<PullTarget & { vcs: Vcs }> {
   try {
-    const vcs = await openVcs(host, chosen, records, name);
+    const vcs = await openVcs(host, chosen, records, name, main);
     return { vcs, ...(await vcs.readTarget(number)) };
   } catch (error) {
     if (error instanceof AdapterRefusal) {
       const hint =
         chosen.vcs === 'local' && error.reason === 'invalid_repository'
           ? '. The local adapter needs a bare repository. For a GitHub checkout, pass --vcs github --gh <absolute-path-to-gh>.'
-          : '';
+          : error.reason === 'wrong_target'
+            ? '. The default branch of the repository changed. Start delivery again.'
+            : '';
       throw new CliRefusal(
         'vcs_refused',
         `the pull request could not be read: ${error.reason}${hint}`,
       );
     }
     if (error instanceof PlatformUnavailable)
-      throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
+      throw new CliRefusal(
+        'vcs_unavailable',
+        error.failure === 'rate_limit'
+          ? cures.rateLimited(error.retryAfter)
+          : 'the platform could not be read',
+      );
     throw error;
   }
 }

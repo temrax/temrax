@@ -3,6 +3,11 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
+## Review coverage
+
+A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
+A computed path or an unrecognized alias can leave even a protected dependency out of the key.
+
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
@@ -10,7 +15,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
   including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
   Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite then runs for every change. `temrax init` recognizes Java,
+  The whole suite runs by default unless the project narrows test commands with declared paths. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
@@ -19,20 +24,22 @@ Read these limits alongside the [guarantees](guarantees.md). The
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
   matching host OS.
+- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
+  another server `init`, `qa`, `deliver` and `review` stop in the checkout and say so.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases of a red
-  command but does not show its output.
-- **Jest, Yarn and Bun.** `jest-json` reports can be read via `--test-format jest-json`, while
-  automatic preset setup for Jest, Yarn and Bun is still pending. See the
-  [supported stacks and test tools](../../README.md#support-matrix). A `test`
-  script that runs Jest or `bun test` stops delivery under the standard Node adapter. A project
-  with only a Yarn or Bun lockfile is refused when it has a TypeScript configuration or requires a
-  build, format check or lint. A plain JavaScript project that uses `node --test` passes these
-  checks, but no Yarn or Bun project is qualified yet.
+  requires that check. The separate `teamCheck` workflow can run project commands with
+  `operation.mode` set to `single-user`.
+- **Output of a red test command.** Local delivery names the failed cases and the file with what the
+  command printed (it does not show the text itself, and Temrax never deletes that file). The
+  runner's step summary includes the end of the output.
+- Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
+- **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
+  Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
+  and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)
+  for other limits, including Bun settings that override the report path.
 
 ## Qualification
 
@@ -106,10 +113,14 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Team cost.** A team report does not yet show a QA run, or a stored review whose
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
-  at the merge base. It does not rebuild the plan under today's provider release
-  or reject omitted base files. Replan after restricting access. Keep QA inputs
-  within the permissions of every provider that could receive the plan in a review.
-  A file filter on the review checkout alone cannot protect text in the prompt.
+  since the plan's base: a QA plan stays valid when the default branch moves files
+  that the judged files do not refer to, falling back to the base-path rule when
+  a judged file uses dynamic loaders, unknown bare JavaScript package names,
+  tracked symlinks, or unreadable text. It does not rebuild the plan under today's
+  provider release or reject omitted base files. Replan after restricting access.
+  Keep QA inputs within the permissions of every provider that could receive the
+  plan in a review. A file filter on the review checkout alone cannot protect text
+  in the prompt.
 - **Owner display.** [Review labels](../design/review-command.md) support English
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no
@@ -118,6 +129,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
   steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
   user path used a Windows host that already had its personal-host mark and a
   qualified reviewer client. A first-time setup is untested.
+- **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
+  Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
+  also when the first one is unavailable.
 
 ## Verification and local trust
 
@@ -149,13 +163,27 @@ Read these limits alongside the [guarantees](guarantees.md). The
   drive can prevent a Windows worker from starting. An unsupported route can
   leave a partial workspace.
 - Local reports can retain sensitive field names, the first word of a merge
-  subject and parts of paths with spaces in optional free text. The observer's
-  Git calls on Windows assume trusted host settings and directories. Protect
-  local records even when no prompts or answers are retained.
+  subject and parts of paths with spaces in optional free text. Protect local
+  records even when no prompts or answers are retained.
+- On Windows, the observer looks for Git in the usual installation folders
+  first, then in absolute `PATH` entries. It skips the checkout and disables
+  Git hooks when writing the journal. Use trusted folders for this search
+  and choose a trusted executable if you pass `--git`.
 - Some internal readers accept duplicate fields, rounded numbers, byte-order
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- **A push to main without `temrax deliver`.** When such a push brings a branch that had merged main, the first
+  parents of main lead along that branch. A collection that sees the project for the first time then does not
+  show the changes that landed before. A journal that holds them keeps their cost, but not their result
+  and their time.
+- **A branch that took in another one after the gate and was pushed by hand.** The gate let an earlier head of it
+  through, so the change has a name. The work of the other branch came to main with the push and belongs to no
+  change, and the change that took it in does not say so. The same holds for a session that only named the
+  number of such a change after the gate, and for a commit made after the gate that "Rebase and merge" landed.
+- **An issue number at the end of a commit message.** "Rebase and merge" on GitHub keeps the messages. The
+  observer takes a number in parentheses at the end for a pull request, so a commit "Fix the total (#7)" shows
+  up as a change 7.
 - `temrax observe` and `temrax ui` read the full first-parent history of the
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
@@ -187,21 +215,17 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
 - **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
   end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
   73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
-  trees instead of rescanning all paths per project, groups refusals beyond three projects, and
+  trees instead of rescanning all paths per project, lists all refusals largest-first, and
   follows or reports tracked `.claude/skills` links.
 - **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
   full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
   monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
   planned separately.
-- **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
-  (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
-  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys (`unsafe_git_configuration`). Clean Windows
-  checkouts with tracked symlinks (`core.symlinks=false` text stubs or plain relative Windows NTFS
-  symlinks) and Git for Windows' `lfs.repositoryformatversion` metadata key are accepted.
-- **A tracked folder replaced by a junction on Windows:** When the junction names its target by volume
-  (`\\?\Volume{...}`) and the target holds exactly the same content, verification takes it for the
-  folder itself. Any other link in place of a folder counts as a change.
-- **More than 32 test commands and very long histories:** Automatic setup stops above 32 test
+- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
+  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
+  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
+  `lfs.repositoryformatversion` into `.git/config`.
+- **More than 64 test commands and very long histories:** Automatic setup stops above 64 test
   commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
   in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
   windowed history collection lands.

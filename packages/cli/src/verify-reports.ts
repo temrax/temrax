@@ -1,24 +1,24 @@
 import type { Obligation } from '@temrax/verify';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { insideCheckout } from './observe-root.ts';
 import { CliRefusal } from './outcome.ts';
 
-// The caller first creates its private verification state. A single invocation
-// owns the reports from listing through evidence, including retries.
+// The caller owns its checkout and with it every folder of this name (`checkout-owner.ts`). A single
+// invocation owns the reports from listing through evidence, including retries. What one that was ended hard
+// leaves here goes with the next verification.
 export function verificationReports() {
   let folder: string | undefined;
   return {
-    open(state: string) {
+    open(own: string) {
       if (folder) return folder;
-      const parent = realpathSync.native(state);
+      const parent = realpathSync.native(dirname(own));
       if (insideCheckout(parent))
         throw new CliRefusal(
           'verify_refused',
           'Verification reports need private state outside the checkout.',
         );
-      folder = mkdtempSync(join(parent, 'reports-'));
-      return folder;
+      return (folder = mkdtempSync(join(parent, `${basename(own)}-`)));
     },
     [Symbol.dispose]() {
       if (
@@ -76,5 +76,28 @@ export function reportArguments(
       return null;
     bound[index] = flag + '=' + join(root, prefix, file);
   }
+  if (step.runner === 'pytest') {
+    const cacheDir = join(root, ...report.path.replace(/\.xml$/u, '.cache').split('/'));
+    bound.push('-o', `cache_dir=${cacheDir}`);
+  }
   return bound;
+}
+
+/**
+ * Bind per-step external state for a listing command so listing and execution share the same
+ * private pytest cache outside the checkout.
+ */
+export function listingArguments(
+  root: string,
+  step: Obligation['step'],
+  listing: { readonly args: readonly string[] },
+): readonly string[] {
+  if (step.runner !== 'pytest' || step.outputs.length !== 1) return listing.args;
+  const reportPath = step.outputs[0]!;
+  const prefix = step.command.cwd === '.' ? '' : step.command.cwd + '/';
+  if (!reportPath.startsWith(prefix)) return listing.args;
+  const name = reportPath.slice(prefix.length);
+  if (!/^\.temrax\/reports\/[a-z][a-z0-9_-]{0,63}\.xml$/u.test(name)) return listing.args;
+  const cacheDir = join(root, ...reportPath.replace(/\.xml$/u, '.cache').split('/'));
+  return [...listing.args, '-o', `cache_dir=${cacheDir}`];
 }

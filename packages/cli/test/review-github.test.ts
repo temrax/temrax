@@ -16,6 +16,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { json, message } from '../../router/test/support/openai.ts';
 import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { makeProject } from './support/agents-world.ts';
 import { gitPath, makeWorld, MODEL, RELEASE } from './support/world.ts';
 import {
   NAME,
@@ -300,6 +301,7 @@ test('team review requires CI, the attesting login at report and reuse, and an a
             'graphql',
             '--hostname',
             'github.com',
+            '--include',
             '-f',
             'query=query { viewer { login } }',
           ]);
@@ -618,7 +620,11 @@ test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', 
 
 // Profile selection oracle. The expected profiles, calls and verdicts below are a
 // decision table written independently of assignment, routing and record validity.
-function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author']) {
+function selection(
+  t: TestContext,
+  order = ['sol', 'low', 'high', 'claude-author'],
+  writtenBy?: readonly object[],
+) {
   const names = ['low', 'high'].map((effort) => ({
     id: effort,
     effort,
@@ -628,8 +634,19 @@ function selection(t: TestContext, order = ['sol', 'low', 'high', 'claude-author
   }));
   const config = {
     ...CONFIG,
-    models: [...CONFIG.models, ...names, { ...names[0]!, id: 'outside', effort: 'medium' }],
-    router: { ...CONFIG.router, assignments: [{ role: 'code-review', profiles: order }] },
+    ...(writtenBy ? { schemaVersion: 10, review: { ...CONFIG.review, writtenBy } } : {}),
+    models: [
+      ...[...CONFIG.models, ...names],
+      { ...names[0]!, id: 'outside', effort: 'medium' },
+      { ...names[0]!, id: 'elsewhere', effort: 'minimal' },
+    ],
+    router: {
+      ...CONFIG.router,
+      assignments: [
+        { role: 'code-review', profiles: order },
+        { role: 'other', profiles: ['elsewhere'] },
+      ],
+    },
     credentials: {
       names: [...CONFIG.credentials.names, { provider: 'google', name: 'TEMRAX_TEST_GOOGLE' }],
     },
@@ -734,6 +751,144 @@ test('selection oracle: only a listed, independent profile at the base can run',
   assert.equal((await p.validity(record!)).status, 'effective');
 });
 
+test('selection oracle: the list of the author decides, by itself, on request and after a failure', async (t) => {
+  const listOf = (family: string, ...profiles: string[]) => ({
+    role: 'code-review',
+    family,
+    profiles,
+  });
+  const others = listOf('gpt', 'claude-author');
+  const { p, config, calls, unavailable, check } = selection(
+    t,
+    ['sol'],
+    [listOf('claude', 'high', 'low'), others],
+  );
+  // Without a declaration any list of the role may hold the named profile.
+  for (const listed of ['high', 'sol'])
+    assert.equal(await check('status', listed), EXIT.passed, JSON.stringify(p.last()));
+  for (const unlisted of ['outside', 'elsewhere']) {
+    assert.equal(await check('status', unlisted), EXIT.refused, unlisted);
+    assert.equal(p.last().refusal, 'profile_not_eligible');
+  }
+  // With one only the list of this author counts.
+  assert.equal(await check('run', 'sol', [author]), EXIT.refused);
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+  unavailable.add('HIGH');
+  assert.equal(await check('run', undefined, [author]), EXIT.passed, JSON.stringify(p.last()));
+  assert.deepEqual(
+    new Set(calls),
+    new Set(['count HIGH', 'review HIGH', 'count LOW', 'review LOW']),
+  );
+  assert.equal(p.verdicts()[0]?.profile.used.id, 'low');
+  // Afterwards only a change of its own list ends the review.
+  const setLists = (...writtenBy: object[]) => {
+    const base = { ...config, review: { ...config.review, writtenBy } };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  setLists(listOf('claude', 'low', 'high'), listOf('gpt', 'high'));
+  assert.equal(await check('status'), EXIT.passed, JSON.stringify(p.last()));
+  assert.equal(p.last().plan.status, 'current');
+  setLists(listOf('claude', 'high'), listOf('gpt', 'low'));
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual(calls, []);
+});
+
+test('after the ring command review run asks the reviewer that temrax agents names for each vendor', async (t) => {
+  const start = selection(t, ['sol', 'high', 'claude-author']);
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const project = makeProject(t, {
+    ...{ ...start.config, schemaVersion: 10 },
+    review: { ...start.config.review, required },
+  });
+  const ring = [
+    ...['--written-by', 'anthropic', '--by', 'openai'],
+    ...['--written-by', 'openai', '--by', 'google'],
+    ...['--written-by', 'google', '--by', 'anthropic'],
+  ];
+  const { exit, text } = await project.run(
+    'agents',
+    'review',
+    '--repository',
+    project.folder,
+    ...ring,
+  );
+  assert.equal(exit, EXIT.passed, text);
+  const { workingFolder } = JSON.parse((await project.show({}, '--json')).text);
+  const file = readFileSync(join(project.folder, 'temrax.config.json'), 'utf8');
+  for (const entry of [
+    author,
+    { kind: 'author', family: 'gpt', model: API_MODEL },
+    { kind: 'author', family: 'gemini', model: 'gemini-4-neon' },
+  ]) {
+    const { p, check } = selection(t);
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': file });
+    p.head = p.commitOn(p.tip, { 'example.ts': 'export const changed = 1;\n' });
+    await check('run', undefined, [entry]);
+    const { attempts } = JSON.parse(readFileSync(p.last().result, 'utf8'));
+    const { reviewer } = workingFolder.matrix.pairings.find(
+      ({ author: written }: { author: { family: string } }) => written.family === entry.family,
+    );
+    if (entry.family === 'gemini') {
+      // Anthropic reviews through its client, and none is given here. No other vendor is asked instead.
+      assert.equal(reviewer.provider, 'anthropic');
+      assert.deepEqual([p.last().cause, attempts], ['route_unsupported', []]);
+      assert.match(p.last().message, /provider anthropic /u);
+      continue;
+    }
+    assert.equal(reviewer.id, { claude: 'sol', gpt: 'high' }[entry.family]);
+    assert.deepEqual(
+      attempts.map(({ model, effort }: { model: string; effort: string }) => [model, effort]),
+      [[reviewer.model, reviewer.effort]],
+    );
+  }
+});
+
+test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {
+  const { p, config, calls, check } = selection(t);
+  // Only the author lists change after approval. Introducing a requirement would itself invalidate it.
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const initial = { ...config, review: { ...config.review, required } };
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(initial) });
+  p.head = p.commitOn(p.tip, { 'example.ts': 'export const changed = 1;\n' });
+  assert.equal(await check('run', 'high', [author]), EXIT.passed, JSON.stringify(p.last()));
+  const { digest } = p.last().record;
+  const before = p.verdicts();
+  const setLists = (...lists: (readonly [family: string, profile: string])[]) => {
+    const writtenBy = lists.map(([family, id]) => ({
+      role: 'code-review',
+      family,
+      profiles: [id],
+    }));
+    const review = { ...config.review, required, writtenBy };
+    const base = { ...config, schemaVersion: 10, review };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(base) });
+  };
+  calls.length = 0;
+  // Then one for its own author that names the same reviewer.
+  for (const lists of [
+    [['gpt', 'low']],
+    [
+      ['gpt', 'low'],
+      ['claude', 'high'],
+    ],
+  ] as const) {
+    setLists(...lists);
+    for (const sub of ['status', 'run'] as const) {
+      assert.equal(await check(sub), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(sub === 'status' ? p.last().plan.status : p.last().status, 'current');
+    }
+    assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, [digest]);
+  }
+  assert.deepEqual([calls, p.verdicts()], [[], before]);
+  setLists(['claude', 'low']);
+  assert.equal(await check('status'), EXIT.refused, JSON.stringify(p.last()));
+  assert.equal(p.last().refusal, 'profile_not_eligible');
+  assert.deepEqual((await gateJudgement(p, p.host)).counted.verdicts, []);
+});
+
 test('selection oracle: a current record requires the same profile and an eligible union of authors', async (t) => {
   const { p, calls, check } = selection(t);
   assert.equal(await check('run', 'high', [author, writer]), EXIT.passed, JSON.stringify(p.last()));
@@ -819,47 +974,68 @@ test('selection oracle: no eligible profile and a later head are distinct decisi
   assert.equal(p.verdicts().length, 2);
 });
 
-test('a refresh sends only visible PR paths and assigns QA only to authored changes', async (t) => {
-  // The first reviewer can read both authored files. The refresh uses the same role
-  // with a narrower release. Only the imported base file belongs in the short delta.
-  const { p, config, check, prompts } = selection(t);
-  const base = {
-    ...config,
-    schemaVersion: 8,
-    review: { ...config.review, rounds: 1, shortCheck: true },
-    qa: {
-      required: [
-        { role: 'qa-authored', paths: ['example.ts'] },
-        { role: 'qa-base', paths: ['other.ts'] },
-      ],
+for (const protectedHelper of [false, true])
+  test(
+    protectedHelper
+      ? 'a refresh sends only visible PR paths and assigns QA only to authored changes'
+      : 'a QA path alone does not force a review refresh for an upstream helper',
+    async (t) => {
+      // The first reviewer can read both authored files. The refresh uses the same role
+      // with a narrower release. Only the imported base file belongs in the short delta.
+      const { p, config, check, prompts } = selection(t);
+      const base = {
+        ...config,
+        schemaVersion: 8,
+        review: {
+          ...config.review,
+          rounds: 1,
+          shortCheck: true,
+          ...(protectedHelper ? { required: [{ role: 'code-review', paths: 'repository' }] } : {}),
+        },
+        qa: {
+          required: [
+            { role: 'qa-authored', paths: ['example.ts'] },
+            { role: 'qa-base', paths: ['other.ts'] },
+          ],
+        },
+      };
+      p.tip = p.commitOn(p.tip, {
+        'temrax.config.json': JSON.stringify(base),
+        'other.ts': 'export const other = 1;\n',
+      });
+      p.head = p.commitOn(p.tip, {
+        'example.ts': "import { other } from './other.ts';\nexport const example = other;\n",
+        'unused/private.ts': 'export const hidden = 2;\n',
+      });
+      assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+      const original = p.verdicts();
+      p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
+      if (!protectedHelper) {
+        assert.equal(await check('status', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+        assert.equal(p.last().plan.status, 'current');
+        assert.equal(await check('run', 'high'), EXIT.refused);
+        assert.equal(p.last().refusal, 'record_mismatch');
+        assert.deepEqual(prompts, []);
+        assert.deepEqual(p.verdicts(), original);
+        return;
+      }
+      assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(prompts.length, 1);
+      const [brief] = prompts;
+      assert.ok(brief);
+      assert.match(brief, /The head is unchanged\./u);
+      assert.match(brief, /Other differences are changes on the base branch\./u);
+      assert.deepEqual(
+        brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
+        '["example.ts"]',
+      );
+      assert.ok(!brief.includes('unused/private.ts'));
+      assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
+      assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
+      assert.equal(brief.split('No current QA plan.').length - 1, 1);
+      assert.ok(!brief.includes('qa-base'));
     },
-  };
-  p.tip = p.commitOn(p.tip, {
-    'temrax.config.json': JSON.stringify(base),
-    'other.ts': 'export const other = 1;\n',
-  });
-  p.head = p.commitOn(p.tip, {
-    'example.ts': "import { other } from './other.ts';\nexport const example = other;\n",
-    'unused/private.ts': 'export const hidden = 2;\n',
-  });
-  assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
-  p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
-  assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
-  assert.equal(prompts.length, 1);
-  const [brief] = prompts;
-  assert.ok(brief);
-  assert.match(brief, /The head is unchanged\./u);
-  assert.match(brief, /Other differences are changes on the base branch\./u);
-  assert.deepEqual(
-    brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
-    '["example.ts"]',
   );
-  assert.ok(!brief.includes('unused/private.ts'));
-  assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
-  assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
-  assert.equal(brief.split('No current QA plan.').length - 1, 1);
-  assert.ok(!brief.includes('qa-base'));
-});
 
 for (const team of [false, true])
   test(
@@ -931,4 +1107,33 @@ test('after an empty commit a third family is eligible and the reviewer family i
   }
   assert.deepEqual(p.verdicts(), before);
   assert.deepEqual(calls, ['count HIGH', 'review HIGH']);
+});
+
+test('T13: review run stores a verdict for merge base and head on non-main default branch develop and non-default target branches', async (t) => {
+  for (const baseRefName of ['develop', 'main', 'feature/parent']) {
+    const p = onPlatform(t, CONFIG);
+    const host: Host = {
+      ...p.host,
+      github: () => ({
+        run: async () => ({
+          exit: 0,
+          stdout: Buffer.from(
+            pullAnswer(
+              {
+                headRefOid: p.head,
+                baseRefName,
+                baseRef: { target: { oid: p.tip } },
+              },
+              { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+            ),
+          ),
+        }),
+      }),
+    };
+    assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.last().status, 'written', baseRefName);
+    assert.equal(p.verdicts().length, 1, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.head, p.head, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.base, p.tip, baseRefName);
+  }
 });

@@ -29,7 +29,11 @@ that reason; mixed repositories still configure their other technologies and kee
    For umbrella projects, register `JUnitFormatter` in each app's `apps/<app>/test/test_helper.exs`
    so every app writes its report under `_build/test/lib/<app>/test-junit-report.xml`.
 
-3. Run `temrax init` with the command and report pattern:
+3. Run `mix deps.get` and `mix test` in the project. Commit `mix.exs`, `mix.lock` and
+   `test/test_helper.exs`. Run `mix deps.get` again in each new worktree before verification.
+   Git carries the lockfile across worktrees and leaves the ignored `deps/` behind.
+
+4. Run `temrax init` with the command and report pattern:
 
    ```sh
    temrax init --test-command 'mix test' --test-reports '_build/test/**/test-junit-report.xml' --test-environment MIX_HOME --test-environment HEX_HOME

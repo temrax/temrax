@@ -48,6 +48,7 @@ export interface AttemptRelease {
 // The input of one attempt. `credential` is set only for an attempt under API billing; `prompt`
 // is the bound request's text.
 export interface AttemptRequest {
+  readonly pictures?: readonly import('./view/pictures.ts').Picture[];
   readonly operation: Operation;
   readonly model: string;
   readonly effort: string;
@@ -56,7 +57,11 @@ export interface AttemptRequest {
   readonly credential: Secret | null;
   readonly release: AttemptRelease;
   // Optional probe paths for checking the client's private read trace.
-  readonly probeTargets?: { readonly denied: string; readonly outside: string };
+  readonly probeTargets?: {
+    readonly denied: string;
+    readonly outside: string;
+    readonly temp: string;
+  };
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
   // Set only for an attempt under API billing in a job with a budget.

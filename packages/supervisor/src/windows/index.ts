@@ -2,15 +2,7 @@ import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts'
 import type { CommandIO } from '../io.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -22,16 +14,26 @@ import {
   withFirstCause,
 } from '../helper.ts';
 import type { HelperFailureRecord } from '../helper.ts';
-import type { ArtifactRecord } from '../artifact.ts';
+import type { ArtifactRecord, PublishHost } from '../artifact.ts';
 import {
-  checkedHelper,
+  heldDetail,
+  publishHost,
+  publishVersion,
   readArtifactRecord,
   releaseArtifact,
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
 import { checkOwnedFolder } from './folders.ts';
-import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
+import {
+  checkedWindowsHelper,
+  keeperArguments,
+  provision,
+  retiredKeeper,
+  windowsBuilder,
+} from './provision.ts';
+
+export { checkOwnedFolder };
 
 export interface Ticket {
   readonly slot: string;
@@ -40,6 +42,8 @@ export interface Ticket {
 }
 export interface Command extends CommandIO {
   readonly timeoutMs?: number;
+  /** Optional absolute epoch deadline (ms): all elapsed time before keeper dispatch counts against it. */
+  readonly deadline?: number;
   readonly executable: string;
   readonly cwd: string;
   readonly args: readonly string[];
@@ -70,6 +74,8 @@ export type State =
       readonly lostBytes: number;
     };
 
+/** The refusal of a start whose reservation another program held, as the cause's detail begins. */
+export const RESERVATION_HELD = 'reservation-held';
 const nonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const unknown = (reason: string, failure?: HelperFailure): State =>
   failure === undefined
@@ -145,7 +151,7 @@ interface Helper {
 }
 const helperOfArtifact = (artifact: ArtifactRecord): Helper => ({
   path: artifact.path,
-  checked: () => checkedHelper(artifact, windowsBuilder),
+  checked: () => checkedWindowsHelper(artifact),
 });
 function native(exe: Helper, args: string[]) {
   // The version passes the one check immediately before every call; a refusal throws, nothing runs.
@@ -315,6 +321,28 @@ const validTicket = (t: Ticket) =>
   nonce.test(t.token);
 export const inspect = reap;
 
+// Reads the numbers of the processes in a job object. It opens the job for queries alone, so nothing
+// here can change it, and the pinned keeper needs no verb for it.
+const MEMBERS = `import ctypes, sys
+kernel = ctypes.WinDLL("kernel32")
+kernel.OpenJobObjectW.restype = ctypes.c_void_p
+job = kernel.OpenJobObjectW(4, 0, sys.argv[1])
+if not job: sys.exit(3)
+ids = (ctypes.c_size_t * 4097)()
+kernel.QueryInformationJobObject(ctypes.c_void_p(job), 3, ids, ctypes.sizeof(ids), None)
+print(*ids[1 : 1 + (ids[0] >> 32)])`;
+
+/** The processes a job holds now, whoever their parent is. Empty when the system does not say. */
+export function members(ticket: Ticket): readonly number[] {
+  if (!nonce.test(ticket.token)) return [];
+  const { status, stdout } = spawnSync(
+    helperOfArtifact(provision()).checked(),
+    ['-I', '-S', '-B', '-c', MEMBERS, `Global\\Temrax.Job.${ticket.token}`],
+    { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+  );
+  return status === 0 ? (stdout.match(/[0-9]+/gu) ?? []).map(Number) : [];
+}
+
 function history(slot: string): Ticket[] {
   const tickets: Ticket[] = [];
   const generations = readdirSync(slot).filter((name) => name.startsWith('generation-'));
@@ -373,12 +401,32 @@ export async function start(
   slot: string,
   command: Command,
   requestId: string = randomUUID(),
+  host: PublishHost = publishHost,
 ): Promise<Ticket> {
   if (!nonce.test(requestId)) throw new Error('invalid-request-id');
   validateIO(command);
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
+  // An explicit absolute `deadline` (such as `executionWith`) bounds all elapsed time until keeper
+  // dispatch, including provisioning, `birth`, reservation waits and `exe.checked()`. Without one,
+  // `timeoutMs` is the relative keeper timeout and only reservation wait time counts against it.
+  const deadlineAt =
+    command.deadline !== undefined && Number.isFinite(command.deadline)
+      ? host.now() + Math.min(timeout, Math.max(0, command.deadline - Date.now()))
+      : undefined;
+  return startAttempt(slot, command, requestId, host, timeout, deadlineAt, 0);
+}
+
+async function startAttempt(
+  slot: string,
+  command: Command,
+  requestId: string,
+  host: PublishHost,
+  timeout: number,
+  deadlineAt: number | undefined,
+  waitedMs: number,
+): Promise<Ticket> {
   // The job directory is checked as before; an earlier start of this request answers with its
   // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
   // proven not started) can only come from a request that has no reservation.
@@ -437,22 +485,60 @@ export async function start(
   // The generation records the helper version it starts with; every later answer runs that one.
   writeArtifactRecord(staged, artifact);
   useArtifact(artifact, folder, ticket.token, windowsBuilder);
+  // The reservation is new files in a new folder, as a helper version is: the rename waits while
+  // another program holds them and no reservation stands at the name, bounded by what remains of
+  // the job's own time limit.
+  const waitBudget = deadlineAt !== undefined ? deadlineAt - host.now() : timeout - waitedMs;
+  if (waitBudget <= 0) {
+    releaseArtifact(artifact, ticket.token, host);
+    throw new Error('launch-timeout');
+  }
+  const waitStarted = deadlineAt === undefined ? host.now() : 0;
+  let placed: ReturnType<typeof publishVersion>;
   try {
-    renameSync(staged, folder);
+    placed = publishVersion(staged, folder, host, waitBudget);
   } catch (error) {
-    releaseArtifact(artifact, ticket.token);
-    if (
-      !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
-        (error as NodeJS.ErrnoException).code ?? '',
-      ) ||
-      !lstatSync(folder).isDirectory()
-    )
-      throw error;
-    return start(slot, command, requestId);
+    releaseArtifact(artifact, ticket.token, host);
+    throw error;
+  }
+  const totalWaited =
+    deadlineAt === undefined ? waitedMs + Math.max(0, host.now() - waitStarted) : waitedMs;
+  if (placed !== 'published') {
+    releaseArtifact(artifact, ticket.token, host);
+    // Held for the whole wait: nothing was reserved, so the job is proven not started.
+    if (placed === 'held')
+      throw classifyHelper(
+        callCause('reserve', slot, {}, heldDetail(RESERVATION_HELD, attempt)),
+        Date.now(),
+      );
+    // Another start reserved this generation first; the request is judged against it anew.
+    if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
+    return startAttempt(slot, command, requestId, host, timeout, deadlineAt, totalWaited);
+  }
+  const remaining = Math.ceil(
+    deadlineAt !== undefined ? deadlineAt - host.now() : timeout - totalWaited,
+  );
+  if (remaining <= 0) {
+    // Rename itself finished only after the job's time limit had elapsed; retire the unbound
+    // reservation without launching the keeper.
+    try {
+      native(exe, ['seal', folder, ticket.token]);
+    } catch {
+      // An unsealed reservation is settled via LaunchUnconfirmed below.
+    }
+    const failure = new Error('launch-timeout');
+    if (inspectRecorded(ticket).state === 'launch-failed') throw failure;
+    throw new LaunchUnconfirmed(ticket, failure);
   }
   try {
-    return await launchReserved(exe, ticket, attempt, command, timeout);
+    return await launchReserved(exe, ticket, attempt, command, remaining, deadlineAt, host);
   } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message === 'launch-timeout' &&
+      inspectRecorded(ticket).state === 'launch-failed'
+    )
+      throw error;
     throw new LaunchUnconfirmed(ticket, error);
   }
 }
@@ -462,7 +548,9 @@ async function launchReserved(
   ticket: Ticket,
   attempt: string,
   command: Command,
-  timeout: number,
+  remainingTimeout: number,
+  deadlineAt: number | undefined,
+  host: PublishHost,
 ): Promise<Ticket> {
   const folder = directory(ticket);
   const verb = command.capture ? 'stream' : 'file';
@@ -494,6 +582,12 @@ async function launchReserved(
   // The version passes the one check immediately before the launch; a refusal leaves the
   // reservation to the job's state.
   const path = exe.checked();
+  // Re-judge an absolute deadline right at dispatch to the keeper, after every intervening check.
+  const timeout = deadlineAt !== undefined ? Math.ceil(deadlineAt - host.now()) : remainingTimeout;
+  if (timeout <= 0) {
+    retireUnbound();
+    throw new Error('launch-timeout');
+  }
   let child;
   try {
     child = spawn(

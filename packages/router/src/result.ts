@@ -4,8 +4,10 @@ import { parseResult } from '@temrax/schema';
 import type { Result } from '@temrax/schema';
 import { parseWorkResult, type WorkAttempt, type WorkResult } from '@temrax/schema/work-result';
 import type { AttemptRecord, DispatchResult } from './dispatch.ts';
+import { OUTPUT_LIMIT } from './providers/openai-responses-api.ts';
 import type { Operation, Outcome, Route } from './types.ts';
 import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
+import { readImageAnswer } from './view/image-answer.ts';
 
 export type Binding = Exclude<Result['binding'], null>;
 type SchemaAttempt = Result['attempts'][number];
@@ -137,16 +139,19 @@ export function refusedResult(head: ResultHead, binding: Binding | null, cause: 
   });
 }
 
-// Why a dispatch that did not finish stopped. A stop between attempts names dispatch's cause;
-// otherwise the last attempt's outcome, by its router name, is the cause.
+// Why a dispatch that did not finish stopped. A stop between attempts names dispatch's cause, and an
+// answer cut off at its output limit has a cause of its own; otherwise the last attempt's outcome, by
+// its router name, is the cause.
 export function stopCause(dispatched: DispatchResult): string {
   if (dispatched.cause === 'deadline') return 'time_limit_exceeded';
   if (dispatched.cause === 'budget') return 'budget_exceeded';
   if (dispatched.cause !== null) return dispatched.cause;
+  if (dispatched.attempts.at(-1)?.detail?.startsWith(OUTPUT_LIMIT)) return 'output_limit_exceeded';
   return dispatched.outcome ?? 'invalid_response';
 }
 
 export interface DispatchedInput {
+  readonly imageExpectations?: number | undefined;
   readonly head: ResultHead;
   readonly binding: Binding;
   readonly dispatched: DispatchResult;
@@ -161,7 +166,21 @@ export interface DispatchedInput {
 // What a finished answer says for its operation, or why it cannot be a finished result.
 type Reading = { readonly cause: string } | { readonly fields: Record<string, unknown> };
 
-function readAnswer(operation: Operation, text: string | null): Reading {
+function readAnswer(
+  operation: Operation,
+  text: string | null,
+  imageExpectations?: number,
+): Reading {
+  if (imageExpectations !== undefined) {
+    const decisions = readImageAnswer(text, imageExpectations);
+    if (!decisions) return { cause: 'image_answer_invalid' };
+    // Picture checks record a role result, never a code-review verdict or approval credit.
+    return {
+      fields: {
+        reportState: decisions.every((row) => row.decision === 'yes') ? 'finished' : 'blocked',
+      },
+    };
+  }
   if (operation === 'review') {
     const verdict = parseVerdict(text);
     if (verdict.kind === 'line')
@@ -190,7 +209,9 @@ export function dispatchedResult(input: DispatchedInput): Result {
   const records = dispatched.attempts;
   const finishing = dispatched.status === 'finished' && records.at(-1)?.outcome === 'completed';
   const reading =
-    finishing && limit === undefined ? readAnswer(head.operation, dispatched.text) : null;
+    finishing && limit === undefined
+      ? readAnswer(head.operation, dispatched.text, input.imageExpectations)
+      : null;
   const blocked = reading === null || 'cause' in reading || input.cause !== undefined;
   const lastOutcome = (record: AttemptRecord): SchemaOutcome => {
     const mapped = SCHEMA_OUTCOME[record.outcome];

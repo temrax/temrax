@@ -12,6 +12,7 @@ import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
+import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { makeRepository } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
@@ -40,9 +41,14 @@ function refusalOf(files: Files) {
   assert.ok(typeof answer === 'string', 'expected a refusal');
   return answer;
 }
-/** The words of every printed line, copied from the JSON a refusal is printed as. */
+/** The words of every printed line, copied from the refusal message after decoding the CLI's JSON. */
 function linesOf(refusal: string) {
-  const lines = JSON.stringify(refusal).match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  const lines = refusal.match(/(?<=`)temrax init [^`]+(?=`)/gu) ?? [];
+  for (const line of lines)
+    assert.match(
+      line,
+      /^temrax init --test-command "ctest [^"]+" --test-reports "\{reports\}\/ctest\.xml"$/u,
+    );
   return lines.map((line) => {
     const [, , option, command, ...rest] = commandWords(line)!;
     assert.equal(option, '--test-command');
@@ -75,6 +81,36 @@ const scriptWith = (
   ...END,
 ];
 
+test('Swift in the CMake project needs Ninja unless the preset chooses a generator', () => {
+  const files = (declaration: string) => ({
+    'CMakeLists.txt': `${declaration}\ninclude(CTest)\nadd_test(NAME version COMMAND swift --version)\n`,
+  });
+  const swift = files('project(Shop VERSION 1.0 LANGUAGES C\n  Swift)');
+  assert.deepEqual(commandOf(swift).args, scriptWith('Ninja'));
+  assert.deepEqual(commandOf(files('project(Shop Swift)')).args, scriptWith('Ninja'));
+  for (const line of [
+    'project(Swift CXX)',
+    'project(Shop DESCRIPTION "Swift" LANGUAGES C)',
+    'project(Shop LANGUAGES C DESCRIPTION "Swift")',
+    '# project(Shop Swift)\nproject(Shop C)',
+  ])
+    assert.deepEqual(commandOf(files(line)).args, scriptWith('Unix Makefiles'));
+  const preset = (generator?: string) =>
+    presetFile({
+      version: 3,
+      configurePresets: [{ name: 'ci', generator }],
+      testPresets: [{ name: 'ci', configurePreset: 'ci' }],
+    });
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset() }).args,
+    scriptWith('Ninja', [], ['--preset=ci']),
+  );
+  assert.deepEqual(
+    commandOf({ ...swift, ...preset('Xcode') }).args,
+    scriptWith(null, ['--config', 'Debug'], ['--preset=ci']),
+  );
+});
+
 test('a CMake project is built in a new folder outside the checkout and then tested', () => {
   const { environment, ...command } = commandOf(shop);
   assert.deepEqual(command, {
@@ -86,6 +122,52 @@ test('a CMake project is built in a new folder outside the checkout and then tes
   });
   for (const name of ['CC', 'CXX', 'CMAKE_BUILD_PARALLEL_LEVEL', 'VCPKG_ROOT', 'GNUMAKEFLAGS'])
     assert.ok(environment.includes(name), name);
+});
+
+test('a vcpkg manifest beside a CMake preset gets the Windows install steps in its own folder', () => {
+  const command = commandOf({
+    ...shop,
+    ...presetFile({
+      version: 3,
+      configurePresets: [
+        {
+          name: 'debug',
+          generator: 'Ninja',
+          cacheVariables: {
+            CMAKE_TOOLCHAIN_FILE: '$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake',
+          },
+        },
+      ],
+      testPresets: [{ name: 'debug', configurePreset: 'debug' }],
+    }),
+  });
+  for (const cwd of ['.', 'native shop']) {
+    const suite = { ...command, cwd };
+    const manifest = cwd === '.' ? 'vcpkg.json' : cwd + '/vcpkg.json';
+    const presets = cwd === '.' ? 'CMakePresets.json' : cwd + '/CMakePresets.json';
+    const note = javascriptExternalNote([suite, suite], [manifest, presets], () => null) ?? '';
+    assert.ok(note.includes(manifest), note);
+    assert.equal(note.match(/`vcpkg install`/gu)?.length, 1);
+    assert.match(note, /Visual Studio.*worktree.*dependenc/u);
+    assert.match(note, /VCPKG_MANIFEST_INSTALL.*OFF/u);
+    assert.ok(
+      note.includes('VCPKG_INSTALLED_DIR') && note.includes('${sourceDir}/vcpkg_installed'),
+    );
+    for (const paths of [[presets, 'other/vcpkg.json'], [manifest]]) {
+      assert.doesNotMatch(
+        javascriptExternalNote([suite], paths, () => null) ?? '',
+        /vcpkg install/u,
+      );
+    }
+    assert.doesNotMatch(
+      javascriptExternalNote(
+        [{ ...suite, args: ['--build', '.'] }],
+        [manifest, presets],
+        () => null,
+      ) ?? '',
+      /vcpkg install/u,
+    );
+  }
 });
 
 test('the only test preset gives the generator, the configuration, job limits and the choice of tests', () => {
@@ -494,6 +576,8 @@ endif()
 
 test('Conan without a preset is refused with a line for its toolchain file', () => {
   const refusal = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(refusal, /conan install \./u);
+  assert.match(refusal, /clean checkout/u);
   const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
   assert.deepEqual(linesOf(refusal), [
     ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
@@ -504,6 +588,264 @@ test('Conan without a preset is refused with a line for its toolchain file', () 
     testPresets: [{ name: 'ci', configurePreset: 'ci' }],
   });
   assert.ok(commandOf({ ...shop, 'conanfile.txt': '', ...presets }));
+});
+
+test('V1.143: publishing-only conanfile.py allows plain CMake while consumer recipes still refuse', () => {
+  const publishingRecipe = [
+    'from conan import ConanFile',
+    'class CatchConan(ConanFile):',
+    '    """',
+    '    Publishing recipe only; example: def requirements(self): pass',
+    '    requires = "not-a-real-dep/1.0"',
+    '    """',
+    '    name = "catch2"',
+    '    # requires = "commented/1.0"',
+    '    requires = ()',
+    '    build_requires = []',
+    '    tool_requires = None',
+    '    test_requires = (',
+    '    )',
+    '    def package_info(self):',
+    '        self.cpp_info.components["main"].requires = ["base"]',
+  ].join('\n');
+  assert.deepEqual(commandOf({ ...shop, 'conanfile.py': publishingRecipe }).args, common);
+
+  const consumerRecipes: readonly (readonly [string, Files])[] = [
+    [
+      'string requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires = "fmt/10.2.1"\n',
+      },
+    ],
+    [
+      'type-annotated tuple requires attribute (READING-630)',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires: tuple = ("fmt/10.2.1",)\n',
+      },
+    ],
+    [
+      'type-annotated str tool_requires attribute (READING-630)',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    tool_requires: str = "cmake/3.27.0"\n',
+      },
+    ],
+    [
+      'multiline list requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    requires = [\n        "fmt/10.2.1",\n    ]\n',
+      },
+    ],
+    [
+      'tool_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    tool_requires = "cmake/3.28.1"\n',
+      },
+    ],
+    [
+      'test_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    test_requires = "gtest/1.14.0"\n',
+      },
+    ],
+    [
+      'python_requires attribute',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    python_requires = "base/1.0"\n',
+      },
+    ],
+    [
+      'def requirements method',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def requirements(self):\n        self.requires("fmt/10.2.1")\n',
+      },
+    ],
+    [
+      'def requirements method delegating to helper',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def requirements(self):\n        add_deps(self)\n',
+      },
+    ],
+    [
+      'def build_requirements method',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def build_requirements(self):\n        self.tool_requires("ninja/1.11.1")\n',
+      },
+    ],
+    [
+      'dynamic self.requires call',
+      {
+        ...shop,
+        'conanfile.py':
+          'from conan import ConanFile\nclass App(ConanFile):\n    def configure(self):\n        self.requires("fmt/10.2.1")\n',
+      },
+    ],
+    [
+      'non-ConanFile base class fails closed',
+      {
+        ...shop,
+        'conanfile.py': 'class App(CustomBase):\n    name = "app"\n',
+      },
+    ],
+    [
+      'empty conanfile.py fails closed',
+      {
+        ...shop,
+        'conanfile.py': '   \n',
+      },
+    ],
+    [
+      'CMakeLists directly includes conanbuildinfo.cmake',
+      {
+        ...shop,
+        'CMakeLists.txt': `${shop['CMakeLists.txt']}include(conanbuildinfo.cmake)\nconan_basic_setup()\n`,
+        'conanfile.py': publishingRecipe,
+      },
+    ],
+  ];
+  for (const [label, files] of consumerRecipes) {
+    assert.match(refusalOf(files), /gets its libraries from Conan/u, label);
+  }
+});
+
+test('V1.143: cmake_dependent_option turns on parent switch (Catch2 shape) and names off dependent sub-suites', () => {
+  const catch2Shape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.16)',
+      'project(Catch2 LANGUAGES CXX)',
+      'option(CATCH_DEVELOPMENT_BUILD "Build tests, enable warnings" OFF)',
+      'include(CMakeDependentOption)',
+      'cmake_dependent_option(CATCH_BUILD_TESTING "Build SelfTest" ON "CATCH_DEVELOPMENT_BUILD" OFF)',
+      'cmake_dependent_option(CATCH_BUILD_EXTRA_TESTS "Build extra tests" OFF "CATCH_DEVELOPMENT_BUILD" OFF)',
+      'if(CATCH_DEVELOPMENT_BUILD)',
+      '  include(CTest)',
+      'endif()',
+      'if(BUILD_TESTING AND CATCH_BUILD_TESTING AND NOT_SUBPROJECT)',
+      '  add_subdirectory(tests)',
+      'endif()',
+      'if(CATCH_BUILD_EXTRA_TESTS)',
+      '  add_subdirectory(tests/ExtraTests)',
+      'endif()',
+    ].join('\n'),
+    'tests/CMakeLists.txt': 'add_test(NAME SelfTest COMMAND SelfTest)\n',
+    'tests/ExtraTests/CMakeLists.txt': 'add_test(NAME ExtraTest COMMAND ExtraTest)\n',
+    'extras/ParseAndAddCatchTests.cmake': [
+      'option(PARSE_CATCH_TESTS_NO_HIDDEN_TESTS "Exclude hidden tests" OFF)',
+      'function(ParseAndAddCatchTests_ParseFile)',
+      '  if(PARSE_CATCH_TESTS_NO_HIDDEN_TESTS)',
+      '    message("skip")',
+      '  else()',
+      '    set(CTestName "unit")',
+      '    add_test(NAME "${CTestName}" COMMAND SelfTest)',
+      '  endif()',
+      'endfunction()',
+    ].join('\n'),
+    'conanfile.py':
+      'from conan import ConanFile\nclass CatchConan(ConanFile):\n    name = "catch2"\n',
+  };
+  const answer = commands(project(catch2Shape));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands[0]!.args,
+    scriptWith('Unix Makefiles', [], ['-DCATCH_DEVELOPMENT_BUILD=ON']),
+  );
+  assert.deepEqual(answer.notRun, [
+    {
+      folder: '.',
+      file: 'CMakeLists.txt',
+      reason: 'leaves option CATCH_BUILD_EXTRA_TESTS off',
+    },
+  ]);
+
+  // Refusal twin: when a `.cmake` helper IS included (directly or through a variable include),
+  // its off test options remain in scope and refuse when they reach tests indirectly.
+  const helperModule = [
+    'option(HELPER_EXTRA_TESTS "Build helper tests" OFF)',
+    'set(RUN_HELPER ${HELPER_EXTRA_TESTS})',
+    'if(RUN_HELPER)',
+    '  add_test(NAME helper COMMAND helper)',
+    'endif()',
+  ].join('\n');
+  for (const [label, includeLine] of [
+    ['direct include', 'include(extras/HelperTests.cmake)'],
+    ['dynamic include fails closed', 'include(${EXTRA_HELPER_MODULE})'],
+  ] as const) {
+    assert.match(
+      refusalOf({
+        ...shop,
+        'CMakeLists.txt': `${shop['CMakeLists.txt']}${includeLine}\n`,
+        'extras/HelperTests.cmake': helperModule,
+      }),
+      /HELPER_EXTRA_TESTS/u,
+      label,
+    );
+  }
+
+  // READING-630 Should 1: an unreached `.cmake` file whose option IS referenced by a reachable
+  // CMakeLists.txt (for example loaded via an initial cache or wrapper) stays in scope.
+  const unreachedButNamed = commands(
+    project({
+      'CMakeLists.txt': `${TOP}if(SHOP_BUILD_TESTS)\n  enable_testing()\n  add_subdirectory(billing)\nendif()\n`,
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+      'cmake/Options.cmake': off('SHOP_BUILD_TESTS'),
+    }),
+  );
+  assert.ok(typeof unreachedButNamed !== 'string', String(unreachedButNamed));
+  assert.deepEqual(
+    unreachedButNamed.commands[0]!.args,
+    scriptWith('Unix Makefiles', [], ['-DSHOP_BUILD_TESTS=ON']),
+  );
+
+  // Refusal twin: parent option with only an OFF dependent test sub-option still refuses
+  // (turning on DEV_EXTRA_TESTS without DEV_BUILD would still evaluate to OFF in CMake).
+  const onlyOffSub: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_BUILD "Dev mode" OFF)',
+      'cmake_dependent_option(DEV_EXTRA_TESTS "Extra tests" OFF "DEV_BUILD" OFF)',
+      'enable_testing()',
+      'if(DEV_EXTRA_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(onlyOffSub), /DEV_EXTRA_TESTS/u);
+
+  // Refusal twin: indirect variable derived from a dependent test option still refuses.
+  const indirectDep: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_BUILD "Dev mode" OFF)',
+      'cmake_dependent_option(DEV_BUILD_TESTS "Build tests" ON "DEV_BUILD" OFF)',
+      'set(RUN_SUITE ${DEV_BUILD_TESTS})',
+      'enable_testing()',
+      'if(RUN_SUITE)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(indirectDep), /DEV_BUILD/u);
 });
 
 test('CMake or Meson files without a test of the project give no command', () => {
@@ -571,13 +913,31 @@ test('a CMake project of its own beside larger tests at the root is named and st
   }
 });
 
+test('a CMake folder with a space stays whole and an unsuitable one has no partial setup line', () => {
+  const refusal = (folder: string) =>
+    refusalOf({
+      ...shop,
+      [folder + '/CMakeLists.txt']: TOP + 'enable_testing()\nadd_test(NAME a COMMAND a)\n',
+      [folder + '/a_test.cpp']: '',
+      [folder + '/b_test.cpp']: '',
+    });
+  assert.match(
+    refusal('my tools'),
+    /temrax init --test-command "ctest [^"]+".*--test-folder "my tools"/u,
+  );
+  for (const name of ['app$tools', '-app', 'build%tools']) {
+    assert.ok(refusal(name).includes(name));
+    assert.doesNotMatch(refusal(name), /temrax init/u);
+  }
+});
+
 test('CMake projects with more tests than the root each get a printed command', () => {
   const plain = ['ctest', ...buildWith('Ninja'), ...END].join(' ');
-  const one = `--test-command '${plain}' --test-reports '{reports}/ctest.xml'`;
+  const one = `--test-command "${plain}" --test-reports "{reports}/ctest.xml"`;
   assert.match(
     refusalOf({ ...shop, ...pack, 'tools/pack/test/pack_test.cpp': '' }),
     new RegExp(
-      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder '.' --test-folder 'tools/pack'`)}`,
+      `in \\., tools/pack\\. .*${RegExp.escape(`temrax init ${one} ${one} --test-folder . --test-folder tools/pack`)}`,
       'u',
     ),
   );
@@ -618,12 +978,23 @@ test('tests of Meson, Bazel and gyp are refused by their own name and what a per
       refusal.startsWith(`Found tests in ${place}. The project builds them with ${tool},`),
       refusal,
     );
+    if (tool === 'Meson') {
+      assert.match(refusal, /On Linux or macOS, commit an executable test\.sh/u);
+      assert.match(refusal, /build folder.*project.*\.gitignore.*Meson/u);
+      assert.ok(
+        refusal.includes(
+          'On native Windows, commit test.cmd containing `meson setup "%~1" && meson test -C "%~1"`',
+        ),
+      );
+      assert.match(refusal, /replace \.\/test\.sh with \.\/test\.cmd/u);
+      assert.match(refusal, /development libraries/u);
+      assert.ok(refusal.includes('`meson setup "$1" && meson test -C "$1"`'));
+    } else assert.doesNotMatch(refusal, /meson setup/u);
     if (folder === null) assert.match(refusal, /--test-command.*--test-reports/u);
     else
-      assert.deepEqual(
-        commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(JSON.stringify(refusal))![0]),
-        [...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports]],
-      );
+      assert.deepEqual(commandWords(/(?<=`)temrax init [^`]+(?=`)/u.exec(refusal)![0]), [
+        ...['temrax', 'init', '--test-command', `./test.sh ${folder}`, '--test-reports', reports],
+      ]);
   }
 });
 
@@ -804,4 +1175,297 @@ test('init writes the CMake helper script once, keeps existing commands untouche
   assert.equal(await run(['init', '--repository', conflictRepo], conflictHost.host), EXIT.refused);
   assert.match(JSON.parse(conflictHost.lines.at(-1)!).message, /temrax-ctest\.cmake/u);
   assert.ok(!existsSync(join(conflictRepo, 'temrax.config.json')));
+});
+
+test('V1.148: CMake projects expecting undefined external path variables refuse cleanly while defined or guarded paths pass', () => {
+  // react-native Fantom shape: Deps.cmake normalizes caller-supplied paths in-place and passes
+  // them to add_subdirectory with an explicit binary_dir.
+  const fantomShape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.22)',
+      'project(fantom_tester)',
+      'list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake/modules/")',
+      'include(Deps)',
+      'add_subdirectory(${FANTOM_CODEGEN_DIR} codegen)',
+      'add_react_common_subdir(callinvoker)',
+      'add_subdirectory(react-common-tests)',
+    ].join('\n'),
+    'cmake/modules/Deps.cmake': [
+      'file(TO_CMAKE_PATH "${REACT_COMMON_DIR}" REACT_COMMON_DIR)',
+      'file(TO_CMAKE_PATH "${FANTOM_CODEGEN_DIR}" FANTOM_CODEGEN_DIR)',
+      'function(add_react_common_subdir relative_path)',
+      '  add_subdirectory(${REACT_COMMON_DIR}/${relative_path} ReactCommon/${relative_path})',
+      'endfunction()',
+    ].join('\n'),
+    'react-common-tests/CMakeLists.txt': 'enable_testing()\ngtest_discover_tests(common_test)\n',
+  };
+  const refused = refusalOf(fantomShape);
+  assert.match(refused, /expects external paths.*FANTOM_CODEGEN_DIR, REACT_COMMON_DIR/u);
+  assert.deepEqual(linesOf(refused), [
+    [
+      'ctest',
+      ...buildWith(
+        'Ninja',
+        '-DFANTOM_CODEGEN_DIR=/path/to/fantom_codegen_dir',
+        '-DREACT_COMMON_DIR=/path/to/react_common_dir',
+      ),
+      ...END,
+    ],
+  ]);
+
+  // Explicit FATAL_ERROR guard on an undefined external variable also refuses, including when
+  // declared as an empty CACHE PATH or explicitly unset before the guard (Codex 2 finding 2).
+  for (const [label, decl] of [
+    ['undefined', ''],
+    ['empty CACHE PATH', 'set(EXTERNAL_SDK_DIR "" CACHE PATH "outer build path")\n'],
+    ['unset before guard', 'set(EXTERNAL_SDK_DIR "temp")\nunset(EXTERNAL_SDK_DIR)\n'],
+  ] as const) {
+    const fatalGuard = refusalOf({
+      ...shop,
+      'CMakeLists.txt': `${shop['CMakeLists.txt']}${decl}if(NOT EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\n`,
+    });
+    assert.match(fatalGuard, /EXTERNAL_SDK_DIR/u, label);
+  }
+  const populatedCache = commandOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}set(EXTERNAL_SDK_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/sdk" CACHE PATH "local default")\nif(NOT EXTERNAL_SDK_DIR)\n  message(FATAL_ERROR "need EXTERNAL_SDK_DIR")\nendif()\nadd_subdirectory(\${EXTERNAL_SDK_DIR} ext_bin)\n`,
+  });
+  assert.deepEqual(populatedCache.args, common);
+
+  // Pure add_subdirectory with explicit binary_dir (without file(TO_CMAKE_PATH)) refuses.
+  const subdirOnly = refusalOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}add_subdirectory(\${EXT_SUBDIR} ext_bin)\n`,
+  });
+  assert.match(subdirOnly, /EXT_SUBDIR/u);
+
+  // Pure in-place TO_CMAKE_PATH normalization used by include_directories refuses.
+  const normOnly = refusalOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}file(TO_CMAKE_PATH "\${NORM_SDK_DIR}" NORM_SDK_DIR)\ninclude_directories(\${NORM_SDK_DIR}/include)\n`,
+  });
+  assert.match(normOnly, /NORM_SDK_DIR/u);
+
+  // Valid counterparts: locally defined variable OR guarded optional external path passes cleanly.
+  const definedLocal = commandOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}set(EXTRA_DIR "\${CMAKE_CURRENT_SOURCE_DIR}/extra")\nadd_subdirectory(\${EXTRA_DIR} extra_bin)\n`,
+  });
+  assert.deepEqual(definedLocal.args, common);
+
+  const guardedOptional = commandOf({
+    ...shop,
+    'CMakeLists.txt': `${shop['CMakeLists.txt']}if(DEFINED OPT_EXT_DIR)\n  add_subdirectory(\${OPT_EXT_DIR} opt_bin)\nendif()\n`,
+  });
+  assert.deepEqual(guardedOptional.args, common);
+
+  // Optional backend subdirectories behind if(...) (llama.cpp GGML_SYCL / KLEIDIAI shape) never
+  // falsely refuse the default build.
+  const optionalBackend = commandOf({
+    ...shop,
+    'CMakeLists.txt':
+      `${shop['CMakeLists.txt']}option(GGML_SYCL "SYCL backend" OFF)\nif(GGML_SYCL)\n  add_subdirectory(ggml-sycl)\nendif()\n` +
+      'if(GGML_CPU_KLEIDIAI)\n  add_subdirectory(${KLEIDIAI_SRC} kleidiai)\nendif()\n',
+    'ggml-sycl/CMakeLists.txt':
+      'if(NOT DEFINED DNNL_GPU_VENDOR)\n  message(FATAL_ERROR "missing DNNL_GPU_VENDOR")\nendif()\n',
+  });
+  assert.deepEqual(optionalBackend.args, common);
+});
+
+test('V1.159: cmake_dependent_option with compound top-level condition enables tests (yaml-cpp shape) and refuses blocked or ambiguous twins', () => {
+  // jbeder/yaml-cpp shape: YAML_CPP_MAIN_PROJECT defaults OFF, turns ON at top level, and
+  // cmake_dependent_option gates YAML_CPP_BUILD_TESTS on "BUILD_TESTING;YAML_CPP_MAIN_PROJECT".
+  const yamlCppShape: Files = {
+    'CMakeLists.txt': [
+      'cmake_minimum_required(VERSION 3.15)',
+      'project(YAML_CPP LANGUAGES CXX)',
+      'set(YAML_CPP_MAIN_PROJECT OFF)',
+      'if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)',
+      '  set(YAML_CPP_MAIN_PROJECT ON)',
+      'endif()',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(YAML_CPP_BUILD_TESTS "Enable yaml-cpp tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_BUILD_TESTS)',
+      '  add_subdirectory(test)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+  };
+  const answer = commands(project(yamlCppShape));
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.deepEqual(
+    answer.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.equal(answer.notRun, undefined);
+
+  // Negated OFF option in compound condition (`NOT APP_MINIMAL;BUILD_TESTING`) stays enabled.
+  const negatedOffOption: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(APP_MINIMAL "Minimal build" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "NOT APP_MINIMAL;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.deepEqual(
+    commandOf(negatedOffOption).args,
+    scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+  );
+
+  // Refusal twin 1: compound condition containing an OFF option cannot be enabled by the dependent switch alone.
+  const blockedByOffOpt: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'option(DEV_MODE "Developer mode" OFF)',
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "DEV_MODE;BUILD_TESTING" OFF)',
+      'if(APP_BUILD_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+  };
+  assert.match(refusalOf(blockedByOffOpt), /APP_BUILD_TESTS/u);
+
+  // Refusal twin 2: compound condition referencing a variable that is only ever set OFF,
+  // or combining it / literal OFF with AND / OR / NOT ON, still refuses.
+  for (const [label, cond] of [
+    ['bare always-false var', 'BUILD_TESTING;CAN_RUN_TESTS'],
+    ['always-false var AND', 'BUILD_TESTING;CAN_RUN_TESTS AND BUILD_TESTING'],
+    ['literal OFF AND', 'BUILD_TESTING;OFF AND BUILD_TESTING'],
+    ['OR of two false terms', 'BUILD_TESTING;(CAN_RUN_TESTS OR OFF)'],
+    ['NOT literal ON', 'BUILD_TESTING;NOT ON'],
+    ['double-negated always-false var', 'BUILD_TESTING;NOT (NOT CAN_RUN_TESTS)'],
+    ['left-to-right OR then AND OFF', 'BUILD_TESTING;ON OR ON AND OFF'],
+    ['explicit parenthesized OR then AND OFF', 'BUILD_TESTING;(ON OR ON) AND OFF'],
+  ] as const) {
+    const alwaysFalseVar: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.match(refusalOf(alwaysFalseVar), /APP_BUILD_TESTS/u, label);
+  }
+
+  // Positive counterparts: NOT of an always-false var, OR with a live var, parenthesized OR over AND, and comparison predicates stay enabled.
+  for (const [label, cond] of [
+    ['NOT always-false var', 'BUILD_TESTING;NOT CAN_RUN_TESTS'],
+    ['OR with live var', 'BUILD_TESTING;(CAN_RUN_TESTS OR BUILD_TESTING)'],
+    ['parenthesized OR over AND OFF', 'BUILD_TESTING;ON OR (ON AND OFF)'],
+    ['left-to-right AND OFF then OR ON', 'BUILD_TESTING;OFF AND OFF OR ON'],
+    ['comparison predicate', 'BUILD_TESTING;CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR'],
+  ] as const) {
+    const positiveCompound: Files = {
+      'CMakeLists.txt': [
+        TOP,
+        'set(CAN_RUN_TESTS OFF)',
+        'include(CMakeDependentOption)',
+        'include(CTest)',
+        `cmake_dependent_option(APP_BUILD_TESTS "Build tests" OFF "${cond}" OFF)`,
+        'if(APP_BUILD_TESTS)',
+        '  add_subdirectory(billing)',
+        'endif()',
+      ].join('\n'),
+      'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    };
+    assert.deepEqual(
+      commandOf(positiveCompound).args,
+      scriptWith('Unix Makefiles', [], ['-DAPP_BUILD_TESTS=ON']),
+      label,
+    );
+  }
+
+  // Refusal twin 3: two independent compound cmake_dependent_option test switches refuse instead of guessing.
+  const twoCompound: Files = {
+    'CMakeLists.txt': [
+      TOP,
+      'include(CMakeDependentOption)',
+      'include(CTest)',
+      'cmake_dependent_option(APP_UNIT_TESTS "Unit tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'cmake_dependent_option(APP_INT_TESTS "Integration tests" OFF "BUILD_TESTING;PROJECT_IS_TOP_LEVEL" OFF)',
+      'if(APP_UNIT_TESTS)',
+      '  add_subdirectory(billing)',
+      'endif()',
+      'if(APP_INT_TESTS)',
+      '  add_subdirectory(extra)',
+      'endif()',
+    ].join('\n'),
+    'billing/CMakeLists.txt': shop['billing/CMakeLists.txt'],
+    'extra/CMakeLists.txt': 'add_test(NAME extra COMMAND extra)\n',
+  };
+  assert.match(refusalOf(twoCompound), /APP_UNIT_TESTS.*APP_INT_TESTS/u);
+
+  // Non-blocking counterpart: a compound-condition addition option beside an already-running suite stays in notRun.
+  const withFuzzAddition: Files = {
+    'CMakeLists.txt': [
+      ...yamlCppShape['CMakeLists.txt']!.split('\n'),
+      'cmake_dependent_option(YAML_CPP_FUZZ_TESTS "Enable fuzz tests" OFF "BUILD_TESTING;YAML_CPP_MAIN_PROJECT" OFF)',
+      'if(YAML_CPP_FUZZ_TESTS)',
+      '  add_subdirectory(fuzz)',
+      'endif()',
+    ].join('\n'),
+    'test/CMakeLists.txt': 'add_test(NAME yaml_test COMMAND yaml_test)\n',
+    'fuzz/CMakeLists.txt': 'add_test(NAME yaml_fuzz COMMAND yaml_fuzz)\n',
+  };
+  const withFuzz = commands(project(withFuzzAddition));
+  assert.ok(typeof withFuzz !== 'string', String(withFuzz));
+  assert.deepEqual(
+    withFuzz.commands.map(({ args }) => args),
+    [scriptWith('Unix Makefiles', [], ['-DYAML_CPP_BUILD_TESTS=ON'])],
+  );
+  assert.deepEqual(withFuzz.notRun, [
+    { folder: '.', file: 'CMakeLists.txt', reason: 'leaves option YAML_CPP_FUZZ_TESTS off' },
+  ]);
+});
+
+test('V1.175: Conan refusal includes --build=missing and deciding off-by-default CMake test options', () => {
+  const toolchain = '-DCMAKE_TOOLCHAIN_FILE=build/Release/generators/conan_toolchain.cmake';
+  // Valid counterpart without off-by-default test options: keeps --build=missing and no extra -D.
+  const plainConan = refusalOf({ ...shop, 'conanfile.txt': '' });
+  assert.match(plainConan, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(plainConan), [
+    ['ctest', ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release'), ...END],
+  ]);
+
+  // OpenFX shape: Conan recipe plus tests gated behind an off-by-default option in a subdirectory.
+  const openfxShape: Files = {
+    'CMakeLists.txt': `${TOP}enable_testing()\nadd_subdirectory(contrib/colour)\n`,
+    'contrib/colour/CMakeLists.txt': [
+      'option(OFX_BUILD_COLOUR_TESTS "Build colour tests" OFF)',
+      'if(OFX_BUILD_COLOUR_TESTS)',
+      '  add_test(NAME colour_convert COMMAND colour_test)',
+      'endif()',
+    ].join('\n'),
+    'conanfile.py': [
+      'from conan import ConanFile',
+      'class OpenFX(ConanFile):',
+      '    def requirements(self):',
+      '        self.requires("expat/2.7.1")',
+    ].join('\n'),
+  };
+  const openfxRefusal = refusalOf(openfxShape);
+  assert.match(openfxRefusal, /`conan install \. -s build_type=Release --build=missing`/u);
+  assert.deepEqual(linesOf(openfxRefusal), [
+    [
+      'ctest',
+      ...buildWith('Ninja', toolchain, '-DCMAKE_BUILD_TYPE=Release', '-DOFX_BUILD_COLOUR_TESTS=ON'),
+      ...END,
+    ],
+  ]);
 });

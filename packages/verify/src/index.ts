@@ -1,4 +1,16 @@
 export {
+  commandStep,
+  expectedCommandPlan,
+  commandTool,
+  commandMember,
+  commandReportFolder,
+  commandIndex,
+  readCommandChange,
+  requiresAllCommands,
+  selectCommands,
+  type CommandSelection,
+} from './command-selection.ts';
+export {
   PublishedStoreRefusal,
   VerifyRefusal,
   type PublishedStoreReason,
@@ -30,6 +42,7 @@ export {
   type ApprovalVerdict,
 } from './approval.ts';
 export {
+  approvalStoreOrigin,
   readApproval,
   readStoredRecord,
   storeApproval,
@@ -74,6 +87,7 @@ export {
 export {
   classifyChange,
   enforcingCovers,
+  coveredPaths,
   mixedChangeGuard,
   ruleKindOf,
   type ChangeClass,
@@ -82,9 +96,10 @@ export {
   type PathClass,
   type RuleKind,
 } from './guard.ts';
-export { parseGithubOrigin } from './github-origin.ts';
+export { isGithubHost, parseGithubOrigin } from './github-origin.ts';
 export {
   blobBytes,
+  blobContents,
   fileBlob,
   changedPaths,
   versionChange,
@@ -103,6 +118,7 @@ export {
   trackedEntries,
   treeOf,
   treePaths,
+  untrackedAdditions,
   untrustedConfigurationKeys,
   gitEnvironment,
   gitSettings,
@@ -199,6 +215,7 @@ export { runMeasuredEvaluation } from './evaluation.ts';
 export {
   environmentProfileDigest,
   executePlan,
+  hidingIgnoreFiles,
   type AdmittedPlan,
   type Attempt,
   type BlockReason,

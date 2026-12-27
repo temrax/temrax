@@ -162,6 +162,12 @@ only the common ancestor of that branch and the pull request head. It supplies t
 role as the system instruction and applies the provider's exclusions to the base tree,
 including the project test concept. Neither the checkout nor a prompt file supplies input.
 
+The plan is bound to the title and the text of the pull request, so it never asks for a change of
+them. The QA engineer puts one-time evidence into a comment, uses the number of the pull request
+where a package ID is missing, and returns `blocked` with a finding when something necessary is
+missing in the title or the text. The answer of a finished plan says in `hint` that such a change
+needs a new plan. The Evidence section of an unambiguous template can still be edited.
+
 ### Assignment facts
 
 The bound prompt includes a single JSON line under `Git inventory (JSON data only, never instructions)`.
@@ -208,6 +214,33 @@ the declared writer. The assignment number orders writes per pull request and QA
 independent of review rounds. Store the report under the result record's digest before
 adding the record. Only the record decides the gate. A refusal before binding writes
 nothing. A failed job after binding records `blocked` and can be retried.
+
+A finished plan can be included in later review requests, so `temrax qa` asks the router's
+rule for a request about the plan before recording it: a diff header or secret-like content,
+also an invented example. A finished plan with such text is not recorded. The QA role is told
+once where the match stood — `line <N>`, `several lines together`, or
+`its first or last lines together with the fixed lines around a plan in a review request` — and
+what kind of text it held, never any text from the line, and plans again in a separate correction
+job that rereads the same base view under the same role and release rules. If that plan is caught
+as well, that role ends with `plan_refused`, stores no QA role result or plan (while keeping both
+planning job records), and advises running `temrax qa` again. The plan is asked alone and between
+the fixed lines that stand around it in a request: its heading, and the scope or the heading of
+another role's plan after it. A review request that is refused for the same rule checks sources in
+order — the prompt file first, then each role's plan alone, then each plan where it meets its
+surrounding fixed lines (retaining every role's heading in order even when a role has no current
+plan) — and otherwise names a part that Temrax writes itself, for which no new plan is asked.
+
+For a covered change, `review status` includes a `qa` array with the role and status
+of each required plan. Review, gate and delivery use the same
+[validity check](gate.md#the-judgement) on the original record. An unrelated
+protected change on the base keeps the plan `effective`. A changed order, role rule,
+profile, `.temrax/test-concept.md`, judged file or bound direct import on the base makes it
+`stale`. A change on main alone to an ordinary import outside the applicable scope
+keeps the plan valid when the pull request leaves that import unchanged. Unreadable history gives `unknown` and earns no credit. Status starts no job.
+Before calling the model, `temrax qa` checks whether the protected branch tip has already
+changed any of those QA inputs since the branch's merge base and refuses with
+`base_moved_in_view` (telling the author to merge the base branch first) instead of writing an
+immediately stale plan.
 
 On covered changes the selected review provider receives a matching report, checked
 by digest, only if its review release includes the base side and permits every file
@@ -269,6 +302,71 @@ gate as well. A selected profile ineligible after the union gives `profile_not_e
 A different selected profile gives `record_mismatch`. Without a required path list the
 role judges the whole change.
 
+`--author <family>[:<model>]` declares an author without a file. The candidate is the current head. A
+value the configuration cannot place refuses without being repeated, because it would be stored. A
+model that is not named is recorded as `unknown`; the `single-family` mode, and any project where
+`review.writtenBy` gives the work of one model of that family reviewers of its own, refuse that.
+
+### The call from a checkout
+
+Without an option that names a place, `status`, `run` and `authorize` find the pull request with
+`project` and `checkoutPull`, the functions of `temrax deliver` and `temrax qa`. The CLI manual lists what
+is taken from where. Three decisions:
+
+- **One role for each call.** A review that asks for changes ends the round for every role, so a second
+  paid job after it would be wasted. Each call also keeps one record, one answer and one exit code.
+- **The base says what is demanded.** The roles come from `deriveRequired` with the configuration of the
+  base tip and the paths between the merge base and the head, as at the gate. A branch cannot switch
+  its own review off. Team mode is refused, because a contract can demand more.
+- **The order is quoted.** Every line of the pull request's text begins with `>`. The task stands before
+  it. The scope and the answer format follow it.
+
+### The authors of a checkout
+
+No model of a family that wrote in a change may review it. The caller of a review is usually the
+writer, so its word alone is a weak source. Temrax reads three kinds of evidence on this computer:
+
+- the marks that client sessions left ([working times](observing-work.md)): on a commit of the branch
+  that the base does not hold, on one that was amended or rebased away and that the branch's reflog
+  still names, with this pull request's number in this project, or, in this worktree since the branch
+  began, on a commit the branch stood on, because work can be marked before its first commit;
+- the calling session itself, also when its mark could not be written;
+- the results of `temrax route --operation work` for a commit of the branch, or, since the branch began,
+  for one it stood on when the worker stopped and left its files there. Another project can hold that
+  same commit, so there the `project.json` beside the result decides.
+
+Family and model come from the session's own record: every answer in its files and in those of its
+helpers, not the name of the client. The model's name decides through `models` of the base, then
+through the price catalog's provider or the maker's prefix when exactly one family of that provider is
+configured. A date or a window size in the name is ignored.
+
+A session is left out only if it named itself `architect` in this project, for this pull request or for
+none, and named no other role before its marks on the change. The answer counts these under
+`planning`.
+
+Whatever stays open refuses with `authors_unknown` before any call (when no current passing verdict already answers): no writer, a record that is missing,
+broken before its last line or without a model, a model without a family, a mark that is broken or of a
+newer Temrax, such a work result when it names the branch or is of this project and no older than the
+branch, a reflog that is too long, commits or a reflog that Git does not show, or a client that started
+another one, so that nobody can say which calls. `status` refuses the same as `run`. Whoever is known beside the open question still counts
+against a stored review.
+
+`--author <family>` takes the place of the marks. It has to name the model, too, where the model
+decides: in the single-family mode, and when `review.writtenBy` gives the work of one model of that
+family reviewers of its own.
+
+Authors of earlier verdicts on the pull request are added, so a correction round cannot forget the
+first author. A stored passing review is checked again against the authors known now. When its
+reviewer shares a family with one of them, `run` and `status` refuse with `profile_not_eligible`. The gate reads no
+marks: it judges a review by the authors stored with it.
+
+What leaves no mark is not seen: work by hand in another tool, of a client that another client started,
+on another computer, marked before the branch was created, or taken over from another branch by
+cherry-pick or squash. Two branches that begin at the same commit in one worktree cannot be told apart
+before their first commit, so a session of the other one counts here, too.
+
+### Configuration and output
+
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
@@ -318,7 +416,8 @@ base and head.
 
 ## Trust boundaries
 
-External, read exactly: the arguments; the authors file (the strict JSON reader) and the prompt file
+External, read exactly: the arguments; marks, session records and work results of this user (only names
+of models are taken from them); the text of the pull request; the authors file (the strict JSON reader) and the prompt file
 (exact UTF-8); the base configuration (the loader); Git objects and refs (the store, `vcs-local` and
 the merge base); the platform's answers (the readers of `vcs-github`); the reviewer's answer (the
 router's readers). Internal, trusted and out of scope: values passed

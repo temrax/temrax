@@ -2,9 +2,26 @@
 // decision 6): the launchers of the project's own tools, found by Node's resolver from the
 // project's root and contained in its checkout. Stack and runner adapters share this through the
 // kernel, since they never import each other (dependency table row 3).
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import {
+  accessSync,
+  constants,
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import path, { dirname, join, relative, sep } from 'node:path';
+import path, {
+  delimiter,
+  dirname,
+  isAbsolute,
+  join,
+  parse,
+  relative,
+  resolve,
+  sep,
+} from 'node:path';
 
 /**
  * Whether `target` lies strictly below `root` in the path syntax of `paths` (the platform's by
@@ -27,6 +44,107 @@ export function isInside(
     between !== '..' &&
     !between.startsWith('..' + paths.sep)
   );
+}
+
+// A linked checkout has a .git file. Locate it without starting Git.
+export function checkoutOf(root: string): string | null {
+  let folder = resolve(root);
+  for (;;) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) return folder;
+    const parent = dirname(folder);
+    if (parent === folder) return null;
+    folder = parent;
+  }
+}
+
+const packages = /(?:^|[\\/])node_modules(?:[\\/]|$)/iu;
+
+// npm puts the checkout's and its ancestors' package bins on PATH. An independent
+// installer (for example pnpm/action-setup) can also have node_modules in its path.
+function projectPackages(roots: readonly string[], file: string): boolean {
+  if (/(?:^|[\\/])(?:_npx|node-gyp-bin)(?:[\\/]|$)/iu.test(file)) return true;
+  if (!packages.test(file)) return false;
+  let folder = resolve(file);
+  for (;;) {
+    const parent = dirname(folder);
+    if (parent === folder) return false;
+    if (
+      path.basename(folder).toLowerCase() === 'node_modules' &&
+      roots.some((root) => isInside(parent, root))
+    )
+      return true;
+    folder = parent;
+  }
+}
+
+// A linked dependency tree need not be spelled node_modules at its destination.
+function dependencyRoots(roots: readonly string[]) {
+  const seen = new Set<string>();
+  const linked = new Set<string>();
+  for (const root of roots) {
+    for (let dir = resolve(root); !seen.has(dir); dir = dirname(dir)) {
+      seen.add(dir);
+      const modules = join(dir, 'node_modules');
+      for (const folder of [modules, join(modules, '.bin')]) {
+        try {
+          linked.add(realpathSync.native(folder));
+        } catch {
+          // Missing package directories contribute no alternate path.
+        }
+      }
+    }
+  }
+  return [...linked];
+}
+
+const globalPackages = /(?:^|[\\/])lib[\\/]node_modules(?:[\\/]|$)/iu;
+
+// On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules.
+function globalLauncher(directory: string, file: string): boolean {
+  if (process.platform === 'win32' || path.basename(directory) !== 'bin') return false;
+  const modules = join(dirname(directory), 'lib', 'node_modules');
+  const target = relative(modules, file);
+  return isInside(modules, file) && !target.startsWith('.') && !packages.test(target);
+}
+
+/** Check both the path used to launch the program and the file behind any links. */
+export function programOnPath(
+  checkouts: readonly string[],
+  names: readonly string[],
+  path: string | undefined,
+  usual: readonly string[] = [],
+): { readonly found: string; readonly file: string } | null {
+  let roots: string[];
+  try {
+    roots = checkouts.flatMap((root) => [root, realpathSync.native(root)]);
+  } catch {
+    return null;
+  }
+  const excludedRoots = [...roots, ...dependencyRoots(roots)];
+  const inCheckout = (file: string) =>
+    excludedRoots.some((root) => relative(root, file) === '' || isInside(root, file));
+  const excluded = (file: string) => inCheckout(file) || projectPackages(roots, file);
+  for (const folder of [...usual, ...(path ?? '').split(delimiter)]) {
+    // A relative entry can name a different program when the child starts in another directory.
+    if (!isAbsolute(folder) || (process.platform === 'win32' && parse(folder).root.length < 2))
+      continue;
+    if (excluded(folder) || globalPackages.test(folder)) continue;
+    for (const name of names) {
+      const found = join(folder, name);
+      try {
+        if (!statSync(found).isFile()) continue;
+        const directory = realpathSync.native(folder);
+        const file = realpathSync.native(found);
+        if (excluded(directory) || globalPackages.test(directory) || excluded(file)) continue;
+        if (globalPackages.test(file) && !globalLauncher(directory, file)) continue;
+        if (process.platform !== 'win32') accessSync(found, constants.X_OK);
+        return { found, file };
+      } catch {
+        // A missing or inaccessible candidate does not hide a later installation.
+      }
+    }
+  }
+  return null;
 }
 
 /** A relative path the step argument grammar carries: no `.` or `..` segment, no leading `-`/`+`. */

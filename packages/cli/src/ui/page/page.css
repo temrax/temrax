@@ -213,7 +213,7 @@
 }
 .tx .ui-outside {
   display: block;
-  margin-block-end: 0.5rem;
+  margin-block: 0.5rem;
   color: var(--temrax-fg);
 }
 .tx .ui-value .ui-tag {
@@ -432,6 +432,12 @@
   color: var(--temrax-muted);
   font-weight: 400;
 }
+.tx .ui-reason {
+  flex-basis: 100%;
+  padding-inline-start: 1.5rem;
+  color: var(--temrax-muted);
+  font-weight: 400;
+}
 .tx .ui-more {
   border-top: 1px solid var(--temrax-border);
   font-size: 0.875rem;
@@ -556,6 +562,12 @@
 .tx .ui-copy:hover {
   text-decoration: underline;
   text-underline-offset: 0.2em;
+}
+/* On a small laptop the headings give way, so the last column is not cut off. */
+@media (max-width: 88rem) {
+  .tx .ui-setups thead th {
+    white-space: normal;
+  }
 }
 @media (max-width: 68rem) {
   .tx .ui-records.tx-dense :is(th, td, .tx-num) {

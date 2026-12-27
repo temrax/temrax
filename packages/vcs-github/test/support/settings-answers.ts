@@ -150,14 +150,15 @@ export function fakeGh(answers: ReadonlyMap<string, Answer>, expectedHost = 'git
   const runner: GitHubRunner = {
     async run(args) {
       calls.push(args);
-      const [api, hostFlag, host, method, verb, path] = args;
+      const [api, hostFlag, host, method, verb, include, path] = args;
       if (
-        args.length !== 6 ||
+        args.length !== 7 ||
         api !== 'api' ||
         hostFlag !== '--hostname' ||
         host !== expectedHost ||
         method !== '-X' ||
-        verb !== 'GET'
+        verb !== 'GET' ||
+        include !== '--include'
       )
         throw new Error(`not a read: ${args.join(' ')}`);
       const answer = answers.get(path!);

@@ -93,6 +93,8 @@ export interface Stretch {
 
 interface TimedStretch extends Omit<Stretch, 'held'> {
   readonly held: readonly TimedCommit[];
+  /** A recorded move bounds the line even when it is the oldest entry left. */
+  readonly moved: boolean;
 }
 
 export const WINDOW_SOURCE = 'git-work-window';
@@ -104,6 +106,9 @@ const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 // ever reaches across a move to another line.
 const KEEPS_LINE =
   /^(?:commit(?: \((?:initial|amend|merge)\))?: |merge [^:]+: |Branch: renamed refs\/heads\/\S+ to refs\/heads\/\S+$|cherry-pick: )/u;
+// The entries that made the commit they name. The others moved to one that was there.
+const MADE =
+  /^(?:commit|revert|am)\b|^cherry-pick\b(?!: fast-forward$)|^[^:]*\((?:pick|reword|edit|squash|fixup|continue)\): |: Merge made by /iu;
 const SELECTOR = /^HEAD@\{([1-9][0-9]{0,11})\}$/u;
 const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -141,10 +146,18 @@ const isCommitId = (value: unknown): value is string =>
  * no record, so no stretch covers that time, and an empty reflog gives none.
  */
 export function stretchesOf(reflogText: string): readonly Stretch[] {
-  return timedStretches(reflogText).map((stretch) => ({
-    ...stretch,
-    held: stretch.held.map(({ commit, tree }) => ({ commit, tree })),
+  return timedStretches(reflogText).map(({ from, to, held }) => ({
+    from,
+    to,
+    held: held.map(({ commit, tree }) => ({ commit, tree })),
   }));
+}
+
+/** Whether a folder made the commit, by its reflog. `null`: that never held it, or not any more. */
+export function madeIn(reflogText: string, commit: string): boolean | null {
+  const entries = reflogText.split('\n').map((line) => line.split('\0'));
+  const own = entries.filter(([, , id]) => id === commit);
+  return own.length === 0 ? null : own.some(([, subject]) => MADE.test(subject ?? ''));
 }
 
 /** The stretches with the time `HEAD` moved to each commit. */
@@ -153,7 +166,8 @@ export function timedStretches(reflogText: string): readonly TimedStretch[] {
   let held: TimedCommit[] = [];
   let to: string | null = null;
   let oldest: string | null = null;
-  for (const line of reflogText.split('\n')) {
+  const rows = reflogText.trimEnd().split('\n');
+  for (const [index, line] of rows.entries()) {
     const [selector, subject, commit, tree] = line.split('\0');
     const unix = selector === undefined ? undefined : SELECTOR.exec(selector)?.[1];
     if (unix === undefined || subject === undefined || !isCommitId(commit) || !isCommitId(tree))
@@ -162,12 +176,18 @@ export function timedStretches(reflogText: string): readonly TimedStretch[] {
     oldest = at;
     held.push({ commit, tree, at });
     if (KEEPS_LINE.test(subject)) continue;
-    stretches.push({ from: at, to, held });
+    // A new linked worktree records its initial HEAD twice. The reset to that
+    // same commit is not evidence of a previous branch in the folder.
+    const opening =
+      subject === 'reset: moving to HEAD' &&
+      index === rows.length - 2 &&
+      rows[index + 1] === [selector, '', commit, tree].join('\0');
+    stretches.push({ from: at, to, held, moved: !opening });
     held = [];
     to = at;
   }
   if (oldest !== null && held.length > 0 && (to === null || instant(oldest) < instant(to)))
-    stretches.push({ from: oldest, to, held });
+    stretches.push({ from: oldest, to, held, moved: false });
   return stretches.reverse();
 }
 
@@ -261,7 +281,8 @@ export function windowEdge(
     occurredAt: at,
     observedAt: input.observedAt,
     stream: input.stream,
-    source: { adapter: ADAPTER, adapterVersion: 1, formatVersion: '1' },
+    // From version 2 a new window uses today's naming even for sessions first read before the upgrade.
+    source: { adapter: ADAPTER, adapterVersion: 2, formatVersion: '1' },
     context: {
       ...(delivery === undefined ? {} : { delivery }),
       session: place.session,

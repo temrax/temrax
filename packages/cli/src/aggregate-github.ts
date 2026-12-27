@@ -165,7 +165,7 @@ function githubMarkers(api: Api, repository: string): MarkerStore {
 export function githubAggregate(
   runner: GitHubRunner,
   environment: Readonly<Record<string, string | undefined>>,
-  host = 'github.com',
+  host: string,
 ): AggregateVcs {
   const repository = environment.GITHUB_REPOSITORY ?? '';
   const target = environment.GITHUB_REF ?? '';

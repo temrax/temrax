@@ -1,7 +1,7 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
-import { ghCommand } from '@temrax/core';
-import { publicHost, singleUserOnly } from './github-site.ts';
+import { classifyGhResult, ghCommand } from '@temrax/core';
+import { doctorHost, publicHost, singleUserOnly, teamHostMessage } from './github-site.ts';
 import { queueGateStage } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
@@ -14,7 +14,10 @@ import {
   type QueueSettingsReport,
 } from '@temrax/vcs-github';
 import { openLocalVcs } from '@temrax/vcs-local';
+import { otherOrigin } from '@temrax/observer';
 import { teamCiRequired, type CiChoice } from './ci.ts';
+import { cures } from './cures.ts';
+import { TEAM_CHECK, teamCheckOf, teamNotAsked, teamRulesCheck } from './doctor-team.ts';
 import type { Check } from './doctor.ts';
 import type { Host } from './host.ts';
 import { hostPath, requiredValue } from './options.ts';
@@ -133,9 +136,25 @@ export async function platformChecks(
   host: Host,
   request: VcsDoctorRequest | null,
   configurations: readonly EffectiveConfig[],
-  githubHost = publicHost,
+  /** The origin of the current folder, when it is on another server than GitHub's. */
+  other: Awaited<ReturnType<typeof otherOrigin>> = null,
+  checkoutHost?: string,
 ): Promise<Check[]> {
   const team = configurations.some((config) => operationSettings(config).mode === 'team');
+  const teamCheck = teamCheckOf(configurations);
+  const githubHost = doctorHost(configurations, checkoutHost);
+  if (teamCheck !== null) {
+    if (team) return [finding(TEAM_CHECK, 'team_check_mode_conflict', { teamCheck })];
+    if (githubHost !== publicHost)
+      return [
+        finding(TEAM_CHECK, 'team_check_host', {
+          teamCheck,
+          githubHost,
+          message: teamHostMessage,
+        }),
+      ];
+    if (request === null || 'localTarget' in request) return [teamNotAsked(teamCheck)];
+  }
   if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
 
@@ -143,27 +162,56 @@ export async function platformChecks(
   if (configurations.some((config) => queueGateStage(config).stage !== 'absent'))
     singleUserOnly(githubHost, 'The queue server check');
   const site = githubHost === publicHost ? {} : { githubHost, actionsApp: 'unknown' };
+  // The path a single user delivers on says nothing about a team, so its check stands instead.
+  const settings = teamCheck === null ? VCS_SETTINGS_CHECK : TEAM_CHECK;
+
+  // The same name on github.com would be another project.
+  if (
+    githubHost === publicHost &&
+    other !== null &&
+    other.path.toLowerCase() === request.repository.toLowerCase()
+  )
+    return [finding(settings, 'host_unsupported', { message: cures.otherHost(other.host) })];
   let needsServer = team;
+  let expectedTarget: string | null = null;
   let report: QueueSettingsReport;
   try {
     const runner = host.github?.(request.gh) ?? ghCommand({ program: request.gh });
     if (!team) {
-      // A public repository read alone does not establish sign-in. Discard the response at source.
+      // A public repository read alone does not establish sign-in. Keep `--silent` so the user
+      // response body is discarded at source, and `--include` so rate-limit headers are classified.
       const auth = await runner.run(
-        ['api', '--hostname', githubHost, '-X', 'GET', '/user', '--silent'],
+        ['api', '--hostname', githubHost, '-X', 'GET', '/user', '--silent', '--include'],
         null,
-        0,
+        4096,
       );
-      if (auth.exit === null) return [finding(VCS_SETTINGS_CHECK, 'platform_unavailable', {})];
+      if (auth.exit === null) return [finding(settings, 'platform_unavailable', {})];
+      const authDiagnosis = classifyGhResult(auth.exit, auth.stdout);
+      const authFailure = auth.failure ?? authDiagnosis.failure;
+      const authRetryAfter = auth.retryAfter ?? authDiagnosis.retryAfter;
+      if (authFailure === 'rate_limit')
+        return [
+          finding(settings, 'rate_limited', {
+            ...(authRetryAfter === undefined ? {} : { retryAfter: authRetryAfter }),
+          }),
+        ];
+      if (authFailure === 'proxy_auth')
+        return [
+          finding(settings, 'proxy_auth_required', {
+            action: 'Configure proxy credentials for the GitHub CLI (for example HTTPS_PROXY)',
+          }),
+        ];
       if (auth.exit !== 0)
         return [
-          finding(VCS_SETTINGS_CHECK, 'gh_sign_in_required', {
+          finding(settings, 'gh_sign_in_required', {
             action:
               githubHost === publicHost
                 ? 'gh auth login'
                 : 'gh auth login --hostname ' + githubHost,
           }),
         ];
+      if (teamCheck !== null)
+        return [await teamRulesCheck(request.repository, runner, teamCheck, githubHost)];
       for (const config of configurations) {
         const stage = queueGateStage(config);
         if (stage.status === 'refused')
@@ -171,31 +219,52 @@ export async function platformChecks(
         if (stage.stage === 'required') needsServer = true;
       }
       if (!needsServer) {
-        const target = await readPersonalTarget({
+        const { path, target } = await readPersonalTarget({
           repository: request.repository,
           runner,
           host: githubHost,
         });
-        if (target !== 'queue') {
-          const available = target === 'fast-forward';
+        if (path !== 'queue') {
+          // On both ways a change is checked. They differ in who lands it, Temrax or GitHub.
+          const available = path === 'fast-forward' || path === 'hand-over';
           return [
-            finding(VCS_SETTINGS_CHECK, available ? null : target, {
+            finding(VCS_SETTINGS_CHECK, available ? null : path, {
               repository: request.repository,
-              target: 'main',
+              target,
               ...site,
-              path: available ? target : 'blocked',
+              path: available ? path : 'blocked',
             }),
           ];
         }
+        expectedTarget = target;
       }
     }
     report = await readQueueSettings({ repository: request.repository, runner, host: githubHost });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
+    if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
+      return [
+        finding(settings, 'rate_limited', {
+          ...(needsServer || teamCheck !== null ? {} : { path: 'blocked' }),
+          ...(error.retryAfter === undefined ? {} : { retryAfter: error.retryAfter }),
+        }),
+      ];
+    }
     const reason = error instanceof AdapterRefusal ? error.reason : 'platform_unavailable';
-    return [finding(VCS_SETTINGS_CHECK, reason, needsServer ? {} : { path: 'blocked' })];
+    return [
+      finding(settings, reason, needsServer || teamCheck !== null ? {} : { path: 'blocked' }),
+    ];
   }
   if (!team) {
+    if (expectedTarget !== null && report.target !== null && report.target !== expectedTarget) {
+      return [
+        finding(VCS_SETTINGS_CHECK, 'wrong_target', {
+          ...report,
+          expectedTarget,
+          path: 'blocked',
+        }),
+      ];
+    }
     const problems = needsServer
       ? report.problems
       : report.problems.filter(({ code }) => code !== 'required_workflow_missing');

@@ -1113,12 +1113,18 @@ test('of several failing checks the earliest in the note decides, for every faul
 // round is then taken by another digest, whichever of the two sorts first in the store.
 test('a verdict stored beside a planted second one in its round is refused in either digest order', async () => {
   const misses = new Map<boolean, Judged>();
-  for (let minor = 1; misses.size < 2 && minor < 64; minor += 1) {
+  // The result digest also depends on the findings. Swap the complete records.
+  const candidate = (minor: number) => {
     const input = verdictInput({ job: { findings: { blocker: 0, major: 0, minor } } });
-    const record = expectedRecordOf(input);
-    const other = otherContent(record, minor + 64);
+    return { input, record: expectedRecordOf(input) };
+  };
+  const first = candidate(1);
+  const second = candidate(2);
+  for (const [{ input, record }, other] of [
+    [first, second.record],
+    [second, first.record],
+  ] as const) {
     const storedFirst = digestOf(record) < digestOf(other);
-    if (misses.has(storedFirst)) continue;
     const label = `the written verdict sorts ${storedFirst ? 'before' : 'after'} the planted one`;
     const planted = [record, other];
     const { miss } = await judgeWrite({
@@ -1241,6 +1247,174 @@ test('readVerdicts matches the oracle on filters, order, round conflicts and sto
   checkAll(misses);
 });
 
+test('the base decides which import edits matter across roles and whether the rules moved', async () => {
+  const objects = memoryObjects();
+  const file = 'src/main.ts';
+  const helper = 'lib/helper.ts';
+  const other = 'lib/other.ts';
+  const before = { [file]: 'old', [helper]: 'first', [other]: 'first' };
+  const patch = { [file]: "import '../lib/helper.ts'; import '../lib/other.ts';" };
+  const security = { exclude: [], secretPatterns: [] };
+  const view = (files: typeof before, exclude: string[] = []) =>
+    buildView({
+      objects,
+      security: { ...security, exclude },
+      base: objects.commit(files),
+      candidate: objects.commit({ ...files, ...patch }),
+    });
+  const original = await view(before);
+  const current = await view({ ...before, [helper]: 'second', [other]: 'second' });
+  const contract = contractHead();
+  const role = 'review';
+  const legacy = storedVerdict({ role, base: original.base, head: original.candidate });
+  const views =
+    (prior: ReviewView, incoming: ReviewView) =>
+    async ({ base, head }: { base: string; head: string }) => {
+      const review = base === prior.base && head === prior.candidate ? prior : incoming;
+      return { sha256: review.sha256, paths: [], review };
+    };
+  for (const [paths, expected] of [
+    [['unrelated.ts'], []],
+    [[helper], [helper]],
+    [['LIB/helper.ts'], [helper]],
+    [['lib./helper.ts'], [helper]],
+    [['LIB/'], [helper, other]],
+    ['repository', [helper, other]],
+  ] as const) {
+    const required = [
+      { role, paths: [file] },
+      { role: 'second-review', paths },
+    ];
+    const config = gateConfig({ version: 8, required });
+    const record: Verdict = {
+      ...legacy,
+      schemaVersion: 4,
+      team: null,
+      toolRevision: '1.0.0',
+      contentKey: contentKey(reviewContent(original, config, role, contract), legacy.profile.used),
+    };
+    assert.deepEqual(
+      record.contentKey.imports.map((unit) => unit.path),
+      [helper, other],
+    );
+    // A withheld directory is a single unit. It must still bind a protected child.
+    if (paths !== 'repository') {
+      const hidden = await view(before, ['lib']);
+      const next = await view({ ...before, [helper]: 'second' }, ['lib']);
+      const key = contentKey(reviewContent(hidden, config, role, contract), legacy.profile.used);
+      assert.deepEqual(
+        key.imports.map((unit) => unit.path),
+        ['lib/'],
+      );
+      const answer = await recordValidity(
+        { ...record, contentKey: key },
+        { base: next.base, head: next.candidate },
+        {
+          content: { config, contract, configAt: async () => config },
+          viewOf: views(hidden, next),
+          changes: async () => assert.fail('unexpected pair fallback'),
+        },
+      );
+      assert.equal(answer.status, expected.length ? 'stale' : 'effective');
+    }
+    const check = (configAt: (base: string) => Promise<typeof config>) =>
+      recordValidity(
+        record,
+        { base: current.base, head: current.candidate },
+        {
+          content: { config, contract, configAt },
+          viewOf: views(original, current),
+          changes: async () => assert.fail('unexpected legacy comparison'),
+        },
+      );
+    const answer = await check(async (base) => {
+      assert.equal(base, original.base);
+      return config;
+    });
+    assert.equal(answer.status, expected.length ? 'stale' : 'effective');
+    if (answer.status === 'stale') assert.deepEqual(answer.delta.paths, expected);
+    if (!expected.length) {
+      // Older records must first match the original release and still bind every import.
+      const historical = { sha256: original.sha256, paths: [helper, other, file] };
+      const old = storedVerdict({
+        role,
+        base: original.base,
+        head: original.candidate,
+        view: historical,
+      });
+      assert.ok(old.schemaVersion < 4);
+      for (const attestation of [
+        { schemaVersion: 1, team: null },
+        { schemaVersion: 2, team: { account: 'member' } },
+        { schemaVersion: 3, team: { account: 'member' } },
+      ] as const) {
+        const compare = (next: typeof current) =>
+          recordValidity(
+            { ...old, ...attestation },
+            { base: next.base, head: next.candidate },
+            {
+              content: { config, contract, configAt: async () => config },
+              viewOf: async (pair) =>
+                pair.head === original.candidate
+                  ? { ...historical, review: original }
+                  : { sha256: current.sha256, paths: [], review: current },
+              changes: async () => assert.fail('unexpected pair fallback'),
+            },
+          );
+        assert.equal((await compare(original)).status, 'effective');
+        const previous = await compare(current);
+        assert.equal(previous.status, 'stale');
+        if (previous.status === 'stale') assert.deepEqual(previous.delta.paths, [helper, other]);
+      }
+      const withQa = gateConfig({
+        version: 8,
+        required,
+        extra: { qa: { required: [{ role: 'qa', paths: ['tests/'] }] } },
+      });
+      assert.equal((await check(async () => withQa)).status, 'stale');
+      // The author reverted the judged file while the order and required set both moved.
+      const reverted = await buildView({
+        objects,
+        security,
+        base: current.base,
+        candidate: objects.commit({
+          ...before,
+          [helper]: 'second',
+          [other]: 'second',
+          'note.md': 'new',
+        }),
+      });
+      const result = await recordValidity(
+        record,
+        { base: reverted.base, head: reverted.candidate },
+        {
+          content: {
+            config,
+            configAt: async () => withQa,
+            contract: { ...contract, criteria: [] },
+          },
+          viewOf: views(original, reverted),
+          changes: async () => assert.fail('unexpected legacy comparison'),
+        },
+      );
+      assert.equal(result.status, 'stale');
+      assert.deepEqual(
+        result.reasons.map((reason) => reason.code),
+        ['head_changed', 'view_changed', 'base_moved_in_view'],
+      );
+      assert.deepEqual(result.delta.paths, [file]);
+      assert.equal(
+        (
+          await check(async () => {
+            throw new Error('missing old configuration');
+          })
+        ).status,
+        'unknown',
+      );
+    }
+  }
+});
+
 // Keep the original pair matrix for the historical reader. Exercise the content
 // matrix through the public validity reader, on objects with independently varied IDs.
 test('270 content cases across role scopes, Git movement and readability', async () => {
@@ -1309,7 +1483,7 @@ test('270 content cases across role scopes, Git movement and readability', async
             record,
             { base, head },
             {
-              content: { config: current, contract },
+              content: { config: current, configAt: async () => config, contract },
               viewOf: async (pair) => {
                 if (!readable) throw new Error('missing input');
                 const review = await buildView({

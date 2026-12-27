@@ -127,7 +127,7 @@ test('sbt-extras ./sbt wrapper uses single-dash flags and omits --server for sbt
   // Refusal hints also use sbt-extras flags instead of double-dash flags.
   assert.match(
     refusalOf({ ...sbt2Files, sbt: sbtExtras, 'pom.xml': '<project/>' }),
-    /--test-command '\.\/sbt -batch -no-colors -Dsbt\.supershell=false testFull'/u,
+    /--test-command "\.\/sbt -batch -no-colors -Dsbt\.supershell=false testFull"/u,
   );
 
   // Official launcher script supporting --batch keeps double-dash flags and --server on sbt 2.x.
@@ -157,6 +157,21 @@ test('integration tests in src/it are named under notRun', () => {
   ]);
 });
 
+test('Mill advice uses a tracked launcher and names a missing prerequisite otherwise', () => {
+  const files = { 'build.mill': '', 'foo/test/src/FooSpec.scala': '' };
+  for (const project of [files, { ...files, mill: 'notes' }]) {
+    const advice = refusalOf(project);
+    assert.match(advice, /[Ii]nstall Mill.*--test-command "mill __\.test"/u);
+    assert.doesNotMatch(advice, /\.\/mill/u);
+  }
+  const advice = refusalOf({ ...files, mill: '#!/usr/bin/env sh\nDEFAULT_MILL_VERSION=1.3.1\n' });
+  assert.match(
+    advice,
+    /--test-command "\.\/mill __\.test" --test-reports "out\/\*\*\/test-report\.xml" --test-environment JAVA_HOME/u,
+  );
+  assert.doesNotMatch(advice, /[Ii]nstall Mill/u);
+});
+
 test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, skipped or overridden tests', () => {
   assert.ok(markers.includes('build.sbt') && markers.includes('build.mill'));
   assert.match(
@@ -165,14 +180,14 @@ test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, sk
   );
   assert.match(
     refusalOf({ ...sbt1Files, 'pom.xml': '<project/>' }),
-    /Maven or Gradle.*--test-command 'sbt /u,
+    /Maven or Gradle.*--test-command "sbt /u,
   );
   assert.match(
     refusalOf({
       ...sbt1Files,
       'build.sbt': 'lazy val core = crossProject(JVMPlatform, JSPlatform).in(file("core"))',
     }),
-    /cross-platform.*--test-command/u,
+    /cross-platform.*[Ii]nstall sbt.*--test-command/u,
   );
   assert.match(
     refusalOf({
@@ -187,7 +202,7 @@ test('Point 13 refusals: Mill, competing build, crossProject, disabled JUnit, sk
   );
   assert.match(
     refusalOf({ ...sbt1Files, 'build.sbt': 'test := TestResult.Passed' }),
-    /overrides the sbt test task/u,
+    /overrides the sbt test task.*[Ii]nstall sbt/u,
   );
   // Commented settings never trigger a refusal.
   assert.equal(
@@ -209,6 +224,7 @@ test('mixed repository: green Node root plus crossProject sbt subfolder refuses 
     'test/sum.test.js': '',
     'scala-lib/build.sbt': 'lazy val m = crossProject(JVMPlatform, JSPlatform)',
     'scala-lib/shared/src/test/scala/MSpec.scala': '',
+    'scala-lib/shared/src/test/scala/NSpec.scala': '',
   });
   const exit = await run(['init', '--repository', folder], host);
   assert.equal(exit, EXIT.refused);

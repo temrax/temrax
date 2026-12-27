@@ -1,20 +1,45 @@
 import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
+import { isBranchName } from '@temrax/vcs-github';
 import {
   baseConfiguration,
   fileBlob,
   githubRemote,
+  isGithubHost,
+  refTips,
   resolveCommit,
   type GitRepository,
 } from '@temrax/verify';
+import { baseCure } from './cures.ts';
 import { CliRefusal } from './outcome.ts';
+
+/** Explicit configuration and an enclosing checkout must agree before doctor asks GitHub. */
+export function doctorHost(configs: readonly EffectiveConfig[], checkout?: string) {
+  const pins = new Set<string>();
+  if (checkout !== undefined) pins.add(checkout);
+  for (const config of configs)
+    if (config.schemaVersion === 10 && config.githubHost !== undefined) pins.add(config.githubHost);
+  if (pins.size > 1)
+    throw new CliRefusal(
+      'github_host_mismatch',
+      'The checkout and settings must name the same GitHub host.',
+    );
+  return pins.values().next().value ?? publicHost;
+}
 
 export function queueServer(remote: string) {
   if (remote.startsWith('https://'))
     singleUserOnly(new URL(remote).hostname, 'The queue server check');
+  return publicHost;
 }
 
 export const publicHost = 'github.com';
+export const teamHostMessage =
+  'The team check works on github.com only. Remove `teamCheck`, or use Temrax there without it.';
+
+export function refuseTeamHost(): never {
+  throw new CliRefusal('team_check_host', teamHostMessage);
+}
 
 export function singleUserOnly(
   host: string,
@@ -27,6 +52,43 @@ export function singleUserOnly(
     );
 }
 
+async function hostAt(repo: GitRepository, commit: string) {
+  if (!(await fileBlob(repo, commit, 'temrax.config.json'))) return undefined;
+  return configuredHost((await baseConfiguration(repo, commit)).config);
+}
+
+export async function checkQueueMirror(remote: string, git: string, base: string) {
+  if (remote.startsWith('https://')) return; // Checked on the fetched parent by queueSubjectSeams.
+  await checkQueueBase({ repository: remote, git }, base);
+}
+
+export async function checkQueueBase(repo: GitRepository, base: string) {
+  singleUserOnly((await hostAt(repo, base)) ?? publicHost, 'The queue server check');
+}
+
+export async function checkTipHost(repo: GitRepository, tip: string, expected: string) {
+  // A public checkout may still need to fetch the tip. Never proceed on an unverified Enterprise pin.
+  if (!(await resolveCommit(repo, tip))) {
+    if (expected === publicHost) return;
+    throw new CliRefusal(
+      'github_host_unavailable',
+      'Fetch the current default branch and refresh origin/HEAD.',
+    );
+  }
+  let pinned;
+  try {
+    pinned = (await hostAt(repo, tip)) ?? publicHost;
+  } catch (error) {
+    if (error instanceof ConfigRefusal) {
+      const message = baseCure('configuration_refused', { code: error.code });
+      if (message) throw new CliRefusal('base_changed', message);
+    }
+    throw error;
+  }
+  if (pinned !== expected)
+    throw new CliRefusal('github_host_mismatch', `Expected a single origin on ${pinned}.`);
+}
+
 function configuredHost(config: EffectiveConfig) {
   const host = config.schemaVersion === 10 ? (config.githubHost ?? publicHost) : publicHost;
   if (operationSettings(config).mode === 'team') singleUserOnly(host, 'Team mode');
@@ -35,22 +97,48 @@ function configuredHost(config: EffectiveConfig) {
   return host;
 }
 
-// Single-user delivery targets main. Never take a host from HEAD, the working tree,
-// a caller's proposed base or an installation override.
+// Locate the pin before the first platform call. A clone records the default in
+// origin/HEAD. A broken or redirected reference must not fall back to another branch.
+async function defaultCommit(repo: GitRepository) {
+  const [head] = await refTips(repo, ['refs/remotes/origin/HEAD']);
+  if (head !== undefined) {
+    const [, commit, target] = head.split('\0');
+    const prefix = 'refs/remotes/origin/';
+    if (!commit || !target?.startsWith(prefix) || !isBranchName(target.slice(prefix.length)))
+      throw new CliRefusal(
+        'github_host_unavailable',
+        'Refresh origin/HEAD and the default branch.',
+      );
+    return { name: target.slice(prefix.length), commit };
+  }
+  // Repositories set up without a clone may have no remote HEAD.
+  const commit =
+    (await resolveCommit(repo, 'refs/remotes/origin/main')) ??
+    (await resolveCommit(repo, 'refs/heads/main'));
+  return { name: 'main', commit };
+}
+
+export interface InitSite {
+  readonly confirm?: string;
+  readonly team?: boolean;
+}
+
+// Never take a host from HEAD, the working tree or a caller's proposed base.
 export async function githubSite(
   repo: GitRepository,
-  purpose: 'api' | 'checkout' | 'local' | { confirm?: string } = 'api',
+  purpose: 'api' | 'checkout' | 'local' | InitSite = 'api',
 ) {
   const init = typeof purpose === 'object' ? purpose : undefined;
+  if (init?.confirm !== undefined && !isGithubHost(init.confirm))
+    throw new CliRefusal(
+      'invalid_option',
+      'Use a lowercase hostname without a scheme, port or path for --github-host.',
+    );
   try {
-    const main =
-      (await resolveCommit(repo, 'refs/remotes/origin/main')) ??
-      (await resolveCommit(repo, 'refs/heads/main'));
-    const configured =
-      main && (await fileBlob(repo, main, 'temrax.config.json'))
-        ? configuredHost((await baseConfiguration(repo, main)).config)
-        : undefined;
+    const { name, commit } = await defaultCommit(repo);
+    const configured = commit ? await hostAt(repo, commit) : undefined;
     const remote = await githubRemote(repo);
+    if (init?.team && !configured && remote && remote.host !== publicHost) refuseTeamHost();
     if (init && !configured && remote && remote.host !== publicHost && init.confirm === undefined)
       throw new CliRefusal(
         'github_host_confirmation',
@@ -65,13 +153,21 @@ export async function githubSite(
       (!remote && expected !== publicHost) ||
       (init?.confirm !== undefined && (init.confirm !== expected || !remote))
     )
-      throw new CliRefusal(
-        'github_host_mismatch',
-        `Expected a single origin on ${configured ?? (init ? remote?.host : undefined) ?? publicHost}.`,
-      );
-    return { host: expected, name: remote?.name ?? null };
+      throw new CliRefusal('github_host_mismatch', `Expected a single origin on ${expected}.`);
+    return {
+      host: expected,
+      name: remote?.name ?? null,
+      hostBranch: configured && configured !== publicHost ? name : undefined,
+    };
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
+    if (error instanceof ConfigRefusal && error.code === 'team_check_host') refuseTeamHost();
+    // Checkout commands report the same base error even when host selection detects it first.
+    if (purpose === 'checkout' && error instanceof ConfigRefusal)
+      throw new CliRefusal(
+        'config_refused',
+        baseCure('configuration_refused', { code: error.code }) ?? error.code,
+      );
     if (
       init &&
       error instanceof ConfigRefusal &&
@@ -84,7 +180,7 @@ export async function githubSite(
       );
     throw new CliRefusal(
       'github_host_unavailable',
-      'Check the configuration on main and the origin of this repository.',
+      'Check the configuration on the default branch and the origin of this repository.',
     );
   }
 }

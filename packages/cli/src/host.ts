@@ -8,6 +8,7 @@ import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
+import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
 import { showPage } from './ui/browser.ts';
 import type { DenyLookups } from './job-run.ts';
@@ -24,6 +25,8 @@ export interface WslTarget {
 export interface Terminal {
   show(text: string): void;
   ask(question: string): Promise<string | null>;
+  // As `ask` for a secret: nothing of what is typed or pasted appears. Absent: it cannot be asked for.
+  askHidden?(question: string): Promise<string | null>;
 }
 
 export interface ShellAnswer {
@@ -39,6 +42,8 @@ export interface Host {
   readonly environment: Readonly<Record<string, string | undefined>>;
   // The user's home folder, the root of the CLI's places.
   readonly home: string;
+  // Where installers put a client for every user, in place of the usual folders of the system.
+  readonly programFolders?: readonly string[];
   // The Node executable that runs the CLI; the Git reader runs on it.
   readonly node: string;
   readonly transport: Transport;
@@ -78,7 +83,7 @@ export interface Host {
   readonly github?: (gh: string) => GitHubRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
-  readonly showPage?: (file: string) => Promise<boolean>;
+  readonly showPage?: (file: string, repository: string) => Promise<boolean>;
 }
 
 // Where the router reads this host's personal-host mark: the platform, the environment as the
@@ -136,6 +141,8 @@ function processTerminal(): Terminal | null {
           resolve(answer);
         });
       }),
+    askHidden: (question) =>
+      hiddenAnswer(process.stdin, (text) => process.stderr.write(text), question),
   };
 }
 
@@ -173,7 +180,7 @@ export function processHost(): Host {
     terminal: processTerminal,
     stdin: () => process.stdin,
     now: () => new Date(),
-    showPage: (file) => showPage(file, process.platform, process.env),
+    showPage: (file, repository) => showPage(file, process.platform, process.env, repository),
     background: startAlone(MAIN),
   };
 }

@@ -24,8 +24,11 @@ interface Reading {
   readonly journal: PageData['journal'];
 }
 
+const FIRST = 'Reading the sessions of this project. The first time this can take some minutes.';
+
 async function readJournalOf(
   project: Awaited<ReturnType<typeof observedProject>>,
+  say: (words: string) => void,
 ): Promise<Reading> {
   const none = { code: null, message: null, lastCollection: null };
   let opened;
@@ -41,6 +44,7 @@ async function readJournalOf(
   }
   let code = 'failed';
   let view: JournalView | null = null;
+  if (lastCollection === null) say(FIRST);
   try {
     const collected = await opened.collect();
     view = collected.view;
@@ -87,7 +91,8 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
     project.repository,
     options.value('--git'),
   );
-  const { view, journal } = await readJournalOf(project);
+  const say = (words: string) => host.output('stderr', Buffer.from(`${words}\n`));
+  const { view, journal } = await readJournalOf(project, say);
   // Settings named on the command line say nothing about what the project had earlier.
   const landings = options.value('--config-dir') === undefined ? (view?.deliveries ?? []) : [];
   const bases = landings.flatMap(({ merges }) => merges.flatMap((merge) => baseOf(merge) ?? []));
@@ -108,8 +113,10 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
       cost: view === null ? null : costModel(view, history, plans),
     }),
   );
-  const opened = !options.flag('--no-open') && ((await host.showPage?.(page)) ?? false);
+  const opened =
+    !options.flag('--no-open') && ((await host.showPage?.(page, project.repository)) ?? false);
   const { state, code } = journal;
+  if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   host.write(
     JSON.stringify({ command: 'ui', exit: EXIT.passed, page, opened, journal: state, code }),
   );
@@ -117,6 +124,6 @@ export async function ui(argv: readonly string[], host: Host): Promise<ExitCode>
   const words = opened
     ? `Opened in your browser. If you do not see the page, open this file: ${page}`
     : whereToOpen(page, host.environment);
-  host.output('stderr', Buffer.from(`${words}\n`));
+  say(words);
   return EXIT.passed;
 }

@@ -28,11 +28,13 @@ function target(view: ProcessView) {
   return `${comparison} (${seconds(view.targetSeconds)}, ${id(view.targetBasis)})`;
 }
 
+const roleLabel = (role: string | null) => (role === 'image-checker' ? 'image checker' : role);
+
 export function processMarkdown(delivery: string, view: ProcessView): string[] {
   const { roles, size, amendments, gaps } = view;
   const runs = roles?.map(
     (run) =>
-      `${id(run.role)} · client ${id(run.client)} · model ${id(run.model)} · effort ${id(run.effort)}`,
+      `${id(roleLabel(run.role))} · client ${id(run.client)} · model ${id(run.model)} · effort ${id(run.effort)}`,
   );
   const changes =
     amendments &&

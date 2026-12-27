@@ -44,10 +44,24 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
+test('a team check cannot be combined with an Enterprise host', () => {
+  for (const teamCheck of ['workflow-pr', 'workflow-queue']) {
+    const project = { schemaVersion: 10, teamCheck };
+    assert.equal(code(JSON.stringify(project)), 'accepted');
+    assert.equal(
+      code(JSON.stringify({ ...project, githubHost: 'division.ghe.com' })),
+      'team_check_host',
+    );
+  }
+});
+
 test('only version 10 pins a single DNS host, without a scheme, path or port', () => {
   for (const githubHost of ['org.ghe.com', 'git.example.org', 'github.com'])
     assert.equal(code(JSON.stringify({ schemaVersion: 10, githubHost })), 'accepted');
   for (const githubHost of [
+    '',
+    ['git.example.org'],
+    'https://git.example.org',
     'git',
     'a..com',
     '-x.com',
@@ -65,7 +79,59 @@ test('only version 10 pins a single DNS host, without a scheme, path or port', (
   );
 });
 
-test('configuration 10 adds test commands, environment names, a host and one switch', () => {
+test('only configuration 10 writes down agents of a client, each once and with a model', () => {
+  const text = (agents: unknown, schemaVersion = 10, routed: string[] = []) =>
+    JSON.stringify({
+      schemaVersion,
+      router: { assignments: routed.map((role) => ({ role, profiles: ['large'] })) },
+      models: ['large', 'small'].map((id) => ({
+        ...{ id, provider: 'example', family: 'sample', model: id, effort: 'high' },
+      })),
+      agents,
+    });
+  const architect = { agent: 'architect', client: 'codex', profiles: ['large', 'small'] };
+  const helper = { agent: 'helper', client: 'claude-code', callerModel: true };
+  const whole = [architect, { ...architect, client: 'antigravity' }, helper];
+  for (const agents of [[], [architect], whole, [{ ...helper, profiles: ['small'] }]])
+    assert.equal(code(text(agents)), 'accepted');
+  assert.equal(code(text(whole, 10, ['review'])), 'accepted');
+  for (let version = 1; version < 10; version += 1) {
+    assert.equal(code(text([architect], version)), 'invalid_document', `version ${version}`);
+    assert.equal(code(text(undefined, version)), 'accepted', `version ${version}`);
+  }
+  for (const [reason, agent] of [
+    ['no model', { agent: 'architect', client: 'codex' }],
+    ['no profile in the list', { ...architect, profiles: [] }],
+    ['a profile twice', { ...architect, profiles: ['large', 'large'] }],
+    ['a client Temrax does not know', { ...architect, client: 'claude' }],
+    ['a name that is no identifier', { ...architect, agent: 'The architect' }],
+    ['a negated switch', { ...helper, callerModel: false }],
+    ['a field nobody knows', { ...architect, effort: 'high' }],
+  ] as const)
+    assert.equal(code(text([agent])), 'invalid_document', reason);
+  assert.equal(code(text([architect, { ...architect, profiles: ['small'] }])), 'invalid_document');
+  // The names of the time before the first release are gone.
+  const former = { ...JSON.parse(text([])), clientRoles: [{ role: 'architect', client: 'codex' }] };
+  assert.equal(code(JSON.stringify(former)), 'invalid_document');
+  assert.equal(code(text([{ ...architect, role: 'architect' }])), 'invalid_document');
+  // One agent, one place: Temrax starts what the router assigns.
+  assert.equal(code(text(whole, 10, ['architect'])), 'agent_routed');
+});
+
+test('only configuration 10 allows up to 50 review rounds', () => {
+  const text = (schemaVersion: number, rounds: unknown) =>
+    JSON.stringify({ schemaVersion, review: { rounds } });
+  for (const rounds of [1, 10, 11, 12, 20]) assert.equal(code(text(10, rounds)), 'accepted');
+  for (let rounds = 21; rounds <= 50; rounds++) {
+    assert.deepEqual(parseConfig(text(10, rounds)), { schemaVersion: 10, review: { rounds } });
+  }
+  for (const rounds of [-1, 0, 51, 1.5, '12'])
+    assert.equal(code(text(10, rounds)), 'invalid_document');
+  assert.equal(code(text(9, 10)), 'accepted');
+  for (const rounds of [11, 20]) assert.equal(code(text(9, rounds)), 'invalid_document');
+});
+
+test('configuration 10 adds only the test commands, environment names, a host, two switches, agents of a client, reviewers for an author and up to 50 review rounds', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -77,15 +143,30 @@ test('configuration 10 adds test commands, environment names, a host and one swi
     reportPattern,
     modulePattern,
     testCommand,
+    pathScope,
+    clientAgent,
+    writtenBy,
     ...definitions
   } = structuredClone(v10.$defs);
-  const { githubHost, ...properties } = v10.properties;
-  assert.ok(githubHost);
+  const { githubHost, agents, teamCheck, ...properties } = v10.properties;
+  assert.deepEqual(githubHost, {
+    type: 'string',
+    pattern:
+      '^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$',
+  });
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);
+  assert.deepEqual(pathScope, v9.$defs.requiredReview.properties.paths);
+  assert.deepEqual(definitions.requiredReview.properties.paths, { $ref: '#/$defs/pathScope' });
+  assert.deepEqual(testCommand.properties.paths, definitions.requiredReview.properties.paths);
+  assert.ok(clientAgent && agents);
+  const { writtenBy: entries, ...review } = definitions.review.properties;
+  assert.ok(writtenBy && entries);
+  assert.equal(review.rounds.maximum, 50);
   const { commands: added, environment, ...stack } = definitions.stackSettings.properties;
   assert.ok(added && environment);
+  assert.deepEqual(teamCheck, { enum: ['workflow-pr', 'workflow-queue'] });
   assert.deepEqual(
     {
       ...v10,
@@ -94,7 +175,15 @@ test('configuration 10 adds test commands, environment names, a host and one swi
       $defs: {
         ...definitions,
         observation: { ...definitions.observation, properties: observation },
+        requiredReview: {
+          ...definitions.requiredReview,
+          properties: { ...definitions.requiredReview.properties, paths: pathScope },
+        },
         stackSettings: { ...definitions.stackSettings, properties: stack },
+        review: {
+          ...definitions.review,
+          properties: { ...review, rounds: { ...review.rounds, maximum: 10 } },
+        },
       },
     },
     v9,
@@ -103,6 +192,8 @@ test('configuration 10 adds test commands, environment names, a host and one swi
 
 test('a version 10 document names commands, reports and variables; version 9 refuses them', () => {
   for (const text of [
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-pr' }),
+    JSON.stringify({ schemaVersion: 10, teamCheck: 'workflow-queue' }),
     commands(command),
     commands(wrapped, command),
     commands({ ...command, args: undefined, reports: 'stdout' }),
@@ -164,6 +255,19 @@ test('a command that does not say exactly what runs and where its reports lie is
     assert.equal(code(text), 'invalid_document', reason);
 });
 
+test('configuration 10 accepts up to 64 test commands and refuses 65 while keeping per-command limits at 32', () => {
+  const list = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ ...command, name: `tests-${index + 1}` }));
+  assert.equal(code(commands(...list(64))), 'accepted');
+  assert.equal(code(commands(...list(65))), 'invalid_document');
+  const reportList = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({ files: `{reports}/r-${index + 1}.xml` }));
+  assert.equal(code(places(...reportList(32))), 'accepted');
+  assert.equal(code(places(...reportList(33))), 'invalid_document');
+  assert.equal(code(commands({ ...command, name: 'a'.repeat(32) })), 'accepted');
+  assert.equal(code(commands({ ...command, name: 'a'.repeat(33) })), 'invalid_document');
+});
+
 test('names of credentials and of variables that change the watching program are refused', () => {
   for (const name of [
     'TEMRAX_PYTHON',
@@ -187,4 +291,20 @@ test('names of credentials and of variables that change the watching program are
   ])
     assert.equal(code(document({ environment: [name] })), 'environment_name', name);
   assert.equal(code(document({ environment: ['JAVA_HOME', 'java_home'] })), 'invalid_document');
+});
+
+test('command paths use the required review scope', () => {
+  for (const paths of ['repository', ['backend/', 'shared/'], ['Makefile']])
+    assert.equal(code(commands({ ...command, paths })), 'accepted');
+  for (const paths of [[], ['../a'], ['a', 'a'], ['b', 'a'], ['/outside'], [''], 'web/', true])
+    assert.equal(code(commands({ ...command, paths })), 'invalid_document');
+  assert.equal(
+    code(
+      JSON.stringify({
+        schemaVersion: 9,
+        evidence: { stack: { adapter: 'command', commands: [{ ...command, paths: ['web/'] }] } },
+      }),
+    ),
+    'invalid_document',
+  );
 });

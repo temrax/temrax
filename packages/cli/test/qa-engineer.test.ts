@@ -1,7 +1,20 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { defaultTestConcept, qaEngineerIntent, qaEngineerRole } from '../src/qa-engineer.ts';
+import {
+  defaultTestConcept,
+  qaEngineerIntent,
+  qaEngineerRole,
+  qaImageGuidance,
+} from '../src/qa-engineer.ts';
+import { demands } from '../src/commands/image-delivery.ts';
+
+test('the QA demand example is readable and omitted from the unconditional role', () => {
+  assert.deepEqual(demands(qaEngineerRole), []);
+  assert.deepEqual(demands(qaImageGuidance), [
+    { id: 'hero', picture: 'hero.png', expectation: 'The full heading is visible' },
+  ]);
+});
 
 const EXPECTED_INTENT_LABELS: readonly string[] = [
   'Objective',
@@ -86,12 +99,24 @@ test('qaEngineerIntent lists Objective, Intent, Constraints and Completion in or
   assert.deepEqual(intentLabels(qaEngineerIntent), EXPECTED_INTENT_LABELS);
 });
 
+test('the role tells the QA engineer to describe an address with a user or a password in words', () => {
+  const planning = qaEngineerRole.slice(
+    qaEngineerRole.indexOf('## Planning a package'),
+    qaEngineerRole.indexOf('## The existing suite'),
+  );
+  assert.ok(
+    planning.includes(
+      'The plan is sent to the review as text. Describe an address that carries a user or a password in words. Write no example key, token or such address, also no invented one: a plan that holds one cannot be sent.',
+    ),
+  );
+});
+
 test('qaEngineerRole carries its level-2 headings in the required order', () => {
   assert.deepEqual(levelTwoHeadings(qaEngineerRole), EXPECTED_ROLE_HEADINGS);
 });
 
 test('role text and test concept carry no drive letters, profile paths or forbidden words', () => {
-  for (const text of [qaEngineerRole, defaultTestConcept]) {
+  for (const text of [qaEngineerRole, qaImageGuidance, defaultTestConcept]) {
     assert.equal(hasDriveOrProfilePath(text), false);
     assert.equal(hasForbiddenWord(text), false);
   }

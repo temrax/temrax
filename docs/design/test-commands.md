@@ -2,8 +2,7 @@
 
 A project that is neither a plain Node nor a plain Python project names its own test commands.
 Temrax runs them, reads the test reports they write and decides from both. This is
-[support tier](../requirements/stack.md) one: the whole suite on every change, no impact selection
-and no evidence reuse.
+[support tier](../requirements/stack.md) one. Each selected command runs its whole suite.
 
 ## Configuration
 
@@ -11,12 +10,15 @@ Configuration version 10 adds `evidence.stack.commands` and `evidence.stack.envi
 belong to the adapter `command`. Temrax reads them from the base commit only. A pull request that
 changes them is still judged by the commands of its base.
 
-A Maven back end with a web front end:
+A single-user project with a Maven back end and a web front end requires both verification
+and the gate for `temrax deliver`.
 
 ```json
 {
   "schemaVersion": 10,
+  "operation": { "mode": "single-user" },
   "evidence": {
+    "verify": { "effectLevel": "required" },
     "stack": {
       "adapter": "command",
       "commands": [
@@ -52,15 +54,22 @@ A Maven back end with a web front end:
       ],
       "environment": ["JAVA_HOME", "MAVEN_OPTS"]
     }
+  },
+  "mergeGovernance": {
+    "gate": { "effectLevel": "required" }
   }
 }
 ```
 
 For a restored C# test project, use one command per project and target framework.
 Choose `--test-format trx` at setup or use the following command in the configuration.
-The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform. Each execution
-needs a unique ID. Repeated display names are fine. A failed test makes the command red.
-If the summary disagrees with the cases, the report is unreadable.
+The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform and
+MSTest data rows in `InnerResults`. Each execution needs a unique ID. Repeated
+display names are fine. Count the rows and ordinary tests once, excluding the
+parent from the totals. A failed row makes the command red. If the parent
+disagrees with its rows or the summary disagrees with the cases, the report is unreadable.
+A failed run with zero results and all counters zero reports that the run failed without test
+results and points to the test host and target runtime without quoting host output.
 
 ```json
 {
@@ -89,16 +98,47 @@ If the summary disagrees with the cases, the report is unreadable.
 | `cwd`     | The folder the command runs in. The repository root by default.                                                                                                 |
 | `tool`    | A plain program name found on `PATH` outside the checkout, or `./name` for a wrapper script in `cwd`. Never a command line.                                     |
 | `wrapper` | Required with `./name`: the files that make up the wrapper, relative to the repository root. An entry ending in `/` covers a folder. The script is one of them. |
-| `args`    | The arguments. `{reports}` stands for a new, empty folder outside the checkout.                                                                                 |
+| `args`    | The arguments. `{reports}` stands for a fresh folder outside the checkout with an empty [images folder](../image-checks.md).                                    |
 | `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
 | `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
 
-There are at most 32 commands. The schema accepts a format it does not know. Verification then
+There are at most 64 commands. The schema accepts a format it does not know. Verification then
 refuses to start, so a new format needs no new configuration version.
 
 On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds `mvnw.cmd`. Temrax
 starts such a script through the command interpreter. It refuses arguments the interpreter would
 change: `"`, `%`, `!`, `^`, `&`, `|`, `<` and `>`.
+
+## Which commands run
+
+By default every command runs. To limit a command, add `paths` to its entry in
+`evidence.stack.commands`. These examples show the selection fields. Keep each command's
+`format` and `reports` as well.
+
+```json
+[
+  { "name": "backend", "tool": "mvn", "args": ["verify"], "paths": ["backend/", "shared/"] },
+  { "name": "web", "tool": "npx", "args": ["vitest", "run"], "paths": ["shared/", "web/"] }
+]
+```
+
+A change in `web/` runs only `web`. A change in `shared/` or a move from `backend/` to
+`web/` runs both. **The project says what depends on what, and a dependency it forgets is
+not tested.** This is why `temrax init` leaves the choice to the project.
+
+Paths use `"repository"` or a sorted list of distinct files and folders relative to the repository
+root, even for commands with a different `cwd`. End folder names with `/`. A command without `paths`
+or with `"paths": "repository"` always runs and does not own paths for narrowing. Scope matching
+for narrowing uses exact Git path case; if even one changed path matches no declared path list,
+every command runs. The same applies to a change to `temrax.config.json` or a declared wrapper, or
+an unknown change list (an empty difference stops at planning with `no_change`). If Git cannot list
+the diff, Temrax compares both trees for the safety checks and runs all commands. An unreadable tree
+still blocks verification. Wrapper changes still require a separate delivery.
+
+Only the protected base supplies these rules. The plan stores the required steps.
+`verify plan`, `verify run` and `deliver` explain path omissions in `skippedCommands`. The gate reads the
+base and the Git diff again, checks the exact steps before accepting receipts and includes
+the omissions in its gate report (kept in local refs).
 
 ## Green, red and blocked
 
@@ -112,7 +152,7 @@ Each command is one test step. Its result follows from the exit code and the rep
 3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
    least one passed.
 
-The change is green only when every command is green. After the first red command the others do not
+The change is green only when every selected command is green. After the first red command the others do not
 run. The rules for a second attempt, the runtime limit and the end of every started process are the
 ones of every test step. See [the verify command](verify-command.md).
 
@@ -120,11 +160,21 @@ The answer of `temrax verify run` and `temrax deliver` has a `commands` list. Fo
 names what the user has to know, at most 20 entries of each kind:
 
 - `failed`: the failed cases
-- `flaky`: the cases that passed only when the project's own tool ran them again
-- `problems`: a report that is missing or unreadable, with the folder and the way out
-- `stillRunning`: the processes that were alive ten seconds after the command had ended
+- `flaky`: the cases that passed only when the project's own tool ran them again. When Temrax ran the
+  whole command again and it passed then, the answer has it in `retried` beside `commands`, with the
+  cases that failed first. See [the verify command](verify-command.md).
+- `problems`: a report that is missing or unreadable, with the folder and the way out. After a
+  command that failed, a module without a report has the exit code there instead: the build may
+  never have reached its tests.
+- `stillRunning`: the processes the step still waited for ten seconds after its command had ended. Only
+  what belongs to the step is named: on Windows by its job object, on Linux below the supervisor's
+  helper, on macOS by the process group, which a daemon can leave.
+- `output`: the absolute path of the file with what the command printed, only when it did not pass
 
-The output of a command is not kept. To see a compiler error, run the command in the checkout.
+On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
+step summary, including when a command produces no report. The summary and the JSON field
+`skippedCommands` identify each command omitted by its paths, the rules used and the reason.
+The count of commands left unstarted after a failure excludes these omissions.
 
 When you repeat `deliver`, each test command may have written ignored files such as
 `target/` or `build/`. Temrax checks the whole passing run. Each command must have started
@@ -140,6 +190,31 @@ number of such a process in the terminal while it waits.
 Temrax cannot tell a result that a tool takes from its own cache from a new one. Turn that cache off
 in the arguments, such as `-count=1` for `go test` and `--no-build-cache` for Gradle. Every preset
 does this. `node --test`, Vitest and pytest take no result from a cache.
+
+## The output of a command
+
+A build that does not compile writes no report. Its cause stands only in what the command printed.
+Temrax therefore keeps the output of a command that ended red or blocked, or that was stopped:
+
+- The file is `output-<name>.log` in the folder of the run,
+  `<home>/.temrax/state/verify/results/<run>/`. That is the private state of the user, never the
+  checkout.
+- It holds at most the last mebibyte of the output. When earlier bytes are missing, the first line
+  says how many. When standard output is the report itself, it comes first and the rest after it.
+- A second attempt replaces the output of the first. A command that printed nothing has no file.
+- A green command leaves no file. While any command runs, its whole output lies in the private
+  report folder of the run, which Temrax deletes at the end. After a run that was ended hard the next
+  verification deletes it.
+- Each report that names a failed test lies beside it as `report-<name>-<number>`, with the bytes the
+  command wrote. At most 20 are kept, and the answer names them under `reports`.
+
+Test output can contain private data, such as paths, names or values from a test database. The files
+stay on this computer. Temrax names their paths in the answer and copies the content nowhere: not into
+a record, the observer journal, a pull request or a comment. Look at the file before you pass it on.
+Temrax does not delete it. You can delete the output and the reports at any time. Leave
+`verify-result.json` beside them, which `temrax observe` reads.
+
+Whether the file could be written changes no result.
 
 ## Reports
 
@@ -158,6 +233,9 @@ stands for any folder below `cwd` and for `cwd` itself.
 - A file that matches several entries is read and counted once. It satisfies each of them.
 - Before the command starts, Temrax deletes what an earlier run left at the patterns in the
   checkout. An old report can therefore never count.
+- A folder that disappears during a search, such as the temporary folder of a build daemon, holds no
+  report. One that is there but cannot be read is looked at twice. Then it stops the command before
+  the start, or blocks a run that ended with exit code 0, with its name under `problems`.
 - It deletes only files that Git does not track. A tracked file at such a place refuses the plan as
   `report_tracked`.
 - Temrax never follows a symbolic link or a junction, neither to delete nor to read. A report behind
@@ -215,7 +293,29 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 `temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
 your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
-Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+Temrax inside the queue refuses project test commands as `tool_missing`. A separate required workflow
+can use `temrax team check` to test each merge group under its first parent's rules.
+
+## Required workflow
+
+Run `temrax team checkout` and `temrax team check` as separate steps of the required
+`.github/workflows/temrax.yml` from main. The commands take no options. Give only checkout
+a read-only `GITHUB_TOKEN`. It fetches the event commit and main into an empty workspace and
+checks the Git parents. Install the project's tools between the steps. Python projects use
+the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
+
+Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
+`workflow-queue`, it admits a pull request without tests. Both modes test merge groups.
+When a change edits the configuration, the proposed rules must also pass on a judging run.
+The JSON answer names the rules for each command. The step summary shows failed cases.
+A `command_inputs_changed` notice alone does not block the change.
+
+Adding the switch to a project without it starts a setup trial under the proposed rules.
+A manual dispatch tries the selected commit's own rules. Neither trial proves enforcement.
+GitHub must require the workflow and the corresponding check or queue. The project tests
+share the job and produce their own reports. Temrax cannot establish that the reports
+describe what the tests actually did.
 
 ## Environment
 
@@ -238,10 +338,12 @@ Verification refuses these names, compared without case:
 - A repository with only a Node or only a Python project keeps its adapter and its configuration
   unless its preset refuses or hands over to test commands.
 - A known technology, or several of them, gets one command each from a preset.
-- A refusal from any technology stops setup and names every refused technology before checking
-  whether a root adapter stays. When an earlier setup already uses the Node or Python adapter and
-  another covered technology is present, setup keeps that adapter and lists the other technology
-  under `notCovered`.
+- When covered technologies hold at least one test file and at least as many test files as refused
+  technologies and markerless Python test folders, setup configures the covered technologies and
+  lists every refused part under `notRun`. Otherwise a refusal stops setup and names every refused
+  part largest-first before checking whether a root adapter stays. When an earlier setup already
+  uses the Node or Python adapter and another covered technology is present, setup keeps that
+  adapter and lists the other technology under `notCovered`.
 - Tests a preset sees but its command does not start, because the build leaves them out, are listed
   under `notRun` with their folder, the build file and the reason. Setup stops only when no test is
   left.
@@ -252,6 +354,12 @@ Verification refuses these names, compared without case:
 temrax init --test-command "mvn --batch-mode verify" \
   --test-reports "**/target/surefire-reports/TEST-*.xml"
 ```
+
+After setup, the terminal and the JSON result show the first 20 entries across `notCovered` and
+`notRun`, in that order. When more remain, `omitted` gives their count. Use `temrax init --json`
+to get both lists in full on stdout without terminal notes. You can repeat this on the same
+checkout while its configuration still matches the preset. Explicit test commands keep their own
+configuration.
 
 Repeat both options in pairs for several commands. Three more are optional:
 

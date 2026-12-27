@@ -25,6 +25,7 @@ import {
   stale,
   verdict,
   versionOneHead,
+  standard,
 } from './support/world.ts';
 
 type Expected = readonly [ReasonCode, string | null, string | null, string | null][];
@@ -445,6 +446,28 @@ test('a role without a family policy cannot be satisfied by a verdict', () => {
   ]);
 });
 
+test('a verdict counts by the list of its author, whatever changes in the others', () => {
+  const judge = (own: string[], others = ['fable'], general: ('fable' | 'sol')[] = ['fable']) =>
+    configOf({
+      version: 10,
+      assignments: { ...standard.assignments, review: general },
+      second: { role: 'second-review', tags: [] },
+      writtenBy: [
+        { role: 'review', family: 'claude', profiles: own },
+        { role: 'review', family: 'gpt', profiles: others },
+        { role: 'review', model: 'claude-fable-5-2', profiles: others },
+      ],
+    });
+  const delivery = deliveryOf({ verdicts: [firstReview] });
+  // The general list does not name the reviewer. The list of the author does.
+  assertJudgement(delivery, judge(['sol']), []);
+  assertJudgement(delivery, judge(['astra', 'sol'], ['opus']), []);
+  for (const general of [['fable'], ['sol', 'fable']] as ('fable' | 'sol')[][])
+    assertJudgement(delivery, judge(['astra'], ['fable'], general), [
+      ['family_ineligible', 'review', null, first],
+    ]);
+});
+
 test('a received record outside the required set changes nothing', () => {
   const outside = [
     received(verdict({ role: 'docs', line: 'VERDICT: REQUEST_CHANGES' }), { validity: stale }),
@@ -493,6 +516,7 @@ test('no force switch exists', () => {
     'preliminaryAnswer',
     'publishedKinds',
     'publishedRefs',
+    'qaBaseMoved',
     'qaResults',
     'queueGateStage',
     'queueRunReads',
@@ -597,5 +621,13 @@ test('only the latest applicable QA result satisfies a QA assignment', () => {
   check([laterBlock, pass], [['result_blocked', 'qa', null, laterBlock.digest]]);
   check([blocked, laterPass], []);
   check([pass, { ...laterBlock, validity: stale }], []);
+  const laterUnknown = received(roleResult({ round: 2, state: 'finished' }), {
+    validity: { status: 'unknown' },
+  });
+  const unknown = check(
+    [pass, laterUnknown],
+    [['validity_unknown', 'qa', null, laterUnknown.digest]],
+  );
+  assert.deepEqual(unknown.counted.results, []);
   check([received(roleResult({ operation: 'role' }))], [['assignment_missing', 'qa', null, null]]);
 });

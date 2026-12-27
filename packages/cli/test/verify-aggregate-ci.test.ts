@@ -188,7 +188,7 @@ test('aggregate-ci requires the published bytes and advances exactly the acquire
 
   // A later contender reads an existing marker. Even an identical file at
   // another tip must lose the comparison on the original commit.
-  const { markers } = githubAggregate(runner, host.environment);
+  const { markers } = githubAggregate(runner, host.environment, 'github.com');
   const before = await markers.read();
   assert.equal(before, revisions[1]);
   remote = 'd'.repeat(40);

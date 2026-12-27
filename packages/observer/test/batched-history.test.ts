@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { bundledCatalog } from '@temrax/pricing';
@@ -21,6 +22,7 @@ import {
   type DeliveryMerge,
   type StoredDecision,
 } from '../src/index.ts';
+import { mergedTrees } from '../src/local-git.ts';
 import { readMarkedSessions } from '../src/mark-windows.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 
@@ -551,4 +553,62 @@ test('mark-windows and work-windows confirm on-main heads with isAncestor when m
     ],
   });
   assert.equal(windows.lines.length, 0);
+});
+
+test('a squash is worked out beside the repository, which stays as it is', async (t) => {
+  const repo = toy(t);
+  const first = repo.worktree('first', 'toy/first', '2026-01-02T10:00:00Z');
+  repo.commitIn(first, '2026-01-02T10:00:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
+  const second = repo.worktree('second', 'toy/second', '2026-01-02T10:01:00Z');
+  repo.commitIn(second, '2026-01-02T10:01:00Z', 'one.txt', 'another one\n', 'TOY.2 Work');
+  const [head, other] = [first, second].map((folder) =>
+    git(folder, null, 'rev-parse', 'HEAD').trim(),
+  );
+  repo.write('2026-01-02T10:02:00Z', 'three.txt', 'three\n', 'TOY.3 Work (#3)');
+  const onto = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  const objects = () => git(repo.repository, null, 'count-objects', '-v');
+  const before = objects();
+  const temporary = () => readdirSync(tmpdir()).filter((name) => name.startsWith('temrax-merged-'));
+  const held = temporary();
+  const pairs = [head!, other!].map((one) => ({ onto, head: one }));
+  const [clean] = await mergedTrees(repo.repository, pairs);
+  assert.deepEqual([objects(), temporary()], [before, held]);
+  repo.squash('toy/first', '2026-01-02T10:03:00Z', 'TOY.1 Work (#1)');
+  assert.equal(clean, git(repo.repository, null, 'rev-parse', 'HEAD^{tree}').trim());
+  const landed = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  assert.deepEqual(await mergedTrees(repo.repository, [{ onto: landed, head: other! }]), [null]);
+});
+
+test('the head of a landing is never what main was before it', async (t) => {
+  const repo = toy(t);
+  const time = (minute: string) => `2026-01-02T${minute}:00Z`;
+  const branch = repo.worktree('branch', 'toy/branch', time('10:00'));
+  repo.commitIn(branch, time('10:00'), 'one.txt', 'one\n', 'Work');
+  repo.write(time('10:01'), 'two.txt', 'two\n', 'A push to main');
+  const main = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  git(branch, time('10:02'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit', main);
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  const tree = git(branch, null, 'rev-parse', 'HEAD^{tree}').trim();
+  git(repo.repository, null, 'reset', '--quiet', '--hard', head);
+  const decision: StoredDecision = {
+    ...{ pullRequest: 7, head, digest: sha('decision'), decidedAt: time('10:03') },
+    merge: { base: main, tree, verify: sha('verify'), reviewed: false },
+  };
+  const read = async (decisions: readonly StoredDecision[]) => {
+    const { merges, heads } = await readMainLine(
+      repo.repository,
+      { main: MAIN, idPattern: null },
+      decisions,
+    );
+    return [merges.map(({ pullRequest, commit }) => [pullRequest, commit]), heads];
+  };
+  assert.deepEqual(await read([decision]), [[[7, head]], []]);
+  // The same commit as a merge that the preset button of GitHub wrote for the branch of another one.
+  const button = git(
+    ...[repo.repository, time('10:04'), 'commit-tree', tree, '-p', main, '-p', head],
+    ...['-m', 'Merge pull request #8 from toy/branch'],
+  ).trim();
+  git(repo.repository, null, 'reset', '--quiet', '--hard', button);
+  const [, heads] = await read([]);
+  assert.deepEqual(heads, [{ head, pullRequest: 8, landing: button }]);
 });

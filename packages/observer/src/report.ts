@@ -556,7 +556,7 @@ export function buildReport(given: ReportInput, readEntry?: EntryReader): Observ
   add('journal_lines_refused', analysis.refusedLines);
   add('conflicting_event_ids', analysis.conflictingEventIds);
   add('other_stream_entries', input.otherStreamEntries);
-  gaps.push(...sourceGaps(events));
+  for (const gap of sourceGaps(events)) gaps.push(gap);
   const valuation = new Map<string, number>();
   for (const total of [...analysis.deliveries.map((item) => item.cost), analysis.unattributed])
     for (const [reason, count] of Object.entries(total.gaps)) addCount(valuation, reason, count);
@@ -655,7 +655,7 @@ export const cents = (text: string | null, up: boolean) => {
   return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
 };
 // An exact amount without trailing zeros (at least two places); a range rounded outward to cents.
-const exact = (text: string) => text.replace(/0{1,7}$/u, '');
+export const exact = (text: string) => text.replace(/0{1,7}$/u, '');
 function money(
   view: { readonly minUsd: string | null; readonly maxUsd: string | null },
   method: ValuationTotal['method'],
@@ -792,12 +792,13 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
       out.push('| ' + [cell(item.delivery), ...parts].join(' | ') + ' |');
     }
   }
-  if (report.format === REPORT_FORMAT) out.push(...timingMarkdown(report.timing));
+  if (report.format === REPORT_FORMAT)
+    for (const line of timingMarkdown(report.timing)) out.push(line);
   if (report.format !== PREVIOUS_FORMAT) {
     out.push('', '## `process`');
     if (!report.deliveries.length) out.push('', 'none');
     for (const item of report.deliveries) out.push(...processMarkdown(item.delivery, item.process));
-    out.push(...comparisonMarkdown(report.processComparisons));
+    for (const line of comparisonMarkdown(report.processComparisons)) out.push(line);
   }
   out.push('', '## `spec`', '');
   const origins = report.spec.origins;

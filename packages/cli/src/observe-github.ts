@@ -98,7 +98,7 @@ const invalidAnswer = (error: unknown) =>
 // Only the two platform identifiers and the expected commit reach the runner side. If the
 // pull request listing is malformed the group listing can still stand on its own.
 async function* readFacts(
-  target: PullTarget,
+  target: PullTarget & { host: string },
   runner: GhRunner,
   ci: CiChoice,
   local: string,
@@ -108,7 +108,7 @@ async function* readFacts(
   const { head, ...timeline } = await readPullTimeline(target, runner);
   const vcs = githubVcs({
     repository: target.repository,
-    ...(target.host ? { host: target.host } : {}),
+    host: target.host,
     runner,
     local: { repository: local, git },
     reports: {
@@ -160,7 +160,7 @@ export async function collectGitHub(
   ci: CiChoice,
   local: string,
   limitMs = Infinity,
-  githubHost?: string,
+  githubHost: string,
 ) {
   const merge =
     source.pullRequest === null
@@ -173,7 +173,7 @@ export async function collectGitHub(
     repository: source.repository,
     pullRequest,
     commit,
-    ...(githubHost ? { host: githubHost } : {}),
+    host: githubHost,
   };
   const input = { ...telemetry, delivery };
   const lines: string[] =

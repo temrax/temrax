@@ -72,6 +72,8 @@ The implementer chooses files and case counts.
 
 For each addition, write one QA reasoning sentence that names the fault only it catches.
 
+The plan is sent to the review as text. Describe an address that carries a user or a password in words. Write no example key, token or such address, also no invented one: a plan that holds one cannot be sent.
+
 ## The existing suite
 
 On order only, classify existing tests as permanent test, evidence for the archive, duplicate, or measurement for a controlled window.
@@ -131,6 +133,12 @@ A new session in this role reads this text and the test concept, confirms the st
 - The more specific text wins on form, level names, stages and states.
 - No sentence of this text licenses an addition that the reasoning intent refuses, and none lowers the floor.
 - Where the texts leave a choice, the reasoning intent decides.`;
+
+// Appended to the QA engineer role text only when the base configuration can satisfy image checks.
+export const qaImageGuidance: string = `When appearance matters and no assertion already covers it, require one image check per distinct visual claim.
+Reserve lines starting with IMAGE followed by a space for a demand in this exact form.
+
+IMAGE {"id":"hero","picture":"hero.png","expectation":"The full heading is visible"}`;
 
 // Default test concept used until a project supplies its own.
 export const defaultTestConcept: string = `# Test concept

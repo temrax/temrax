@@ -11,6 +11,7 @@ import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
+  type ClientAgent,
   type ConfigLayer,
   type ConfigVersion,
   type EvidenceSettings,
@@ -23,6 +24,7 @@ import {
   type ReviewSettings,
   type TestCommandConfig,
   type WorkSettings,
+  type WrittenBy,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
@@ -260,6 +262,8 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   if (fromVersion10(layer)) {
     checkTestCommands(layer.evidence?.stack?.commands ?? []);
     checkEnvironmentNames(layer.evidence?.stack?.environment ?? []);
+    checkClientAgents(layer.agents ?? [], assigned);
+    checkWrittenBy(layer.review?.writtenBy ?? [], assigned);
   }
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
@@ -273,6 +277,33 @@ function checkProviderData(releases: readonly ProviderRelease[]): void {
   for (const release of releases) {
     checkUnique(release.operations);
     checkUnique(release.sides);
+  }
+}
+
+/**
+ * Each agent once for a client, with a model to take. An agent that Temrax starts has its models in
+ * `router.assignments`: two places could contradict each other.
+ */
+function checkClientAgents(agents: readonly ClientAgent[], routed: readonly string[]): void {
+  checkUnique(agents.map(({ agent, client }) => client + ' ' + agent));
+  for (const { agent, callerModel, profiles } of agents) {
+    if (routed.includes(agent)) throw new ConfigRefusal('agent_routed');
+    if (!callerModel && !profiles) throw new ConfigRefusal('invalid_document');
+    checkUnique(profiles ?? []);
+  }
+}
+
+/**
+ * Each entry names one author, a family or a model, and a role has one entry for each author. The
+ * role needs its general list in the same layer: an override must not be what completes a project.
+ */
+function checkWrittenBy(entries: readonly WrittenBy[], assigned: readonly string[]): void {
+  checkUnique(entries.map(({ role, family, model }) => JSON.stringify([role, family, model])));
+  for (const { role, family, model, profiles } of entries) {
+    if (!assigned.includes(role)) throw new ConfigRefusal('invalid_reference');
+    if ((family === undefined) === (model === undefined))
+      throw new ConfigRefusal('invalid_document');
+    checkUnique(profiles);
   }
 }
 
@@ -318,7 +349,8 @@ function checkReportPattern(pattern: string, inCheckout: boolean): void {
 
 function checkTestCommands(commands: readonly TestCommandConfig[]): void {
   checkUnique(commands.map((command) => command.name));
-  for (const { cwd = '.', tool, wrapper, args = [], reports } of commands) {
+  for (const { cwd = '.', tool, wrapper, args = [], reports, paths } of commands) {
+    if (paths !== undefined && paths !== 'repository') checkSortedUnique(paths);
     // A wrapper script names its files, and is itself one of them.
     if (tool.startsWith('./') !== (wrapper !== undefined))
       throw new ConfigRefusal('invalid_document');
@@ -371,7 +403,11 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   checkUnique((layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()));
   // Check stated values on each layer. The effective team configuration supplies all three
   // levels and both lists, including empty lists for missing project decisions.
+  if (fromVersion10(layer) && layer.teamCheck !== undefined && layer.githubHost !== undefined)
+    throw new ConfigRefusal('team_check_host');
   if (layer.operation?.mode !== 'team') return;
+  if (fromVersion10(layer) && layer.teamCheck !== undefined)
+    throw new ConfigRefusal('team_check_mode_conflict');
   const levels = [
     layer.mergeGovernance?.gate?.effectLevel,
     layer.mergeGovernance?.verdict?.effectLevel,
@@ -392,6 +428,15 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
 export function parseConfig(text: string): ConfigLayer {
   const document = decodeJsonText(text, maximumConfigLength, refuse);
   const version = readSchemaVersion(document, supportedVersions, refuse);
+  if (
+    version === 10 &&
+    typeof document === 'object' &&
+    document &&
+    'teamCheck' in document &&
+    document.teamCheck !== 'workflow-pr' &&
+    document.teamCheck !== 'workflow-queue'
+  )
+    throw new ConfigRefusal('team_check_unknown');
   if (!schemas.get(version)!(document)) throw new ConfigRefusal('invalid_document');
   const layer: ConfigLayer = JSON.parse(text);
   checkSectionSemantics(layer);

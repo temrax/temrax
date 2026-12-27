@@ -69,6 +69,16 @@ export function gitPath(): string {
   return '/usr/bin/git';
 }
 
+// Windows can report transient EPERM/EBUSY/ENOTEMPTY while a terminated process finishes kernel
+// handle rundown on a directory it used as cwd; Node's sync rm does not retry EPERM on Windows.
+const WINDOWS_REMOVE_RETRIES = 10;
+const WINDOWS_REMOVE_RETRY_MS = 100;
+const TRANSIENT_REMOVE_CODES: ReadonlySet<string> = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
+
+function pauseForRemove(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
 // A checkout kept after an unconfirmed end is read-only; the test may remove it once it is done.
 // Removes a test folder, also one that holds a kept read-only checkout.
 export function removeAll(folder: string): void {
@@ -76,7 +86,22 @@ export function removeAll(folder: string): void {
     for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
       if (entry.isDirectory()) chmodSync(join(entry.parentPath, entry.name), 0o700);
   chmodSync(folder, 0o700);
-  rmSync(folder, { recursive: true, force: true });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      rmSync(folder, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : null;
+      if (
+        process.platform !== 'win32' ||
+        attempt >= WINDOWS_REMOVE_RETRIES ||
+        typeof code !== 'string' ||
+        !TRANSIENT_REMOVE_CODES.has(code)
+      )
+        throw error;
+      pauseForRemove(WINDOWS_REMOVE_RETRY_MS);
+    }
+  }
 }
 
 export interface World {
@@ -162,6 +187,8 @@ export function makeHost(
         : {}),
     },
     home,
+    // No test may find a client of this computer.
+    programFolders: [],
     node: process.execPath,
     transport: () => {
       throw new Error('no network in tests');

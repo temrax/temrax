@@ -9,7 +9,7 @@ import { DEFAULT_LIMITS, INSTRUCTIONS } from './openai-responses-api.ts';
 import type { ResponsesApiOptions } from './openai-responses-api.ts';
 import { field, text } from './process.ts';
 
-const endpoint = 'https://generativelanguage.googleapis.com/v1beta';
+export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
 export type GeminiApiOptions = ResponsesApiOptions;
 
 function refused(detail: string): AttemptReport {
@@ -52,13 +52,26 @@ async function run(
   const clock = options.clock ?? Date.now;
   const deadline = Math.min(clock() + limits.turnMs, request.deadline ?? Infinity);
   const controller = new AbortController();
-  const timer = setTimeout(
-    () => controller.abort(),
-    Math.max(0, Math.min(deadline - clock(), 2147483647)),
-  );
   const signal = request.signal
     ? AbortSignal.any([controller.signal, request.signal])
     : controller.signal;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // With the real clock, `setTimeout` can wake before `Date.now()` reaches `deadline` when the
+  // event loop's cached tick lags behind wall time; re-arm until the clock reaches `deadline` so
+  // the job does not report an early abort as a non-time limit.
+  const arm = () => {
+    if (signal.aborted) return;
+    const left = deadline - clock();
+    if (left <= 0) {
+      controller.abort();
+      return;
+    }
+    timer = setTimeout(
+      options.clock ? () => controller.abort() : arm,
+      Math.min(Math.ceil(left), 2_147_483_647),
+    );
+  };
+  arm();
   const expired = () => signal.aborted || clock() >= deadline;
   const ledger = new GoogleAccount(entry, request.spend ?? spendLimit(entry, Infinity));
   const halt = () =>
@@ -176,12 +189,12 @@ async function run(
       );
     }
   } finally {
-    clearTimeout(timer);
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
 export function geminiApiProvider(options: GeminiApiOptions): ProviderAdapter {
-  const url = new URL(options.baseUrl ?? endpoint);
+  const url = new URL(options.baseUrl ?? GEMINI_BASE_URL);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw new TypeError('gemini-api: the base URL must be https without credentials');
   const base = url.href.replace(/\/$/u, '');

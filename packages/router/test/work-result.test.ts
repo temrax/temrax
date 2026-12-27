@@ -52,7 +52,11 @@ test('each worker report is independent of technical completion and only the fir
     assert.equal(result.reportState, state);
     assert.equal('cause' in result, false);
   }
-  for (const text of [null, 'done', '\nfinished', 'finished_later']) {
+  for (const text of [
+    ...[null, 'done', '\nfinished', 'finished_later'],
+    'State: finished, owner_needed or blocked',
+    '# Report\n\n- State: finished',
+  ]) {
     const result = workResult({ ...input, text });
     assert.equal(result.status, 'blocked');
     assert.equal(result.cause, 'state_missing');

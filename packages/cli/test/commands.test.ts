@@ -69,8 +69,12 @@ test('each command describes its own syntax without touching the host', async (t
   process.chdir(world.repository);
   const examples = {
     init: '--repository',
+    team: 'checkout|check',
     deliver: 'ready',
+    agents: '--json',
+    keys: '--no-check',
     qa: 'open',
+    image: '--image',
     route: '--role',
     doctor: '--git',
     observe: 'hook',
@@ -193,6 +197,8 @@ test('the command table lists no placeholder and refuses unknown commands', asyn
 test('options are an allow-list: positional, unknown and repeated options are refused', async (t) => {
   const world = makeWorld(t);
   for (const argv of [
+    ['team', 'checkout', '--repository', 'here'],
+    ['team', 'check', '--base', 'main'],
     ['route', 'extra'],
     ['route', '--shell', 'value'],
     ['route', '--role=reviewer'],
@@ -325,4 +331,80 @@ test('exit codes: a blocked domain result never reports success', () => {
   assert.equal(resultExit(report('owner_needed')), EXIT.domainBlocked);
   assert.equal(resultExit(report('blocked')), EXIT.domainBlocked);
   assert.equal(resultExit(blocked), EXIT.jobBlocked);
+});
+
+test('an unknown option is named with the options of its command', async (t) => {
+  const world = makeWorld(t);
+  const refusalOf = async (...argv: string[]) => {
+    assert.equal(await run(argv, world.host), EXIT.refused, argv.join(' '));
+    const { refusal, message } = lastLine(world.lines);
+    assert.equal(refusal, 'invalid_option', argv.join(' '));
+    return String(message);
+  };
+  for (const command of ['deliver', 'qa', 'host unmark'])
+    assert.equal(
+      await refusalOf(...command.split(' '), '--client'),
+      'unknown option --client. This command takes no options.',
+    );
+  for (const [command, accepted] of [
+    ['doctor', '--probe-profiles'],
+    ['init', '--test-command'],
+    ['agents', '--json'],
+    ['agents apply', '--setup'],
+    ['route', '--candidate'],
+    ['ui', '--no-open'],
+    ['observe', '--root'],
+    ['observe session', '--role'],
+    ['slot status', '--state-dir'],
+    ['verify run', '--base'],
+    ['review run', '--author'],
+    ['review status', '--role'],
+    ['gate', '--green'],
+    ['host mark-personal', '--subscription'],
+  ] as const) {
+    const message = await refusalOf(...command.split(' '), '--client', 'value');
+    assert.match(message, /^unknown option --client\. This command accepts --/u, command);
+    assert.ok(message.split(/[ ,.]+/u).includes(accepted), `${command}: ${message}`);
+  }
+
+  // Whatever can hold a key is never repeated.
+  const secret = ['sk', 'Ab12', 'invented'].join('-');
+  for (const argument of [
+    secret,
+    `--${secret}`,
+    `--role=${secret}`,
+    `--client=${secret}`,
+    `-k${secret}`,
+    `--Token${secret}`,
+    `--client\n${secret}`,
+  ]) {
+    const message = await refusalOf('review', 'run', argument, secret);
+    assert.ok(!message.includes('invented'), argument);
+  }
+  // Digits are a sign of a key and of no option.
+  const small = ['sk', '1a2b3c4d'].join('-');
+  assert.match(await refusalOf('review', 'run', `--${small}`), /^unknown option\. /u);
+  // Nor is a name of one letter, or one longer than 40 with its hyphens, repeated.
+  const long = `${'ab-'.repeat(13)}a`;
+  for (const [name, isNamed] of [
+    ['x', false],
+    ['xy', true],
+    [long, true],
+    [`${long}b`, false],
+  ] as const)
+    assert.ok(
+      (await refusalOf('review', 'run', `--${name}`)).startsWith(
+        `unknown option${isNamed ? ` --${name}` : ''}. This command accepts --`,
+      ),
+      name,
+    );
+  assert.match(await refusalOf('agents', '--json=true'), /^option --json takes no value\. /u);
+  assert.match(
+    await refusalOf('review', 'run', `--role=${secret}`),
+    /^option --role takes its value after a space, not behind "="\. /u,
+  );
+  assert.match(
+    await refusalOf('review', 'run', `--client=${secret}`),
+    /^unknown option --client\. /u,
+  );
 });

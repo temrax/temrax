@@ -172,7 +172,9 @@ function executeGit(
       },
     );
     child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'EPIPE') reject(new VerifyRefusal('git_failed'));
+      // Git ended before it read its input, which macOS also calls ENOTCONN. Its exit code decides.
+      if (error.code !== 'EPIPE' && error.code !== 'ENOTCONN')
+        reject(new VerifyRefusal('git_failed'));
     });
     child.stdin?.end(input ?? new Uint8Array());
   });
@@ -471,8 +473,9 @@ async function treeDifference(
     );
     if (dirty) return 'dirty_tree';
   }
-  const allowTextLinks =
-    nonDirs.some(({ entry }) => entry.mode === '120000') && (await symlinksDisabled(target));
+  // Asked once, and only when a link lies as a plain file.
+  let disabled: Promise<boolean> | undefined;
+  const allowsTextLinks = () => (disabled ??= symlinksDisabled(target));
   const fileSlots: (TreeEntry | undefined)[] = new Array(entries.length);
   await runBounded(
     nonDirs,
@@ -494,11 +497,12 @@ async function treeDifference(
             !matchesWindowsSymlinkTarget(bytes, entry.object)
           )
             dirty = true;
-        } else if (allowTextLinks && status.isFile()) {
+        } else if (status.isFile() && (await allowsTextLinks())) {
           if (recordsExecutableBit && (status.mode & 0o111) !== 0) dirty = true;
           else {
-            const bytes = await readFile(path);
-            if (gitBlobDigest(bytes, entry.object.length) !== entry.object) dirty = true;
+            const bytes = await readFile(path).catch(() => null);
+            if (bytes === null || gitBlobDigest(bytes, entry.object.length) !== entry.object)
+              dirty = true;
           }
         } else {
           dirty = true;
@@ -550,9 +554,21 @@ export async function workingTreeDifference(
 ): Promise<TreeDifference> {
   const difference = await trackedDifference(target, commit);
   if (difference === 'dirty_tree') return difference;
+  return (await untrackedAdditions(target, commit)).length === 0 ? difference : 'dirty_tree';
+}
+
+/**
+ * What lies beside the commit's tree and makes a checkout unclean: each untracked file and folder
+ * that the `.gitignore` files of the working tree do not ignore. A folder that holds nothing
+ * tracked is one entry ending in `/`, as `CommitIndex.untrackedFiles` says.
+ */
+export async function untrackedAdditions(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
   const index = commitIndex(target, commit);
   try {
-    return (await index.untrackedFiles(true)).length === 0 ? difference : 'dirty_tree';
+    return await index.untrackedFiles(true);
   } finally {
     await index.close();
   }
@@ -561,6 +577,28 @@ export async function workingTreeDifference(
 /** Never trust the index's stat data, assume-unchanged or skip-worktree bits. */
 export async function isWorkingTreeClean(target: GitRepository, commit: string) {
   return (await workingTreeDifference(target, commit)) === null;
+}
+
+/**
+ * Whether a folder of the checkout lies where its name says and not behind a junction. The path that
+ * the system names decides, letter by letter: a junction that names its target by volume has the
+ * device and the file number of that target, so on Windows these two tell nothing.
+ */
+async function isInPlace(target: GitRepository, path: string): Promise<boolean> {
+  const parts = path.split('/');
+  const named = join(target.repository, ...parts);
+  try {
+    const [top, real] = await Promise.all([realpath(target.repository), realpath(named)]);
+    const place = join(top, ...parts);
+    if (real === place) return true;
+    // macOS alone opens one folder by both Unicode forms of its name, and answers with the one it keeps.
+    if (process.platform !== 'darwin' || real.normalize('NFC') !== place.normalize('NFC'))
+      return false;
+    const [own, found] = await Promise.all([lstat(named), lstat(real)]);
+    return own.dev === found.dev && own.ino === found.ino;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -573,6 +611,7 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
     '',
     ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
   ];
+  const tracked = new Set(folders);
   let ok = true;
   await runBounded(
     folders,
@@ -590,7 +629,15 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
           ok = false;
           return;
         }
-        if (name !== null) missing.delete(folder === '' ? name : folder + '/' + name);
+        if (name === null) continue;
+        const path = folder === '' ? name : folder + '/' + name;
+        // `lstat` takes a junction that names its target by volume for a folder, and the listing for
+        // a link. So does it with a folder kept in the cloud, which lies where its name says.
+        if (entry.isSymbolicLink() && tracked.has(path) && !(await isInPlace(target, path))) {
+          ok = false;
+          return;
+        }
+        missing.delete(path);
       }
     },
     () => !ok,
@@ -620,6 +667,10 @@ async function trackedDifference(target: GitRepository, commit: string): Promise
 // Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
 // beyond that length, so an unignored deep file must fail closed as dirty.
 const MAXIMUM_IGNORED_PATH_BYTES = 3900;
+
+// `git check-ignore -v` keeps one list for the top and one for each folder on the way down. The 25th
+// moves them all, and Git then reads the rule's file from the old place: it crashes, or says anything.
+const MAXIMUM_IGNORED_FOLDERS = 23;
 
 // HFS+ passes over these characters in a name, so it opens `.git<U+200C>ignore` as `.gitignore`. The
 // list is the one of Git itself (`next_hfs_char` in its `utf8.c`).
@@ -657,53 +708,72 @@ async function ignoredByCommit(
   );
   const ignored = new Set<string>();
   if (answer.code !== 0) return ignored;
-  // Four fields for each path: the file of the rule, its line, the rule and the path.
-  const fields = decodeText(answer.stdout).split('\0');
+  // Four fields for each path: the file of the rule, its line, the rule and the path. A rule need not
+  // be UTF-8, and only its first character counts here, so the fields are taken apart as bytes.
+  const fields = Buffer.from(answer.stdout).toString('latin1').split('\0');
+  const text = (field: string) => decodeText(Buffer.from(field, 'latin1'));
   for (let index = 0; index + 3 < fields.length; index += 4) {
-    const [source, , rule, path] = fields.slice(index, index + 4) as [
-      string,
-      string,
-      string,
-      string,
-    ];
-    if (isIgnoreFile(source) && committed.has(source) && !rule.startsWith('!'))
-      ignored.add(path.replace(/^\.\//u, ''));
+    const source = text(fields[index]!);
+    if (isIgnoreFile(source) && committed.has(source) && !fields[index + 2]!.startsWith('!'))
+      ignored.add(text(fields[index + 3]!).replace(/^\.\//u, ''));
   }
   return ignored;
 }
 
 /**
- * Every file and link in an untracked folder, without following a link, or `null` when it holds what no
- * rule can cover: an empty folder, an own `.gitignore` or `.git`, a special file, a path so long that
- * Git could miss it, or a folder that lies somewhere else. That Git lists nothing in a folder is no
- * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is asked about.
+ * What a rule has to ignore in an untracked folder: every file and link in it, without following a link,
+ * and the folder itself for one that nobody can read or with something that no rule for a file can cover.
+ * That is an own `.gitignore` or `.git`, a special file, a path so long or so deep that Git cannot answer
+ * for it, on Windows a name that ends in a dot, or a folder that lies somewhere else. None when it holds
+ * nothing but folders, `null` when it holds too much. That Git lists nothing in a folder is no
+ * proof: on Windows it walks through a junction and opens `x` for `x.`. So every one is looked into.
  */
 async function contentsOf(target: GitRepository, entry: string): Promise<string[] | null> {
   const found: string[] = [];
   let budget = 100_000;
+  // Whether a rule can answer for what is in the folder or for the folder itself.
   const walk = async (path: string): Promise<boolean> => {
-    const folder = join(top, ...path.split('/'));
-    // `lstat` takes a junction that names its target by volume for a folder. Its real path does not.
-    const real = await realpath(folder);
-    if (real.normalize('NFC') !== folder.normalize('NFC')) return false;
-    if (!(await lstat(folder)).isDirectory()) return false;
+    try {
+      return await look(path);
+    } catch (error) {
+      if (budget < 0) throw error;
+      // Nobody can look into it, so only a rule for the folder itself covers it.
+      found.push(path);
+      return true;
+    }
+  };
+  const look = async (path: string): Promise<boolean> => {
+    const whole = () => {
+      found.push(path);
+      return true;
+    };
+    const parts = path.split('/');
+    if (parts.length > MAXIMUM_IGNORED_FOLDERS) return false;
+    if (process.platform === 'win32' && path.endsWith('.')) return false;
+    const folder = join(target.repository, ...parts);
+    if (!(await isInPlace(target, path)) || !(await lstat(folder)).isDirectory()) return false;
     const entries = await readdir(folder, { withFileTypes: true, encoding: 'buffer' });
-    if (entries.length === 0) return false;
     for (const child of entries) {
-      if ((budget -= 1) < 0 || !isUtf8(child.name)) return false;
+      if ((budget -= 1) < 0) throw new Error('The folder holds too much');
+      if (!isUtf8(child.name)) return whole();
       const name = child.name.toString('utf8');
-      if (['.gitignore', '.git'].includes(openedName(name))) return false;
-      if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES) return false;
-      if (child.isDirectory()) {
-        if (!(await walk(`${path}/${name}`))) return false;
+      if (['.gitignore', '.git'].includes(openedName(name))) return whole();
+      if (process.platform === 'win32' && name.endsWith('.')) return whole();
+      if (Buffer.byteLength(join(folder, name), 'utf8') >= MAXIMUM_IGNORED_PATH_BYTES)
+        return whole();
+      // The listing takes a junction by volume and a folder kept in the cloud for a link, `lstat` for a
+      // folder. Where it lies tells the two apart.
+      const isFolder =
+        child.isDirectory() ||
+        (child.isSymbolicLink() && (await lstat(join(folder, name))).isDirectory());
+      if (isFolder) {
+        if (!(await walk(`${path}/${name}`))) return whole();
       } else if (child.isFile() || child.isSymbolicLink()) found.push(`${path}/${name}`);
-      else return false;
+      else return whole();
     }
     return true;
   };
-  let top: string;
   try {
-    top = await realpath(target.repository);
     return (await walk(entry.replace(/\/$/u, ''))) ? found : null;
   } catch {
     return null;
@@ -720,10 +790,11 @@ async function contentsOf(target: GitRepository, entry: string): Promise<string[
 export interface CommitIndex {
   /**
    * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
-   * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
-   * tracked is one entry ending in `/`, including truly empty folders, while a folder in which a rule
-   * of the commit ignores every file and link (e.g. `__pycache__/*.pyc` under `*.py[cod]`) counts as
-   * ignored.
+   * path as Git names it. With `folders`, a folder that holds nothing tracked is one entry ending in
+   * `/`, unless a rule of the commit ignores every file and link in it (e.g. `__pycache__/*.pyc` under
+   * `*.py[cod]`) or the folders in it as a whole (`.husky/` under `.husky/_/`). So a folder without any
+   * file is not listed either: no commit can hold one. One that nobody can look into, or that is deeper
+   * than Git can answer for, stays an entry.
    */
   untrackedFiles(folders?: boolean): Promise<readonly string[]>;
   /**
@@ -731,6 +802,8 @@ export interface CommitIndex {
    * nothing tracked as one entry ending in `/` (so an ignored dependency folder is one entry).
    */
   untrackedEntries(): Promise<readonly string[]>;
+  /** Whether a rule of the commit ignores every one of these untracked folders as a whole. */
+  ignoresFolders(folders: readonly string[]): Promise<boolean>;
   /** Removes the temporary folder; a later listing refuses. */
   close(): Promise<void>;
 }
@@ -763,6 +836,13 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
     )
       .split('\0')
       .filter((path) => path.length > 0);
+  const ignoredPaths = async (paths: readonly string[]): Promise<ReadonlySet<string>> => {
+    if (paths.length === 0) return new Set();
+    const index = await indexFile();
+    const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
+    const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
+    return ignoredByCommit(target, `${index}-empty`, committed, paths);
+  };
   let knownUnignoredFiles: readonly string[] = [];
   return {
     untrackedFiles: async (folders = false) => {
@@ -788,14 +868,16 @@ export function commitIndex(target: GitRepository, commit: string): CommitIndex 
         if (own !== null) contents.set(entry, own);
       }
       if (contents.size === 0) return raw;
-      const index = await indexFile();
-      const tracked = await gitText(target, ['ls-files', '-z'], undefined, index);
-      const committed = new Set(tracked.split('\0').filter(isIgnoreFile));
       const paths = [...contents.values()].flat();
-      const ignored = await ignoredByCommit(target, `${index}-empty`, committed, paths);
+      const ignored = await ignoredPaths(paths);
       return raw.filter((entry) => !contents.get(entry)?.every((path) => ignored.has(path)));
     },
     untrackedEntries: () => others(['--directory']),
+    async ignoresFolders(folders) {
+      if (folders.some((path) => path.split('/').length > MAXIMUM_IGNORED_FOLDERS)) return false;
+      const ignored = await ignoredPaths(folders);
+      return folders.every((path) => ignored.has(path));
+    },
     async close() {
       closed = true;
       const created = await folder?.catch(() => null);
@@ -844,9 +926,11 @@ export async function hasGitlink(target: GitRepository, commit: string): Promise
   return (await gitlinkPaths(target, commit)).length > 0;
 }
 
-// Keys of the repository's own configuration that start no program and move no path; everything
-// else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
-// signing, editors, pagers, credential helpers, submodule commands, ...) refuses.
+// Keys of the repository's own configuration that start no program, move no path and change nothing
+// that Temrax reads, looked up in Git's documentation and source and compared with the calls made
+// here; everything else (filters, diff and merge drivers, includes, `core.worktree`, attribute and
+// exclude files, signing programs, editors, pagers, credential helpers, submodule commands, ...)
+// refuses.
 const inertKeys: ReadonlySet<string> = new Set([
   'core.repositoryformatversion',
   'core.bare',
@@ -872,8 +956,39 @@ const inertKeys: ReadonlySet<string> = new Set([
   'core.fsmonitor',
   // Written by Git for Windows' bundled git-lfs on clone; changes nothing about how files are read.
   'lfs.repositoryformatversion',
+  // Only `git pull` reads these. Temrax never pulls. `pull.twohead` and `pull.octopus` name a merge
+  // strategy, which Git starts as a program, so they refuse.
+  'pull.rebase',
+  'pull.ff',
+  // A fetch of Temrax names each ref. Git prunes below those alone, and it ends before that when the
+  // remote does not have one of them.
+  'fetch.prune',
+  'fetch.prunetags',
+  // They act on conflicts in a working tree. Temrax merges with `git merge-tree`, which has none.
+  'rerere.enabled',
+  'rerere.autoupdate',
+  // Only `git push` acts on these. No package runs it, and `scripts/pinned-gate.ts` overrules them.
+  'push.default',
+  'push.autosetupremote',
+  'push.followtags',
+  // Only `git commit` reads these. All that this list guards writes with `git commit-tree`, which does
+  // not. The commit of a worker's changes is no part of it: that follows the user's own settings.
+  'commit.gpgsign',
+  'commit.template',
+  'commit.verbose',
+  // Git's own upkeep, as the section `gc`. Each fetch of Temrax switches it off.
+  'maintenance.auto',
+  'maintenance.strategy',
 ]);
-const inertSections: ReadonlySet<string> = new Set(['user', 'extensions', 'init', 'gc', 'temrax']);
+const inertSections: ReadonlySet<string> = new Set([
+  'user',
+  'extensions',
+  'init',
+  'gc',
+  // Only the windows of `git gui` and `gitk` read it. The programs they start stand under `guitool`.
+  'gui',
+  'temrax',
+]);
 // Complete Git-documented sets for 2-part and 3-part `remote.*` and `branch.*` keys (checked
 // against `git help -c` in tests). Below a plain non-empty remote or branch name, unknown keys
 // (such as editor/extension metadata like `github-pr-remote`, `github-pr-owner-number`,
@@ -970,7 +1085,14 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
     const key = tokens[index + 1]!.split('\n')[0]!;
     // Command scope holds this module's own `-c` settings.
     if (scope === 'command') continue;
-    if (!isInertConfigurationKey(key)) keys.add(key);
+    // An address in a key can hold a sign-in. The keys are only shown, so it is left out.
+    // `name:sign-in@host:path` names no scheme. The name alone, as in `git@host:path`, is no secret.
+    if (!isInertConfigurationKey(key))
+      keys.add(
+        key
+          .replace(/\/\/[^/]*@/gu, '//***@')
+          .replace(/^([^.]*\.)[^/@:]+:(?!\/\/)[^/]*@/u, '$1***@'),
+      );
   }
   return [...keys].sort();
 }

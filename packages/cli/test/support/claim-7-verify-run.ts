@@ -60,6 +60,7 @@ export async function liveRunsAreEqual(
     const live = await liveRun(world, host, repository, world.base);
     // An observing run: passed, its gate not valid for a decision (`gateValid` null).
     const facts = resultFacts(live.bytes);
+    assert.equal(live.line.imageChecks, 0);
     assert.deepEqual(
       [live.line.outcome, live.line.mode, facts.verdict, facts.gateValid, facts.candidate],
       ['passed', 'observing', 'passed', null, world.candidate],

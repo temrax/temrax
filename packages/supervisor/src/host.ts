@@ -3,14 +3,15 @@
 // the platform themselves.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
+import { darwinBuilder, darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { keeperArguments, provision, windowsBuilder } from './windows/provision.ts';
-import { prepare as preparePosix } from './posix/compiler.ts';
+import { posixBuilder, prepare as preparePosix } from './posix/compiler.ts';
 import {
+  failedBuildFolder,
   checkedHelper,
   HELPER_STORE_VARIABLE,
   helperStore,
@@ -190,6 +191,28 @@ function buildFailure(error: unknown, folder: string): HelperFailureRecord {
   return classifyHelper(callCause('provision', folder, {}, message), Date.now()).record;
 }
 
+/**
+ * The folder that records a failed build of the current helper version, when the helper store
+ * holds one. A helper that comes ready with the installation keeps none, and what the store holds
+ * of other versions or variants says nothing about this one: `null` then.
+ */
+export function currentFailedBuild(): string | null {
+  const builder =
+    process.platform === 'darwin'
+      ? darwinBuilder
+      : process.platform === 'win32'
+        ? windowsBuilder
+        : posixBuilder;
+  if (builder.prebuilt) return null;
+  try {
+    const folder = failedBuildFolder(builder);
+    lstatSync(folder);
+    return folder;
+  } catch {
+    return null;
+  }
+}
+
 /** The current helper version of this user and platform, provisioned in the helper store. */
 export function provisionCurrentHelper(): HelperArtifact {
   if (process.platform === 'darwin') return prepareDarwin().artifact;
@@ -286,6 +309,10 @@ export function identityProbe(): IdentityProbe {
 export function jobArtifact(ticket: Ticket): ArtifactRecord | undefined {
   return readArtifactRecord(join(ticket.slot, 'generation-' + ticket.generation));
 }
+
+/** The processes a job holds now. `null` on Linux and macOS, where a caller reads their parents. */
+export const jobProcesses = (ticket: Ticket): readonly number[] | null =>
+  process.platform === 'win32' ? windows.members(ticket) : null;
 
 export { runEnvironment } from './io.ts';
 

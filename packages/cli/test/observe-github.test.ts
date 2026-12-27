@@ -1,12 +1,14 @@
 // The full collection, including the local inbox and journal. GitHub is a port answered from
 // recorded JSON. No GitHub executable, network, token or running router is needed.
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema/observer-event';
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { GhRunner } from '@temrax/ci-github-actions';
 import type { ObservationReport } from '@temrax/observer';
@@ -73,7 +75,7 @@ function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
       return { exit: 0, stdout: new TextEncoder().encode(JSON.stringify(response)) };
     },
   };
-  async function observe(extra = options, environment = {}) {
+  async function observe(extra = options, environment = {}, main = MAIN) {
     const exit = await run(
       [
         'observe',
@@ -82,7 +84,7 @@ function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
         '--root',
         store,
         '--main',
-        MAIN,
+        main,
         '--delivery-pattern',
         PATTERN,
         '--router-results',
@@ -98,9 +100,7 @@ function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(line.collect, 'collected');
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const delivery = report.deliveries.find((item) => item.delivery === 'TOY.1')!;
     const gaps = report.gaps.filter((gap) => gap.adapter === adapter);
     return { line, report, delivery, gaps };
@@ -111,11 +111,15 @@ function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
 test('Enterprise observation names the pinned host on both queries and every Actions request', async (t) => {
   const host = 'source.example.org';
   const { observe, calls, world, root } = project(t, 10, host);
-  const { gaps } = await observe();
+  const { gaps, delivery } = await observe();
   assert.deepEqual(gaps, []);
+  assert.equal(delivery.process.readyToMergeSeconds, 1440);
   assert.equal(calls.length, 7);
   assert.equal(calls.filter(({ args }) => args[1] === 'graphql').length, 2);
-  for (const { args } of calls) assert.equal(args[args.indexOf('--hostname') + 1], host);
+  for (const { args } of calls) {
+    assert.equal(args.filter((arg) => arg === '--hostname').length, 1);
+    assert.equal(args[args.indexOf('--hostname') + 1], host);
+  }
   assert.equal(
     await run(['ui', '--repository', root, '--main', MAIN, '--no-open'], world.host),
     EXIT.passed,
@@ -124,6 +128,44 @@ test('Enterprise observation names the pinned host on both queries and every Act
   const data = JSON.parse(/id="data">([^<]+)/u.exec(page)![1]!);
   assert.equal(data.project.githubHost, host);
   assert.equal(data.project.github, repository);
+  assert.equal(calls.length, 7);
+  assert.equal((await observe()).line.appended, 0);
+});
+
+test('observe --fetch uses the pinned origin and drops the ambient host for Git', async (t) => {
+  const host = 'source.example.org';
+  const { observe, root, commit } = project(t, 10, host);
+  const main = 'refs/remotes/origin/main';
+  git(root, null, 'update-ref', main, commit);
+  const previous = process.env.GH_HOST;
+  const spawn = childProcess.spawn;
+  const fetches: { destination: string | undefined; override: boolean }[] = [];
+  t.after(() => {
+    childProcess.spawn = spawn;
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env.GH_HOST;
+    else process.env.GH_HOST = previous;
+  });
+  process.env.GH_HOST = 'other.example.org';
+  childProcess.spawn = new Proxy(spawn, {
+    apply(fn, self, args) {
+      const argv = args[1] as string[];
+      if (!Array.isArray(argv) || !argv.includes('fetch')) return Reflect.apply(fn, self, args);
+      fetches.push({
+        destination: argv
+          .find((arg) => arg.startsWith('remote.') && arg.includes('.url='))
+          ?.split('=')[1],
+        override: 'GH_HOST' in args[2].env,
+      });
+      // Exercise the real collection path up to the fetch without network access.
+      return spawn(process.execPath, ['--version'], { stdio: 'ignore' });
+    },
+  });
+  syncBuiltinESMExports();
+  await observe([...options, '--fetch'], {}, main);
+  assert.deepEqual(fetches, [
+    { destination: 'https://' + host + '/' + repository + '.git', override: false },
+  ]);
 });
 
 test('a slow process history leaves gaps while collection and the platform report finish', async (t) => {
@@ -247,7 +289,7 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
   assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
-  const text = (path: string) => readFileSync(join(store, path), 'utf8');
+  const text = (path: string) => readFileSync(resolve(store, path), 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);
   assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
   for (const item of [current.line.report, current.line.reportJson]) {
@@ -583,7 +625,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   const { report, line } = await observe(all);
   const full = report.timing;
   oracle(full, missing);
-  assert.match(readFileSync(join(store, line.report), 'utf8'), /queue drop .*120 s/u);
+  assert.match(readFileSync(line.report, 'utf8'), /queue drop .*120 s/u);
   assert.deepEqual((await observe([])).report.timing, full);
   for (const mutate of [
     (a: TimingReport, b: TimingReport) => Object.assign(b.totals.review, { seconds: 0 }),
@@ -622,7 +664,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   );
   storeRounds(root, 'verdicts', rounds(folder, base, merged, true));
   const team = await observe([...all, '--config-dir', root]);
-  const companion = readTeamReport(readFileSync(join(store, team.line.teamReportJson), 'utf8'));
+  const companion = readTeamReport(readFileSync(team.line.teamReportJson, 'utf8'));
   assert.equal(companion.schemaVersion, 2);
   oracle(companion.timing, missing);
   const journal = git(

@@ -110,6 +110,7 @@ test(
         effort: 'high',
         toolCalls: [],
         commands: [],
+        inputImages: 0,
       });
       assert.equal(await binding.modelEvidence(randomUUID()), null);
       // Interop is actually unusable, not merely absent from the environment.

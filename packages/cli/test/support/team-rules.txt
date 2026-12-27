@@ -1,0 +1,489 @@
+# What doctor has to say about the rules of a team, written from the names and the concept of the team check
+# alone, by somebody who had not seen the code. Each row differs in at most two points from rules that hold.
+# "-" cannot change the answer. "incomplete" says what is missing beside the rule that is there.
+# teamCheck rules workflowRule check queue pullRequest history exceptions access otherWorkflows > state findings
+workflow-pr read right strict absent code-owner kept none public none > enforced_pr
+workflow-pr read right strict absent code-owner kept none public foreign > enforced_pr
+workflow-pr read right strict absent code-owner kept none shared none > enforced_pr
+workflow-pr read right strict absent code-owner kept none shared foreign > enforced_pr
+workflow-pr read right strict absent code-owner kept none not-shared none > mismatch actions_access_missing
+workflow-pr read right strict absent code-owner kept none not-shared foreign > mismatch actions_access_missing
+workflow-pr read right strict absent code-owner kept none unreadable none > unreadable settings_unreadable
+workflow-pr read right strict absent code-owner kept none unreadable foreign > unreadable settings_unreadable
+workflow-pr read right strict absent code-owner kept some public none > exception bypass
+workflow-pr read right strict absent code-owner kept some public foreign > exception bypass
+workflow-pr read right strict absent code-owner kept some shared none > exception bypass
+workflow-pr read right strict absent code-owner kept some shared foreign > exception bypass
+workflow-pr read right strict absent code-owner kept some not-shared none > mismatch actions_access_missing bypass
+workflow-pr read right strict absent code-owner kept some unreadable none > unreadable bypass settings_unreadable
+workflow-pr read right strict absent code-owner kept unreadable public none > unreadable bypass_unreadable
+workflow-pr read right strict absent code-owner kept unreadable public foreign > unreadable bypass_unreadable
+workflow-pr read right strict absent code-owner kept unreadable shared none > unreadable bypass_unreadable
+workflow-pr read right strict absent code-owner kept unreadable shared foreign > unreadable bypass_unreadable
+workflow-pr read right strict absent code-owner kept unreadable not-shared none > mismatch actions_access_missing bypass_unreadable
+workflow-pr read right strict absent code-owner kept unreadable unreadable none > unreadable bypass_unreadable settings_unreadable
+workflow-pr read right strict absent code-owner open none public none > mismatch direct_path
+workflow-pr read right strict absent code-owner open none public foreign > mismatch direct_path
+workflow-pr read right strict absent code-owner open none shared none > mismatch direct_path
+workflow-pr read right strict absent code-owner open none shared foreign > mismatch direct_path
+workflow-pr read right strict absent code-owner open none not-shared none > mismatch actions_access_missing direct_path
+workflow-pr read right strict absent code-owner open none unreadable none > unreadable direct_path settings_unreadable
+workflow-pr read right strict absent code-owner open some public none > mismatch bypass direct_path
+workflow-pr read right strict absent code-owner open some shared none > mismatch bypass direct_path
+workflow-pr read right strict absent code-owner open unreadable public none > mismatch bypass_unreadable direct_path
+workflow-pr read right strict absent code-owner open unreadable shared none > mismatch bypass_unreadable direct_path
+workflow-pr read right strict absent no-code-owner kept none public none > mismatch code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept none public foreign > mismatch code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept none shared none > mismatch code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept none shared foreign > mismatch code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept none not-shared none > mismatch actions_access_missing code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept none unreadable none > unreadable code_owner_review_missing settings_unreadable
+workflow-pr read right strict absent no-code-owner kept some public none > mismatch bypass code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept some shared none > mismatch bypass code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept unreadable public none > mismatch bypass_unreadable code_owner_review_missing
+workflow-pr read right strict absent no-code-owner kept unreadable shared none > mismatch bypass_unreadable code_owner_review_missing
+workflow-pr read right strict absent no-code-owner open none public none > mismatch code_owner_review_missing direct_path
+workflow-pr read right strict absent no-code-owner open none shared none > mismatch code_owner_review_missing direct_path
+workflow-pr read right strict absent absent kept none public none > mismatch direct_path
+workflow-pr read right strict absent absent kept none public foreign > mismatch direct_path
+workflow-pr read right strict absent absent kept none shared none > mismatch direct_path
+workflow-pr read right strict absent absent kept none shared foreign > mismatch direct_path
+workflow-pr read right strict absent absent kept none not-shared none > mismatch actions_access_missing direct_path
+workflow-pr read right strict absent absent kept none unreadable none > unreadable direct_path settings_unreadable
+workflow-pr read right strict absent absent kept some public none > mismatch bypass direct_path
+workflow-pr read right strict absent absent kept some shared none > mismatch bypass direct_path
+workflow-pr read right strict absent absent kept unreadable public none > mismatch bypass_unreadable direct_path
+workflow-pr read right strict absent absent kept unreadable shared none > mismatch bypass_unreadable direct_path
+workflow-pr read right strict absent absent open none public none > mismatch direct_path
+workflow-pr read right strict absent absent open none shared none > mismatch direct_path
+workflow-pr read right strict all-green code-owner kept none public none > enforced_pr
+workflow-pr read right strict all-green code-owner kept none public foreign > enforced_pr
+workflow-pr read right strict all-green code-owner kept none shared none > enforced_pr
+workflow-pr read right strict all-green code-owner kept none shared foreign > enforced_pr
+workflow-pr read right strict all-green code-owner kept none not-shared none > mismatch actions_access_missing
+workflow-pr read right strict all-green code-owner kept none unreadable none > unreadable settings_unreadable
+workflow-pr read right strict all-green code-owner kept some public none > exception bypass
+workflow-pr read right strict all-green code-owner kept some shared none > exception bypass
+workflow-pr read right strict all-green code-owner kept unreadable public none > unreadable bypass_unreadable
+workflow-pr read right strict all-green code-owner kept unreadable shared none > unreadable bypass_unreadable
+workflow-pr read right strict all-green code-owner open none public none > mismatch direct_path
+workflow-pr read right strict all-green code-owner open none shared none > mismatch direct_path
+workflow-pr read right strict all-green no-code-owner kept none public none > mismatch code_owner_review_missing
+workflow-pr read right strict all-green no-code-owner kept none shared none > mismatch code_owner_review_missing
+workflow-pr read right strict all-green absent kept none public none > mismatch direct_path
+workflow-pr read right strict all-green absent kept none shared none > mismatch direct_path
+workflow-pr read right strict head-green code-owner kept none public none > mismatch queue_not_all_green
+workflow-pr read right strict head-green code-owner kept none public foreign > mismatch queue_not_all_green
+workflow-pr read right strict head-green code-owner kept none shared none > mismatch queue_not_all_green
+workflow-pr read right strict head-green code-owner kept none shared foreign > mismatch queue_not_all_green
+workflow-pr read right strict head-green code-owner kept none not-shared none > mismatch actions_access_missing queue_not_all_green
+workflow-pr read right strict head-green code-owner kept none unreadable none > unreadable queue_not_all_green settings_unreadable
+workflow-pr read right strict head-green code-owner kept some public none > mismatch bypass queue_not_all_green
+workflow-pr read right strict head-green code-owner kept some shared none > mismatch bypass queue_not_all_green
+workflow-pr read right strict head-green code-owner kept unreadable public none > mismatch bypass_unreadable queue_not_all_green
+workflow-pr read right strict head-green code-owner kept unreadable shared none > mismatch bypass_unreadable queue_not_all_green
+workflow-pr read right strict head-green code-owner open none public none > mismatch direct_path queue_not_all_green
+workflow-pr read right strict head-green code-owner open none shared none > mismatch direct_path queue_not_all_green
+workflow-pr read right strict head-green no-code-owner kept none public none > mismatch code_owner_review_missing queue_not_all_green
+workflow-pr read right strict head-green no-code-owner kept none shared none > mismatch code_owner_review_missing queue_not_all_green
+workflow-pr read right strict head-green absent kept none public none > mismatch direct_path queue_not_all_green
+workflow-pr read right strict head-green absent kept none shared none > mismatch direct_path queue_not_all_green
+workflow-pr read right absent absent code-owner kept none public none > incomplete:check check_missing
+workflow-pr read right absent absent code-owner kept none public foreign > incomplete:check check_missing
+workflow-pr read right absent absent code-owner kept none shared none > incomplete:check check_missing
+workflow-pr read right absent absent code-owner kept none shared foreign > incomplete:check check_missing
+workflow-pr read right absent absent code-owner kept none not-shared none > incomplete:check actions_access_missing check_missing
+workflow-pr read right absent absent code-owner kept none unreadable none > incomplete:check check_missing settings_unreadable
+workflow-pr read right absent absent code-owner kept some public none > incomplete:check bypass check_missing
+workflow-pr read right absent absent code-owner kept some shared none > incomplete:check bypass check_missing
+workflow-pr read right absent absent code-owner kept unreadable public none > incomplete:check bypass_unreadable check_missing
+workflow-pr read right absent absent code-owner kept unreadable shared none > incomplete:check bypass_unreadable check_missing
+workflow-pr read right absent absent code-owner open none public none > incomplete:check check_missing direct_path
+workflow-pr read right absent absent code-owner open none shared none > incomplete:check check_missing direct_path
+workflow-pr read right absent absent no-code-owner kept none public none > incomplete:check check_missing code_owner_review_missing
+workflow-pr read right absent absent no-code-owner kept none shared none > incomplete:check check_missing code_owner_review_missing
+workflow-pr read right absent absent absent kept none public none > incomplete:check check_missing direct_path
+workflow-pr read right absent absent absent kept none shared none > incomplete:check check_missing direct_path
+workflow-pr read right absent all-green code-owner kept none public none > mismatch check_missing
+workflow-pr read right absent all-green code-owner kept none public foreign > mismatch check_missing
+workflow-pr read right absent all-green code-owner kept none shared none > mismatch check_missing
+workflow-pr read right absent all-green code-owner kept none shared foreign > mismatch check_missing
+workflow-pr read right absent all-green code-owner kept none not-shared none > mismatch actions_access_missing check_missing
+workflow-pr read right absent all-green code-owner kept none unreadable none > unreadable check_missing settings_unreadable
+workflow-pr read right absent all-green code-owner kept some public none > mismatch bypass check_missing
+workflow-pr read right absent all-green code-owner kept some shared none > mismatch bypass check_missing
+workflow-pr read right absent all-green code-owner kept unreadable public none > mismatch bypass_unreadable check_missing
+workflow-pr read right absent all-green code-owner kept unreadable shared none > mismatch bypass_unreadable check_missing
+workflow-pr read right absent all-green code-owner open none public none > mismatch check_missing direct_path
+workflow-pr read right absent all-green code-owner open none shared none > mismatch check_missing direct_path
+workflow-pr read right absent all-green no-code-owner kept none public none > mismatch check_missing code_owner_review_missing
+workflow-pr read right absent all-green no-code-owner kept none shared none > mismatch check_missing code_owner_review_missing
+workflow-pr read right absent all-green absent kept none public none > mismatch check_missing direct_path
+workflow-pr read right absent all-green absent kept none shared none > mismatch check_missing direct_path
+workflow-pr read right absent head-green code-owner kept none public none > mismatch check_missing queue_not_all_green
+workflow-pr read right absent head-green code-owner kept none shared none > mismatch check_missing queue_not_all_green
+workflow-pr read right not-strict absent code-owner kept none public none > incomplete:up-to-date up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept none public foreign > incomplete:up-to-date up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept none shared none > incomplete:up-to-date up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept none shared foreign > incomplete:up-to-date up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept none not-shared none > incomplete:up-to-date actions_access_missing up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept none unreadable none > incomplete:up-to-date settings_unreadable up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept some public none > incomplete:up-to-date bypass up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept some shared none > incomplete:up-to-date bypass up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept unreadable public none > incomplete:up-to-date bypass_unreadable up_to_date_missing
+workflow-pr read right not-strict absent code-owner kept unreadable shared none > incomplete:up-to-date bypass_unreadable up_to_date_missing
+workflow-pr read right not-strict absent code-owner open none public none > incomplete:up-to-date direct_path up_to_date_missing
+workflow-pr read right not-strict absent code-owner open none shared none > incomplete:up-to-date direct_path up_to_date_missing
+workflow-pr read right not-strict absent no-code-owner kept none public none > incomplete:up-to-date code_owner_review_missing up_to_date_missing
+workflow-pr read right not-strict absent no-code-owner kept none shared none > incomplete:up-to-date code_owner_review_missing up_to_date_missing
+workflow-pr read right not-strict absent absent kept none public none > incomplete:up-to-date direct_path up_to_date_missing
+workflow-pr read right not-strict absent absent kept none shared none > incomplete:up-to-date direct_path up_to_date_missing
+workflow-pr read right not-strict all-green code-owner kept none public none > mismatch up_to_date_missing
+workflow-pr read right not-strict all-green code-owner kept none shared none > mismatch up_to_date_missing
+workflow-pr read right not-strict head-green code-owner kept none public none > mismatch queue_not_all_green up_to_date_missing
+workflow-pr read right not-strict head-green code-owner kept none shared none > mismatch queue_not_all_green up_to_date_missing
+workflow-pr read right strict-unbound absent code-owner kept none public none > mismatch check_unbound
+workflow-pr read right strict-unbound absent code-owner kept none public foreign > mismatch check_unbound
+workflow-pr read right strict-unbound absent code-owner kept none shared none > mismatch check_unbound
+workflow-pr read right strict-unbound absent code-owner kept none shared foreign > mismatch check_unbound
+workflow-pr read right strict-unbound absent code-owner kept none not-shared none > mismatch actions_access_missing check_unbound
+workflow-pr read right strict-unbound absent code-owner kept none unreadable none > unreadable check_unbound settings_unreadable
+workflow-pr read right strict-unbound absent code-owner kept some public none > mismatch bypass check_unbound
+workflow-pr read right strict-unbound absent code-owner kept some shared none > mismatch bypass check_unbound
+workflow-pr read right strict-unbound absent code-owner kept unreadable public none > mismatch bypass_unreadable check_unbound
+workflow-pr read right strict-unbound absent code-owner kept unreadable shared none > mismatch bypass_unreadable check_unbound
+workflow-pr read right strict-unbound absent code-owner open none public none > mismatch check_unbound direct_path
+workflow-pr read right strict-unbound absent code-owner open none shared none > mismatch check_unbound direct_path
+workflow-pr read right strict-unbound absent no-code-owner kept none public none > mismatch check_unbound code_owner_review_missing
+workflow-pr read right strict-unbound absent no-code-owner kept none shared none > mismatch check_unbound code_owner_review_missing
+workflow-pr read right strict-unbound absent absent kept none public none > mismatch check_unbound direct_path
+workflow-pr read right strict-unbound absent absent kept none shared none > mismatch check_unbound direct_path
+workflow-pr read right strict-unbound all-green code-owner kept none public none > mismatch check_unbound
+workflow-pr read right strict-unbound all-green code-owner kept none shared none > mismatch check_unbound
+workflow-pr read right strict-unbound head-green code-owner kept none public none > mismatch check_unbound queue_not_all_green
+workflow-pr read right strict-unbound head-green code-owner kept none shared none > mismatch check_unbound queue_not_all_green
+workflow-pr read absent strict absent code-owner kept none public none > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict absent code-owner kept none public foreign > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict absent code-owner kept none shared none > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict absent code-owner kept none shared foreign > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict absent code-owner kept none not-shared none > incomplete:workflow actions_access_missing required_workflow_missing
+workflow-pr read absent strict absent code-owner kept none unreadable none > incomplete:workflow required_workflow_missing settings_unreadable
+workflow-pr read absent strict absent code-owner kept some public none > incomplete:workflow bypass required_workflow_missing
+workflow-pr read absent strict absent code-owner kept some shared none > incomplete:workflow bypass required_workflow_missing
+workflow-pr read absent strict absent code-owner kept unreadable public none > incomplete:workflow bypass_unreadable required_workflow_missing
+workflow-pr read absent strict absent code-owner kept unreadable shared none > incomplete:workflow bypass_unreadable required_workflow_missing
+workflow-pr read absent strict absent code-owner open none public none > incomplete:workflow direct_path required_workflow_missing
+workflow-pr read absent strict absent code-owner open none shared none > incomplete:workflow direct_path required_workflow_missing
+workflow-pr read absent strict absent no-code-owner kept none public none > incomplete:workflow code_owner_review_missing required_workflow_missing
+workflow-pr read absent strict absent no-code-owner kept none shared none > incomplete:workflow code_owner_review_missing required_workflow_missing
+workflow-pr read absent strict absent absent kept none public none > incomplete:workflow direct_path required_workflow_missing
+workflow-pr read absent strict absent absent kept none shared none > incomplete:workflow direct_path required_workflow_missing
+workflow-pr read absent strict all-green code-owner kept none public none > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict all-green code-owner kept none shared none > incomplete:workflow required_workflow_missing
+workflow-pr read absent strict head-green code-owner kept none public none > incomplete:workflow queue_not_all_green required_workflow_missing
+workflow-pr read absent strict head-green code-owner kept none shared none > incomplete:workflow queue_not_all_green required_workflow_missing
+workflow-pr read absent absent absent - - - - none > prepared
+workflow-pr read absent absent all-green - - - - none > prepared
+workflow-pr read absent not-strict absent code-owner kept none public none > incomplete:workflow required_workflow_missing up_to_date_missing
+workflow-pr read absent not-strict absent code-owner kept none shared none > incomplete:workflow required_workflow_missing up_to_date_missing
+workflow-pr read absent strict-unbound absent code-owner kept none public none > incomplete:workflow check_unbound required_workflow_missing
+workflow-pr read absent strict-unbound absent code-owner kept none shared none > incomplete:workflow check_unbound required_workflow_missing
+workflow-pr read other-file strict absent code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-pr read other-file strict absent code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-file strict absent code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-file strict absent code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-file strict absent code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-file strict absent no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-file strict absent no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-file strict absent absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-file strict absent absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-file strict all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-file strict all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-file strict head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-file strict head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-file absent absent code-owner kept none public none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-file absent absent code-owner kept none shared none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-file absent all-green code-owner kept none public none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-file absent all-green code-owner kept none shared none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-file not-strict absent code-owner kept none public none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-file not-strict absent code-owner kept none shared none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-file strict-unbound absent code-owner kept none public none > mismatch check_unbound required_workflow_unbound
+workflow-pr read other-file strict-unbound absent code-owner kept none shared none > mismatch check_unbound required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-pr read other-ref strict absent code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-ref strict absent code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-ref strict absent no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-ref strict absent no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-ref strict absent absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-ref strict absent absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-ref strict all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-ref strict all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-ref strict head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-ref strict head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-ref absent absent code-owner kept none public none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-ref absent absent code-owner kept none shared none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-ref absent all-green code-owner kept none public none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-ref absent all-green code-owner kept none shared none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-ref not-strict absent code-owner kept none public none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-ref not-strict absent code-owner kept none shared none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-ref strict-unbound absent code-owner kept none public none > mismatch check_unbound required_workflow_unbound
+workflow-pr read other-ref strict-unbound absent code-owner kept none shared none > mismatch check_unbound required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-pr read fixed-commit strict absent code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read fixed-commit strict absent code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read fixed-commit strict absent no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read fixed-commit strict absent no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read fixed-commit strict absent absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read fixed-commit strict absent absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read fixed-commit strict all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read fixed-commit strict head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read fixed-commit strict head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read fixed-commit absent absent code-owner kept none public none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read fixed-commit absent absent code-owner kept none shared none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read fixed-commit absent all-green code-owner kept none public none > mismatch check_missing required_workflow_unbound
+workflow-pr read fixed-commit absent all-green code-owner kept none shared none > mismatch check_missing required_workflow_unbound
+workflow-pr read fixed-commit not-strict absent code-owner kept none public none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read fixed-commit not-strict absent code-owner kept none shared none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read fixed-commit strict-unbound absent code-owner kept none public none > mismatch check_unbound required_workflow_unbound
+workflow-pr read fixed-commit strict-unbound absent code-owner kept none shared none > mismatch check_unbound required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-pr read other-repository strict absent code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-repository strict absent code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-repository strict absent no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-repository strict absent no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-pr read other-repository strict absent absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-repository strict absent absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-pr read other-repository strict all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-pr read other-repository strict all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-pr read other-repository strict head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-repository strict head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-pr read other-repository absent absent code-owner kept none public none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-repository absent absent code-owner kept none shared none > incomplete:check check_missing required_workflow_unbound
+workflow-pr read other-repository absent all-green code-owner kept none public none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-repository absent all-green code-owner kept none shared none > mismatch check_missing required_workflow_unbound
+workflow-pr read other-repository not-strict absent code-owner kept none public none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-repository not-strict absent code-owner kept none shared none > incomplete:up-to-date required_workflow_unbound up_to_date_missing
+workflow-pr read other-repository strict-unbound absent code-owner kept none public none > mismatch check_unbound required_workflow_unbound
+workflow-pr read other-repository strict-unbound absent code-owner kept none shared none > mismatch check_unbound required_workflow_unbound
+workflow-pr unreadable - - - - - - - - > unreadable settings_unreadable
+workflow-queue read right absent absent code-owner kept none public none > mismatch queue_missing
+workflow-queue read right absent absent code-owner kept none public foreign > mismatch queue_missing
+workflow-queue read right absent absent code-owner kept none shared none > mismatch queue_missing
+workflow-queue read right absent absent code-owner kept none shared foreign > mismatch queue_missing
+workflow-queue read right absent absent code-owner kept none not-shared none > mismatch actions_access_missing queue_missing
+workflow-queue read right absent absent code-owner kept none unreadable none > unreadable queue_missing settings_unreadable
+workflow-queue read right absent absent code-owner kept some public none > mismatch bypass queue_missing
+workflow-queue read right absent absent code-owner kept some shared none > mismatch bypass queue_missing
+workflow-queue read right absent absent code-owner kept unreadable public none > mismatch bypass_unreadable queue_missing
+workflow-queue read right absent absent code-owner kept unreadable shared none > mismatch bypass_unreadable queue_missing
+workflow-queue read right absent absent code-owner open none public none > mismatch direct_path queue_missing
+workflow-queue read right absent absent code-owner open none shared none > mismatch direct_path queue_missing
+workflow-queue read right absent absent no-code-owner kept none public none > mismatch code_owner_review_missing queue_missing
+workflow-queue read right absent absent no-code-owner kept none shared none > mismatch code_owner_review_missing queue_missing
+workflow-queue read right absent absent absent kept none public none > mismatch direct_path queue_missing
+workflow-queue read right absent absent absent kept none shared none > mismatch direct_path queue_missing
+workflow-queue read right absent all-green code-owner kept none public none > enforced_queue
+workflow-queue read right absent all-green code-owner kept none public foreign > enforced_queue
+workflow-queue read right absent all-green code-owner kept none shared none > enforced_queue
+workflow-queue read right absent all-green code-owner kept none shared foreign > enforced_queue
+workflow-queue read right absent all-green code-owner kept none not-shared none > mismatch actions_access_missing
+workflow-queue read right absent all-green code-owner kept none not-shared foreign > mismatch actions_access_missing
+workflow-queue read right absent all-green code-owner kept none unreadable none > unreadable settings_unreadable
+workflow-queue read right absent all-green code-owner kept none unreadable foreign > unreadable settings_unreadable
+workflow-queue read right absent all-green code-owner kept some public none > exception bypass
+workflow-queue read right absent all-green code-owner kept some public foreign > exception bypass
+workflow-queue read right absent all-green code-owner kept some shared none > exception bypass
+workflow-queue read right absent all-green code-owner kept some shared foreign > exception bypass
+workflow-queue read right absent all-green code-owner kept some not-shared none > mismatch actions_access_missing bypass
+workflow-queue read right absent all-green code-owner kept some unreadable none > unreadable bypass settings_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable public none > unreadable bypass_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable public foreign > unreadable bypass_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable shared none > unreadable bypass_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable shared foreign > unreadable bypass_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable not-shared none > mismatch actions_access_missing bypass_unreadable
+workflow-queue read right absent all-green code-owner kept unreadable unreadable none > unreadable bypass_unreadable settings_unreadable
+workflow-queue read right absent all-green code-owner open none public none > mismatch direct_path
+workflow-queue read right absent all-green code-owner open none public foreign > mismatch direct_path
+workflow-queue read right absent all-green code-owner open none shared none > mismatch direct_path
+workflow-queue read right absent all-green code-owner open none shared foreign > mismatch direct_path
+workflow-queue read right absent all-green code-owner open none not-shared none > mismatch actions_access_missing direct_path
+workflow-queue read right absent all-green code-owner open none unreadable none > unreadable direct_path settings_unreadable
+workflow-queue read right absent all-green code-owner open some public none > mismatch bypass direct_path
+workflow-queue read right absent all-green code-owner open some shared none > mismatch bypass direct_path
+workflow-queue read right absent all-green code-owner open unreadable public none > mismatch bypass_unreadable direct_path
+workflow-queue read right absent all-green code-owner open unreadable shared none > mismatch bypass_unreadable direct_path
+workflow-queue read right absent all-green no-code-owner kept none public none > mismatch code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept none public foreign > mismatch code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept none shared none > mismatch code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept none shared foreign > mismatch code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept none not-shared none > mismatch actions_access_missing code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept none unreadable none > unreadable code_owner_review_missing settings_unreadable
+workflow-queue read right absent all-green no-code-owner kept some public none > mismatch bypass code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept some shared none > mismatch bypass code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept unreadable public none > mismatch bypass_unreadable code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner kept unreadable shared none > mismatch bypass_unreadable code_owner_review_missing
+workflow-queue read right absent all-green no-code-owner open none public none > mismatch code_owner_review_missing direct_path
+workflow-queue read right absent all-green no-code-owner open none shared none > mismatch code_owner_review_missing direct_path
+workflow-queue read right absent all-green absent kept none public none > mismatch direct_path
+workflow-queue read right absent all-green absent kept none public foreign > mismatch direct_path
+workflow-queue read right absent all-green absent kept none shared none > mismatch direct_path
+workflow-queue read right absent all-green absent kept none shared foreign > mismatch direct_path
+workflow-queue read right absent all-green absent kept none not-shared none > mismatch actions_access_missing direct_path
+workflow-queue read right absent all-green absent kept none unreadable none > unreadable direct_path settings_unreadable
+workflow-queue read right absent all-green absent kept some public none > mismatch bypass direct_path
+workflow-queue read right absent all-green absent kept some shared none > mismatch bypass direct_path
+workflow-queue read right absent all-green absent kept unreadable public none > mismatch bypass_unreadable direct_path
+workflow-queue read right absent all-green absent kept unreadable shared none > mismatch bypass_unreadable direct_path
+workflow-queue read right absent all-green absent open none public none > mismatch direct_path
+workflow-queue read right absent all-green absent open none shared none > mismatch direct_path
+workflow-queue read right absent head-green code-owner kept none public none > mismatch queue_not_all_green
+workflow-queue read right absent head-green code-owner kept none public foreign > mismatch queue_not_all_green
+workflow-queue read right absent head-green code-owner kept none shared none > mismatch queue_not_all_green
+workflow-queue read right absent head-green code-owner kept none shared foreign > mismatch queue_not_all_green
+workflow-queue read right absent head-green code-owner kept none not-shared none > mismatch actions_access_missing queue_not_all_green
+workflow-queue read right absent head-green code-owner kept none unreadable none > unreadable queue_not_all_green settings_unreadable
+workflow-queue read right absent head-green code-owner kept some public none > mismatch bypass queue_not_all_green
+workflow-queue read right absent head-green code-owner kept some shared none > mismatch bypass queue_not_all_green
+workflow-queue read right absent head-green code-owner kept unreadable public none > mismatch bypass_unreadable queue_not_all_green
+workflow-queue read right absent head-green code-owner kept unreadable shared none > mismatch bypass_unreadable queue_not_all_green
+workflow-queue read right absent head-green code-owner open none public none > mismatch direct_path queue_not_all_green
+workflow-queue read right absent head-green code-owner open none shared none > mismatch direct_path queue_not_all_green
+workflow-queue read right absent head-green no-code-owner kept none public none > mismatch code_owner_review_missing queue_not_all_green
+workflow-queue read right absent head-green no-code-owner kept none shared none > mismatch code_owner_review_missing queue_not_all_green
+workflow-queue read right absent head-green absent kept none public none > mismatch direct_path queue_not_all_green
+workflow-queue read right absent head-green absent kept none shared none > mismatch direct_path queue_not_all_green
+workflow-queue read absent absent absent - - - - none > prepared
+workflow-queue read absent absent all-green code-owner kept none public none > incomplete:workflow required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept none public foreign > incomplete:workflow required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept none shared none > incomplete:workflow required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept none shared foreign > incomplete:workflow required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept none not-shared none > incomplete:workflow actions_access_missing required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept none unreadable none > incomplete:workflow required_workflow_missing settings_unreadable
+workflow-queue read absent absent all-green code-owner kept some public none > incomplete:workflow bypass required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept some shared none > incomplete:workflow bypass required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept unreadable public none > incomplete:workflow bypass_unreadable required_workflow_missing
+workflow-queue read absent absent all-green code-owner kept unreadable shared none > incomplete:workflow bypass_unreadable required_workflow_missing
+workflow-queue read absent absent all-green code-owner open none public none > incomplete:workflow direct_path required_workflow_missing
+workflow-queue read absent absent all-green code-owner open none shared none > incomplete:workflow direct_path required_workflow_missing
+workflow-queue read absent absent all-green no-code-owner kept none public none > incomplete:workflow code_owner_review_missing required_workflow_missing
+workflow-queue read absent absent all-green no-code-owner kept none shared none > incomplete:workflow code_owner_review_missing required_workflow_missing
+workflow-queue read absent absent all-green absent kept none public none > incomplete:workflow direct_path required_workflow_missing
+workflow-queue read absent absent all-green absent kept none shared none > incomplete:workflow direct_path required_workflow_missing
+workflow-queue read absent absent head-green code-owner kept none public none > incomplete:workflow queue_not_all_green required_workflow_missing
+workflow-queue read absent absent head-green code-owner kept none shared none > incomplete:workflow queue_not_all_green required_workflow_missing
+workflow-queue read other-file absent absent code-owner kept none public none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-file absent absent code-owner kept none shared none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-queue read other-file absent all-green code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-file absent all-green code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-file absent all-green no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-file absent all-green no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-file absent all-green absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-file absent all-green absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-file absent head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read other-file absent head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read other-ref absent absent code-owner kept none public none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-ref absent absent code-owner kept none shared none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-queue read other-ref absent all-green code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-ref absent all-green code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-ref absent all-green no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-ref absent all-green no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-ref absent all-green absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-ref absent all-green absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-ref absent head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read other-ref absent head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read fixed-commit absent absent code-owner kept none public none > mismatch queue_missing required_workflow_unbound
+workflow-queue read fixed-commit absent absent code-owner kept none shared none > mismatch queue_missing required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-queue read fixed-commit absent all-green code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read fixed-commit absent all-green code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read fixed-commit absent all-green no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read fixed-commit absent all-green no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read fixed-commit absent all-green absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read fixed-commit absent all-green absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read fixed-commit absent head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read fixed-commit absent head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read other-repository absent absent code-owner kept none public none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-repository absent absent code-owner kept none shared none > mismatch queue_missing required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none public none > mismatch required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none public foreign > mismatch required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none shared none > mismatch required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none shared foreign > mismatch required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none not-shared none > mismatch actions_access_missing required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept none unreadable none > unreadable required_workflow_unbound settings_unreadable
+workflow-queue read other-repository absent all-green code-owner kept some public none > mismatch bypass required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept some shared none > mismatch bypass required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept unreadable public none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner kept unreadable shared none > mismatch bypass_unreadable required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner open none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-repository absent all-green code-owner open none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-repository absent all-green no-code-owner kept none public none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-repository absent all-green no-code-owner kept none shared none > mismatch code_owner_review_missing required_workflow_unbound
+workflow-queue read other-repository absent all-green absent kept none public none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-repository absent all-green absent kept none shared none > mismatch direct_path required_workflow_unbound
+workflow-queue read other-repository absent head-green code-owner kept none public none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue read other-repository absent head-green code-owner kept none shared none > mismatch queue_not_all_green required_workflow_unbound
+workflow-queue unreadable - - - - - - - - > unreadable settings_unreadable

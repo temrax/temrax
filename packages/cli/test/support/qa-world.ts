@@ -4,7 +4,13 @@ import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { reviewOnly } from './review.ts';
@@ -18,6 +24,46 @@ export const major =
   'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.';
 export const deviation = 'A test that deviates from the QA plan is a finding.';
 
+export function withProtectedImport(t: TestContext, concept = false) {
+  return setup(
+    t,
+    concept,
+    2,
+    ['src/'],
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    ['src/direct.ts'],
+  );
+}
+
+export function withDirectCaller(t: TestContext, scope: 'reviewed' | 'qa-only', concept = false) {
+  const reviewPaths = scope === 'reviewed' ? ['src/new.ts'] : [];
+  return setup(
+    t,
+    concept,
+    2,
+    ['src/'],
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    reviewPaths,
+    true,
+  );
+}
+
 export async function setup(
   t: TestContext,
   concept = false,
@@ -27,6 +73,15 @@ export async function setup(
   reviewer?: { readonly sides: readonly string[]; readonly exclude?: readonly string[] },
   inventory = false,
   omissions = false,
+  unlimited?: 'subscription-only' | 'api-first',
+  unassigned = false,
+  /** With `unlimited`: the amount that the user wrote, if any. */
+  amount?: number,
+  /** Secret patterns of the project's own, as its configuration names them. */
+  secretPatterns?: readonly string[],
+  defaultBranch = 'main',
+  reviewPaths: readonly string[] = inventory ? ['src/'] : [],
+  productOnly = false,
   githubHost?: string,
 ) {
   const template = reviewOnly('required');
@@ -39,6 +94,7 @@ export async function setup(
     ...(githubHost ? { githubHost } : {}),
     security: {
       ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
+      ...(secretPatterns ? { secretPatterns } : {}),
       providerData: template.security.providerData.map((rule) =>
         rule.provider === 'openai' && reviewer ? { ...rule, ...reviewer } : rule,
       ),
@@ -47,13 +103,18 @@ export async function setup(
       ...template.router,
       route: budget ? 'api-first' : 'subscription-only',
       ...(budget ? { maxBudgetUsd: 0.00001 } : {}),
+      // As a user writes it who never heard of the field.
+      ...(unlimited ? { route: unlimited, maxBudgetUsd: amount } : {}),
       ...(budget && budget !== 'default' ? { budgetPolicy: budget } : {}),
-      assignments: [...template.router.assignments, { role: 'qa', profiles: ['claude-review'] }],
+      assignments: [
+        ...template.router.assignments,
+        ...(unassigned ? [] : [{ role: 'qa', profiles: ['claude-review'] }]),
+      ],
     },
     review: {
       ...template.review,
       rounds,
-      required: inventory ? [{ role: 'code-review', paths: ['src/'] }] : [],
+      required: reviewPaths.length ? [{ role: 'code-review', paths: reviewPaths }] : [],
     },
     mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
     evidence: { verify: { effectLevel: 'required' } },
@@ -72,23 +133,27 @@ export async function setup(
       ...(inventory ? { 'src/mode.ts': 'same', 'src/removed.ts': 'gone' } : {}),
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
-    delivery: reviewer
-      ? { 'src/new.ts': 'CAND-2' }
-      : {
-          'src/a.ts': 'CAND-1',
-          'src/new.ts': 'CAND-2',
-          '.temrax/test-concept.md': 'CAND-3',
-          'temrax.config.json': JSON.stringify({
-            ...config,
-            qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
-          }),
-        },
+    delivery:
+      reviewer || productOnly
+        ? { 'src/new.ts': 'CAND-2' }
+        : {
+            'src/a.ts': 'CAND-1',
+            'src/new.ts': 'CAND-2',
+            '.temrax/test-concept.md': 'CAND-3',
+            'temrax.config.json': JSON.stringify({
+              ...config,
+              qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
+            }),
+          },
   });
   const { work, world } = w;
   const local = (...args: string[]) => git(work, args);
   local('branch', '-m', 'feature');
   local('remote', 'add', 'origin', 'https://' + (githubHost ?? 'github.com') + '/' + NAME + '.git');
-  if (githubHost) local('update-ref', 'refs/remotes/origin/main', w.base);
+  if (githubHost) {
+    local('update-ref', 'refs/remotes/origin/' + defaultBranch, w.base);
+    local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/' + defaultBranch);
+  }
   const row = {
     number: PULL,
     target: NAME,
@@ -98,24 +163,29 @@ export async function setup(
     draft: true,
     head: w.head,
     base: w.base,
-    ref: 'main',
+    ref: defaultBranch,
   };
   const order = { title, body: 'BODY-MARK' };
   const service = platform({
     read: () =>
       ok(
         pullAnswer(
-          { headRefOid: row.head, baseRef: { target: { oid: row.base } } },
-          { mergeQueue: null },
+          {
+            headRefOid: row.head,
+            baseRefName: row.ref,
+            baseRef: { target: { oid: row.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: defaultBranch } },
         ),
       ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref, NAME))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base, NAME)),
   });
   const requests: (readonly string[])[] = [];
   const host: typeof w.host = {
     ...w.host,
-    ...(budget
+    ...(budget || unlimited === 'api-first'
       ? { environment: { ...w.host.environment, [KEY_NAME]: 'invented-test-value' } }
       : {}),
     github: () => ({
@@ -139,17 +209,18 @@ export async function setup(
     ].join('\n'),
   );
   const stub = claudeStub(join(world.home, '.local', 'bin'), {
-    billing: budget ? 'api' : 'subscription',
+    billing: budget || unlimited === 'api-first' ? 'api' : 'subscription',
     answer,
     during: { script: inspect, args: [capture] },
   });
   // As for flag-free init, the platform is invented and needs no installed gh.
   typedIn(t, work);
   const last = () => JSON.parse(world.lines.at(-1)!);
-  const invoke = async (...args: string[]) => {
-    const exit = await run(args, host);
+  const invokeOn = async (seams: Partial<typeof w.host>, ...args: string[]) => {
+    const exit = await run(args, { ...host, ...seams });
     return { exit, line: last() };
   };
+  const invoke = (...args: string[]) => invokeOn({}, ...args);
   const store = gitGovernanceStore({ repository: work, git: gitPath() }, 'role-result');
   const records = async () =>
     [...(await store.list())]
@@ -242,6 +313,7 @@ export async function setup(
     local,
     commit,
     invoke,
+    invokeOn,
     judge,
     reviewCall,
     review: async (prompt: string) => (await reviewCall(prompt, 'VERDICT: APPROVE')).input,

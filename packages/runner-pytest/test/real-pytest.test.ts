@@ -4,7 +4,15 @@
 // authors' hosts); elsewhere it is skipped, never passed.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -157,5 +165,119 @@ test(
         name,
       );
     }
+  },
+);
+
+test(
+  'pytest listing and run sharing an external cache_dir keep checkout clean, preserve pre-existing cache_dir, and agree under --lf',
+  { skip },
+  (t) => {
+    const seededLastFailed = '{"tests/test_cache.py::test_second": true}\n';
+    const root = project(t, {
+      'pyproject.toml': [
+        '[tool.pytest.ini_options]',
+        'cache_dir = ".custom_cache"',
+        'filterwarnings = ["error"]',
+        'addopts = "--lf"',
+      ].join('\n'),
+      '.custom_cache/v/cache/lastfailed': seededLastFailed,
+      'tests/test_cache.py': [
+        'def test_uses_cache_fixture(cache):',
+        '    cache.set("k", 42)',
+        '    assert cache.get("k", None) == 42',
+        '',
+        'def test_second():',
+        '    assert True',
+      ].join('\n'),
+    });
+    const external = realpathSync(mkdtempSync(join(tmpdir(), 'temrax pytest cache ')));
+    t.after(() => rmSync(external, { recursive: true, force: true }));
+    const cacheDir = join(external, 'pytest.cache');
+    const externalXml = join(external, 'pytest.xml');
+    const listing = pytestListing(report)!;
+    const listed = spawnSync(python!, [...listing.args, '-o', `cache_dir=${cacheDir}`], {
+      cwd: root,
+      env: environment(),
+    });
+    assert.equal(listed.status, 0, listed.stderr.toString());
+    assert.equal(existsSync(join(root, '.pytest_cache')), false);
+    const ran = spawnSync(
+      python!,
+      [
+        '-B',
+        '-m',
+        'pytest',
+        '--rootdir=.',
+        `--junitxml=${externalXml}`,
+        '-o',
+        `cache_dir=${cacheDir}`,
+      ],
+      { cwd: root, env: environment() },
+    );
+    assert.equal(ran.status, 0, ran.stdout.toString() + '\n' + ran.stderr.toString());
+    const runner = pytestRunner({ root });
+    const step = identifyStep({
+      label: 'pytest',
+      class: 'test',
+      testKind: 'pytest',
+      runner: 'pytest',
+      members: ['tests/test_cache.py'],
+      command: pytestCommand(report),
+      inputs: 'repository',
+      outputs: [report],
+      resources: [],
+      needs: { window: false, capture: false },
+      fixed: false,
+      risks: [],
+      criteria: [],
+    });
+    const inventory = runner.inventory(listed.stdout, step);
+    const evidence = runner.read({
+      report: readFileSync(externalXml),
+      listing: listed.stdout,
+      step,
+      exit: ran.status,
+    });
+    assert.equal(
+      inventory.reduce((sum, file) => sum + file.cases, 0),
+      2,
+    );
+    assert.deepEqual(evidence.cases, { total: 2, passed: 2, failed: 0, skipped: 0 });
+    assert.equal(existsSync(join(root, '.pytest_cache')), false);
+    assert.equal(existsSync(join(root, 'tests', '__pycache__')), false);
+    assert.equal(
+      readFileSync(join(root, '.custom_cache', 'v', 'cache', 'lastfailed'), 'utf8'),
+      seededLastFailed,
+    );
+    assert.equal(existsSync(cacheDir), true);
+  },
+);
+
+test(
+  'pytest listing with a conftest collection hook writing to config.cache leaves no .pytest_cache in the checkout',
+  { skip },
+  (t) => {
+    const root = project(t, {
+      'conftest.py': [
+        'def pytest_configure(config):',
+        '    config.cache.set("my_plugin/configured", True)',
+        '',
+        'def pytest_collection_finish(session):',
+        '    session.config.cache.set("my_plugin/status", 1)',
+      ].join('\n'),
+      'tests/test_hook.py': 'def test_ok():\n    assert True\n',
+    });
+    const external = realpathSync(mkdtempSync(join(tmpdir(), 'temrax pytest hook ')));
+    t.after(() => rmSync(external, { recursive: true, force: true }));
+    const cacheDir = join(external, 'pytest.cache');
+    const listing = pytestListing(report)!;
+    const listed = spawnSync(python!, [...listing.args, '-o', `cache_dir=${cacheDir}`], {
+      cwd: root,
+      env: environment(),
+    });
+    assert.equal(listed.status, 0, listed.stderr.toString());
+    assert.equal(existsSync(join(root, '.pytest_cache')), false);
+    assert.equal(existsSync(join(root, '__pycache__')), false);
+    assert.equal(existsSync(cacheDir), true);
   },
 );

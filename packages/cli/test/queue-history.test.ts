@@ -76,6 +76,11 @@ export {
 export { judgeServerVerify, QueueRunSeamRefusal, recordTipsOf } from '@temrax/gate';
 export * from '@temrax/verify';
 export const actionsApi = () => platform(workflow, required);
+export async function fileBlob(_git: unknown, revision: string, path: string) {
+  assert.equal(revision, base);
+  assert.equal(path, 'temrax.config.json');
+  return null;
+}
 export function resolveCommit(_git: unknown, revision: string) {
   assert.equal(revision, base + '^1');
   return parent;
@@ -112,9 +117,14 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
 
 async function command(): Promise<typeof import('../src/gate-queue-run.ts').gateQueueRun> {
   const gate = import.meta.resolve('../src/gate-queue-run.ts?history');
+  const site = import.meta.resolve('../src/github-site.ts?history');
   const hook = registerHooks({
     resolve(name, context, next) {
       const { parentURL } = context;
+      if (parentURL === gate && name === './github-site.ts')
+        return { url: site, shortCircuit: true };
+      if (parentURL === site && name === '@temrax/verify')
+        return { url: import.meta.url, shortCircuit: true };
       if (
         parentURL === gate &&
         [

@@ -6,6 +6,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -14,7 +15,9 @@ import {
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '../src/git.ts';
-import { records } from './support/world.ts';
+import { HARMLESS } from '../../verify/test/support/git-settings.ts';
+import { answeredCall } from '../../verify/test/support/broken-input.ts';
+import { environment, records } from './support/world.ts';
 
 test('the merge commit has base and head as parents and the merge tree, and is the same each time', async (t) => {
   const world = records(t);
@@ -44,6 +47,30 @@ test('a conflict writes no commit; bad inputs and a missing commit fail', async 
     mergeCommit({ repository: world.local.repository, git: 'git' }, world.base, world.head),
     LocalGitFailure,
   );
+});
+
+test('the settings of an ordinary project neither sign the merge commit nor resolve a conflict', async (t) => {
+  const world = records(t);
+  const plain = await mergeCommit(world.local, world.base, world.head);
+  for (const [key, value] of HARMLESS) world.git(['config', key, value]);
+  // The user has resolved this conflict once, and Git has recorded how.
+  const work = join(world.root, 'work');
+  world.git(['worktree', 'add', '--quiet', '--detach', work, world.base]);
+  const own = (...args: readonly string[]) =>
+    execFileSync(world.local.git, ['-c', 'commit.gpgSign=false', ...args], {
+      ...{ cwd: work, env: environment, stdio: 'ignore' },
+    });
+  assert.throws(() => own('merge', '--quiet', world.clash));
+  writeFileSync(join(work, 'b.txt'), 'both\n');
+  own('commit', '--quiet', '-am', 'Resolved');
+  const recorded = readdirSync(join(world.local.repository, 'rr-cache'), { recursive: true });
+  assert.ok(
+    recorded.some((name) => String(name).endsWith('postimage')),
+    recorded.join(),
+  );
+  assert.deepEqual(await mergeCommit(world.local, world.base, world.clash), { conflict: true });
+  // The same commit as without them, so neither its tree nor a signature differs.
+  assert.deepEqual(await mergeCommit(world.local, world.base, world.head), plain);
 });
 
 test('local attributes or an own merge driver of the records repository are refused, not merged with', async (t) => {
@@ -86,6 +113,42 @@ test('local attributes or an own merge driver of the records repository are refu
   assert.deepEqual(await mergeCommit(settings.local, settings.base, settings.clash), {
     conflict: true,
   });
+});
+
+test('a checkout is refused and taken away when Git gives no answer on its links', async (t) => {
+  const world = records(t);
+  const work = join(world.root, 'plain');
+  const git = (...args: string[]) =>
+    execFileSync(world.local.git, ['-C', work, ...args], {
+      encoding: 'utf8',
+      stdio: 'pipe',
+    }).trim();
+  mkdirSync(work);
+  git('init', '--quiet', '--initial-branch', 'main');
+  writeFileSync(join(work, 'a.txt'), 'a\n');
+  git('add', 'a.txt');
+  git('-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'a');
+  const head = git('rev-parse', 'HEAD');
+  // Only this question gets another answer, every other call reaches Git.
+  const asked = answeredCall(t, (args) => args.at(-1) === 'core.symlinks');
+  // 1 is a setting that nobody made and 128 one that is no boolean, as confirmation reads them.
+  for (const [code, stands] of [
+    [1, true],
+    [128, true],
+    [3, false],
+  ] as const) {
+    asked.answer(code);
+    const folder = join(world.root, `checkout-${code}`);
+    const local = { repository: work, git: world.local.git };
+    if (stands) {
+      await addCheckout(local, head, folder);
+      assert.equal(readFileSync(join(folder, 'a.txt'), 'utf8'), 'a\n');
+      await removeCheckout(local, folder);
+    } else await assert.rejects(addCheckout(local, head, folder), LocalGitFailure);
+    assert.equal(existsSync(folder), false);
+    assert.equal(git('worktree', 'list', '--porcelain').match(/^worktree /gmu)!.length, 1);
+    assert.equal(asked.count(), 1, String(code));
+  }
 });
 
 test('addCheckout follows user global core.symlinks setting (true and false) when nothing is set locally', async (t) => {

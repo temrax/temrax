@@ -19,7 +19,8 @@ export function orderReader(
   return async (number: number) => {
     // Bare local pull requests have no platform text. Never consult a personal account.
     if (adapter.vcs === 'local') return null;
-    if ('appId' in adapter) return orderDigest(vcs, repository, number);
+    if ('appId' in adapter)
+      return orderDigest(vcs, repository, number, (await githubSite(repo)).host);
     const gh = adapter.gh;
     if (!gh) return null;
     return orderDigest(
@@ -35,7 +36,7 @@ export async function orderDigest(
   runner: GitHubRunner | Vcs,
   repository: string,
   number: number,
-  host?: string,
+  host: string,
 ) {
   const text = await githubOrder(runner, repository, number, host);
   return text === null ? null : sha256(text);

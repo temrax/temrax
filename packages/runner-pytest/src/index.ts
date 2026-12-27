@@ -2,7 +2,6 @@
 // suite with pytest's own JUnit report, and pytest's list mode as the case inventory. It runs inside
 // the `python` stack adapter's process; the adapter composes it, and its answers reach the core only
 // through the stack protocol.
-import { caseIdentity } from '@temrax/core/evidence';
 import type {
   InventoryFile,
   Qualification,
@@ -21,7 +20,7 @@ import {
   pytestTestKind,
 } from './command.ts';
 import {
-  listedPairs,
+  listedCaseIds,
   membersCollide,
   readPytestEvidence,
   type PytestEvidenceRefusal,
@@ -38,7 +37,12 @@ export {
   pytestRunnerVersion,
   pytestTestKind,
 } from './command.ts';
-export { junitIdentity, membersCollide, readPytestEvidence } from './evidence.ts';
+export {
+  junitIdentity,
+  membersCollide,
+  readPytestEvidence,
+  stripMemoryAddress,
+} from './evidence.ts';
 export type {
   PytestEvidence,
   PytestEvidenceRefusal,
@@ -105,19 +109,20 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
       if (!isPytestStep(step)) throw new PytestRefusal('foreign_step');
       const read = readPytestListing(listing, step.members);
       if (read.outcome === 'refused') throw new PytestRefusal(read.reason);
-      const available = exact && !membersCollide(step.members) && listedPairs(read.cases) !== null;
+      const exactIds = exact && !membersCollide(step.members) ? listedCaseIds(read.cases) : null;
       return [...read.files].map(([path, cases]) => ({
         path,
         testKind: pytestTestKind,
         cases: cases.length,
         ...(exact
           ? {
-              detail: !available
-                ? null
-                : cases.map((nodeId) => ({
-                    id: caseIdentity('pytest', [nodeId]),
-                    outcome: null,
-                  })),
+              detail:
+                exactIds === null
+                  ? null
+                  : cases.map((nodeId) => ({
+                      id: exactIds.get(nodeId)!,
+                      outcome: null,
+                    })),
             }
           : {}),
       }));
