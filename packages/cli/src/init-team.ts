@@ -409,186 +409,65 @@ export type CodeownersPlan =
       readonly lines: readonly string[];
     };
 
-interface ParsedCodeownerRule {
-  readonly pat: string;
-  readonly anchored: boolean;
+interface LiteralCodeownerRule {
+  readonly pattern: string;
+  readonly rel: string;
   readonly dirOnly: boolean;
-  readonly regex: RegExp;
-  readonly segments: readonly string[];
-  readonly segmentRegexes: readonly (RegExp | null)[];
   readonly owners: string;
 }
 
 type CodeownerLineResult =
   | { readonly kind: 'blank' }
-  | { readonly kind: 'unclear' }
-  | { readonly kind: 'rule'; readonly rule: ParsedCodeownerRule };
+  | { readonly kind: 'ambiguous' }
+  | { readonly kind: 'rule'; readonly rule: LiteralCodeownerRule };
 
-function globToRegex(pat: string, anchored: boolean): RegExp | null {
-  let body = anchored ? '^' : '(?:^|/)';
-  let i = 0;
-  while (i < pat.length) {
-    if (pat.startsWith('**/', i)) {
-      body += '(?:[^/]+/)*';
-      i += 3;
-    } else if (pat.slice(i) === '**') {
-      body += '.*';
-      i += 2;
-    } else if (pat.startsWith('/**', i) && i + 3 === pat.length) {
-      body += '/.*';
-      i += 3;
-    } else if (pat[i] === '*') {
-      if (pat[i + 1] === '*') {
-        body += '.*';
-        i += 2;
-      } else {
-        body += '[^/]*';
-        i += 1;
-      }
-    } else if (pat[i] === '?') {
-      body += '[^/]';
-      i += 1;
-    } else if (pat[i] === '[') {
-      let j = i + 1;
-      if (j < pat.length && (pat[j] === '!' || pat[j] === '^')) j += 1;
-      if (j < pat.length && pat[j] === ']') j += 1;
-      while (j < pat.length && pat[j] !== ']') j += 1;
-      if (j >= pat.length) return null;
-      const inner = pat.slice(i + 1, j);
-      if (inner.includes('/')) return null;
-      const classBody = inner.startsWith('!') ? `^${inner.slice(1)}` : inner;
-      body += `(?!/)[${classBody.replace(/[[\]\\]/gu, '\\$&')}]`;
-      i = j + 1;
-    } else {
-      body += pat[i]!.replace(/[.+^${}()|\\[\]]/gu, '\\$&');
-      i += 1;
-    }
-  }
-  try {
-    return new RegExp(`${body}$`, 'u');
-  } catch {
-    return null;
-  }
-}
+const SPECIAL_CODEOWNER_CHARS = /[*?[\]{}\\!#]/u;
 
-function parseCodeownerLine(line: string): CodeownerLineResult {
+/**
+ * Parses one existing `.github/CODEOWNERS` line only when it is a literal, root-anchored, owned
+ * path rule. Ownerless rules, unanchored paths, globs (`*`, `**`, `?`, `[...]`), section headers,
+ * escapes, and negations return `ambiguous` so `planCodeowners` leaves the file untouched for a
+ * human decision instead of guessing gitignore precedence.
+ */
+function parseLiteralCodeownerLine(line: string): CodeownerLineResult {
   const trimmed = line.trim();
   if (trimmed === '' || trimmed.startsWith('#')) return { kind: 'blank' };
   const commentAt = trimmed.search(/\s#/u);
   const active = (commentAt >= 0 ? trimmed.slice(0, commentAt) : trimmed).trim();
   if (active === '') return { kind: 'blank' };
-  if (active.includes('\\')) return { kind: 'unclear' };
+  if (active.includes('\\') || active.includes('#')) return { kind: 'ambiguous' };
   const parts = active.split(/\s+/u);
+  if (parts.length < 2) return { kind: 'ambiguous' };
   const pattern = parts[0]!;
-  if (
-    pattern === '/' ||
-    pattern.startsWith('[') ||
-    pattern.startsWith('^[') ||
-    pattern.startsWith('!') ||
-    pattern.includes('#') ||
-    pattern.includes('{') ||
-    pattern.includes('}')
-  ) {
-    return { kind: 'unclear' };
+  if (!pattern.startsWith('/') || pattern === '/' || SPECIAL_CODEOWNER_CHARS.test(pattern)) {
+    return { kind: 'ambiguous' };
   }
   const dirOnly = pattern.endsWith('/');
-  const withoutTrailing = dirOnly ? pattern.slice(0, -1) : pattern;
-  if (withoutTrailing === '') return { kind: 'unclear' };
-  const leadingSlash = withoutTrailing.startsWith('/');
-  const pat = leadingSlash ? withoutTrailing.slice(1) : withoutTrailing;
-  if (pat === '' || pat.startsWith('/') || pat.includes('//')) return { kind: 'unclear' };
-  const segments = pat.split('/');
-  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
-    return { kind: 'unclear' };
-  }
-  const anchored = leadingSlash || pat.includes('/');
-  const regex = globToRegex(pat, anchored);
-  if (!regex) return { kind: 'unclear' };
-  const segmentRegexes: (RegExp | null)[] = [];
-  for (const segment of segments) {
-    if (segment === '**') {
-      segmentRegexes.push(null);
-      continue;
-    }
-    const compiled = globToRegex(segment, true);
-    if (!compiled) return { kind: 'unclear' };
-    segmentRegexes.push(compiled);
+  const rel = pattern.slice(1, dirOnly ? -1 : undefined);
+  if (rel === '' || rel.startsWith('/') || rel.includes('//')) return { kind: 'ambiguous' };
+  if (rel.split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
+    return { kind: 'ambiguous' };
   }
   return {
     kind: 'rule',
-    rule: {
-      pat,
-      anchored,
-      dirOnly,
-      regex,
-      segments,
-      segmentRegexes,
-      owners: parts.slice(1).join(' '),
-    },
+    rule: { pattern, rel, dirOnly, owners: parts.slice(1).join(' ') },
   };
 }
 
-function directoryAncestors(relPath: string): readonly string[] {
-  const parts = relPath.split('/');
-  const ancestors: string[] = [];
-  for (let i = 1; i < parts.length; i += 1) ancestors.push(parts.slice(0, i).join('/'));
-  return ancestors;
-}
-
-function ruleMatchesFile(rule: ParsedCodeownerRule, relPath: string): boolean {
-  const ancestors = directoryAncestors(relPath);
-  if (rule.dirOnly) return ancestors.some((dir) => rule.regex.test(dir));
-  return rule.regex.test(relPath) || ancestors.some((dir) => rule.regex.test(dir));
-}
-
-function ruleAffectsInsideDirectory(rule: ParsedCodeownerRule, dirRel: string): boolean {
-  if (!rule.anchored) return true;
-  const targetSegments = dirRel.split('/');
-  const prefixCount = Math.min(rule.segments.length, targetSegments.length);
-  for (let i = 0; i < prefixCount; i += 1) {
-    if (rule.segments[i] === '**') return true;
-    const segmentRegex = rule.segmentRegexes[i];
-    if (!segmentRegex || !segmentRegex.test(targetSegments[i]!)) return false;
-  }
-  return rule.segments.length > targetSegments.length;
-}
-
-type EffectiveOwnership =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'owned'; readonly owners: string }
-  | { readonly kind: 'partial' };
-
-function effectiveCodeownership(
-  rules: readonly ParsedCodeownerRule[],
-  targetPattern: string,
-): EffectiveOwnership {
-  const isDir = targetPattern.endsWith('/');
-  const rel = targetPattern.replace(/^\/+/u, '').replace(/\/+$/u, '');
-  let state: EffectiveOwnership = { kind: 'none' };
-  for (const rule of rules) {
-    if (!isDir) {
-      if (ruleMatchesFile(rule, rel)) state = { kind: 'owned', owners: rule.owners };
-      continue;
-    }
-    const coversAll =
-      rule.regex.test(rel) ||
-      directoryAncestors(rel).some((dir) => rule.regex.test(dir)) ||
-      (rule.pat.endsWith('/**') && rule.regex.test(`${rel}/`));
-    if (coversAll) {
-      state = { kind: 'owned', owners: rule.owners };
-    } else if (ruleAffectsInsideDirectory(rule, rel)) {
-      if (state.kind !== 'owned' || state.owners.toLowerCase() !== rule.owners.toLowerCase()) {
-        state = { kind: 'partial' };
-      }
-    }
-  }
-  return state;
+function rulesOverlapTarget(rule: LiteralCodeownerRule, targetPattern: string): boolean {
+  const targetDir = targetPattern.endsWith('/');
+  const targetRel = targetPattern.replace(/^\/+/u, '').replace(/\/+$/u, '');
+  if (rule.rel === targetRel) return true;
+  if (targetRel.startsWith(`${rule.rel}/`)) return true;
+  if (targetDir && rule.rel.startsWith(`${targetRel}/`)) return true;
+  return false;
 }
 
 /**
- * Prepares `.github/CODEOWNERS`: creates it when absent, appends missing entries when existing and
- * unambiguous, writes nothing when already complete, and falls back to printing a proposal when
- * the existing state is unclear.
+ * Prepares `.github/CODEOWNERS`: creates it when absent, appends missing entries when existing
+ * rules are strictly literal, root-anchored, owned, and unambiguous, writes nothing when already
+ * complete, and falls back to printing a proposal whenever any rule uses globs, ownerless lines,
+ * unanchored paths, overlapping prefixes/children, or different owners.
  */
 export function planCodeowners(
   root: string,
@@ -643,13 +522,13 @@ export function planCodeowners(
       lines: wanted,
     };
   }
-  const existingRules: ParsedCodeownerRule[] = [];
+  const existingRules: LiteralCodeownerRule[] = [];
   for (const line of normalizeLines(previous).split('\n')) {
-    const parsed = parseCodeownerLine(line);
-    if (parsed.kind === 'unclear') {
+    const parsed = parseLiteralCodeownerLine(line);
+    if (parsed.kind === 'ambiguous') {
       return {
         kind: 'proposal',
-        reason: `${CODEOWNERS_PATH} uses syntax that requires manual review`,
+        reason: `${CODEOWNERS_PATH} has rules that require manual review`,
         lines: wanted,
       };
     }
@@ -659,25 +538,19 @@ export function planCodeowners(
   for (const entry of wanted) {
     const [wantedPattern, ...wantedOwnerParts] = entry.split(' ');
     const wantedOwners = wantedOwnerParts.join(' ');
-    const current = effectiveCodeownership(existingRules, wantedPattern!);
-    if (current.kind === 'none') {
+    const matching = existingRules.filter((rule) => rulesOverlapTarget(rule, wantedPattern!));
+    if (matching.length === 0) {
       missing.push(entry);
-    } else if (current.kind === 'partial') {
+      continue;
+    }
+    const allExactSameOwners = matching.every(
+      (rule) =>
+        rule.pattern === wantedPattern && rule.owners.toLowerCase() === wantedOwners.toLowerCase(),
+    );
+    if (!allExactSameOwners) {
       return {
         kind: 'proposal',
-        reason: `${CODEOWNERS_PATH} has rules with partial or overridden ownership under ${wantedPattern}`,
-        lines: wanted,
-      };
-    } else if (current.owners === '') {
-      return {
-        kind: 'proposal',
-        reason: `${CODEOWNERS_PATH} leaves ${wantedPattern} unowned`,
-        lines: wanted,
-      };
-    } else if (current.owners.toLowerCase() !== wantedOwners.toLowerCase()) {
-      return {
-        kind: 'proposal',
-        reason: `${CODEOWNERS_PATH} already sets different owners for ${wantedPattern}`,
+        reason: `${CODEOWNERS_PATH} already has overlapping or conflicting rules for ${wantedPattern}`,
         lines: wanted,
       };
     }

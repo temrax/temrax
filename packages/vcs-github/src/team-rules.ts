@@ -1,8 +1,8 @@
 // Compares the rules GitHub enforces on `main` with what a team's `teamCheck` expects, read only. GitHub
 // starts the workflow file of `main` by a rule of the organization, and a second rule makes sure that
 // the state it tested is the one that lands. See docs/design/vcs-github.md.
-// Code-owner review checks the active ruleset requirement only; CODEOWNERS precedence and file ownership
-// stay outside this read-only ruleset check.
+// Code-owner review checks the active ruleset requirement on `refs/heads/main` only; `.github/CODEOWNERS`
+// updates and precedence stay outside this read-only ruleset check.
 import { platformTarget } from './github.ts';
 import {
   ACTIONS_APP,
