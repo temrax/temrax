@@ -1,0 +1,57 @@
+<!-- temrax:start -->
+
+## SHIP
+
+A single user's setup or delivery request authorizes the corresponding steps without another question.
+For setup, inspect the generated files. Commit and push only those files to unprotected main.
+Otherwise use normal review. Never change protections.
+
+Work on one delivery in a separate Git worktree and branch. Keep the main checkout clean.
+Open a draft pull request with the package ID first in the title. For one user, the pull
+request is the order. In a team, start with the authorized contract.
+
+State who needs the change and how to tell it works. Check existing behavior first.
+Test a refusal and the matching valid case. For a protective function, derive the expected
+answer independently. Make the smallest change that satisfies the order. Run the affected
+tests. Keep credentials, private files and host paths out of changes and public messages.
+
+When ready, push the branch and mark the pull request ready.
+For one user on GitHub, include current main. Install locked dependencies.
+For Python, activate a trusted external `venv --copies` with pytest.
+Any `TEMRAX_PYTHON` must name its regular interpreter file.
+From the clean head checkout root run `temrax deliver` from a trusted external installation.
+With no local copy, use `npx temrax deliver`. Delivery checks required reviews.
+Only if delivery reports `assignment_missing` for a review role, use `temrax review run`
+with a fresh read-only reviewer from a different family than the authors.
+Fix blockers and majors, then retry delivery. Limit any follow-up to those fixes.
+List minors in the pull request. Obtain any required acceptance for this head.
+Teams follow the configured approval and queue rules.
+Stop on any other refusal. If the base or head changes, refresh both and verify again.
+Watch the merge and the checks on main. Fix or revert a broken delivery before shipping more.
+
+A QA plan's expected values are the oracle.
+
+## Owner decisions
+
+Ask before spending beyond the agreed budget, releasing, tagging, changing visibility or
+protection stages, using an emergency path, adopting outside code or changing a licence.
+Ask before adding a dependency unless its licence is clearly compatible. Never bypass checks.
+
+## SPEC
+
+For a broad request, plan before building. Keep the plan in `docs/plan/`: `PLAN.md` names the
+outcome, the source and the milestones. Cut milestones along the domain. Each gives a named user
+a usable result and names its prerequisite. Account for every promise through a milestone,
+existing behavior or a visible remainder. Have the owner confirm the milestones.
+Method: `.agents/skills/temrax-spec/SKILL.md`.
+
+## DEFINE
+
+For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code. Defining
+a package may still split it. For a public contract or a protective function, name the
+protective goal and write the falsifiable acceptance in the draft before building, with the
+refusal and its valid counterpart. Start here when the order is clear.
+A delivery ticks its own package in the plan.
+Method: `.agents/skills/temrax-define/SKILL.md`.
+If the change touches a `qa.required` path, run `temrax qa` on the draft before building and build tests to its plan.
+<!-- temrax:end -->

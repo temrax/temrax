@@ -727,19 +727,21 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
     ...group,
     windowsParts: Array.from({ length: count }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
   });
-  const widest = windows(24);
-  assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
-  assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
-  assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
-    part: Array.from({ length: 24 }, (_, at) => at + 1),
-    parts: [24],
-  });
-  assert.equal(windowsPartsOutput(widest), JSON.stringify(widest.windowsParts));
+  for (let count = 24; count <= 36; count++) {
+    const widest = windows(count);
+    assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
+    assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
+    assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
+      part: Array.from({ length: count }, (_, at) => at + 1),
+      parts: [count],
+    });
+    assert.equal(windowsPartsOutput(widest), JSON.stringify(widest.windowsParts));
+  }
   assert.equal(
-    readContract(JSON.stringify(windows(25))),
+    readContract(JSON.stringify(windows(37))),
     'the Windows parts of the plan contract are not a partition into sorted lists',
   );
-  assert.equal(gate(needsOf(windows(25)), 'merge_group').passed, false);
+  assert.equal(gate(needsOf(windows(37)), 'merge_group').passed, false);
   const whole = {
     ...contract,
     linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
@@ -774,7 +776,7 @@ test('gate: Windows parts must match the plan outputs, exist exactly with the jo
     [[toy], [toy]],
     [[toy, 'packages/toy/test/b.test.ts']],
     [['scripts/test/x.test.ts']],
-    Array.from({ length: 25 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
+    Array.from({ length: 37 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
     'packages/toy/test/toy.test.ts',
   ])
     assert.match(

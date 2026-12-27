@@ -1,12 +1,26 @@
 // What the reports of a project test command prove and what the run deletes before it
 // (`docs/design/test-commands.md`, "Reports"). Each refusal stands beside its valid counterpart.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import fs, {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
+import { plantLink } from '../../core/test/support/link-target.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
+import { copyPath, indexPath, reportFolder } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
+import { searchFiles } from '../src/commands/report-files.ts';
 import { git } from './support/gate-world.ts';
 import {
   command,
@@ -17,6 +31,7 @@ import {
   type Files,
   type ToolPlan,
 } from './support/test-command.ts';
+import { makeHost } from './support/world.ts';
 
 const plan = (value: ToolPlan) => ({ 'plan.json': JSON.stringify(value) });
 const ONE = { total: 1, passed: 1, failed: 0, skipped: 0 };
@@ -61,6 +76,9 @@ test('the run folder and standard output hold reports too', async (t) => {
   assert.equal((await runOnce(t, own, plan({}))).evidence, 'tool_failed');
   const printed = command({ reports: 'stdout' });
   assert.deepEqual((await runOnce(t, printed, plan({ print: PASSED }))).evidence, ONE);
+  // What it complains about is kept beside the report and never becomes a part of it.
+  const noisy = plan({ print: PASSED, complain: 'a warning\n' });
+  assert.deepEqual((await runOnce(t, printed, noisy)).evidence, ONE);
   assert.equal((await runOnce(t, printed, plan({}))).evidence, 'tool_failed');
 });
 
@@ -139,6 +157,118 @@ test('an old report is deleted before the run and can never count', async (t) =>
   assert.deepEqual((await runOnce(t, command(), next, old)).evidence, ONE);
 });
 
+test('a folder that is gone holds no report; one that stays unreadable is named', async (t) => {
+  const { root } = makeHost(t);
+  for (const folder of ['target/kept', 'target/other'])
+    mkdirSync(join(root, folder), { recursive: true });
+  writeFileSync(join(root, 'target/kept/a.xml'), PASSED);
+  /** Searches while a build daemon plays with `target/other`: it cannot be listed `times` times. */
+  let searches = 0;
+  const search = (times: number, meanwhile: () => void = () => undefined) =>
+    searchFiles(root, 'target/**/*.xml', (folder) => {
+      if (folder === root) searches += 1;
+      if (basename(folder) === 'other' && times-- > 0) {
+        meanwhile();
+        throw new Error('EPERM');
+      }
+      return readdirSync(folder);
+    });
+  const files = ['target/kept/a.xml'];
+  assert.deepEqual(await search(Infinity), { files, unreadable: ['target/other'] });
+  assert.equal(searches, 2);
+  // The second look can read it, and what lies there counts.
+  writeFileSync(join(root, 'target/other/b.xml'), FAILED);
+  assert.deepEqual(await search(1), { files: [...files, 'target/other/b.xml'], unreadable: [] });
+  const leave = () => rmSync(join(root, 'target/other'), { recursive: true });
+  assert.deepEqual(await search(1, leave), { files, unreadable: [] });
+  // Both looks find it in the listing above it, and each time it is gone before its turn.
+  const other = join(root, 'target/other');
+  let gone = 0;
+  const vanishing = await searchFiles(root, 'target/**/*.xml', (folder) => {
+    if (basename(folder) === 'target') mkdirSync(other, { recursive: true });
+    if (folder === other) {
+      gone += 1;
+      rmSync(other, { recursive: true, force: true });
+    }
+    return readdirSync(folder);
+  });
+  assert.deepEqual(vanishing, { files, unreadable: [] });
+  assert.ok(gone > 0);
+  // A file that was listed and is gone at its turn is no report either.
+  const listed = (folder: string) => [...readdirSync(folder), 'gone.xml'];
+  assert.deepEqual(await searchFiles(root, 'target/**/*.xml', listed), { files, unreadable: [] });
+});
+
+/** While `act` runs, nobody can list a folder named `locked` that is there, the first `times` times. */
+async function unlisted<T>(act: () => Promise<T>, times = Infinity): Promise<T> {
+  const real = fs.readdirSync;
+  const readdirSync = (folder: string, ...rest: []) => {
+    if (basename(String(folder)) !== 'locked' || !existsSync(folder) || times-- <= 0)
+      return real(folder, ...rest);
+    throw Object.assign(new Error('as the system says it'), { code: 'EACCES' });
+  };
+  Object.assign(fs, { readdirSync });
+  syncBuiltinESMExports();
+  try {
+    return await act();
+  } finally {
+    Object.assign(fs, { readdirSync: real });
+    syncBuiltinESMExports();
+  }
+}
+
+// Once with the rights of a real folder, and once on every system.
+for (const real of [true, false])
+  test(
+    `an unreadable folder stops the command before the run and blocks a green one after it${real ? '' : ', on every system'}`,
+    {
+      skip:
+        real && (process.platform === 'win32' || process.getuid?.() === 0)
+          ? 'this user can read every folder of the test'
+          : false,
+    },
+    async (t) => {
+      const lock = real ? { lock: 'target/locked' } : {};
+      const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+      const answer = async (tool: ToolPlan, before?: (repository: string) => void) => {
+        const once = () => runOnce(t, own, plan(tool), before);
+        const { repository, reports, evidence } = await (real ? once() : unlisted(once));
+        chmodSync(join(repository, 'target/locked'), 0o755);
+        const index = JSON.parse(readFileSync(join(reports, indexPath(own.name)), 'utf8'));
+        return { evidence, refusal: index.refusal, problems: index.problems };
+      };
+      const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': FAILED };
+      // A red run stays red, whatever else could not be read.
+      const red = { ...write, 'target/a.xml': FAILED };
+      const { evidence } = await answer({ write: red, ...lock });
+      assert.partialDeepStrictEqual(evidence, { failed: 1 });
+      const NAMED = '"target/locked" cannot be read, so';
+      assert.deepEqual(await answer({ write, ...lock }), {
+        evidence: 'tool_failed',
+        refusal: null,
+        problems: [`${NAMED} a report that lies there is missing.`],
+      });
+      const locked = (repository: string) => {
+        mkdirSync(join(repository, 'target/locked'), { recursive: true });
+        if (real) chmodSync(join(repository, 'target/locked'), 0);
+      };
+      const witness = join(makeHost(t).root, 'runs');
+      assert.deepEqual(await answer({ write: { 'target/a.xml': PASSED }, witness }, locked), {
+        evidence: 'tool_failed',
+        refusal: `The command did not start: ${NAMED} an old report may lie there.`,
+        problems: [],
+      });
+      assert.equal(existsSync(witness), false);
+    },
+  );
+
+test('a folder that can be read at the second try blocks nothing', async (t) => {
+  const own = command({ reports: [{ files: 'target/**/*.xml' }] });
+  const write = { 'target/a.xml': PASSED, 'target/locked/b.xml': PASSED };
+  const { evidence } = await unlisted(() => runOnce(t, own, plan({ write })), 1);
+  assert.deepEqual(evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+});
+
 test('a file behind a link is neither deleted nor read', async (t) => {
   const written: Files = { 'target/inner/new.xml': PASSED, 'target/new.xml': PASSED };
   for (const reports of [
@@ -149,7 +279,7 @@ test('a file behind a link is neither deleted nor read', async (t) => {
     for (const place of ['target', 'target/inner'])
       for (const write of [{}, written]) {
         let outside = '';
-        const { evidence } = await runOnce(
+        const { evidence, repository } = await runOnce(
           t,
           command({ reports }),
           plan({ write }),
@@ -162,6 +292,9 @@ test('a file behind a link is neither deleted nor read', async (t) => {
           },
         );
         assert.equal(readFileSync(join(outside, 'old.xml'), 'utf8'), FAILED);
+        const entry = join(repository, place);
+        assert.ok(lstatSync(entry).isSymbolicLink());
+        assert.equal(fs.realpathSync.native(entry), outside);
         // Only a report in a real folder counts.
         const real = place === 'target/inner' && Object.keys(write).length > 0;
         assert.deepEqual(evidence, real ? ONE : 'tool_failed');
@@ -173,13 +306,16 @@ test(
   { skip: process.platform === 'win32' ? 'file links need a privilege on Windows' : false },
   async (t) => {
     let outside = '';
-    const { evidence } = await runOnce(t, command(), plan({}), (repository, root) => {
+    const { evidence, repository } = await runOnce(t, command(), plan({}), (repository, root) => {
       outside = join(root, 'old.xml');
       writeFileSync(outside, PASSED);
       mkdirSync(join(repository, 'target'));
       symlinkSync(outside, join(repository, 'target/old.xml'));
     });
     assert.equal(readFileSync(outside, 'utf8'), PASSED);
+    const entry = join(repository, 'target/old.xml');
+    assert.ok(lstatSync(entry).isSymbolicLink());
+    assert.equal(fs.realpathSync.native(entry), outside);
     assert.equal(evidence, 'tool_failed');
   },
 );
@@ -358,3 +494,23 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
   }
   assert.throws(() => junitXml(Uint8Array.of(0x3c, 0xff)), /UTF-8/u);
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the private report folder replaces a link to a ${kind} directory with fresh reports`, async (t) => {
+    const own = command({ reports: [{ files: '{reports}/*.xml' }] });
+    const result = await runOnce(
+      t,
+      own,
+      plan({ write: { '{reports}/a.xml': PASSED } }),
+      (_repository, root) => {
+        const folder = join(root, 'private', reportFolder(own.name));
+        mkdirSync(dirname(folder), { recursive: true });
+        plantLink(t, kind, folder);
+      },
+    );
+    assert.ok(lstatSync(join(result.reports, reportFolder(own.name))).isDirectory());
+    assert.equal(result.exit, 0);
+    assert.equal(readFileSync(join(result.reports, copyPath(own.name, 0)), 'utf8'), PASSED);
+    assert.deepEqual(result.evidence, ONE);
+  });
+}

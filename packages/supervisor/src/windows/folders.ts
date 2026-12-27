@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { callCause, classifyHelper } from '../helper.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
-const quiet = { windowsHide: true, timeout: 15000 } as const;
+// System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
+const quiet = (windows: string) =>
+  ({ env: { SystemRoot: windows }, windowsHide: true, timeout: 15000 }) as const;
 
 /**
  * One provisioning step. A failure keeps what Node reported and is classified as a helper failure;
@@ -63,7 +65,7 @@ function currentUser(windows: string): string {
     'owner',
     join(windows, 'System32', 'whoami.exe'),
     ['/user', '/fo', 'csv', '/nh'],
-    quiet,
+    quiet(windows),
   );
   const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(answer)?.[1];
   if (!sid) throw new Error('unknown-owner');
@@ -83,7 +85,7 @@ export function createOwnedFolder(folder: string): void {
     'owner-private',
     join(windows, 'System32', 'icacls.exe'),
     [created, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
-    quiet,
+    quiet(windows),
   );
 }
 
@@ -98,7 +100,7 @@ export function ownFolder(folder: string): void {
     'owner-set',
     join(windows, 'System32', 'icacls.exe'),
     [folder, '/setowner', '*' + currentUser(windows)],
-    quiet,
+    quiet(windows),
   );
 }
 
@@ -118,7 +120,7 @@ export function checkOwnedFolder(folder: string): void {
     'owner-check',
     join(windows, 'System32', 'cscript.exe'),
     ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows)],
-    quiet,
+    quiet(windows),
     'not owned by the user alone, or writable by others: ' + folder,
   );
 }
@@ -129,10 +131,11 @@ export function checkOwnedFolder(folder: string): void {
  */
 export function processElevation(): 'elevated' | 'not_elevated' | 'unknown' {
   try {
+    const windows = systemRoot();
     const groups = execFileSync(
-      join(systemRoot(), 'System32', 'whoami.exe'),
+      join(windows, 'System32', 'whoami.exe'),
       ['/groups', '/fo', 'csv', '/nh'],
-      { encoding: 'utf8', windowsHide: true, timeout: 15000 },
+      { env: { SystemRoot: windows }, encoding: 'utf8', windowsHide: true, timeout: 15000 },
     );
     const labels = new Set(groups.match(/S-1-16-[0-9]+/gu) ?? []);
     if (labels.size !== 1) return 'unknown';

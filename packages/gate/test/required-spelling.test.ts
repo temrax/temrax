@@ -132,21 +132,25 @@ test('a base change in a QA path invalidates the plan even with different case',
     version: 8,
     extra: { qa: { required: [{ role: 'qa', paths: ['tests/'] }] } },
   } as const;
-  const repo = gateRepository(t, { config: options });
+  const repo = gateRepository(t, { config: options, delivery: { 'Tests/a.ts': 'delivery' } });
   const plan = received(roleResult({ base: repo.base, head: repo.base }));
   for (const [path, status] of [
     ['Tests/a.ts', 'stale'],
     ['Tests-extra/a.ts', 'effective'],
   ] as const) {
     const base = repo.commitOn(repo.base, { [path]: 'test' });
-    const [result] = await qaResults(
-      repo.git,
-      { base, head: base },
-      configOf(options),
-      plan.record.binding.request,
-      [plan],
-    );
-    assert.equal(result?.validity.status, status);
+    const heads = [repo.head, repo.commitOn(base, { [path]: 'delivery' })];
+    if (path !== 'Tests/a.ts') heads.push(repo.commitOn(base, { 'Tests/a.ts': 'delivery' }));
+    for (const head of heads) {
+      const [result] = await qaResults(
+        repo.git,
+        { base, head },
+        configOf(options),
+        plan.record.binding.request,
+        [plan],
+      );
+      assert.equal(result?.validity.status, status);
+    }
   }
 });
 

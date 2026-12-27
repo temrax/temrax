@@ -166,9 +166,7 @@ test('observe and ui keep both verified landings of one session 110 days apart w
   const line = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
   assert.equal(line.deliveries, 2);
   assert.equal(line.historyWindow, undefined);
-  const report = JSON.parse(
-    readFileSync(join(obs, line.reportJson as string), 'utf8'),
-  ) as ObservationReport;
+  const report = JSON.parse(readFileSync(line.reportJson as string, 'utf8')) as ObservationReport;
   assert.deepEqual(report.deliveries.map((item) => item.delivery).sort(), ['1', '2']);
   for (const item of report.deliveries) {
     assert.equal(item.state, 'checked');
@@ -234,8 +232,6 @@ test('observe keeps landings behind an old-dated commit without any option', asy
   assert.equal(exit, EXIT.passed);
   const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
   assert.equal(line.deliveries, 3);
-  const report = JSON.parse(
-    readFileSync(join(storeRoot, line.reportJson as string), 'utf8'),
-  ) as ObservationReport;
+  const report = JSON.parse(readFileSync(line.reportJson as string, 'utf8')) as ObservationReport;
   assert.deepEqual(report.deliveries.map((item) => item.delivery).sort(), ['10', '15', '20']);
 });

@@ -132,18 +132,20 @@ source. Neighbours, incidental root context and transitive imports do not by the
 require another review. During a disjoint refresh, unchanged imports come from the base.
 The stored key still records every resolved direct import. When comparing version 4 keys,
 an import stays bound if any role in the current base's `review.required` covers it or the
-pull request changes it in either pair. Only an unprotected import unchanged by the pull
-request can move on main without another review. A withheld folder represents its protected
+pull request changes it in either pair. A second review triggered by the order's risk tags
+covers imports across the repository. Adding, removing, retargeting or replacing a directly
+imported symbolic link requires another review. An ordinary unprotected import unchanged
+by the pull request can move on main without another review. A withheld folder represents its protected
 children. Computed imports and other references the reader cannot resolve may go undetected.
 The judged files always count. A change to `review.required` or `qa.required` invalidates
 the review decision even if the judged paths stay the same.
 
 The key includes those sorted lists, the release rule digest, the canonical contract head
 digest excluding the package label, and the actual reviewer profile (ID, provider, family,
-model and effort). A change in any component makes the verdict stale. The delta names the
-affected paths for the same role. An empty commit, a replay and a merge of unrelated base
-changes keep the same original record. The repository and pull request must still match.
-The highest round decides even after a revert.
+model and effort). After applying the import rule above, a change to any remaining component
+makes the verdict stale. The delta names the affected paths for the same role. An empty
+commit, a replay and a merge of unrelated base changes keep the same original record.
+The repository and pull request must still match. The highest round decides even after a revert.
 
 For versions 1 to 3, first rebuild the original pair and authenticate the full recorded
 manifest and paths under the current release rules. Project that pair under the same order

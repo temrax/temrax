@@ -37,6 +37,27 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 /** `merged`: the bound head landed. `enqueued`: it waits in the platform's merge queue. */
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
+export type MergeMethod = 'squash' | 'merge' | 'rebase';
+/**
+ * One thing that a branch asks before a change lands: a word of the adapter, or the platform's own name
+ * of a rule that the adapter does not know. `checks` are the names of the required checks.
+ */
+export type BranchDemand = Readonly<{ name: string; checks?: readonly string[] }>;
+/** The commits of a change as they would land: how many, and whether one of them is a merge. */
+export type CommitShape = Readonly<{ commits: number; hasMerge: boolean }>;
+/**
+ * `verified`: the landing is left to the platform. Nothing was sent, and `methods` are the ways to merge
+ * that are allowed, the preferred one first. The reason is what the branch asks, or, when `asks` is
+ * empty, the repository: it does not take commits of this `shape` as they are.
+ */
+export type HandOver = Readonly<{
+  outcome: 'verified';
+  pull: PullRequest;
+  target: string;
+  methods: readonly MergeMethod[];
+  asks: readonly BranchDemand[];
+  shape: CommitShape;
+}>;
 
 // Platform support at the target (record 0012, decisions 4–7). A named substitute
 // describes the local bench. Actual protection settings are a separate check.
@@ -176,8 +197,11 @@ export interface Vcs {
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
-  /** A single-user gate may advance an unprotected branch only from the exact verified base. */
-  readonly fastForward?: (request: MergeRequest) => Promise<MergeResult>;
+  /**
+   * A single-user gate may advance a branch only from the exact verified base, and only where no rule
+   * stands against that. Everywhere else it hands over and changes nothing.
+   */
+  readonly fastForward?: (request: MergeRequest) => Promise<MergeResult | HandOver>;
   /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
   readonly withMergeLock?: WithMergeLock;
   /**
@@ -233,6 +257,8 @@ export type RefusalReason =
   | 'invalid_repository'
   | 'invalid_record'
   | 'missing_pr'
+  /** The platform shows this account no repository of this name. */
+  | 'missing_repository'
   | 'unknown_state'
   | 'duplicate_id'
   | 'wrong_state'

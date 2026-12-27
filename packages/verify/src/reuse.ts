@@ -25,7 +25,7 @@ import {
   type StepBody,
   type StepRecord,
 } from '@temrax/schema/verify';
-import { readStoredRecord, type ApprovalStore } from './approval-store.ts';
+import { readStoredRecords, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, recordDigest } from './canonical.ts';
 import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
 import { changedPaths, isAncestor, type GitRepository } from './git.ts';
@@ -125,13 +125,7 @@ export async function indexJournals(
 ): Promise<readonly IndexedDispatch[] | null> {
   if (!isAbsolute(root)) return null;
   if (!existsSync(root)) return [];
-  const plans = new Map<string, BasePlan | null>();
-  const planOf = async (digest: string) => {
-    if (!plans.has(digest))
-      plans.set(digest, await readStoredRecord(approvals, digest, 'base-plan').catch(() => null));
-    return plans.get(digest) ?? null;
-  };
-  const entries: IndexedDispatch[] = [];
+  const entries: Omit<IndexedDispatch, 'step' | 'adapter'>[] = [];
   try {
     for (const name of readdirSync(root).sort()) {
       need(runPattern.test(name) ? name : null);
@@ -144,8 +138,6 @@ export async function indexJournals(
         const dispatch = parseVerifyRecord(text, 'dispatch');
         need(canonicalJson(dispatch) === text && dispatch.run === name ? dispatch : null);
         need(dispatch.sequence === entry.sequence ? dispatch : null);
-        const plan = need(await planOf(dispatch.binding.basePlan));
-        const step = need(plan.steps.find((body) => body.id === dispatch.step));
         let terminal: IndexedDispatch['terminal'] = null;
         if (entry.terminal?.entry === 'interrupted') terminal = { entry: 'interrupted' };
         else if (entry.terminal?.entry === 'end') {
@@ -167,17 +159,30 @@ export async function indexJournals(
           digest: entry.dispatch,
           dispatch,
           started: Date.parse(dispatch.startedAt),
-          step: { ...step },
-          adapter: { name: plan.adapter.name, version: plan.adapter.version },
           terminal,
         });
       }
     }
+    // The plans come last and together. A run stores its plan before its journal starts, so none is
+    // missing because it was asked for too early.
+    const plans = await readStoredRecords(
+      approvals,
+      entries.map(({ dispatch }) => dispatch.binding.basePlan),
+      'base-plan',
+    );
+    return entries.map((entry) => {
+      const plan = need(plans.get(entry.dispatch.binding.basePlan));
+      const step = need(plan.steps.find((body) => body.id === entry.dispatch.step));
+      return {
+        ...entry,
+        step: { ...step },
+        adapter: { name: plan.adapter.name, version: plan.adapter.version },
+      };
+    });
   } catch {
     // A refusal of any reader, a missing record or an unknown run: nothing is known.
     return null;
   }
-  return entries;
 }
 
 /**

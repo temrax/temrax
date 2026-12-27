@@ -3,6 +3,7 @@ const COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
   not_verified: ['tx-warn', '!', 'Not verified'],
+  refused: ['tx-error', '✕', 'Refused'],
   open: ['', '○', 'Open'],
 };
 const ROLES = {
@@ -25,6 +26,54 @@ const REASONS = {
   review_not_approved: 'The last review before the merge did not approve.',
   pinned_approval_missing: 'No approving review is recorded here.',
 };
+/** Why a delivery was refused. */
+const REFUSALS = {
+  red_evidence: 'A test failed.',
+  // The tests could not be run or counted.
+  adapter_refused: 'Temrax could not work out the tests of this project.',
+  dirty_tree: 'The folder held changes that were not committed.',
+  dirty_tree_line_endings: 'Files in the folder have other line endings than in the commit.',
+  growth_unapproved: 'More tests than approved would have to run.',
+  interrupted: 'The test run was interrupted.',
+  inventory_missing: 'Temrax could not list the tests of this project.',
+  no_results: 'The tests ran without a result that Temrax could read.',
+  runner_unqualified:
+    'A program that the tests need is missing or is not the one this project uses.',
+  selection_unknown: 'Temrax could not tell which tests the change needs.',
+  stale_plan: 'The approved test plan no longer fits the change.',
+  unbound_plan: 'The tests did not follow the approved plan.',
+  uncovered: 'No test covers a part of the change.',
+  window_missing: 'The computer had no room for the tests at that time.',
+  // The gate said no.
+  acceptance_missing: 'Somebody has to look at the changed screens and accept them first.',
+  acceptance_stale: 'The change is no longer the one that was accepted.',
+  acceptance_unlisted: 'The person who accepted it may not do so in this project.',
+  assignment_missing: 'A review or check that the project requires is missing.',
+  binding_mismatch: 'Its review belongs to another pull request.',
+  changes_requested: 'A review asked for changes.',
+  content_omitted: 'Its review did not see everything that changed.',
+  contract_unauthorized: 'The order for this change is not approved.',
+  contract_unknown: 'The order for this change could not be read.',
+  family_ineligible: 'Its reviewer was not independent enough of the author.',
+  first_review_missing: 'The review that has to come first is missing.',
+  gate_unconfigured: 'The project has no settings for the gate.',
+  image_changed: 'The changed screens look different from those that were accepted.',
+  kinds_mixed: 'The records of one reviewer contradict each other.',
+  non_strict_review: 'Its review ran with fewer limits than the project allows.',
+  qa_order_unreadable: 'The text of the pull request could not be read.',
+  record_stale: 'After its review the change, the main branch or the rules changed.',
+  result_blocked: 'A required check could not finish.',
+  result_owner_needed: 'A required check left a question that a person has to answer.',
+  role_unconfigured: 'The project names no reviewer for a required review.',
+  round_conflict: 'Two reviews claim the same round.',
+  state_unknown: 'The answer of a review could not be read.',
+  validity_unknown: 'Nothing shows whether its review still fits the change.',
+  verify_contract_mismatch: 'The tests ran for another order.',
+  verify_missing: 'No passed test run is recorded for it.',
+  verify_observing: 'The project only watches its tests and does not require them.',
+  verify_stale:
+    'It has to be tested again: the main branch moved, or the record of the test run cannot be read.',
+};
 const UNPRICED = {
   model_not_in_catalog: 'no list price for the model',
   provider_mismatch: 'model recorded for another provider',
@@ -42,8 +91,7 @@ const MISSING = {
   missing_time: 'Records without a time',
   missing_source: 'Expected records that were not found',
   missing_cut: 'Usage without a known stage of work',
-  'attribution/missing_source':
-    'Work left out, because it may belong to a change that was merged before',
+  'attribution/missing_source': 'Work that cannot be told apart from that of another change',
 };
 const FILTERS = { period: 'all', result: '', implementer: '', reviewer: '', search: '' };
 const SORT = { sort: 'landed', dir: 'descending' };
@@ -74,7 +122,19 @@ const amountCell = (amount, sure) => totalCell({ ...totalOf([amount]), sure });
 function earlierChanges() {
   const count = COST?.earlier ?? 0;
   if (count === 0) return null;
+  if (!COST.startKnown)
+    return `Check the setup date in Git because Temrax cannot tell whether to count ${plural(count, 'change')}.`;
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
+}
+
+/** Work of no outcome can be that of a change whose landing says nothing about it. `null`: no sign of one. */
+function missingChange() {
+  if (!COST?.unnamed || DATA.project.github === null) return null;
+  return [
+    'A change that was merged on GitHub is missing here when its commit names no pull request. ',
+    code('gh pr list --state merged'),
+    ' shows the merged ones.',
+  ];
 }
 
 /** After a delivery the change lies on GitHub. Only a fetch brings it into the records read here. */
@@ -88,7 +148,7 @@ function fetchFirst() {
     h(
       'p',
       null,
-      `The gate let ${plural(count, 'pull request')} through that your local copy of the main branch does not hold yet. Fetch it, then run `,
+      `The gate let ${plural(count, 'pull request')} through that your local copy of the main branch does not hold yet. Where the rules leave the merge to GitHub, merge there first. Then fetch it and run `,
       code('temrax ui'),
       ' again.',
     ),
@@ -96,7 +156,7 @@ function fetchFirst() {
   );
 }
 
-/** What a new project sees: no figure, but what will stand here and how to get it. */
+/** What a new project sees before its first verified outcome. */
 function firstSteps() {
   return h(
     'section',
@@ -110,19 +170,22 @@ function firstSteps() {
       ', this page shows what a verified change cost you, with everything spent on the way. Each change gets a row with its tests, reviews and gate decision.',
     ),
     DATA.journal.state === 'not_set_up'
-      ? [
-          h(
-            'p',
-            null,
-            'Your main branch holds no Temrax configuration yet. Set up the project first, then commit and push the new files.',
-          ),
-          command('temrax init'),
-        ]
+      ? DATA.journal.message !== null && / (?:in|from) --config-dir\b/u.test(DATA.journal.message)
+        ? [h('p', null, DATA.journal.message)]
+        : [
+            h(
+              'p',
+              null,
+              'Your main branch holds no Temrax configuration yet. Set up the project first, then commit and push the new files.',
+            ),
+            command('temrax init'),
+          ]
       : [
           h('p', null, 'Run this command in the checkout of a ready pull request.'),
           command('temrax deliver'),
         ],
     earlierChanges() && muted(earlierChanges()),
+    missingChange() && muted(missingChange()),
   );
 }
 
@@ -149,6 +212,7 @@ function arrow(direction) {
 
 /** A reason in words. A missing approval says what the recorded reviews answered instead. */
 function reasonOf(name, item) {
+  if (item.state === 'refused') return REFUSALS[name] ?? null;
   const reviews = name === 'pinned_approval_missing' ? reviewsOf(item) : null;
   if (reviews === null) return REASONS[name] ?? null;
   if (reviews.some(({ verdict }) => verdict === 'approve'))
@@ -158,6 +222,8 @@ function reasonOf(name, item) {
     ? 'The recorded review asked for changes; no approving one is recorded.'
     : `All ${reviews.length} recorded reviews asked for changes; no approving one is recorded.`;
 }
+/** Why a change was refused. A newer gate can give a reason that has no sentence here, so its code stands there. */
+const whyRefused = (item) => item.reasons.map((name) => reasonOf(name, item) ?? name);
 /** The first columns of every area: which outcome, whether it is verified, and when it landed. */
 const COLUMNS = [
   {
@@ -173,13 +239,20 @@ const COLUMNS = [
           ? null
           : h('span', { class: 'ui-own-id' }, item.id),
         state(item.state),
+        item.state === 'refused'
+          ? whyRefused(item).map((why) => h('span', { class: 'ui-reason' }, why))
+          : null,
       ),
   },
   {
     key: 'landed',
     label: 'Landed (UTC)',
     number: true,
-    value: (item) => (item.landedAt === null ? null : Date.parse(item.landedAt)),
+    // A refused change stands where its delivery ended, not after all that landed.
+    value: (item) => {
+      const at = item.landedAt ?? item.refusedAt;
+      return at === null ? null : Date.parse(at);
+    },
     cell: (item) => (item.landedAt === null ? missingWord('not landed') : utc(item.landedAt)),
   },
 ];
@@ -299,7 +372,12 @@ function outcomeTable(area, items, view, { limit, linked, onSort, onMore, clear 
       'div',
       { class: 'tx-pad ui-head' },
       h('h2', { id: 'outcomes' }, 'Outcomes'),
-      muted(area.table, ' ', earlierChanges()),
+      muted(
+        'Each row shows a recorded change. An interrupted run or a failed test without a known pull request may have no row. ',
+        area.table,
+        ' ',
+        earlierChanges(),
+      ),
     ),
     h(
       'table',
@@ -465,7 +543,7 @@ function outcomeList(area, query, named) {
     // The controls are drawn anew, so the one in use gets its focus back.
     const held = results.contains(document.activeElement) && document.activeElement.dataset.keep;
     const [figures, ...others] =
-      shown.outcomes.length === 0 ? [] : area.panels(shown, view, change);
+      shown.outcomes.length === 0 ? [area.unbound?.(shown)] : area.panels(shown, view, change);
     const table = outcomeTable(area, shown.outcomes, view, {
       ...{ limit, linked, clear },
       onSort: (sort, dir) => change({ sort, dir }),
@@ -510,14 +588,44 @@ function drawArea(area, [kind, id], query) {
   if (journal === 'unreadable')
     return [
       head,
-      note('No figures', [
-        'Temrax could not read the records of this project: ',
-        code(reason),
-        message === null ? '.' : `. ${message}`,
-      ]),
+      note(
+        'No figures',
+        reason === 'config_refused'
+          ? message !== null && / (?:in|from) --config-dir\b/u.test(message)
+            ? [
+                'Temrax could not read temrax.config.json from --config-dir (',
+                code(reason),
+                `): ${message} Run `,
+                code('temrax ui'),
+                ' again after fixing the configuration folder.',
+              ]
+            : [
+                'Temrax could not read temrax.config.json on the default branch (',
+                code(reason),
+                message === null ? ').' : `): ${message}`,
+                ' Fix temrax.config.json on the default branch, commit it, and run ',
+                code('temrax ui'),
+                ' again.',
+              ]
+          : [
+              'Temrax could not read the records of this project (',
+              code(reason),
+              message === null ? ').' : `): ${message}`,
+              ' Check the repository and run ',
+              code('temrax ui'),
+              ' again.',
+            ],
+      ),
     ];
   const next = fetchFirst() ?? firstSteps();
-  if (COST === null || COST.outcomes.length === 0) return [head, next];
+  if (COST === null) return [head, next];
+  if (COST.outcomes.length === 0) {
+    const shown = select(COST, viewOf(area, query), Date.parse(DATA.generatedAt));
+    const spending = area.unbound?.(shown);
+    if (!spending) return [head, next];
+    head.append(muted(area.lead));
+    return [head, spending, next];
+  }
   head.append(muted(area.lead));
   const started = COST.outcomes.some((item) => item.state === 'verified');
   // An address names an outcome by its own name or by its pull request.

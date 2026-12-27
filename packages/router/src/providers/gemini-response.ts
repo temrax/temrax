@@ -1,5 +1,6 @@
 import type { GoogleCharge } from '@temrax/pricing';
 import type { Outcome } from '../types.ts';
+import { OUTPUT_LIMIT } from './openai-responses-api.ts';
 import { field, text } from './process.ts';
 
 type End = { readonly outcome: Outcome; readonly detail: string };
@@ -79,7 +80,7 @@ export function completion(body: unknown): Completion {
   if (finish === 'STOP')
     return { charge: 'all', end: null, parts: field(field(candidate, 'content'), 'parts') };
   if (finish === 'MAX_TOKENS' || finish === 'CONTINUATION')
-    return { charge: 'all', end: stop('limit_exceeded', 'output_limit') };
+    return { charge: 'all', end: stop('limit_exceeded', OUTPUT_LIMIT) };
   if (finish === 'SAFETY') return { charge: 'input', end: stop('model_refused', 'safety') };
   if (refused.has(finish)) return { charge: 'free', end: stop('model_refused', 'filtered') };
   return { charge: 'free', end: stop('invalid_response', 'unexpected_finish_reason') };

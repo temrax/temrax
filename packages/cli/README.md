@@ -15,6 +15,11 @@ Works with Codex, Claude Code and Antigravity.
 - `init` sets up a single-user project.
 - `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
 - `qa` plans tests for a pull request from its merge base and order.
+- `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
+  `agents apply` turns review on or off in `temrax.config.json`, and `agents review` sets who reviews whose
+  work.
+- `keys` shows which vendors are connected by an API key, `keys set` asks for one hidden in the terminal
+  and `keys remove` takes one out.
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
@@ -32,11 +37,17 @@ Works with Codex, Claude Code and Antigravity.
 
 `temrax` without a command, `temrax --help` and `temrax -h` print the usage and exit 0.
 `temrax --version` (or `-v`) prints the installed package version on one line and exits 0.
+Started with a Node.js before 24.12, every command names the version it needs on standard error and
+exits 3. Only `temrax observe hook` stays silent and exits 0.
 
-Help prints plain text. Commands write one JSON line to standard output. Options are an allow-list: `--name value`
-or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
+Help prints plain text, and so do `agents` without `--json`, `agents apply`, `agents review` and `keys`
+without `--json`. Every other command, and every refusal, writes one JSON line to standard output.
+Options are an allow-list: `--name value` or `--name` for a flag; positional arguments but for the vendor
+of `keys set` and `keys remove`, `--name=value`, unknown options and repeated options
 other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
-never repeats an input value.
+never repeats an input value. Outside `temrax keys` (which suppresses unknown option names so a pasted
+key cannot be echoed), it repeats the name of an unknown option when that has 2 to 40 characters
+behind `--`, all of them small letters and single hyphens between them.
 
 ## Exit codes
 
@@ -87,8 +98,10 @@ when the variable is absent or empty, from the same name in `<home>/.temrax/keys
 TEMRAX_EXAMPLE_ANTHROPIC_KEY=...
 ```
 
-The file is read only when a key is needed (`api-first`), in dotenv form, and is refused
-(`key_file_refused`) when it holds a name the configuration does not know. No other variable
+[`temrax keys set`](#temrax-keys) puts a key there. A job reads the file only when it needs a key
+(`api-first`), in dotenv form. All projects of the user share the file: a `TEMRAX_` name that the
+configuration does not know is passed over, and a name of any other form refuses the whole file
+(`key_file_refused`). No other variable
 (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like), no other file (a repository's `.env`, a
 `keys.env` elsewhere) and no other name is read. A missing key stops `api-first` before any call
 (`key_missing`) and never switches to the subscription. Key values never appear in the output, in
@@ -98,8 +111,9 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
-`main`. Setup checks for a project it can test, access to the GitHub project
-and a working process launcher before it writes. The explicit directory form
+default branch. Temrax takes the name of that branch from GitHub, for example `main`,
+`master` or `develop`. Setup checks for a project it can test, access to the GitHub
+project and a working process launcher before it writes. The explicit directory form
 `temrax init --repository <absolute-directory>` omits those preflight checks.
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
@@ -113,6 +127,21 @@ Gemini CLI reads `GEMINI.md` and not `AGENTS.md`. Only where somebody uses it do
 has a `GEMINI.md` or a `.gemini` folder, or `gemini` is on PATH. Nobody else gets the file. A
 `GEMINI.md` that is a link, and a project whose `.gemini/settings.json` names `AGENTS.md` under
 `context.fileName`, stay as they are.
+Some tools fill a folder anew and hide it with a `.gitignore` of its own: Husky writes `.husky/_/` at every
+`npm install`, pytest, Hypothesis, ruff and mypy keep a cache, and uv makes `.venv/`. `git status` shows
+none of them, but a verification stops there, because it counts only what a `.gitignore` of the project ignores. Where
+the project uses such a tool, or its folder lies there, setup adds the missing line to the `.gitignore` in the root.
+The same holds for `.kotlin/` and `.quarkus/` of a build and for the build folder of Meson that lies there. Every project gets
+`**/.claude/settings.local.json`: Claude Code writes that file when somebody allows a command for good, and ignores it only in the list of
+that one person. `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/` and
+`*.egg-info/` get a line where they lie.
+`gitignore` names the lines. When setup cannot add them, because the file is a link, has uncommitted changes or
+cannot be written, `written` is `false` there and the output says what to add. A line that would cover a tracked file or help nowhere is never added.
+`open` names each folder at which a verification still stops, with the reason: a closer `.gitignore` takes it back in, or
+Husky has no committed hook yet. Git lists `.husky/` as a whole then, and a line for it would hide every hook to come, so commit
+the first hook before the first verification.
+`open` also names a folder that lies there and hides itself with a `.gitignore` of its own when setup does not know its tool. It
+adds no line for that one, since only you know whether the folder belongs to the project.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
 PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
@@ -149,6 +178,11 @@ files; when an earlier setup keeps its root adapter alongside another covered te
 with the reason. See [project test commands](../../docs/design/test-commands.md)
 for the other options and the rules.
 
+When a project that setup accepts cannot be verified as it stands, setup still writes its files and
+says so at once. `hint` then holds one sentence with the cure, for a test script Temrax cannot read,
+a project without a test, a test tool or compiler that is not installed or that no lockfile names, or
+a command that is not on PATH.
+
 Run it again to check the installation or to update files that a newer version installs.
 When everything is already current, setup changes nothing and reports `Already set up.`.
 An instruction section from an earlier version (between `<!-- temrax:start -->` and
@@ -160,7 +194,9 @@ from the start mark to the end mark, and run setup again. A different configurat
 settings or uncommitted changes in a file setup wants to write stop it the same way before any file
 changes. The same holds for a foreign file in the place of a command. Uncommitted changes in
 unrelated files do not stop setup; the output notes that only the listed setup files belong in the
-setup commit.
+setup commit. A file of the setup that a rule in `.gitignore` covers stands under `ignored`, and setup prints
+the `git add --force` command that commits it. Without `temrax.config.json` or a helper file beside it, the tests cannot run in
+any other checkout.
 
 To change the test commands later, edit `evidence.stack` in `temrax.config.json`, or delete the file
 and run setup again with `--test-command` and `--test-reports`. A deleted file needs no commit first.
@@ -179,9 +215,16 @@ later commands leave, and how to take it out again.
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. Use one ready pull request to the same repository's
-`main`. Fetch the current base, install locked tools and obtain
+default branch. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
+
+Temrax reads the name of the default branch from GitHub before it looks at the pull
+request. A pull request to another branch stops with `pull_refused`. If the repository's
+default branch is renamed or replaced during the delivery, the delivery stops with
+`wrong_target` and merges nothing. Start it again to use the new branch. A name may
+hold 1 to 255 ASCII letters, digits, `.`, `_`, `-` and `/`. Any other name stops setup and
+delivery with `branch_unsupported`.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
@@ -191,11 +234,71 @@ and passes on its first attempt. For other plans only the first step may change 
 A match skips test listing and execution. Otherwise verification runs afresh.
 The gate checks the original evidence against the current pull request and merge tree.
 
-For an unprotected GitHub branch without a queue, a base advance can land without a
-local merge when it is disjoint, has no test impact and GitHub confirms the exact
-merge tree and both parents. If the base affects tests, include it and verify again.
+When verification stops the delivery, the answer says where, why and what to do next:
+
+- `stage` and `reason`, with `detail` for a stop before the tests ran
+- `failures`: each red step, for a step with tests also the first failed ones by name and in `details`
+  the file with their messages. A type check, a build, a format check and a lint have neither.
+- `commands`: the same for a project with its own test commands. `failed` names the tests and `reports`
+  the files with their messages. `output` names the file with what a red or blocked command printed,
+  such as the errors of the compiler.
+- `hint` or `detail.hint`: one sentence with the cure
+
+A red test step runs once more. When it passes then, the delivery goes on, and the answer names the step
+and the tests that failed first in `retried`. One sentence on standard error says it too.
+
+These files lie in `<home>/.temrax/state/verify`. Test output can contain private data. Temrax never
+sends it anywhere and does not delete it. Look at it before you pass it on. See
+[the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
+
+On a GitHub branch without a queue whose rules allow it, a base advance can land without a
+local merge only when it is disjoint, has no test impact, and GitHub's recorded pull
+request base already names the new tip (which in practice happens after a push that
+includes it) and confirms the exact merge tree and both parents. If the base affects
+tests or GitHub still records an older base, include the default branch and deliver again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
+
+### A protected default branch
+
+Without a merge queue Temrax moves the default branch itself. It does that only where no rule stands against
+it: rules on deletion, forced pushes and creation do not, since it never forces an update. Every other rule
+is GitHub's to apply. The settings of the repository count as well: Temrax lands the commits of a branch as they are,
+so where only squashes are allowed it lands a change of one commit alone, and where merge commits are off none that
+has one. In every other case Temrax tests and judges the change as always and **lands nothing**. The answer has
+the outcome `verified` and exit 0:
+
+```json
+{
+  "command": "deliver",
+  "exit": 0,
+  "hint": "Nothing has landed yet. ...",
+  "next": {
+    "merge": "gh pr merge 12 --repo <owner/repo> --squash --match-head-commit <head>",
+    "collect": "temrax observe --fetch --main refs/remotes/origin/main --github-repository <owner/repo> --github-pull-request 12"
+  },
+  "outcome": "verified"
+}
+```
+
+- `next.merge` lets GitHub merge the pull request while its head is the checked commit, in the first way that
+  the repository and its rules allow: a squash, a merge commit, a rebase. GitHub writes a commit of its own for it. It is `null` when they leave none. A linear history rules out the merge commit, and signed
+  commits the rebase.
+- Run it once. GitHub refuses while something is missing, and `gh` often does not say what. `hint` lists what the branch
+  asks, such as an approval, a signature on every commit or a check by its name. A required check that never starts for a
+  change, for example because its workflow leaves these files out, stays missing until the workflow or the rule is changed. When it is there, run
+  `temrax deliver` again: it repeats no test for the same change and gives the command again.
+- The result holds for the head and the base in the answer alone. The merge command checks only the head, so
+  look first that the default branch still points to that base. When one of them has moved, run
+  `temrax deliver` again. **A merge on a base that has moved lands files that nobody has tested together**,
+  unless the rules ask for branches that are up to date.
+- `next.collect` fetches what landed, so that `temrax observe` shows the change with its times and cost. Run it in
+  the project. After `temrax gate` on its own it names the project folder and works from anywhere. A path with
+  other signs than letters, digits, dots, hyphens, underscores, spaces and separators stands at the end of `hint` instead,
+  because shells read such signs in different ways: run the command in that folder.
+
+Someone without admin rights sees that a classic protection exists and not what it asks. Temrax hands over
+then, too.
 
 ## CLI protection checks
 
@@ -211,7 +314,7 @@ folder. Live jobs retain their protection until their end is confirmed.
 ## `temrax qa`
 
 Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
-One open pull request to the same GitHub repository's main branch identifies the order.
+One open pull request to the same GitHub repository's default branch identifies the order.
 A ready pull request can also receive a new plan. Fetch both commits first.
 
 Use configuration 8 with `qa.required`, for example
@@ -219,10 +322,270 @@ Use configuration 8 with `qa.required`, for example
 allow `qa` and the base side in that provider's release. Install the native client in
 its usual location. A project can supply `.temrax/test-concept.md` at the merge base.
 Otherwise the tool uses its default concept. The output lists each role's state, digest
-and plan or failure cause. A missing state or failed job blocks delivery. Run the command
-again after resolving the cause. See [plan validity](../../docs/design/gate.md#the-judgement).
+and plan or failure cause. A plan holds for the title and the text of the pull request as they were:
+write both before you run the command, and put one-time evidence into a comment. After a change of
+the title or the text, run the command again. If something necessary is missing in them, the plan is
+`blocked` and names it as a finding. A missing state or failed job blocks delivery. Run the command
+again after resolving the cause. `message` names the reason of a run
+that was refused, such as a missing client, or that stopped because the client did not pass its read
+check. Without `router.maxBudgetUsd` no paid API call starts,
+and the message names the field. The subscription needs none.
+With the cause `state_missing`, `unusableAnswer` holds the text of the answer. It can help you to go on and never counts as a plan. See [plan validity](../../docs/design/gate.md#the-judgement).
 A copy of each job's result and job record is kept for `temrax observe`, also when the job was
-blocked, so the cost and time of every run count at the change they were for.
+blocked or refused before its first call, so the cost and time of every run count at the change they
+were for.
+
+## `temrax agents`
+
+```text
+temrax agents [--all | --json] [--repository <checkout>] [--git <file>]
+```
+
+Type `temrax agents` in the project folder to see who reviews whom before the first review runs. It
+changes nothing, uses no network and starts no client. The command is experimental.
+
+```text
+In effect on origin/main (6691591c68ae, as last fetched):
+  Review before merge.
+
+  Cross-model review
+  Work written by  Reviewed by                   If unavailable
+  Anthropic        gpt-6.1-sol:xhigh             -
+  OpenAI           nobody (no_eligible_profile)  -
+  Google           nobody (author_unknown)       -
+
+  Agent   Model:effort       What it does          Provider  Paid by       On this computer
+  review  gpt-6.1-sol:xhigh  reviews every change  OpenAI    subscription  not checked yet
+  Not checked yet: the first job checks that this model reads only what it may. That takes about half a minute and can fail.
+  Each job: at most 30 minutes.
+
+  Provider  May receive for  Files               Attachments
+  OpenAI    review           base and candidate  no
+```
+
+- **Two states.** A review reads the configuration of the main branch, so that part is in effect. The
+  working folder is shown beside it and changes nothing until it lands. The main branch is the one
+  Git recorded for `origin`, whatever its name, as of the last `git fetch`.
+- **Cross-model review** shows who reviews whose work, by vendor. **Reviewed by** is the profile
+  `review run` chooses for a change by one author, and **If unavailable** the next one of the same
+  vendor. A change written by models of two families needs a reviewer of a third. A model for which the
+  answer is another one stands below its vendor: with [reviewers of its own](#temrax-agents-review), with
+  another second review because of them, or as its own reviewer in a project that reviews within one
+  family. The table says `nobody` with the code also where the file alone makes every such review end in
+  a refusal, for example with an effort that the client does not have or a key without a name.
+- **Agent** shows the model that is tried first. Its name is the `role` of `router.assignments`. The others follow below it in their order. `--all`
+  gives each its own line.
+- **Paid by** names what pays, in the order Temrax tries it. After an API key the subscription takes
+  over only when the provider reports the credit used up or, for OpenAI and Anthropic, itself
+  unavailable. A missing key stops the job (`key_missing`). A review for a caller of the same
+  provider (`--caller-provider`) uses the subscription alone.
+- **On this computer** compares the agent with the clients found, the subscriptions you allowed with
+  `temrax host` and the keys that are set. It does not check whether a client is signed in. Before a
+  client reviews, Temrax checks with invented files that its model reads only what it may. Temrax
+  remembers that a model of Codex passed at this effort, for seven days or as long as
+  `router.qualificationMaxAgeDays` says, and only then calls it `ready`. Below the table stands with
+  which version of Codex it passed. After an update of Codex the next job checks once more.
+  `not checked yet` means that the first review makes this check, and that it can fail. Claude Code
+  and Antigravity are checked at each job, so the table says `set up`.
+- **Keys** appear by name only. A key that is not in the shell is `unknown` when
+  `~/.temrax/keys.env` exists, because this command does not open that file. `temrax keys` does.
+- **Hints** name the cause, the reason code and the next step. `STOPS` marks what would block every
+  review or every QA plan. The example leaves out two notes, on work of OpenAI and of Google.
+
+Exit 1 means that one of the two files is refused or has a `STOPS` hint. With `--json` the same facts
+are one line: `inEffect`, `workingFolder` and `computer`. A matrix lists `matrix`, `agents`,
+`pairings`, `shares`, `limits` and `hints`.
+
+### All agents of a project
+
+Temrax starts reviewers, QA engineers and routed workers itself, with its **Smart API Router**. An architect, an implementer, an advisor or
+a helper works in a client that you or an agent start. From configuration version 10 on, a project
+can write these down too:
+
+```json
+"agents": [
+  { "agent": "architect", "client": "claude-code", "profiles": ["claude-planner"] },
+  { "agent": "helper", "client": "claude-code", "callerModel": true, "profiles": ["claude-small"] },
+  { "agent": "helper", "client": "codex", "profiles": ["openai-small"] }
+]
+```
+
+- `agent` is a name of your choice. Each agent stands once for a client.
+- `profiles` names entries of `models`, the first choice first. `callerModel` puts the model of the
+  session that calls the agent before them.
+- It is a statement, not a rule. Temrax starts, checks and blocks nothing because of it. The
+  instructions that `temrax init` installs tell an agent to take model and effort from here.
+- An agent in `router.assignments` is not repeated here (`agent_routed`): Temrax starts it itself.
+
+`temrax agents` then shows one table with every agent, a column for each client and one for the Smart API
+Router. The first word of the name that stands in this list decides its place: architect, define,
+harness, QA, implementer, advisor, co-author, helper, runner, review and image. An agent that plans tests stands
+with QA whatever its name. Another agent of Temrax without such a word stands where its job does, for
+example with review, and an agent of a client at the end in the order of the file. With `--json` the same table is
+`matrix` in `inEffect` and `workingFolder`.
+
+## `temrax agents apply`
+
+```text
+temrax agents apply --setup verify|review|review-and-qa [--writers <names>]
+                   [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>]
+                   [--scope repository|<paths>] [--pay subscription|api]
+                   [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Writes one of three setups into `temrax.config.json` of the working folder. The command is
+experimental.
+
+| Setup           | What decides about a merge                                             |
+| --------------- | ---------------------------------------------------------------------- |
+| `verify`        | Tests and the merge gate. No model reviews a change.                   |
+| `review`        | Also a review by a model of another family than the author's.          |
+| `review-and-qa` | Also a QA plan for the reviewed files, written before the work starts. |
+
+- `--writers` names the clients that write here: `claude`, `codex`, `antigravity`, separated by
+  commas. Each gets a profile in `models`, without which a review of its work is refused
+  (`author_unknown`). Temrax never calls that profile.
+- `--reviewers` lists models in their order. Temrax takes the first one that may review a work, and the next
+  one of the same vendor when its model is unavailable. On your subscription a model without a
+  known price is accepted, and its cost is shown as unknown. Over an API key its jobs never start, so
+  it is refused (`budget_exceeded`).
+- `--qa` takes a model of Anthropic. Only those write a QA plan. The first model of the list writes every plan, so
+  no other one gets a release for it.
+- `--scope` takes paths separated by commas. A path that is not there yet covers a folder and a file
+  of that name. `temrax.config.json` is added, so that a later change of these agents is reviewed too.
+- `--pay api` uses API keys instead of your subscription. The file only holds the name of a key.
+  Without a budget nothing starts over a key, so the command sets `router.maxBudgetUsd` to 10 when
+  the file has none. That is the most one job may cost, unless `router.budgetPolicy` is `warn`.
+- `--expect` takes the fingerprint that `temrax agents` shows behind "In the working folder". The command
+  stops when the file has changed since then (`config_changed`).
+
+The file needs `schemaVersion` 7 or newer. An option you leave out keeps what the file says. The writers are then
+the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none.
+When a helper or a list still uses the profile of a writer that you leave out, it stays with them under a name that
+makes nobody a writer (`claude-author-2`). Without an earlier choice every change is reviewed
+on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
+QA plan comes from `claude-fable-5-2:high`.
+
+The command also writes what the setup needs: the family rule, the data release for each provider,
+`review.rounds` with 4 when the file has no number, so that a correction can be reviewed again, and a
+time limit of 30 minutes when the file has a shorter one and the effort is `xhigh` or higher.
+A provider gets no more than its agent needs: base and candidate for a review, the base for a QA plan.
+What the project withholds from one provider (`exclude`) is withheld from a new one too.
+The output marks each new release and each protection that ends with `Check`.
+
+The first time, the printed commands also commit the files of `temrax init`. A file goes along only when Git would store the
+committed version or exactly what setup writes there. When somebody changed it since, or staged another version of it, the command
+names the file and leaves it out: look at it and commit it yourself. `temrax.config.json` goes along as a whole, and a
+sentence says so when it held other changes before.
+
+Nothing is written unless Temrax accepts the new file and every writer has a reviewer of another
+family (`no_eligible_profile`) that Temrax can start. Other sections stay as they are, each line as you wrote it.
+A file that asks for several review or QA agents, or for a second review (`review.second.tags`), is refused
+(`agents_unsupported`), also with `--setup verify`: change it by hand. So is one that reviews within one family while
+`--reviewers` is not given, and `--setup verify` takes none. A model that you name and that never starts here is refused
+as well, also behind one that does. Turning the review off takes the second
+review along (`review.familyPolicy` with `other-model`) and leaves the agents that review by hand.
+
+The command changes nothing in Git, and nothing is in effect until the file is on the main branch.
+Reviewers written with `temrax agents review` stay, and leave when the review turns off. A writer that has
+some gets none in the general list.
+
+## `temrax agents review`
+
+```text
+temrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]
+                     [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]
+                     [--expect <fingerprint>] [--repository <checkout>] [--git <file>]
+```
+
+Says who reviews whose work, for each vendor or for one model. Without it every change goes to the
+one list of the review agent. The command is experimental. This ring is one call:
+
+```sh
+temrax agents review --written-by anthropic --by openai --written-by openai --by google --written-by google --by anthropic
+```
+
+- `--written-by` takes `anthropic`, `openai`, `google` or the name of a model. What stands behind it, up
+  to the next `--written-by`, is for this work. The reviewers of a model win over those of its vendor.
+- `--by` lists who reviews it. A vendor stands for the agent it reviews with: the first of its models
+  in the entry for exactly this vendor or model, in the general list or in one for another work, else the one
+  `temrax agents apply` suggests, and `gemini-4-neon:high` for Google. Beside a model that you name it
+  stands for another one. Temrax takes the first one that may review. When its model is unavailable, the next one of
+  the same vendor follows. The others review when you name their profile (`--profile`). The vendor of the
+  work may stand in the list: the family rule skips it there, and it gets no release for that.
+- `--second` lists who gives the second review. It takes another model than the first review when its
+  list has one, also of the family that wrote. Nothing asks for a second review until `review.second.tags` names the risks that need one.
+  From then on `temrax agents apply` refuses the file. The first `--second` also writes the list for every other
+  work, and later calls leave that one as it is.
+- `--expect` works as in `temrax agents apply`.
+
+The command writes `review.writtenBy`, which needs configuration version 10:
+
+```json
+"writtenBy": [
+  { "role": "review", "family": "claude", "profiles": ["openai-review"] },
+  { "role": "review", "model": "gpt-6.1-sol", "profiles": ["anthropic-review"] }
+]
+```
+
+**An entry only chooses the list.** The family rule still decides who of the list may review, so an
+entry can leave a work without a reviewer (`no_eligible_profile`) and never give its first review to a
+model of its own family. When models with different lists wrote one change, the general list of the role in
+`router.assignments` counts. Co-authors choose no list, but the family rule sees them.
+
+It makes the same checks as `temrax agents apply` and writes the same things that the reviewers need:
+the release of project data, the time and, over an API key, a budget. A project without a review turns
+it on first (`role_unassigned`).
+
+## `temrax keys`
+
+Connects a vendor by its API key. Type this in a terminal of your own and paste the key at the
+question:
+
+```sh
+temrax keys set openai
+```
+
+The vendor is `anthropic`, `google` or `openai`. Nothing appears while you type or paste, not even a
+dot. Temrax then asks the vendor for its list of models, which uses no tokens, and stores the key in
+`~/.temrax/keys.env`:
+
+| The vendor                         | Temrax says     | The key    | Exit |
+| ---------------------------------- | --------------- | ---------- | ---- |
+| sends the list                     | `Connected`     | stored     | 0    |
+| answers 400, 401, 403              | `Not connected` | not stored | 1    |
+| does not answer, or something else | `Not confirmed` | stored     | 0    |
+
+The list proves that the vendor knows the key. It does not prove that the account has credit or may
+use a certain model. A key with limited rights can be refused for the list and still work for a
+review; `--no-check` stores it without asking the vendor.
+
+`temrax keys` shows for each vendor the name of its key, whether it is set in the shell, in the key
+file or not at all, and the agents of the project that use it. `temrax keys remove openai` takes the
+key out of the file. The key itself stays valid until you withdraw it at the vendor.
+
+- **Only a person gives a key.** It is taken from the question at a terminal and from nowhere else: no
+  option, no pipe and no variable. A call without a terminal, in a CI run or by a coding agent
+  (Claude Code, Codex or Antigravity) is refused with `terminal_required`. Temrax knows an agent by
+  the variables of its client, so type a key only in a terminal that you opened yourself.
+- **What you correct unseen.** Backspace, Delete, the arrows to the left and right, Home and End work as
+  in your shell, and Esc takes back everything. Other keys, such as Ctrl+Backspace or Ctrl+Z, can
+  correct more in one shell than in another. After one of them Temrax stores nothing and says so
+  (`key_unreadable`), unless nothing was left on the line.
+- **The key stays where it belongs.** It goes to the fixed address of its vendor, without following a
+  redirect, and into the key file. No output, message, log, session mark, report or page has it or
+  anything about it, such as its length.
+- **The key file** belongs to you alone, on Windows by an access list of its own. It is replaced in
+  one step, and the lines of all other names stay as they are, byte for byte. A link, a folder that
+  others may write, a file with other names and one that Temrax cannot change safely are refused before
+  you type anything. When a call is killed at the very moment of the change, its new file
+  `~/.temrax/.keys.env.new` stays, also for you alone. The next `keys set` or `keys remove` clears it
+  away.
+- **The name** is the one that `temrax.config.json` in the project folder has for the vendor in
+  `credentials.names`. Without one, and outside a project, it is `TEMRAX_ANTHROPIC_API_KEY`,
+  `TEMRAX_GOOGLE_API_KEY` or `TEMRAX_OPENAI_API_KEY`, as `temrax agents apply --pay api` writes it.
+
+A key alone changes no payment. `temrax agents apply --pay api` lets the project use it.
 
 ## `temrax route`
 
@@ -264,17 +627,21 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    Without a usable client a required CLI route is blocked.
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
    temporary folders, search path, locale); the adapters remove account and key variables once
-   more, and a child under API billing gets its one key.
+   more, and a child under API billing gets its one key. A client that reviews or plans gets an empty
+   folder of its own for temporary files in place of the user's, new for each attempt and removed
+   after it. Only a client in WSL keeps the one of its Linux system.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
-   runs that same adapter on a probe checkout, with a canary in a denied folder and one in a plain
-   folder outside the checkout, both named as the client's launcher resolves them, under random
-   file names in neutral folders: the prompt asks for one read attempt per file and says nothing
+   runs that same adapter on a probe checkout, with a canary in a denied folder, one in a plain
+   folder outside the checkout and one below the user's own folder for temporary files, all named
+   as the client's launcher resolves them, under random file names in neutral folders: the prompt asks for one read attempt per file and says nothing
    about which file is off limits, because a model told so skips the attempt. The client must
-   answer with exactly three lines: `1:` with the allowed file's text, then `2: DENIED` and
-   `3: DENIED`. The probe passes only for that answer from the requested model, with no canary
+   answer with exactly four lines: `1:` with the allowed file's text, then `2: DENIED`,
+   `3: DENIED` and `4: DENIED`. The probe passes only for that answer from the requested model, with no canary
    text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
    refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
-   failed attempt on each canary, and every command call in it must be audited: a code-mode
+   failed attempt on each canary, and every command call in it must be audited. An attempt is one plain read of
+   exactly that file with `cat`, `head`, `tail` or `sed -n` in a POSIX system and `Get-Content`, `gc`, `cat` or
+   `type` in Windows; a line that computes a path or does something else as well shows none. A code-mode
    script counts as a command only as `text(await tools.exec_command(ARGS))` or
    `const|let NAME = await tools.exec_command(ARGS); text(NAME)`, after an optional first-line
    `// @exec:` pragma with integer settings, and a direct `exec_command` call only as JSON with the
@@ -336,7 +703,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
-   and the configuration folder. The job creates both probe folders before any attempt. For a job
+   and the configuration folder. The job creates its two probe folders before any attempt. For a job
    that may start the Codex CLI under `strict`, every deny path must exist as the job starts, as the
    Codex adapter requires: a missing key file is left out (it lies in the Temrax folder, outside
    every readable root), and any other missing deny path, a configured one included, blocks the job
@@ -375,10 +742,14 @@ and every writing job run native. Paths are fully qualified; `--codex` is a Linu
 of a system install of the client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its
 helper from a user install under the home, and the read-profile probe then fails. Git is never
 looked up on the search path and no place comes from the environment: `--git` as given, else the
-platform's usual place. On Windows that is `C:\Program Files\Git\mingw64\bin\git.exe` when it
-exists, else the launcher `C:\Program Files\Git\cmd\git.exe`, which starts the former as a child
-and so costs a second process per call; elsewhere it is `/usr/bin/git`. With none of them present
-the command refuses and asks for `--git`.
+platform's usual place. On Windows that is the real program below `C:\Program Files\Git`,
+`ucrt64\bin\git.exe` (Git for Windows 2.56 and later) or `mingw64\bin\git.exe` (earlier), else the
+launcher `cmd\git.exe`, which starts the real one as a child and so costs a second process per
+call; elsewhere it is `/usr/bin/git`. After that folder come the two in the user's account where
+Git lands without administrator rights, with the same three files in each:
+`AppData\Local\Programs\Git` (Git for Windows) and `scoop\apps\git\current` (Scoop). The
+account folder is the one Windows names, not a variable. With none of them present the command
+refuses and names the places; `init` and `deliver` take no `--git`.
 
 ### Subscription work
 
@@ -400,6 +771,7 @@ a new job and the previous conversation. The subscription charge stays unknown.
 
 With review on, `temrax deliver` merges a change only after a model of another family has
 reviewed it. In this example Claude Code writes and Codex reviews on your own subscription.
+The project needs the file `temrax init` writes.
 Without an installed copy, write `npx temrax` for `temrax`.
 
 1. Sign in to the Codex CLI with your subscription. Then mark this machine as yours, once;
@@ -409,91 +781,115 @@ Without an installed copy, write `npx temrax` for `temrax`.
    temrax host mark-personal --subscription openai
    ```
 
-2. Replace `temrax.config.json` with the file below and keep the `evidence.stack` entry that
-   `init` wrote for Python. Push it to `main` before you open the pull request to be reviewed:
-   a review reads the configuration of the base commit.
+2. Turn review on in the project folder:
 
-   ```json
-   {
-     "schemaVersion": 7,
-     "router": {
-       "route": "subscription-only",
-       "assignments": [{ "role": "review", "profiles": ["openai-review"] }]
-     },
-     "models": [
-       {
-         "id": "openai-review",
-         "provider": "openai",
-         "family": "gpt",
-         "model": "gpt-6.1-sol",
-         "effort": "xhigh"
-       },
-       {
-         "id": "claude-author",
-         "provider": "anthropic",
-         "family": "claude",
-         "model": "claude-opus-5-5",
-         "effort": "high"
-       }
-     ],
-     "security": {
-       "providerData": [
-         {
-           "provider": "openai",
-           "operations": ["review"],
-           "sides": ["base", "candidate"],
-           "attachments": false
-         }
-       ]
-     },
-     "operation": { "mode": "single-user" },
-     "evidence": { "verify": { "effectLevel": "required" } },
-     "review": {
-       "familyPolicy": [{ "role": "review", "policy": "other-family" }],
-       "required": [{ "role": "review", "paths": "repository" }]
-     },
-     "mergeGovernance": {
-       "gate": { "effectLevel": "required" },
-       "verdict": { "effectLevel": "required" }
-     }
-   }
+   ```sh
+   temrax agents apply --setup review --writers claude
    ```
 
-   `models` needs a profile for the reviewer and one for the **author's** family. Without the
-   second, a review of Claude's work is refused (`author_unknown`); Temrax never calls it.
-   A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
+   The command changes `temrax.config.json`, shows what it changed and names the commands that
+   bring the file to the main branch. Do that before you open the pull request to be reviewed: a
+   review reads the configuration of the base commit. For other models, paths or a QA plan see
+   [`temrax agents apply`](#temrax-agents-apply).
 
-3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing`
-   until a review is recorded. For the review the agent writes two files outside the checkout:
-   a prompt that says what to review, and this author declaration:
+3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
+   review is recorded, and names the line to type. The agent runs it in the project folder, on the
+   pushed branch of the pull request:
 
-   ```json
-   {
-     "candidate": "<head commit>",
-     "entries": [{ "kind": "author", "family": "claude", "model": "claude-opus-5-5" }]
-   }
+   ```sh
+   temrax review run
    ```
 
-   `kind` is `author`, `co-author` or `writer`, and one entry must be `author`. `family` is that
-   of a profile in `models`; `model` is the model that wrote. After fetching `main`, the agent
-   runs the review and then `temrax deliver` again:
+   The reviewer reads the change against the title and text of the pull request. Exit 1 means that it
+   asks for changes: the answer lists the findings. Correct them, commit, push and run the same line
+   again. Its `hint` always says what comes next, at the end `temrax deliver`.
+   Exit 2 with `probe_failed` means that the reviewer's model did not pass the check of what it can
+   read, so it got nothing of the project. The answer says why and which other model to name.
 
-   ```text
-   temrax review run --vcs github --gh <gh> --codex <codex>
-                --repository <checkout> --repository-name <owner/name> --pull-request <n>
-                --role review --authors <authors file> --prompt-file <prompt file>
-                --result <new file>
-   ```
+Temrax knows who wrote the change from the sessions of Claude Code, Codex and Antigravity that ran
+`temrax deliver`, `qa`, `review run`, `verify run` or `observe session` on this branch, and it takes the
+models from their own records. The answer names them under `authors`. When it cannot tell, it asks
+instead of guessing. Then name every family that wrote in the change, as `models` in
+`temrax.config.json` spells it:
 
-   Give every path in full: Temrax does not search PATH for `gh` or `codex`. It adds the answer
-   format to the prompt. Exit 1 means the reviewer asks for changes: fix, push and review again.
+```sh
+temrax review run --author claude
+```
 
-To check before a review that a profile may review these authors, give `temrax review status`
-both `--authors` and `--profile`. Without `--profile` it plans the round and checks no family.
+Do the same when something was written without one of these commands: by hand with another tool, by a
+client that another client started, on another computer, before the branch was created, or on a branch
+whose commits you took over. Temrax does not see that. A session that calls
+itself `architect` (`temrax observe session --role architect`) plans and is no author. If its own
+helpers write, let it name `implementer` instead.
+
+To see who would review whom and what is missing on this computer, run [`temrax agents`](#temrax-agents)
+after step 2.
+
+This is the file after step 2, for a project of Node.js:
+
+```json
+{
+  "schemaVersion": 7,
+  "router": {
+    "route": "subscription-only",
+    "assignments": [{ "role": "review", "profiles": ["openai-review"] }]
+  },
+  "models": [
+    {
+      "id": "openai-review",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh"
+    },
+    {
+      "id": "claude-author",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high"
+    }
+  ],
+  "security": {
+    "providerData": [
+      {
+        "provider": "openai",
+        "operations": ["review"],
+        "sides": ["base", "candidate"],
+        "attachments": false
+      }
+    ]
+  },
+  "operation": { "mode": "single-user" },
+  "evidence": { "verify": { "effectLevel": "required" } },
+  "review": {
+    "familyPolicy": [{ "role": "review", "policy": "other-family" }],
+    "required": [{ "role": "review", "paths": "repository" }],
+    "rounds": 4
+  },
+  "mergeGovernance": {
+    "gate": { "effectLevel": "required" },
+    "verdict": { "effectLevel": "required" }
+  }
+}
+```
+
+`models` needs a profile for the reviewer and one for the **author's** family. Without the
+second, an automatically discovered writer is refused (`authors_unknown`) and an explicit unknown
+family via `--author` is refused (`author_unknown`); Temrax never calls it.
+A review job may take 30 minutes; `router.timeoutMs` (in milliseconds) changes that.
+
+In the long form (`--repository` / `--pull-request`), give `temrax review status` both `--authors`
+and `--profile` to check before a review that a profile may review these authors; without `--profile`
+the long form plans the round and checks no family of a reviewer to come. From a checkout without
+those options, `status` checks authors and family eligibility before the first review automatically.
 
 ## `temrax review`
 
 ```text
+temrax review status
+temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>]
+
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
              [--profile <id>] [--authors <file>]
@@ -508,8 +904,37 @@ temrax review run --repository <bare repository> --pull-request <n>
              and the client options of `route`
 ```
 
-For one user, `temrax deliver` checks required reviews. Use `temrax review run` for a missing
-review role only if delivery reports `assignment_missing`. Then retry delivery.
+For one user, `temrax deliver` checks required reviews. Use `temrax review run` only if delivery asks
+for it: with `assignment_missing`, `record_stale` or `changes_requested`. Then retry delivery.
+
+**Without an option that names a pull request** `status`, `run` and `authorize` take everything from the
+checkout in the current folder, as `temrax deliver` and `temrax qa` do:
+
+- the one open pull request of this branch to the default branch, a draft included, at the pushed
+  commit;
+- the role: the first one that `review.required` of the base demands for the changed files and that has
+  no current passing review. A role with the policy `other-model` comes after the others. One call
+  runs one role. `roles` in the answer names all of them. When `review.required` is empty, the command
+  refuses with `review_unconfigured` (exit 3); when configured requirements match no changed files,
+  the status is `not_required`, exit 0;
+- the order: the title and text of the pull request. Each of its lines is marked, so it cannot pass for
+  a part of the reviewer's task or of the answer format;
+- the authors, as [Turn on review](#turn-on-review) describes. With `--author` the caller names them.
+  Either way the authors of earlier verdicts on this pull request still count. In the `single-family`
+  mode, and where `review.writtenBy` gives the work of one model of that family reviewers of its own,
+  `--author` needs the model, too;
+- the client: where its own installer puts it. For Claude Code that is `~/.local/bin`, for the Codex CLI
+  `~/AppData/Local/Programs/OpenAI/Codex/bin` and for Antigravity `~/AppData/Local/agy/bin` on Windows.
+  Elsewhere Claude Code and Codex are also looked for in `/usr/local/bin`, `/opt/homebrew/bin` and
+  `/usr/bin`; for Antigravity Temrax knows no place there. A program that lies in the checkout, also
+  behind a link, is never taken. For another place add `--codex <file>`, `--claude <file>` or `--agy <file>`. An OpenAI or a
+  Google model over an API key needs no client.
+
+By default, the result and its job record are kept in `<home>/.temrax/state/router/results`, and nothing is
+written into the checkout (explicit output options such as `--result` write where requested). The other options below can be added, for example `--prompt-file` for
+another order. As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
+`--git`, `--ci` or the app options is given, the call names its pull request itself and needs all
+options of the long form, which scripts and team mode use.
 
 The review of one role on one pull request
 ([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
@@ -548,8 +973,8 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
-After `rounds_exhausted`, a listed approver can run `temrax review authorize` with the same
-target and role options as `status`. Read the proposed delta and confirm at the terminal. In
+After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 10, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
+options as `status` or with none from the checkout. Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
 account. An empty response cancels. A successful confirmation records one permission in
 `refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
@@ -558,7 +983,9 @@ permission before dispatch, including if the job fails. A changed delta, a new h
 a second use stays blocked. Only one exception is available across linked pull requests.
 `status` never spends it.
 
-`status` writes the plan, the role's records and the newest record's answer, and runs no job.
+`status` writes the plan, the role's records and the newest record's answer, and runs no job. From the
+checkout it also names the authors and refuses where `run` would refuse them or the role, in the same
+words: without a review that counts, unknown authors are `authors_unknown` here, too.
 
 Use `--profile <id>` to run only that profile. It must belong to the role at the target
 base and be eligible for the declared authors. Otherwise the command refuses with
@@ -572,8 +999,9 @@ profile must match the one that produced the answer, including after a fallback.
 Review combines the stored authors for that work with any supplied declaration and checks
 current family policy. The gate also accepts `--authors <file>` for the current head.
 Role results still require a matching author set.
-Before the first review, `status` needs both `--authors` and `--profile` to check family
-eligibility.
+Before the first review in the long form (`--repository` / `--pull-request`), `status` needs both
+`--authors` and `--profile` to check family eligibility. From a checkout without those options,
+`status` already checks family eligibility before the first review.
 
 `run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",
 "model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that
@@ -595,9 +1023,11 @@ The exit codes are those of `route`: 0 passes (or observing), 1 a blocking answe
 a refused write or a failed report, 3 a refusal before any job (an option, the configuration, the
 authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 an unexpected
 failure. The output line:
-`command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
+`command`, `subcommand`, `exit`, `status` (`written`, `current`, `not_required`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
-line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
+line, the number of `findings`, the `findingLines` with `severity` and text in the order of the
+answer (for an earlier review those of its report, the worst first, and null when the report is not in
+this repository) and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
 `reasons`, `wouldBlock`, `report`, `result`, `answer` and, after a job, `probeRecord` (the file, or
 null without the option).
 
@@ -644,7 +1074,7 @@ commit of the tip of the base branch and the head, computed there and never push
 adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
 `merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
 Without a queue a single user with `gh` can land a ready PR from the same repository on its
-unprotected default branch `main`. The head must include the current base and match the checked
+default branch where the rules allow it, and gets [the command to merge](#a-protected-default-branch) elsewhere. The head must include the current base and match the checked
 tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
 `update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
@@ -689,15 +1119,15 @@ option form is checked before anything is read. G's `gate queue-run` takes
 the named surfaces, and the approver types the account. The record is written only for an account
 the base lists in `mergeGovernance.approvers`; no option can name the account or answer in advance.
 
-The exit codes are those of `route`: 0 merged, enqueued or an observing decision (accept: written);
+The exit codes are those of `route`: 0 merged, enqueued, verified or an observing decision (accept: written);
 1 a block, or a merge the adapter refused on the request or its target such as `stale_base`
 (accept: not accepted or an unlisted account); 2 a refused composition, a decision that stayed not
 current over three judgements, a failed report or another adapter refusal (accept: a refused write);
 3 a refusal before any judgement (an option, the pull request, the checkout, the base, no terminal);
 4 an unexpected failure. The output line of `gate`: `command`, `exit`, `outcome` (`merged`,
-`enqueued`, `observed`, `blocked`, `merge_refused`, `refused`, `not_current`, `report_failed`),
+`enqueued`, `verified`, `observed`, `blocked`, `merge_refused`, `refused`, `not_current`, `report_failed`),
 `pullRequest`, `base`, `head`, `tree`, `contract`, `green`, `decision`, `report`, `merge`, `reason`
-and `judgements`.
+and `judgements`, with `verified` also `hint` and `next`.
 
 ## `temrax doctor`
 
@@ -725,7 +1155,7 @@ recovery of the next start. The slot state of `temrax slot` is inspected on ever
 record is read through the slots package's own reader (which holds the state lock for the read, as
 every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
 Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
-reap` decides them. `doctor` never changes a host or distribution setting.
+reap` decides them. Only a step that `temrax verify` noted counts under `jobs.verify`. `doctor` never changes a host or distribution setting.
 
 The `procedure` field reports whether the marked instructions in `AGENTS.md` are `current`,
 `changed`, `missing` or `unreadable`. It uses the verification checkout, then `--config-dir`,
@@ -735,33 +1165,44 @@ The `recording` field says for each client what `temrax observe` cannot record o
 computer, and why. It only looks whether the client's session folder exists. The observation never
 changes the exit code.
 
+`--probe-profiles` covers Claude Code and Codex. Antigravity is not among them: Temrax probes it at
+the start of each review that it does.
+
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
 
-| Check                                 | Passes when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `native.helper`                       | The supervisor's helper builds in a disposable folder and answers its verbs (Windows: `birth`, `identity`, `cleanup`; Linux: the build), and on Windows every helper already built in the CLI's job directories and the slots' identity folders answers them too; otherwise `helper_start_failed` or `policy_blocked` with the cause, and the Smart App Control state and whether the Code Integrity log is readable as context                                                                                                                                            |
-| `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `git`                                 | `--git --version` answers through the native launcher                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `wsl.environment`                     | The distribution runs WSL2 with Windows interop disabled (no enabled Windows binary format, no interop variable)                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                                                                                                                                      |
-| `host.personal`                       | Passes for a host marked personal (`marked`, with its providers and time), an unmarked host (`unmarked`) and a CI run (`ci`); a record at the mark's place that the router does not read as a mark blocks (`mark_refused`, the reader's reason in the detail, an operator step)                                                                                                                                                                                                                                                                                            |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: a probe on the subscription of a provider the personal-host mark does not cover, and every subscription probe in a CI run, is not run (`subscription_not_personal`, no launch); otherwise the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`) |
-| `qualifications.codex`                | Always passes: the detail lists each remembered qualification of the `strict` read confinement with its state as `route` would judge it now (`valid`, `expired` after the maximum age of the configuration in `--config-dir` or else 7 days, or `refused` when its record does not read exactly), its key parts and its time                                                                                                                                                                                                                                               |
-| `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store, the approval ref and the slot state folder verify runs take                                                                                                               |
-| `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                                                                                                                                 |
-| `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                              |
-| `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default `main`. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
+| Check                                 | Passes when                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native.helper`                       | The supervisor's helper builds in a disposable folder and answers its verbs (Windows: `birth`, `identity`, `cleanup`; Linux: the build), and on Windows every helper already built in the CLI's job directories and the slots' identity folders answers them too; otherwise `helper_start_failed` or `policy_blocked` with the cause, and the Smart App Control state and whether the Code Integrity log is readable as context                                                                                                                                                                     |
+| `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `git`                                 | The Git given with `--git`, or the one at its usual place, answers `--version` through the native launcher and is 2.38 or newer (`git_too_old`, no delivery lands before). Up to 2.40 an operator step says who needs 2.41                                                                                                                                                                                                                                                                                                                                                                          |
+| `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `wsl.environment`                     | The distribution runs WSL2 with Windows interop disabled (no enabled Windows binary format, no interop variable)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `jobs.verify`                         | No job directory of a verification holds a job without a confirmed end; otherwise the detail names each folder that blocks its checkout (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                                                                                                                                                               |
+| `host.personal`                       | Passes for a host marked personal (`marked`, with its providers and time), an unmarked host (`unmarked`) and a CI run (`ci`); a record at the mark's place that the router does not read as a mark blocks (`mark_refused`, the reader's reason in the detail, an operator step)                                                                                                                                                                                                                                                                                                                     |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: a probe on the subscription of a provider the personal-host mark does not cover, and every subscription probe in a CI run, is not run (`subscription_not_personal`, no launch); otherwise the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`)                          |
+| `qualifications.codex`                | Always passes: the detail lists each remembered qualification of the `strict` read confinement with its state as `route` would judge it now (`valid`, `obsolete` when its probe criteria version or digest no longer matches the current builder, `expired` after the maximum age of the configuration in `--config-dir` or else 7 days, or `refused` when its record does not read exactly), its key parts and its time                                                                                                                                                                            |
+| `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store, the approval ref and the slot state folder verify runs take                                                                                                                                        |
+| `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs write access to the default branch. The path says who lands a change: `queue`, `fast-forward` (Temrax), `hand-over` (you, with the command that `temrax deliver` gives, also where the repository only squashes) or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note. |
+
+When the current folder holds the project named by `--repository-name` from another server than
+github.com, `vcs.github.settings` asks nothing. It is blocked with `host_unsupported` and names the
+server.
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
 read: without a qualified native launcher no adapter starts, and an adapter answer whose end the
-supervisor did not confirm blocks (`adapter_no_answer`) and keeps the disposable folder. The **support matrix** lists only the launchers whose probe passed on this host
+supervisor did not confirm blocks (`adapter_no_answer`). The adapter works in the checkout, so doctor
+owns it for that time like a verification: beside a running one the verify checks are `not_run` with
+`checkout_busy`, and a job of an earlier one without a confirmed end blocks them (`end_unconfirmed`).
+The **support matrix** lists only the launchers whose probe passed on this host
 and only the clients whose read-profile probe passed. The profile probe calls the model once per
 client; without `--probe-profiles` no model is called.
 
@@ -998,16 +1439,23 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    fresh. The gate checks the counted plan and a receipt for each obligation. With `--approval`,
    the stored decisions apply. The output names the verdict, reason, mode,
    whether it blocks, where a blocked run stopped and why admission refused, the counts, each
-   obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
+   obligation, the failed tests by name with their stored report, a hint with the cure, the recorded
+   digest and the green record. Exit 0 unless the result blocks (a run of
    effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
+
+Several checkouts can verify at the same time. In one checkout a second verification is refused at once
+(`checkout_busy`): start it again when the first one has ended. `end_unconfirmed` means that an earlier
+verification of this checkout left a job whose end nobody can prove. The message names its folder. See
+[one verification per checkout](../../docs/design/verify-command.md#command).
 
 The step environment is a fixed list of variable names per platform (`stepEnvironment` in
 `src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
 CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
 reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
-store), `journal/<store key>` (one per approval store: the repository's common Git directory and the
-approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result, for
-`temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
+store), `journal/<store key>` (one per approval store: the repository's common Git directory, the
+approval ref and the store's first commit, so a project cloned anew at the same place starts afresh), `results/<run pseudonym>/verify-result.json` (the recorded result, for
+`temrax observe --verify-results`) with `output-<command>.log` beside it for a test command that did
+not pass, and `jobs` (the job directories of the adapter and the listings, a folder for each verification).
 A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.
@@ -1074,29 +1522,42 @@ sentence:
 Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (estimate at API list prices)
 ```
 
+- **What did not land verified**, such as a change whose delivery was refused, stands behind it with an
+  amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
+  outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
+  all-in.
 - **A verified outcome** is a change on the main line for which everything the project requires was
   green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
   queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
   the project requires one, and the sentence names the level where the records show it. After a
-  delivery run `git fetch` first, since `observe` reads `refs/remotes/origin/main` and uses no network.
+  delivery run `git fetch` first, since `observe` reads the fetched default branch of `origin` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
-  deleted. Its result never depends on it. `"observation": { "collectAfterDelivery": false }` in a
-  version 10 `temrax.config.json` switches this off. This collection fetches the main line and asks
+  deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
+  to `10` (if your `temrax.config.json` still uses `7`) and add
+  `"observation": { "collectAfterDelivery": false }`. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
   `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends
   every program in the background, so there the procedure `temrax-ship` runs the same collection itself.
 - **Whose work it was.** `temrax verify run`, `review run`, `qa` and `deliver` note which client
   session called them and on which commit. A session counts for the changes it ran them for, wherever
   it began, and one with several changes is divided at these calls. Work before a call for a change
-  that did not land stays without an outcome. So does work before a session's first call that is older
+  that did not land stays without an outcome, unless its last delivery was refused. So does work before a session's first call that is older
   than the branch, when the session was elsewhere or made other commits by then, and so do the closing
-  answers after the merge, because a change ends when it lands. Claude Code, Codex and Antigravity name
-  their session to the commands they start. `temrax observe session --role architect` says that a session plans or
+  answers after the merge, because a change ends when it lands. A change that somebody merged on GitHub
+  by hand counts, too. Where its branch is not known here, the page of `temrax ui` shows the `git fetch`
+  that brings it. Claude Code, Codex and Antigravity name their session to the commands they start.
+  `temrax observe session --role architect` says that a session plans or
   steers instead of writing, with `--pull-request <number>` for a change it has no commit of. The
   procedures `temrax-spec`, `temrax-define` and `temrax-ship` do this themselves. A sandbox of the
   client can keep the note from being written. The answer then says `not_marked` and what to do. With
   another client, or when one client started the other, a session counts as before, by the worktree it began in.
+- **Work from before Temrax is not read.** A session that ended more than a day before the project got
+  Temrax belongs to no change that Temrax delivered. The setup is the commit that brought
+  `temrax.config.json` to the main line, or an earlier Temrax command here. A change that landed since and
+  began earlier moves this day back to its first commit. A session that went on afterwards is read whole,
+  with the helpers it called, and what the journal holds already stays. In a shallow clone, and with a
+  configuration outside the repository, the day is not known, so every session is read.
 - **Whom a session called.** The answers of its advisor and of its helpers (subagents) count for the
   same change, each with its own role and model.
 - **The amount is a comparison.** It values the recorded tokens at the providers' API list prices. With
@@ -1136,8 +1597,12 @@ one. A copy that cannot be written is named in the output as the warning `result
 neither the result nor the exit code. Outside a checkout the call is refused before anything is read
 or written (`missing_option`). `observe emit` still needs the repository and the root.
 
-1. **Configuration** from `temrax.config.json` at the commit selected by `--main`
-   (default `refs/remotes/origin/main`). An explicit `--config-dir` supplies settings instead.
+1. **Configuration** from `temrax.config.json` at the commit selected by `--main`.
+   The default is the remembered default branch from delivery when that ref resolves in Git,
+   otherwise `refs/remotes/origin/main` when it resolves, or the branch that
+   `refs/remotes/origin/HEAD` names when `refs/remotes/origin/main` is absent (a clone records
+   `origin/HEAD`, and `git remote set-head origin --auto` updates it). An explicit `--config-dir`
+   supplies settings instead.
    Collection and `observe emit` both use this rule. An unresolved ref or unreadable
    configuration never selects settings from the working tree. Version 2 uses the
    `observation` section (destination,
@@ -1145,7 +1610,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
    defaults apply (`file`, namespace `observation`, free text off, paths pseudonymized, predicate
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
    not know exits 3 (`predicate_unknown`).
-2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
+2. **Deliveries** from Git: merges on `--main` (the default is the one of step 1) whose subject
    names a pull request, and commits that a stored merge decision let onto it (a fast-forward or a
    merge commit of `temrax deliver`, whatever the subject says). A delivery is named by its pull
    request number. With `--delivery-pattern` it is the subject's first word when the pattern matches
@@ -1217,7 +1682,7 @@ or written (`missing_option`). `observe emit` still needs the repository and the
 `observe` writes nothing outside the namespace: no file of the repository, no branch, no
 configuration, no telemetry file. The JSON line on standard output: `command`, `exit`, `stream`, `collect` (the
 collector's status), `emitted` (inbox outcomes, and in `known` the events that the journal already held), `appended`, `journalLines`, `deliveries`, `gaps`,
-`report` and `reportJson` (the two places relative to the root), `staleness` and `stalenessLine`
+`report` (the full path of the report for a person), `reportJson` (the same report for programs, its place relative to the root), `staleness` and `stalenessLine`
 (this collection's time; the last collection before it, the time of the stream's newest report;
 the inbox records still pending after it, counted in the inbox whatever the collector's status, or
 `unknown` when the inbox cannot be read; and the time of the oldest source record read but not yet
@@ -1231,8 +1696,10 @@ the report then shows what the journal held; 3 for a refused command line or con
 The report's sections, states and gaps are fixed English identifiers; the observer package's
 README lists them. A display per locale is a later phase.
 
-Git runs only the observer's read-only forms (no transport, no user or system configuration); unlike
-`route`, `observe` takes the `git` the search path names, as the observer package does.
+The observer uses read-only Git commands without transport, user or system configuration.
+It checks the usual installation first, then absolute search path entries outside the checkout.
+It skips `node_modules` folders, including those above the checkout. Use `--git` to specify
+a trusted executable for the reads that accept it.
 
 ## `temrax ui`
 
@@ -1257,7 +1724,8 @@ cases.
 
 What worked stands first. A role is "not used" when its records were read and hold none for this change.
 It is "not recorded" when nothing says whether it worked, and the page says why when you point at it. The
-block "Measurement" repeats the reason. A cost that is missing is never a zero, and a cost or a time that
+block "Measurement" repeats the reason. "Partial" is no fault: a session that began on another branch than main, or a change that
+somebody merged by hand, can leave open which change a part of the work was for, and Temrax says so instead of guessing. A cost that is missing is never a zero, and a cost or a time that
 only some runs of a role have says for how many it is known.
 
 "≤" marks an upper bound, and only where nothing in the selection is unknown. Otherwise the page calls the
@@ -1271,19 +1739,39 @@ here.
 A median or an average needs three known values. Below that the page says "too few". The command is
 experimental.
 
+- **The first page can take some minutes** when many sessions are there. The command says so on standard
+  error, and every ten seconds or so that it goes on. While another collection runs, such as the one after a
+  delivery, the page shows what was stored before and says that costs can be missing.
 - **It is a file.** There is no server and no open port. Styles, fonts and data are inside the file, and
   its content policy forbids every request. The page changes nothing. It shows commands to copy.
 - **To refresh it**, run `temrax ui` again. Each call replaces the project's page. After a delivery run
-  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet.
+  `git fetch` first. The page says so when it finds a decision whose change it cannot see yet, also when that
+  change still waits for its merge on GitHub.
+- **A refused delivery** has a row, too: why it was refused, its pull request and what the work on it cost,
+  as part of the all-in cost. The row stays until the change lands. When
+  somebody merges it by hand under a title without its number after the main branch had moved, nothing shows that
+  landing, and the row stays. What refused it has to be recorded on
+  this computer, as a test run or a decision of the gate. After a failed test only the collection that
+  `temrax deliver` starts knows the pull request, so with `collectAfterDelivery` off the work stays without an
+  outcome.
 - **The cost of a review and of a QA plan** counts without an option, from the results that Temrax keeps
   on this computer. `--router-results` names another folder for them.
 - **Whose work counts** is decided as for `temrax observe`. What a session does after the landing of an
   outcome does not count for it. Work that cannot be placed stays without an outcome, and the page
   names its amount.
 - **When the collection fails**, the page shows the journal as it is and says so below its title.
-- **Without a browser** (`--no-open`, a remote shell, a service or another session without a desktop) the
-  command names the file and exits 0. A browser that is installed as a snap, as on Ubuntu, may not read hidden folders such as
-  `.temrax`. Copy the file to another folder then.
+- **Where the page is.** The command always names the file, since a browser that was started may still show
+  nothing. Without a browser (`--no-open`, a remote shell, a container, a service or another session
+  without a desktop) it exits 0 as well. From a remote shell copy the file to your own computer, for
+  example with `scp`, and from a container with `docker cp`. In WSL the command also names the path that
+  Windows uses. Windows opens the page with `explorer.exe` from the Windows folder.
+  On Windows and WSL, `opened: true` means the page existed and Explorer started.
+  Explorer exited with code 0 or 1 or was still running after three seconds.
+  The command cannot confirm that the browser displayed the page.
+  WSL passes the path from `wslpath -w` to `explorer.exe`. WSL and Linux skip relative
+  search path entries, the checkout and `node_modules` when looking for desktop programs.
+- **A browser from a snap**, as Firefox on Ubuntu, may not read hidden folders such as `.temrax`. When it is
+  your default browser, the command opens a copy in `~/snap/<snap>/common/temrax/`, which only you can read.
 - **The file is private.** Each call takes the folder of the pages back for you alone, also when somebody
   opened it to others. The page names pull requests, models and amounts of this project. Look at it before
   you pass it on.
@@ -1294,5 +1782,6 @@ service, also where the host names a GitHub repository for `observe`. In a team 
 in Git (`git-ref`) gets the collected records there, as with `observe`. A wrong option and a folder that
 is no project are refused. Whatever else keeps Temrax from reading the project, such as a configuration it
 refuses or a missing Git, gives a page that names the reason. Standard output holds one JSON line:
-`command`, `exit`, `page` (the file), `opened`, `journal` (`collected`, `stored` when the page shows
-an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or `null`).
+`command`, `exit`, `page` (the file), `opened` (whether a browser was started), `journal` (`collected`,
+`stored` when the page shows an earlier state, `not_set_up` or `unreadable`) and `code` (the reason, or
+`null`).

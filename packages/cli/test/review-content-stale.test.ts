@@ -11,7 +11,7 @@ import { gitPath, RELEASE } from './support/world.ts';
 import { source, dependency, patch, author, review, decide } from './support/review-content.ts';
 
 test('an upstream edit to an unprotected import keeps the stored approval', async (t) => {
-  const { p, current } = await review(t);
+  const { p, current, digest } = await review(t);
   const record = p.verdicts()[0]!;
   assert.equal(record.schemaVersion, 4);
   assert.deepEqual(
@@ -29,6 +29,22 @@ test('an upstream edit to an unprotected import keeps the stored approval', asyn
   assert.ok('commit' in merged);
   p.head = merged.commit;
   await current();
+  p.head = p.commitOn(p.head, { [dependency]: 'export const y = 5;\n' });
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  assert.equal(p.last().plan.status, 'review');
+  assert.deepEqual(p.last().plan.delta, [dependency]);
+  assert.ok(
+    (await decide(p)).reasons.some((r) => r.record === digest && r.code === 'record_stale'),
+  );
+  assert.equal(p.api.requests, 1);
+});
+
+test('restoring an import edited in the approved pair ends the approval', async (t) => {
+  const { p, digest } = await review(t, [source], { [dependency]: 'export const y = 3;\n' });
+  p.head = p.commitOn(p.head, { [dependency]: 'export const y = 1;\n' });
+  assert.ok(
+    (await decide(p)).reasons.some((r) => r.record === digest && r.code === 'record_stale'),
+  );
 });
 
 test('a later push to an unprotected import ends the approval', async (t) => {
@@ -57,6 +73,72 @@ for (const added of [true, false]) {
     assert.equal(p.last().plan.status, 'review');
   });
 }
+
+for (const edit of [source, dependency])
+  test('changed rules and a new head require integration and a full review: ' + edit, async (t) => {
+    const note = 'docs/note.md';
+    const { p, digest } = await review(t, [source], { [note]: 'first' });
+    const required = [{ role: 'code-review', paths: [source, 'z-other.ts'] }];
+    const config = { ...CONFIG, review: { ...CONFIG.review, required, shortCheck: true } };
+    p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(config) });
+    p.head = p.commitOn(p.head, {
+      [edit]:
+        edit === source ? patch[source].replace('x = y', 'x = y + 1') : 'export const y = 2;\n',
+      [note]: 'second',
+    });
+    for (const action of ['status', 'run'] as const) {
+      assert.equal(await run(p.args(action), p.host), EXIT.refused, JSON.stringify(p.last()));
+      assert.equal(p.last().refusal, 'base_moved_in_view');
+    }
+    assert.equal(p.api.requests, 1);
+    assert.equal(p.verdicts().length, 1);
+    const merged = await mergeCommit(
+      { repository: p.world.repository, git: gitPath() },
+      p.tip,
+      p.head,
+    );
+    assert.ok('commit' in merged);
+    p.head = merged.commit;
+    assert.ok(
+      (await decide(p)).reasons.some((r) => r.record === digest && r.code === 'record_stale'),
+    );
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    const plan = p.last().plan;
+    assert.equal(plan.round, 2);
+    assert.equal(plan.shortCheck, false);
+    assert.ok(plan.scope.includes('candidate:' + note));
+    assert.ok(plan.scope.includes('candidate:' + edit));
+    assert.ok(plan.delta.includes(edit));
+    assert.equal(await run(p.args('run'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.api.requests, 2);
+    assert.deepEqual((await decide(p)).inputs.verdicts, [p.last().record.digest]);
+  });
+
+test('a newly protected import edited on the base stays in the full review', async (t) => {
+  const { p } = await review(t);
+  const required = [{ role: 'code-review', paths: [source, dependency] }];
+  const config = { ...CONFIG, review: { ...CONFIG.review, required, shortCheck: true } };
+  p.tip = p.commitOn(p.tip, {
+    'temrax.config.json': JSON.stringify(config),
+    [dependency]: 'export const y = 42;\n',
+  });
+  const merged = await mergeCommit(
+    { repository: p.world.repository, git: gitPath() },
+    p.tip,
+    p.head,
+  );
+  assert.ok('commit' in merged);
+  for (const head of [p.head, merged.commit]) {
+    p.head = head;
+    assert.equal(await run(p.args('status'), p.host), EXIT.passed, JSON.stringify(p.last()));
+    const plan = p.last().plan;
+    assert.equal(plan.shortCheck, false);
+    assert.ok(plan.delta.includes(dependency));
+    assert.ok(plan.scope.includes('candidate:' + dependency));
+    assert.ok(plan.scope.includes('candidate:' + source));
+  }
+  assert.equal(p.api.requests, 1);
+});
 
 test('a change to a protected direct import survives neither a merge nor a new head', async (t) => {
   const { p, digest } = await review(t, ['PACKAGES/B/', source]);
@@ -192,6 +274,11 @@ test('a legacy verdict needs its original pair as well as matching current conte
   assert.ok(
     thin.reasons.some((r) => r.record === original.digest && r.code === 'validity_unknown'),
   );
+  p.tip = p.commitOn(p.tip, { [dependency]: 'export const y = 4;\n' });
+  const moved = await decide(p);
+  assert.deepEqual(moved.inputs.verdicts, []);
+  assert.ok(moved.reasons.some((r) => r.record === original.digest && r.code === 'record_stale'));
+  p.tip = recorded.binding.base;
   p.head = p.commitOn(p.head, { [source]: 'export const x=7;' });
   const stale = await decide(p);
   assert.deepEqual(stale.inputs.verdicts, []);

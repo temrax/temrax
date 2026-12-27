@@ -434,7 +434,15 @@ function measurementOfRow(outcome) {
             ),
           ),
         ),
+    outcome.begunBefore
+      ? h(
+          'p',
+          null,
+          `Work on this change began before Temrax was set up. What ended before ${day(COST.setup.since)} is not part of its cost.`,
+        )
+      : null,
     reasonList(unknown),
+    fetchHead(outcome),
     unpaidReview
       ? h(
           'p',
@@ -444,6 +452,23 @@ function measurementOfRow(outcome) {
         )
       : null,
   );
+}
+
+/** How to show Temrax the branch of a change that was merged by hand. */
+function fetchHead(outcome) {
+  if (DATA.project.github === null || !mergedByHand(outcome)) return null;
+  return [
+    h(
+      'p',
+      null,
+      'It was merged without ',
+      code('temrax deliver'),
+      '. If a session did work on it, run this once in the project, then ',
+      code('temrax ui'),
+      ' again:',
+    ),
+    command(fetchHeads(outcome, COST.outcomes)),
+  ];
 }
 
 /** Steps that every outcome goes through. Without a recorded time they say so. */
@@ -549,7 +574,7 @@ function timeByRole(outcome) {
 }
 
 /** What happened when, from the records that hold a time. */
-function timelineOf({ landedAt, startToLandedSeconds, evidence }) {
+function timelineOf({ landedAt, refusedAt, startToLandedSeconds, evidence }) {
   const started =
     startToLandedSeconds === null ? null : Date.parse(landedAt) - startToLandedSeconds * 1000;
   const steps = [
@@ -560,6 +585,7 @@ function timelineOf({ landedAt, startToLandedSeconds, evidence }) {
       name: ['Review: ', code(item.verdict ?? item.status)],
     })),
     ...evidence.gate.map((item) => ({ at: item.at, name: ['Gate: ', code(item.decision)] })),
+    { at: refusedAt, name: 'Refused', last: true },
     { at: landedAt, name: 'Landed', last: true },
   ]
     .filter(({ at }) => at !== null)

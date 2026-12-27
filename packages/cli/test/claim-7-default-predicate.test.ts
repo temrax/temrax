@@ -39,7 +39,7 @@ test('an invalid record is excluded and disclosed in the report while the delive
   ];
   const report = (): ObservationReport => {
     const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-    return JSON.parse(readFileSync(join(project.store, line.reportJson as string), 'utf8'));
+    return JSON.parse(readFileSync(line.reportJson as string, 'utf8'));
   };
   const results = () =>
     readdirSync(project.runs, { recursive: true, withFileTypes: true })

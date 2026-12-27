@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkRestrictedAccess, nativePathFileSystem } from '@temrax/core';
+import { checkRestrictedAccess, nativePathFileSystem, removeEntry } from '@temrax/core';
 import type { AccessPolicy, AccessReason, PathFileSystem } from '@temrax/core';
 import type { WorkspaceGuard } from './dispatch.ts';
 
@@ -55,7 +55,7 @@ const sameBytes = (a: Buffer | null, b: Buffer | null) =>
 // renamed, so a state is never half published.
 function writeState(directory: string, name: string, targets: readonly string[], state: Snapshot) {
   const temporary = join(directory, `.${name}.tmp`);
-  rmSync(temporary, { recursive: true, force: true });
+  removeEntry(temporary, { recursive: true });
   mkdirSync(temporary);
   const files = targets.map((target, index) => {
     const bytes = state[index] ?? null;

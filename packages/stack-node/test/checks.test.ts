@@ -553,6 +553,37 @@ test('build: every configuration form outside the fixed one is unread, its twin 
   assert.deepEqual(deep.outcome === 'unread' && deep.gap, 'extends_unsupported');
 });
 
+test('build: an extends value of two hundred segments is read in one pass; doubled slashes read as before', (t) => {
+  const answerOf = (value: string, files: Readonly<Record<string, string>> = {}) => {
+    const root = project(t, { 'tsconfig.json': json({ extends: value }), ...files, ...compiler });
+    // In a process of its own with a limit: a pattern that tries every division of the segments
+    // would not come back, and the limit turns that into a failure instead of a run without end.
+    const run = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `import { readBuildConfiguration } from ${JSON.stringify(new URL('../src/build-configuration.ts', import.meta.url).href)};
+const answer = readBuildConfiguration(process.argv[1], 'tsconfig.json');
+process.stdout.write(answer.outcome === 'unread' ? answer.gap : answer.outcome);`,
+        root,
+      ],
+      { encoding: 'utf8', timeout: 30_000, windowsHide: true },
+    );
+    assert.equal(run.error, undefined, value.slice(0, 40));
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  const twoHundred = './' + 'a/'.repeat(200);
+  // Without `.json` at the end the value is refused; with it the pattern accepts and the file is missing.
+  assert.equal(answerOf(twoHundred + 'x'), 'extends_unsupported');
+  assert.equal(answerOf(twoHundred + 'x.json'), 'unreadable');
+  // The values with a doubled slash keep their answers.
+  assert.equal(answerOf('./base//emit.json', { 'base/emit.json': emitting() }), 'read');
+  assert.equal(answerOf('.//base/emit.json', { 'base/emit.json': emitting() }), 'read');
+  assert.equal(answerOf('.//emit.json', { 'emit.json': emitting() }), 'extends_unsupported');
+});
+
 test('build: the forms TypeScript writes and the private trees use read; a non-emitting target with an invalid value refuses', (t) => {
   const root = project(t, {
     'base.json': json({

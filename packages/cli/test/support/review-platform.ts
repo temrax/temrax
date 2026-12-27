@@ -81,6 +81,7 @@ export const plainExecution: Execution = (command) =>
       });
     child.on('error', () => done(false, null));
     child.on('close', (code) => done(true, code));
+    child.stdin.on('error', () => undefined);
     child.stdin.end(command.input);
   });
 
@@ -101,8 +102,14 @@ export interface Platform {
   /** The tip of the base branch the platform answers with. */
   tip: string;
   head: string;
-  /** How many requests reached the Responses API. */
-  readonly api: { requests: number; calls: number; answer: string; body: string };
+  /** How many requests reached the Responses API. Set `model: null` to answer as the requested model. */
+  readonly api: {
+    requests: number;
+    calls: number;
+    answer: string;
+    body: string;
+    model: string | null;
+  };
   /** A commit on `parent` changing `files`, in the records repository. */
   commitOn(parent: string, files: Readonly<Record<string, string>>): string;
   args(subcommand: 'run' | 'status', extra?: readonly string[]): string[];
@@ -114,7 +121,13 @@ export interface Platform {
 
 export function onPlatform(t: TestContext, config: object = CONFIG): Platform {
   const world = makeWorld(t, { config });
-  const api = { requests: 0, calls: 0, answer: ANSWER, body: '' };
+  const api = {
+    requests: 0,
+    calls: 0,
+    answer: ANSWER,
+    body: '',
+    model: API_MODEL as string | null,
+  };
   const state = { tip: world.base, head: world.candidate };
   const github = platform({
     read: () => ok(pullAnswer({ headRefOid: state.head, baseRef: { target: { oid: state.tip } } })),
@@ -133,8 +146,9 @@ export function onPlatform(t: TestContext, config: object = CONFIG): Platform {
       if (url.endsWith('/responses')) {
         api.requests += 1;
         api.body = JSON.stringify(body);
+        const answered = api.model ?? (typeof body.model === 'string' ? body.model : API_MODEL);
         return json(
-          response(API_MODEL, [reasoning, message(api.answer)], {
+          response(answered, [reasoning, message(api.answer)], {
             tools: body.tools as readonly unknown[],
             effort: 'high',
           }),

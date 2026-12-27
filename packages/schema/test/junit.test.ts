@@ -443,3 +443,54 @@ test('each suite’s written counts are given in document order, null where abse
     { tests: null, failures: null, errors: null, skipped: null },
   ]);
 });
+
+test('V1.115 F4b: allowExtraSuiteTests permits testsuite tests above testcase count while still refusing fewer tests, invalid counts, or default mismatch', () => {
+  const xml = bytes(
+    '<testsuites name="pytest tests">' +
+      '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">' +
+      '<testcase classname="a" name="one"/>' +
+      '</testsuite></testsuites>',
+  );
+  assert.throws(() => readJUnit(xml), refusal('invalid_report'));
+  assert.throws(() => readJUnit(xml, { allowExtraSuiteTests: false }), refusal('invalid_report'));
+  const report = readJUnit(xml, { allowExtraSuiteTests: true });
+  assert.equal(report.cases.length, 1);
+  assert.equal(report.suiteCounts[0]?.tests, 5);
+
+  for (const [label, invalid] of [
+    [
+      'tests fewer than testcase count',
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+    [
+      'failures without failing case',
+      '<testsuites><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+    [
+      'errors without errored case',
+      '<testsuites><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+    [
+      'skipped above children even though <= tests',
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+    [
+      'skipped below skipped case',
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5"><testcase classname="a" name="one"><skipped/></testcase></testsuite></testsuites>',
+    ],
+    [
+      'disabled non-zero',
+      '<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="0" disabled="1" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+    [
+      'root tests mismatch even with allowExtraSuiteTests',
+      '<testsuites tests="5"><testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5"><testcase classname="a" name="one"/></testsuite></testsuites>',
+    ],
+  ] as const) {
+    assert.throws(
+      () => readJUnit(bytes(invalid), { allowExtraSuiteTests: true }),
+      refusal('invalid_report'),
+      label,
+    );
+  }
+});

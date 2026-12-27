@@ -1,0 +1,14 @@
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <Results>
+    <UnitTestResult executionId="d537cb94-98ab-4f33-b25a-7ceb44ebd350" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total" outcome="Passed" resultType="DataDrivenTest">
+      <InnerResults>
+        <UnitTestResult executionId="92959c1f-2f1f-443b-a1e3-5882f2044409" parentExecutionId="d537cb94-98ab-4f33-b25a-7ceb44ebd350" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total (2,3,5)" outcome="Passed" dataRowInfo="1" resultType="DataDrivenDataRow" />
+        <UnitTestResult executionId="e5539bec-e40c-48fb-a843-e13a246ae7a9" parentExecutionId="d537cb94-98ab-4f33-b25a-7ceb44ebd350" testId="54ad7ea9-d967-ef9c-0e95-cfab207b9ba2" testName="Total (3,4,7)" outcome="Passed" dataRowInfo="2" resultType="DataDrivenDataRow" />
+      </InnerResults>
+    </UnitTestResult>
+    <UnitTestResult executionId="28cf6e4e-3638-45d9-a517-86eb0be5d322" testId="6f8aa159-bc67-bd0d-bb8b-782f7a583af6" testName="Zero" outcome="Passed" />
+  </Results>
+  <ResultSummary outcome="Completed">
+    <Counters total="3" executed="3" passed="3" failed="0" error="0" timeout="0" aborted="0" inconclusive="0" passedButRunAborted="0" notRunnable="0" notExecuted="0" disconnected="0" warning="0" completed="0" inProgress="0" pending="0" />
+  </ResultSummary>
+</TestRun>

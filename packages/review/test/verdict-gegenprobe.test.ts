@@ -1113,12 +1113,18 @@ test('of several failing checks the earliest in the note decides, for every faul
 // round is then taken by another digest, whichever of the two sorts first in the store.
 test('a verdict stored beside a planted second one in its round is refused in either digest order', async () => {
   const misses = new Map<boolean, Judged>();
-  for (let minor = 1; misses.size < 2 && minor < 64; minor += 1) {
+  // The result digest also depends on the findings. Swap the complete records.
+  const candidate = (minor: number) => {
     const input = verdictInput({ job: { findings: { blocker: 0, major: 0, minor } } });
-    const record = expectedRecordOf(input);
-    const other = otherContent(record, minor + 64);
+    return { input, record: expectedRecordOf(input) };
+  };
+  const first = candidate(1);
+  const second = candidate(2);
+  for (const [{ input, record }, other] of [
+    [first, second.record],
+    [second, first.record],
+  ] as const) {
     const storedFirst = digestOf(record) < digestOf(other);
-    if (misses.has(storedFirst)) continue;
     const label = `the written verdict sorts ${storedFirst ? 'before' : 'after'} the planted one`;
     const planted = [record, other];
     const { miss } = await judgeWrite({
@@ -1261,9 +1267,17 @@ test('the base decides which import edits matter across roles and whether the ru
   const contract = contractHead();
   const role = 'review';
   const legacy = storedVerdict({ role, base: original.base, head: original.candidate });
+  const views =
+    (prior: ReviewView, incoming: ReviewView) =>
+    async ({ base, head }: { base: string; head: string }) => {
+      const review = base === prior.base && head === prior.candidate ? prior : incoming;
+      return { sha256: review.sha256, paths: [], review };
+    };
   for (const [paths, expected] of [
     [['unrelated.ts'], []],
     [[helper], [helper]],
+    [['LIB/helper.ts'], [helper]],
+    [['lib./helper.ts'], [helper]],
     [['LIB/'], [helper, other]],
     ['repository', [helper, other]],
   ] as const) {
@@ -1284,7 +1298,7 @@ test('the base decides which import edits matter across roles and whether the ru
       [helper, other],
     );
     // A withheld directory is a single unit. It must still bind a protected child.
-    if (paths !== 'repository' && (paths[0] === helper || !expected.length)) {
+    if (paths !== 'repository') {
       const hidden = await view(before, ['lib']);
       const next = await view({ ...before, [helper]: 'second' }, ['lib']);
       const key = contentKey(reviewContent(hidden, config, role, contract), legacy.profile.used);
@@ -1297,7 +1311,7 @@ test('the base decides which import edits matter across roles and whether the ru
         { base: next.base, head: next.candidate },
         {
           content: { config, contract, configAt: async () => config },
-          viewOf: async () => ({ sha256: next.sha256, paths: [], review: next }),
+          viewOf: views(hidden, next),
           changes: async () => assert.fail('unexpected pair fallback'),
         },
       );
@@ -1309,7 +1323,7 @@ test('the base decides which import edits matter across roles and whether the ru
         { base: current.base, head: current.candidate },
         {
           content: { config, contract, configAt },
-          viewOf: async () => ({ sha256: current.sha256, paths: [], review: current }),
+          viewOf: views(original, current),
           changes: async () => assert.fail('unexpected legacy comparison'),
         },
       );
@@ -1329,26 +1343,66 @@ test('the base decides which import edits matter across roles and whether the ru
         view: historical,
       });
       assert.ok(old.schemaVersion < 4);
-      const previous = await recordValidity(
-        old,
-        { base: current.base, head: current.candidate },
-        {
-          content: { config, contract, configAt: async () => config },
-          viewOf: async (pair) =>
-            pair.head === original.candidate
-              ? { ...historical, review: original }
-              : { sha256: current.sha256, paths: [], review: current },
-          changes: async () => assert.fail('unexpected pair fallback'),
-        },
-      );
-      assert.equal(previous.status, 'stale');
-      if (previous.status === 'stale') assert.deepEqual(previous.delta.paths, [helper, other]);
+      for (const attestation of [
+        { schemaVersion: 1, team: null },
+        { schemaVersion: 2, team: { account: 'member' } },
+        { schemaVersion: 3, team: { account: 'member' } },
+      ] as const) {
+        const compare = (next: typeof current) =>
+          recordValidity(
+            { ...old, ...attestation },
+            { base: next.base, head: next.candidate },
+            {
+              content: { config, contract, configAt: async () => config },
+              viewOf: async (pair) =>
+                pair.head === original.candidate
+                  ? { ...historical, review: original }
+                  : { sha256: current.sha256, paths: [], review: current },
+              changes: async () => assert.fail('unexpected pair fallback'),
+            },
+          );
+        assert.equal((await compare(original)).status, 'effective');
+        const previous = await compare(current);
+        assert.equal(previous.status, 'stale');
+        if (previous.status === 'stale') assert.deepEqual(previous.delta.paths, [helper, other]);
+      }
       const withQa = gateConfig({
         version: 8,
         required,
         extra: { qa: { required: [{ role: 'qa', paths: ['tests/'] }] } },
       });
       assert.equal((await check(async () => withQa)).status, 'stale');
+      // The author reverted the judged file while the order and required set both moved.
+      const reverted = await buildView({
+        objects,
+        security,
+        base: current.base,
+        candidate: objects.commit({
+          ...before,
+          [helper]: 'second',
+          [other]: 'second',
+          'note.md': 'new',
+        }),
+      });
+      const result = await recordValidity(
+        record,
+        { base: reverted.base, head: reverted.candidate },
+        {
+          content: {
+            config,
+            configAt: async () => withQa,
+            contract: { ...contract, criteria: [] },
+          },
+          viewOf: views(original, reverted),
+          changes: async () => assert.fail('unexpected legacy comparison'),
+        },
+      );
+      assert.equal(result.status, 'stale');
+      assert.deepEqual(
+        result.reasons.map((reason) => reason.code),
+        ['head_changed', 'view_changed', 'base_moved_in_view'],
+      );
+      assert.deepEqual(result.delta.paths, [file]);
       assert.equal(
         (
           await check(async () => {

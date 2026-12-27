@@ -29,7 +29,7 @@ export function setup(t: TestContext, team = false, rounds = 2) {
       ...CONFIG.review,
       rounds,
       shortCheck: false,
-      required: [{ role: 'code-review', paths: [file, other] }],
+      required: [{ role: 'code-review', paths: [file, other, dependency] }],
     },
   };
   const p = onPlatform(t, config);

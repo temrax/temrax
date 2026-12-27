@@ -159,3 +159,37 @@ test(
     assert.ok(!text.includes('PLAN-MARK'));
   },
 );
+
+test(
+  'review status reports missing, unfinished, non_strict_review and unknown QA states',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const qaStatus = async () => {
+      const result = await w.invoke('review', 'status', ...w.common, '--role', 'code-review');
+      assert.equal(result.exit, 0, JSON.stringify(result.line));
+      return result.line.qa;
+    };
+    // Before any QA run: missing.
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'missing' }]);
+
+    // Unfinished QA record (owner_needed): reports record state.
+    w.respond('owner_needed\nNeed decision');
+    assert.notEqual((await w.invoke('qa')).exit, 0);
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'owner_needed' }]);
+
+    // Non-strict QA record when strict confinement is required: non_strict_review.
+    const [existing] = await w.records();
+    await w.store.add({
+      ...existing!,
+      state: 'finished',
+      readProfile: 'non-strict',
+      binding: { ...existing!.binding, assignment: { role: 'qa', round: 2 } },
+    });
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'non_strict_review' }]);
+
+    // Unreadable PR order: unknown.
+    w.order.title = '';
+    assert.deepEqual(await qaStatus(), [{ role: 'qa', status: 'unknown' }]);
+  },
+);

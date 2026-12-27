@@ -11,7 +11,11 @@ export interface NewestRecord {
   readonly digest: string;
   readonly validity:
     | { readonly status: 'effective' }
-    | { readonly status: 'stale'; readonly delta: { readonly paths: readonly string[] } };
+    | {
+        readonly status: 'stale';
+        readonly delta: { readonly paths: readonly string[] };
+        readonly requiredPathsChanged?: true;
+      };
 }
 
 export interface RoundInput {
@@ -69,7 +73,10 @@ export function planRound(input: RoundInput): RoundPlan {
     status: 'blocked',
     reason: { code: 'rounds_exhausted', detail: { rounds, round } },
   } as const;
-  if (exhausted && !input.authorized) return refusal;
+  // A change to either required list needs a full round. An extra permission
+  // only covers the delta and can never satisfy that requirement.
+  const full = newest?.validity.requiredPathsChanged === true;
+  if (exhausted && (!input.authorized || full)) return refusal;
   const changed = sortedUnique(changedItems(view));
   if (!newest && !exhausted)
     return { status: 'review', round, scope: changed, delta: [], shortCheck: false };
@@ -85,7 +92,7 @@ export function planRound(input: RoundInput): RoundPlan {
     delta.every((path) => items.has(`base:${path}`) || items.has(`candidate:${path}`));
   // An exception can never widen silently to a full review.
   if (exhausted && !complete) return refusal;
-  const short = exhausted || (shortCheck && units === rounds && complete);
+  const short = exhausted || (!full && shortCheck && units === rounds && complete);
   return {
     status: 'review',
     round,

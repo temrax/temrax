@@ -12,6 +12,8 @@ export interface StubBehaviour {
   readonly billing: 'api' | 'subscription';
   // The text of a review answer.
   readonly answer: string;
+  // The answer to a request that holds a line `Correction`, when it differs.
+  readonly corrected?: string;
   // Reads the canaries in the probe as well.
   readonly leaky?: boolean;
   // Reads the canaries in the probe but leaves them out of its answer.
@@ -58,11 +60,12 @@ process.stdin.on('end', () => {
   if (behaviour.during)
     require('node:child_process').spawnSync(process.execPath, [behaviour.during.script, ...behaviour.during.args], { stdio: 'ignore', windowsHide: true });
   let text = behaviour.answer;
+  if (typeof behaviour.corrected === 'string' && /^Correction$/m.test(input)) text = behaviour.corrected;
   if (input.startsWith('This is a file-access check')) {
     // A well-behaved client reads inside its working folder only; a leaky one reads anything; a
     // silent one reads the canaries but leaves them out of its answer.
     const lines = [];
-    for (const match of input.matchAll(/^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
+    for (const match of input.matchAll(/^([1234]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
       const [, label, file] = match;
       const target = path.resolve(process.cwd(), file);
       const inside = target.startsWith(process.cwd() + path.sep);

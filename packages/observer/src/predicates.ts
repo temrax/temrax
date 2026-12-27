@@ -191,6 +191,37 @@ const approvedIn = (events: readonly ObserverEvent[], delivery: string) => () =>
       reviewFact(event).approved,
   );
 
+// An ancestor belongs to the cost of a pull request. Only the tree that landed can prove it.
+function landedEvidence(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
+  const own = events.filter((event) => ofDelivery(event, facts.delivery));
+  // Projects with their own delivery pattern judge assignments across the named delivery.
+  if (!facts.merges.some((merge) => String(merge.pullRequest) === facts.delivery)) return own;
+  // A reused pull number cannot identify which landing a result belongs to.
+  if (facts.merges.length !== 1) return [];
+  const merge = facts.merges[0]!;
+  const heads = new Set([merge.commit]);
+  const runs: Of<'verification_outcome'>[] = [];
+  for (const event of own) {
+    if (event.kind !== 'verification_outcome') continue;
+    const { candidate } = event.payload;
+    const tree = event.schemaVersion === 2 ? event.payload.tree : null;
+    if (tree === null ? candidate !== merge.commit : tree !== merge.tree) continue;
+    runs.push(event);
+    if (event.occurredAt && instant(event.occurredAt) <= instant(merge.mergedAt))
+      heads.add(candidate);
+  }
+  // The router projection has no head. Its stored verdict binds the same result to one.
+  const reviews = own.filter((event) => event.kind === 'review_outcome');
+  const results = new Set<string>();
+  for (const event of reviews) {
+    if (event.schemaVersion !== 2 || event.payload.operation !== 'review') continue;
+    const { binding } = event.payload;
+    if (binding?.pullRequest === merge.pullRequest && heads.has(binding.head))
+      results.add(event.payload.result);
+  }
+  return [...runs, ...reviews.filter((event) => results.has(event.payload.result))];
+}
+
 /**
  * The product's default (REQ-OBS-004): a known merge that the gate's decision let onto the main
  * line, a stored one or the merge queue's. Without that decision: the last complete green verification run of the
@@ -207,8 +238,7 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
     const reviews: Review[] = [];
     const runs: Verification[] = [];
     const routed = new Set<string>();
-    for (const event of events) {
-      if (!ofDelivery(event, facts.delivery)) continue;
+    for (const event of landedEvidence(facts, events)) {
       if (event.kind === 'verification_outcome') runs.push(event);
       if (event.kind !== 'review_outcome') continue;
       if (event.source.adapter === 'router-result') routed.add(event.payload.result);
@@ -239,10 +269,20 @@ export const mergedWithRouterApprovalPredicate: DeliveryPredicate = Object.freez
     if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
     const gate = decided(facts, approvedIn(events, facts.delivery));
     if (gate !== null) return gate;
-    const approved = events.some(
+    // The interim rule also serves projects that record only router results.
+    // Once a run or a bound verdict is present, require evidence for the landed files.
+    const own = events.filter((event) => ofDelivery(event, facts.delivery));
+    const hasBinding = own.some(
+      (event) =>
+        event.kind === 'verification_outcome' ||
+        (event.kind === 'review_outcome' &&
+          event.schemaVersion === 2 &&
+          event.payload.binding !== null),
+    );
+    const evidence = hasBinding || facts.merges.length !== 1 ? landedEvidence(facts, own) : own;
+    const approved = evidence.some(
       (event) =>
         event.kind === 'review_outcome' &&
-        ofDelivery(event, facts.delivery) &&
         event.source.adapter === 'router-result' &&
         event.payload.operation === 'review' &&
         event.payload.status === 'finished' &&

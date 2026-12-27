@@ -57,7 +57,7 @@ function parse(
 }
 
 test('the closed table accepts exactly the supported levels', () => {
-  for (const name of ['gemini-4-neon', 'gemini-4-carbon']) {
+  for (const name of ['gemini-4-neon', 'gemini-4-carbon', 'gemini-helium']) {
     for (const level of ['low', 'medium', 'high'])
       assert.equal(slugFor(name, level), name + '-' + level);
     for (const level of ['', 'auto', 'HIGH', 'high-extra'])
@@ -65,6 +65,9 @@ test('the closed table accepts exactly the supported levels', () => {
   }
   assert.equal(slugFor('gemini-4-carbon', 'xhigh'), null);
   assert.equal(slugFor('gemini-4-neon', 'xhigh'), 'gemini-4-neon-xhigh');
+  assert.equal(slugFor('gemini-helium', 'xhigh'), 'gemini-helium-xhigh');
+  // The API knows a level more than the client.
+  assert.equal(slugFor('gemini-helium', 'minimal'), null);
   assert.equal(slugFor('unknown', 'high'), null);
 });
 
