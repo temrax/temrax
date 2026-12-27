@@ -10,3 +10,4 @@ export type {
 } from './helper.ts';
 export { WslAnswerError, wslExecution, wslRequest } from './wsl.ts';
 export type { WslOptions } from './wsl.ts';
+export { withFolderChecks } from './windows/storage-reader.ts';

@@ -13,8 +13,15 @@ import { fileURLToPath } from 'node:url';
 import { checkedHelper, manifestDigest, provisionHelper } from '../artifact.ts';
 import type { ArtifactRecord, HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
-import { checkOwnedFolder, createOwnedFolder, ownFolder, systemRoot } from './folders.ts';
+import {
+  currentUser,
+  checkOwnedFolder,
+  createOwnedFolder,
+  ownFolder,
+  systemRoot,
+} from './folders.ts';
 import { KEEPER_RUNTIME, KEEPER_SCRIPT } from './runtime-pin.ts';
+import { startStorageReader } from './storage-reader.ts';
 
 const PLATFORM_PACKAGE = '@temrax/keeper-win32-x64';
 const EXECUTABLE = 'python.exe';
@@ -131,8 +138,10 @@ export function retiredKeeper(record: ArtifactRecord): boolean {
 
 /** The current keeper version for this user, provisioned in the helper store. */
 export function provision(): HelperArtifact {
-  systemRoot();
-  return provisionHelper(windowsBuilder);
+  const windows = systemRoot();
+  const artifact = provisionHelper(windowsBuilder);
+  startStorageReader(artifact.path, windows, currentUser(windows));
+  return artifact;
 }
 
 /**

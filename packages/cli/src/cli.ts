@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { withFolderChecks } from '@temrax/supervisor/host';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { image } from './commands/image.ts';
@@ -202,7 +203,7 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       return EXIT.passed;
     }
     if (showsWork(argv)) await markCaller(host, argv);
-    return await COMMANDS[name as CommandName](rest, host);
+    return await withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.
