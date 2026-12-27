@@ -10,6 +10,7 @@ import { git, NAME } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup, greenDigests } from './support/delivery.ts';
+import { typedIn } from './support/typed-in.ts';
 import { holding } from './support/test-command.ts';
 
 test('one clean checkout supplies the exact update, without any pasted input', async (t) => {
@@ -148,6 +149,32 @@ test('a project with its own test command goes into the merge queue of main, and
   assert.deepEqual(holding(home, 'PRINTED-MARK'), [output]);
   assert.deepEqual([stopped.stage, stopped.reason], ['execution', 'red_evidence']);
   assert.equal(stopped.hint, cures.redTestOfCommand);
+});
+
+test('a delivery names every refused setting, however many there are, and starts nothing', async (t) => {
+  const { world, service, row, hostFor } = await setup(t);
+  typedIn(t, world.work);
+  const acting = ['proxy', 'receivepack', 'serveroption', 'uploadpack', 'vcs'];
+  // Of three points of the list: what a branch may not say, a name like a path, what a remote may not.
+  const keys = [
+    ...['branch.two.mergeoptions', 'remote.a/b.url'],
+    ...['one', 'two'].flatMap((remote) => acting.map((name) => `remote.${remote}.${name}`)),
+  ];
+  for (const key of keys) git(world.work, ['config', key, 'x']);
+  const message = cures.gitSettings(keys);
+  for (const key of keys) assert.ok(message.includes(JSON.stringify(key)), key);
+  const host = hostFor([row]);
+  const idle = { ...host, execution: () => assert.fail('unexpected execution') };
+  assert.equal(await run(['deliver'], idle), EXIT.refused);
+  assert.deepEqual([world.last().refusal, world.last().message], ['checkout_refused', message]);
+  assert.deepEqual(service.advances(), []);
+  // One less, and the hint names the others. Without them the same checkout is delivered.
+  git(world.work, ['config', '--unset', keys[0]!]);
+  assert.equal(await run(['deliver'], idle), EXIT.refused);
+  assert.equal(world.last().message, cures.gitSettings(keys.slice(1)));
+  for (const key of keys.slice(1)) git(world.work, ['config', '--unset', key]);
+  assert.equal(await run(['deliver'], host), EXIT.passed, JSON.stringify(world.last()));
+  assert.equal(service.advances().length, 1);
 });
 
 test('ambiguous, foreign, draft or stale pulls stop before executing the project', async (t) => {

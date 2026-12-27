@@ -1,9 +1,10 @@
 // A toy project in a temporary Git repository, with invented steps, groups and contract heads.
 import '../../../supervisor/test/support/work-home.ts';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, parse, relative } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { CaseInventory, ContractHeadV1 } from '@temrax/schema/verify';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
@@ -43,6 +44,7 @@ export interface ToyRepository {
 export function toyRepository(
   context: TestContext,
   files: Readonly<Record<string, string>> = toyFiles(),
+  objectFormat: 'sha1' | 'sha256' = 'sha1',
 ): ToyRepository {
   const repository = join(temporaryFolder(context, 'repository'), 'toy');
   mkdirSync(repository);
@@ -69,7 +71,7 @@ export function toyRepository(
     run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', message);
     return run('rev-parse', 'HEAD');
   };
-  run('init', '--quiet', '--object-format=sha1');
+  run('init', '--quiet', `--object-format=${objectFormat}`);
   run('config', 'core.autocrlf', 'false');
   commit(files, 'Toy base');
   return { repository, git: gitExecutable, run, feed, write, commit };
@@ -189,4 +191,16 @@ export function toyLayout(changed: readonly string[]): PathClass[] {
     path,
     class: path.startsWith('toy/src/') ? 'source' : path.startsWith('toy/test/') ? 'test' : null,
   }));
+}
+
+/**
+ * A junction on Windows that names its target by volume and not by drive. Node takes it for a folder.
+ */
+export function volumeJunction(target: string, place: string): void {
+  const system = join(process.env.SystemRoot!, 'System32');
+  const { root } = parse(target);
+  const volume = execFileSync(join(system, 'mountvol.exe'), [root, '/L'], { encoding: 'utf8' });
+  const words = ['/d', '/c', 'mklink', '/J', place, volume.trim() + relative(root, target)];
+  execFileSync(join(system, 'cmd.exe'), words, { stdio: 'pipe' });
+  assert.equal(lstatSync(place).isDirectory(), true, place);
 }

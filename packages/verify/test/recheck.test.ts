@@ -84,6 +84,31 @@ async function greenWorld(context: TestContext) {
 const storeRecord = (store: EvidenceStore, record: GreenRecord) =>
   store.put(Buffer.from(canonicalText(record), 'utf8'));
 
+test('a green record still holds with the key that Git LFS writes, and with no neighbour of it', async (t) => {
+  const { world, input } = await greenWorld(t);
+  const { toy } = world.world;
+  toy.run('config', 'LFS.RepositoryFormatVersion', '0');
+  assert.equal((await recheck(input())).outcome, 'holds');
+  for (const [key, value] of [
+    ['lfs.url', 'https://example.invalid/lfs'],
+    ['filter.lfs.clean', 'example-program'],
+  ] as const) {
+    toy.run('config', key, value);
+    assert.deepEqual(await recheck(input()), {
+      outcome: 'stale',
+      reason: 'unsafe_git_configuration',
+      detail: [key],
+    });
+    toy.run('config', '--unset', key);
+  }
+  assert.equal((await recheck(input())).outcome, 'holds');
+  // And in the configuration of the worktree alone.
+  toy.run('config', '--unset', 'lfs.repositoryformatversion');
+  toy.run('config', 'extensions.worktreeConfig', 'true');
+  toy.run('config', '--worktree', 'lfs.repositoryformatversion', '0');
+  assert.equal((await recheck(input())).outcome, 'holds');
+});
+
 test('the recheck holds without execution: no move, or a move without test impact', async (t) => {
   const { world, green, input, moveBase, started } = await greenWorld(t);
   const still = recheckAdapter();

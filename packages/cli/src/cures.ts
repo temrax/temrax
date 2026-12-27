@@ -100,7 +100,7 @@ export const cures = {
   notOnPath: (tool: string) =>
     `Temrax cannot find a usable "${tool}" on its PATH. If it works in your shell, start Temrax with the same PATH. Otherwise, install it or add its folder to PATH.`,
   notListed:
-    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error.',
+    'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error. Temrax also stops here when a test file changed a .gitignore that is not committed while its tests were listed.',
   noReport:
     'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
@@ -127,7 +127,7 @@ export const cures = {
     `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
-    `This repository has Git settings of its own that can start another program or change what Temrax reads: ${someOf(keys)}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
+    `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
   deliveryStartNotice:

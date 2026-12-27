@@ -173,10 +173,12 @@ test('two first runs keep a new Node project clean and foreign files still block
       original,
     );
   }
-  // Git does not show an empty folder that a build tool left, but it counts.
+  // An empty folder that a build tool left is nothing that a commit could hold. A file in it counts.
   const left = join(w.repository, '.kotlin');
   mkdirSync(join(left, 'sessions'), { recursive: true });
   assert.equal(status(), '');
+  assert.equal(await verify(), EXIT.passed, w.lines.at(-1));
+  writeFileSync(join(left, 'sessions', 'one'), '');
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.deepEqual([w.line().reason, w.line().hint], ['dirty_tree', cures.untracked(['.kotlin/'])]);
   rmSync(left, { recursive: true });
@@ -184,6 +186,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   const six = ['1', '2', '3', '4', '5', '6'].map((name) => join(w.repository, `left-${name}`));
   for (const file of six) if (file !== six[2]) writeFileSync(file, '');
   mkdirSync(six[2]!);
+  writeFileSync(join(six[2]!, 'file'), '');
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.match(
     w.line().hint,
