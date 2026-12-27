@@ -44,7 +44,8 @@ test('delivery retries use the original result only for the matching contract', 
     row.base = base;
     await assert.rejects(deliverProject(host, target), {
       code: 'pull_changed',
-      message: /^The main branch moved\. .*fetch origin.*merge origin\/main.*push.*deliver again/u,
+      message:
+        /^The default branch main moved during verification\. .*fetch origin.*merge origin\/main.*push.*"temrax deliver" again/u,
     });
     assert.equal(service.advances().length, 0);
     assert.equal(starts(), 'SS');

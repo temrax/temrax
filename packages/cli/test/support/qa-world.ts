@@ -4,7 +4,13 @@ import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { reviewOnly } from './review.ts';
@@ -33,6 +39,7 @@ export async function setup(
   amount?: number,
   /** Secret patterns of the project's own, as its configuration names them. */
   secretPatterns?: readonly string[],
+  defaultBranch = 'main',
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -107,19 +114,24 @@ export async function setup(
     draft: true,
     head: w.head,
     base: w.base,
-    ref: 'main',
+    ref: defaultBranch,
   };
   const order = { title, body: 'BODY-MARK' };
   const service = platform({
     read: () =>
       ok(
         pullAnswer(
-          { headRefOid: row.head, baseRef: { target: { oid: row.base } } },
-          { mergeQueue: null },
+          {
+            headRefOid: row.head,
+            baseRefName: row.ref,
+            baseRef: { target: { oid: row.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: defaultBranch } },
         ),
       ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base)),
   });
   let platformCalls = 0;
   const host: typeof w.host = {

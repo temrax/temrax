@@ -756,13 +756,13 @@ test('Group G (G2-1, G3-1): doctor host check and ssh-with-port, alias, local-pa
     c.local('remote', 'set-url', 'origin', remote);
     const res = await c.review(null, 'status');
     assert.deepEqual([res.exit, res.line.refusal], [EXIT.refused, 'checkout_refused'], remote);
-    assert.match(res.line.message, /^Use the root of a trusted GitHub checkout/u, remote);
+    assert.match(res.line.message, /not a GitHub repository.*temrax verify run/u, remote);
     assert.ok(!res.line.message.includes(c.world.home));
   }
   c.local('remote', 'add', 'upstream', `https://github.com/${NAME}.git`);
   const multi = await c.review(null, 'status');
   assert.equal(multi.line.refusal, 'checkout_refused');
-  assert.match(multi.line.message, /^Use the root of a trusted GitHub checkout/u);
+  assert.match(multi.line.message, /not a GitHub repository.*temrax verify run/u);
 
   // G2-1 (b) & (c): outside any repo and on github.com both proceed to GitHub (not host_unsupported).
   let ghChecks = 0;
