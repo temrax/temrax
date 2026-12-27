@@ -1,9 +1,13 @@
-// Verification needs a regular interpreter outside the checkout, even for a virtual environment.
+// Use the same environment checks as verification before suggesting an alternative.
 import { lstatSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { programOnPath } from './commands/profile.ts';
 import type { Host } from './host.ts';
+import { parseOptions } from './options.ts';
+import { CliRefusal } from './outcome.ts';
+import { checkedPythonEnvironment, resolveOptionalPythonEnvironment } from './python-env.ts';
+import { gitExecutable } from './settings.ts';
 import { stepEnvironment } from './verify-plan.ts';
 
 const PYTHON_TOOLS = new Set(['python', 'python3']);
@@ -50,27 +54,20 @@ export function pythonInProjectVenvNote(
     insideCheckout(realRoot, realOrResolved(target), host.platform);
 
   const { TEMRAX_PYTHON, VIRTUAL_ENV } = host.environment;
-  if (TEMRAX_PYTHON !== undefined) {
-    if (
-      !isAbsolute(TEMRAX_PYTHON) ||
-      inside(TEMRAX_PYTHON) !== null ||
-      inspect(TEMRAX_PYTHON)?.isSymbolicLink()
-    )
-      return 'Set TEMRAX_PYTHON to the absolute path of a regular Python executable outside this checkout.';
-    return null;
+  if (TEMRAX_PYTHON) {
+    try {
+      checkedPythonEnvironment(root, TEMRAX_PYTHON, host.platform);
+      return null;
+    } catch (error) {
+      if (!(error instanceof CliRefusal)) throw error;
+      return 'Set TEMRAX_PYTHON to the absolute path of a regular Python executable or a virtual environment interpreter outside this checkout.';
+    }
   }
   let inProject: string | null = null;
 
   if (VIRTUAL_ENV) {
     inProject = inside(VIRTUAL_ENV);
-    if (inProject === null) {
-      const python = join(
-        VIRTUAL_ENV,
-        host.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python',
-      );
-      if (!inspect(python)?.isSymbolicLink()) return null;
-      return 'Activate an external environment made with venv --copies because verification cannot use the current interpreter link.';
-    }
+    if (inProject === null) return null;
   } else {
     const folders = new Set<string>(['.']);
     for (const command of commands) {
@@ -92,6 +89,34 @@ export function pythonInProjectVenvNote(
   }
 
   if (inProject === null) return null;
+  let note: string;
+  try {
+    const git = gitExecutable(host, parseOptions([], {}));
+    const candidate = { repository: root, git };
+    if (stack === 'python') {
+      resolveOptionalPythonEnvironment(candidate, host.environment, host.platform);
+    } else {
+      for (const { tool, cwd } of commands) {
+        if (tool !== 'python' && tool !== 'python3') continue;
+        resolveOptionalPythonEnvironment(candidate, host.environment, host.platform, {
+          allowConda: true,
+          cwd: cwd ?? '.',
+          toolName: tool,
+        });
+      }
+    }
+    return null;
+  } catch (error) {
+    if (error instanceof CliRefusal && error.code === 'python_env_ambiguous')
+      return 'More than one Python environment was found. Activate the one to use before verification.';
+    // A folder may become unreadable during setup. This note must not stop init.
+    if (
+      error instanceof CliRefusal &&
+      (error.code === 'python_env_unignored' || error.code === 'python_env_tracked')
+    )
+      note = error.message;
+    else note = `Check the Python environment in ${inProject}/ before verification.`;
+  }
   let instruction = 'Use';
   if (host.platform === 'win32') {
     const environment = stepEnvironment(host.platform, host.environment);
@@ -99,8 +124,8 @@ export function pythonInProjectVenvNote(
     if (environment && path === undefined) instruction = 'Once python is on PATH, use';
     else if (!programOnPath(host.platform, path, 'python', root)) {
       if (programOnPath(host.platform, path, 'py.exe', root))
-        return `Create a Python environment outside this checkout with "py -m venv --copies ..\\venv" because verification cannot use ${inProject}/.`;
-      return `Activate a Python environment outside this checkout because verification cannot use ${inProject}/.`;
+        return `${note} To use an external environment, run "py -m venv ..\\venv".`;
+      return `${note} You can also activate a Python environment outside this checkout.`;
     }
   }
   const [python, destination, activate] =
@@ -108,8 +133,7 @@ export function pythonInProjectVenvNote(
       ? ['python', '..\\venv', '..\\venv\\Scripts\\activate']
       : ['python3', '../venv', 'source ../venv/bin/activate'];
   return (
-    `Python verification does not run a virtual environment inside this checkout (${inProject}/). ` +
-    `${instruction} "${python} -m venv --copies ${destination}" in place of the first command in the usual pair ` +
-    `"${python} -m venv ${destination}" and "${activate}" to avoid interpreter links, then install the project dependencies and pytest.`
+    `${note} ${instruction} "${python} -m venv ${destination}" and "${activate}" ` +
+    'for an external environment, then install the project dependencies and pytest.'
   );
 }

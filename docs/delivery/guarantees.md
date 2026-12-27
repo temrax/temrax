@@ -102,7 +102,7 @@ defines the required evidence. The [qualification gaps](gaps.md#qualification) r
 | Windows x64 | [Job Object](windows-job-containment.md), kill on last handle close | Windows 11 and Server 2025 process evidence and a packaged [install check](releasing.md#windows-install-proof). Two [installation runs](#installation-runs) passed with Smart App Control on. Local application control policy matters. |
 | Linux x64 and arm64 | [Subreaper](posix-job-containment.md), static packaged keeper | x64 process evidence in CI. Native arm64 and container qualification remain open. Helper loss leaves the end unconfirmed. |
 | WSL2 x64 | Linux mechanism with Windows interop disabled | Recorded supervision, a [launcher probe](router-evidence.md) and two [installation runs](#installation-runs). This cannot qualify native Linux. |
-| macOS | One launchd job per coalition in a logged-in desktop | [Hosted proof](macos-process-proof.md) on macOS 26, a [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024) on macOS 26 and 15 and a [hosted delivery](#installation-runs) on macOS 26 and 27, all with administrator accounts and system integrity protection off. The product run counts as the macOS 15 measurement. Version 1 supports macOS on this hosted evidence. The run on a private Mac with a standard account and system integrity protection on is still open. Apple Silicon is the target and Intel is best effort. Neither is qualified. |
+| macOS | One launchd job per coalition in a logged-in desktop | [Hosted proof](macos-process-proof.md) on macOS 26, a [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024) on macOS 26 and 15 and a [hosted delivery](#installation-runs) on macOS 26 and 27, all with administrator accounts and system integrity protection off. The product run counts as the macOS 15 measurement. Version 1 supports macOS on this hosted evidence. The [Mac desktop trial](gaps.md#qualification) used a standard account with system integrity protection on. Apple Silicon is the target and Intel is best effort. Neither is qualified. |
 
 ## Installation runs
 
@@ -145,8 +145,7 @@ around a Temrax refusal. Their medians are 6 min 48 s to the first green merge,
   change, the pull request was opened from another computer and `npx --yes`
   skipped npm's question. Setup and delivery worked, and no target was measured.
   The merge times run from `init` and include the wait for the pull request. The
-  run on a private Mac with a standard account and system integrity protection on
-  is still open.
+  [Mac desktop trial](gaps.md#qualification) also covered an upgrade from 1.0.0.
 - Earlier releases failed these runs on Vitest 5 listings, reports inside the
   checkout, a shared temporary folder on Windows, Git's line ending conversion on
   Windows and a missing `--version`. The [release notes](../../CHANGELOG.md)
