@@ -1,6 +1,8 @@
 // What a user does next when Temrax stops: one sentence for each stop a new project meets first.
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
+import type { EffectiveConfig } from '@temrax/core/config';
+import { deriveRequired } from '@temrax/gate';
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
@@ -137,6 +139,20 @@ export const cures = {
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
   redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message in the files under "reports" if available. ${AGAIN}`,
+  otherHost: (host: string) =>
+    `Temrax works with repositories on github.com. This one is on ${host}.`,
+  planHolds:
+    'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
+  planMissing: (role: string) =>
+    `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
+  planAndReviewMissing: (role: string) =>
+    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa, then temrax review run, then temrax deliver again. What is current costs nothing.`,
+  planBlocked: (role: string) =>
+    `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then temrax deliver again.`,
+  reviewMissing: (role: string) =>
+    `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
+  changesRequested: (role: string) =>
+    `The review of the role "${role}" asks for changes. Correct the findings, commit, push and run temrax review run, then temrax deliver again.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:
@@ -218,6 +234,71 @@ function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
       exit === 127 ||
       (exit !== 0 && problems.some((problem) => MISSING_COMMAND_TOOL.test(problem))),
   );
+}
+
+/** Path-matched QA planner and reviewer roles for a delivery's changed files. */
+export function deliveryDuties(
+  config: EffectiveConfig,
+  changed: readonly string[],
+): { readonly planners: readonly string[]; readonly reviewers: readonly string[] } {
+  const { assignments } = deriveRequired({ contract: null, changed, config });
+  return {
+    planners: assignments.filter((entry) => entry.qa !== undefined).map(({ role }) => role),
+    reviewers: assignments.filter((entry) => entry.qa !== 'only').map(({ role }) => role),
+  };
+}
+
+/**
+ * The line to type when the gate waits for a review or a QA plan, or `null`. The QA plan comes first,
+ * because the reviewer reads it. Then come changes that a review asks for, which end its round for
+ * every role. An outdated one of these waits for a new review instead: the work goes on already. The
+ * decision does not say which roles plan and which review, so `duties` names them.
+ */
+export function gateCure(
+  decision: {
+    readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
+    readonly required: {
+      readonly assignments: readonly {
+        readonly role: string;
+        readonly paths?: boolean;
+        readonly tags?: readonly string[];
+        readonly qa?: 'only' | 'also';
+      }[];
+    };
+  },
+  duties: { readonly planners: readonly string[]; readonly reviewers: readonly string[] },
+): string | null {
+  const { reasons, required } = decision;
+  const has = (role: string, ...codes: string[]) =>
+    reasons.some((reason) => reason.role === role && codes.includes(reason.code));
+  const isOpen = (role: string) => has(role, 'assignment_missing', 'record_stale');
+  const open = required.assignments.filter(({ role }) => isOpen(role));
+  const isPlanner = (entry: { readonly role: string; readonly qa?: 'only' | 'also' }) =>
+    entry.qa !== undefined || duties.planners.includes(entry.role);
+  const isReviewer = (entry: {
+    readonly role: string;
+    readonly tags?: readonly string[];
+    readonly qa?: 'only' | 'also';
+  }) =>
+    entry.qa === 'only'
+      ? false
+      : entry.qa === 'also' ||
+        (entry.tags?.length ?? 0) > 0 ||
+        duties.reviewers.includes(entry.role);
+  const plan = open.find(isPlanner);
+  // Respect per-assignment `qa` (`only` vs `also`) or path-matched `duties` so unchanged paths are not advised.
+  if (plan)
+    return isReviewer(plan) ? cures.planAndReviewMissing(plan.role) : cures.planMissing(plan.role);
+  const halted = required.assignments.find(
+    (entry) => isPlanner(entry) && has(entry.role, 'result_blocked', 'result_owner_needed'),
+  );
+  if (halted) return cures.planBlocked(halted.role);
+  const red = required.assignments.find(
+    ({ role }) => has(role, 'changes_requested') && !isOpen(role),
+  );
+  if (red) return cures.changesRequested(red.role);
+  const review = open[0];
+  return review === undefined ? null : cures.reviewMissing(review.role);
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */

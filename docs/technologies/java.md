@@ -22,6 +22,10 @@ Kotlin compiler inside the build, put Kotlin's project folder below `build/` and
 build cache extension. Keep them: a process that outlives the build blocks the run, and a cached
 result is no test run.
 
+If you run the command yourself in PowerShell, put quotes around every argument with a `-D` or
+`-P` and an equals sign, such as `"-Dmaven.build.cache.enabled=false"`. PowerShell otherwise splits it
+at the first dot.
+
 Projects that need a choice:
 
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command

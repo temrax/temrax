@@ -220,7 +220,7 @@ test('the subscription goes straight to the selected read-only client at every s
     ...{ operation: 'review', model: carbon, effort: 'xhigh', prompt: 'Review.', credential: null },
     release: releaseFor(WORKDIR),
   });
-  assert.equal(refused.detail, 'unsupported_profile');
+  assert.equal(refused.detail, 'unsupported_model');
 });
 
 // Independent transition table. No production decision, retry or price function supplies the expectations.

@@ -447,3 +447,33 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
 });
+test('project names another Git host without echoing credentials or paths', async (t) => {
+  const { world } = await setup(t);
+  const cred = ['secret-user', 'secret-pass'].join(':');
+  git(world.work, [
+    'remote',
+    'set-url',
+    'origin',
+    `https://${cred}@gitlab.example.com/org/repo.git`,
+  ]);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.equal(
+      msg,
+      'Temrax works with repositories on github.com. This one is on gitlab.example.com.',
+    );
+    assert.doesNotMatch(msg, /secret-user|secret-pass|\/org\/repo/u);
+    assert.equal(msg.includes(world.work), false);
+    return true;
+  });
+
+  git(world.work, ['remote', 'set-url', 'origin', 'git@acme-host:org/repo.git']);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.doesNotMatch(msg, /acme-host|org\/repo/u);
+    assert.equal(msg.includes(world.work), false);
+    return true;
+  });
+});

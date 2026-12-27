@@ -353,3 +353,32 @@ test('a platform that gives no answer blocks the check as platform_unavailable',
     ['blocked', 'platform_unavailable', { path: 'blocked' }],
   );
 });
+
+test('doctor asks github.com nothing about a project that is on another server', async () => {
+  const other = { host: 'git.example.invalid', path: 'Temrax/temrax' };
+  for (const configurations of [[single], [team]]) {
+    const { host, asked } = hostWith(new Map());
+    const [check, ...rest] = await platformChecks(host, github, configurations, other);
+    assert.deepEqual(
+      [check, ...rest],
+      [
+        {
+          id: VCS_SETTINGS_CHECK,
+          status: 'blocked',
+          reason: 'host_unsupported',
+          detail: {
+            message:
+              'Temrax works with repositories on github.com. This one is on git.example.invalid.',
+          },
+        },
+      ],
+    );
+    assert.deepEqual(asked, []);
+  }
+  // The named project is another one than the folder doctor is started in.
+  const { host, asked } = hostWith(new Map(), false);
+  const elsewhere = { ...other, path: 'example-org/another' };
+  const [check] = await platformChecks(host, github, [single], elsewhere);
+  assert.equal(check!.reason, 'gh_sign_in_required');
+  assert.deepEqual(asked, [GH]);
+});

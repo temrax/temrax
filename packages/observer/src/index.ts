@@ -68,6 +68,8 @@ export {
 } from './decision-commits.ts';
 export { readCollectionState, type CollectionState } from './collection-state.ts';
 export {
+  branchHistory,
+  type BranchHistory,
   changedFiles,
   checkedOutCommit,
   blobsAt,
@@ -78,6 +80,7 @@ export {
   knownCommits,
   originDefault,
   pullHeads,
+  otherOrigin,
   recordAdditions,
   recordBlob,
   recordBlobs,
