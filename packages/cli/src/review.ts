@@ -1124,7 +1124,7 @@ async function checkSelection(
   if (!declaration) {
     if (
       target.operation === 'review' &&
-      !reviewSettings(config).required.some((entry) => entry.role === target.role)
+      !reviewSettings(config).familyPolicy.some((entry) => entry.role === target.role)
     )
       throw new CliRefusal('role_without_policy', 'review assignment refused');
     // Without a declaration a new round can check only the lists of the role.
@@ -1171,7 +1171,7 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
     known !== null &&
     plan?.status === 'review' &&
     target.operation === 'review' &&
-    !reviewSettings(config).required.some((entry) => entry.role === target.role);
+    !reviewSettings(config).familyPolicy.some((entry) => entry.role === target.role);
   if (roleMissing) {
     const { role, operation, number: pullRequest } = target;
     const fields = {
@@ -1785,7 +1785,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (
     here !== null &&
     target.operation === 'review' &&
-    !reviewSettings(config).required.some((entry) => entry.role === target.role)
+    !reviewSettings(config).familyPolicy.some((entry) => entry.role === target.role)
   )
     return out(EXIT.refused, {
       status: 'blocked',
