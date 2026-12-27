@@ -738,10 +738,12 @@ function* markedEntries(folder: string, marked: (session: string | null) => bool
   }
 }
 
+type ClientHost = Pick<Host, 'home' | 'platform'>;
+
 // Claude Code names a project folder after the folder the session started in, every character
 // other than an ASCII letter or digit replaced by a dash. The name is lossy, so it only selects
 // candidate folders; each transcript's own recorded folder decides.
-const claudeFolderName = (host: Host, folder: string) => {
+const claudeFolderName = (host: ClientHost, folder: string) => {
   const name = folder.replace(/[^A-Za-z0-9]/gu, '-');
   return folds(host.platform) ? name.toLowerCase() : name;
 };
@@ -996,7 +998,7 @@ function transcriptFolder(record: TelemetryFile): string | null {
 }
 
 /** The folders of the marked Antigravity conversations. The others are only listed by name. */
-function markedConversations(host: Host, marked: ReadonlySet<string>): string[] {
+function markedConversations(host: ClientHost, marked: ReadonlySet<string>): string[] {
   if (marked.size === 0) return [];
   return ['antigravity', 'antigravity-cli'].flatMap((client) => {
     const brain = join(host.home, '.gemini', client, 'brain');
@@ -1012,9 +1014,12 @@ function markedConversations(host: Host, marked: ReadonlySet<string>): string[] 
   });
 }
 
-function readClients(
-  host: Host,
-  request: ObserveRequest,
+export function readClients(
+  host: ClientHost,
+  request: Pick<
+    ObserveRequest,
+    'antigravityConversations' | 'projectFolders' | 'claudeProjects' | 'codexFolders'
+  >,
   worktrees: readonly string[],
   marked: ReadonlySet<string>,
   collected: Collected,
@@ -1077,28 +1082,24 @@ function readClients(
     byFolder.set(key, worktree);
     claudeNames.add(claudeFolderName(host, worktree));
   }
-  // A record is read when the folder it records is a current worktree of this repository (placed
-  // there), or lies below a project folder the host names (read without a place: its worktree may be
-  // gone, and the store keeps the record before the client deletes it).
+  // A host-named project folder can also cover a worktree that is gone. Read it without a place.
   const projects = request.projectFolders.flatMap((folder) => {
     const key = folderKey(host.platform, folder);
     if (key === null) return [];
     claudeNames.add(claudeFolderName(host, folder));
     return [key];
   });
+  // A nested worktree owns its sessions, even when its parent is listed first.
+  const roots = [...byFolder.keys()].sort((a, b) => b.length - a.length);
   const separator = host.platform === 'win32' ? '\\' : '/';
   const place = (folder: string | null): string | null | undefined => {
     const key = folder === null ? null : folderKey(host.platform, folder);
     if (key === null) return undefined;
-    const worktree = byFolder.get(key);
-    if (worktree !== undefined) return worktree;
-    return projects.some(
-      (project) =>
-        key === project ||
-        key.startsWith(project.endsWith(separator) ? project : `${project}${separator}`),
-    )
-      ? null
-      : undefined;
+    const contains = (root: string) =>
+      key === root || key.startsWith(root.endsWith(separator) ? root : `${root}${separator}`);
+    const root = roots.find(contains);
+    if (root !== undefined) return byFolder.get(root);
+    return projects.some(contains) ? null : undefined;
   };
   // A session that began elsewhere is read, without a place, when its marks name this project.
   const isMarked = (session: string | null) => session !== null && marked.has(session);
@@ -1749,8 +1750,27 @@ export interface JournalView {
   readonly headless: ReadonlySet<number>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
-  /** Set where this call left out sessions that ended before the project got Temrax. */
+  /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
+  readonly leftOut?: boolean;
+}
+
+async function projectSetup(project: Project, options: ParsedOptions, marks: readonly number[]) {
+  if (options.value('--config-dir') !== undefined) return;
+  const { request, merges, decisions, heads, observedAt } = project;
+  const landings = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
+  const setup = await readSetupDay(request.repository, {
+    line: merges.line,
+    marks,
+    heads: [
+      ...decisions.map(({ pullRequest, head }) => ({ pullRequest, head })),
+      ...heads.flatMap(({ pullRequest, head, landing = landings.get(pullRequest) }) =>
+        landing === undefined ? [] : [{ pullRequest, head, landing }],
+      ),
+    ],
+    now: Date.parse(observedAt),
+  });
+  return setup ?? undefined;
 }
 
 function unfetchedOf({ decisions, merges, request }: Project): number {
@@ -1792,12 +1812,13 @@ function viewOf(
   run: RunFacts | null,
   runs: StoredRuns | null,
   readEntry: EntryReader,
+  setup?: SetupDay,
   /** The refused changes. Only a collection knows them, since the journal does not hold them. */
   refused: { readonly changes: readonly Refused[]; readonly lines: readonly string[] } = {
     changes: [],
     lines: [],
   },
-  setup?: SetupDay,
+  leftOut = false,
 ): JournalView {
   const { request, deliveries, predicate, observedAt } = project;
   const measurements = new Map<string, UsageMeasurement>();
@@ -1854,6 +1875,7 @@ function viewOf(
     headless: headlessOf(project),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
     setup,
+    leftOut,
   };
 }
 
@@ -2029,7 +2051,8 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           const destination = openDestination(layout, settings.destination);
           const readEntry = entryReader(new Map());
           const { selected } = await readStored(destination, request.stream, account, readEntry);
-          return viewOf(project, selected, [], null, null, readEntry);
+          const setup = await projectSetup(project, options, []);
+          return viewOf(project, selected, [], null, null, readEntry, setup);
         },
         state: () => readCollectionState(request.root, settings, request.stream),
       };
@@ -2101,23 +2124,12 @@ async function collectProject(
     return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
   });
   const marked = new Set(marks.filter((mark) => !mark.elsewhere).map(({ session }) => session));
-  const landings = new Map(merges.merges.map(({ pullRequest, commit }) => [pullRequest, commit]));
-  const setup =
-    options.value('--config-dir') !== undefined
-      ? null
-      : await readSetupDay(request.repository, {
-          line: merges.line,
-          marks: marks.filter((mark) => !mark.elsewhere).map(({ at }) => Date.parse(at)),
-          heads: [
-            ...project.decisions.map(({ pullRequest, head }) => ({ pullRequest, head })),
-            ...project.heads.flatMap(
-              ({ pullRequest, head, landing = landings.get(pullRequest) }) =>
-                landing === undefined ? [] : [{ pullRequest, head, landing }],
-            ),
-          ],
-          now: Date.parse(observedAt),
-        });
-  const since = setup === null ? -Infinity : Date.parse(setup.since);
+  const setup = await projectSetup(
+    project,
+    options,
+    marks.filter((mark) => !mark.elsewhere).map(({ at }) => Date.parse(at)),
+  );
+  const since = setup === undefined ? -Infinity : Date.parse(setup.since);
   const account = team ? await observerAccount(host, options, request.repository) : undefined;
   const local = { ...settings, privateAccount: account ?? undefined };
   const layout = {
@@ -2131,6 +2143,8 @@ async function collectProject(
     account === null ? null : destination,
     seen,
     [
+      // Earlier readings left marked sessions in worktree subfolders unplaced.
+      'worktree-subfolders',
       request.repository,
       request.project,
       request.projectFolders,
@@ -2428,8 +2442,9 @@ async function collectProject(
     run,
     witnesses.runs,
     readEntry,
+    setup,
     { changes: refusals, lines: collection.refusedLines ?? [] },
-    (collected.leftOut ? setup : null) ?? undefined,
+    collected.leftOut,
   );
   const { report: current, analysis, measurements } = view;
   const report =

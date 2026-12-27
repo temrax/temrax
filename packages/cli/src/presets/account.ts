@@ -3,10 +3,12 @@
 // checks for Playwright/k6/Robot) so nothing vanishes silently without a command, a `notRun` line,
 // or a `withoutTests` entry. Keeps ordinary single-technology repositories quiet.
 import { posix } from 'node:path';
+import { commandWords } from '../commands/command-line.ts';
 import {
   findExcludedPhpUnitGroups,
   findNestedTestFolderPackages,
   findXcodeGenSuites,
+  isNodeTestFile,
   isWithin,
   jsCommandCoversFile,
   markerFolders,
@@ -25,6 +27,7 @@ import {
   type PhpUnitConfigInfo,
   type RefusedPreset,
 } from './account-coverage.ts';
+import { isDefaultPythonFile, pytestPathFilter } from './python.ts';
 import type { PresetCommand } from './types.ts';
 
 export type { AccountNotRun, ObservedPreset, RefusedPreset };
@@ -267,10 +270,13 @@ const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
  */
 function explicitTestTechnology(path: string): string | null {
   const base = posix.basename(path);
+  if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base))
+    return 'JavaScript';
   if (HELPER_BASENAME.test(base)) return null;
-  if (/^(?:test_.*|.*_test)\.py$/u.test(base)) return 'Python';
+  if (isDefaultPythonFile(base)) return 'Python';
   if (/_test\.go$/u.test(base)) return 'Go';
-  if (JS_TEST_NAME.test(base)) return 'JavaScript';
+  if (JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base)))
+    return 'JavaScript';
   if (
     /(?:(?:Test|Tests|IT)\.(?:java|kt|kts|groovy)|Spec\.(?:kt|groovy))$/u.test(base) ||
     (/^Test[A-Z0-9_].*\.java$/u.test(base) &&
@@ -453,9 +459,11 @@ function globMatchesFolder(folder: string, patterns: readonly string[]): boolean
     const regex = new RegExp(
       `^${clean
         .replace(/[\\^$+()[\]{}|.]/gu, '\\$&')
+        .replace(/\*\*\//gu, '\x01')
         .replace(/\*\*/gu, '\0')
         .replace(/\*/gu, '[^/]*')
         .replace(/\?/gu, '[^/]')
+        .replaceAll('\x01', '(?:.*/)?')
         .replaceAll('\0', '.*')}$`,
       'u',
     );
@@ -472,7 +480,11 @@ function readTomlSection(text: string, header: string): readonly string[] | null
   return lines.slice(start + 1, end < 0 ? undefined : end);
 }
 
-function readTomlStringList(section: readonly string[], key: string): readonly string[] | null {
+function readTomlStringList(
+  section: readonly string[],
+  key: string,
+  scalar: (value: string) => readonly string[] | null = (value) => [value],
+): readonly string[] | null {
   let collecting = false;
   let buf = '';
   for (const line of section) {
@@ -480,8 +492,8 @@ function readTomlStringList(section: readonly string[], key: string): readonly s
       const m = /^([a-zA-Z0-9_.-]+)\s*=\s*(.*)$/u.exec(line);
       if (m?.[1] !== key) continue;
       const rhs = m[2]!.trim();
-      const single = /^(["'])([^"']+)\1$/u.exec(rhs);
-      if (single) return [single[2]!];
+      const single = /^(["'])(.+)\1$/u.exec(rhs);
+      if (single) return scalar(single[2]!);
       if (!rhs.startsWith('[')) return null;
       collecting = true;
       buf = rhs;
@@ -496,77 +508,6 @@ function readTomlStringList(section: readonly string[], key: string): readonly s
       for (const match of inner.matchAll(/(["'])([^"']+)\1/gu)) items.push(match[2]!);
       return items;
     }
-  }
-  return null;
-}
-
-function readIniSectionOption(
-  text: string,
-  headers: readonly string[],
-  key: string,
-): string | null {
-  const lines = text.split(/\r?\n/u);
-  let inSection = false;
-  let collecting = false;
-  let value = '';
-  for (const raw of lines) {
-    const trimmed = raw.trim();
-    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-      if (collecting) return value;
-      inSection = headers.includes(trimmed);
-      continue;
-    }
-    if (!inSection) continue;
-    if (collecting) {
-      if (
-        /^[ \t]+/u.test(raw) &&
-        trimmed.length > 0 &&
-        !trimmed.startsWith('#') &&
-        !trimmed.startsWith(';')
-      ) {
-        value += ' ' + trimmed;
-        continue;
-      }
-      return value;
-    }
-    const m = /^([a-zA-Z0-9_.-]+)\s*=\s*(.*)$/u.exec(trimmed);
-    if (m?.[1] === key) {
-      collecting = true;
-      value = m[2]!.trim();
-    }
-  }
-  return collecting ? value : null;
-}
-
-function readPythonTestpaths(
-  cwd: string,
-  read: (path: string) => string | null,
-): readonly string[] | null {
-  const joinCwd = (entry: string) => {
-    const clean = entry.replace(/^\.\/|\/+$/gu, '');
-    if (!clean || clean === '.') return cwd;
-    return cwd === '.' ? clean : posix.join(cwd, clean);
-  };
-  const pyproject = read(cwd === '.' ? 'pyproject.toml' : `${cwd}/pyproject.toml`);
-  if (pyproject !== null) {
-    const section = readTomlSection(pyproject, '[tool.pytest.ini_options]');
-    const list = section ? readTomlStringList(section, 'testpaths') : null;
-    if (list && list.length > 0) return list.map(joinCwd);
-  }
-  for (const [file, headers] of [
-    ['pytest.ini', ['[pytest]']],
-    ['tox.ini', ['[pytest]']],
-    ['setup.cfg', ['[tool:pytest]', '[pytest]']],
-  ] as const) {
-    const text = read(cwd === '.' ? file : `${cwd}/${file}`);
-    if (text === null) continue;
-    const raw = readIniSectionOption(text, headers, 'testpaths');
-    if (raw === null) continue;
-    const items = raw
-      .split(/[\s,]+/u)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (items.length > 0) return items.map(joinCwd);
   }
   return null;
 }
@@ -594,7 +535,7 @@ function rustWorkspaceIncludes(relOwner: string, ws: RustWorkspaceInfo): boolean
 }
 
 interface CoverageContext extends AccountCoverageContext {
-  readonly pythonTestpaths: (cwd: string) => readonly string[] | null;
+  readonly pythonCovers: (cwd: string, file: string) => boolean;
   readonly rustWorkspace: (cwd: string) => RustWorkspaceInfo | null;
 }
 
@@ -640,8 +581,7 @@ function isFileCovered(
       if (technology === 'Java or Kotlin') {
         if (javaCommandCoversFolder(command, folder, ctx.pomDirs)) return true;
       } else if (technology === 'Python') {
-        const testpaths = ctx.pythonTestpaths(cwd);
-        if (testpaths === null || testpaths.some((tp) => isWithin(folder, tp))) return true;
+        if (ctx.pythonCovers(cwd, filePath)) return true;
       } else if (technology === 'Rust') {
         const owner = nearestMarkerFolder(folder, ctx.cargoDirs);
         if (owner === null || owner === cwd) return true;
@@ -1118,7 +1058,7 @@ export function accountForRepositoryTests({
   //     `features`) and unmistakable test files anywhere outside ignored places ---
   const pathSet = new Set(paths);
   const pkgJsonDirs = markerFolders(paths, 'package.json');
-  const pythonTestpathsCache = new Map<string, readonly string[] | null>();
+  const pythonFilters = new Map<string, (file: string) => boolean>();
   const rustWorkspaceCache = new Map<string, RustWorkspaceInfo | null>();
   const jsWorkspaceCache = new Map<string, JsWorkspaceInfo>();
   const phpUnitCache = new Map<string, PhpUnitConfigInfo | null>();
@@ -1143,11 +1083,11 @@ export function accountForRepositoryTests({
       }
       return phpUnitCache.get(configPath) ?? null;
     },
-    pythonTestpaths: (cwd) => {
-      if (!pythonTestpathsCache.has(cwd)) {
-        pythonTestpathsCache.set(cwd, readPythonTestpaths(cwd, read));
+    pythonCovers: (cwd, file) => {
+      if (!pythonFilters.has(cwd)) {
+        pythonFilters.set(cwd, pytestPathFilter(pathSet, read, cwd));
       }
-      return pythonTestpathsCache.get(cwd) ?? null;
+      return pythonFilters.get(cwd)!(file);
     },
     rustWorkspace: (cwd) => {
       if (!rustWorkspaceCache.has(cwd)) {
@@ -1258,17 +1198,18 @@ export function accountForRepositoryTests({
     }
 
     if (coveredTechs.size === 0) {
-      // No command, `notRun`, or `withoutTests` covers this test folder at all.
-      const sample =
-        candidates.find((item) => item.explicit) ??
-        candidates.find((item) => item.technology !== 'Other') ??
-        candidates[0]!;
-      emit({
-        technology: sample.technology,
-        folder: outerFolder,
-        file: sample.path,
-        reason: `is in "${outerFolder}" and no configured command runs it`,
-      });
+      // A test in one language cannot stand in for another suite in the same folder.
+      const suites = Map.groupBy(candidates, (item) => item.technology);
+      for (const [technology, files] of suites) {
+        if (technology === 'Other' && suites.size > 1) continue;
+        const sample = files.find((item) => item.explicit) ?? files[0]!;
+        emit({
+          technology,
+          folder: outerFolder,
+          file: sample.path,
+          reason: `is in "${outerFolder}" and no configured command runs it`,
+        });
+      }
       continue;
     }
 

@@ -3,6 +3,7 @@
 // preset genuinely covers a candidate test file, and inspects PHPUnit configs, XcodeGen manifests,
 // and nested `package.json` files inside `tests?/` folders.
 import { posix } from 'node:path';
+import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
 import type { PresetCommand } from './types.ts';
 
@@ -721,6 +722,16 @@ function configArgFrom(args: readonly string[]): string | null {
     }
   }
   return null;
+}
+
+const nodeDefaults = readNodeTestScript('node --test');
+
+export function isNodeTestFile(path: string): boolean {
+  return (
+    path.includes('test') &&
+    nodeDefaults.outcome === 'read' &&
+    nodeDefaults.patterns.some((pattern) => posix.matchesGlob(path, pattern))
+  );
 }
 
 function nodePositionalTestArgs(args: readonly string[]): readonly string[] {
@@ -2351,7 +2362,7 @@ function singleJsRunnerCoversFile(
         candidates.some((candidate) => pathPatternMatches(pat, candidate)),
       );
     }
-    return true;
+    return isNodeTestFile(relPath);
   }
 
   if (resolved.runner === 'playwright') {

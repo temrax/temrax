@@ -286,11 +286,16 @@ function isCommittedAndClean(candidate: GitRepository, relFile: string, head?: s
   return staged !== null && staged.trim().length === 0;
 }
 
-function isIgnoredByCommittedProjectRule(
+type ProjectIgnoreCheck =
+  | { readonly state: 'ignored' }
+  | { readonly state: 'uncommitted'; readonly source: string }
+  | { readonly state: 'unignored' };
+
+function projectIgnoreState(
   candidate: GitRepository,
   relFolder: string,
   head?: string,
-): boolean {
+): ProjectIgnoreCheck {
   // Ask Git with personal global excludes disabled; check `${relFolder}/` so directory rules match.
   const check = runGitQuery(candidate, [
     '-c',
@@ -303,23 +308,25 @@ function isIgnoredByCommittedProjectRule(
     '--',
     `${relFolder}/`,
   ]);
-  if (check === null) return false;
+  if (check === null) return { state: 'unignored' };
   const line = check.split(/\r?\n/u).find((entry) => entry.length > 0) ?? '';
   const match = /^(.+?):\d+:(.*)\t/u.exec(line);
-  if (!match) return false;
+  if (!match) return { state: 'unignored' };
   const [, source, pattern] = match;
-  if (!source || isAbsolute(source)) return false;
+  if (!source || isAbsolute(source)) return { state: 'unignored' };
   const normalizedSource = source.replaceAll('\\', '/');
-  if (posix.basename(normalizedSource) !== '.gitignore') return false;
+  if (posix.basename(normalizedSource) !== '.gitignore') return { state: 'unignored' };
   if (
     normalizedSource === `${relFolder}/.gitignore` ||
     normalizedSource.startsWith(`${relFolder}/`)
   ) {
-    return false;
+    return { state: 'unignored' };
   }
-  if (pattern!.startsWith('!')) return false;
+  if (pattern!.startsWith('!')) return { state: 'unignored' };
   // The .gitignore rule must belong to the committed project, never only an uncommitted edit.
-  if (!isCommittedAndClean(candidate, normalizedSource, head)) return false;
+  if (!isCommittedAndClean(candidate, normalizedSource, head)) {
+    return { state: 'uncommitted', source: normalizedSource };
+  }
   const others = runGitQuery(candidate, [
     '-c',
     'core.excludesFile=',
@@ -331,7 +338,7 @@ function isIgnoredByCommittedProjectRule(
     '--',
     relFolder,
   ]);
-  return others !== null && others.length === 0;
+  return others !== null && others.length === 0 ? { state: 'ignored' } : { state: 'unignored' };
 }
 
 function validateProjectVenv(
@@ -381,7 +388,14 @@ function validateProjectVenv(
   }
 
   // Term 2: A committed project .gitignore ignores the folder (not personal excludes or self-ignore).
-  if (!isIgnoredByCommittedProjectRule(candidate, relFolder, head)) {
+  const ignoreState = projectIgnoreState(candidate, relFolder, head);
+  if (ignoreState.state === 'uncommitted') {
+    throw new CliRefusal(
+      'python_env_unignored',
+      `The Python virtual environment in "${relFolder}/" is ignored by "${ignoreState.source}", which has uncommitted changes (for example from setup). Commit "${ignoreState.source}" first, or activate an external virtual environment.`,
+    );
+  }
+  if (ignoreState.state !== 'ignored') {
     throw new CliRefusal(
       'python_env_unignored',
       `The Python virtual environment in "${relFolder}/" is not ignored by a committed .gitignore in the project. Add "${relFolder}/" to .gitignore and commit it, or activate an external virtual environment.`,

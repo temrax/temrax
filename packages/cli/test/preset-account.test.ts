@@ -503,7 +503,7 @@ test('READING-617 cures: unknown endings in test folders, expanded folder names,
   });
   assert.deepEqual(
     pythonDataAndTestpaths.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
-    [['Python', 'services/b/tests', 'services/b/tests/test_b.py']],
+    [['Python', 'services/b/tests', 'pyproject.toml']],
   );
 
   // Should 1 (Rust workspace): a crate outside workspace members is not covered by root nextest.

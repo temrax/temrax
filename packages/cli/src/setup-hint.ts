@@ -6,6 +6,9 @@ import { programOnPath } from './commands/profile.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
+import { findJsTestFile, readManifest, scriptsOf } from './presets/javascript-project.ts';
+import { inspectScriptLink } from './presets/javascript-scripts.ts';
+import type { PresetProject } from './presets/types.ts';
 import { composeStack } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { stepEnvironment } from './verify-plan.ts';
@@ -29,6 +32,33 @@ function uninstalled(root: string, required: readonly CheckKind[]): string[] {
   );
 }
 
+// Command presets do not use the Node adapter's test inventory. Check the root
+// package's actual test script, without inferring a runner from a dependency.
+function missingScriptTests(
+  project: PresetProject,
+  commands: readonly TestCommandConfig[],
+): string | null {
+  if (
+    !commands.some(
+      ({ cwd, tool, args = [] }) =>
+        (!cwd || cwd === '.') &&
+        /^(?:npm|pnpm|yarn|bun)$/u.test(tool) &&
+        args.some((arg, i) => arg === 'run' && args[i + 1] === 'test'),
+    )
+  )
+    return null;
+  if (!project.paths.includes('package.json') || findJsTestFile(project.paths)) return null;
+  const manifest = readManifest(project.read, 'package.json');
+  // The root script of a workspace may delegate discovery to other packages.
+  if (project.paths.includes('pnpm-workspace.yaml') || manifest?.['workspaces']) return null;
+  const script = scriptsOf(manifest)['test'];
+  if (!script) return null;
+  const link = inspectScriptLink(script);
+  if (link.kind !== 'runner' || (link.runner !== 'jest' && link.runner !== 'vitest')) return null;
+  const runner = link.runner === 'jest' ? 'Jest' : 'Vitest';
+  return `Temrax found no conventional test file for ${runner}. Add a file such as src/cart.test.js or check the test patterns in your ${runner} configuration.`;
+}
+
 /** The sentence with the cure, or `null` when nothing speaks against a first verification. */
 export function setupHint(
   host: Pick<Host, 'platform' | 'environment'>,
@@ -36,13 +66,14 @@ export function setupHint(
   stack: string,
   commands: readonly TestCommandConfig[],
   required: readonly CheckKind[],
+  project: PresetProject,
 ): string | null {
   if (stack === COMMAND_STACK) {
     const path = stepEnvironment(host.platform, host.environment)?.['PATH'];
     const missing = commands.find(
       ({ tool }) => !tool.startsWith('./') && !programOnPath(host.platform, path, tool, root),
     );
-    return missing ? cures.notOnPath(missing.tool) : null;
+    return missing ? cures.notOnPath(missing.tool) : missingScriptTests(project, commands);
   }
   const problem = suiteProblem(stack === 'python' ? 'python' : 'node', root);
   if (problem) return problem.hint;

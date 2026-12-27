@@ -2573,6 +2573,9 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
     ),
   );
 
+  assert.match(coolify.shown.join('\n'), /Ignored competing lockfile "bun\.lock"/u);
+  assert.doesNotMatch(coolify.shown.join('\n'), /tests .*do not run.*bun\.lock/u);
+
   const declaredPnpm = project(t, {
     'package.json': JSON.stringify({
       packageManager: 'pnpm@9.15.0',
@@ -2588,6 +2591,9 @@ test('V1.114 Round 2: C4 (prep, hops, own launchers), C8 (unused side runners), 
   assert.ok(
     (dpRes.answer.notRun as { file: string }[]).some((entry) => entry.file === 'package-lock.json'),
   );
+
+  assert.match(declaredPnpm.shown.join('\n'), /Ignored competing lockfile "package-lock\.json"/u);
+  assert.doesNotMatch(declaredPnpm.shown.join('\n'), /tests .*do not run.*package-lock\.json/u);
 
   // svelte: pnpm-workspace.yaml monorepo does not keep legacy single-package node adapter.
   const svelteShape = project(t, {

@@ -122,6 +122,8 @@ const amountCell = (amount, sure) => totalCell({ ...totalOf([amount]), sure });
 function earlierChanges() {
   const count = COST?.earlier ?? 0;
   if (count === 0) return null;
+  if (!COST.startKnown)
+    return `Check the setup date in Git because Temrax cannot tell whether to count ${plural(count, 'change')}.`;
   return `Not counted: ${plural(count, 'change')} that landed before the first record of Temrax.`;
 }
 
@@ -154,7 +156,7 @@ function fetchFirst() {
   );
 }
 
-/** What a new project sees: no figure, but what will stand here and how to get it. */
+/** What a new project sees before its first verified outcome. */
 function firstSteps() {
   return h(
     'section',
@@ -541,7 +543,7 @@ function outcomeList(area, query, named) {
     // The controls are drawn anew, so the one in use gets its focus back.
     const held = results.contains(document.activeElement) && document.activeElement.dataset.keep;
     const [figures, ...others] =
-      shown.outcomes.length === 0 ? [] : area.panels(shown, view, change);
+      shown.outcomes.length === 0 ? [area.unbound?.(shown)] : area.panels(shown, view, change);
     const table = outcomeTable(area, shown.outcomes, view, {
       ...{ limit, linked, clear },
       onSort: (sort, dir) => change({ sort, dir }),
@@ -616,7 +618,14 @@ function drawArea(area, [kind, id], query) {
       ),
     ];
   const next = fetchFirst() ?? firstSteps();
-  if (COST === null || COST.outcomes.length === 0) return [head, next];
+  if (COST === null) return [head, next];
+  if (COST.outcomes.length === 0) {
+    const shown = select(COST, viewOf(area, query), Date.parse(DATA.generatedAt));
+    const spending = area.unbound?.(shown);
+    if (!spending) return [head, next];
+    head.append(muted(area.lead));
+    return [head, spending, next];
+  }
   head.append(muted(area.lead));
   const started = COST.outcomes.some((item) => item.state === 'verified');
   // An address names an outcome by its own name or by its pull request.
