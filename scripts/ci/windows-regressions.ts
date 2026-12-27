@@ -102,6 +102,8 @@ export const WINDOWS_REGRESSIONS: readonly string[] = [
   'packages/cli/test/observe-boundaries.test.ts',
   'packages/cli/test/observe-github.test.ts',
   'packages/cli/test/observe-hook.test.ts',
+  'packages/cli/test/observe-outcome-fetch.test.ts',
+  'packages/cli/test/observe-outcome-reviews.test.ts',
   'packages/cli/test/observe-outcome.test.ts',
   'packages/cli/test/observe-places.test.ts',
   'packages/cli/test/observe-records.test.ts',
