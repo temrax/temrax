@@ -57,3 +57,82 @@ test('Bazel counts ignore the same examples as discovery when comparing to Go', 
     }
   }
 });
+
+const nested: Files = {
+  'pom.xml': '<project/>',
+  'src/test/java/CartTest.java': '',
+  'app/build.sbt': 'Test / skip := true\n',
+  'app/src/test/java/PriceTest.java': '',
+  'app/src/test/java/TaxTest.java': '',
+};
+
+test('two tests in a refused sbt project cannot also count for its Maven parent', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, nested);
+  const exit = await run(['init', '--repository', repository], host);
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.refused, JSON.stringify(result));
+  assert.equal(result.refusal, 'stack_unsupported');
+  assert.match(result.message, /Scala in "app"/u);
+  assert.deepEqual(result.changed ?? [], []);
+});
+
+test('a sibling with the same prefix still counts towards the Maven tie', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, { ...nested, 'apple/src/test/java/ShopTest.java': '' });
+  const exit = await run(['init', '--repository', repository], host);
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  assert.equal(result.commands[0].tool, 'mvn');
+  assert.ok(result.notRun.some((item: { file: string }) => item.file === 'app/build.sbt'));
+});
+
+const mixedBuild: Files = {
+  'CMakeLists.txt': 'project(cart)\n',
+  'MODULE.bazel': 'module(name = "cart")\n',
+  'core/BUILD.bazel': 'cc_test(name = "order", srcs = ["order_test.cc"])\n',
+  'core/order_test.cc': '',
+};
+
+test('one Bazel target beside an unregistered CMake build gets one refusal', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, mixedBuild);
+  const exit = await run(['init', '--repository', repository], host);
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.refused);
+  assert.equal(result.refusal, 'stack_unsupported');
+  assert.match(result.message, /Found Bazel tests in core\/BUILD\.bazel/u);
+  assert.equal(result.message.match(/bazel-testlogs/gu)?.length, 1);
+  assert.doesNotMatch(result.message, /Found C or C\+\+/u);
+});
+
+test('one Go test ties a single Bazel build file even with CMake beside it', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, {
+    ...mixedBuild,
+    'go.mod': 'module example.com/cart\n',
+    'cart_test.go': 'package cart\nimport "testing"\nfunc TestCart(t *testing.T) {}\n',
+  });
+  const exit = await run(['init', '--repository', repository], host);
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  assert.equal(result.commands[0].tool, 'go');
+  assert.deepEqual(
+    result.notRun.map((item: { technology: string }) => item.technology),
+    ['Bazel'],
+  );
+});
+
+test('a registered CTest suite still runs beside a Bazel workspace', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repository = makeRepository(root, {
+    ...mixedBuild,
+    'CMakeLists.txt': 'project(cart)\nenable_testing()\nadd_test(NAME basket COMMAND basket)\n',
+    'basket_test.cc': '',
+  });
+  const exit = await run(['init', '--repository', repository], host);
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  assert.equal(result.commands[0].tool, 'cmake');
+  assert.ok(result.notRun.some((item: { technology: string }) => item.technology === 'Bazel'));
+});

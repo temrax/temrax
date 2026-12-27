@@ -307,6 +307,18 @@ function isTestFileForTechnology(
   }
 }
 
+/** Count a path only at its nearest project folder. Command discovery still sees the whole tree. */
+function filesToCount(folder: string, paths: readonly string[], folders: ReadonlySet<string>) {
+  if (folders.size === 1) return paths;
+  const prefix = folder === '.' ? '' : `${folder}/`;
+  return paths.filter((path) => {
+    for (let end = path.indexOf('/'); end >= 0; end = path.indexOf('/', end + 1)) {
+      if (folders.has(prefix + path.slice(0, end))) return false;
+    }
+    return true;
+  });
+}
+
 function projectTestFileCount(
   project: FoundProject,
   paths: readonly string[],
@@ -314,7 +326,7 @@ function projectTestFileCount(
   refused = false,
 ): number {
   let count = 0;
-  for (const rel of below(project.folder, paths)) {
+  for (const rel of paths) {
     if (isTestFileForTechnology(project.preset.title, rel, read, refused)) count += 1;
   }
   return count;
@@ -392,6 +404,7 @@ export function recognizedCommands(
   readonly notRun?: readonly TestsNotRun[];
 } {
   const own = { node: 'JavaScript', python: 'Python' };
+  const folders = new Set(projects.map(({ folder }) => folder));
   const found = projects.map((project, order) => {
     const read = reader(root, project.folder);
     const projectPaths = below(project.folder, paths);
@@ -400,12 +413,10 @@ export function recognizedCommands(
       read,
     });
     const isRefused = typeof answer === 'string';
-    const genericCount = projectTestFileCount(project, paths, read, isRefused);
+    const countPaths = filesToCount(project.folder, projectPaths, folders);
+    const genericCount = projectTestFileCount(project, countPaths, read, isRefused);
     const testFiles = isRefused
-      ? Math.max(
-          genericCount,
-          project.preset.refusedTestFiles?.({ paths: projectPaths, read }) ?? 0,
-        )
+      ? Math.max(genericCount, project.preset.refusedTestFiles?.({ paths: countPaths, read }) ?? 0)
       : (answer.testFiles ?? genericCount);
     return { project, order, answer, testFiles };
   });

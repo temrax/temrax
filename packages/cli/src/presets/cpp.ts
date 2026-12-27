@@ -536,8 +536,13 @@ function chooseBuild(
 
 const nothingToTest: PresetAnswer = { commands: [], environment: [] };
 
+interface CppProject extends PresetProject {
+  /** A Bazel preset beside this project reports its own test targets. */
+  readonly bazelOwns?: (path: string) => boolean;
+}
+
 /** The command of a folder with a `CMakeLists.txt`. `paths` are the files of the project itself. */
-function cmakeProject(project: PresetProject, paths: readonly string[]): PresetAnswer {
+function cmakeProject(project: CppProject, paths: readonly string[]): PresetAnswer {
   const code = paths.filter((path) => testCode.test(path));
   const own: readonly CMakeFile[] = paths
     .filter((path) => cmakeFile.test(path))
@@ -636,8 +641,9 @@ const refusalOf = ({ file, tool, advice }: OtherBuild) =>
   `Found tests in ${file}. The project builds them with ${tool}, and Temrax sets up CMake projects with CTest only. ${advice}`;
 
 /** A folder with a build file that registers no test with CTest. */
-function withoutCTest(project: PresetProject, paths: readonly string[]): PresetAnswer {
+function withoutCTest(project: CppProject, paths: readonly string[]): PresetAnswer {
   const other = otherBuild(project, paths);
+  if (other?.tool === 'Bazel' && project.bazelOwns?.(other.file)) return nothingToTest;
   if (other !== null) return refusalOf(other);
   const code = paths.find((path) => testCode.test(path));
   if (code === undefined) return nothingToTest;
@@ -704,7 +710,7 @@ function rootWithoutCMake(project: PresetProject, paths: readonly string[]): Pre
   };
 }
 
-export function commands(project: PresetProject): PresetAnswer {
+export function commands(project: CppProject): PresetAnswer {
   const paths = project.paths.filter((path) => !copiedProject.test(path));
   if (paths.includes('CMakeLists.txt')) return cmakeProject(project, paths);
   return paths.includes('meson.build')
