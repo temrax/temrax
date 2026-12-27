@@ -10,11 +10,6 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
-## Unreleased
-
-Open approvals for Go, Java, Kotlin or Rust changes may need one new review after the update
-when the reviewer now sees additional direct imports in the content key.
-
 ## 1.1.0
 
 Temrax is no longer limited to Node.js and Python. In any language you can name the command that runs your tests and writes a JUnit XML or TRX report. `temrax init` often writes that command for the common build tools. A blocked verification reports the reason. After a delivery you can see an estimate of what the change cost.
@@ -42,6 +37,7 @@ To go back to `1.0.0`, install `temrax@1.0.0`. A verification-only project with 
 
 In detail:
 
+- Open approvals for Go, Java, Kotlin or Rust changes may need one new review after the update when the reviewer now sees additional direct imports in the content key.
 - Check the selected version with `npx temrax --version`. To request this release explicitly, use `npx temrax@1.1.0`.
 - Run `temrax init` again and review the changes before committing. It installs missing agent commands and renews a recognised Temrax section in `AGENTS.md` in place. Review the listed files, including any new `.gitignore` rules. Setup can add a `GEMINI.md` import for Gemini CLI. An untouched Java default from 1.0.0 can move to version 10 with test commands. A section you edited stays in place and stops setup with `init_conflict`. Existing custom test commands stay in place.
 - Check `schemaVersion` in `temrax.config.json`. Both versions read 7. Use Temrax 1.1.0 for version 10, which supports project test commands. With 10, Temrax 1.0.0 can report `base_changed` on delivery or `stack_unknown` or `init_conflict` at setup.
@@ -147,7 +143,6 @@ We merged changes on GitHub in small projects with Java, Kotlin, C#, Go, Rust, C
 - **GitHub only:** Temrax 1.1.0 works only with GitHub repositories (`github.com`, plus single-user `*.ghe.com` and GitHub Enterprise Server 3.21+ verified against recorded answers, not yet on a real Enterprise server).
 - **Git submodules:** verification refuses repositories with Git submodules early by name (`unsupported_submodule`). Repositories whose own Git configuration sets Git LFS filters are also refused.
 - **Linked worktree inside an ignored folder:** Vitest and Jest count tests in a linked worktree placed inside an ignored folder of the checkout (such as `.worktrees/`, `worktrees/` or `.claude/worktrees/`), and `node --test` does the same in an ignored folder without a leading dot, so a commit without tests of its own can look green. Put worktrees beside the project folder (`git worktree add ../<name> -b <branch>`).
-
 - Saved results and retained command output in your `.temrax` folder can contain private data.
 
 Still open: deliveries with an agent on macOS and on native Linux, a run on a private Mac, and a live merge in team mode. See [documented gaps](docs/delivery/gaps.md).
