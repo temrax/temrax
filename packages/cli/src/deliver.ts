@@ -20,6 +20,7 @@ import {
 import { evidenceSettings } from '@temrax/core/evidence';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { otherOrigin } from '@temrax/observer';
+import { withFolderChecks } from '@temrax/supervisor/host';
 import {
   baseChangeImpact,
   checkProvenance,
@@ -635,9 +636,12 @@ export async function deliver(argv: readonly string[], host: Host) {
 
 export async function deliverProject(host: Host, target: Project) {
   const delivered: { readonly pullRequest: number; readonly main: string }[] = [];
-  const exit = await decide(host, target, (config, pullRequest, main) => {
-    if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
-  });
+  // A caller with an already resolved project can enter here without the CLI dispatcher.
+  const exit = await withFolderChecks(() =>
+    decide(host, target, (config, pullRequest, main) => {
+      if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
+    }),
+  );
   const { repo, name, gh } = target;
   const completed = delivered[0];
   if (completed !== undefined)

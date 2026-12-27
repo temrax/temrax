@@ -19,6 +19,8 @@ const commands = new AsyncLocalStorage<Scope>();
 
 export async function withFolderChecks<T>(run: () => Promise<T>): Promise<T> {
   if (process.platform !== 'win32') return run();
+  const outer = commands.getStore();
+  if (outer && !outer.closed) return run();
   const scope: Scope = {};
   try {
     return await commands.run(scope, run);
