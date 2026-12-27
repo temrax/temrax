@@ -66,15 +66,26 @@ export interface AttemptUpdate {
 
 /** Apply only this observation's changes while the collector holds the stream lock.
  * Another collection may have added a refusal or removed a landing since we read the project. */
-export function updateAttempts(layout: StreamLayout, { seen, open }: AttemptUpdate) {
-  const key = ({ pullRequest, head, at }: Attempt) => `${pullRequest}:${head}:${at}`;
-  const before = new Set(seen.map(key));
-  const after = new Set(open.map(key));
+export function updateAttempts(
+  layout: StreamLayout,
+  { seen, open }: AttemptUpdate,
+  landed: ReadonlySet<number>,
+) {
   const memory = attemptMemory(layout);
-  const current = new Map(memory.read().map((item) => [key(item), item]));
-  for (const id of before) if (!after.has(id)) current.delete(id);
-  for (const item of open) if (!before.has(key(item))) current.set(key(item), item);
-  memory.keep([...current.values()]);
+  const current = memory.read();
+  // Either reader can discover that a head landed. That ends all its attempts, even a later retry.
+  const change = ({ pullRequest, head }: Attempt) => `${pullRequest}:${head}`;
+  const before = new Set(seen.map(change));
+  const stored = new Set(current.map(change));
+  const waiting = new Set(open.map(change));
+  const retained = new Map<string, Attempt>();
+  for (const item of [...current, ...open]) {
+    const id = change(item);
+    if (landed.has(item.pullRequest)) continue;
+    if (before.has(id) && (!stored.has(id) || !waiting.has(id))) continue;
+    retained.set(`${id}:${item.at}`, item);
+  }
+  memory.keep([...retained.values()]);
 }
 
 /** The commits of a branch that did not land, with the pull request they are of. */

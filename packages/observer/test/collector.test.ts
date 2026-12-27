@@ -248,17 +248,18 @@ test('a slow observation drops a landed attempt without losing a refusal saved b
   const landed = { pullRequest: 1, head: 'a'.repeat(40), at };
   const open = { pullRequest: 2, head: 'b'.repeat(40), at };
   const fresh = { pullRequest: 3, head: 'c'.repeat(40), at };
+  const retry = { ...landed, at: '2030-01-01T00:01:00Z' };
   memory.keep([landed, open]);
   const seen = memory.read();
   // Finish another process between this one's snapshot and collection, without relying on delays.
   const writer = `
     const { attemptMemory, collect, openDestination } = await import(process.argv[1]);
-    const { layout, settings, fresh } = JSON.parse(process.argv[2]);
+    const { layout, settings, fresh, retry } = JSON.parse(process.argv[2]);
     const seen = attemptMemory(layout).read();
     const result = await collect({
       root: layout.root, stream: layout.stream, settings,
       destination: openDestination(layout, settings.destination),
-      attempts: { seen, open: [...seen, fresh] },
+      attempts: { seen, open: [...seen, fresh, retry] },
     });
     if (result.status !== 'collected') throw Error(result.status);
   `;
@@ -269,11 +270,11 @@ test('a slow observation drops a landed attempt without losing a refusal saved b
       '-e',
       writer,
       import.meta.resolve('@temrax/observer'),
-      JSON.stringify({ layout, settings: observer.settings, fresh }),
+      JSON.stringify({ layout, settings: observer.settings, fresh, retry }),
     ],
     { windowsHide: true },
   );
-  assert.deepEqual(memory.read(), [landed, open, fresh]);
+  assert.deepEqual(memory.read(), [landed, open, fresh, retry]);
   const remaining = seen.filter((item) => item.pullRequest !== 1);
   const update = { ...observer, attempts: { seen, open: remaining } };
   const held = acquireLock(observer.streamFolder(), {
@@ -282,7 +283,7 @@ test('a slow observation drops a landed attempt without losing a refusal saved b
   assert.equal(held.status, 'acquired');
   try {
     assert.equal((await collect(update)).status, 'busy');
-    assert.deepEqual(memory.read(), [landed, open, fresh]);
+    assert.deepEqual(memory.read(), [landed, open, fresh, retry]);
   } finally {
     held.lease.release();
   }
@@ -291,7 +292,7 @@ test('a slow observation drops a landed attempt without losing a refusal saved b
   assert.deepEqual(memory.read(), [open, fresh]);
   // A second stale reader must not bring back the landed attempt either.
   assert.equal(
-    (await collect({ ...observer, attempts: { seen, open: seen } })).status,
+    (await collect({ ...observer, attempts: { seen, open: [...seen, retry] } })).status,
     'collected',
   );
   assert.deepEqual(memory.read(), [open, fresh]);

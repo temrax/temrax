@@ -599,7 +599,8 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       };
       if (options.attempts) {
         lease.guard();
-        updateAttempts(layout, options.attempts);
+        const landed = new Set(options.placement?.merges.map((merge) => merge.pullRequest));
+        updateAttempts(layout, options.attempts, landed);
       }
       return result;
     }
