@@ -14,7 +14,7 @@ import { verifyWorld } from './verify.ts';
 import { gitPath } from './world.ts';
 
 // A stand-in for Vitest: `list` and `run` both load the test file, as Vitest does.
-const launcher = String.raw`import { writeFileSync } from 'node:fs';
+export const launcher = String.raw`import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const file='src/view.test.mjs';
