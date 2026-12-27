@@ -407,3 +407,50 @@ test(
     assert.equal(readKeyFile(host), 'TEMRAX_OTHER=x\n');
   },
 );
+
+test(
+  'on Windows checkKeyFile never passes exported shell keys to ACL-check children',
+  { skip: process.platform === 'win32' ? false : 'needs access lists of Windows' },
+  (t) => {
+    const { host, home } = makeHost(t);
+    const folder = join(home, '.temrax');
+    writeFileSync(join(folder, 'keys.env'), 'TEMRAX_OTHER=x\n');
+    const sentinel = `${KEY_VALUE}-exported-shell`;
+    const previous = process.env[NAME];
+    process.env[NAME] = sentinel;
+    t.after(() => {
+      if (previous === undefined) delete process.env[NAME];
+      else process.env[NAME] = previous;
+    });
+    const calls: { readonly file: string; readonly env: NodeJS.ProcessEnv | undefined }[] = [];
+    const original = childProcess.execFileSync;
+    childProcess.execFileSync = new Proxy(original, {
+      apply: (fn, self, args) => {
+        const [file, , options] = args as [
+          string,
+          readonly string[] | undefined,
+          { readonly env?: NodeJS.ProcessEnv } | undefined,
+        ];
+        calls.push({ file, env: options?.env });
+        return Reflect.apply(fn, self, args);
+      },
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      childProcess.execFileSync = original;
+      syncBuiltinESMExports();
+    });
+
+    const poisoned = { ...host, environment: { ...host.environment, [NAME]: sentinel } };
+    checkKeyFile(poisoned, NAME);
+    assert.ok(
+      calls.some(({ file }) => file.toLowerCase().endsWith('\\cscript.exe')),
+      JSON.stringify(calls.map(({ file }) => file)),
+    );
+    for (const { file, env } of calls) {
+      assert.ok(env !== undefined, `child ${file} inherited process.env`);
+      assert.deepEqual(Object.keys(env), ['SystemRoot'], file);
+      assert.ok(!Object.values(env).some((v) => String(v).includes(sentinel)), file);
+    }
+  },
+);

@@ -4,7 +4,13 @@
 import { lstatSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { TelemetryFile } from '@temrax/core/observation';
-import { fileSession, openRecordFile, textLines, type SessionMark } from '@temrax/telemetry';
+import {
+  callingSession,
+  fileSession,
+  openRecordFile,
+  textLines,
+  type SessionMark,
+} from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import {
   entriesBelow,
@@ -73,6 +79,7 @@ function reading<T>(root: string, path: string, read: (record: TelemetryFile) =>
 function namesIn(
   record: TelemetryFile,
   models: (line: Line) => Models,
+  allowOpenTail = false,
 ): { readonly names: readonly string[]; readonly complete: boolean } {
   const names: string[] = [];
   let complete = true;
@@ -82,8 +89,8 @@ function namesIn(
     try {
       if (text !== null) line = JSON.parse(text);
     } catch {
-      // The client that calls this command is still writing its last line.
-      if (!ended) continue;
+      // Only the live calling session's own record may still be flushing its last line.
+      if (allowOpenTail && !ended) continue;
     }
     if (typeof line !== 'object' || line === null) {
       complete = false;
@@ -168,6 +175,9 @@ function* rollouts(host: Host, session: string): Generator<SessionRecord> {
  * transcript is missing or a line leaves a model unnamed.
  */
 export function readSessionModels(host: Host, session: Session): SessionModels {
+  const caller = callingSession(host.environment);
+  const isLiveCaller =
+    caller !== null && caller.client === session.client && caller.session === session.session;
   const names = new Set<string>();
   let complete = true;
   let hasParent = false;
@@ -175,7 +185,9 @@ export function readSessionModels(host: Host, session: Session): SessionModels {
 
   const inspect = (root: string, path: string, isParent: boolean) => {
     try {
-      const own = reading(root, path, (record) => namesIn(record, modelsOfLine[session.client]));
+      const own = reading(root, path, (record) =>
+        namesIn(record, modelsOfLine[session.client], isLiveCaller && isParent),
+      );
       for (const name of own.names) names.add(name);
       if (!own.complete) complete = false;
       if (isParent) {

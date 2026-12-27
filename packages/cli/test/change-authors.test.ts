@@ -492,11 +492,24 @@ test('the record of a session says with which models it answered', (t) => {
   write(next, '{"type":"session_me');
   assert.equal(read(codex), null);
 
-  // The client is still writing the last line. A broken line before it can hide an answer.
+  // Only the live calling session's own record may still be flushing its last line.
   appendFileSync(recordPath(home, claude), '{"type":"assist');
-  assert.equal(read(claude)?.length, 2);
-  appendFileSync(recordPath(home, claude), '\n' + answersOf('claude-code', [MODEL]));
   assert.equal(read(claude), null);
+  assert.equal(
+    sessionModels(c.as(claude), {
+      client: claude.client,
+      session: fileSession('claude-code', `${claude.id}.jsonl`)!,
+    })?.length,
+    2,
+  );
+  appendFileSync(recordPath(home, claude), '\n' + answersOf('claude-code', [MODEL]));
+  assert.equal(
+    sessionModels(c.as(claude), {
+      client: claude.client,
+      session: fileSession('claude-code', `${claude.id}.jsonl`)!,
+    }),
+    null,
+  );
 });
 
 test('the configuration of the base says to which family a model belongs', () => {
@@ -888,4 +901,46 @@ test('a surviving Codex helper without its parent rollout still counts against s
   await other.mark(otherParent);
   assert.equal((await other.review(otherClaude, 'status')).line.plan.status, 'current');
   assert.equal((await other.review(otherClaude, 'run')).line.status, 'current');
+});
+
+test('a previously marked session or helper with an invalid unterminated final line refuses with authors_unknown', async (t) => {
+  // Refusal 1: previously marked session interrupted mid-record is never treated as complete.
+  const prior = reviewCheckout(t);
+  const writer = prior.session('claude-code', MODEL);
+  appendFileSync(
+    recordPath(prior.world.home, writer),
+    '{"type":"assistant","message":{"model":"gpt-',
+  );
+  await prior.mark(writer);
+  const caller = prior.session('claude-code', MODEL);
+  const refusedPrior = await prior.review(caller);
+  assert.deepEqual(
+    [refusedPrior.exit, refusedPrior.line.refusal],
+    [EXIT.refused, 'authors_unknown'],
+    JSON.stringify(refusedPrior.line),
+  );
+  assert.equal(prior.api.calls, 0);
+
+  // Refusal 2: helper subagent of the live caller with an invalid unterminated tail is refused too.
+  const helperCase = reviewCheckout(t);
+  const withHelper = helperCase.session('claude-code', MODEL);
+  write(
+    recordPath(helperCase.world.home, withHelper, 'agent-tail'),
+    answersOf('claude-code', [MODEL]) + '{"type":"assistant","message":{"model":"gpt-',
+  );
+  const refusedHelper = await helperCase.review(withHelper);
+  assert.deepEqual(
+    [refusedHelper.exit, refusedHelper.line.refusal],
+    [EXIT.refused, 'authors_unknown'],
+    JSON.stringify(refusedHelper.line),
+  );
+  assert.equal(helperCase.api.calls, 0);
+
+  // Valid twin: the live caller's own parent transcript still flushing its last line proceeds.
+  const live = reviewCheckout(t);
+  const liveWriter = live.session('claude-code', MODEL);
+  appendFileSync(recordPath(live.world.home, liveWriter), '{"type":"assist');
+  const passed = await live.review(liveWriter);
+  assert.equal(passed.exit, EXIT.passed, JSON.stringify(passed.line));
+  assert.equal(live.api.calls, 1);
 });
