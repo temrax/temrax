@@ -631,3 +631,16 @@ test('only the latest applicable QA result satisfies a QA assignment', () => {
   assert.deepEqual(unknown.counted.results, []);
   check([received(roleResult({ operation: 'role' }))], [['assignment_missing', 'qa', null, null]]);
 });
+
+test('refCollisions catches an observation namespace that collides with a governance ref', () => {
+  const colliding = configOf({
+    version: 5,
+    extra: { observation: { namespace: 'verdicts' } },
+  });
+  const separate = configOf({
+    version: 5,
+    extra: { observation: { namespace: 'observations' } },
+  });
+  assert.deepEqual(gate.refCollisions(colliding), ['verdict']);
+  assert.deepEqual(gate.refCollisions(separate), []);
+});
