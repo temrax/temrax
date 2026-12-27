@@ -95,7 +95,10 @@ The planner, gate, audit and Docker check use GitHub's Ubuntu runner. Windows jo
 use Windows runners. For other Linux jobs the workflow supplies `ubuntu-latest` when
 the repository variable `CI_RUNNER` is empty or absent. The [runner selector](../../scripts/ci/runner.ts)
 allows that label or the configured standard sizes. A fork PR always uses
-`ubuntu-latest`. An unrecognised label fails the plan.
+`ubuntu-latest`. An unrecognised label fails the plan. In `queue-gate`, `scope`, `plan`
+and `gate` stay on GitHub's Ubuntu runner while `verify` uses the same allowed list
+through the [queue runner selector](../../scripts/queue-gate/v5/runner.ts) and the
+repository variable `QUEUE_RUNNER` (defaulting to `ubuntu-latest` when unset or empty).
 
 ## Submitting a pull request
 
