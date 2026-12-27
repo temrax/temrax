@@ -528,11 +528,17 @@ async function planReview(
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
-  const readPair = (pair: Pair) =>
+  const readPair = (pair: Pair, authored: readonly string[] | null = null) =>
     readJobView(
       host,
       places,
-      { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+      {
+        repository: target.repository,
+        base: pair.base,
+        candidate: pair.head,
+        git: target.git,
+        authored,
+      },
       config,
       deadline,
     );
@@ -602,7 +608,7 @@ async function planReview(
         : pair.base;
   if (base !== pair.base) {
     pair = { base, head: pull.head };
-    read = await readPair(pair);
+    read = await readPair(pair, authored);
     if ('cause' in read) return { ...planned, pair, read, plan: null, cause: read.cause };
   }
   const input: RoundInput = {
@@ -1224,7 +1230,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       : await readJobView(
           host,
           places,
-          { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
+          {
+            repository: target.repository,
+            base: pair.base,
+            candidate: pair.head,
+            git: target.git,
+            authored: planned.authored,
+          },
           config,
           Date.now() + routerLimits(config.router).limits.jobTimeoutMs,
           provider,
