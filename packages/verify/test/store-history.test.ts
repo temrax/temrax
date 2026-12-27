@@ -33,7 +33,7 @@ import {
   storeMessage,
   VerifyRefusal,
 } from '../src/index.ts';
-import { readStoreSnapshot } from '../src/digest-store.ts';
+import { checkStoreHistory, readStoreSnapshot } from '../src/digest-store.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { countGitStarts } from './support/git-starts.ts';
 
@@ -225,8 +225,12 @@ test('valid stores of 1, 30, 31 and 1,000 entries read cleanly with bounded Git 
       );
       assert.equal(gov.result.records.length, count, `governance count at ${count}`);
       assert.ok(
-        gov.starts.length <= (count === 1000 ? 28 : 9),
-        `governance starts at ${count}: ${gov.starts.length}`,
+        gov.starts.length <= maxPubStarts,
+        `governance starts at ${count}: ${gov.starts.length} > ${maxPubStarts}`,
+      );
+      assert.ok(
+        blobCatCalls(gov.starts).length >= expectedBlobCalls,
+        `expected at least ${expectedBlobCalls} governance cat-file --batch calls at ${count}`,
       );
     }
 
@@ -793,5 +797,134 @@ test('every structural, chain, history and record refusal matches across publish
     authorizedContract({ ...freshTree.repo, ref: 'refs/temrax/contracts' }, 'PKG.1', []),
     gitFailed,
     'missing loose tree local',
+  );
+
+  // 11. Non-ASCII high-bit bytes in raw tree mode or digest filename must be refused (never stripped via Buffer ascii).
+  const highBit = initRepo(t, 'sha1');
+  const hbBlob = highBit.run(['hash-object', '-w', '--no-filters', '--stdin'], text);
+  const hbRawOid = Buffer.from(hbBlob, 'hex');
+  const writeRawTree = (modeBytes: Buffer, nameBytes: Buffer) =>
+    execFileSync(testGit, ['hash-object', '-t', 'tree', '--literally', '-w', '--stdin'], {
+      cwd: highBit.dir,
+      env: cleanEnv,
+      encoding: 'utf8',
+      input: Buffer.concat([
+        modeBytes,
+        Buffer.from([0x20]),
+        nameBytes,
+        Buffer.from([0x00]),
+        hbRawOid,
+      ]),
+    }).trim();
+  const badModeBytes = Buffer.from('100644', 'utf8');
+  badModeBytes[0] = badModeBytes[0]! | 0x80; // 0xb1 ('1' with high bit set)
+  const badNameBytes = Buffer.from(digest, 'utf8');
+  badNameBytes[0] = badNameBytes[0]! | 0x80; // high bit set on first hex char
+  const localHighBitRefusal = (error: unknown) =>
+    error instanceof VerifyRefusal &&
+    (error.code === 'contract_store_broken' || error.code === 'git_failed');
+  for (const [label, badTree] of [
+    ['high-bit mode', writeRawTree(badModeBytes, Buffer.from(digest, 'utf8'))],
+    ['high-bit filename', writeRawTree(Buffer.from('100644', 'utf8'), badNameBytes)],
+  ] as const) {
+    const c = highBit.run(
+      ['commit-tree', badTree, '-m', contractStoreMessage],
+      undefined,
+      storeIdentity,
+    );
+    highBit.run(['update-ref', 'refs/temrax/contracts', c]);
+    await assert.rejects(
+      readPublishedContracts({ ...highBit.repo, ref: 'refs/temrax/contracts' }),
+      brokenPub,
+      `${label} published`,
+    );
+    await assert.rejects(
+      authorizedContract({ ...highBit.repo, ref: 'refs/temrax/contracts' }, 'PKG.1', []),
+      localHighBitRefusal,
+      `${label} local`,
+    );
+    await assert.rejects(
+      checkStoreHistory(
+        { ...highBit.repo, ref: 'refs/temrax/contracts' },
+        c,
+        new Map([[digest, hbBlob]]),
+        'contract_store_broken',
+      ),
+      brokenCon,
+      `${label} checkStoreHistory`,
+    );
+  }
+
+  // 12. Drop-then-restore history (commit 1 has A, commit 2 drops A, commit 3 restores A) MUST refuse.
+  const dropRestore = initRepo(t, 'sha1');
+  const drBlob = dropRestore.run(['hash-object', '-w', '--no-filters', '--stdin'], text);
+  const treeWithA = rawTree(dropRestore.run, [{ name: digest, oid: drBlob }]);
+  const emptyTree = rawTree(dropRestore.run, []);
+  const drC1 = dropRestore.run(
+    ['commit-tree', treeWithA, '-m', contractStoreMessage],
+    undefined,
+    storeIdentity,
+  );
+  const drC2 = dropRestore.run(
+    ['commit-tree', emptyTree, '-p', drC1, '-m', contractStoreMessage],
+    undefined,
+    storeIdentity,
+  );
+  const drC3 = dropRestore.run(
+    ['commit-tree', treeWithA, '-p', drC2, '-m', contractStoreMessage],
+    undefined,
+    storeIdentity,
+  );
+  dropRestore.run(['update-ref', 'refs/temrax/contracts', drC3]);
+  await assert.rejects(
+    readPublishedContracts({ ...dropRestore.repo, ref: 'refs/temrax/contracts' }),
+    brokenPub,
+    'drop-then-restore published contracts',
+  );
+  await assert.rejects(
+    authorizedContract({ ...dropRestore.repo, ref: 'refs/temrax/contracts' }, 'PKG.1', []),
+    brokenCon,
+    'drop-then-restore local contracts',
+  );
+  await assert.rejects(
+    checkStoreHistory(
+      { ...dropRestore.repo, ref: 'refs/temrax/contracts' },
+      drC3,
+      new Map([[digest, drBlob]]),
+      'contract_store_broken',
+    ),
+    brokenCon,
+    'drop-then-restore checkStoreHistory directly',
+  );
+
+  // 13. Governance store reads blobs in bounded batches (<= 30 per cat-file --batch call) across 31 entries.
+  const govBatch = initRepo(t, 'sha1');
+  const govEntries: { name: string; oid: string }[] = [];
+  for (let i = 1; i <= 31; i += 1) {
+    const vText = verdictText(i).text;
+    const vDigest = sha256(vText);
+    const vOid = govBatch.run(['hash-object', '-w', '--no-filters', '--stdin'], vText);
+    govEntries.push({ name: vDigest, oid: vOid });
+  }
+  govEntries.sort((a, b) => (a.name < b.name ? -1 : 1));
+  const govTree = rawTree(govBatch.run, govEntries);
+  const govCommit = govBatch.run(
+    ['commit-tree', govTree, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  govBatch.run(['update-ref', governanceRefs.verdict, govCommit]);
+  const { result: govRes, starts: govStarts } = await countGitStarts(testGit, () =>
+    readPublishedGovernanceStore(govBatch.repo, 'verdict'),
+  );
+  assert.equal(govRes.records.length, 31);
+  const govOids = new Set(govEntries.map((entry) => entry.oid));
+  const govBlobCalls = blobCatCalls(govStarts).filter((call) =>
+    call.asked.some((oid) => govOids.has(oid)),
+  );
+  assert.deepEqual(
+    govBlobCalls.map((call) => call.asked.length),
+    [30, 1],
+    '31 governance records must split across 2 bounded batches of 30 and 1',
   );
 });

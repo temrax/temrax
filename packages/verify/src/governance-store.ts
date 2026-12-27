@@ -21,12 +21,13 @@ import { sha256 } from './canonical.ts';
 import {
   addToStore,
   checkStoreRef,
+  forEachStoreBlob,
   readStoreEntries,
   readStoreSnapshot,
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
-import { gitText, blobContents, type GitRepository } from './git.ts';
+import { gitText, type GitRepository } from './git.ts';
 import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 const broken = 'governance_store_broken';
@@ -74,16 +75,18 @@ function storedRecord<K extends GovernanceRecordKind>(
   return { digest, record };
 }
 
-/** Every record of a tip's entries (blob by digest), sorted by digest; one read for all blobs. */
+/** Every record of a tip's entries (blob by digest), sorted by digest, in bounded batches. */
 async function readRecords<K extends GovernanceRecordKind>(
   store: DigestStore,
   entries: ReadonlyMap<string, string>,
   kind: K,
 ): Promise<StoredGovernanceRecord<K>[]> {
-  const contents = await blobContents(store, [...entries.values()]);
-  return [...entries.keys()]
-    .sort()
-    .map((digest) => storedRecord(digest, contents.get(entries.get(digest)!)!, kind));
+  const sorted = [...entries.keys()].sort();
+  const records: StoredGovernanceRecord<K>[] = [];
+  await forEachStoreBlob(store, sorted, entries, (digest, bytes) => {
+    records.push(storedRecord(digest, bytes, kind));
+  });
+  return records;
 }
 
 /** The canonical text of a record to add, which the reader must accept as it is. */

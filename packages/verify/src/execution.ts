@@ -819,7 +819,10 @@ function isCacheableStat(stat: BigIntStats, scanStartNs: bigint): boolean {
   return stat.mtimeNs < cutoff && stat.ctimeNs < cutoff;
 }
 
-function sameStat(cached: CachedFileHash, stat: BigIntStats): boolean {
+function sameStat(
+  cached: Pick<CachedFileHash, 'dev' | 'ino' | 'mode' | 'size' | 'mtimeNs' | 'ctimeNs'>,
+  stat: BigIntStats,
+): boolean {
   return (
     cached.dev === stat.dev &&
     cached.ino === stat.ino &&
@@ -856,7 +859,7 @@ export interface UntrackedScanOptions {
   readonly cache?: IgnoredHashCache | null;
   /** Exact non-ignored untracked file paths from `CommitIndex.untrackedFiles()`; `null` disables caching. */
   readonly nonIgnored?: ReadonlySet<string> | null;
-  readonly written?: ReadonlySet<string>;
+  readonly written?: Iterable<string>;
   readonly reports?: readonly string[];
 }
 
@@ -929,7 +932,6 @@ export async function scanUntracked(
   interface LeafTask {
     readonly relPath: string;
     readonly fullPath: string;
-    readonly stat?: BigIntStats;
   }
 
   const dirQueue: DirTask[] = [];
@@ -957,7 +959,7 @@ export async function scanUntracked(
       if (status.isDirectory()) {
         dirQueue.push({ relPath, fullPath });
       } else {
-        leafWork.push({ relPath, fullPath, stat: status });
+        leafWork.push({ relPath, fullPath });
       }
     }
 
@@ -998,7 +1000,7 @@ export async function scanUntracked(
           if (status.isDirectory()) {
             dirQueue.push({ relPath: childRel, fullPath: childFull });
           } else {
-            leafWork.push({ relPath: childRel, fullPath: childFull, stat: status });
+            leafWork.push({ relPath: childRel, fullPath: childFull });
           }
         }
       }
@@ -1007,10 +1009,26 @@ export async function scanUntracked(
     const processSyncLeaf = async (leaf: LeafTask): Promise<void> => {
       let status: BigIntStats;
       try {
-        status = leaf.stat ?? lstatSync(leaf.fullPath, { bigint: true });
+        status = lstatSync(leaf.fullPath, { bigint: true });
       } catch (error) {
         recordError(leaf.relPath, error);
         return;
+      }
+      if (
+        status.isFile() &&
+        canCache &&
+        !isUncacheablePath(leaf.relPath, nonIgnored, writtenFolded, reportsFolded) &&
+        isCacheableStat(status, scanStartNs) &&
+        cache.resolvedDevices.get(status.dev) === undefined
+      ) {
+        await cache.deviceSupportsStatCache(status.dev, leaf.fullPath, root);
+        // Refresh stat after awaiting device verification so no await separates stat from cache use.
+        try {
+          status = lstatSync(leaf.fullPath, { bigint: true });
+        } catch (error) {
+          recordError(leaf.relPath, error);
+          return;
+        }
       }
       if (status.isSymbolicLink()) {
         cache?.entries.delete(leaf.relPath);
@@ -1032,31 +1050,39 @@ export async function scanUntracked(
         if (
           canCache &&
           !isUncacheablePath(leaf.relPath, nonIgnored, writtenFolded, reportsFolded) &&
-          isCacheableStat(status, scanStartNs)
+          isCacheableStat(status, scanStartNs) &&
+          cache.resolvedDevices.get(status.dev) === true
         ) {
-          let devOk = cache.resolvedDevices.get(status.dev);
-          if (devOk === undefined) {
-            devOk = await cache.deviceSupportsStatCache(status.dev, leaf.fullPath, root);
+          const prev = cache.entries.get(leaf.relPath);
+          const settledAtRead =
+            prev !== undefined &&
+            prev.mtimeNs < prev.verifiedAtNs - RACY_WINDOW_NS &&
+            prev.ctimeNs < prev.verifiedAtNs - RACY_WINDOW_NS;
+          if (prev !== undefined && settledAtRead && sameStat(prev, status)) {
+            items.push([leaf.relPath, prev.digest]);
+            seenCachePaths.add(leaf.relPath);
+            return;
           }
-          if (devOk) {
-            const prev = cache.entries.get(leaf.relPath);
-            const settledAtRead =
-              prev !== undefined &&
-              prev.mtimeNs < prev.verifiedAtNs - RACY_WINDOW_NS &&
-              prev.ctimeNs < prev.verifiedAtNs - RACY_WINDOW_NS;
-            if (prev !== undefined && settledAtRead && sameStat(prev, status)) {
-              items.push([leaf.relPath, prev.digest]);
-              seenCachePaths.add(leaf.relPath);
-              return;
-            }
-            let digest: string;
-            try {
-              digest = await hashSyncOrStream(leaf.fullPath, status.size);
-            } catch (error) {
-              recordError(leaf.relPath, error);
-              return;
-            }
-            items.push([leaf.relPath, digest]);
+          let digest: string;
+          try {
+            digest = await hashSyncOrStream(leaf.fullPath, status.size);
+          } catch (error) {
+            recordError(leaf.relPath, error);
+            return;
+          }
+          items.push([leaf.relPath, digest]);
+          let afterRead: BigIntStats | null = null;
+          try {
+            afterRead = lstatSync(leaf.fullPath, { bigint: true });
+          } catch {
+            afterRead = null;
+          }
+          if (
+            afterRead !== null &&
+            afterRead.isFile() &&
+            sameStat(afterRead, status) &&
+            isCacheableStat(afterRead, scanStartNs)
+          ) {
             cache.entries.set(leaf.relPath, {
               dev: status.dev,
               ino: status.ino,
@@ -1068,8 +1094,10 @@ export async function scanUntracked(
               digest,
             });
             seenCachePaths.add(leaf.relPath);
-            return;
+          } else {
+            cache.entries.delete(leaf.relPath);
           }
+          return;
         }
         cache?.entries.delete(leaf.relPath);
         try {
@@ -1131,7 +1159,7 @@ export async function scanUntracked(
       if (status.isDirectory()) {
         dirQueue.push({ relPath, fullPath });
       } else {
-        leafWork.push({ relPath, fullPath, stat: status });
+        leafWork.push({ relPath, fullPath });
       }
     });
 
@@ -1170,7 +1198,7 @@ export async function scanUntracked(
           if (status.isDirectory()) {
             dirQueue.push({ relPath: childRel, fullPath: childFull });
           } else {
-            leafWork.push({ relPath: childRel, fullPath: childFull, stat: status });
+            leafWork.push({ relPath: childRel, fullPath: childFull });
           }
         }
       }
@@ -1179,10 +1207,25 @@ export async function scanUntracked(
     const processAsyncLeaf = async (leaf: LeafTask): Promise<void> => {
       let status: BigIntStats;
       try {
-        status = leaf.stat ?? (await lstatFile(leaf.fullPath));
+        status = await lstatFile(leaf.fullPath);
       } catch (error) {
         recordError(leaf.relPath, error);
         return;
+      }
+      if (
+        status.isFile() &&
+        canCache &&
+        !isUncacheablePath(leaf.relPath, nonIgnored, writtenFolded, reportsFolded) &&
+        isCacheableStat(status, scanStartNs) &&
+        cache.resolvedDevices.get(status.dev) === undefined
+      ) {
+        await cache.deviceSupportsStatCache(status.dev, leaf.fullPath, root);
+        try {
+          status = await lstatFile(leaf.fullPath);
+        } catch (error) {
+          recordError(leaf.relPath, error);
+          return;
+        }
       }
       if (status.isSymbolicLink()) {
         cache?.entries.delete(leaf.relPath);
@@ -1203,31 +1246,39 @@ export async function scanUntracked(
         if (
           canCache &&
           !isUncacheablePath(leaf.relPath, nonIgnored, writtenFolded, reportsFolded) &&
-          isCacheableStat(status, scanStartNs)
+          isCacheableStat(status, scanStartNs) &&
+          cache.resolvedDevices.get(status.dev) === true
         ) {
-          let devOk = cache.resolvedDevices.get(status.dev);
-          if (devOk === undefined) {
-            devOk = await cache.deviceSupportsStatCache(status.dev, leaf.fullPath, root);
+          const prev = cache.entries.get(leaf.relPath);
+          const settledAtRead =
+            prev !== undefined &&
+            prev.mtimeNs < prev.verifiedAtNs - RACY_WINDOW_NS &&
+            prev.ctimeNs < prev.verifiedAtNs - RACY_WINDOW_NS;
+          if (prev !== undefined && settledAtRead && sameStat(prev, status)) {
+            items.push([leaf.relPath, prev.digest]);
+            seenCachePaths.add(leaf.relPath);
+            return;
           }
-          if (devOk) {
-            const prev = cache.entries.get(leaf.relPath);
-            const settledAtRead =
-              prev !== undefined &&
-              prev.mtimeNs < prev.verifiedAtNs - RACY_WINDOW_NS &&
-              prev.ctimeNs < prev.verifiedAtNs - RACY_WINDOW_NS;
-            if (prev !== undefined && settledAtRead && sameStat(prev, status)) {
-              items.push([leaf.relPath, prev.digest]);
-              seenCachePaths.add(leaf.relPath);
-              return;
-            }
-            let digest: string;
-            try {
-              digest = await readFileDigest(leaf.fullPath, status.size);
-            } catch (error) {
-              recordError(leaf.relPath, error);
-              return;
-            }
-            items.push([leaf.relPath, digest]);
+          let digest: string;
+          try {
+            digest = await readFileDigest(leaf.fullPath, status.size);
+          } catch (error) {
+            recordError(leaf.relPath, error);
+            return;
+          }
+          items.push([leaf.relPath, digest]);
+          let afterRead: BigIntStats | null = null;
+          try {
+            afterRead = await lstatFile(leaf.fullPath);
+          } catch {
+            afterRead = null;
+          }
+          if (
+            afterRead !== null &&
+            afterRead.isFile() &&
+            sameStat(afterRead, status) &&
+            isCacheableStat(afterRead, scanStartNs)
+          ) {
             cache.entries.set(leaf.relPath, {
               dev: status.dev,
               ino: status.ino,
@@ -1239,8 +1290,10 @@ export async function scanUntracked(
               digest,
             });
             seenCachePaths.add(leaf.relPath);
-            return;
+          } else {
+            cache.entries.delete(leaf.relPath);
           }
+          return;
         }
         cache?.entries.delete(leaf.relPath);
         try {
@@ -1498,6 +1551,11 @@ function verdictOf(results: readonly ObligationResult[], released: boolean): Run
 const mayRetry = (step: StepBody) =>
   step.class === 'test' && step.risks.length === 0 && step.criteria.length === 0;
 
+/** All declared output paths across every obligation of a run (excluded from hash caching). */
+export function declaredOutputsOf(obligations: readonly Obligation[]): readonly string[] {
+  return obligations.flatMap((entry) => entry.step.outputs.map(trimmed));
+}
+
 /**
  * Executes the obligations of an admitted plan. Refuses before anything starts when the obligations
  * are not exactly the admitted steps, the environment profile is not the bound one, the checkout no
@@ -1552,6 +1610,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     sequence: 0,
     hold: null,
     written: new Set(),
+    declaredOutputs: declaredOutputsOf(input.obligations),
     reports: input.obligations.flatMap((entry) =>
       entry.report === null ? [] : [trimmed(entry.report.path)],
     ),
@@ -1641,6 +1700,8 @@ interface RunContext {
   hold: { readonly hold: Hold; readonly window: boolean } | null;
   /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
   readonly written: Set<string>;
+  /** All declared output paths of every obligation in the run (excluded from hash caching from scan 1). */
+  readonly declaredOutputs: readonly string[];
   /** The report paths of every obligation of the run. */
   readonly reports: readonly string[];
   /**
@@ -2005,7 +2066,7 @@ async function dispatchOnce(
   const inputsBefore = await scanUntracked(context.input.checkout, writable, entriesBefore, {
     cache: context.hashCache,
     nonIgnored: checkBefore.nonIgnored,
-    written: context.written,
+    written: [...context.written, ...context.declaredOutputs],
     reports: context.reports,
   });
   const series = commandSeries(input);
@@ -2113,7 +2174,7 @@ async function dispatchOnce(
       : await scanUntracked(context.input.checkout, writable, entriesAfter, {
           cache: context.hashCache,
           nonIgnored: checkAfter.nonIgnored,
-          written: context.written,
+          written: [...context.written, ...context.declaredOutputs],
           reports: context.reports,
         });
   const unread = [...inputsBefore.unread, ...(after?.unread ?? [])];
@@ -2328,7 +2389,7 @@ async function reuseOriginal(
   const state = await scanUntracked(context.input.checkout, writable, entries, {
     cache: context.hashCache,
     nonIgnored: check.nonIgnored,
-    written: context.written,
+    written: [...context.written, ...context.declaredOutputs],
     reports: context.reports,
   });
   if (state.unbound) return fresh('inputs_unbound');

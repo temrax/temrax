@@ -22,7 +22,8 @@ import {
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
 import { canonicalJson, sha256 } from '../src/canonical.ts';
-import { createIgnoredHashCache, scanUntracked } from '../src/execution.ts';
+import { createIgnoredHashCache, declaredOutputsOf, scanUntracked } from '../src/execution.ts';
+import type { Obligation } from '../src/index.ts';
 import { commitIndex, type GitRepository } from '../src/git.ts';
 import { gitExecutable, temporaryFolder } from './support/world.ts';
 
@@ -732,3 +733,156 @@ test(
     }
   },
 );
+
+test('refreshes stat at leaf cache decision after traversal and device-probe await', async (t) => {
+  const { dir, checkout } = tmpRepo(t);
+  writeFileSync(join(dir, '.gitignore'), 'top-ignored.txt\nignored/\n');
+  mkdirSync(join(dir, 'ignored'), { recursive: true });
+  const topFile = join(dir, 'top-ignored.txt');
+  const subFile = join(dir, 'ignored', 'sub.txt');
+  writeFileSync(topFile, 'v1');
+  writeFileSync(subFile, 'sub');
+
+  const now = 100_000_000_123n;
+  const oldTime = now - 10_000_000_000n;
+  const oldStat = fakeStat({ ino: 1n, size: 2n, mtimeNs: oldTime, ctimeNs: oldTime });
+  const newStat = fakeStat({
+    ino: 1n,
+    size: 2n,
+    mtimeNs: now - 5_000_000_000n,
+    ctimeNs: now - 5_000_000_000n,
+  });
+  const subStat = fakeStat({ ino: 2n, size: 3n, mtimeNs: oldTime, ctimeNs: oldTime });
+
+  // 1. Top-level entry modified between initial entry lstat and leaf cache decision.
+  let inSecondScan = false;
+  let scan2TopStatCalls = 0;
+  let diskContent = 'v1';
+  let hashes = 0;
+  const cache = createIgnoredHashCache({
+    platform: 'linux',
+    clockNs: () => now,
+    monotonicNs: () => 0n,
+    checkDevice: async () => true,
+    lstatFile: async (path) => {
+      if (path === topFile) {
+        if (inSecondScan) {
+          scan2TopStatCalls += 1;
+          // Call 1 in scan 2 is initial entry discovery (still oldStat); call 2 is leaf cache decision (newStat).
+          if (scan2TopStatCalls >= 2) {
+            diskContent = 'v2';
+            return newStat;
+          }
+        }
+        return oldStat;
+      }
+      if (path === subFile) return subStat;
+      return lstatSync(path, { bigint: true });
+    },
+    readFileDigest: async (path) => {
+      hashes += 1;
+      return sha256(path === topFile ? diskContent : 'sub');
+    },
+  });
+
+  const scan1 = await scanUntracked(checkout, [], ['top-ignored.txt', 'ignored/'], {
+    cache,
+    nonIgnored: new Set(),
+  });
+  assert.equal(hashes, 2);
+  inSecondScan = true;
+  const scan2 = await scanUntracked(checkout, [], ['top-ignored.txt', 'ignored/'], {
+    cache,
+    nonIgnored: new Set(),
+  });
+  assert.notEqual(
+    scan2.digest,
+    scan1.digest,
+    'leaf mutation after traversal must invalidate cache',
+  );
+  assert.equal(hashes, 3, 'modified top-level leaf must rehash while unchanged subfile hits cache');
+
+  // 2. Mutation during deviceSupportsStatCache await must not reuse pre-await stat or cache stale digest.
+  let probeFired = false;
+  let content2 = 'before';
+  const cache2 = createIgnoredHashCache({
+    platform: 'linux',
+    clockNs: () => now,
+    monotonicNs: () => 0n,
+    checkDevice: async () => {
+      probeFired = true;
+      content2 = 'after!';
+      return true;
+    },
+    lstatFile: async (path) => {
+      if (path === topFile) {
+        return probeFired
+          ? fakeStat({ ino: 10n, size: 6n, mtimeNs: now - 100n, ctimeNs: now - 100n })
+          : fakeStat({ ino: 10n, size: 6n, mtimeNs: oldTime, ctimeNs: oldTime });
+      }
+      return lstatSync(path, { bigint: true });
+    },
+    readFileDigest: async () => sha256(content2),
+  });
+  const scan3 = await scanUntracked(checkout, [], ['top-ignored.txt'], {
+    cache: cache2,
+    nonIgnored: new Set(),
+  });
+  assert.equal(probeFired, true);
+  assert.equal(
+    cache2.entries.has('top-ignored.txt'),
+    false,
+    'racy stat after device await must not cache',
+  );
+  assert.equal(
+    scan3.digest,
+    sha256(canonicalJson([['top-ignored.txt', sha256('after!')]])),
+    'must hash fresh post-await bytes',
+  );
+});
+
+test('declaredOutputsOf collects later obligations outputs so earlier scans never cache them', async (t) => {
+  const { dir, checkout } = tmpRepo(t);
+  mkdirSync(join(dir, 'ignored'), { recursive: true });
+  const laterOutput = join(dir, 'ignored', 'later-out.txt');
+  const ordinary = join(dir, 'ignored', 'dep.txt');
+  writeFileSync(laterOutput, 'old-output');
+  writeFileSync(ordinary, 'dep-bytes');
+
+  const obligations = [
+    { step: { outputs: ['ignored/first-out.txt'] } },
+    { step: { outputs: ['ignored/later-out.txt/'] } },
+  ] as unknown as readonly Obligation[];
+  const declared = declaredOutputsOf(obligations);
+  assert.deepEqual(declared, ['ignored/first-out.txt', 'ignored/later-out.txt']);
+
+  const now = 100_000_000_123n;
+  const oldTime = now - 10_000_000_000n;
+  const cache = createIgnoredHashCache({
+    platform: 'linux',
+    clockNs: () => now,
+    monotonicNs: () => 0n,
+    checkDevice: async () => true,
+    lstatFile: async (path) => {
+      if (path === laterOutput)
+        return fakeStat({ ino: 1n, size: 10n, mtimeNs: oldTime, ctimeNs: oldTime });
+      if (path === ordinary)
+        return fakeStat({ ino: 2n, size: 9n, mtimeNs: oldTime, ctimeNs: oldTime });
+      return lstatSync(path, { bigint: true });
+    },
+    readFileDigest: async (path) => sha256(readFileSync(path)),
+  });
+
+  // Scan during obligation 1 (whose own output is first-out.txt, not later-out.txt).
+  await scanUntracked(checkout, ['ignored/first-out.txt'], ['ignored/'], {
+    cache,
+    nonIgnored: new Set(),
+    written: declared,
+  });
+  assert.equal(cache.entries.has('ignored/dep.txt'), true);
+  assert.equal(
+    cache.entries.has('ignored/later-out.txt'),
+    false,
+    'settled ignored output declared by a later obligation must never enter cache',
+  );
+});

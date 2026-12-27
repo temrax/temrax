@@ -209,6 +209,16 @@ async function readBatchObjects(
   return result;
 }
 
+const MODE_100644 = Buffer.from('100644', 'utf8');
+
+function isLowerHexAscii(bytes: Buffer, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const byte = bytes[i]!;
+    if (!((byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x66))) return false;
+  }
+  return true;
+}
+
 function parseStoreTree(
   bytes: Buffer,
   hashBytes: number,
@@ -219,12 +229,13 @@ function parseStoreTree(
   while (offset < bytes.length) {
     const space = bytes.indexOf(0x20, offset);
     if (space === -1) throw new VerifyRefusal(broken);
-    if (space - offset !== 6 || bytes.subarray(offset, space).toString('ascii') !== '100644')
+    if (space - offset !== 6 || !bytes.subarray(offset, space).equals(MODE_100644))
       throw new VerifyRefusal(broken);
     const nul = bytes.indexOf(0x00, space + 1);
     if (nul === -1 || nul + 1 + hashBytes > bytes.length) throw new VerifyRefusal(broken);
-    if (nul - (space + 1) !== 64) throw new VerifyRefusal(broken);
-    const name = bytes.subarray(space + 1, nul).toString('ascii');
+    if (nul - (space + 1) !== 64 || !isLowerHexAscii(bytes, space + 1, nul))
+      throw new VerifyRefusal(broken);
+    const name = bytes.subarray(space + 1, nul).toString('utf8');
     if (!digestName.test(name) || entries.has(name)) throw new VerifyRefusal(broken);
     const blob = bytes.subarray(nul + 1, nul + 1 + hashBytes).toString('hex');
     entries.set(name, blob);
@@ -259,7 +270,12 @@ function parseCommitHeader(
 async function checkTreesInBatches(
   store: DigestStore,
   tipEntries: ReadonlyMap<string, string>,
-  chain: readonly { readonly tree: string; readonly epoch?: number }[],
+  chain: readonly {
+    readonly id: string;
+    readonly tree: string;
+    readonly parents: readonly string[];
+    readonly epoch?: number;
+  }[],
   skipTreeOid: string | null,
   oidLength: number,
   broken: BrokenStore,
@@ -267,8 +283,14 @@ async function checkTreesInBatches(
 ): Promise<Map<string, string>> {
   const hashBytes = oidLength / 2;
   const added = new Map<string, string>();
-  // Process historical trees in bounded chunks from oldest to newest so a long store history never
-  // exceeds Git's stdout buffer or retains all historical trees in memory at once.
+  const remainingChildren = new Map<string, number>();
+  for (const commit of chain)
+    for (const parent of commit.parents)
+      remainingChildren.set(parent, (remainingChildren.get(parent) ?? 0) + 1);
+  // Only trees still needed to verify a descendant commit are retained across chunks (1 for linear history).
+  const retainedTrees = new Map<string, ReadonlyMap<string, string>>();
+  // Process historical trees in bounded chunks from oldest to newest (reverse topo order) so every
+  // parent is verified before every child without holding all historical trees in memory at once.
   for (let end = chain.length; end > 0; end -= treeBatchSize) {
     const start = Math.max(0, end - treeBatchSize);
     const chunkTreeIds: string[] = [];
@@ -292,9 +314,21 @@ async function checkTreesInBatches(
         if (tipEntries.get(digest) !== blob) throw new VerifyRefusal(broken);
       chunkParsed.set(oid, older);
     }
-    if (!recordAdded) continue;
     for (let i = end - 1; i >= start; i -= 1) {
-      const epoch = chain[i]!.epoch;
+      const commit = chain[i]!;
+      const current = chunkParsed.get(commit.tree)!;
+      for (const parent of commit.parents) {
+        const parentTree = retainedTrees.get(parent);
+        if (parentTree === undefined) throw new VerifyRefusal(broken);
+        for (const [digest, blob] of parentTree)
+          if (current.get(digest) !== blob) throw new VerifyRefusal(broken);
+        const left = remainingChildren.get(parent)! - 1;
+        if (left === 0) retainedTrees.delete(parent);
+        else remainingChildren.set(parent, left);
+      }
+      if ((remainingChildren.get(commit.id) ?? 0) > 0) retainedTrees.set(commit.id, current);
+      if (!recordAdded) continue;
+      const epoch = commit.epoch;
       if (epoch === undefined) continue;
       const date = new Date(epoch * 1000);
       const at =
@@ -302,17 +336,17 @@ async function checkTreesInBatches(
           ? date.toISOString()
           : undefined;
       if (at === undefined) continue;
-      for (const digest of chunkParsed.get(chain[i]!.tree)!.keys())
-        if (!added.has(digest)) added.set(digest, at);
+      for (const digest of current.keys()) if (!added.has(digest)) added.set(digest, at);
     }
   }
   return added;
 }
 
 /**
- * Checks that the store only ever grew: every commit the tip reaches holds no entry that the tip's
- * tree lacks or names with another blob, and no shallow boundary hides an ancestor commit. Commits
- * and trees are read in bounded `cat-file --batch` passes and hash-verified against their IDs.
+ * Checks that the store only ever grew: every commit the tip reaches holds no entry that any
+ * successor or the tip's tree lacks or names with another blob, and no shallow boundary hides an
+ * ancestor commit. Commits and trees are read in bounded `cat-file --batch` passes and
+ * hash-verified against their IDs.
  */
 export async function checkStoreHistory(
   store: DigestStore,
@@ -321,7 +355,7 @@ export async function checkStoreHistory(
   broken: BrokenStore,
 ): Promise<void> {
   if (!objectIdPattern.test(tip)) throw new VerifyRefusal(broken);
-  const listing = await gitText(store, ['rev-list', tip]);
+  const listing = await gitText(store, ['rev-list', '--topo-order', tip]);
   const commits = listing.split('\n').filter((line) => line.length > 0);
   if (
     commits.length === 0 ||
@@ -337,7 +371,11 @@ export async function checkStoreHistory(
     broken,
     tip.length,
   );
-  const chain: { readonly tree: string }[] = [];
+  const chain: {
+    readonly id: string;
+    readonly tree: string;
+    readonly parents: readonly string[];
+  }[] = [];
   for (const commit of commits) {
     let text: string;
     try {
@@ -348,7 +386,7 @@ export async function checkStoreHistory(
     const parsed = parseCommitHeader(text, tip.length);
     if (parsed === null || parsed.parents.some((parent) => !commitSet.has(parent)))
       throw new VerifyRefusal(broken);
-    chain.push({ tree: parsed.tree });
+    chain.push({ id: commit, tree: parsed.tree, parents: parsed.parents });
   }
   await checkTreesInBatches(store, entries, chain, null, tip.length, broken, false);
 }
@@ -473,7 +511,12 @@ export async function readStoreSnapshot(
     broken,
     tip.length,
   );
-  const chain: { readonly tree: string; readonly epoch: number }[] = [];
+  const chain: {
+    readonly id: string;
+    readonly tree: string;
+    readonly parents: readonly string[];
+    readonly epoch: number;
+  }[] = [];
   for (const [index, commit] of commits.entries()) {
     let text: string;
     try {
@@ -484,7 +527,12 @@ export async function readStoreSnapshot(
     const parsed = parseStoreCommit(text, message, tip.length);
     if (parsed === null || parsed.parent !== (commits[index + 1] ?? null))
       throw new VerifyRefusal(broken);
-    chain.push({ tree: parsed.tree, epoch: parsed.epoch });
+    chain.push({
+      id: commit,
+      tree: parsed.tree,
+      parents: parsed.parent === null ? [] : [parsed.parent],
+      epoch: parsed.epoch,
+    });
   }
   const hashBytes = tip.length / 2;
   const tipTreeOid = chain[0]!.tree;
