@@ -14,7 +14,13 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import { bindLaunchers, type CheckKind, type LauncherOutcome } from '@temrax/stack-node';
+import {
+  bindLaunchers,
+  checkSteps,
+  projectWorkspaces,
+  type CheckKind,
+  type LauncherOutcome,
+} from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
@@ -45,7 +51,7 @@ import { cures } from './cures.ts';
 import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
-import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+import { isInstalledStack, languageRunners, supervisedStackTransport } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { listingArguments } from './verify-reports.ts';
 
@@ -378,6 +384,74 @@ function releaseAdapter(adapter: StackAdapter): StackAdapter {
   };
 }
 
+// Only this plan sees these answers. Its installed adapter already binds the checkout,
+// tree, environment, checks and selected commands. Keep later execution on the original.
+function planningAdapter(
+  adapter: StackAdapter,
+  name: string,
+  root: string,
+  required: readonly CheckKind[],
+): StackAdapter {
+  if (name !== 'node' && name !== 'command') return adapter;
+  type Groups = Parameters<StackAdapter['steps']>[0];
+  let description: StackResult<'describe'> | undefined;
+  let last: { groups: Groups; answer: StackResult<'steps'> } | undefined;
+
+  // Live reads may invalidate a supervised result, never supply its replacement.
+  // Command steps depend only on the bound names and the ordered request. Only
+  // the built-in Node runner derives all obligations from its members alone.
+  function sameSuite(groups: Groups): boolean {
+    if (name === 'command') return true;
+    const group = groups[0];
+    if (groups.length !== 1 || group?.group !== 'node') return false;
+    try {
+      return languageRunners('node', root).every((runner) => {
+        const tests = runner.tests();
+        return (
+          tests.outcome === 'found' &&
+          (runner.runner === 'node'
+            ? canonicalJson([...tests.files].sort()) === canonicalJson(group.members)
+            : tests.files.length === 0)
+        );
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  function sameChecks(answer: StackResult<'describe'>): boolean {
+    if (name === 'command') return true;
+    if (!last || !sameSuite(last.groups)) return false;
+    try {
+      const current = checkSteps({ root, required, workspaces: projectWorkspaces(root) });
+      return (
+        current.outcome === 'found' &&
+        answer.outcome === 'answered' &&
+        canonicalJson(current.steps) === canonicalJson(answer.output.fixed)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  return {
+    ...adapter,
+    async describe() {
+      if (description && sameChecks(description)) return structuredClone(description);
+      const result = await adapter.describe();
+      description = result.outcome === 'answered' ? structuredClone(result) : undefined;
+      return result;
+    },
+    async steps(groups) {
+      if (last && canonicalJson(last.groups) === canonicalJson(groups) && sameSuite(groups))
+        return structuredClone(last.answer);
+      const answer = await adapter.steps(groups);
+      last = answer.outcome === 'answered' ? structuredClone({ groups, answer }) : undefined;
+      return answer;
+    },
+  };
+}
+
 /**
  * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
  * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
@@ -431,8 +505,11 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     (await versionChange(candidate, base, head));
   const installed = installedAdapter(host, reader, configuration, tree, { ...input, commands });
   const adapter = release ? releaseAdapter(installed) : installed;
+  const planning = release
+    ? adapter
+    : planningAdapter(adapter, settings.stack.adapter, reader.repository, checks);
   const planned = await planChange({
-    adapter,
+    adapter: planning,
     base,
     tree,
     treePaths: await treePaths(candidate, head),
@@ -464,7 +541,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const basePlan = recovered
     ? { ...planned.basePlan, adapter: { ...planned.basePlan.adapter, name: 'command-full' } }
     : planned.basePlan;
-  const facts = await stepFacts(adapter, basePlan, planned.selection);
+  const facts = await stepFacts(planning, basePlan, planned.selection);
   return {
     commands,
     candidate,
