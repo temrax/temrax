@@ -9,9 +9,9 @@
 // Each event gives the check its meaning (obligationsOf below).
 //   - pull_request: the head may enter the queue. Format, types and the tests near the change
 //     passed (scripts/ci/select.ts). It says nothing about the rest of the suite.
-//   - merge_group: the full suite passed on the commit that would land, together with the required
-//     queue verifier. CI either leaves Linux to the verifier or runs it. Windows runs in full or,
-//     where the change cannot alter its result (affectsWindows in scripts/ci/select.ts), not at all.
+//   - merge_group: Linux ran in full on the proposed commit, in CI or the required queue verifier.
+//     Where Windows can be affected, CI ran its proof and either the full suite or the regression
+//     and change-specific tests of a mapped group.
 //   - schedule and workflow_dispatch: both full suites and the Windows proof passed. The nightly run
 //     takes the lowest Node line, which no ordinary group runs.
 //
@@ -287,7 +287,8 @@ function shapeProblem(contract: Contract): string | undefined {
 }
 
 const MEANING: Readonly<Record<PlannedEvent, string>> = {
-  pull_request: 'the current head may enter the queue; the merge group runs the full suite',
+  pull_request:
+    'the current head may enter the queue; the merge group runs the full suite on Linux and the required Windows checks',
   merge_group: 'every check CI owes passed on the merge group head',
   schedule: 'the full suites passed, Linux on the lowest Node line, and the Windows proof',
   workflow_dispatch: 'the full Linux and Windows suites and the Windows proof passed',
