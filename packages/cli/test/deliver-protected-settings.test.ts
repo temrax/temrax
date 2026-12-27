@@ -7,6 +7,7 @@ import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
 import { settings } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
+import { landWithGit, realDelivery } from './support/protected-rows.ts';
 import { git, NAME } from './support/gate-world.ts';
 
 test('Temrax lands only commits that the repository takes as they are', async (t) => {
@@ -35,9 +36,14 @@ test('Temrax lands only commits that the repository takes as they are', async (t
       );
     row.head = local('rev-parse', 'HEAD');
     remote.merges = merges;
-    const target = { ...at.target, head: row.head };
-    assert.equal(await deliverProject(at.hostFor([row]), target), EXIT.passed);
-    const { outcome, hint, next } = world.last();
+    // Keep a complete landing and the moved-base handover. The other histories use real
+    // Git for commit counts and merge parents without repeating project verification.
+    const result =
+      more === 'none' || more === 'moved base'
+        ? await realDelivery({ ...at, target: { ...at.target, head: row.head } })
+        : await landWithGit(at);
+    assert.equal(result.exit, EXIT.passed);
+    const { outcome, hint, next } = result;
     assert.equal(service.advances().length, outcome === 'merged' ? 1 : 0);
     const command = `gh pr merge 7 --repo ${NAME} --WAY --match-head-commit ${row.head}`;
     const way = / --(squash|merge|rebase) /u.exec(next?.merge ?? '')?.[1];
