@@ -223,7 +223,10 @@ function commandLine(operation: string, argv: readonly string[]): CommandLine {
   const spec = SLOT_OPERATIONS[operation]!;
   if (operation !== 'run') return { options: parseOptions(argv, spec), command: [] };
   const split = argv.indexOf('--');
-  if (split < 0) throw new CliRefusal('missing_option', 'run needs its command after --');
+  if (split < 0) {
+    parseOptions(argv, spec);
+    throw new CliRefusal('missing_option', 'run needs its command after --');
+  }
   return { options: parseOptions(argv.slice(0, split), spec), command: argv.slice(split + 1) };
 }
 

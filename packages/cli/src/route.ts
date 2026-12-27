@@ -25,6 +25,7 @@ import type { ExitCode } from './outcome.ts';
 import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { readConfinement, requireReadRole, routeJobConfig } from './route-release.ts';
+import { clientsFor } from './clients.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
 import { workRoute } from './work-route.ts';
@@ -246,7 +247,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   if (operation >= 0 && argv[operation + 1] === 'work') return workRoute(argv, host);
   const options = parseOptions(argv, ROUTE_OPTIONS);
   const request = routeRequest(host, options);
-  const settings = clientSettings(host, options);
+  const settings = clientsFor(host, request.repository, clientSettings(host, options));
   const { config, project } = await routeConfig(request);
   const profiles = assignedProfiles(config, request.role);
   const places = placesOf(host.home);

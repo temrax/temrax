@@ -9,6 +9,7 @@ import {
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { AdapterRefusal } from '@temrax/core/vcs';
+import { otherOrigin } from '@temrax/observer';
 import {
   checkProvenance,
   githubCheckout,
@@ -20,10 +21,11 @@ import {
 } from '@temrax/verify';
 import { startCollection } from './collection.ts';
 import { commandsOf } from './commands/settings.ts';
+import { baseCure, cures, deliveryDuties, gateCure } from './cures.ts';
 import { gateVerified } from './gate.ts';
 import type { Host } from './host.ts';
+import { baseBranchMessage } from './init-advice.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { resolvePythonEnvironment } from './python-env.ts';
@@ -95,11 +97,13 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
+  if (keys.length > 0) throw new CliRefusal('checkout_refused', cures.gitSettings(keys));
+  // The name of the server is the only part of the address that is shown.
+  const other = await otherOrigin(root, git);
+  if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
   throw new CliRefusal(
     'checkout_refused',
-    keys.length > 0
-      ? cures.gitSettings(keys)
-      : 'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
+    'Use the root of a trusted GitHub checkout with a branch, one origin and tools outside the checkout.',
   );
 }
 
@@ -137,7 +141,11 @@ export async function checkDefaultBranch(host: Host, target: Project) {
     throw new CliRefusal('base_changed', 'Start on the current main branch of the GitHub project.');
 }
 
-export async function checkoutPull(host: Host, target: Project, purpose: 'deliver' | 'qa') {
+export async function checkoutPull(
+  host: Host,
+  target: Project,
+  purpose: 'deliver' | 'qa' | 'review',
+) {
   const { name, branch, head } = target;
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
@@ -170,9 +178,9 @@ export async function checkoutPull(host: Host, target: Project, purpose: 'delive
   if (refused)
     throw new CliRefusal(
       'pull_refused',
-      purpose === 'qa'
-        ? 'Push this branch and open one pull request to main in the same repository.'
-        : 'Push this branch and make exactly one same-repository pull request to main ready.',
+      purpose === 'deliver'
+        ? 'Push this branch and make exactly one same-repository pull request to main ready.'
+        : 'Push this branch and open one pull request to main in the same repository.',
     );
   return { number: pull.number as number, base: pull.base as string, head };
 }
@@ -352,12 +360,24 @@ async function decide(
   }
   if (verification && verification.result.candidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const answering: Host =
-    Object.keys(found).length === 0
-      ? host
-      : {
-          ...host,
-          write: (answer) => host.write(JSON.stringify({ ...JSON.parse(answer), ...found })),
-        };
+  const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.tree);
+  const duties = deliveryDuties(configuration.config, changed);
+  const answering: Host = {
+    ...host,
+    write: (answer) => {
+      const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const cure =
+        parsed['decision'] !== undefined
+          ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
+          : null;
+      host.write(
+        JSON.stringify({
+          ...parsed,
+          ...found,
+          ...(cure === null ? {} : { hint: cure }),
+        }),
+      );
+    },
+  };
   return gateVerified(answering, repo, name, gh, pull, green);
 }

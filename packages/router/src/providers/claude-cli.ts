@@ -35,6 +35,7 @@ export interface ClaudeCliOptions {
 }
 
 const PROVIDER = 'anthropic';
+export const ANTHROPIC_ENDPOINT = 'https://api.anthropic.com/';
 
 // Host-session variables of a calling Claude Code session: the nested call must run as a plain
 // CLI, or it may take over the host's own authentication.
@@ -426,10 +427,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
     if (options.billing === 'api' && options.maxBudgetUsd === 0)
       return stated(report('limit_exceeded', { detail: BUDGET_REACHED }), 'not_run');
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
-      return stated(
-        report('invalid_response', { detail: 'model or effort outside the allowed form' }),
-        'not_run',
-      );
+      return stated(report('invalid_response', { detail: 'unsupported_model' }), 'not_run');
     // The reviewer reads the fresh checkout of the bound view: reads are allowed there only, and the
     // permission mode refuses everything no rule allows.
     const checkout = request.release?.checkout;
@@ -550,7 +548,7 @@ export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
     operations,
     usageFormat: 'claude-stream-json',
     readsView: 'checkout',
-    ...(options.billing === 'api' ? { endpoint: 'https://api.anthropic.com/' } : {}),
+    ...(options.billing === 'api' ? { endpoint: ANTHROPIC_ENDPOINT } : {}),
     // Anthropic switches on exhausted credit and on unavailability; it has no spending limit code.
     ...(options.billing === 'api'
       ? {

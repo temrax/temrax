@@ -19,6 +19,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
   matching host OS.
+- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
+  another server `init`, `qa`, `deliver` and `review` stop in the checkout and say so.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the

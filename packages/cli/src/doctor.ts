@@ -61,6 +61,7 @@ import { commandsOf } from './commands/settings.ts';
 import { instructionFile, procedureState } from './init.ts';
 import { stepEnvironment } from './verify-plan.ts';
 import type { Host } from './host.ts';
+import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -93,6 +94,7 @@ import {
   codexQualificationParts,
   forgetQualification,
   listQualifications,
+  qualificationBuilder,
   qualificationKey,
   writeQualification,
 } from './qualification.ts';
@@ -699,6 +701,16 @@ function readProcedure(platform: NodeJS.Platform, directory: string): DoctorRepo
   }
 }
 
+// Doctor reports what is missing on this host, so a missing Git is no reason to stop here.
+async function originElsewhere(host: Host, options: ParsedOptions) {
+  try {
+    return await otherOrigin(process.cwd(), gitExecutable(host, options));
+  } catch (error) {
+    if (error instanceof CliRefusal) return null;
+    throw error;
+  }
+}
+
 // Runs every check `doctor` knows on this host and writes one JSON report.
 export async function doctor(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, DOCTOR_OPTIONS);
@@ -869,7 +881,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(...verified.checks);
     }
 
-    checks.push(...(await platformChecks(host, vcsRequest, configurations)));
+    const other = vcsRequest === null ? null : await originElsewhere(host, options);
+    checks.push(...(await platformChecks(host, vcsRequest, configurations, other)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not
@@ -1007,10 +1020,16 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     }
 
     // The remembered qualifications of the `strict` confinement, as `route` would judge them now:
-    // with the maximum age of the configuration in `--config-dir`, else the default.
+    // with the maximum age of the configuration in `--config-dir`, else the default, and the
+    // builder of this version of Temrax.
     const maxAgeDays =
       installed?.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
-    const entries = await listQualifications(places.qualifications, Date.now(), maxAgeDays);
+    const entries = await listQualifications(
+      places.qualifications,
+      Date.now(),
+      maxAgeDays,
+      qualificationBuilder(),
+    );
     checks.push(
       check('qualifications.codex', 'passed', null, {
         maxAgeDays,

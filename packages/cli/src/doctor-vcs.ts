@@ -13,7 +13,9 @@ import {
   type QueueSettingsReport,
 } from '@temrax/vcs-github';
 import { openLocalVcs } from '@temrax/vcs-local';
+import { otherOrigin } from '@temrax/observer';
 import { teamCiRequired, type CiChoice } from './ci.ts';
+import { cures } from './cures.ts';
 import type { Check } from './doctor.ts';
 import type { Host } from './host.ts';
 import { hostPath, requiredValue } from './options.ts';
@@ -132,10 +134,18 @@ export async function platformChecks(
   host: Host,
   request: VcsDoctorRequest | null,
   configurations: readonly EffectiveConfig[],
+  /** The origin of the current folder, when it is on another server than GitHub's. */
+  other: Awaited<ReturnType<typeof otherOrigin>> = null,
 ): Promise<Check[]> {
   const team = configurations.some((config) => operationSettings(config).mode === 'team');
   if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
+
+  // The same name on github.com would be another project.
+  if (other !== null && other.path.toLowerCase() === request.repository.toLowerCase())
+    return [
+      finding(VCS_SETTINGS_CHECK, 'host_unsupported', { message: cures.otherHost(other.host) }),
+    ];
 
   let needsServer = team;
   let report: QueueSettingsReport;

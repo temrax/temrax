@@ -89,9 +89,10 @@ export function agyCliProvider(options: AgyCliOptions): ProviderAdapter {
   async function attempt(request: AttemptRequest) {
     const { checkout, profiles, viewSha256 } = request.release;
     const slug = slugFor(request.model, request.effort);
+    if (!slug)
+      return { ...report('invalid_response', { detail: 'unsupported_model' }), modelCall: false };
     if (
       request.operation !== 'review' ||
-      !slug ||
       !checkout ||
       request.credential !== null ||
       request.spend ||
