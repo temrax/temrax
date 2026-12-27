@@ -683,22 +683,48 @@ function requiresDockerTestModule(modFolder: string, read: PresetProject['read']
   return false;
 }
 
-/** Asset generation done by a project's own test driver is absent from direct go test. */
+/** Read the target of this module and the nearest workspace, without starting Go. */
+function olderGoTarget(folder: string, tracked: ReadonlySet<string>, read: PresetProject['read']) {
+  const older = (file: string) =>
+    /^[ \t]*go[ \t]+1\.(?:[0-9]|1[0-9])(?:\.\d+)?[ \t]*(?:\/\/.*)?$/mu.test(read(file) ?? '');
+  const moduleFile = posix.join(folder, 'go.mod');
+  if (tracked.has(moduleFile) && older(moduleFile)) return true;
+  let dir = folder;
+  for (;;) {
+    const workspace = posix.join(dir, 'go.work');
+    if (tracked.has(workspace)) return older(workspace);
+    const parent = posix.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
+/** Tool prerequisites and asset generation outside a direct go test. */
 export function goSetupNotes(
   configured: readonly PresetCommand[],
   paths: readonly string[],
   read: PresetProject['read'],
 ): readonly string[] {
+  if (!configured.some(({ tool }) => tool === 'go')) return [];
+  const tracked = new Set(paths);
   const notes: string[] = [];
+  let versionNoted = false;
   const seen = new Set<string>();
   for (const { tool, args = [], cwd = '.' } of configured) {
     if (tool !== 'go') continue;
     const change = args[0] === '-C';
     if (args[change ? 2 : 0] !== 'test') continue;
     const folder = posix.join(cwd, change ? args[1]! : '.');
+    if (seen.has(folder)) continue;
+    seen.add(folder);
+    if (!versionNoted && olderGoTarget(folder, tracked, read)) {
+      notes.push(
+        'Run `go version` to check that Go 1.20 or newer is on PATH for verification, even when the project targets an older release.',
+      );
+      versionNoted = true;
+    }
     const file = posix.join(folder, 'build.go');
-    if (seen.has(file) || !paths.includes(file)) continue;
-    seen.add(file);
+    if (!tracked.has(file)) continue;
     const source = stripGoCommentsAndStrings(read(file) ?? '', true);
     if (
       !/^[ \t]*package[ \t]+main\b/mu.test(source) ||
