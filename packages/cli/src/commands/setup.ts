@@ -415,8 +415,12 @@ export function recognizedCommands(
     const isRefused = typeof answer === 'string';
     const countPaths = filesToCount(project.folder, projectPaths, folders);
     const genericCount = projectTestFileCount(project, countPaths, read, isRefused);
+    // A preset can own tests through a nested build, such as a Flutter plugin's Android host.
     const testFiles = isRefused
-      ? Math.max(genericCount, project.preset.refusedTestFiles?.({ paths: countPaths, read }) ?? 0)
+      ? Math.max(
+          genericCount,
+          project.preset.refusedTestFiles?.({ paths: projectPaths, read }) ?? 0,
+        )
       : (answer.testFiles ?? genericCount);
     return { project, order, answer, testFiles };
   });

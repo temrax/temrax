@@ -136,3 +136,74 @@ test('a registered CTest suite still runs beside a Bazel workspace', async (t) =
   assert.equal(result.commands[0].tool, 'cmake');
   assert.ok(result.notRun.some((item: { technology: string }) => item.technology === 'Bazel'));
 });
+
+const goCart: Files = {
+  'go.mod': 'module example.com/cart\n',
+  'cart_test.go': 'package cart\nimport "testing"\nfunc TestCart(t *testing.T) {}\n',
+};
+
+test('an earlier sample BUILD cannot hide a real Bazel target beside CMake', async (t) => {
+  const files = {
+    'CMakeLists.txt': 'project(cart)\n',
+    WORKSPACE: '',
+    'examples/BUILD': 'cc_test(name = "sample")\n',
+    'src/BUILD.bazel': 'cc_test(name = "order", srcs = ["order_test.cc"])\n',
+    'src/order_test.cc': '',
+  };
+  for (const withGo of [false, true]) {
+    const { root, host, lines } = makeHost(t);
+    const repository = makeRepository(root, withGo ? { ...files, ...goCart } : files);
+    const exit = await run(['init', '--repository', repository], host);
+    const result = JSON.parse(lines.at(-1)!);
+    if (withGo) {
+      assert.equal(exit, EXIT.passed, JSON.stringify(result));
+      assert.equal(result.commands[0].tool, 'go');
+      assert.deepEqual(
+        result.notRun.map((item: { technology: string }) => item.technology),
+        ['Bazel'],
+      );
+    } else {
+      assert.equal(exit, EXIT.refused);
+      assert.equal(result.refusal, 'stack_unsupported');
+      assert.match(result.message, /Found Bazel tests in src\/BUILD\.bazel/u);
+      assert.doesNotMatch(result.message, /examples\/BUILD|Found C or C\+\+/u);
+    }
+  }
+});
+
+test('a nested CMake marker cannot erase native Flutter host tests from the refusal count', async (t) => {
+  const files = {
+    ...goCart,
+    'pubspec.yaml':
+      'name: shop\nflutter:\n  plugin:\n    platforms:\n      android:\n        pluginClass: Shop\n',
+    'example/android/settings.gradle.kts': 'include(":app")',
+    'android/build.gradle.kts': 'plugins {\n  id("com.android.library")\n}\n',
+    'android/CMakeLists.txt': 'project(shop)\n',
+    'android/src/test/kotlin/TaxTest.kt': 'class TaxTest {}',
+    'android/src/test/kotlin/PriceTest.kt': 'class PriceTest {}',
+  };
+  for (const tie of [false, true]) {
+    const { root, host, lines } = makeHost(t);
+    const repository = makeRepository(
+      root,
+      tie
+        ? {
+            ...files,
+            'order_test.go': 'package cart\nimport "testing"\nfunc TestOrder(t *testing.T) {}\n',
+          }
+        : files,
+    );
+    const exit = await run(['init', '--repository', repository], host);
+    const result = JSON.parse(lines.at(-1)!);
+    if (tie) {
+      assert.equal(exit, EXIT.passed, JSON.stringify(result));
+      assert.equal(result.commands[0].tool, 'go');
+      assert.ok(result.notRun.some((item: { file: string }) => item.file === 'pubspec.yaml'));
+    } else {
+      assert.equal(exit, EXIT.refused, JSON.stringify(result));
+      assert.equal(result.refusal, 'stack_unsupported');
+      assert.match(result.message, /Flutter plugin.*native tests/u);
+      assert.deepEqual(result.changed ?? [], []);
+    }
+  }
+});

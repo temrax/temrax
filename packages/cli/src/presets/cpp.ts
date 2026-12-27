@@ -623,13 +623,15 @@ const bazelTest = /^[ \t]*\w*cc_test\s*\(/mu;
 /** Every native Node.js module has a `binding.gyp`. Its tests are written in JavaScript. */
 const gypRoot = /^(?!binding\.gyp$)[^/]+\.gyp$/u;
 
-function otherBuild({ read }: PresetProject, paths: readonly string[]): OtherBuild | null {
-  const holds = (files: RegExp, test: RegExp) =>
-    paths.find((path) => files.test(path) && test.test(read(path) ?? ''));
+function otherBuild({ read, bazelOwns }: CppProject, paths: readonly string[]): OtherBuild | null {
+  const holds = (files: RegExp, test: RegExp, included?: (path: string) => boolean) =>
+    paths.find(
+      (path) => files.test(path) && (!included || included(path)) && test.test(read(path) ?? ''),
+    );
   const meson = paths.includes('meson.build') ? holds(mesonFile, mesonTest) : undefined;
   if (meson !== undefined) return { file: meson, tool: 'Meson', advice: MESON_ADVICE };
   const bazel = paths.some((path) => bazelRoot.test(path))
-    ? holds(bazelFile, bazelTest)
+    ? holds(bazelFile, bazelTest, bazelOwns)
     : undefined;
   if (bazel !== undefined) return { file: bazel, tool: 'Bazel', advice: BAZEL_ADVICE };
   const code = paths.find((path) => testCode.test(path));
@@ -643,7 +645,7 @@ const refusalOf = ({ file, tool, advice }: OtherBuild) =>
 /** A folder with a build file that registers no test with CTest. */
 function withoutCTest(project: CppProject, paths: readonly string[]): PresetAnswer {
   const other = otherBuild(project, paths);
-  if (other?.tool === 'Bazel' && project.bazelOwns?.(other.file)) return nothingToTest;
+  if (other?.tool === 'Bazel' && project.bazelOwns) return nothingToTest;
   if (other !== null) return refusalOf(other);
   const code = paths.find((path) => testCode.test(path));
   if (code === undefined) return nothingToTest;
