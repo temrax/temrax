@@ -126,6 +126,7 @@ const PATH_WORDS = /[\w.@+-]*\/[\w.@+/-]*|[\w.@+-]*\.[\w.@+-]*[\w@+-]/g;
 const QUOTED_RUN = /(?:(['"`])[^'"`\n]*\1\s*,\s*)+(['"`])[^'"`\n]*\2/g;
 const QUOTED = /(['"`])([^'"`\n]*)\1/g;
 const PATH_PART = /^[\w.@+/-]+$/;
+const QUOTED_PATH = /^[\w.@+ /-]+$/;
 
 function isTestSide(path: string): boolean {
   return path.startsWith('test/') || path.includes('/test/');
@@ -136,11 +137,17 @@ function packageOf(path: string): string | undefined {
 }
 
 /** The path-like words of a text, and the paths its quoted parts in a row join to. */
-function pathWordsOf(text: string): string[] {
+function pathWordsOf(text: string, includePages: boolean): string[] {
   const words = [...text.matchAll(PATH_WORDS)].map(([word]) => word);
+  // A quoted path or a component passed to join can contain spaces.
+  if (includePages) {
+    for (const [, , part = ''] of text.matchAll(QUOTED))
+      if (part.includes(' ') && QUOTED_PATH.test(part) && /[./]/.test(part)) words.push(part);
+  }
+  const pathPart = includePages ? QUOTED_PATH : PATH_PART;
   for (const [run] of text.matchAll(QUOTED_RUN)) {
     const parts = [...run.matchAll(QUOTED)].map((match) => match[2] ?? '');
-    if (parts.every((part) => PATH_PART.test(part))) words.push(parts.join('/'));
+    if (parts.every((part) => pathPart.test(part))) words.push(parts.join('/'));
   }
   return words;
 }
@@ -154,7 +161,7 @@ function pathWordsOf(text: string): string[] {
 export function referencesOf(file: string, text: string, includePages = false): Reference[] {
   const here = posix.dirname(file);
   const ownPackage = packageOf(file);
-  const words = pathWordsOf(text).map((word) => {
+  const words = pathWordsOf(text, includePages).map((word) => {
     const trimmed = word.replace(/(?<=[^./])\.+$/, '');
     const path = trimmed.replace(/\/+$/, '');
     return {
@@ -318,7 +325,12 @@ export function windowsPage(changes: readonly string[], tree: RepositoryTree): s
 }
 
 function canMap(file: string): boolean {
-  if (isBroad(file) || /^(?:scripts|\.github)\//.test(file) || file.endsWith('.schema.json'))
+  if (
+    !QUOTED_PATH.test(file) ||
+    isBroad(file) ||
+    /^(?:scripts|\.github)\//.test(file) ||
+    file.endsWith('.schema.json')
+  )
     return false;
   if (isPage(file)) return true;
   return (
@@ -349,7 +361,7 @@ export function windowsReaders(
         mapped = true;
         result.add(file);
       } else if (!isRunnableTest(file)) {
-        for (const reader of readers.of(file, isPage(file))) reached.add(reader);
+        for (const reader of readers.of(file)) reached.add(reader);
       }
     }
     if (!mapped && !isPage(change)) return undefined;

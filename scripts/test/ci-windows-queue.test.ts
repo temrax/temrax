@@ -88,6 +88,34 @@ test('a page keeps its package readers alongside a mapped change', () => {
   );
 });
 
+test('a quoted page name stays whole in a relative path and a list of path parts', () => {
+  const page = 'docs/quick start.md';
+  const pages = {
+    files: [...tree.files, page],
+    read: (file: string) =>
+      file === direct
+        ? "readFileSync('docs/quick start.md', 'utf8')"
+        : file === other
+          ? "readFileSync(join(root, 'docs', 'quick start.md'))"
+          : tree.read(file),
+  };
+  assert.deepEqual(requiredWindows([page], pages), full);
+});
+
+test('an exact fixture reader does not replace a reader of its folder', () => {
+  const fixture = 'packages/unit/test/fixtures/demo.txt';
+  const data = {
+    files: [...tree.files, fixture],
+    read: (file: string) =>
+      file === direct
+        ? "new URL('./fixtures/demo.txt', import.meta.url)"
+        : file === other
+          ? "const name = 'demo.txt'; new URL('./fixtures/' + name, import.meta.url)"
+          : tree.read(file),
+  };
+  assert.deepEqual(requiredWindows([fixture], data), full);
+});
+
 test('a deleted module retains its readers from the base or needs the full suite', () => {
   const old = 'packages/unit/src/old.ts';
   const previous = () => ({
@@ -143,7 +171,7 @@ test('only the verified, mapped group with fresh full evidence can use the small
   };
   const groupPlan = (extra: Partial<PlanSources> = {}) =>
     plan({ sha, eventName: 'merge_group', event: group }, { ...sources, ...extra });
-  const guide = 'docs/guide.md';
+  const guide = 'docs/quick start.md';
   const pagePlan = (contents: string) =>
     groupPlan({
       changedPaths: async () => [guide],
@@ -154,7 +182,7 @@ test('only the verified, mapped group with fresh full evidence can use the small
     });
   assert.equal((await pagePlan('')).windowsParts, null);
   assert.deepEqual(
-    (await pagePlan("read('docs/guide.md')")).windowsParts?.flat().sort(),
+    (await pagePlan("read('docs/quick start.md')")).windowsParts?.flat().sort(),
     [...WINDOWS_REGRESSIONS, other].sort(),
   );
   const mapped = await groupPlan();
