@@ -1484,3 +1484,96 @@ test('init --team validates retained command configs before any write and preser
     false,
   );
 });
+
+test('T1.2: CODEOWNERS respects last-match precedence, ownerless rules, globs, directory overrides, and valid counterparts', async (t) => {
+  // Exact Round 1 finding: ownerless `/.github/workflows/` after an exact workflow rule clears
+  // ownership; init must leave `.github/CODEOWNERS` untouched for a human decision instead of
+  // appending only the remaining entries.
+  const ownerlessAfterExact = '/.github/workflows/temrax.yml @acme/dev\n/.github/workflows/\n';
+  const unownedWf = makeTeamRepo(
+    t,
+    {
+      'package.json': '{"name":"app"}\n',
+      '.github/CODEOWNERS': ownerlessAfterExact,
+    },
+    { id: 9301, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await unownedWf.initTeam('--owner', '@acme/dev'), EXIT.passed);
+  assert.equal(unownedWf.read(CODEOWNERS_PATH), ownerlessAfterExact);
+  assert.ok(unownedWf.answer().codeownersProposal);
+  assert.equal(unownedWf.answer().codeownersAppended, undefined);
+
+  // Whole class: broader glob override, inline-comment ownerless rule, and section syntax all
+  // leave `.github/CODEOWNERS` untouched with a proposal.
+  for (const [id, content] of [
+    [9302, '/.github/workflows/temrax.yml @acme/dev\n*.yml @acme/other\n'],
+    [9303, '/.github/workflows/ # intentionally unowned\n'],
+    [9304, '[Workflows] @acme/dev\n/src/ @acme/app\n'],
+  ] as const) {
+    const repo = makeTeamRepo(
+      t,
+      { 'package.json': '{"name":"app"}\n', '.github/CODEOWNERS': content },
+      { id, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+    );
+    assert.equal(await repo.initTeam('--owner', '@acme/dev'), EXIT.passed);
+    assert.equal(repo.read(CODEOWNERS_PATH), content);
+    assert.ok(repo.answer().codeownersProposal);
+    assert.equal(repo.answer().codeownersAppended, undefined);
+  }
+
+  // Whole class (directory target): an ownerless child entry inside `/.mvn/wrapper/` overrides
+  // ownership of that wrapper file even after `/.mvn/wrapper/ @acme/dev`.
+  const wrapperOverride = '/.mvn/wrapper/ @acme/dev\n/.mvn/wrapper/maven-wrapper.jar\n';
+  const mavenRepo = makeTeamRepo(
+    t,
+    {
+      'pom.xml': '<project><artifactId>shop</artifactId></project>\n',
+      mvnw: '#!/bin/sh\n',
+      'mvnw.cmd': '@echo off\r\n',
+      '.mvn/wrapper/maven-wrapper.properties': 'distributionUrl=https://example.invalid/mvn.zip\n',
+      'src/test/java/ShopTest.java': 'class ShopTest { @Test void ok() {} }\n',
+      '.github/CODEOWNERS': wrapperOverride,
+    },
+    { id: 9305, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await mavenRepo.initTeam('--owner', '@acme/dev'), EXIT.passed);
+  assert.equal(mavenRepo.read(CODEOWNERS_PATH), wrapperOverride);
+  assert.ok(mavenRepo.answer().codeownersProposal);
+  assert.equal(mavenRepo.answer().codeownersAppended, undefined);
+
+  // Valid counterpart 1: earlier conflicting entry overridden by later matching entry (with inline
+  // comment) plus disjoint `/src/` rule appends only the two missing entries; repeat is a no-op.
+  const laterWins =
+    '/.github/workflows/temrax.yml @acme/other\n/.github/workflows/temrax.yml @acme/dev # active\n/src/ @acme/app\n';
+  const validLater = makeTeamRepo(
+    t,
+    { 'package.json': '{"name":"app"}\n', '.github/CODEOWNERS': laterWins },
+    { id: 9306, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await validLater.initTeam('--owner', '@acme/dev'), EXIT.passed);
+  assert.deepEqual(validLater.answer().codeownersAppended, [
+    '/.github/CODEOWNERS @acme/dev',
+    '/temrax.config.json @acme/dev',
+  ]);
+  assert.equal(validLater.answer().codeownersProposal, undefined);
+  const afterFirst = validLater.read(CODEOWNERS_PATH);
+  assert.ok(afterFirst.startsWith(laterWins));
+  assert.ok(afterFirst.includes('/.github/CODEOWNERS @acme/dev\n'));
+  assert.ok(afterFirst.includes('/temrax.config.json @acme/dev\n'));
+  assert.equal(await validLater.initTeam('--owner', '@acme/dev'), EXIT.passed);
+  assert.equal(validLater.read(CODEOWNERS_PATH), afterFirst);
+  assert.equal(validLater.answer().codeownersAppended, undefined);
+  assert.equal(validLater.answer().codeownersProposal, undefined);
+
+  // Valid counterpart 2: broader `/.github/ @acme/dev` already covers both `.github` targets, so
+  // only `/temrax.config.json @acme/dev` is appended.
+  const broaderSame = '/.github/ @acme/dev\n';
+  const validBroader = makeTeamRepo(
+    t,
+    { 'package.json': '{"name":"app"}\n', '.github/CODEOWNERS': broaderSame },
+    { id: 9307, private: false, owner: { login: 'acme', type: 'Organization' }, orgPlan: 'team' },
+  );
+  assert.equal(await validBroader.initTeam('--owner', '@acme/dev'), EXIT.passed);
+  assert.deepEqual(validBroader.answer().codeownersAppended, ['/temrax.config.json @acme/dev']);
+  assert.equal(validBroader.answer().codeownersProposal, undefined);
+});
