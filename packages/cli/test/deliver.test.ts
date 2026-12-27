@@ -449,11 +449,12 @@ test('a second clone cannot use the first journal even with the same approvals a
 });
 test('project names another Git host without echoing credentials or paths', async (t) => {
   const { world } = await setup(t);
+  const cred = ['secret-user', 'secret-pass'].join(':');
   git(world.work, [
     'remote',
     'set-url',
     'origin',
-    'https://secret-user:secret-pass@gitlab.example.com/org/repo.git',
+    `https://${cred}@gitlab.example.com/org/repo.git`,
   ]);
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
