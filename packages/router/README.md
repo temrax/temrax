@@ -145,11 +145,15 @@ character within a segment, leading dots included; `**` any number of segments; 
 `/` matches a name at any depth; a pattern that matches a directory withholds everything below it;
 ASCII case folding on both sides.
 
-The view holds the released files of both sides, the change list (a path added, deleted or modified
-between the sides, with each side's state), a unified diff with three context lines for each change
-whose present sides are all released, and the omissions. Its hash (`viewSha256`) is the SHA-256 of
-its manifest: format, both commit ids, path, mode, object id, SHA-256 and size of each released
-file per side, the change list and the omissions.
+The view holds the released files of both sides (filled by priority up to 50,000 entries and
+64 MiB from streamed Git tree metadata and selective blob reads, covering changed files, resolved
+direct imports across JavaScript/TypeScript, Python, Go, Java, Kotlin, and Rust, plus C# fill-only
+context, with remaining paths recorded as metadata-only `listing` entries; required items or
+omissions exceeding 50,000 entries or 64 MiB still refuse with `view_too_large`), the change list (a path
+added, deleted or modified between the sides, with each side's state), a unified diff with three
+context lines for each change whose present sides are all released, and the omissions. Its hash
+(`viewSha256`) is the SHA-256 of its manifest: format, both commit ids, path, mode, object id,
+SHA-256 and size of each released file per side, the change list and the omissions.
 
 ### Binding and dispatch
 
@@ -166,6 +170,14 @@ the view records their digest), and a profile whose `endpoint` is not the one it
 (`viewSha256`, `requestSha256`, attachment digests, omissions with `requiredForOperation`) is in
 every attempt record and in the dispatch result; the digest of the retained original diff is the
 caller's.
+
+### Image checks (`#526`)
+
+Standalone image checks (`temrax image check`) bind against an `emptyView` with static PNG, JPEG,
+or WebP attachments (validated structurally and for PNG pixel integrity before release, up to 8
+files and 5 MiB each, warning `tall_picture` above 2048 px height). Image checks run over OpenAI
+(Responses API or native Codex; `AUDIT_VERSION` 4, `PROBE_CRITERIA_VERSION` 10) and require
+`review` and `attachments: true` in `security.providerData`.
 
 ### What each route reads
 

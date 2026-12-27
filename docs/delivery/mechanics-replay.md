@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Mechanics replay acceptance
 
 Suite version 1 covers two synthetic SHIP tasks. The acceptance run used the local adapter and

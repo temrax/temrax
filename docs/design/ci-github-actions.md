@@ -20,7 +20,9 @@ adapters do not depend on each other, so the GitHub calls this needs live in the
 `github` module; the VCS part of `vcs-github` (pull requests, checks, merge) is later work.
 
 **GitHub access.** Only through the `gh` CLI with an argument vector the adapter builds, never a
-shell: `gh api --hostname github.com --method <GET|POST> <endpoint>`, with a fixed allow-list of
+shell: `gh api --hostname github.com --method <GET|POST> <endpoint>` (the GitHub Actions CI adapter
+and server queue check stay on `github.com` in 1.1.0, refusing Enterprise hosts with
+`enterprise_unsupported`), with a fixed allow-list of
 five endpoints of the one bound repository (branch head, workflow dispatch, workflow runs of a head,
 run artifacts, one artifact archive). Every value in an endpoint is checked first (repository
 `owner/name`, workflow file name, branch name, 40-hex head, decimal IDs); a request body goes on

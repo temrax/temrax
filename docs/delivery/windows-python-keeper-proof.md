@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Windows keeper on the CPython embeddable runtime: proof
 
 This proof records the original 3.15.2 runtime. The [updated package](releasing.md)

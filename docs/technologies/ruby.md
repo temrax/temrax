@@ -1,14 +1,19 @@
 # Ruby (RSpec, Bundler and Minitest)
 
-Temrax runs Ruby projects managed with Bundler that test with RSpec. RSpec writes its own JSON
-report with `--format json --out`, so no extra gem such as `rspec_junit_formatter` is required.
-For Rails projects, `temrax init` also configures the default Minitest suite automatically when
-Bundler declares `minitest-junit`.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Ruby and Bundler on `PATH` outside the checkout with gems installed (`bundle install`).
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
+Temrax runs Ruby projects managed with Bundler that test with RSpec (via `--format json --out`,
+requiring no extra gem such as `rspec_junit_formatter`). For Rails projects, `temrax init` also
+configures the default Minitest suite automatically when Bundler declares `minitest-junit`. Other
+Minitest setups write no structured report by themselves and work with a JUnit reporter gem and
+`--test-command` / `--test-reports`.
 
 ## Setup
 
-Run `temrax init` in the repository root. For a tracked `Gemfile` (or `gems.rb`) with RSpec
-and specs under `spec/**/*_spec.rb`, Temrax writes:
+Run `temrax init` in the repository root. For a tracked `Gemfile` (or `gems.rb`) with RSpec and
+specs under `spec/**/*_spec.rb`, Temrax writes:
 
 - `bundle exec rspec --format json --out {reports}/rspec.json` (format `rspec-json`)
 - When Git tracks `.rspec`, `temrax init` adds `--options .rspec` so personal `~/.rspec` or
@@ -18,19 +23,18 @@ and specs under `spec/**/*_spec.rb`, Temrax writes:
 ### Rails Minitest
 
 Temrax looks for `rails` or `railties`, a tracked `bin/rails` or `config/application.rb`, and
-default tests matching `test/**/*_test.rb` outside `system/`, `dummy/` and `fixtures/`.
-With `minitest-junit` in the bundle or lockfile, it writes the following command (format
-`junit-xml`), alongside RSpec if present.
+default tests matching `test/**/*_test.rb` outside `system/`, `dummy/` and `fixtures/`. With
+`minitest-junit` in the bundle or lockfile, it writes the following command (format `junit-xml`),
+alongside RSpec if present.
 
 ```sh
 bundle exec rails test --junit --junit-filename={reports}/minitest.xml
 ```
 
-If the reporter is missing, add `minitest-junit` to the Gemfile and rerun `temrax init`.
-Rails runs `test/system/` separately with `bundle exec rails test:system`. Temrax lists that
-suite under `notRun` beside default tests. For system tests alone, other non-default suites
-or Minitest outside Rails, supply a JUnit-producing command with `--test-command` and
-`--test-reports`.
+If the reporter is missing, add `minitest-junit` to the Gemfile and rerun `temrax init`. Rails runs
+`test/system/` separately with `bundle exec rails test:system`. Temrax lists that suite under
+`notRun` beside default tests. For system tests alone, other non-default suites, or Minitest
+outside Rails, supply a JUnit-producing command with `--test-command` and `--test-reports`.
 
 ## Discovery limits
 
@@ -39,27 +43,33 @@ or Minitest outside Rails, supply a JUnit-producing command with `--test-command
   `minitest`, so that gem alone in the lockfile does not establish a suite. When the project
   declares Minitest or its reporter, Temrax also checks for files outside `spec/` that require
   Minitest or subclass its test classes.
+- **Undeclared RSpec (`Minitest::Spec` guard):** When `.rspec` is absent and none of `Gemfile`,
+  `gems.rb`, `Gemfile.lock`, `gems.locked`, or `*.gemspec` declares `rspec`, `temrax init` refuses
+  so `Minitest::Spec` files under `spec/` are not mistaken for RSpec.
 - **Coexisting `test-unit` suites and custom `Rakefile` test patterns:** When `test-unit` files
   (under `test/unit/`, or under `test/` explicitly requiring `test/unit` or subclassing
-  `Test::Unit::TestCase`, including `*_test.rb` and `test_*.rb` names) or a `Rakefile` / `*.rake`
-  configuring a custom test pattern (`.pattern`, `.test_files`, `.rspec_opts`) stand beside RSpec,
-  `temrax init` configures RSpec and reports what plain `bundle exec rspec` does not run under
-  `notRun` (and stops if neither RSpec nor automatic Rails Minitest is available). Files under `test/` named `*_test.rb` or
-  `test_*.rb` without explicit `test-unit` evidence (or requiring `minitest`) count as Minitest.
+  `Test::Unit::TestCase`, including `*_test.rb` and `test_*.rb` names) or a `Rakefile`,
+  `rakelib/**/*.rake`, or `lib/tasks/**/*.rake` configuring a custom test pattern (`.pattern`,
+  `.test_files`, `.rspec_opts`) stand beside RSpec, `temrax init` configures RSpec and reports what
+  plain `bundle exec rspec` does not run under `notRun` (and stops if neither RSpec nor automatic
+  Rails Minitest is available). Files under `test/` named `*_test.rb` or `test_*.rb` without
+  explicit `test-unit` evidence (or requiring `minitest`) count as Minitest.
 - **Cucumber features, specs outside `spec/`, or missing `Gemfile`:** `temrax init` refuses with
   the discovered path and shows how to configure `--test-command` and `--test-reports` instead of
   silently skipping those tests.
 - **Ruby folder without tests:** A `Gemfile` folder with no spec, Minitest, or Cucumber files (for
   example a CocoaPods or Fastlane `Gemfile` in a mixed repository) does not block other projects in
   the repository.
-- **Ignored folders:** Folders holding dependencies, examples, or test data (`vendor/`, `third_party/`, `fixtures/`,
-  `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when looking for Ruby test files.
+- **Ignored folders:** Folders holding dependencies, examples, or test data (`vendor/`,
+  `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when
+  looking for Ruby test files.
 
 ## Before delivery
 
 - Install locked gems before running `temrax deliver` (`bundle install`).
-- Keep `vendor/` and `.bundle/` in `.gitignore` (ignoring only `vendor/bundle/` leaves `vendor/`
-  unignored and triggers `dirty_tree` when installed gems carry their own `.gitignore`).
+- Keep `vendor/` (or `vendor/bundle/` when nothing else lives directly in `vendor/`) and `.bundle/`
+  in `.gitignore`. Any files or ignore files placed directly in `vendor/` beside `vendor/bundle/`
+  still trigger `dirty_tree` unless ignored.
 - If `spec/spec_helper.rb` enables `config.example_status_persistence_file_path` (commonly
   `spec/examples.txt`), add that file to `.gitignore` so RSpec runs do not leave an untracked file
   in the checkout.

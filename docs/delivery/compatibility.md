@@ -52,17 +52,21 @@ A supplied executable is never evidence of a passed probe.
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
 | `agents review` | `--written-by --by --second --expect --repository --git` |
-| `team checkout` | None |
-| `team check` | None |
+| `keys` | `--json --repository` |
+| `keys set` | `<anthropic\|google\|openai> --no-check --repository` |
+| `keys remove` | `<anthropic\|google\|openai> --repository` |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
+| `team checkout` | None |
+| `team check` | None |
 | `route` | Clients + `--agy --repository --base --candidate --operation --role --prompt-file --result --answer --probe-record --config-dir --route --read-confinement --caller-provider` |
 | `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
 | `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
 | `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `review authorize` | Pull + `--git --role --operation --profile --authors --author --contract` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
@@ -83,6 +87,7 @@ A supplied executable is never evidence of a passed probe.
 | `verify queue-run` | `--repository --plan --part --parts --plan-digest --part-tool --out --attempt --enforcing --git --node` |
 | `verify aggregate` | Checkout + `--known-failing --refresh-known-failing --vcs --gh --approval --assign-candidate --enforcing` |
 | `verify recheck` | `--repository --base --git --green` |
+| `image check` | `--from-tests --image --expect --before --repository --base --route --git --codex --codex-home --launcher` |
 | `verify aggregate-status` | `--repository --base --git` |
 | `verify aggregate-release` | `--repository --base --git --run` |
 | `verify --ci-shard` | `--ci-out --git` |
@@ -145,9 +150,14 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `execution.resources[]` | `name provider container port image` |
 | `work` | `roles timeoutMs maxConcurrentTurns` |
 | `agents[]` | `agent client callerModel profiles` |
+| `teamCheck` | Top-level v10 key: `workflow-pr` or `workflow-queue` |
 
 `evaluation` and `pricing` are refused in every version. Omit both.
 A price catalog is a separate record.
+
+For single-user GitHub Enterprise (`*.ghe.com` or GHES 3.21+), configuration version 10 also
+accepts top-level `githubHost` (an exact lowercase DNS hostname; combining it with `teamCheck`
+refuses with `team_check_host`).
 
 ## Published records
 
@@ -181,6 +191,7 @@ report formats 2 and 3 with `--report-version`. Both omit timing details.
   the [public router exports](../../packages/router/package.json) and documented CLI exit codes.
   Changing a project policy or losing qualification can still change a verdict.
 - **Experimental** interfaces include human-readable diagnostics, local caches,
-  probe files and private working files between the pinned queue jobs. Keep the
-  jobs on one tool revision. Use the published record versions for exchanging results.
+  probe files and private working files between the merge-queue jobs on the locked Temrax version
+  configured on the base branch. Keep the jobs on one tool revision. Use the published record
+  versions for exchanging results.
   A client's own transcript format is outside Temrax's control.

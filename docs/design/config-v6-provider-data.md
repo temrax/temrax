@@ -9,7 +9,7 @@ without it the router sends nothing.
 Version 6 equals version 5 plus one field, `security.providerData`. Every section of version 5
 keeps its meaning (operation, review, merge governance, evidence, execution, the team preset), and a
 check is "version 5 or later", never one version (`fromVersion5` and the other guards of
-`@temrax/schema/config`). Version 7 and above are `unsupported_version`.
+`@temrax/schema/config`). Later schema versions (7 through 10) build on version 6.
 
 Readers at older pins refuse a version-6 file as an unknown version. A repository therefore moves
 its own file to version 6 only together with a pin whose reader knows it.
@@ -19,13 +19,13 @@ its own file to version 6 only together with a pin whose reader knows it.
 `security.providerData` is a list of 0 to 256 entries, one per provider, bounded as `credentials.names` is (the schema
 compiler accepts no keyed map, so the provider is a field, as in `credentials`):
 
-| Field         | Form                                                                     | Required  | Meaning                                                                                                                          |
-| ------------- | ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`    | identifier (a lowercase letter, then up to 63 of `a-z`, `0-9`, `_`, `-`) | yes       | the provider the entry releases to, as `models[].provider` names it; one entry per provider                                      |
-| `operations`  | 1 to 3 of `review`, `qa`, `role`, each at most once                      | yes       | the operations whose requests may go to the provider, with every probe, attempt, billing switch and model fallback of their jobs |
-| `sides`       | 1 or 2 of `base`, `candidate`, each at most once                         | yes       | the commit sides whose files may go to the provider; a side left out is withheld                                                 |
-| `attachments` | boolean                                                                  | yes       | whether attached images may go to the provider                                                                                   |
-| `exclude`     | 0 to 256 path patterns of 1 to 256 characters                            | no (none) | file classes withheld from this provider, in addition to `security.exclude`, the fixed exclusions and the secret patterns        |
+| Field         | Form                                                                                    | Required  | Meaning                                                                                                                          |
+| ------------- | --------------------------------------------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`    | identifier (a lowercase letter, then up to 63 of `a-z`, `0-9`, `_`, `-`)                | yes       | the provider the entry releases to, as `models[].provider` names it; one entry per provider                                      |
+| `operations`  | 1 to 3 of `review`, `qa`, `role` in v6 (1 to 4 with `work` from v7+), each at most once | yes       | the operations whose requests may go to the provider, with every probe, attempt, billing switch and model fallback of their jobs |
+| `sides`       | 1 or 2 of `base`, `candidate`, each at most once                                        | yes       | the commit sides whose files may go to the provider; a side left out is withheld                                                 |
+| `attachments` | boolean                                                                                 | yes       | whether attached images may go to the provider                                                                                   |
+| `exclude`     | 0 to 256 path patterns of 1 to 256 characters                                           | no (none) | file classes withheld from this provider, in addition to `security.exclude`, the fixed exclusions and the secret patterns        |
 
 Rules beyond the schema:
 
@@ -62,7 +62,7 @@ released. A release with both sides and no exclusions of its own gives the same 
 hash as the global rules. Each CLI command that runs a job (`route`, `review run`) builds the
 job's view under the release of its first profile's provider. In `review run` the assignment, the
 job and the verdict hold that one view, and a stored verdict's view is checked under the release
-of the provider that gave it. `temrax doctor --probe-profiles`
+of the provider that gave it. `temrax doctor --probe-profiles` (with at least one client model and effort, such as `--claude-model <model> --claude-effort medium`)
 applies the same predicate before a probe when `--config-dir` names a configuration: a provider
 the release does not name for `review` gets no probe (`blocked`, with the refusal code).
 

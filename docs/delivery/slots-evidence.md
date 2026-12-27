@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Capacity and crash recovery
 
 The slot limit prevents simultaneous jobs from taking the same resource. An exclusive

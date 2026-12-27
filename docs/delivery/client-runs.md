@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # First delivery in an existing TypeScript project
 
 On 15 December 2026 three clients each delivered a change to a separate GitHub repository

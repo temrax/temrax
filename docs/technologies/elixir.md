@@ -1,15 +1,19 @@
 # Elixir
 
-Elixir's built-in test runner (`mix test` / `ExUnit`) ships only `ExUnit.CLIFormatter`, which
-prints human-readable text to the terminal. Because `ExUnit` writes no built-in JUnit XML or JSON
-report without an external Hex package, `temrax init` lists each tested Elixir package under
-`notRun` with the `junit_formatter` command line to copy. Standalone Elixir repositories stop with
-that reason; mixed repositories still configure their other technologies and keep Elixir visible in
-`notRun`.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Elixir and Mix on `PATH` with `junit_formatter` added to `mix.exs` and fetched.
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
 ## Setup
 
-1. Add `junit_formatter` as a test-only dependency in `mix.exs`:
+Elixir's built-in test runner (`mix test` / `ExUnit`) ships only `ExUnit.CLIFormatter`, which
+prints human-readable text to the terminal. Because `ExUnit` writes no built-in JUnit XML or JSON
+report without an external Hex package, `npx temrax init` lists each tested Elixir package under
+`notRun` in its JSON output (tests setup left out) with the `junit_formatter` command line to copy. Standalone Elixir
+repositories stop with that reason; mixed repositories still configure their other technologies and
+keep Elixir visible in `notRun`.
+
+1. Add `junit_formatter` as a test-only dependency in `mix.exs` and run `mix deps.get`:
 
    ```elixir
    defp deps do
@@ -36,7 +40,7 @@ that reason; mixed repositories still configure their other technologies and kee
 4. Run `temrax init` with the command and report pattern:
 
    ```sh
-   temrax init --test-command 'mix test' --test-reports '_build/test/**/test-junit-report.xml' --test-environment MIX_HOME --test-environment HEX_HOME
+   temrax init --test-command "mix test" --test-reports "_build/test/**/test-junit-report.xml" --test-environment MIX_HOME --test-environment HEX_HOME
    ```
 
    For an Elixir project inside a subdirectory, add `--test-folder <folder>`.
@@ -54,5 +58,6 @@ that reason; mixed repositories still configure their other technologies and kee
 
 - Pass `MIX_HOME` and `HEX_HOME` through `--test-environment` so Mix and Hex keep caches outside the
   checkout.
-- Ignore `_build/` and `deps/` in `.gitignore` so compilation artifacts do not trigger `dirty_tree`.
+- Ignore `_build/` and `deps/` in `.gitignore` so compilation artifacts do not trigger
+  `dirty_tree` (uncommitted or unignored files in the checkout).
 - On Windows, `mix.bat` accepts `mix test` without command-interpreter quoting issues.

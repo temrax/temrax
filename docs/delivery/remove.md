@@ -25,8 +25,8 @@ In Windows PowerShell, `rm -f` fails because `rm` is an alias for `Remove-Item`.
 'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-spec/agents/openai.yaml','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-define/agents/openai.yaml','.claude/skills/temrax-ship/SKILL.md','.claude/skills/temrax-ship/agents/openai.yaml','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
 ```
 
-If `changed` also named a new helper file such as `.config/nextest.toml` or
-`.cmake/temrax-ctest.cmake`, delete that file too.
+If `changed` also named a new helper file such as `.config/nextest.toml`,
+`.cmake/temrax-ctest.cmake`, or `.config/temrax-unittest.py`, delete that file too.
 
 For the following files, consider only paths in `changed`. Check them against `extended` and
 your working tree before undoing setup.
@@ -208,3 +208,9 @@ done. If they ran Temrax themselves, steps 2 and 3 apply to their computer.
 ## Coming back
 
 `temrax init` in the same project sets it up again. Nothing of the removal stands in its way.
+
+## Remove a required team workflow (`init --team`)
+
+If you used `temrax init --team`, also delete `.github/workflows/temrax.yml` and any
+Temrax-generated `.github/CODEOWNERS` entries, remove `teamCheck` from `temrax.config.json`, and
+delete the generated ruleset templates under `~/.temrax/state/team-rulesets/`.
