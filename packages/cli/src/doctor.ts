@@ -64,6 +64,7 @@ import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
+import { type ClientHost, deniedAccess, macAdvice } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
@@ -258,7 +259,7 @@ async function probe(
 }
 
 // What the operator reads for a failed helper; Temrax never changes an application-control setting.
-function helperStep(failure: HelperFailureRecord): string {
+function helperStep(failure: HelperFailureRecord, host?: ClientHost): string {
   const { cause } = failure;
   const reported =
     cause.code !== null
@@ -283,6 +284,7 @@ function helperStep(failure: HelperFailureRecord): string {
       case 'macos-desktop-required':
         return 'Sign in to a macOS desktop session for this user. A headless or SSH-only session cannot start supervised work.';
       case 'macos-coalition-unavailable':
+        if (host?.platform === 'darwin') return macAdvice(host, 'helper');
         return 'The macOS kernel did not confirm process coalition membership and counts. Supervised work cannot start on this host.';
       case 'macos-keeper-quarantined':
         return 'macOS marked the installed keeper for first-launch checks. Temrax left the quarantine intact and did not start a job.';
@@ -305,8 +307,9 @@ function helperStep(failure: HelperFailureRecord): string {
 export function helperDiagnosis(
   failures: readonly HelperFailureRecord[],
   elevation: ReturnType<typeof processElevation>,
+  host?: ClientHost,
 ) {
-  return { elevation, steps: failures.map(helperStep) };
+  return { elevation, steps: failures.map((failure) => helperStep(failure, host)) };
 }
 
 // The build steps of the helper whose failure the helper store records.
@@ -354,6 +357,14 @@ export async function checkLauncher(host: Host, steps: string[] = []) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
+    if (host.platform === 'darwin') {
+      if (deniedAccess(error)) throw new CliRefusal('launcher_failed', macAdvice(host, 'write'));
+      if (
+        error instanceof HelperFailure &&
+        error.record.cause.detail === 'macos-coalition-unavailable'
+      )
+        throw new CliRefusal('launcher_failed', macAdvice(host, 'helper'));
+    }
     if (work && host.platform === 'win32' && error instanceof HelperFailure)
       explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
@@ -416,7 +427,7 @@ async function helperCheck(
     },
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
-  const diagnosis = helperDiagnosis(failures, elevation);
+  const diagnosis = helperDiagnosis(failures, elevation, host);
   explainNewSlot(steps, folder, job.failure, elevation);
   steps.push(...diagnosis.steps);
   // A build that failed stays recorded in the helper store and is not repeated on its own. A
@@ -748,7 +759,8 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(failedCheck('native.helper', error, 'work_folder_unavailable'));
     checks.push(check('native.launcher', 'not_run', 'work_folder_unavailable'));
     const root = join(places.state, 'tmp');
-    if (error instanceof HelperFailure) steps.push(helperStep(error.record));
+    if (host.platform === 'darwin' && deniedAccess(error)) steps.push(macAdvice(host, 'write'));
+    else if (error instanceof HelperFailure) steps.push(helperStep(error.record, host));
     else if (
       host.platform === 'win32' &&
       process.arch === 'arm64' &&
