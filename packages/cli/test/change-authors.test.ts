@@ -942,5 +942,5 @@ test('a previously marked session or helper with an invalid unterminated final l
   appendFileSync(recordPath(live.world.home, liveWriter), '{"type":"assist');
   const passed = await live.review(liveWriter);
   assert.equal(passed.exit, EXIT.passed, JSON.stringify(passed.line));
-  assert.equal(live.api.calls, 1);
+  assert.equal(live.api.requests, 1);
 });
