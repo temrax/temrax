@@ -246,7 +246,7 @@ test(
       w.requests.splice(0).map((args) => {
         assert.equal(args[args.indexOf('--hostname') + 1], site);
         return args[1] === 'graphql'
-          ? args.some((x) => x.includes('nameWithOwner'))
+          ? args.some((x) => x.includes('nameWithOwner') && !x.includes('pullRequest('))
             ? 'default'
             : 'pull'
           : args[3]?.includes('pulls?')
@@ -305,10 +305,10 @@ test('delivery checks the bound branch, updates the exact pair and confirms on t
             ? 'open'
             : q.includes('mutation')
               ? 'advance'
-              : q.includes('nameWithOwner')
-                ? 'default'
-                : q.includes('pullRequest(')
-                  ? 'pull'
+              : q.includes('pullRequest(')
+                ? 'pull'
+                : q.includes('nameWithOwner')
+                  ? 'default'
                   : 'confirm',
         );
         const answer = await runner.run(args, input, limit);
@@ -731,7 +731,11 @@ test('the default pin controls a downstream gate read even with a different cand
     github: () => ({
       run(args, input, limit) {
         assert.equal(args[args.indexOf('--hostname') + 1], site);
-        trace.push(args.some((s) => s.includes('nameWithOwner')) ? 'default' : 'pull');
+        trace.push(
+          args.some((s) => s.includes('nameWithOwner') && !s.includes('pullRequest('))
+            ? 'default'
+            : 'pull',
+        );
         return runner.run(args, input, limit);
       },
     }),

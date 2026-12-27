@@ -79,11 +79,16 @@ test('a protected default branch is tested and judged, and the answer hands the 
   assert.equal(alone.outcome, 'verified');
   assert.equal(alone.next.merge, line.next.merge);
   assert.equal(alone.hint, line.hint);
-  // Nothing here asks the network: the fetch ends at once.
+  // Naming a repository does not make a local path a GitHub origin.
   git(world.work, ['remote', 'set-url', 'origin', join(elsewhere, 'none')]);
   git(world.work, ['update-ref', 'refs/remotes/origin/develop', row.base]);
+  assert.equal(await run(typed(alone.next.collect), host), EXIT.refused);
+  assert.equal(world.last().refusal, 'github_host_mismatch');
+  // Without an origin URL the explicit adapter can collect offline from the recorded ref.
+  git(world.work, ['config', '--unset', 'remote.origin.url']);
   assert.equal(await run(typed(alone.next.collect), host), EXIT.passed);
   assert.equal(world.last().command, 'observe');
+  git(world.work, ['config', 'remote.origin.url', 'https://github.com/' + NAME + '.git']);
   // Shells read this folder in different ways, so the sentence names it, and the command is for there.
   const odd = join(world.world.root, 'Shop! 2026');
   git(world.work, ['worktree', 'add', '--quiet', '--detach', odd, row.head]);
