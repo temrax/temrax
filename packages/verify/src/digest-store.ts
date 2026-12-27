@@ -168,6 +168,7 @@ async function readBatchSlice(
       throw new VerifyRefusal(broken);
     }
     offset = lineEnd + 1;
+    if (header === `${expected} missing`) throw new VerifyRefusal('git_failed');
     const match = batchHeader.exec(header);
     if (!match || match[1] !== expected || match[2] !== expectedType)
       throw new VerifyRefusal(broken);

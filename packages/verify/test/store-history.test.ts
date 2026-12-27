@@ -768,4 +768,30 @@ test('every structural, chain, history and record refusal matches across publish
     brokenCon,
     'missing loose blob local',
   );
+
+  // 10. Missing loose tree object in `.git/objects` refuses with `git_failed` (matching `ls-tree`).
+  const freshTree = initRepo(t, 'sha1');
+  const treeBlobOid = freshTree.run(['hash-object', '-w', '--no-filters', '--stdin'], text);
+  const missingTreeOid = rawTree(freshTree.run, [{ name: digest, oid: treeBlobOid }]);
+  const treeCommitOid = freshTree.run(
+    ['commit-tree', missingTreeOid, '-m', contractStoreMessage],
+    undefined,
+    storeIdentity,
+  );
+  freshTree.run(['update-ref', 'refs/temrax/contracts', treeCommitOid]);
+  rmSync(loosePath(freshTree.dir, missingTreeOid), { force: true });
+  const gitFailedPub = (error: unknown) =>
+    error instanceof PublishedStoreRefusal && error.reason === 'git_failed';
+  const gitFailed = (error: unknown) =>
+    error instanceof VerifyRefusal && error.code === 'git_failed';
+  await assert.rejects(
+    readPublishedContracts({ ...freshTree.repo, ref: 'refs/temrax/contracts' }),
+    gitFailedPub,
+    'missing loose tree published',
+  );
+  await assert.rejects(
+    authorizedContract({ ...freshTree.repo, ref: 'refs/temrax/contracts' }, 'PKG.1', []),
+    gitFailed,
+    'missing loose tree local',
+  );
 });
