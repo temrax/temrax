@@ -50,9 +50,15 @@ import {
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { recentFullRun } from './full-ci.ts';
-import { modifiedPaths, requiredWindows } from './windows-queue.ts';
+import { modifiedPaths, previousTree, requiredWindows } from './windows-queue.ts';
 import { versionOnly } from './version.ts';
-import { affectsWindows, select, windowsTests, type RepositoryTree } from './select.ts';
+import {
+  affectsWindows,
+  select,
+  windowsPage,
+  windowsTests,
+  type RepositoryTree,
+} from './select.ts';
 import {
   PREVIOUS_WINDOWS_TIMES,
   TIMES_FILE,
@@ -73,6 +79,7 @@ export class PlanRefused extends Error {
 
 /** Everything the plan reads from outside; tests replace it with invented answers. */
 export interface PlanSources {
+  previousTree?: typeof previousTree;
   allowMappedWindows?(base: string, head: string, paths: readonly string[]): Promise<boolean>;
   versionOnly?(base: string, head: string): Promise<boolean>;
   /** The active rules that apply to `main` (`rules/branches/main`), raw. */
@@ -302,10 +309,13 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         };
       }
       const onWindows =
-        paths === undefined ? 'the change set is unreadable' : affectsWindows(paths, tree);
+        paths === undefined
+          ? 'the change set is unreadable'
+          : (affectsWindows(paths, tree) ?? windowsPage(paths, tree));
+      const previous = sources.previousTree;
       const mapped =
         verified && onWindows !== undefined && paths && sources.allowMappedWindows
-          ? requiredWindows(paths, tree)
+          ? requiredWindows(paths, tree, previous && (() => previous(groupBase, paths, tree)))
           : undefined;
       const selection =
         mapped && paths && (await sources.allowMappedWindows?.(groupBase, head, paths))
@@ -372,6 +382,7 @@ function gitOutput(args: readonly string[]): string {
 function liveSources(): PlanSources {
   return {
     versionOnly,
+    previousTree,
     rulesOfMain: () => readRepository(RULES_OF_MAIN),
     pullRequest: (number) => readRepository(`/pulls/${number}`),
     changedPaths: async (base, head) => gitChangedPaths(base, head),

@@ -7,20 +7,53 @@ import { WINDOWS_REGRESSIONS } from './windows-regressions.ts';
 export function requiredWindows(
   changes: readonly string[],
   tree: RepositoryTree,
+  previous?: () => RepositoryTree,
 ): string[] | undefined {
   const suite = new Set(tree.files.filter((file) => PACKAGE_TEST.test(file)));
   if (WINDOWS_REGRESSIONS.some((file) => !suite.has(file))) return undefined;
-  const mapped = windowsReaders(changes, tree);
-  if (!mapped) return undefined;
-  return [...new Set([...WINDOWS_REGRESSIONS, ...mapped])].sort();
+  if (!changes.length) return undefined;
+  const tracked = new Set(tree.files);
+  const current = changes.filter((file) => tracked.has(file));
+  const removed = changes.filter((file) => !tracked.has(file));
+  const selected = new Set(WINDOWS_REGRESSIONS);
+  if (current.length) {
+    const readers = windowsReaders(current, tree);
+    if (!readers) return undefined;
+    for (const file of readers) selected.add(file);
+  }
+  if (removed.length) {
+    if (!previous) return undefined;
+    try {
+      const readers = windowsReaders(removed, previous());
+      if (!readers) return undefined;
+      for (const file of readers) if (suite.has(file)) selected.add(file);
+    } catch {
+      return undefined;
+    }
+  }
+  return [...selected].sort();
 }
 
 function git(...args: string[]): string {
   return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-// Never narrow on a new path, deletion, type change or rename. Read the two exact
-// commits again on each Windows worker, without a token or a list from the plan.
+// Reuse unchanged tracked text. The complete two-commit diff includes both sides
+// of moves, so no changed or removed file is read from the wrong revision.
+export function previousTree(
+  base: string,
+  changes: readonly string[],
+  head: RepositoryTree,
+): RepositoryTree {
+  const touched = new Set(changes);
+  return {
+    files: git('ls-tree', '-r', '--name-only', '-z', base).split('\0').filter(Boolean),
+    read: (file) => (touched.has(file) ? git('show', base + ':' + file) : head.read(file)),
+  };
+}
+
+// Read both commits on each worker. Moves are a deletion and an addition.
+// Only ordinary files can use the map.
 export function modifiedPaths(base: string, head: string): string[] | undefined {
   if (
     !/^[0-9a-f]{40}$/.test(base) ||
@@ -32,7 +65,7 @@ export function modifiedPaths(base: string, head: string): string[] | undefined 
     'diff',
     '--no-renames',
     '--no-ext-diff',
-    '--name-status',
+    '--raw',
     '-z',
     base,
     head,
@@ -41,7 +74,13 @@ export function modifiedPaths(base: string, head: string): string[] | undefined 
   if (entries.pop() !== '' || !entries.length || entries.length % 2 !== 0) return undefined;
   const paths: string[] = [];
   for (let i = 0; i < entries.length; i += 2) {
-    if (entries[i] !== 'M' || !entries[i + 1]) return undefined;
+    if (
+      !/^:(?:000000|100644|100755) (?:000000|100644|100755) [a-f0-9]+ [a-f0-9]+ [AMD]$/.test(
+        entries[i]!,
+      ) ||
+      !entries[i + 1]
+    )
+      return undefined;
     paths.push(entries[i + 1]!);
   }
   return paths;
@@ -67,5 +106,6 @@ export function runnerSelection(suite: readonly string[]): string[] | undefined 
   const disk = new Set(suite);
   const tracked = files.filter((file) => PACKAGE_TEST.test(file));
   if (tracked.length !== disk.size || tracked.some((file) => !disk.has(file))) return undefined;
-  return requiredWindows(changes, { files, read: (file) => readFileSync(file, 'utf8') });
+  const tree: RepositoryTree = { files, read: (file) => readFileSync(file, 'utf8') };
+  return requiredWindows(changes, tree, () => previousTree(group.base_sha, changes, tree));
 }

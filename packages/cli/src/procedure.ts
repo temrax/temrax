@@ -142,7 +142,7 @@ If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft bef
 
 const planningProcedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
 
-export const previousProcedures = [
+const earlierProcedures = [
   previousProcedure,
   originalSetup,
   qaProcedure,
@@ -153,7 +153,7 @@ export const previousProcedures = [
 
 // Each package adds its own pairs. The whole text keeps to 500 words, so new sentences are paid for with
 // shorter ones.
-export const procedure = [
+const versionOneOne = [
   [
     `For Python, activate a trusted external \`venv --copies\` with pytest.
 Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
@@ -240,3 +240,14 @@ with \`--author <family>\` if it asks who wrote, its files outside the checkout.
   ['Make the smallest change that satisfies the order.', 'Make the smallest change needed.'],
   ['out of changes and public messages.', 'out of changes and messages.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);
+
+export const previousProcedures = [...earlierProcedures, versionOneOne];
+
+export const procedure = versionOneOne.replace(
+  `Test a refusal and its valid counterpart. For a protective function, derive the expected
+answer independently. Make the smallest change needed. Run affected
+tests.`,
+  `Test refusals and valid cases. For safeguards, derive expected results independently.
+Minimize changes. Run affected tests.
+If blocked, request permission for this \`temrax\` command alone outside the sandbox.`,
+);
