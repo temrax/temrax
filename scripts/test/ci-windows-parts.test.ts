@@ -160,6 +160,25 @@ test('parts: on the real suite and times, balanced parts end before the old shar
   assert.ok(balanced < sharded, `balanced ${balanced} ms, shard ${sharded} ms`);
   // Keep the seven-minute target even with a 15-minute job limit.
   assert.ok(balanced < 7 * 60_000, `predicted ${balanced} ms`);
+
+  // Retain the single-sample guarantee and check the actual queue assignment on both runs.
+  const previous = readTimes(
+    readFileSync(path.join(ROOT, 'scripts/ci/windows-times-previous.json'), 'utf8'),
+  );
+  assert.ok(previous);
+  const both = testParts('windows', files, times, previous);
+  assertPartition(both, files);
+  const shared = files.filter((file) => times[file]! > 0 && previous[file]! > 0);
+  assert.ok(shared.length > 1);
+  const sum = (sample: Readonly<Record<string, number>>) =>
+    shared.reduce((total, file) => total + sample[file]!, 0);
+  const scale = sum(times) / sum(previous);
+  const earlier = (file: string) =>
+    shared.includes(file) ? previous[file]! * scale : weight(file);
+  for (const part of both) {
+    assert.ok(predictedEnd(part, weight) < 7 * 60_000);
+    assert.ok(predictedEnd(part, earlier) < 7 * 60_000);
+  }
 });
 
 test('partition proof: duplicates, missing, foreign and empty parts are refused', () => {
