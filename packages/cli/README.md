@@ -111,8 +111,9 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ## `temrax init`
 
 Run `temrax init` from the trusted root of a GitHub checkout on the current
-`main`. Setup checks for a project it can test, access to the GitHub project
-and a working process launcher before it writes. The explicit directory form
+default branch. Temrax takes the name of that branch from GitHub, for example `main`,
+`master` or `develop`. Setup checks for a project it can test, access to the GitHub
+project and a working process launcher before it writes. The explicit directory form
 `temrax init --repository <absolute-directory>` omits those preflight checks.
 The new single-user configuration requires verification and the local gate.
 It leaves review paths empty. Setup appends delivery instructions to `AGENTS.md`,
@@ -214,9 +215,16 @@ later commands leave, and how to take it out again.
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. Use one ready pull request to the same repository's
-`main`. Fetch the current base, install locked tools and obtain
+default branch. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
+
+Temrax reads the name of the default branch from GitHub before it looks at the pull
+request. A pull request to another branch stops with `pull_refused`. If the repository's
+default branch is renamed or replaced during the delivery, the delivery stops with
+`wrong_target` and merges nothing. Start it again to use the new branch. A name may
+hold 1 to 255 ASCII letters, digits, `.`, `_`, `-` and `/`. Any other name stops setup and
+delivery with `branch_unsupported`.
 
 Temrax first looks for a passing run for this tree and contract in this checkout's
 Git repository. It checks the plan, receipts, tools and host. The inputs, including ignored
@@ -244,8 +252,10 @@ sends it anywhere and does not delete it. Look at it before you pass it on. See
 [the output of a command](../../docs/design/test-commands.md#the-output-of-a-command).
 
 For an unprotected GitHub branch without a queue, a base advance can land without a
-local merge when it is disjoint, has no test impact and GitHub confirms the exact
-merge tree and both parents. If the base affects tests, include it and verify again.
+local merge only when it is disjoint, has no test impact, and GitHub's recorded pull
+request base already names the new tip (which in practice happens after a push that
+includes it) and confirms the exact merge tree and both parents. If the base affects
+tests or GitHub still records an older base, include the default branch and deliver again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
 
@@ -267,7 +277,7 @@ folder. Live jobs retain their protection until their end is confirmed.
 ## `temrax qa`
 
 Run `temrax qa` at the root of the pushed branch before building. It takes no arguments.
-One open pull request to the same GitHub repository's main branch identifies the order.
+One open pull request to the same GitHub repository's default branch identifies the order.
 A ready pull request can also receive a new plan. Fetch both commits first.
 
 Use configuration 8 with `qa.required`, for example
@@ -1027,7 +1037,7 @@ commit of the tip of the base branch and the head, computed there and never push
 adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
 `merge_conflict` before any judgement. Reports stay in that repository. A queue takes the exact head.
 Without a queue a single user with `gh` can land a ready PR from the same repository on its
-unprotected default branch `main`. The head must include the current base and match the checked
+unprotected default branch. The head must include the current base and match the checked
 tree. A changed base stops the update. If the result is uncertain, the gate exits 2 with
 `update_unconfirmed`. Inspect the PR and branch before proceeding. A team still needs the merge queue on GitHub.
 
@@ -1143,7 +1153,7 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                                                                                                                                 |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                                                                                                                              |
 | `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default `main`. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
+| `vcs.github.settings`                 | With `--vcs github`, `gh` can read the active rules. A signed-in single user (`gh auth login`) needs a queue or write access to an unprotected default branch. The path is `queue`, `fast-forward` or `blocked`. A team or a project with a required queue gate also needs its bound `.github/workflows/queue-gate.yml`. The detail lists each problem, workflow binding, status check and ruleset. A check a candidate could satisfy appears as a `candidate_satisfiable` note.                                                                                           |
 
 When the current folder holds the project named by `--repository-name` from another server than
 github.com, `vcs.github.settings` asks nothing. It is blocked with `host_unsupported` and names the
@@ -1551,7 +1561,8 @@ neither the result nor the exit code. Outside a checkout the call is refused bef
 or written (`missing_option`). `observe emit` still needs the repository and the root.
 
 1. **Configuration** from `temrax.config.json` at the commit selected by `--main`.
-   The default is `refs/remotes/origin/main` when it resolves in Git, or the branch that
+   The default is the remembered default branch from delivery when that ref resolves in Git,
+   otherwise `refs/remotes/origin/main` when it resolves, or the branch that
    `refs/remotes/origin/HEAD` names when `refs/remotes/origin/main` is absent (a clone records
    `origin/HEAD`, and `git remote set-head origin --auto` updates it). An explicit `--config-dir`
    supplies settings instead.

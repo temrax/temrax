@@ -44,6 +44,8 @@ import {
   countCases,
   environmentProfileDigest,
   deliveryGreen,
+  gitEnvironment,
+  gitSettings,
   isWorkingTreeClean,
   localAggregateRefusal,
   localEvidenceStore,
@@ -93,7 +95,14 @@ import {
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { redSteps, retriedSteps, timeWasUp, unmatchedPytestCase } from './red-steps.ts';
+import {
+  greenCaseCounts,
+  redSteps,
+  retriedSteps,
+  timeWasUp,
+  unmatchedPytestCase,
+  type VerifiedCases,
+} from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -326,7 +335,10 @@ function verifyRequest(
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const base = windowStart ?? requiredValue(options, '--base');
   if (!OBJECT_ID.test(base))
-    throw new CliRefusal('invalid_option', 'option --base takes a full object ID');
+    throw new CliRefusal(
+      'invalid_option',
+      'Option --base needs a full commit SHA (40 or 64 hex characters), not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
+    );
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
   tools.set('node', { executable: toolPath(host, options, '--node') ?? host.node, args: [] });
@@ -555,7 +567,53 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
   };
 }
 
-function runView(verification: Verification, planned: PlannedChange) {
+interface DirtyTreeStatus {
+  readonly trackedOrStaged: readonly string[];
+  readonly untracked: readonly string[];
+}
+
+function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
+  const result = spawnSync(
+    git,
+    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
+    {
+      env: gitEnvironment(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+  const trackedOrStaged: string[] = [];
+  const untracked: string[] = [];
+  if (result.status === 0 && typeof result.stdout === 'string') {
+    const parts = result.stdout.split('\0');
+    for (let index = 0; index < parts.length; index += 1) {
+      const entry = parts[index]!;
+      if (entry.length < 4) continue;
+      const status = entry.slice(0, 2);
+      const path = entry.slice(3);
+      if (path) (status === '??' ? untracked : trackedOrStaged).push(path);
+      if (status[0] === 'R' || status[0] === 'C') index += 1;
+    }
+  }
+  return { trackedOrStaged, untracked };
+}
+
+function dirtyTreeHint(status: DirtyTreeStatus): string {
+  const paths = [...status.trackedOrStaged, ...status.untracked];
+  if (paths.length === 0)
+    return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run temrax verify run again.';
+  const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run temrax verify run again.`;
+}
+
+function runView(
+  verification: Verification,
+  planned: PlannedChange,
+  dirty: DirtyTreeStatus | null,
+) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
   return {
@@ -580,7 +638,7 @@ function runView(verification: Verification, planned: PlannedChange) {
         }
       : verification.result.reason === 'dirty_tree'
         ? {
-            hint: 'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+            hint: dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] }),
           }
         : {}),
     counts: verification.result.counts,
@@ -607,6 +665,7 @@ async function causeView(
   places: VerifyPlaces,
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
+  dirty: DirtyTreeStatus | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -621,10 +680,14 @@ async function causeView(
   });
   const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
+  // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
+  // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
+  // tracked or staged changed, and keep stale_plan behavior unchanged.
+  const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : // A command that leaves files behind makes its own plan stale.
-      reason === 'dirty_tree' || reason === 'stale_plan'
+      onlyUntrackedDirty || reason === 'stale_plan'
       ? await untrackedCure(planned.candidate, candidate)
       : runCure(
           reason,
@@ -1104,7 +1167,7 @@ export async function verifyMerge(
   base: string,
   contract: ContractHead,
   python?: string,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
   onLine?: (line: string) => void,
 ): Promise<Verification | null> {
   const options = parseOptions(
@@ -1142,7 +1205,7 @@ async function verifyOperation(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   // Refuse before preparing any local run state. A base that cannot be read is refused below.
   if (request.operation === 'aggregate') {
@@ -1184,7 +1247,7 @@ async function operateIn(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   let profile: Profile = { environment, tools: request.tools };
@@ -1309,7 +1372,7 @@ async function operateIn(
       );
       if (digest) {
         if (pythonEnvironment) host.write(JSON.stringify({ pythonEnvironment }));
-        onOriginal(digest);
+        onOriginal(digest, await greenCaseCounts(places.evidence, digest));
         return EXIT.passed;
       }
     }
@@ -1490,14 +1553,18 @@ async function operateIn(
       verification.blocks || (end !== null && end.outcome !== 'advanced')
         ? EXIT.domainBlocked
         : EXIT.passed;
+    const dirty =
+      verification.result.reason === 'dirty_tree'
+        ? dirtyTreeStatus(request.git, request.repository)
+        : null;
     host.write(
       JSON.stringify({
         ...head,
         exit,
         outcome: verification.result.verdict,
         plan: view,
-        ...runView(verification, planned),
-        ...(await causeView(verification, planned, places, bound.report, commands)),
+        ...runView(verification, planned, dirty),
+        ...(await causeView(verification, planned, places, bound.report, commands, dirty)),
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(pythonEnvironment ? { pythonEnvironment } : {}),

@@ -57,7 +57,6 @@ import {
   type LineEnding,
 } from './init-style.ts';
 import {
-  baseBranchMessage,
   diagnoseCheckoutRefusal,
   generalCommandHint,
   hintForTechnology,
@@ -1474,13 +1473,7 @@ export async function init(
         );
       throw error;
     }
-    try {
-      await checkDefaultBranch(host, checkout);
-    } catch (error) {
-      if (error instanceof CliRefusal && error.code === 'base_changed')
-        throw new CliRefusal('base_changed', baseBranchMessage(checkout.branch, { host, root }));
-      throw error;
-    }
+    await checkDefaultBranch(host, checkout);
     const steps: string[] = [];
     if (!(await checkLauncher(host, steps)))
       throw new CliRefusal(

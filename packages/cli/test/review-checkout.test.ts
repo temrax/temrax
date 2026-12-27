@@ -453,10 +453,10 @@ test('a project on another server is told so by every command that works from a 
   const settings = c.last().checks.find(({ id }: { id: string }) => id === 'vcs.github.settings');
   assert.deepEqual([settings.status, settings.reason], ['blocked', 'host_unsupported']);
   assert.equal(c.github.calls, 0);
-  // Whatever is no other server keeps the general text.
+  // Whatever is no other server keeps the specific non-GitHub origin refusal.
   c.local('remote', 'set-url', 'origin', 'git@work:example-org/example-repo.git');
   for (const argv of commands)
-    assert.match((await invoke(...argv)).message, /^Use the root of a trusted GitHub checkout/u);
+    assert.match((await invoke(...argv)).message, /not a GitHub repository.*temrax verify run/u);
 });
 
 test('the text of the pull request is the order and cannot pass for the task or the answer', async (t) => {

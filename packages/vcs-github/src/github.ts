@@ -1,9 +1,9 @@
 // The GitHub adapter of the core `Vcs` contract (REQ-VCS-002 in part,
 // REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
 // expected head, and keeps reports in the local records repository. Only the single-user gate
-// can select a conditional fast-forward on an unprotected main branch. `docs/design/vcs-github.md` is the note.
+// can select a conditional fast-forward on the unprotected default branch. `docs/design/vcs-github.md` is the note.
 import { setTimeout as delay } from 'node:timers/promises';
-import type { GhRunner } from '@temrax/core';
+import { classifyGhResult, type GhFailure, type GhRunner } from '@temrax/core';
 import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
 import type {
   MergeRequest,
@@ -22,16 +22,18 @@ import {
   LANDING_QUERY,
   MERGE_LANDING_QUERY,
   landingRepository,
-  updateAccepted,
+  updateRefused,
   ANSWER_LIMIT,
   readAccountAnswer,
   branchName,
   decodeAnswer,
+  DEFAULT_BRANCH_QUERY,
   ENQUEUE_MUTATION,
   enqueuedEntry,
   isMissingPull,
   PlatformUnavailable,
   READ_QUERY,
+  readDefaultBranch,
   readOrderAnswer,
   readPullAnswer,
   type PlatformPull,
@@ -46,13 +48,18 @@ export interface GitHubVcsOptions {
   readonly repository: string;
   /** The platform host; `github.com` when absent. */
   readonly host?: string;
-  /** The branch pull requests merge into; `main` when absent. */
+  /**
+   * The default branch this delivery was bound to. Absent, the first answer binds the name GitHub
+   * reports. Any later answer with another name is `wrong_target`.
+   */
   readonly target?: string;
   readonly runner: GitHubRunner;
   /** The local records repository, where merge trees are computed. */
   readonly local: LocalRepository;
   /** Where reports are kept; nothing is written to the platform. */
   readonly reports: ReportStore;
+  /** Waits between two reads after the write; the timer when absent. */
+  readonly pause?: (milliseconds: number) => Promise<unknown>;
 }
 
 export type GitHubAppVcsOptions = Omit<GitHubVcsOptions, 'runner' | 'host'> & GitHubAppOptions;
@@ -75,12 +82,12 @@ const objectId = /^[0-9a-f]{40}$/u;
 const isNumber = (id: unknown): id is number =>
   Number.isSafeInteger(id) && (id as number) > 0 && (id as number) <= 2_147_483_647;
 
-/** The platform repository, host and target branch an adapter names, checked. */
+/** The platform repository and host an adapter names, and the branch it is bound to, checked. */
 export interface PlatformTarget {
   readonly owner: string;
   readonly name: string;
   readonly host: string;
-  readonly target: string;
+  readonly target?: string;
 }
 
 /** Checks the names of `options`; any malformed name is `invalid_repository`. */
@@ -90,12 +97,12 @@ export function platformTarget(options: {
   readonly target?: string;
 }): PlatformTarget {
   const host = options.host ?? 'github.com';
-  const target = options.target ?? 'main';
+  const { target } = options;
   if (
     typeof options.repository !== 'string' ||
     !repositoryName.test(options.repository) ||
     !hostName.test(host) ||
-    !branchName.test(target)
+    (target !== undefined && !branchName.test(target))
   )
     throw new AdapterRefusal('invalid_repository');
   const [owner = '', name = ''] = options.repository.split('/');
@@ -107,22 +114,64 @@ export async function graphqlCall(
   runner: GitHubRunner,
   host: string,
   fields: readonly string[],
-): Promise<{ readonly exit: number; readonly document: ReturnType<typeof decodeAnswer> }> {
+): Promise<{
+  readonly exit: number;
+  readonly document: ReturnType<typeof decodeAnswer>;
+  readonly stdout?: Uint8Array;
+  readonly failure?: GhFailure;
+  readonly retryAfter?: string;
+}> {
   const answer = await runner.run(
-    ['api', 'graphql', '--hostname', host, ...fields],
+    ['api', 'graphql', '--hostname', host, '--include', ...fields],
     null,
     ANSWER_LIMIT,
   );
   if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
-  return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
+  const classified = classifyGhResult(answer.exit, answer.stdout);
+  const failure = answer.failure ?? classified.failure;
+  const retryAfter = answer.retryAfter ?? classified.retryAfter;
+  return {
+    exit: answer.exit,
+    document: decodeAnswer(answer.stdout),
+    stdout: answer.stdout,
+    ...(failure === undefined ? {} : { failure }),
+    ...(retryAfter === undefined ? {} : { retryAfter }),
+  };
 }
 
 /** Also used by verification, which can approve a plan before a pull request exists. */
 export async function githubAccount(runner: GitHubRunner, host = 'github.com'): Promise<string> {
-  const { exit, document } = await graphqlCall(runner, host, ['-f', `query=${ACCOUNT_QUERY}`]);
-  if (exit !== 0) throw new PlatformUnavailable('the GitHub account read failed');
+  const { exit, document, failure, retryAfter } = await graphqlCall(runner, host, [
+    '-f',
+    `query=${ACCOUNT_QUERY}`,
+  ]);
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (exit !== 0) throw new PlatformUnavailable('the GitHub account read failed', failure);
   if (document === null) throw new AdapterRefusal('invalid_record');
   return readAccountAnswer(document);
+}
+
+/** The default branch GitHub reports now, with its tip. Its name can be one Temrax does not accept. */
+export async function githubDefaultBranch(
+  options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'>,
+) {
+  const { owner, name, host } = platformTarget(options);
+  const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
+    '-f',
+    `query=${DEFAULT_BRANCH_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+  ]);
+  if (failure === 'rate_limit')
+    throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
+  if (failure === 'sso') throw new PlatformUnavailable('GitHub SSO authorization required', 'sso');
+  if (exit !== 0)
+    throw new PlatformUnavailable('the GitHub default branch read failed', failure, retryAfter);
+  if (document === null) throw new AdapterRefusal('invalid_record');
+  return readDefaultBranch(document);
 }
 
 /** The same target matrix for a pull request read and doctor's active branch rules. */
@@ -138,47 +187,60 @@ export function githubCapabilities(target: { readonly queue: boolean }): VcsCapa
   };
 }
 
+// GitHub can show the new tip seconds before it closes the pull request.
+const CONFIRMATION_WAITS_MS = [0, 500, 1000, 1500, 3000, 4000];
+
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
-  private readonly target: string;
+  // The one branch this adapter lands on; see "The target branch" in the note.
+  #target: string | undefined;
   readonly #connection: Connection;
   private readonly local: LocalRepository;
   private readonly reports: ReportStore;
+  private readonly pause: NonNullable<GitHubVcsOptions['pause']>;
   readonly fastForward?: Vcs['merge'];
 
   constructor(
     platform: PlatformTarget,
-    options: Pick<GitHubVcsOptions, 'local' | 'reports'>,
+    options: Pick<GitHubVcsOptions, 'local' | 'reports' | 'pause'>,
     connection: Connection,
     personal = false,
   ) {
     this.owner = platform.owner;
     this.name = platform.name;
-    this.target = platform.target;
+    this.#target = platform.target;
     this.#connection = connection;
     this.local = options.local;
     this.reports = options.reports;
-    if (personal && platform.target === 'main')
-      this.fastForward = (request) => this.advance(request);
+    this.pause = options.pause ?? delay;
+    if (personal) this.fastForward = (request) => this.advance(request);
   }
 
   currentAccount(): Promise<string> {
     return this.#connection.currentAccount();
   }
 
+  target(): string | undefined {
+    return this.#target;
+  }
+
   /** The pull request as the platform holds it now. */
   private async snapshot(id: number): Promise<PlatformPull> {
-    const { exit, document } = await this.#connection.graphql(READ_QUERY, {
+    const { exit, document, failure, retryAfter } = await this.#connection.graphql(READ_QUERY, {
       owner: this.owner,
       name: this.name,
       number: id,
-      target: this.target,
     });
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable('GitHub rate limit reached', 'rate_limit', retryAfter);
     if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
-    if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
+    if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
     if (document === null) throw new AdapterRefusal('invalid_record');
-    return readPullAnswer(document, id);
+    const pull = readPullAnswer(document, id);
+    this.#target ??= pull.target;
+    if (pull.target !== this.#target) throw new AdapterRefusal('wrong_target');
+    return pull;
   }
 
   async order(id: number) {
@@ -221,21 +283,34 @@ class GitHubAdapter implements Vcs {
     if (pull.state === 'merged' && base !== pull.base) throw new AdapterRefusal('base_mismatch');
     const merged = await mergeTree(this.local, base, head);
     if ('conflict' in merged || merged.tree !== tree) throw new AdapterRefusal('tree_mismatch');
-    // The state: repeats answer again only on a matching binding.
-    if (pull.state === 'merged') return { outcome: 'merged', pull };
+    // The state: repeats answer again only on a matching binding and the bound target branch.
+    if (pull.state === 'merged') {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'merged', pull };
+    }
     // A queue entry is the entry of the pull request's head, which the binding matched.
-    if (pull.state === 'queued') return { outcome: 'enqueued', pull };
+    if (pull.state === 'queued') {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'enqueued', pull };
+    }
     if (pull.state !== 'ready') throw new AdapterRefusal('wrong_state');
     // The target: its branch, its tip, and a merge queue; never a direct merge.
-    if (platform.branch !== this.target) throw new AdapterRefusal('wrong_target');
+    if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
     if (base !== pull.base) throw new AdapterRefusal('stale_base');
     if (!platform.queue) throw new AdapterRefusal('queue_required');
-    const { document } = await this.#connection.graphql(ENQUEUE_MUTATION, {
+    const { document, failure, retryAfter } = await this.#connection.graphql(ENQUEUE_MUTATION, {
       id: platform.node,
       head,
     });
     // `expectedHeadOid` binds the enqueue to the head: an entry in the answer is its entry.
     if (enqueuedEntry(document)) return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
+    if (failure === 'rate_limit')
+      throw new PlatformUnavailable(
+        'GitHub rate limit prevented enqueue confirmation',
+        'rate_limit',
+        retryAfter,
+        true,
+      );
     return this.afterRefusedEnqueue(id, base, head);
   }
 
@@ -247,7 +322,7 @@ class GitHubAdapter implements Vcs {
     if (kind !== 'head' && kind !== 'merge') throw new AdapterRefusal(kind);
     const read = async (landed: string | null) => {
       const needsMerge = kind === 'merge' && landed === null;
-      const { exit, document } = await this.#connection.graphql(
+      const { exit, document, failure, retryAfter } = await this.#connection.graphql(
         needsMerge ? MERGE_LANDING_QUERY : LANDING_QUERY,
         {
           owner: this.owner,
@@ -255,38 +330,103 @@ class GitHubAdapter implements Vcs {
           number: id,
         },
       );
+      if (failure === 'rate_limit')
+        throw new PlatformUnavailable(
+          landed === null
+            ? 'GitHub rate limit stopped delivery before writing'
+            : 'GitHub rate limit prevented confirmation',
+          'rate_limit',
+          retryAfter,
+          landed !== null,
+        );
+      if (exit !== 0 && landed !== null)
+        throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      return landingRepository(document, request, landed, needsMerge);
+      const landing = landingRepository(document, request, landed, needsMerge, this.#target);
+      this.#target = landing.branch;
+      return landing;
     };
-    const { id: repository, target } = await read(null);
-    // Once sent, the update may have landed even if the PR still looks open.
+    const { id: repository, branch, target } = await read(null);
+    // Once sent, the update may have landed even if the answer is lost or the PR still looks open.
+    let refused = false;
+    let limited: { readonly retryAfter?: string } | null = null;
     try {
-      const { exit, document } = await this.#connection.graphql(ADVANCE_MUTATION, {
-        repository,
-        base,
-        head: target,
-      });
-      if (exit === 0 && updateAccepted(document)) {
-        for (const wait of [0, 500, 1000, 1500]) {
-          if (wait) await delay(wait);
-          const observed = await read(target);
+      const { exit, document, stdout, failure, retryAfter } = await this.#connection.graphql(
+        ADVANCE_MUTATION,
+        {
+          repository,
+          ref: `refs/heads/${branch}`,
+          base,
+          head: target,
+        },
+      );
+      if (failure === 'rate_limit') {
+        limited = { retryAfter };
+      } else {
+        refused = updateRefused(exit, document, stdout);
+      }
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
+        limited = { retryAfter: error.retryAfter };
+      }
+      // A lost or failed response (such as HTTP 502 or a dropped connection) may still have
+      // landed. Never repeat the write; confirm from the branch below.
+    }
+    if (limited !== null) {
+      throw new PlatformUnavailable(
+        'GitHub rate limit prevented confirmation',
+        'rate_limit',
+        limited.retryAfter,
+        true,
+      );
+    }
+    if (!refused) {
+      try {
+        for (const wait of CONFIRMATION_WAITS_MS) {
+          if (wait) await this.pause(wait);
+          const observed = await read(target).catch((error: unknown) => {
+            if (error instanceof PlatformUnavailable) {
+              if (error.failure === 'rate_limit') throw error;
+              return null;
+            }
+            throw error;
+          });
+          if (observed === null) continue;
           if (observed.id !== repository) break;
           if (!observed.pending)
             return { outcome: 'merged', pull: { version: 1, id, base, head, state: 'merged' } };
         }
+      } catch (error) {
+        if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') throw error;
+        // A failed confirmation read or non-matching state also needs inspection. Never repeat the write.
       }
-    } catch {
-      // A lost response or a failed read also needs inspection. Never repeat the write.
     }
     throw new AdapterRefusal('update_unconfirmed');
   }
 
   // The enqueue answered something else: what the platform holds now decides.
   private async afterRefusedEnqueue(id: number, base: string, head: string): Promise<MergeResult> {
-    const platform = await this.snapshot(id);
+    let platform: PlatformPull;
+    try {
+      platform = await this.snapshot(id);
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+        throw new PlatformUnavailable(
+          'GitHub rate limit prevented enqueue confirmation',
+          'rate_limit',
+          error.retryAfter,
+          true,
+        );
+      throw error;
+    }
     const pull = pullOf(id, platform);
-    if (pull.state === 'queued' && pull.head === head) return { outcome: 'enqueued', pull };
+    if (pull.state === 'queued' && pull.head === head) {
+      if (platform.branch !== this.#target) throw new AdapterRefusal('wrong_target');
+      return { outcome: 'enqueued', pull };
+    }
     if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
+    if (pull.state === 'merged' && platform.branch !== this.#target)
+      throw new AdapterRefusal('wrong_target');
     if (pull.state !== 'merged' && pull.base !== base) throw new AdapterRefusal('stale_base');
     throw new AdapterRefusal('wrong_state');
   }
@@ -350,6 +490,11 @@ export async function githubAppVcs(options: GitHubAppVcsOptions): Promise<Vcs> {
     throw new AdapterRefusal('invalid_repository');
   const installation = await openInstallation(platform, options);
   return new GitHubAdapter(platform, options, installation);
+}
+
+/** The bound default branch of a GitHub adapter, once observed or supplied. */
+export function githubTarget(vcs: Vcs): string | null {
+  return vcs instanceof GitHubAdapter ? (vcs.target() ?? null) : null;
 }
 
 /** Pull text is needed only for QA. Never use a rendered body or a local copy. */

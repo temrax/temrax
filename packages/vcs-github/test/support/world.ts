@@ -10,6 +10,7 @@ import type { ReportStore, ReviewReport } from '@temrax/core/vcs';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import {
   ADVANCE_MUTATION,
+  DEFAULT_BRANCH_QUERY,
   ENQUEUE_MUTATION,
   LANDING_QUERY,
   MERGE_LANDING_QUERY,
@@ -107,6 +108,7 @@ export function pullAnswer(
   return JSON.stringify({
     data: {
       repository: {
+        defaultBranchRef: { name: 'main' },
         mergeQueue: { id: 'MQ_kwDOExample0001' },
         pullRequest: {
           id: NODE,
@@ -129,7 +131,13 @@ export function pullAnswer(
 
 /** The recorded answer of a missing pull request, as GitHub gives it. */
 export const MISSING = JSON.stringify({
-  data: { repository: { mergeQueue: { id: 'MQ_kwDOExample0001' }, pullRequest: null } },
+  data: {
+    repository: {
+      defaultBranchRef: { name: 'main' },
+      mergeQueue: { id: 'MQ_kwDOExample0001' },
+      pullRequest: null,
+    },
+  },
   errors: [
     {
       type: 'NOT_FOUND',
@@ -155,6 +163,7 @@ export function platform(answers: {
   enqueue?: (head: string) => Answer;
   landing?: (count: number) => Answer;
   advance?: (variables: Call['variables']) => Answer;
+  defaultBranch?: () => Answer;
 }) {
   const calls: Call[] = [];
   let reads = 0;
@@ -174,6 +183,8 @@ export function platform(answers: {
       calls.push({ args: [...args], query, variables });
       let answer: Answer;
       if (query === READ_QUERY) answer = answers.read((reads += 1));
+      else if (query === DEFAULT_BRANCH_QUERY && answers.defaultBranch)
+        answer = answers.defaultBranch();
       else if ((query === LANDING_QUERY || query === MERGE_LANDING_QUERY) && answers.landing)
         answer = answers.landing(++landings);
       else if (query === ADVANCE_MUTATION && answers.advance) answer = answers.advance(variables);
@@ -191,14 +202,18 @@ export function platform(answers: {
   };
 }
 
+/** The recorded answer of `DEFAULT_BRANCH_QUERY`. */
+export const defaultBranchAnswer = (name: string, tip: string) =>
+  JSON.stringify({ data: { repository: { defaultBranchRef: { name, target: { oid: tip } } } } });
+
 /** An unprotected default branch and its same-repository PR, before or after a fast-forward. */
-export function landingAnswer(base: string, head: string, merged = false) {
+export function landingAnswer(base: string, head: string, merged = false, main = 'main') {
   return {
     data: {
       repository: {
         id: 'R_example',
         defaultBranchRef: {
-          name: 'main',
+          name: main,
           target: { oid: merged ? head : base },
           branchProtectionRule: null,
           refUpdateRule: null,
@@ -210,7 +225,7 @@ export function landingAnswer(base: string, head: string, merged = false) {
           isDraft: false,
           isCrossRepository: false,
           isMergeQueueEnabled: false,
-          baseRefName: 'main',
+          baseRefName: main,
           baseRefOid: base,
           headRefOid: head,
           mergeCommit: merged ? { oid: head } : null,
@@ -241,7 +256,8 @@ export function adapter(
   reports: ReportStore = memoryReports().store,
   options: Partial<GitHubVcsOptions> = {},
 ) {
-  return githubVcs({ repository: REPOSITORY, runner, local, reports, ...options });
+  const pause = async () => {};
+  return githubVcs({ repository: REPOSITORY, runner, local, reports, pause, ...options });
 }
 
 export const ok = (stdout: string): Answer => ({ exit: 0, stdout });

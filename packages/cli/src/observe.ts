@@ -375,7 +375,7 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
       if (hasOriginMain) {
         chosenMain = DEFAULT_MAIN;
         if (recorded !== null && recorded !== DEFAULT_MAIN) {
-          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default.`;
+          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default, or run "${temraxCommand('deliver')}" once so Temrax remembers GitHub's default branch.`;
         }
       } else {
         chosenMain = recorded ?? DEFAULT_MAIN;

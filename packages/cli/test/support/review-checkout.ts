@@ -8,7 +8,12 @@ import type { TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
 import type { Host } from '../../src/host.ts';
 import { markSession } from '../../src/session-mark.ts';
-import { ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { git } from './gate-world.ts';
 import { CONFIG, NAME, onPlatform, PULL } from './review-platform.ts';
 
@@ -121,6 +126,7 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
   };
   const service = platform({
     read: () => ok(pullAnswer({ headRefOid: row.head, baseRef: { target: { oid: row.base } } })),
+    defaultBranch: () => ok(defaultBranchAnswer('main', github.tip ?? row.base)),
   });
   const host: Host = {
     ...p.host,
@@ -132,7 +138,7 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
           stdout: Buffer.from(JSON.stringify(value)),
         });
         const endpoint = args.find((arg) => arg.startsWith(`repos/${NAME}/`));
-        if (endpoint === `repos/${NAME}/branches/main`) return answer(github.tip ?? row.base);
+        if (endpoint?.startsWith(`repos/${NAME}/pulls?state=closed`)) return answer([]);
         if (endpoint?.startsWith(`repos/${NAME}/pulls?`)) return answer(github.rows);
         if (endpoint === `repos/${NAME}/pulls/${PULL}`)
           return github.order === null

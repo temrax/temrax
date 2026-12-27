@@ -4,7 +4,15 @@
 // value is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
@@ -126,7 +134,10 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
     assert.doesNotMatch(JSON.stringify(refused), /git clone -c core\.autocrlf=false/u);
     if (reason === 'dirty_tree_line_endings')
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
-    else assert.match(refused.hint, /staged, modified and untracked/u);
+    else {
+      assert.match(refused.hint, /"test\/a\.test\.mjs"/u);
+      assert.match(refused.hint, /git status.*temrax verify run/u);
+    }
   }
   assert.equal(
     await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
@@ -201,7 +212,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.equal(
     w.line().hint,
-    'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run temrax verify run again.',
   );
   writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));
