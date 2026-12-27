@@ -145,6 +145,10 @@ export async function githubSite(
         `Found ${remote.host} on origin. If you trust it, run temrax init --github-host ${remote.host}.`,
       );
     const expected = configured ?? init?.confirm ?? publicHost;
+    // Local observation on an unpinned non-GitHub host falls back to generic host identity.
+    if (purpose === 'local' && expected === publicHost && remote && remote.host !== publicHost) {
+      return { host: publicHost, name: null, hostBranch: undefined };
+    }
     // Explicit adapters also work with a local records repository without a remote.
     // A malformed or repeated origin must never silently select the public service.
     if (

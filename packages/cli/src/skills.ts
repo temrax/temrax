@@ -204,13 +204,13 @@ package's own line; change other lines of the plan only for a split. A package i
 its pull request is merged. Where the plan and the default branch disagree about what is delivered or
 how the product behaves today, the default branch is right.
 
-\`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
+On GitHub, \`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
 Give the command as long as the tests take, even when it is quiet. Read the outcome.
 A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.
 
-In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
-request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
-in the background:
+In Antigravity, or in any other sandbox, run this after the merge with the repository root
+as your working directory. Use \`temrax observe\` for local collection. On GitHub, finish the
+background collection with the repository and pull request number using
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
@@ -234,7 +234,20 @@ const previousDefine = define
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
-const previousShipBeforeImage = ship.replace(
+const previousShip110 = ship
+  .replace('On GitHub, `temrax deliver` evaluates', '`temrax deliver` evaluates')
+  .replace(
+    `In Antigravity, or in any other sandbox, run this after the merge with the repository root
+as your working directory. Use \`temrax observe\` for local collection. On GitHub, finish the
+background collection with the repository and pull request number using
+\`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.`,
+    `In Antigravity, or in any other sandbox, run this after the merge with the repository and the pull
+request number, and read its answer. The sandbox ends the collection that \`temrax deliver\` starts
+in the background:
+\`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.`,
+  );
+
+const previousShipBeforeImage = previousShip110.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
   '',
 );
@@ -278,6 +291,7 @@ const commands = [
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
     [
+      previousShip110,
       previousShipBeforeImage,
       previousShipWithoutMainFlag,
       previousShipOnMain,
@@ -290,6 +304,9 @@ const commands = [
 const guard = 'disable-model-invocation: true\n';
 const skill = (name: string, description: string, text: string, more = '') =>
   `---\nname: ${name}\ndescription: ${description}\n${more}---\n\n${text}\n`;
+
+// Only this complete generated file may be renewed. A local edit remains a conflict.
+export const previousShipFile = skill('temrax-ship', commands[2][1], previousShip, guard);
 
 /**
  * Claude Code reads `.claude/skills`; Codex, Antigravity and most other clients read

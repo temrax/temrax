@@ -44,6 +44,7 @@ import { withDenied } from './claude-settings.ts';
 import { isEarlierSkill, skillFilesFor } from './skills.ts';
 import { isInstalledStack, languageRunners } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
+import { otherSetup } from './init-origin.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
 import { sha256 } from './qa-order.ts';
@@ -1520,7 +1521,8 @@ export async function init(
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
   let knownGh: string | undefined;
-  if (arg === undefined) {
+  const other = !team && confirm === undefined ? otherSetup(host, root, arg === undefined) : null;
+  if (arg === undefined && !other) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
@@ -1557,7 +1559,10 @@ export async function init(
         'launcher_failed',
         [...steps, `Run ${temraxCommand('doctor')} to diagnose host supervision.`].join('\n'),
       );
-  } else if (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false })) {
+  } else if (
+    !other &&
+    (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false }))
+  ) {
     githubHost = (
       await githubSite({ repository: root, git: gitExecutable(host, options) }, initHost)
     ).host;
@@ -1737,6 +1742,7 @@ export async function init(
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
       'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
     : personalNote;
+  const setupNote = [other?.note, otherChangesNote].filter(Boolean).join(' ');
   const licenceGateNote =
     style.hasLicenceOrFormatPlugin && created.length > 0
       ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
@@ -1769,7 +1775,7 @@ export async function init(
       ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
       ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote?.hint }),
       clients,
-      hostChecked: arg === undefined,
+      hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
       ...(coverageNote
@@ -1803,7 +1809,7 @@ export async function init(
       ...(codeownersPlan?.kind === 'write' && codeownersPlan.appended.length > 0
         ? { codeownersAppended: codeownersPlan.appended }
         : {}),
-      ...(otherChangesNote ? { note: otherChangesNote } : {}),
+      ...(setupNote ? { note: setupNote } : {}),
       ...(older.length ? { outdated: older } : {}),
     }),
   );
@@ -1889,14 +1895,20 @@ export async function init(
     ...(submodules.length > 0 ? [submoduleNote(submodules)] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
-    ...(otherChangesNote ? [otherChangesNote] : []),
+    ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
-    ...(changed.includes(agents.name)
+    ...(!other && changed.includes(agents.name)
       ? [
           `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
         ]
       : []),
-    ...(alreadyListed ? [] : [next]),
+    ...(alreadyListed
+      ? []
+      : [
+          other && !changes.length && !coverageNote && !pendingChecks && !hint
+            ? 'Already set up.'
+            : next,
+        ]),
   ];
   host.terminal?.()?.show(notes.join('\n'));
   return EXIT.passed;

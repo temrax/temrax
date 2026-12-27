@@ -107,10 +107,12 @@ test('the chosen default needs consent and an up-to-date checkout before setup w
     return { exit, line: JSON.parse(lines.at(-1)!), sent: calls.slice(begin) };
   };
   const before = snapshot();
-  const absent = await init('develop', head);
-  assert.equal(absent.line.refusal, 'github_host_confirmation');
-  assert.ok(absent.line.message.includes(site));
-  assert.deepEqual(absent.sent, []);
+  await assert.rejects(githubSite(repo, {}), (error: unknown) => {
+    assert.equal((error as { code?: unknown }).code, 'github_host_confirmation');
+    assert.ok(error instanceof Error && error.message.includes(site));
+    return true;
+  });
+  assert.deepEqual(calls, []);
   assert.deepEqual(snapshot(), before);
   const successor = local('commit-tree', head + '^{tree}', '-p', head, '-m', 'Successor');
   for (const [branch, tip, reason] of [

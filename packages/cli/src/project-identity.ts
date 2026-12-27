@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { CliRefusal } from './outcome.ts';
 import { githubSite, publicHost } from './github-site.ts';
-import { commonGitFolder, githubOrigin, observerProgram } from '@temrax/observer';
+import { commonGitFolder, githubOrigin, hostedOrigin, observerProgram } from '@temrax/observer';
 
 /** The file with the identity, in the folder of each kept job. */
 export const PROJECT_FILE = 'project.json';
@@ -13,7 +13,7 @@ export const PROJECT_FILE = 'project.json';
 /** Digests only: the file names neither the project nor a folder of this computer. */
 export interface ProjectIdentity {
   readonly schemaVersion: 1;
-  /** `owner/name` of the GitHub origin, else the name that the call gave; in lower case. */
+  /** The hosted project, or a legacy case-insensitive GitHub or supplied name. */
   readonly name: string | null;
   /**
    * The common Git folder of this clone. It still holds when the project gets another name. The real
@@ -46,15 +46,22 @@ export async function projectIdentity(
   knownSite?: Awaited<ReturnType<typeof observedSite>>,
 ): Promise<ProjectIdentity> {
   const site = knownSite ?? (await observedSite(repository, git));
-  const name = site.name ?? given;
-  const prefix = site.host === publicHost ? '' : site.host + '/';
+  const origin =
+    site.host === publicHost && site.name === null ? await hostedOrigin(repository, git) : null;
+  const name = origin
+    ? JSON.stringify(origin)
+    : site.name !== null
+      ? (site.host === publicHost ? '' : site.host + '/') + site.name.toLowerCase()
+      : given !== null
+        ? (site.host === publicHost ? '' : site.host + '/') + given.toLowerCase()
+        : null;
   const folder = await commonGitFolder(repository, git)
     .then((path) => realpathSync.native(path))
     .catch(() => null);
   return {
     schemaVersion: 1,
-    name: name === null ? null : sha256(prefix + name.toLowerCase()),
-    folder: folder === null ? null : sha256(folder),
+    name: name === null ? null : sha256(name),
+    folder: folder === null ? null : sha256(origin ? JSON.stringify([origin, folder]) : folder),
   };
 }
 
