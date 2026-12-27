@@ -121,7 +121,7 @@ async function command(): Promise<typeof import('../src/gate-queue-run.ts').gate
   const hook = registerHooks({
     resolve(name, context, next) {
       const { parentURL } = context;
-      if (parentURL === gate && name === './github-site.ts')
+      if (parentURL === gate && (name === './github-site.ts' || name === './github-site.js'))
         return { url: site, shortCircuit: true };
       if (parentURL === site && name === '@temrax/verify')
         return { url: import.meta.url, shortCircuit: true };
