@@ -33,7 +33,13 @@ import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
-import { type ClientHost, deniedAccess, hasReadOnlyEmptyParent, macAdvice } from './mac-advice.ts';
+import {
+  type ClientHost,
+  deniedAccess,
+  hasReadOnlyEmptyParent,
+  macAdvice,
+  partialSetupSandboxAdvice,
+} from './mac-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
@@ -1444,9 +1450,10 @@ export function unwritten(
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   if (error instanceof CliRefusal || typeof code !== 'string') return error;
   if (host.platform === 'linux') {
-    if (deniedAccess(error)) return new CliRefusal('init_unwritten', macAdvice(host, 'setup'));
+    if (deniedAccess(error))
+      return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
     if (code === 'ENOENT' && root !== undefined && hasReadOnlyEmptyParent(root, name))
-      return new CliRefusal('init_unwritten', macAdvice(host, 'setup'));
+      return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
   }
   return new CliRefusal(
     'init_unwritten',

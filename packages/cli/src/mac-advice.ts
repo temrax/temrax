@@ -8,6 +8,17 @@ export type ClientHost = Pick<Host, 'platform' | 'environment'>;
 const SANDBOX_ADVICE =
   'Your coding client runs this command in its sandbox, where Temrax cannot work. Nothing was changed. Run the same command outside the sandbox: ask the person for permission for this command only.';
 
+const PARTIAL_SANDBOX_ADVICE =
+  'Your coding client runs this command in its sandbox, where Temrax cannot work. Run the same command outside the sandbox: ask the person for permission for this command only.';
+
+export function partialSetupSandboxAdvice(host: ClientHost, name: string, code: string): string {
+  const suffix =
+    clientAdvice(host) !== null
+      ? PARTIAL_SANDBOX_ADVICE
+      : "A coding client's sandbox may be blocking this command. If so, ask for permission to run only this command outside it.";
+  return `Temrax could not write ${name} (${code}). What setup wrote before it stays. ${suffix}`;
+}
+
 export function isSandboxPlatform(platform: NodeJS.Platform): boolean {
   return platform === 'darwin' || platform === 'linux';
 }

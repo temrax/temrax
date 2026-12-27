@@ -1,12 +1,7 @@
 import type { Obligation } from '@temrax/verify';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import {
-  clientAdvice,
-  isEmptyReadOnlyDirectory,
-  macAdvice,
-  type ClientHost,
-} from './mac-advice.ts';
+import { isEmptyReadOnlyDirectory, macAdvice, type ClientHost } from './mac-advice.ts';
 import { checkoutOf } from './observe-root.ts';
 import { CliRefusal } from './outcome.ts';
 
@@ -23,12 +18,8 @@ export function verificationReports(
       const parent = realpathSync.native(dirname(own));
       const checkout = checkoutOf(parent);
       if (checkout !== null) {
-        if (host.platform === 'linux') {
-          const advice = clientAdvice(host);
-          if (advice) throw new CliRefusal('verify_refused', advice);
-          if (isEmptyReadOnlyDirectory(join(checkout, '.git')))
-            throw new CliRefusal('verify_refused', macAdvice(host, 'reports'));
-        }
+        if (host.platform === 'linux' && isEmptyReadOnlyDirectory(join(checkout, '.git')))
+          throw new CliRefusal('verify_refused', macAdvice(host, 'reports'));
         throw new CliRefusal(
           'verify_refused',
           'Verification reports need private state outside the checkout.',

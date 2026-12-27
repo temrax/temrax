@@ -214,15 +214,7 @@ test('verificationReports distinguishes Linux sandbox dummy .git mounts from rea
   fs.mkdirSync(verifyDir, { recursive: true });
   const own = join(verifyDir, 'run');
 
-  // 1. Marked Linux reports sandbox advice.
-  for (const context of clients) {
-    assert.throws(() => verificationReports(context).open(own), {
-      code: 'verify_refused',
-      message: advice,
-    });
-  }
-
-  // 2. Unmarked Linux with an empty read-only .git mount (Codex bwrap tmpfs) gives sandbox advice.
+  // Mark dummy .git read-only (mode 0555, as mounted by Codex Linux bwrap tmpfs).
   const lstat = fs.lstatSync;
   t.mock.method(fs, 'lstatSync', (path: fs.PathLike, options?: fs.StatSyncOptions) => {
     const stat = lstat(path, options as fs.StatSyncOptions);
@@ -238,17 +230,29 @@ test('verificationReports distinguishes Linux sandbox dummy .git mounts from rea
     t.mock.restoreAll();
     syncBuiltinESMExports();
   });
+
+  // 1. Marked Linux with an empty read-only .git mount reports exact sandbox advice.
+  for (const context of clients) {
+    assert.throws(() => verificationReports(context).open(own), {
+      code: 'verify_refused',
+      message: advice,
+    });
+  }
+
+  // 2. Unmarked Linux with an empty read-only .git mount reports possible-sandbox advice.
   assert.throws(() => verificationReports(linux()).open(own), {
     code: 'verify_refused',
     message: possibleAdvice,
   });
 
-  // 3. Valid twin: a real Git checkout containing .git/HEAD keeps the checkout refusal on unmarked Linux.
+  // 3. Valid twin: a real Git checkout containing .git/HEAD keeps the checkout refusal on BOTH marked and unmarked Linux.
   fs.writeFileSync(join(dummyGit, 'HEAD'), 'ref: refs/heads/main\n');
-  assert.throws(() => verificationReports(linux()).open(own), {
-    code: 'verify_refused',
-    message: 'Verification reports need private state outside the checkout.',
-  });
+  for (const context of [...clients, linux()]) {
+    assert.throws(() => verificationReports(context).open(own), {
+      code: 'verify_refused',
+      message: 'Verification reports need private state outside the checkout.',
+    });
+  }
 });
 
 test('untrackedCure detects Linux bwrap character-device ghost mounts without affecting regular files', async (t) => {
@@ -336,11 +340,14 @@ test('init explains Linux sandbox read-only empty .agents mount and /dev/null pl
   });
 
   // 1. Codex Linux bwrap mounts an empty read-only tmpfs at .agents; write fails with ENOENT or EROFS.
+  // Earlier writes may already have landed, so keep the partial-write warning and never claim nothing changed.
   const enoent = Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
   const erofs = Object.assign(new Error('EROFS'), { code: 'EROFS' });
   const unmarkedEnoent = unwritten('.agents/skills/temrax-spec/SKILL.md', enoent, linux(), repoDir);
   assert.ok(unmarkedEnoent instanceof Error);
+  assert.match(unmarkedEnoent.message, /What setup wrote before it stays\./u);
   assert.match(unmarkedEnoent.message, possibleAdvice);
+  assert.doesNotMatch(unmarkedEnoent.message, /Nothing was changed/iu);
 
   const markedEnoent = unwritten(
     '.agents/skills/temrax-spec/SKILL.md',
@@ -349,11 +356,15 @@ test('init explains Linux sandbox read-only empty .agents mount and /dev/null pl
     repoDir,
   );
   assert.ok(markedEnoent instanceof Error);
+  assert.match(markedEnoent.message, /What setup wrote before it stays\./u);
   assert.match(markedEnoent.message, advice);
+  assert.doesNotMatch(markedEnoent.message, /Nothing was changed/iu);
 
   const markedErofs = unwritten('.temrax/config.json', erofs, clients[0]!, repoDir);
   assert.ok(markedErofs instanceof Error);
+  assert.match(markedErofs.message, /What setup wrote before it stays\./u);
   assert.match(markedErofs.message, advice);
+  assert.doesNotMatch(markedErofs.message, /Nothing was changed/iu);
 
   // Valid twin: ordinary ENOENT outside a read-only empty sandbox folder keeps standard message.
   const ordinaryEnoent = unwritten('missing/file.txt', enoent, linux(), repoDir);
