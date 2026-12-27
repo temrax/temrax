@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
@@ -13,6 +14,9 @@ import test, { after } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as posix from '@temrax/supervisor/posix';
 import * as windows from '@temrax/supervisor/windows';
+import { systemRoot } from '../../supervisor/src/windows/folders.ts';
+import { storageCheck } from '../../supervisor/src/windows/storage-reader.ts';
+import { testHelperStore } from '../../supervisor/test/support/helper-store.ts';
 import { writer } from './support/work-client.ts';
 import { compileStarter } from '../../cli/test/support/stub-cli.ts';
 import { personalHost } from './support/personal-host.ts';
@@ -25,6 +29,25 @@ import { runWorkTurn, type WorkerInput } from '../src/work/turn.ts';
 import { removeWorkFixtures, workFixture, type WorkFixture } from './support/work.ts';
 
 after(removeWorkFixtures);
+
+test(
+  'a direct work turn uses fresh Windows folder checks and closes them on return',
+  { skip: process.platform !== 'win32' },
+  async () => {
+    const f = workFixture();
+    const check = () => storageCheck(testHelperStore, 'check', systemRoot());
+    let during: boolean | undefined;
+    let checkAfter = check;
+    f.onStart = () => {
+      during = check();
+      checkAfter = AsyncLocalStorage.bind(check);
+    };
+    const result = await runWorkTurn(f.request());
+    assert.equal(result.cause, null);
+    assert.equal(during, true);
+    assert.equal(checkAfter(), undefined);
+  },
+);
 
 function nativeWriter(f: WorkFixture) {
   const { executable, home, calls } = writer(f);

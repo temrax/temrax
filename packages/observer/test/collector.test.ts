@@ -1,6 +1,7 @@
 // The collector as the journal's owner (record 0008 decision 2): import once, resume after every
 // crash point without loss or a second entry, disclose refused records, never wait.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
 import {
   copyFileSync,
@@ -17,7 +18,10 @@ import { join } from 'node:path';
 import { plantLink } from '../../core/test/support/link-target.ts';
 import {
   acquireLock,
+  attemptMemory,
+  collect,
   DestinationConflict,
+  streamLayout,
   journalLines,
   readJournal,
   type JournalDestination,
@@ -233,6 +237,65 @@ test('file: a broken journal stops appends and keeps the inbox', async (t) => {
   assert.deepEqual(readdirSync(join(observer.streamFolder(), 'journal')), [
     '0000000000000000.jsonl',
   ]);
+});
+
+test('a slow observation drops a landed attempt without losing a refusal saved by another process', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  const layout = streamLayout(root, observer.settings, observer.stream);
+  const memory = attemptMemory(layout);
+  const at = '2030-01-01T00:00:00Z';
+  const landed = { pullRequest: 1, head: 'a'.repeat(40), at };
+  const open = { pullRequest: 2, head: 'b'.repeat(40), at };
+  const fresh = { pullRequest: 3, head: 'c'.repeat(40), at };
+  const retry = { ...landed, at: '2030-01-01T00:01:00Z' };
+  memory.keep([landed, open]);
+  const seen = memory.read();
+  // Finish another process between this one's snapshot and collection, without relying on delays.
+  const writer = `
+    const { attemptMemory, collect, openDestination } = await import(process.argv[1]);
+    const { layout, settings, fresh, retry } = JSON.parse(process.argv[2]);
+    const seen = attemptMemory(layout).read();
+    const result = await collect({
+      root: layout.root, stream: layout.stream, settings,
+      destination: openDestination(layout, settings.destination),
+      attempts: { seen, open: [...seen, fresh, retry] },
+    });
+    if (result.status !== 'collected') throw Error(result.status);
+  `;
+  execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      writer,
+      import.meta.resolve('@temrax/observer'),
+      JSON.stringify({ layout, settings: observer.settings, fresh, retry }),
+    ],
+    { windowsHide: true },
+  );
+  assert.deepEqual(memory.read(), [landed, open, fresh, retry]);
+  const remaining = seen.filter((item) => item.pullRequest !== 1);
+  const update = { ...observer, attempts: { seen, open: remaining } };
+  const held = acquireLock(observer.streamFolder(), {
+    retired: join(observer.streamFolder(), 'retired-locks'),
+  });
+  assert.equal(held.status, 'acquired');
+  try {
+    assert.equal((await collect(update)).status, 'busy');
+    assert.deepEqual(memory.read(), [landed, open, fresh, retry]);
+  } finally {
+    held.lease.release();
+  }
+  const result = await collect(update);
+  assert.equal(result.status, 'collected');
+  assert.deepEqual(memory.read(), [open, fresh]);
+  // A second stale reader must not bring back the landed attempt either.
+  assert.equal(
+    (await collect({ ...observer, attempts: { seen, open: [...seen, retry] } })).status,
+    'collected',
+  );
+  assert.deepEqual(memory.read(), [open, fresh]);
 });
 
 test('a live collector makes another one busy at once; a dead owner is retired', async (t) => {

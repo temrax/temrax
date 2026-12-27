@@ -2268,7 +2268,7 @@ async function collectProject(
     }
   }
   // The mode of a team delivers through a queue, and its journal is shared.
-  const memory = team ? null : attemptMemory(layout);
+  const knownAttempts = team ? [] : attemptMemory(layout).read();
   const followed = options.flag('--fetch')
     ? await attemptOf(request.repository, request.github, project.decisions, observedAt)
     : [];
@@ -2276,7 +2276,7 @@ async function collectProject(
     request.repository,
     request.main,
     merges,
-    [...(memory?.read() ?? []), ...(memory ? followed : [])],
+    [...knownAttempts, ...(team ? [] : followed)],
     team ? [] : project.decisions,
   );
   const jobRecordFiles = readJobRecordFiles(request, collected);
@@ -2399,6 +2399,7 @@ async function collectProject(
   // The last collection before this one: the newest report a collection of the stream wrote.
   const previous = readCollectionState(request.root, local, request.stream).lastReport;
   const collection: CollectResult = await collect({
+    ...(team ? {} : { attempts: { seen: knownAttempts, open: attempts } }),
     root: request.root,
     settings: local,
     placement: {
@@ -2443,7 +2444,6 @@ async function collectProject(
     seen,
     working: () => alive(() => 'Still sorting what was stored by change.'),
   });
-  if (collection.status === 'collected') memory?.keep(attempts);
   // A team's private journal holds each event in another envelope than the report reads.
   const readEntry = entryReader(account === undefined ? seen : new Map());
   const { privateRead, selected } = await readStored(destination, stream, account, readEntry);

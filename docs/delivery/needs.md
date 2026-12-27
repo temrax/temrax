@@ -122,6 +122,11 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | `claude`, `codex`, `agy` | Only with reviews, with QA, or with `doctor --probe-profiles`, which probes Claude Code and Codex; Antigravity is probed in every job | The reviewing client | A short fixed list of variables, and an empty folder of its own for temporary files in each attempt in place of the user's. Under API billing the client also gets the one key of its provider |
 | `docker`; `wsl.exe` with `/bin/sh -s` | With a resource that needs Docker; when you ask with `--launcher wsl` for the reviewing client to run inside a WSL distribution | A database for tests; the client inside WSL. No content of the project passes through this shell | See [Modes that may do more](#modes-that-may-do-more) |
 
+On first use in Documents, Desktop or Downloads, macOS may ask whether `keeper`, the Temrax
+helper, may open that folder. **Don’t Allow** denies this request. The check may still run,
+as it did on Desktop in our trial. Keeping the project outside those three folders avoids
+this prompt for the project.
+
 Temrax does not start a compiler, `npm` or `npx` (unless the project names them as its test
 command), an installer, or anything with raised rights.
 

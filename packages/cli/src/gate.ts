@@ -899,7 +899,13 @@ export async function preliminaryOutcome(
 }
 
 /** `main` is the default branch the delivery was bound to before it was verified. */
-type ExpectedPull = { number: number; base: string; head: string; main: string };
+type ExpectedPull = {
+  number: number;
+  base: string;
+  head: string;
+  main: string;
+  fixedBase?: boolean;
+};
 
 /** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
 export function gateVerified(
@@ -977,6 +983,11 @@ async function decide(
         'The verified pull request changed. Start delivery again.',
       );
     if (pull.base !== expected.base) {
+      if (expected.fixedBase)
+        throw new CliRefusal(
+          'pull_changed',
+          'Main moved after the branch push. Run "temrax deliver" again.',
+        );
       const knownBase =
         (await resolveCommit(delivery.repository, pull.base).catch(() => null)) === pull.base;
       if (!knownBase)

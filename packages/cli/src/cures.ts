@@ -394,6 +394,7 @@ export function runCure(
   limitMs: number | null = null,
   /** First reported test name that was not in the listing (`foreign_case`), when known. */
   foreignCase: string | null = null,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   switch (reason) {
     case 'interrupted':
@@ -405,6 +406,15 @@ export function runCure(
     case 'no_results':
       if (unread.length > 0) return cures.unread(unread);
       if (foreignCase !== null) return cures.foreignCase(foreignCase);
+      if (platform === 'darwin') {
+        const incompatible = commands?.find(
+          ({ exit, problems }) =>
+            exit === null &&
+            problems.includes('The command did not start: spawn Unknown system error -86.'),
+        );
+        if (incompatible)
+          return `The program for "${incompatible.name}" was built for a different processor than this Mac. On a Mac with Apple silicon, install the version for Apple processors.`;
+      }
       return commands === undefined ? cures.noResult : cures.noReport;
     case 'red_evidence':
       if (commands === undefined) {
