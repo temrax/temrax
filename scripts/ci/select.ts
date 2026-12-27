@@ -151,7 +151,7 @@ function pathWordsOf(text: string): string[] {
  * of its own package in every package test. Product code reads the files of the project it is
  * given, so its bare words name nothing here.
  */
-export function referencesOf(file: string, text: string): Reference[] {
+export function referencesOf(file: string, text: string, includePages = false): Reference[] {
   const here = posix.dirname(file);
   const ownPackage = packageOf(file);
   const words = pathWordsOf(text).map((word) => {
@@ -176,7 +176,7 @@ export function referencesOf(file: string, text: string): Reference[] {
   for (const { path, bare, folder } of words) {
     add(path, folder);
     if (!bareWords || bare === '') continue;
-    if (fromRoot) add(bare, folder);
+    if (fromRoot || (includePages && (isPage(bare) || bare === 'docs'))) add(bare, folder);
     if (ownPackage !== undefined) add(`packages/${ownPackage}/${bare}`, folder);
   }
   return references;
@@ -205,12 +205,12 @@ class Readers {
   private readonly exact = new Map<string, Set<string>>();
   private readonly below = new Map<string, Set<string>>();
 
-  constructor(tree: RepositoryTree, prepare = (text: string) => text) {
+  constructor(tree: RepositoryTree, prepare = (text: string) => text, includePages = false) {
     const imports = packageImports(tree);
     for (const file of tree.files) {
       if (!CODE.test(file)) continue;
       const text = prepare(tree.read(file));
-      for (const { path, folder } of referencesOf(file, text)) {
+      for (const { path, folder } of referencesOf(file, text, includePages)) {
         add(this.exact, path, file);
         if (folder) add(this.below, path, file);
       }
@@ -302,28 +302,45 @@ export function windowsTests(selection: Selection): string[] {
   return selection.windows ? selection.tests.filter((file) => PACKAGE_TEST.test(file)) : [];
 }
 
-// A group needs a mapping for each path. Follow test helpers and package exports to
-// a fixed point, independently of the shorter search used for pull requests.
+function isPage(file: string): boolean {
+  return file.endsWith('.md') || (file.startsWith('docs/') && !CODE.test(file));
+}
+
+// A group previously left to Linux can still have a package test naming a page.
+// With a deleted page, let the group read the old tree before narrowing.
+export function windowsPage(changes: readonly string[], tree: RepositoryTree): string | undefined {
+  const pages = changes.filter(isPage);
+  if (!pages.length) return undefined;
+  const tests = windowsReaders(pages, tree);
+  return !tests || [...tests].some((file) => !WHOLE_TREE_TESTS.includes(file))
+    ? pages[0]
+    : undefined;
+}
+
+function canMap(file: string): boolean {
+  if (isBroad(file) || /^(?:scripts|\.github)\//.test(file) || file.endsWith('.schema.json'))
+    return false;
+  if (isPage(file)) return true;
+  return (
+    /^packages\/[^/]+\/(?:src\/.+\.[jt]s|test\/.+\.(?:ts|txt))$/.test(file) &&
+    !WINDOWS_CODE.test(file) &&
+    !/^packages\/(?:keeper-|supervisor\/)/.test(file)
+  );
+}
+
+// Follow test helpers and package exports to a fixed point, independently of
+// the shorter search used for pull requests. A page may have no test reader.
 export function windowsReaders(
   changes: readonly string[],
   tree: RepositoryTree,
 ): Set<string> | undefined {
   const tracked = new Set(tree.files);
-  if (
-    changes.length === 0 ||
-    changes.some(
-      (file) =>
-        !tracked.has(file) ||
-        !(PACKAGE_TEST.test(file) || /^packages\/[^/]+\/src\/.+\.ts$/.test(file)) ||
-        WINDOWS_CODE.test(file) ||
-        /^packages\/(?:keeper-|supervisor\/)/.test(file),
-    )
-  )
+  if (!changes.length || changes.some((file) => !tracked.has(file) || !canMap(file)))
     return undefined;
   const result = new Set(
     WHOLE_TREE_TESTS.filter((file) => PACKAGE_TEST.test(file) && tracked.has(file)),
   );
-  const readers = new Readers(tree);
+  const readers = new Readers(tree, undefined, true);
   for (const change of changes) {
     let mapped = false;
     const reached = new Set([change]);
@@ -332,10 +349,10 @@ export function windowsReaders(
         mapped = true;
         result.add(file);
       } else if (!isRunnableTest(file)) {
-        for (const reader of readers.of(file)) reached.add(reader);
+        for (const reader of readers.of(file, isPage(file))) reached.add(reader);
       }
     }
-    if (!mapped) return undefined;
+    if (!mapped && !isPage(change)) return undefined;
   }
   return result;
 }
