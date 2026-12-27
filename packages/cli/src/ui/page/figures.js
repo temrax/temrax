@@ -159,9 +159,9 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
         roleHas(item, 'review', reviewer) &&
         (item.id.toLowerCase().includes(words) || String(item.pullRequest).includes(words)),
     ),
-    // It has a day, but no result, no setup of an outcome and no number.
+    // Unassigned work has no result, setup of an outcome or number.
     unbound: [result, implementer, reviewer, words].every((value) => value === '')
-      ? model.unbound.filter((item) => recent(item.day === null ? null : `${item.day}T23:59:59Z`))
+      ? model.unbound.filter((item) => recent(item.at))
       : [],
   };
 }
@@ -267,18 +267,24 @@ function summaryOf(outcomes) {
   };
 }
 
+function unboundTotal(entries) {
+  const total = totalOf(costs(entries));
+  return { ...total, sure: Object.keys(total.gaps).length === 0 };
+}
+
 function figuresOf({ outcomes, unbound }) {
   const everything = [...outcomes, ...unbound];
   const count = (state) => outcomes.filter((item) => measurementOf(item) === state).length;
   const measured = outcomes.filter(isMeasured);
-  const sure = measured.length === outcomes.length;
+  const outside = unboundTotal(unbound);
+  const sure = outside.sure && measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
     refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
-    recorded: totalOf(costs(everything)),
+    recorded: { ...totalOf(costs(everything)), sure },
     lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },
-    unbound: totalOf(costs(unbound)),
+    unbound: outside,
     partial: count('partial'),
     unknown: count('unknown'),
     /** The same figures over those outcomes only in whose cost nothing is unknown. */

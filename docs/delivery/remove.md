@@ -6,8 +6,8 @@ any other merge. Removing Temrax means three things: the files of `temrax init` 
 a few refs in your clone, and one folder in your home (plus, on Windows, the personal-host mark if
 you set it).
 
-The commands on this page were run on Linux (bash) and Windows (PowerShell and Git Bash). No
-command here touches a file that Temrax did not write or extend.
+Check the original `temrax init` result or the setup diff before removing files. Setup leaves
+existing imports alone. If you cannot tell who added an import, keep it.
 
 ## Setup is not committed yet
 
@@ -28,20 +28,16 @@ In Windows PowerShell, `rm -f` fails because `rm` is an alias for `Remove-Item`.
 If `changed` also named a new helper file such as `.config/nextest.toml` or
 `.cmake/temrax-ctest.cmake`, delete that file too.
 
-Up to five files may have existed before; `GEMINI.md` is among them only where Gemini CLI is used.
-Ask Git which ones did:
+For the following files, consider only paths in `changed`. Check them against `extended` and
+your working tree before undoing setup.
 
 ```sh
 git status --short --untracked-files=all AGENTS.md CLAUDE.md GEMINI.md .claude/settings.json .gitignore
 ```
 
-- A line that starts with `M` names a file of yours that setup extended. Take Temrax's part out
-  with one command for that file, for example `git restore AGENTS.md`. This sets the one file back
-  to its last commit. Setup only extends a file that has no uncommitted change, so nothing but
-  Temrax's part goes, unless you wrote into that file after setup.
-- A line that starts with `??` names a file that setup created. Delete it, for example
-  `rm CLAUDE.md` (or `Remove-Item CLAUDE.md` in PowerShell).
-- A file without a line was not touched.
+- For a file listed in `extended`, check its changes first. For example, if `git diff -- AGENTS.md`
+  shows only the setup changes, undo them with `git restore AGENTS.md`.
+- Delete an untracked file (`??`) only if setup created it and you have added nothing since.
 
 Empty folders such as `.claude/skills`, `.agents/skills`, `.claude` or `.agents` may remain. Git
 does not track them.
@@ -72,15 +68,14 @@ and `--ignore-unmatch` keeps the command working when `.claude/skills` or `.agen
 symlink to the other or when a 1.0.0 project never had skill files. The command works as written in
 bash, Git Bash and PowerShell.
 
-Three to five files remain that Temrax extended or created.
+Check `git show <setup commit> -- AGENTS.md CLAUDE.md GEMINI.md` for the lines setup added.
 
 - **`AGENTS.md`**: delete everything from `<!-- temrax:start -->` to `<!-- temrax:end -->`, and the
   blank line before it. If nothing else (or only a leading licence comment that setup copied into a
   new file) is left, delete the file.
-- **`CLAUDE.md`**: delete the standalone line `@AGENTS.md` and the blank line before it. If nothing
-  else (or only a copied leading licence comment) is left, delete the file. Keep the line if your
-  own `AGENTS.md` stays and Claude Code should read it.
-- **`GEMINI.md`**, where setup wrote it: the same with its standalone line `@./AGENTS.md`.
+- In **`CLAUDE.md`** and **`GEMINI.md`**, remove a standalone `@AGENTS.md` or `@./AGENTS.md` only if
+  setup added that line and you no longer want the client to read `AGENTS.md`. Delete the file
+  only if setup created it and no content of yours remains.
 - **`.claude/settings.json`**: Temrax added twelve entries to `permissions.deny`
   (`Read(./.env*)`, `Read(**/.env*)`, `Read(**/*.pem)`, `Read(**/*.key)`, `Read(**/*.p12)`,
   `Read(**/*.pfx)`, `Read(**/id_rsa*)`, `Read(**/id_ecdsa*)`, `Read(**/id_ed25519*)`,
@@ -93,11 +88,12 @@ Three to five files remain that Temrax extended or created.
   them, delete those lines by hand, or delete `.gitignore` if setup created it with nothing else in
   it.
 
-This script does the instruction files and changes no other file. It skips symlinks (such as
-`CLAUDE.md -> AGENTS.md`), leaves prose mentions of `@AGENTS.md` untouched, preserves CRLF line
-endings, and deletes a file only after removing a Temrax section or import when nothing except
-blank lines or a single leading licence comment remains. Save it as `remove-temrax-sections.cjs` in
-the repository root, run `node remove-temrax-sections.cjs`, then delete it:
+Save this script as `remove-temrax-sections.cjs` in the repository root. By default,
+`node remove-temrax-sections.cjs` removes only the marked section in `AGENTS.md`.
+Pass `CLAUDE.md` or `GEMINI.md` as an argument only after confirming that setup added its import.
+The script skips symlinks and preserves CRLF and prose. After removing a section or import it
+deletes a file if only whitespace or a licence comment remains. If that content was yours, edit
+the file by hand instead. Delete the script when done.
 
 ```js
 const fs = require('node:fs');
@@ -108,6 +104,7 @@ for (const [file, body] of [
   ['CLAUDE.md', '@(?:\\.\\/)?AGENTS\\.md'],
   ['GEMINI.md', '@(?:\\.\\/)?AGENTS\\.md'],
 ]) {
+  if (file !== 'AGENTS.md' && !process.argv.slice(2).includes(file)) continue;
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat || !stat.isFile()) continue;
   const text = fs.readFileSync(file, 'utf8');
@@ -130,13 +127,14 @@ Other files are yours to decide:
 
 - `docs/plan/` holds plans that an agent wrote with `/temrax-spec` or `/temrax-define`. They are
   your project's documents.
-- For some projects setup writes one more helper file (or one per subproject): `.config/nextest.toml`
-  for Rust with `cargo nextest`, or `.cmake/temrax-ctest.cmake` for C/C++ with CMake. The answer of
-  `temrax init` named every file under `changed`. Delete `.cmake/temrax-ctest.cmake` with `git rm`,
-  and delete `.config/nextest.toml` too if setup created it and you do not use nextest.
+- Some projects have extra files. Look under `changed` in the answer from `temrax init` for each
+  subproject. Use `git rm` to remove the helpers that setup created, including
+  `.cmake/temrax-ctest.cmake` for C/C++ with CMake and `.config/temrax-unittest.py` for Python
+  with `unittest` in uv or Poetry. Remove `.config/nextest.toml` only if setup created it and
+  you no longer use `cargo nextest`.
 
 After `git rm`, empty folders such as `.claude/`, `.agents/`, `.config/` or `.cmake/` may stay on
-disk until you remove them; Git does not track empty folders.
+disk until you remove them. Git does not track empty folders.
 
 Commit the removal and land it the way your project lands changes without Temrax. Open pull requests
 stay ordinary pull requests.

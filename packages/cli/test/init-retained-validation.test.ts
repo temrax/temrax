@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import { run } from '../src/cli.ts';
+import { commandWords } from '../src/commands/command-line.ts';
 import { processHost } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 
@@ -70,6 +71,93 @@ function project(t: TestContext, files: Record<string, string> = node) {
   return { init, put, read, refuses };
 }
 
+function trackedProject(t: TestContext, files: Record<string, string>) {
+  const p = project(t, files);
+  p.put('.git/HEAD', '1'.repeat(40));
+  const git = t.mock.method(
+    childProcess,
+    'execFile',
+    (
+      _file: string,
+      args: string[],
+      _options: unknown,
+      done: (error: null, out: Buffer) => void,
+    ) => {
+      assert.ok(args.includes('rev-parse') || args.includes('ls-tree'));
+      const output = args.includes('rev-parse')
+        ? '1'.repeat(40)
+        : Object.keys(files).join('\0') + '\0';
+      done(null, Buffer.from(output));
+      return {};
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    git.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return p;
+}
+
+const web = {
+  'web/package.json': '{"name":"web","scripts":{"test":"node --test"}}',
+  'web/cart.test.js': '',
+};
+
+test('setup asks for the complete Node command when a preload cannot be replayed', async (t) => {
+  const p = project(t, {
+    'package.json': '{"scripts":{"test":"node --test --import ./setup.js"}}',
+    'setup.js': '',
+    'cart.test.js': '',
+  });
+  const { answer } = await p.init();
+  assert.match(answer.hint, /Node.*full.*--test-command.*--test-reports/u);
+  assert.doesNotMatch(answer.hint, /remove|drop/iu);
+});
+
+test('repeat setup counts root pytest and flags only the uncovered frontend', async (t) => {
+  const saved = settings(7, { stack: { adapter: 'python' } });
+  const p = trackedProject(t, { ...python, ...web, [config]: saved });
+  assert.equal((await p.init()).exit, EXIT.passed);
+  const again = await p.init();
+  assert.deepEqual(again.answer.changed, []);
+  assert.equal(p.read(), saved);
+  assert.deepEqual(again.answer.notCovered, [{ technology: 'JavaScript', folder: 'web' }]);
+  assert.match(again.answer.message, /javascript.*web/iu);
+  assert.doesNotMatch(again.answer.message + again.answer.hint + again.shown, /python|pytest/iu);
+  assert.notEqual(again.answer.hint, again.answer.message);
+  assert.match(again.shown, /javascript.*web/iu);
+  assert.equal(again.shown.match(/"web"/gu)?.length, 1);
+});
+
+test('nested setup warns before an example can replace the root suite', async (t) => {
+  const p = trackedProject(t, {
+    'package.json': '{"scripts":{"test":"node --test test/*.test.js"}}',
+    'test/add.test.js': '',
+    ...web,
+  });
+  const first = await p.init();
+  assert.equal(first.exit, EXIT.passed, JSON.stringify(first.answer));
+  assert.equal(first.answer.stack, 'node');
+  const reason: string = first.answer.notRun.find(
+    (entry: { folder: string }) => entry.folder === 'web',
+  ).reason;
+  assert.match(reason, /every suite.*replace.*root.*--test-command .*--test-folder web/iu);
+  assert.ok(first.shown.includes(reason));
+
+  const root = commandWords(
+    '--test-command "node --test --test-reporter=junit test/*.test.js" --test-reports stdout --test-folder .',
+  );
+  const nested = commandWords(reason.slice(reason.indexOf('--test-command')));
+  assert.ok(root && nested);
+  const both = await p.init(...root, ...nested);
+  assert.equal(both.exit, EXIT.passed, JSON.stringify(both.answer));
+  assert.deepEqual(
+    both.answer.commands.map(({ cwd = '.' }: { cwd?: string }) => cwd),
+    ['.', 'web'],
+  );
+});
+
 for (const [action, options] of [
   ['keep', []],
   ['replace', explicit],
@@ -129,6 +217,32 @@ test('the store must be local even for retained commands', async (t) => {
   p.put(config, valid);
   assert.equal((await p.init()).exit, EXIT.passed);
   assert.equal(p.read(), valid);
+});
+
+test('repeat setup with missing Vitest reports neither writes nor a delivery step', async (t) => {
+  const p = project(t, {
+    [config]: settings(7),
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.2.4' },
+    }),
+    'sum.test.js': '',
+  });
+  const first = await p.init();
+  assert.match(first.shown, /^Setup is in place\..*vitest/iu);
+  const saved = p.read();
+  const again = await p.init();
+  assert.deepEqual(again.answer.changed, []);
+  assert.equal(p.read(), saved);
+  assert.equal(again.answer.hint, first.answer.hint);
+  assert.match(again.shown, /vitest.*install/iu);
+  assert.doesNotMatch(again.shown, /Setup wrote|deliver a change/u);
+
+  p.put('package.json', node['package.json']);
+  const ready = await p.init();
+  assert.deepEqual(ready.answer.changed, []);
+  assert.equal(ready.answer.hint, undefined);
+  assert.match(ready.shown, /deliver a change/u);
 });
 
 test('required lint needs a tool in the lockfile and reports a missing installation', async (t) => {

@@ -8,6 +8,12 @@ import type { Computer } from './computer.ts';
 import type { Hint, Pairing, AgentEntry, AgentMatrix } from './matrix.ts';
 
 const FILE = 'temrax.config.json';
+export const SECOND_REVIEW: Hint = {
+  level: 'info',
+  code: null,
+  cause: 'Standard single-user delivery has no risk tags.',
+  next: 'For a second review, use a contract with a risk tag listed in review.second.tags.',
+};
 export const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
 // What the default of `router.timeoutMs` allows. Reviews at these efforts often need most of it.
 export const LONG_REVIEW_MS = 1_800_000;
@@ -236,11 +242,19 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
   }
 }
 
-function accessHints(agents: readonly AgentEntry[], computer: Computer): Hint[] {
+function accessHints({ agents, pairings }: Omit<AgentMatrix, 'hints'>, computer: Computer): Hint[] {
+  // The table also shows hypothetical authors. Only writers and explicit lists need access.
+  const selected = pairings.filter(({ author, chosenBy }) => author.named || chosenBy !== null);
   const refused = agents.filter(
     // For these `modelHints` names what is wrong in the file.
-    ({ access, refusal }) =>
-      access.code !== null && refusal !== 'route_unsupported' && refusal !== 'key_missing',
+    ({ access, refusal, duty, agent, id }) =>
+      access.code !== null &&
+      refusal !== 'route_unsupported' &&
+      refusal !== 'key_missing' &&
+      (duty !== 'review' ||
+        selected.some(
+          (row) => row.agent === agent && (row.reviewer?.id === id || row.fallback?.id === id),
+        )),
   );
   // The mark names every provider at once; a second call replaces the first.
   const wanted = new Set([
@@ -409,8 +423,9 @@ export function hintsOf(
   const hints = [
     ...gateHints(matrix),
     ...reviewHints(matrix, hasSetup),
+    ...(matrix.agents.some(({ risks }) => risks.length > 0) ? [SECOND_REVIEW] : []),
     ...qaHints(matrix, plans),
-    ...accessHints(matrix.agents, computer),
+    ...accessHints(matrix, computer),
     ...budgetHints(matrix),
     ...modelHints(matrix, plans),
     ...limitHints(matrix),

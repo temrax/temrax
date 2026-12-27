@@ -93,6 +93,8 @@ export interface Stretch {
 
 interface TimedStretch extends Omit<Stretch, 'held'> {
   readonly held: readonly TimedCommit[];
+  /** A recorded move bounds the line even when it is the oldest entry left. */
+  readonly moved: boolean;
 }
 
 export const WINDOW_SOURCE = 'git-work-window';
@@ -144,9 +146,10 @@ const isCommitId = (value: unknown): value is string =>
  * no record, so no stretch covers that time, and an empty reflog gives none.
  */
 export function stretchesOf(reflogText: string): readonly Stretch[] {
-  return timedStretches(reflogText).map((stretch) => ({
-    ...stretch,
-    held: stretch.held.map(({ commit, tree }) => ({ commit, tree })),
+  return timedStretches(reflogText).map(({ from, to, held }) => ({
+    from,
+    to,
+    held: held.map(({ commit, tree }) => ({ commit, tree })),
   }));
 }
 
@@ -163,7 +166,8 @@ export function timedStretches(reflogText: string): readonly TimedStretch[] {
   let held: TimedCommit[] = [];
   let to: string | null = null;
   let oldest: string | null = null;
-  for (const line of reflogText.split('\n')) {
+  const rows = reflogText.trimEnd().split('\n');
+  for (const [index, line] of rows.entries()) {
     const [selector, subject, commit, tree] = line.split('\0');
     const unix = selector === undefined ? undefined : SELECTOR.exec(selector)?.[1];
     if (unix === undefined || subject === undefined || !isCommitId(commit) || !isCommitId(tree))
@@ -172,12 +176,18 @@ export function timedStretches(reflogText: string): readonly TimedStretch[] {
     oldest = at;
     held.push({ commit, tree, at });
     if (KEEPS_LINE.test(subject)) continue;
-    stretches.push({ from: at, to, held });
+    // A new linked worktree records its initial HEAD twice. The reset to that
+    // same commit is not evidence of a previous branch in the folder.
+    const opening =
+      subject === 'reset: moving to HEAD' &&
+      index === rows.length - 2 &&
+      rows[index + 1] === [selector, '', commit, tree].join('\0');
+    stretches.push({ from: at, to, held, moved: !opening });
     held = [];
     to = at;
   }
   if (oldest !== null && held.length > 0 && (to === null || instant(oldest) < instant(to)))
-    stretches.push({ from: oldest, to, held });
+    stretches.push({ from: oldest, to, held, moved: false });
   return stretches.reverse();
 }
 

@@ -41,9 +41,13 @@ Why sbt 2.x uses `--server` and `testFull`:
 - **Cross-platform builds** (`crossProject`, `ScalaJSPlugin`, `ScalaNativePlugin`): module report
   folders and required runtimes (Node.js, LLVM/Clang) depend on the target platform. `temrax init`
   refuses and prints a command line to adapt.
-- **Integration tests (`src/it/`):** `sbt test` does not run `it:test`. `temrax init` names modules
-  with tests in `src/it/` under `notRun`. Add a second command with `--test-command` if you want
-  them verified as well.
+- **Integration tests (`src/it/`)** appear under `notRun` because the preset runs the unit suite.
+  After setup, keep the generated unit command in `temrax.config.json`. Append your project's
+  integration command with its own name and report paths to
+  [`evidence.stack.commands`](../design/test-commands.md#configuration) on the default branch.
+  Rerunning `temrax init` with a different command list causes `init_conflict`. On first setup,
+  explicit commands replace automatic selection, so pass a `--test-command` and `--test-reports`
+  pair for each suite, including unit tests. Use `--test-environment` for each variable you need.
 - **Mill (`build.mill`, `build.sc`):** not configured automatically; `temrax init` refuses with a
   ready `--test-command` / `--test-reports` example.
 - **Scala inside Maven or Gradle:** Maven (`pom.xml`) and Gradle (`build.gradle(.kts)`) are handled

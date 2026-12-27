@@ -144,14 +144,31 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
   )
     return `The "origin" remote is not a GitHub repository. Temrax works with GitHub repositories on github.com; use "${temraxCommand('verify run')}" for local verification, or point "origin" to github.com.`;
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
-    return `This checkout is on a detached HEAD, not a branch. Run "git switch main" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`;
+    return baseBranchMessage(null, 'main', { host, root });
   return fallback;
 }
 
-export function baseBranchMessage(branch: string, main = 'main'): string {
-  return branch !== main
-    ? `You are on branch "${branch}", not "${main}". Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`
-    : `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
+export function baseBranchMessage(
+  branch: string | null,
+  mainOrCheckout?: string | { readonly host: Host; readonly root: string },
+  maybeCheckout?: { readonly host: Host; readonly root: string },
+): string {
+  const main = typeof mainOrCheckout === 'string' ? mainOrCheckout : 'main';
+  const checkout = typeof mainOrCheckout === 'object' ? mainOrCheckout : maybeCheckout;
+  if (branch === main)
+    return `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
+  if (checkout) {
+    const list = runGit(checkout.host, checkout.root, ['worktree', 'list', '--porcelain', '-z']);
+    if (!list?.startsWith('worktree ') || !list.endsWith('\0\0'))
+      return `Temrax cannot locate "${main}", so check "git worktree list".`;
+    if (list.split('\0').includes(`branch refs/heads/${main}`))
+      return `Branch "${main}" is already checked out in another worktree. Run "${temraxCommand('init')}" in the folder marked [${main}] by "git worktree list".`;
+  }
+  const current =
+    branch === null
+      ? 'This checkout is on a detached HEAD, not a branch.'
+      : `You are on branch "${branch}", not "${main}".`;
+  return `${current} Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`;
 }
 
 /** A clean status can hide files through personal rules that verification cannot rely on. */

@@ -50,13 +50,15 @@ export function readNodeTestScript(script: unknown): NodeTestScript {
     return runsOtherRunner(script) ? { outcome: 'other' } : { outcome: 'unknown' };
   const tokens = script.slice(scriptPrefix.length + 1).split(' ');
   const patterns: string[] = [];
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
     const quoted = token.length >= 2 && token.startsWith('"') && token.endsWith('"');
     const pattern = quoted ? token.slice(1, -1) : token;
-    if (!patternToken.test(pattern)) return { outcome: 'unknown' };
+    if (index === 0 && pattern === '--') continue;
+    // The runner cannot replay options. Their arguments must never become test patterns.
+    if (pattern.startsWith('-') || !patternToken.test(pattern)) return { outcome: 'unknown' };
     patterns.push(pattern);
   }
-  return { outcome: 'read', patterns };
+  return { outcome: 'read', patterns: patterns.length ? patterns : [defaultPattern] };
 }
 
 /** The test files Node would run for `patterns` in `root`, as sorted repository-relative paths. */

@@ -6,6 +6,7 @@ import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
+import { isNodeTestFile } from './account-coverage.ts';
 import {
   GENERIC_EXAMPLE,
   IGNORED_DIR,
@@ -82,6 +83,12 @@ export { javascriptExternalNote } from './javascript-project.ts';
 
 export const title = 'JavaScript';
 export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'rush.json'];
+
+const copyFolder = /(?:^|\/)(?:__fixtures__|dist)\//u;
+
+export function isCopiedMarker(path: string): boolean {
+  return copyFolder.test(path) && markers.includes(posix.basename(path));
+}
 
 const JEST_FLAGS = ['--ci', '--no-cache', '--no-watchman', '--bail=0', '--json'];
 const PLAYWRIGHT_FLAGS = [
@@ -1807,12 +1814,19 @@ function detectAdviceRunner(
   return 'generic';
 }
 
+function workspaceIn({ paths, read }: PresetProject) {
+  // Keep all tracked files for scripts that explicitly target compiled output.
+  const sources = paths.filter((path) => !copyFolder.test(path));
+  const root = paths.includes('package.json') ? readManifest(read, 'package.json') : null;
+  return { root, sources, memberFolders: workspaceFolders(sources, read, root) };
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const { paths, read } = project;
-  const answer = planCommands(project);
+  const workspace = workspaceIn(project);
+  const answer = planCommands(project, workspace);
   if (typeof answer !== 'string') return answer;
-  const root = paths.includes('package.json') ? readManifest(read, 'package.json') : null;
-  const memberFolders = workspaceFolders(paths, read, root);
+  const { root, memberFolders } = workspace;
   if (typeof memberFolders === 'string') return memberFolders;
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   const pm = typeof pmResult === 'string' ? null : pmResult.pm;
@@ -1860,14 +1874,17 @@ export function commands(project: PresetProject): PresetAnswer {
   return fitRefusalAdvice(answer, runner, customAdvice);
 }
 
-function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
+function planCommands(
+  { paths, read }: PresetProject,
+  { root, memberFolders, sources }: ReturnType<typeof workspaceIn>,
+  depth = 0,
+): PresetAnswer {
   const has = (path: string) => paths.includes(path);
-  const root = has('package.json') ? readManifest(read, 'package.json') : null;
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
   if (depth === 0 && has('rush.json') && !has('package.json')) {
     const hasRushTests =
-      paths.some((entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry)) ||
-      paths.some((entry) => {
+      sources.some((entry) => !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry)) ||
+      sources.some((entry) => {
         if (posix.basename(entry) !== 'package.json' || IGNORED_DIR.test(entry)) return false;
         const sub = readManifest(read, entry);
         if (!sub) return false;
@@ -1885,7 +1902,6 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     );
   }
 
-  const memberFolders = workspaceFolders(paths, read, root);
   if (typeof memberFolders === 'string') return memberFolders;
   const pmResult = classifyPackageManager(paths, read, root, memberFolders);
   if (typeof pmResult === 'string') return pmResult;
@@ -1917,7 +1933,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     });
   }
   const members = [...memberMap.values()];
-  const nestedScan = inspectNestedProjects(paths, read, memberFolders);
+  const nestedScan = inspectNestedProjects(sources, read, memberFolders);
   if (nestedScan.rootDenoRefusal) return nestedScan.rootDenoRefusal;
   const { nested: rawNested, mainTestFiles, nestedDirs, githubNotRun } = nestedScan;
 
@@ -2050,7 +2066,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     Boolean(memberOwnScripts.get(member.folder)?.some((target) => target.runner === runner));
 
   const otherFolders = new Set([...nestedDirs, ...memberFolders]);
-  const rootTests = paths.filter(
+  const rootTests = sources.filter(
     (entry) =>
       JS_TEST_FILE.test(entry) &&
       !IGNORED_DIR.test(posix.dirname(entry)) &&
@@ -2959,11 +2975,19 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
           );
         }
       }
+      const nodeFile = sources.find((path) => !IGNORED_DIR.test(path) && isNodeTestFile(path));
+      if (nodeFile) {
+        notRun.push({
+          folder: '.',
+          file: nodeFile,
+          reason: 'matches Node’s test pattern, so add a test script to package.json',
+        });
+      }
       const hasProjectContent = root !== null && Object.keys(root).length > 0;
       return {
         commands: [],
         environment: [],
-        ...(hasProjectContent ? { withoutTests: ['.'] } : {}),
+        ...(hasProjectContent && !nodeFile ? { withoutTests: ['.'] } : {}),
         keepAdapter:
           (pm === 'npm' || pm === 'pnpm') &&
           ignoredLockfiles.length === 0 &&
@@ -3000,7 +3024,7 @@ function planCommands({ paths, read }: PresetProject, depth = 0): PresetAnswer {
     }
   }
   if (memberOnlyJest && !allCoveredBy.size && planned.every((target) => target.runner === 'jest')) {
-    const rootTestFile = paths.find(
+    const rootTestFile = sources.find(
       (entry) =>
         !hasAncestor(entry, otherFolders) && !IGNORED_DIR.test(entry) && JS_TEST_FILE.test(entry),
     );
@@ -3648,7 +3672,12 @@ function findMainJsTestFile(
   members: readonly string[],
 ): string | undefined {
   for (const entry of paths) {
-    if (IGNORED_DIR.test(posix.dirname(entry)) || !JS_TEST_FILE.test(entry)) continue;
+    if (
+      copyFolder.test(entry) ||
+      IGNORED_DIR.test(posix.dirname(entry)) ||
+      !JS_TEST_FILE.test(entry)
+    )
+      continue;
     let bestDir: string | null = null;
     let bestIsMember = false;
     for (const member of members) {
@@ -3683,7 +3712,9 @@ function planNestedSubprojects(
   let coveredTestFiles = 0;
   const skipped: NestedProject[] = [];
 
-  for (const entry of nested) {
+  // Parents precede members. Count each member's files with its workspace, even on refusal.
+  const pending = new Map(nested.map((entry) => [entry.folder, entry]));
+  for (const entry of pending.values()) {
     if (entry.kind !== 'package' || (!entry.hasRealTestScript && !entry.hasConfig)) {
       skipped.push(entry);
       continue;
@@ -3693,22 +3724,33 @@ function planNestedSubprojects(
       .filter((path) => path.startsWith(prefix))
       .map((path) => path.slice(prefix.length));
     const subRead: PresetProject['read'] = (path) => read(`${entry.folder}/${path}`);
-    const subAnswer = planCommands({ paths: subPaths, read: subRead }, 1);
+    const project = { paths: subPaths, read: subRead };
+    const workspace = workspaceIn(project);
+    let testFiles = entry.testFiles;
+    if (typeof workspace.memberFolders !== 'string') {
+      for (const folder of workspace.memberFolders) {
+        const member = prefix + folder;
+        testFiles += pending.get(member)?.testFiles ?? 0;
+        pending.delete(member);
+      }
+    }
+    const subAnswer = planCommands(project, workspace, 1);
     if (typeof subAnswer === 'string') {
       const cause = subAnswer.replace(/\s+Name its test command[\s\S]*$/u, '').replace(/\.$/u, '');
       const add = folderExample(entry.runner, entry.folder);
       skipped.push({
         ...entry,
+        testFiles,
         reason: `could not be set up automatically (${cause}); to include it, pass ${add}`,
         refusal: `Found a nested JavaScript project in "${entry.folder}" outside workspaces: ${cause}. Name its test command, for example ${add}.`,
       });
       continue;
     }
     if (subAnswer.commands.length === 0) {
-      skipped.push(entry);
+      skipped.push({ ...entry, testFiles });
       continue;
     }
-    coveredTestFiles += entry.testFiles;
+    coveredTestFiles += testFiles;
     for (const name of subAnswer.environment) {
       if (!environment.includes(name)) environment.push(name);
     }

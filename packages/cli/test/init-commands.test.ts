@@ -88,7 +88,14 @@ const nodeCommand = {
 const pythonCommand = {
   name: 'python',
   tool: 'python',
-  args: ['-B', '-m', 'pytest', '-p', 'no:cacheprovider', '--junitxml={reports}/pytest.xml'],
+  args: [
+    '-B',
+    '-m',
+    'pytest',
+    '-o',
+    'cache_dir={reports}/pytest-cache',
+    '--junitxml={reports}/pytest.xml',
+  ],
   format: 'junit-xml',
   reports: [{ files: '{reports}/pytest.xml' }],
 };
@@ -689,8 +696,8 @@ test('a project set up earlier keeps its adapter, and setup names what it leaves
     const blocked = project(t, {
       ...rootFiles,
       'ios/Gemfile': '',
-      'ios/test/a_test.rb': '',
-      'ios/test/b_test.rb': '',
+      'ios/test/a_test.rb': 'class ATest < Minitest::Test; end\n',
+      'ios/test/b_test.rb': 'class BTest < Minitest::Test; end\n',
     });
     const res = await blocked.init();
     assert.equal(res.exit, EXIT.refused, `${label}: ${JSON.stringify(res.answer)}`);
@@ -1842,7 +1849,7 @@ test('init prints the finished pytest line for a project with Python tests only'
 });
 
 test('#542 reading faults 1 & 3: covered Node suites keep setting up beside stray Python tests, and markerless Python prints -B -p no:cacheprovider', async (t) => {
-  // Fault 1: Node projects using *-test.js, *_test.js, or spec/*Spec.js stay on adapter `node`
+  // Fault 1: keep Node and report uncovered spec/*Spec.js separately,
   // with stray markerless Python files named under `notRun` (never refused whole).
   const fault1Cases: readonly Readonly<Record<string, string>>[] = [
     {
@@ -1870,7 +1877,29 @@ test('#542 reading faults 1 & 3: covered Node suites keep setting up beside stra
     const { exit, answer } = await world.init();
     assert.equal(exit, EXIT.passed, JSON.stringify(answer));
     assert.equal(answer.stack, 'node');
-    assert.equal(answer.notRun?.length, 1, JSON.stringify(answer.notRun));
+    const spec = 'spec/cartSpec.js' in files;
+    assert.equal(answer.notRun?.length, spec ? 2 : 1, JSON.stringify(answer.notRun));
+    assert.deepEqual(
+      answer.notRun.map(
+        ({ technology, folder, file }: { technology: string; folder: string; file: string }) => [
+          technology,
+          folder,
+          file,
+        ],
+      ),
+      spec
+        ? [
+            ['JavaScript', 'spec', 'spec/cartSpec.js'],
+            ['Python', 'ci', 'ci/test_release.py'],
+          ]
+        : [['Python', 'tools', 'tools/test_gen.py']],
+    );
+    if (spec)
+      assert.equal(answer.notRun[0].reason, 'is in "spec" and no configured command runs it');
+    assert.equal(
+      answer.notRun.at(-1).reason,
+      'has Python test files without a Python project file (pyproject.toml, pytest.ini, requirements.txt, or setup.py)',
+    );
   }
 
   // Fault 3: when markerless Python outnumbers another stack, the refusal never prints a bare
