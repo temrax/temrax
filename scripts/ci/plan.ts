@@ -51,7 +51,14 @@ import {
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { versionOnly } from './version.ts';
 import { affectsWindows, select, windowsTests, type RepositoryTree } from './select.ts';
-import { TIMES_FILE, isSuiteFile, readTimes, testParts, type Platform } from './test-parts.ts';
+import {
+  PREVIOUS_WINDOWS_TIMES,
+  TIMES_FILE,
+  isSuiteFile,
+  readTimes,
+  testParts,
+  type Platform,
+} from './test-parts.ts';
 
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
@@ -145,19 +152,24 @@ export function admit(answer: unknown, event: EventPullRequest): Admission {
   return { admitted: true, reason: `pull request #${event.number} is ready at its current head` };
 }
 
+function measuredTimes(tree: RepositoryTree, file: string) {
+  try {
+    return readTimes(tree.read(file));
+  } catch {
+    // A timing table is optional. A missing sample cannot change the set of tests.
+    return undefined;
+  }
+}
+
 /** The parts of the given files, or of the whole suite. Missing times give uniform weights. */
 function partsFor(
   platform: Platform,
   tree: RepositoryTree,
   files: readonly string[] = tree.files.filter((file) => isSuiteFile(platform, file)),
 ): string[][] {
-  let text: string | undefined;
-  try {
-    text = tree.read(TIMES_FILE[platform]);
-  } catch {
-    text = undefined;
-  }
-  return testParts(platform, files, readTimes(text) ?? {});
+  const current = measuredTimes(tree, TIMES_FILE[platform]) ?? {};
+  const previous = platform === 'windows' ? measuredTimes(tree, PREVIOUS_WINDOWS_TIMES) : undefined;
+  return testParts(platform, files, current, previous);
 }
 
 function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
