@@ -117,6 +117,30 @@ test('the cumulative answer alone bills the turn, with the cache included once',
   assert.equal(parse([init, complete], first.snapshot).cause, 'invalid_response');
 });
 
+test('step_update reports item.completed and increments steps only on DONE', () => {
+  const seen: { steps: number; lastEvent: string | null }[] = [];
+  const stream = agyStream(
+    {
+      tree,
+      conversation: null,
+      progress: ({ steps, lastEvent }) => seen.push({ steps, lastEvent }),
+    },
+    model,
+    null,
+  );
+  const running = { ...step, state: 'ACTIVE' };
+  for (const row of [init, { event: 'step_update', step_update: running }, event, complete])
+    stream.output(Buffer.from(JSON.stringify(row) + '\n'));
+  const ended = stream.finish();
+  assert.equal(ended.cause, null);
+  assert.deepEqual(seen, [
+    { steps: 0, lastEvent: 'thread.started' },
+    { steps: 0, lastEvent: 'item.updated' },
+    { steps: 1, lastEvent: 'item.completed' },
+    { steps: 1, lastEvent: 'turn.completed' },
+  ]);
+});
+
 test('an error or denial beats a successful reply and retains measured costs', () => {
   for (const failed of [
     parse([init, { ...event, step_update: { ...step, state: 'ERROR' } }, complete]),

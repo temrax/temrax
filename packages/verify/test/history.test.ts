@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { checkStoreTips, readStoreTips } from '../src/index.ts';
 import { historyArtifact } from './support/history.ts';
@@ -14,7 +15,12 @@ test('only the record tips bound to this repository and digest are read', () => 
   assert.throws(() => readStoreTips(manifest, extra));
   const wrong = historyArtifact({ tips, manifest: { repository: 'other-owner/other-name' } });
   assert.throws(() => readStoreTips(wrong.manifest, wrong.files));
-  const [digest] = files.keys();
+  const [digest, validBytes] = [...files.entries()][0]!;
+  const bomBytes = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), validBytes!]);
+  const bomDigest = createHash('sha256').update(bomBytes).digest('hex');
+  assert.throws(() =>
+    readStoreTips(manifest.replaceAll(digest!, bomDigest), new Map([[bomDigest, bomBytes]])),
+  );
   files.set(digest!, new TextEncoder().encode('{}'));
   assert.throws(() => readStoreTips(manifest, files));
 });

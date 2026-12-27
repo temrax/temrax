@@ -403,14 +403,18 @@ function checkTarget(
     try {
       unchanged();
       const { expected, changed } = repair(git, pair, options, report);
-      // A concurrent installer can finish between rev-parse and the config read.
-      // Confirm both views after its write just as after our own.
+      // A concurrent installer can finish between any two Git reads of `readPair`
+      // (within one worktree or between target and main). If `main` already has the
+      // expected shared value while either view is still stale, confirm both views
+      // fresh just as after our own write.
       const installed =
         !options.checkOnly &&
+        report.problems.length === 0 &&
+        right(scopeValues(pair.main, 'local').at(-1)?.value, expected) &&
         [pair.main, pair.target].some(
           (tree) =>
-            !right(tree.hooks, expected) &&
-            right(scopeValues(tree, 'local').at(-1)?.value, expected),
+            !right(tree.hooks, expected) ||
+            !right(scopeValues(tree, 'local').at(-1)?.value, expected),
         );
       if (changed || installed) pair = readPair(git, folder, listedDir);
       verify(pair.target, expected, report);

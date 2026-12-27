@@ -91,6 +91,7 @@ const EXPECTED_STEPS: Readonly<Record<string, Readonly<Record<string, string>>>>
 };
 
 const PLAN_OUTPUTS = [
+  'windows-group',
   'contract',
   ...OBLIGATIONS,
   'test-matrix',
@@ -860,6 +861,8 @@ test('ci.yml: windows-test-part runs the parts of the plan at the concurrency th
       `      matrix: \${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[0],"parts":[0]}') }}\n`,
     ),
   );
+  assert.ok(part.includes('          WINDOWS_GROUP: ${{ needs.plan.outputs.windows-group }}\n'));
+  assert.match(part, /\n {10}fetch-depth: 2\n {10}persist-credentials: false\n/);
   assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
   // The spec reporter keeps the console readable and a failing test visible; the second reporter
   // adds one line per test file, which scripts/ci/windows-times.ts reads back.
