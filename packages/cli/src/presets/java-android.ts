@@ -3,7 +3,8 @@
 // variants or opaque target setups refuse with the choices and a ready command line to copy.
 import { posix } from 'node:path';
 import type { ReportPlace } from '@temrax/schema/config';
-import { gradleNotRun } from './java-not-run.ts';
+import { inspectGradleSettings } from './java-gradle-settings.ts';
+import { gradleNotRunAnalysis } from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 const gradleScript = /\.gradle(?:\.kts)?$/u;
@@ -30,14 +31,23 @@ const JVM_ENV = ['JAVA_HOME', 'GRADLE_USER_HOME'] as const;
 
 const BUILTIN_BUILD_TYPES = new Set(['debug', 'release', 'all', 'configureEach']);
 const DEVICE_TEST_SETS = new Set(['androidTest', 'androidInstrumentedTest', 'androidDeviceTest']);
+const DEBUG_UNIT_SETS = ['test', 'testDebug'];
 const KMP_HOST_TEST_SETS = new Set(['commonTest', 'jvmTest', 'androidUnitTest', 'androidHostTest']);
 const NON_JVM_KMP_TEST_SET =
   /^(?:ios|apple|macos|tvos|watchos|linux|mingw|native|js|wasm|wasmJs|wasmWasi|web|androidNative)\w*Test$/u;
+
+export function isAndroidDebugUnitSource(path: string): boolean {
+  const match = testSource.exec(path);
+  return match !== null && match[1] === undefined && DEBUG_UNIT_SETS.includes(match[2]!);
+}
 
 const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
 const capitalize = (word: string) => (word ? word[0]!.toUpperCase() + word.slice(1) : word);
 const gradleProjectPath = (folder: string) =>
   folder === '.' ? '' : `:${folder.split('/').join(':')}`;
+const VALID_EXCLUSION_FOLDER =
+  /^(?=.{1,511}$)(?:\.|(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+(?:\/(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:?"<>|{}[\]]+)*)$/u;
+const MAX_REPORT_MODULES = 64;
 
 /** Strips line and block comments so commented plugins or flavors never count. */
 function stripComments(text: string): string {
@@ -101,19 +111,43 @@ function appliedPlugins(text: string, aliases: ReadonlyMap<string, string>): Rea
   return plugins;
 }
 
+interface AuxiliaryBuilds {
+  readonly folders: readonly string[];
+  readonly dynamicIncludeBuild: { readonly file: string; readonly expr: string } | null;
+}
+
+const includeBuildCall =
+  /(?:^|[{;\n])\s*(?:(?:settings|pluginManagement)\s*\.\s*)?includeBuild(?:\s*\(\s*(file\s*\([^)]*\)|[^),]+?)\s*[),]|[ \t]+([^\n;{},]+))/gmu;
+
 /** Directories included as separate builds (`build-logic`, `buildSrc`), not app modules. */
-function auxiliaryBuilds(project: PresetProject): readonly string[] {
+function inspectAuxiliaryBuilds(project: PresetProject): AuxiliaryBuilds {
   const folders = new Set<string>();
+  let dynamicIncludeBuild: { readonly file: string; readonly expr: string } | null = null;
   if (project.paths.some((path) => path.startsWith('buildSrc/'))) folders.add('buildSrc');
   for (const path of project.paths) {
     if (!settingsFile.test(path)) continue;
     const text = stripComments(project.read(path) ?? '');
-    for (const match of text.matchAll(/\bincludeBuild\s*\(?\s*["']([^"'$]+)["']/gu)) {
-      const folder = posix.join(match[1]!, '.').replace(/\/$/u, '');
-      if (folder !== '.' && !folder.startsWith('..')) folders.add(folder);
+    for (const match of text.matchAll(includeBuildCall)) {
+      const expr = (match[1] ?? match[2] ?? '').trim();
+      if (!expr || expr.startsWith('=') || expr.startsWith(':')) continue;
+      const literal = /^(?:file\s*\(\s*(["'])([^"'$]+)\1\s*\)|(["'])([^"'$]+)\3)$/u.exec(expr);
+      if (!literal) {
+        dynamicIncludeBuild ??= { file: path, expr };
+        continue;
+      }
+      const rawPath = (literal[2] ?? literal[4]!).trim().replaceAll('\\', '/');
+      const normalized = posix.normalize(rawPath).replace(/\/+$/u, '');
+      if (!normalized || normalized === '.' || normalized === '..' || normalized.startsWith('../'))
+        continue;
+      if (normalized.startsWith('/')) continue;
+      folders.add(normalized);
     }
   }
-  return [...folders];
+  return { folders: [...folders].sort(), dynamicIncludeBuild };
+}
+
+function auxiliaryBuilds(project: PresetProject): readonly string[] {
+  return inspectAuxiliaryBuilds(project).folders;
 }
 
 const insideAny = (path: string, folders: readonly string[]) =>
@@ -215,7 +249,7 @@ function setupLine(
 ): string {
   const command = [base.tool, ...base.baseArgs, task].join(' ');
   const envFlags = environment.map((name) => ` --test-environment ${name}`).join('');
-  return `temrax init --test-command '${command}' --test-reports '${reports}'${envFlags}`;
+  return `temrax init --test-command "${command}" --test-reports "${reports}"${envFlags}`;
 }
 
 const kmpJvmTargetName = (text: string): string | null => {
@@ -568,7 +602,8 @@ export function androidOrMultiplatformCommands(
   base: GradleBase,
 ): PresetAnswer {
   const aliases = catalogPlugins(project);
-  const aux = auxiliaryBuilds(project);
+  const auxInfo = inspectAuxiliaryBuilds(project);
+  const aux = auxInfo.folders;
   const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
   const { modules, rootText, hasManifest } = collectModules(project, ownPaths, aux, aliases);
 
@@ -582,6 +617,43 @@ export function androidOrMultiplatformCommands(
         hasLegacyKmpAndroid(mod.text, mod.plugins),
     );
   const environment = usesAndroid ? ANDROID_ENV : JVM_ENV;
+
+  if (auxInfo.dynamicIncludeBuild !== null) {
+    const nestedSettingsDirs = new Set(
+      ownPaths
+        .filter((path) => /^.+\/settings\.gradle(?:\.kts)?$/u.test(path))
+        .map((path) => posix.dirname(path)),
+    );
+    const settingsSummary = inspectGradleSettings(project);
+    const hasUnaccountedTests = ownPaths.some((path) => {
+      const match = testSource.exec(path);
+      if (!match) return false;
+      const folder = match[1] ?? '.';
+      const set = match[2]!;
+      if (folder === '.' || !isModuleFolder(folder) || set === 'testFixtures') return false;
+      for (const nested of nestedSettingsDirs) {
+        if (folder === nested || folder.startsWith(`${nested}/`)) return true;
+      }
+      if (
+        settingsSummary !== null &&
+        (settingsSummary.unconditionalDirs.has(folder) ||
+          settingsSummary.conditionalDirs.has(folder))
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (hasUnaccountedTests) {
+      const { file, expr } = auxInfo.dynamicIncludeBuild;
+      return (
+        `This Gradle project declares a dynamic includeBuild (${expr} in "${file}") that Temrax cannot resolve from reading alone, ` +
+        'so Temrax cannot verify which modules run or which convention plugins apply. ' +
+        `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/testDebugUnitTest/TEST-*.xml', environment)}\` ` +
+        'with the test tasks that count. ' +
+        'For a folder below the repository root add --test-folder with its name.'
+      );
+    }
+  }
 
   let flavoredAllVariantsModules: ReadonlySet<string> = new Set();
   if (usesAndroid) {
@@ -597,7 +669,7 @@ export function androidOrMultiplatformCommands(
   const jvmTaskModules = new Map<string, string[]>();
   const pureJvmModules: string[] = [];
   const notRun: NotRun[] = [];
-  const handledSets = new Set<string>(['test', 'testDebug', ...DEVICE_TEST_SETS]);
+  const handledSets = new Set<string>([...DEBUG_UNIT_SETS, ...DEVICE_TEST_SETS]);
 
   for (const mod of modules) {
     if (mod.androidTestOnly) {
@@ -696,7 +768,7 @@ export function androidOrMultiplatformCommands(
     if (mod.androidAppOrLib) {
       if (flavoredAllVariantsModules.has(mod.folder)) {
         androidFlavoredModules.push(mod.folder);
-      } else if (mod.testSets.has('test') || mod.testSets.has('testDebug')) {
+      } else if (DEBUG_UNIT_SETS.some((set) => mod.testSets.has(set))) {
         androidUnitModules.push(mod.folder);
       }
       continue;
@@ -717,8 +789,69 @@ export function androidOrMultiplatformCommands(
       'and add each JVM module test task (such as :module:test).'
     );
 
-  const allNotRun = distinctNotRun([...notRun, ...gradleNotRun(project, handledSets)]);
-  const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
+  const { notRun: gradleNotRunEntries, unaskedIncludedBuilds: notRunIncludedBuilds } =
+    gradleNotRunAnalysis(project, handledSets);
+  const allNotRun: NotRun[] = [...distinctNotRun([...notRun, ...gradleNotRunEntries])];
+  const auxTestSetsByRoot = new Map<string, Set<string>>();
+  for (const path of project.paths) {
+    const auxRoot = aux.find((folder) => path === folder || path.startsWith(`${folder}/`));
+    if (auxRoot === undefined) continue;
+    const match = testSource.exec(path);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    const set = match[2]!;
+    if (!isModuleFolder(folder) || set === 'testFixtures') continue;
+    const sets = auxTestSetsByRoot.get(auxRoot) ?? new Set<string>();
+    sets.add(set);
+    auxTestSetsByRoot.set(auxRoot, sets);
+  }
+
+  let reportModulesRefusal: string | null = null;
+  let buildSrcExcluded = false;
+  let buildSrcAllowed = false;
+  const buildReportModules = (
+    patterns: readonly string[],
+    included: readonly string[],
+    sets: readonly string[],
+    allowBuildSrc: boolean,
+  ): readonly string[] => {
+    const exclusions = [...siblingExclusions(modules, included, sets)];
+    for (const [auxRoot, auxSets] of [...auxTestSetsByRoot.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (!sets.some((set) => auxSets.has(set))) continue;
+      if (auxRoot === 'buildSrc' && allowBuildSrc) {
+        buildSrcAllowed = true;
+        continue;
+      }
+      const shouldExclude =
+        auxRoot === 'buildSrc' ? !allowBuildSrc : notRunIncludedBuilds.has(auxRoot);
+      if (!shouldExclude) continue;
+      if (auxRoot === 'buildSrc') buildSrcExcluded = true;
+      const protectsRunningChild = included.some(
+        (folder) => folder === auxRoot || folder.startsWith(`${auxRoot}/`),
+      );
+      if (protectsRunningChild || !VALID_EXCLUSION_FOLDER.test(auxRoot)) {
+        reportModulesRefusal ??=
+          `This Gradle project has an excluded included build ("${auxRoot}") whose folder cannot be excluded cleanly in report modules. ` +
+          `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/*/TEST-*.xml', environment)}\` ` +
+          'with the test tasks that count. ' +
+          'For a folder below the repository root add --test-folder with its name.';
+        continue;
+      }
+      const entry = `!${auxRoot}`;
+      if (!exclusions.includes(entry)) exclusions.push(entry);
+    }
+    const result = [...patterns, ...exclusions];
+    if (result.length > MAX_REPORT_MODULES) {
+      reportModulesRefusal ??=
+        `This Gradle project needs ${result.length} report module entries, exceeding the limit of ${MAX_REPORT_MODULES}. ` +
+        `Run \`${setupLine(base, 'testDebugUnitTest', '**/build/test-results/*/TEST-*.xml', environment)}\` ` +
+        'with the test tasks that count. ' +
+        'For a folder below the repository root add --test-folder with its name.';
+    }
+    return result;
+  };
 
   const tasks: string[] = [];
   const reports: ReportPlace[] = [];
@@ -738,7 +871,7 @@ export function androidOrMultiplatformCommands(
         '{module}/src/testDebug/java/**/*.kt',
         '{module}/src/testDebug/kotlin/**/*.kt',
       );
-      setsToCheck.push('test', 'testDebug');
+      setsToCheck.push(...DEBUG_UNIT_SETS);
     }
     if (kmpLegacyAndroidModules.length > 0) {
       patterns.push('{module}/src/commonTest/**/*.kt', '{module}/src/androidUnitTest/**/*.kt');
@@ -746,7 +879,7 @@ export function androidOrMultiplatformCommands(
     }
     reports.push({
       files: '{module}/build/test-results/testDebugUnitTest/TEST-*.xml',
-      modules: [...patterns, ...siblingExclusions(modules, debugUnitModules, setsToCheck)],
+      modules: buildReportModules(patterns, debugUnitModules, setsToCheck, false),
     });
   }
 
@@ -754,11 +887,12 @@ export function androidOrMultiplatformCommands(
     tasks.push('testAndroidHostTest');
     reports.push({
       files: '{module}/build/test-results/testAndroidHostTest/TEST-*.xml',
-      modules: [
-        '{module}/src/commonTest/**/*.kt',
-        '{module}/src/androidHostTest/**/*.kt',
-        ...siblingExclusions(modules, kmpHostAndroidModules, ['commonTest', 'androidHostTest']),
-      ],
+      modules: buildReportModules(
+        ['{module}/src/commonTest/**/*.kt', '{module}/src/androidHostTest/**/*.kt'],
+        kmpHostAndroidModules,
+        ['commonTest', 'androidHostTest'],
+        false,
+      ),
     });
   }
 
@@ -768,12 +902,16 @@ export function androidOrMultiplatformCommands(
     tasks.push(task);
     reports.push({
       files: `{module}/build/test-results/${task}/TEST-*.xml`,
-      modules: [
-        '{module}/src/commonTest/**/*.kt',
-        `{module}/src/${task}/**/*.kt`,
-        `{module}/src/${task}/**/*.java`,
-        ...siblingExclusions(modules, folders, ['commonTest', task]),
-      ],
+      modules: buildReportModules(
+        [
+          '{module}/src/commonTest/**/*.kt',
+          `{module}/src/${task}/**/*.kt`,
+          `{module}/src/${task}/**/*.java`,
+        ],
+        folders,
+        ['commonTest', task],
+        false,
+      ),
     });
   }
 
@@ -788,13 +926,17 @@ export function androidOrMultiplatformCommands(
     }
     reports.push({
       files: '{module}/build/test-results/*/TEST-*.xml',
-      modules: [
-        '{module}/src/test/java/**/*.java',
-        '{module}/src/test/java/**/*.kt',
-        '{module}/src/test/kotlin/**/*.kt',
-        '{module}/src/test/groovy/**/*.groovy',
-        ...siblingExclusions(modules, androidFlavoredModules, ['test']),
-      ],
+      modules: buildReportModules(
+        [
+          '{module}/src/test/java/**/*.java',
+          '{module}/src/test/java/**/*.kt',
+          '{module}/src/test/kotlin/**/*.kt',
+          '{module}/src/test/groovy/**/*.groovy',
+        ],
+        androidFlavoredModules,
+        ['test'],
+        true,
+      ),
     });
   }
 
@@ -802,17 +944,41 @@ export function androidOrMultiplatformCommands(
     for (const folder of pureJvmModules.sort()) tasks.push(`${gradleProjectPath(folder)}:test`);
     reports.push({
       files: '{module}/build/test-results/test/TEST-*.xml',
-      modules: [
-        '{module}/src/test/java/**/*.java',
-        '{module}/src/test/java/**/*.kt',
-        '{module}/src/test/kotlin/**/*.kt',
-        '{module}/src/test/groovy/**/*.groovy',
-        ...siblingExclusions(modules, pureJvmModules, ['test']),
-      ],
+      modules: buildReportModules(
+        [
+          '{module}/src/test/java/**/*.java',
+          '{module}/src/test/java/**/*.kt',
+          '{module}/src/test/kotlin/**/*.kt',
+          '{module}/src/test/groovy/**/*.groovy',
+        ],
+        pureJvmModules,
+        ['test'],
+        true,
+      ),
     });
   }
 
-  if (tasks.length === 0) return { commands: [], environment: [], ...left };
+  if (tasks.length === 0) {
+    const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
+    return { commands: [], environment: [], ...left };
+  }
+  if (reportModulesRefusal !== null) return reportModulesRefusal;
+  if (
+    buildSrcExcluded &&
+    !buildSrcAllowed &&
+    !allNotRun.some((entry) => entry.folder === 'buildSrc')
+  ) {
+    const buildSrcFile =
+      project.paths.find((path) => /^buildSrc\/build\.gradle(?:\.kts)?$/u.test(path)) ??
+      project.paths.find((path) => path.startsWith('buildSrc/')) ??
+      'buildSrc';
+    allNotRun.push({
+      folder: 'buildSrc',
+      file: buildSrcFile,
+      reason: `holds tests in buildSrc, and ${tasks.join(', ')} does not start them`,
+    });
+  }
+  const left = allNotRun.length > 0 ? { notRun: distinctNotRun(allNotRun) } : {};
 
   if (!reports.some((place) => place.files === '{module}/build/test-results/*/TEST-*.xml'))
     reports.push({ files: '{module}/build/test-results/*/TEST-*.xml', optional: true });

@@ -10,6 +10,10 @@ import { sha256 } from './canonical.ts';
 
 const digestPattern = /^[0-9a-f]{64}$/u;
 
+/** Whether the entry is an ordinary file with exactly the bytes of `digest`. It throws when nothing is there. */
+const holds = (file: string, digest: string) =>
+  lstatSync(file).isFile() && sha256(readFileSync(file)) === digest;
+
 /** The evidence store in the absolute folder `root`, created on first use. */
 export function localEvidenceStore(root: string): EvidenceStore {
   if (!isAbsolute(root)) throw new TypeError('The evidence folder must be absolute');
@@ -22,7 +26,7 @@ export function localEvidenceStore(root: string): EvidenceStore {
       mkdirSync(join(root, digest.slice(0, 2)), { recursive: true, mode: 0o700 });
       try {
         // An entry that is there already must be exactly these bytes.
-        if (lstatSync(file).isFile() && sha256(readFileSync(file)) === digest) return digest;
+        if (holds(file, digest)) return digest;
         throw new Error('evidence-entry-damaged');
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -33,7 +37,14 @@ export function localEvidenceStore(root: string): EvidenceStore {
         renameSync(temporary, file);
       } catch (error) {
         rmSync(temporary, { force: true });
-        throw error;
+        // Two runs may put the same bytes at the same moment. Windows then refuses the second rename.
+        let there = false;
+        try {
+          there = holds(file, digest);
+        } catch {
+          // Nothing readable is there: the refusal of the rename is the answer.
+        }
+        if (!there) throw error;
       }
       return digest;
     },

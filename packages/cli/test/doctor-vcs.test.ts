@@ -29,6 +29,9 @@ import {
 } from '../../vcs-github/test/support/settings-answers.ts';
 import type { Answer } from '../../vcs-github/test/support/settings-answers.ts';
 import { selectionMismatch } from '../../vcs-github/test/support/graphql-shape.ts';
+import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
+
+const MERGES = { squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMergeAllowed: true };
 
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
@@ -51,6 +54,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
               'GET',
               '/user',
               '--silent',
+              '--include',
             ]);
             return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
           }
@@ -65,12 +69,11 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
                 repository: {
                   viewerPermission: 'ADMIN',
                   mergeQueue: { id: 'MQ_example' },
+                  ...MERGES,
                   defaultBranchRef: {
                     name: 'main',
                     target: { oid: 'a'.repeat(40) },
-                    branchProtectionRule: null,
-                    refUpdateRule: null,
-                    rules: { totalCount: 1 },
+                    ...branchRules(['MERGE_QUEUE']),
                   },
                 },
               },
@@ -146,15 +149,14 @@ async function singleUserCheck(host: Host) {
   return checks[0]!;
 }
 
-test('only a writable, unprotected default main offers the single-user fast-forward', async () => {
-  const branch = {
-    name: 'main',
-    target: { oid: 'a'.repeat(40) },
-    branchProtectionRule: null,
-    refUpdateRule: null,
-    rules: { totalCount: 0 },
+test('a single user needs a writable default branch, and its rules say who lands the change', async () => {
+  const branch = { name: 'main', target: { oid: 'a'.repeat(40) }, ...branchRules() };
+  const repository = {
+    viewerPermission: 'WRITE',
+    mergeQueue: null,
+    ...MERGES,
+    defaultBranchRef: branch,
   };
-  const repository = { viewerPermission: 'WRITE', mergeQueue: null, defaultBranchRef: branch };
   const check = (fields: Record<string, unknown>) =>
     singleUserCheck(
       hostWith(new Map(), true, { data: { repository: { ...repository, ...fields } } }).host,
@@ -162,12 +164,42 @@ test('only a writable, unprotected default main offers the single-user fast-forw
   const allowed = await check({});
   assert.equal(allowed.status, 'passed');
   assert.equal(allowed.detail.path, 'fast-forward');
+  assert.equal(allowed.detail.target, 'main');
+  for (const name of ['other', 'release/2.x']) {
+    const named = await check({ defaultBranchRef: { ...branch, name } });
+    assert.equal(named.status, 'passed', name);
+    assert.equal(named.detail.path, 'fast-forward', name);
+    assert.equal(named.detail.target, name);
+  }
+  const unsupportedBranch = await check({ defaultBranchRef: { ...branch, name: 'my main' } });
+  assert.equal(unsupportedBranch.status, 'blocked');
+  assert.equal(unsupportedBranch.reason, 'default_branch_unsupported');
+  assert.equal(unsupportedBranch.detail.path, 'blocked');
+  for (const [rules, path] of [
+    [branchRules(['DELETION', 'NON_FAST_FORWARD']), 'fast-forward'],
+    [branchRules([], classicRule()), 'fast-forward'],
+    [branchRules(['PULL_REQUEST']), 'hand-over'],
+    [branchRules([], classicRule('requiresApprovingReviews')), 'hand-over'],
+    [{ ...branchRules([], classicRule()), branchProtectionRule: null }, 'hand-over'],
+  ] as const) {
+    const { status, detail } = await check({ defaultBranchRef: { ...branch, ...rules } });
+    assert.deepEqual([status, detail.path, detail.target], ['passed', path, 'main']);
+  }
+  // Most changes have several commits. Where only squashes are allowed GitHub lands those.
+  for (const [merges, path] of [
+    [{ mergeCommitAllowed: false, rebaseMergeAllowed: false }, 'hand-over'],
+    [{ mergeCommitAllowed: false }, 'fast-forward'],
+    [{ squashMergeAllowed: false, rebaseMergeAllowed: false }, 'fast-forward'],
+  ] as const) {
+    const { status, detail } = await check(merges);
+    assert.deepEqual([status, detail.path], ['passed', path], JSON.stringify(merges));
+  }
   for (const fields of [
     { viewerPermission: 'READ' },
+    { viewerPermission: 'READ', defaultBranchRef: { ...branch, ...branchRules(['PULL_REQUEST']) } },
     { viewerPermission: null },
-    { defaultBranchRef: { ...branch, name: 'other' } },
+    { squashMergeAllowed: null },
     { defaultBranchRef: { ...branch, branchProtectionRule: { id: 'rule' } } },
-    { defaultBranchRef: { ...branch, refUpdateRule: { __typename: 'RefUpdateRule' } } },
     { defaultBranchRef: { ...branch, rules: { totalCount: 1 } } },
     { defaultBranchRef: { ...branch, rules: null } },
     { defaultBranchRef: null },
@@ -352,4 +384,116 @@ test('a platform that gives no answer blocks the check as platform_unavailable',
     [check.status, check.reason, check.detail],
     ['blocked', 'platform_unavailable', { path: 'blocked' }],
   );
+});
+
+test('T14: doctor checks a merge queue and team workflow on non-main default branch develop', async () => {
+  const developRepo = {
+    id: 1477678189,
+    name: 'temrax',
+    full_name: 'temrax/temrax',
+    private: false,
+    default_branch: 'develop',
+  };
+  const developRulesPath = '/repos/temrax/temrax/rules/branches/develop?per_page=100';
+  const developWorkflow = workflowsRule();
+  developWorkflow.parameters.workflows[0]!.ref = 'refs/heads/develop';
+  const answers = configured();
+  answers.set(PATHS.repository, ok(developRepo));
+  answers.delete(PATHS.rules);
+  answers.set(developRulesPath, ok(rulesAnswer([developWorkflow])));
+
+  const developTarget = {
+    data: {
+      repository: {
+        viewerPermission: 'ADMIN',
+        mergeQueue: { id: 'MQ_develop' },
+        ...MERGES,
+        defaultBranchRef: {
+          name: 'develop',
+          target: { oid: 'a'.repeat(40) },
+          ...branchRules(['MERGE_QUEUE']),
+        },
+      },
+    },
+  };
+
+  // Single-user queue on develop passes and reads rules at develop.
+  const singleHost = hostWith(answers, true, developTarget);
+  const check = await singleUserCheck(singleHost.host);
+  assert.equal(check.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.path, 'queue');
+  assert.equal(check.detail.target, 'develop');
+  assert.ok(singleHost.calls.some((call) => call.includes(developRulesPath)));
+
+  // Team mode on develop: workflow bound to refs/heads/develop passes; bound to refs/heads/main blocks.
+  const teamPass = await platformChecks(hostWith(answers, true, developTarget).host, github, [
+    team,
+  ]);
+  assert.ok(
+    teamPass.every((entry) => entry.status === 'passed'),
+    JSON.stringify(teamPass),
+  );
+
+  const mainWorkflowAnswers = new Map(answers);
+  mainWorkflowAnswers.set(developRulesPath, ok(rulesAnswer([workflowsRule()])));
+  const teamUnbound = await platformChecks(
+    hostWith(mainWorkflowAnswers, true, developTarget).host,
+    github,
+    [team],
+  );
+  assert.equal(
+    teamUnbound.find((entry) => entry.id === 'team.required-check')?.reason,
+    'required_workflow_unbound',
+    JSON.stringify(teamUnbound),
+  );
+
+  // A protected develop without a queue (even if main had one) is left to GitHub.
+  const protectedNoQueue = {
+    data: {
+      repository: {
+        viewerPermission: 'WRITE',
+        mergeQueue: null,
+        ...MERGES,
+        defaultBranchRef: {
+          name: 'develop',
+          target: { oid: 'a'.repeat(40) },
+          ...branchRules([], classicRule('requiresStatusChecks')),
+        },
+      },
+    },
+  };
+  const left = await singleUserCheck(hostWith(answers, true, protectedNoQueue).host);
+  assert.deepEqual(
+    [left.status, left.detail.path, left.detail.target],
+    ['passed', 'hand-over', 'develop'],
+  );
+});
+
+test('doctor asks github.com nothing about a project that is on another server', async () => {
+  const other = { host: 'git.example.invalid', path: 'Temrax/temrax' };
+  for (const configurations of [[single], [team]]) {
+    const { host, asked } = hostWith(new Map());
+    const [check, ...rest] = await platformChecks(host, github, configurations, other);
+    assert.deepEqual(
+      [check, ...rest],
+      [
+        {
+          id: VCS_SETTINGS_CHECK,
+          status: 'blocked',
+          reason: 'host_unsupported',
+          detail: {
+            message:
+              'Temrax works with repositories on github.com. This one is on git.example.invalid.',
+          },
+        },
+      ],
+    );
+    assert.deepEqual(asked, []);
+  }
+  // The named project is another one than the folder doctor is started in.
+  const { host, asked } = hostWith(new Map(), false);
+  const elsewhere = { ...other, path: 'example-org/another' };
+  const [check] = await platformChecks(host, github, [single], elsewhere);
+  assert.equal(check!.reason, 'gh_sign_in_required');
+  assert.deepEqual(asked, [GH]);
 });

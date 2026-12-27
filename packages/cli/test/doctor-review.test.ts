@@ -157,9 +157,6 @@ async function baseChecks(t: TestContext, configuration: unknown) {
     host as unknown as Host,
     { candidate: { repository: repositoryWith(t, configuration), git: gitExecutable }, base: null },
     false,
-    () => {
-      throw new Error('no adapter may start');
-    },
     steps,
   );
   const find = (id: string) => checks.find((entry) => entry.id === id)!;

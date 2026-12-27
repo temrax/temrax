@@ -8,9 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
-  fstatSync,
   lstatSync,
-  readSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -20,11 +18,12 @@ import {
 } from 'node:fs';
 import { constants } from 'node:os';
 import { join } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
 import { treePaths } from '@temrax/verify';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
-import { findFiles, trackedAmong } from './report-files.ts';
+import { searchFiles, trackedAmong } from './report-files.ts';
 
 export interface RunnableCommand {
   readonly name: string;
@@ -36,8 +35,6 @@ export interface RunnableCommand {
   readonly args: readonly string[];
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
-  /** Only the workflow runner requests a bounded diagnostic in its private state. */
-  readonly tail?: string;
 }
 
 const REPORT_FLAG = '--report=';
@@ -68,6 +65,7 @@ function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
+  log: number,
   output: number | null,
 ): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
   const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
@@ -76,47 +74,20 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      stdio: [
-        'ignore',
-        output ?? (command.tail ? 'pipe' : 'ignore'),
-        command.tail ? 'pipe' : 'ignore',
-      ],
+      // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
+      stdio: ['ignore', output ?? log, log],
       windowsHide: true,
       windowsVerbatimArguments: verbatim,
     });
-    let tail = Buffer.alloc(0);
-    const limit = 8192;
-    const keep = (chunk: Buffer) => {
-      tail = Buffer.concat([tail, chunk.subarray(-limit)]).subarray(-limit);
-    };
-    child.stdout?.on('data', keep);
-    child.stderr?.on('data', keep);
     child.once('error', reject);
     // `exit`, not `close`: a process the command left behind must not hide its result.
-    child.once('exit', (code, signal) => {
-      if (command.tail) {
-        child.stdout?.destroy();
-        child.stderr?.destroy();
-        try {
-          // A stdout report goes straight to disk. Keep room for compiler diagnostics on stderr.
-          if (output !== null && tail.length < limit) {
-            const size = fstatSync(output).size;
-            const end = Buffer.alloc(Math.min(size, limit - tail.length));
-            const count = readSync(output, end, 0, end.length, size - end.length);
-            tail = Buffer.concat([end.subarray(0, count), tail]);
-          }
-          rmSync(command.tail, { force: true });
-          writeFileSync(command.tail, tail, { flag: 'wx' });
-        } catch {
-          // An unavailable diagnostic cannot change the command's verdict.
-        }
-      }
+    child.once('exit', (code, signal) =>
       resolve({
         pid: child.pid ?? null,
         exit: code ?? 128 + (constants.signals[signal!] ?? 0),
         endedAt: Date.now(),
-      });
-    });
+      }),
+    );
   });
 }
 
@@ -155,7 +126,7 @@ export async function runCommand(
   };
   const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
 
-  rmSync(own, { recursive: true, force: true });
+  removeEntry(own, { recursive: true });
   mkdirSync(fresh, { recursive: true });
   mkdirSync(copies);
   if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);
@@ -167,26 +138,33 @@ export async function runCommand(
     await treePaths({ repository: root, git: command.git }, 'HEAD'),
   );
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
-  const old = new Set(inCheckout.flatMap((place) => findFiles(folder, place.files)));
+  const old = new Set<string>();
+  for (const place of inCheckout) {
+    const { files, unreadable } = await searchFiles(folder, place.files);
+    if (unreadable.length > 0)
+      return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
+    for (const path of files) old.add(path);
+  }
   const [kept] = trackedAmong([...old], tracked);
   if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
   for (const path of old)
     try {
-      rmSync(join(folder, path));
+      rmSync(join(folder, path), { force: true });
     } catch {
       return refuse(`the old report "${path}" cannot be deleted.`);
     }
 
-  const output =
-    command.reports === 'stdout' ? openSync(join(copies, '0'), command.tail ? 'wx+' : 'wx') : null;
+  const log = openSync(join(own, 'output'), 'ax');
+  const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>>;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    ran = await start(command, folder, fresh, output);
+    ran = await start(command, folder, fresh, log, output);
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
+    closeSync(log);
     if (output !== null) closeSync(output);
   }
 
@@ -200,12 +178,16 @@ export async function runCommand(
     });
   // A file two entries match is copied, read and counted once.
   const found = new Map<string, string>();
+  const unread = new Set<string>();
   if (output !== null) found.set(STDOUT_REPORT, join(copies, '0'));
   for (const { files } of places) {
     const [base, prefix] = files.startsWith(RUN_FOLDER) ? [fresh, RUN_FOLDER] : [folder, ''];
-    for (const path of findFiles(base, files.slice(prefix.length)))
-      found.set(prefix + path, join(base, path));
+    const search = await searchFiles(base, files.slice(prefix.length));
+    for (const path of search.files) found.set(prefix + path, join(base, path));
+    for (const path of search.unreadable) unread.add(prefix + path);
   }
+  for (const path of unread)
+    problems.push(`"${path}" cannot be read, so a report that lies there is missing.`);
   for (const [path, file] of found)
     try {
       if (lstatSync(file).size > MAXIMUM_REPORT) throw new Error('larger than 64 MiB');

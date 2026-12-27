@@ -81,9 +81,7 @@ function setup(t: TestContext) {
     ];
     assert.equal(await run([...args, ...options], { ...world.host, environment }), exit);
     const output = JSON.parse(world.lines.at(-1)!);
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(root, output.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(output.reportJson, 'utf8'));
     const source = report.run!.sources.find((entry) => entry.adapter === adapter);
     const journal = await readJournal(destination);
     const events = journal.entries

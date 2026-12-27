@@ -222,14 +222,15 @@ test('a verdict stored beside a second one in its round is refused in either dig
   const input = verdictInput();
   const probe = memoryStore();
   const own = written(await writeVerdict(probe, input, config));
-  // Second verdicts of the round whose digests sort before and after the verdict's own.
-  const seconds = Array.from({ length: 16 }, (_, minor) => ({
-    ...own.record,
-    findings: { blocker: 0, major: 0, minor: minor + 10 },
-  }));
-  const digests = seconds.map((record) => governanceRecordDigest(record));
-  const before = seconds[digests.findIndex((digest) => digest < own.digest)]!;
-  const after = seconds[digests.findIndex((digest) => digest > own.digest)]!;
+  // The package version is part of the verdict. No fixed batch need straddle its digest.
+  let before: Verdict | undefined;
+  let after: Verdict | undefined;
+  for (let minor = 10; !before || !after; minor += 1) {
+    const sibling = { ...own.record, findings: { blocker: 0, major: 0, minor } };
+    const digest = governanceRecordDigest(sibling);
+    if (digest < own.digest) before = sibling;
+    if (digest > own.digest) after = sibling;
+  }
   for (const second of [before, after]) {
     const store = memoryStore();
     store.plant(own.record);

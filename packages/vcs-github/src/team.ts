@@ -1,4 +1,4 @@
-import { decodeJsonText } from '@temrax/schema/json-text';
+import { decodeTeamEvent } from '@temrax/schema/json-text';
 
 export const workflowFile = '.github/workflows/temrax.yml';
 export const commitId = /^[0-9a-f]{40}$/u;
@@ -28,7 +28,7 @@ export function teamEvent(env: Environment, read: () => string) {
   const mismatch = () => new TeamBlocked('state_mismatch');
   let payload;
   try {
-    payload = record(decodeJsonText(read(), 25 * 1024 * 1024, mismatch));
+    payload = record(decodeTeamEvent(read(), 25 * 1024 * 1024, mismatch, event));
   } catch {
     throw mismatch();
   }
@@ -36,13 +36,22 @@ export function teamEvent(env: Environment, read: () => string) {
   const repository = env.GITHUB_REPOSITORY ?? '';
   const manual = event === 'workflow_dispatch';
   let head: string | undefined;
+  let groupBase: string | undefined;
   if (!manual) {
     const pull = event === 'pull_request';
     const item = record(payload[event]);
     if (pull ? record(item.base).ref !== 'main' : item.base_ref !== 'refs/heads/main')
       throw new TeamBlocked('target_not_main');
     // The pull event can predate the test merge. Its head must be the actual second parent.
-    if (!pull && item.head_sha !== commit) throw mismatch();
+    if (!pull) {
+      if (
+        item.head_sha !== commit ||
+        typeof item.base_sha !== 'string' ||
+        !commitId.test(item.base_sha)
+      )
+        throw mismatch();
+      groupBase = item.base_sha;
+    }
     if (pull) {
       const sha = record(item.head).sha;
       if (typeof sha !== 'string' || !commitId.test(sha)) throw new TeamBlocked('state_parents');
@@ -62,6 +71,7 @@ export function teamEvent(env: Environment, read: () => string) {
     commit,
     repository,
     head,
+    groupBase,
     manual,
     workflow: env.GITHUB_WORKFLOW_SHA ?? '',
     mainSource: env.GITHUB_WORKFLOW_REF === repository + '/' + workflowFile + '@refs/heads/main',

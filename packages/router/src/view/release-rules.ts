@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { compileSecretPatterns, fixedSecretPatterns } from '@temrax/schema/config';
 
 export type WithheldReason = 'excluded' | 'redacted' | 'unreadable';
@@ -88,7 +89,21 @@ export interface ReleaseRules {
   excluded(path: string): boolean;
   // Whether a text holds secret-like content.
   secret(text: string): boolean;
+  // What kind of secret-like content a text holds, in words and never the content itself; null
+  // exactly when `secret` is false.
+  secretKind(text: string): string | null;
 }
+
+// What each fixed recognizer of `fixedSecretPatterns` finds, in its order, for a person to read.
+export const FIXED_SECRET_KINDS: readonly string[] = [
+  'an API key',
+  'a GitHub token',
+  'an AWS access key ID',
+  'a private key block',
+  'a bearer token',
+  'an address with a user and a password',
+];
+export const CONFIGURED_SECRET_KIND = 'a match of a configured secret pattern';
 
 export interface SecurityRules {
   readonly exclude: readonly string[];
@@ -122,6 +137,10 @@ export function releaseRules(security: SecurityRules): ReleaseRules {
       return exclusions.some((matches) => matches(segments));
     },
     secret: (text) => patterns.some((pattern) => pattern.test(text)),
+    secretKind: (text) => {
+      const found = patterns.findIndex((pattern) => pattern.test(text));
+      return found === -1 ? null : (FIXED_SECRET_KINDS[found] ?? CONFIGURED_SECRET_KIND);
+    },
   };
 }
 
@@ -145,4 +164,19 @@ export function entryName(bytes: Uint8Array): string | null {
   } catch {
     return null;
   }
+}
+
+/** A deterministic label for a name that must never appear itself (non-UTF-8 or secret-like). */
+export function hiddenPathLabel(kind: string, bytes: Uint8Array | string): string {
+  const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  return `[${kind} ${hash}]`;
+}
+
+export interface TreeMetadataEntry {
+  /** Raw path bytes relative to repository root (`/`-separated, no leading or trailing slash). */
+  readonly rawPath: Uint8Array;
+  readonly mode: string;
+  readonly id: string;
+  /** Exact blob byte size from Git metadata, or `null` for non-blobs (links, submodules). */
+  readonly bytes: number | null;
 }

@@ -8,10 +8,12 @@ import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
 import { hostCommand } from './host-mark.ts';
 import { init } from './init.ts';
+import { keys, KEYS_WORDS } from './keys-command.ts';
 import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { reviewCommand } from './review.ts';
+import { agents } from './agents.ts';
 import { route } from './route.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
@@ -23,6 +25,8 @@ const COMMANDS = {
   team,
   deliver,
   qa,
+  agents,
+  keys,
   route,
   doctor,
   observe,
@@ -42,6 +46,9 @@ const HELP = {
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
+  agents:
+    'temrax agents [--all | --json] [--repository <dir>] [--git <file>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.\nThe commands it prints commit that file and what temrax init wrote. Another change in such a file is named and left to you.\n--qa names the one model that writes the QA plans. No other one runs, and only its vendor gets the release.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
+  keys: 'temrax keys [--json] [--repository <dir>]\nShow for each vendor whether an API key is set, where it comes from and which agents use it.\n\ntemrax keys set <anthropic|google|openai> [--no-check] [--repository <dir>]\nAsk for the key in this terminal without showing it, ask the vendor whether it works and store it\nin ~/.temrax/keys.env. --no-check stores it without asking the vendor.\n\ntemrax keys remove <anthropic|google|openai> [--repository <dir>]\nTake the key out of ~/.temrax/keys.env.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
@@ -53,21 +60,30 @@ const HELP = {
   verify:
     'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
-    'temrax review <status|run|authorize> --repository <dir> --pull-request <n> --repository-name <owner/name> --role <role> [options]\nInspect a review, authorize one extra delta check at the terminal, or run it with --authors <file> --prompt-file <file> --result <new file>.',
+    'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
 
-const REVIEW_RUN_HELP = `temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
-Review the open round of one role on a pull request and record the answer. Paths are fully qualified.
+const REVIEW_RUN_HELP = `temrax review run [options]
+Review the pull request of this checkout: the next review it needs, with the text of the pull request as the order.
+Run it in the project folder on the pushed branch. No option is needed.
 
-Required:
+  --author <family>[:<model>]  who wrote the change, once for each family, when Temrax asks for it
+  --role <role>                another role than the next one
+  --prompt-file <file>         another order for the reviewer
+
+temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
+Review the open round of one role on a named pull request and record the answer. Paths are fully qualified.
+
+Required when a pull request is named:
   --repository <dir>        repository with the commits and records; the local adapter needs it bare
   --repository-name <name>  repository name, such as owner/name
   --pull-request <n>        pull request number
   --role <role>             a role of router.assignments, such as review
   --authors <file>          JSON {"candidate":"<head commit>","entries":[{"kind":"author","family":"<family>","model":"<model>"}]}
-                            kind is author, co-author or writer; one entry has the kind author
+                            kind is author, co-author or writer; one entry has the kind author.
+                            Or --author <family>[:<model>], once for each family
   --prompt-file <file>      what to review; the answer format is appended
   --result <new file>       receives the job result
 
@@ -96,6 +112,8 @@ export const USAGE = [
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
+  '  agents   show who reviews whom, with which model at which effort',
+  '  keys     connect a vendor by API key, typed hidden in the terminal; show and remove',
   '  route    run one router job standalone and write its result.json',
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
@@ -112,6 +130,9 @@ export const USAGE = [
   '',
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');
+
+/** What Windows answers while another program holds a file or folder. */
+const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
 
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
   host.write(
@@ -144,6 +165,24 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP[name as CommandName]);
     return EXIT.passed;
   }
+  if (name === 'agents' && rest.length === 2 && isHelpFlag(rest[1])) {
+    // Its part of the help above, between empty lines.
+    const own = HELP.agents
+      .split('\n\n')
+      .find((part) => part.startsWith(`temrax agents ${rest[0]} `));
+    if (own) {
+      host.write(own);
+      return EXIT.passed;
+    }
+  }
+  if (
+    name === 'keys' &&
+    isHelpFlag(rest.at(-1)) &&
+    rest.slice(0, -1).every((word) => KEYS_WORDS.has(word))
+  ) {
+    host.write(HELP.keys);
+    return EXIT.passed;
+  }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
     host.write(REVIEW_RUN_HELP);
     return EXIT.passed;
@@ -161,11 +200,14 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     return await COMMANDS[name as CommandName](rest, host);
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
+    // Of what the system said only a code of this closed list is named, never a path or a message.
+    const code = (error as NodeJS.ErrnoException | null)?.code;
     host.write(
       JSON.stringify({
         command: name,
         exit: EXIT.failed,
         failure: error instanceof Error ? error.name : 'unknown',
+        ...(typeof code === 'string' && HELD_CODES.includes(code) ? { code } : {}),
       }),
     );
     return EXIT.failed;

@@ -14,19 +14,18 @@ import {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
-import {
-  bindLaunchers,
-  checkSteps,
-  projectWorkspaces,
-  type CheckKind,
-  type LauncherOutcome,
-} from '@temrax/stack-node';
+import { bindLaunchers, type CheckKind, type LauncherOutcome } from '@temrax/stack-node';
 import {
   baseConfiguration,
   canonicalJson,
-  changedPaths,
+  commandTool,
+  readCommandChange,
+  type CommandSelection,
   versionChange,
   checkContract,
+  gitlinkPaths,
+  hidingIgnoreFiles,
+  isWorkingTreeClean,
   recordDigest,
   usesRepositoryHead,
   planChange,
@@ -41,10 +40,14 @@ import {
   type Obligation,
   type ToolCommand,
 } from '@temrax/verify';
-import { commandTool } from './commands/adapter.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
+import { cures } from './cures.ts';
+import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
+import { CliRefusal } from './outcome.ts';
 import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+import { checkProblem, suiteProblem } from './suite-problem.ts';
+import { listingArguments } from './verify-reports.ts';
 
 /** Where verify keeps its state below the CLI's state folder. */
 export interface VerifyPlaces {
@@ -52,7 +55,16 @@ export interface VerifyPlaces {
   readonly evidence: string;
   readonly journal: string;
   readonly results: string;
+  /** The parent of the job directories of all verifications. */
+  readonly jobRoot: string;
+}
+
+/** The places of a verification that owns its checkout (`checkout-owner.ts`): only it has jobs. */
+export interface OwnedPlaces extends VerifyPlaces {
+  /** The folder of its own job directories. */
   readonly jobs: string;
+  /** Where its report folders lie until it ends: each has this name with an ending of its own. */
+  readonly reports: string;
 }
 
 export function verifyPlaces(state: string): VerifyPlaces {
@@ -62,12 +74,28 @@ export function verifyPlaces(state: string): VerifyPlaces {
     evidence: join(root, 'evidence'),
     journal: join(root, 'journal'),
     results: join(root, 'results'),
-    jobs: join(root, 'jobs'),
+    jobRoot: join(root, 'jobs'),
   };
+}
+
+/** The step environment, or the refusal of an ambiguous one. Ask before any state exists. */
+export function knownEnvironment(host: Pick<Host, 'platform' | 'environment'>) {
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment !== null) return environment;
+  throw new CliRefusal(
+    'environment_ambiguous',
+    'a variable of the step environment is given twice',
+  );
 }
 
 /** The environment profile: the explicit environment of every step and the tools by name. */
 export interface Profile {
+  readonly commandChange?: {
+    readonly base: string;
+    readonly head: string;
+    readonly digest: string;
+    readonly change: Awaited<ReturnType<typeof readCommandChange>>;
+  };
   readonly environment: Readonly<Record<string, string>>;
   readonly tools: ReadonlyMap<string, ToolCommand>;
 }
@@ -129,7 +157,9 @@ export function stepEnvironment(
 /** Why planning stopped before a plan could be counted. */
 export type PlanStop =
   | 'unsafe_git_configuration'
+  | 'unsupported_submodule'
   | 'head_unresolved'
+  | 'no_change'
   | 'base_unresolved'
   | 'configuration_refused'
   | 'store_unsupported'
@@ -154,11 +184,17 @@ export type PlanStop =
 export class PlanStopped extends Error {
   readonly stop: PlanStop;
   readonly detail: Readonly<Record<string, unknown>>;
-  constructor(stop: PlanStop, detail: Readonly<Record<string, unknown>> = {}) {
+  readonly skippedCommands: CommandSelection['skipped'];
+  constructor(
+    stop: PlanStop,
+    detail: Readonly<Record<string, unknown>> = {},
+    skippedCommands: CommandSelection['skipped'] = [],
+  ) {
     super(stop);
     this.name = 'PlanStopped';
     this.stop = stop;
     this.detail = detail;
+    this.skippedCommands = skippedCommands;
   }
 }
 
@@ -174,6 +210,7 @@ type StackStepEntry = Extract<
 >['output']['steps'][number];
 
 export interface PlannedChange {
+  readonly commands: CommandSelection;
   readonly reportRoot?: string;
   readonly candidate: GitRepository;
   readonly head: string;
@@ -188,6 +225,7 @@ export interface PlannedChange {
 }
 
 export interface PlanInput {
+  readonly teamCommit?: string;
   readonly queueRepository?: string;
   /** Absent for planning without inventory or execution. */
   readonly reportRoot?: string;
@@ -197,7 +235,7 @@ export interface PlanInput {
   readonly contract: ContractHead;
   readonly profile: Profile;
   readonly profileDigest: string;
-  readonly places: VerifyPlaces;
+  readonly places: OwnedPlaces;
   /** The answer of `checkedBase` for `base`, when the caller already has it. */
   readonly configuration?: BaseConfiguration;
   /**
@@ -228,7 +266,8 @@ export function installedAdapter(
   tree: string,
   input: {
     readonly profile: Pick<Profile, 'environment'>;
-    readonly places: VerifyPlaces;
+    readonly commands?: CommandSelection;
+    readonly places: OwnedPlaces;
     readonly reportRoot?: string;
   },
 ): StackAdapter {
@@ -240,7 +279,7 @@ export function installedAdapter(
       node: host.node,
       adapter,
       checks: [...(configuration.settings.stack.checks ?? [])],
-      commands: commandsOf(configuration.settings.stack),
+      commands: input.commands?.run ?? commandsOf(configuration.settings.stack),
       cwd: candidate.repository,
       environment: input.profile.environment,
       reportRoot: input.reportRoot,
@@ -261,7 +300,8 @@ export async function readBase(candidate: GitRepository, base: string): Promise<
   try {
     return await baseConfiguration(candidate, base);
   } catch (error) {
-    if (!isRefusal(error)) throw error;
+    // A failed call of Git says nothing about the configuration.
+    if (!isRefusal(error) || isGitFailure(error)) throw error;
     throw new PlanStopped('configuration_refused', {
       code: (error as ConfigRefusal | VerifyRefusal).code,
     });
@@ -345,32 +385,51 @@ function releaseAdapter(adapter: StackAdapter): StackAdapter {
 export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
   const configuration = input.configuration ?? (await checkedBase(candidate, base));
-  // A caller without the commands of the base, such as a merge queue, cannot run them.
-  const absent = commandsOf(configuration.settings.stack).find(
-    ({ name }) => !input.profile.tools.has(commandTool(name)),
-  );
-  if (absent)
-    throw new PlanStopped('tool_missing', {
-      command: absent.name,
-      hint: 'This operation does not run project test commands yet.',
-    });
   await checkBoundContract(candidate, configuration, input.contract);
   const head = await resolveCommit(candidate, input.head ?? 'HEAD');
   if (head === null || (input.head !== undefined && head !== input.head))
     throw new PlanStopped('head_unresolved');
+  const submodules = await gitlinkPaths(candidate, head);
+  if (submodules.length > 0)
+    throw new PlanStopped('unsupported_submodule', {
+      submodules,
+      hint: 'Temrax does not verify repositories with Git submodules yet. Remove the submodule gitlinks or verify outside a repository with submodules.',
+    });
+  const prepared = input.profile.commandChange;
+  if (
+    prepared &&
+    (prepared.base !== base || prepared.head !== head || prepared.digest !== configuration.digest)
+  )
+    throw new PlanStopped('head_unresolved');
+  const { changed, commands, recovered } =
+    prepared?.change ??
+    (await readCommandChange(candidate, base, head, configuration.settings.stack));
+  // A caller without the commands of the base, such as a merge queue, cannot run them.
+  const absent = commands.run.find(({ name }) => !input.profile.tools.has(commandTool(name)));
+  if (absent)
+    throw new PlanStopped(
+      'tool_missing',
+      {
+        command: absent.name,
+        hint: 'This operation does not run project test commands yet.',
+      },
+      commands.skipped,
+    );
   const settings = configuration.settings;
   const checks = [...(settings.stack.checks ?? [])];
   const tree = await treeOf(candidate, head);
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
-  const changed = await changedPaths(candidate, base, head);
+  // Only a manual trial or proposed rules can run against the exact event commit itself.
+  if (changed.length === 0 && !(head === base && input.teamCommit === head))
+    throw new PlanStopped('no_change', { hint: cures.noChange });
   const release =
     input.queueRepository === 'temrax/temrax' &&
     settings.stack.adapter === 'node' &&
     usesRepositoryHead(configuration.config, recordDigest(input.contract)) &&
     changed.includes('packages/cli/package.json') &&
     (await versionChange(candidate, base, head));
-  const installed = installedAdapter(host, reader, configuration, tree, input);
+  const installed = installedAdapter(host, reader, configuration, tree, { ...input, commands });
   const adapter = release ? releaseAdapter(installed) : installed;
   const planned = await planChange({
     adapter,
@@ -394,11 +453,20 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     throw new PlanStopped(stop, {
       unknown: planned.unknown,
       tests: planned.tests,
-      ...(stop === 'adapter_refused' ? checkCause(reader.repository, configuration) : {}),
+      ...(stop === 'adapter_refused'
+        ? {
+            ...checkCause(reader.repository, configuration),
+            ...suiteCause(reader.repository, configuration),
+          }
+        : {}),
     });
   }
-  const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
+  const basePlan = recovered
+    ? { ...planned.basePlan, adapter: { ...planned.basePlan.adapter, name: 'command-full' } }
+    : planned.basePlan;
+  const facts = await stepFacts(adapter, basePlan, planned.selection);
   return {
+    commands,
     candidate,
     head,
     tree,
@@ -406,7 +474,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     configuration,
     adapter,
     reportRoot: input.reportRoot,
-    basePlan: planned.basePlan,
+    basePlan,
     selection: planned.selection,
     facts,
     checks: release ? [] : checks,
@@ -418,19 +486,16 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
  * `unavailable`): its `checkSteps` reason and target, read from the files as the adapter reads them.
  * Nothing for another adapter or when the fixed steps plan (the refusal lies elsewhere).
  */
-function checkCause(
-  root: string,
-  configuration: BaseConfiguration,
-): { readonly checks?: { readonly reason: string; readonly target: string | null } } {
-  if (configuration.settings.stack.adapter !== 'node') return {};
-  const answer = checkSteps({
-    root,
-    required: [...(configuration.settings.stack.checks ?? [])],
-    workspaces: projectWorkspaces(root),
-  });
-  return answer.outcome === 'refused'
-    ? { checks: { reason: answer.reason, target: answer.target } }
-    : {};
+function checkCause(root: string, configuration: BaseConfiguration) {
+  const { adapter, checks } = configuration.settings.stack;
+  return (adapter === 'node' && checkProblem(root, checks ?? [])) || {};
+}
+
+/** Why the adapter of a language found no tests, with the cure; nothing when it found some. */
+function suiteCause(root: string, configuration: BaseConfiguration) {
+  const { adapter } = configuration.settings.stack;
+  const problem = adapter === 'node' || adapter === 'python' ? suiteProblem(adapter, root) : null;
+  return problem ?? {};
 }
 
 /**
@@ -601,7 +666,7 @@ export async function countInventory(
   host: Host,
   planned: PlannedChange,
   profile: Profile,
-  places: VerifyPlaces,
+  places: OwnedPlaces,
   options?: { readonly requireConfirmedEnd?: boolean; readonly exact?: boolean },
 ): Promise<StackResult<'inventory'>> {
   const checkout = planned.candidate.repository;
@@ -610,6 +675,9 @@ export async function countInventory(
   const unlisted = new Set<string>();
   const execution = host.execution(join(places.jobs, 'listing'));
   const { launchers } = boundLaunchers(checkout, planned.basePlan, profile.tools);
+  const listed = tests.filter((step) => (planned.facts.get(step.id)?.listing ?? null) !== null);
+  const hiding = () => hidingIgnoreFiles(planned.candidate, planned.head);
+  const before = listed.length === 0 ? null : await hiding();
   for (const step of tests) {
     const listing = planned.facts.get(step.id)?.listing ?? null;
     if (listing === null) continue;
@@ -635,7 +703,7 @@ export async function countInventory(
     const result = await execution({
       executable: tool.executable,
       cwd: cwd === '' ? checkout : join(checkout, ...cwd.split('/')),
-      args: [...tool.args, ...listing.args],
+      args: [...tool.args, ...listingArguments(root, step, listing)],
       env: { ...profile.environment },
       input: '',
     });
@@ -661,6 +729,14 @@ export async function countInventory(
     reports.push({ step: step.id, report: listing.report });
     unlisted.delete(step.id);
   }
+  // A listing loads the test files. When one of them touched an ignore file that no commit holds, it can
+  // have hidden what else it wrote, so the listings say nothing. What everybody sees is `dirty_tree`.
+  if (
+    before !== null &&
+    (await hiding()) !== before &&
+    (await isWorkingTreeClean(planned.candidate, planned.head))
+  )
+    for (const step of listed) unlisted.add(step.id);
   return withFailedListings(
     await planned.adapter.inventory(tests, reports, options?.exact),
     unlisted,

@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { checkoutOf, programOnPath } from '@temrax/core/project-files';
+import { installedGit } from './git-program.ts';
 
 type GitResult = Readonly<{ code: number; output: string; diagnostic: string }>;
 
@@ -10,8 +13,29 @@ export function git(directory: string, args: string[], input?: string): Promise<
 export const gitProcess = { run: runGit };
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+// A graft file that can never exist: `info/grafts` of the repository gives no commit other parents.
+const noGrafts = join(import.meta.filename, 'no-grafts');
 
-function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
+/** Seam for the place of the installed Git. */
+export const gitInstallation = { find: () => installedGit() };
+
+/** A bare record store can be outside the checkout from which the command was run. */
+function gitProgram(directory: string): string {
+  const installed = gitInstallation.find();
+  if (installed !== null) return installed;
+  const current = process.cwd();
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  const program = programOnPath(
+    [checkoutOf(current) ?? current, directory],
+    [name],
+    process.env.PATH,
+  );
+  if (!program) throw new Error('Git was not found outside the project.');
+  return program.found;
+}
+
+async function runGit(directory: string, args: string[], input?: string): Promise<GitResult> {
+  const program = gitProgram(directory);
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
@@ -19,13 +43,14 @@ function runGit(directory: string, args: string[], input?: string): Promise<GitR
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGrafts,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     LC_ALL: 'C',
   });
   return new Promise((resolve, reject) => {
     const child = execFile(
-      'git',
+      program,
       ['--git-dir', directory, ...args],
       { env, windowsHide: true, encoding: 'utf8', maxBuffer: MAX_BUFFER },
       (error, stdout, stderr) => {

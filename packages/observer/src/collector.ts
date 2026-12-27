@@ -6,6 +6,7 @@
 // up where this one stopped without a second entry.
 import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { removeEntry } from '@temrax/core';
 import type { ObservationDestinationKind } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
@@ -41,6 +42,7 @@ import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import {
   markWindows,
   readMarkedSessions,
+  sessionStarts,
   untilFirstMark,
   type MarkInput,
   type PlacedMark,
@@ -48,15 +50,20 @@ import {
 import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
 import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
+import { refusedWindows, type RefusedInput } from './refused.ts';
+import { squashMemory, type SquashMemory } from './squash-memory.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
 import { ARCHITECT_SOURCE, activityGap, sessionPlace } from './architect-events.ts';
 import { readLaterNotes, workGapLinks } from './work-gaps.ts';
+import { previousCosts, type FormerNames } from './previous-costs.ts';
 
 export type CollectStatus =
   'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
 
 export interface CollectResult {
+  /** What belongs to the refused changes, as lines of a journal. The journal does not hold them. */
+  readonly refusedLines?: readonly string[];
   readonly sessions?: { readonly placed: number; readonly unplaced: number };
   readonly status: CollectStatus;
   /** Entries written: accepted events and the gaps that disclose refused records. */
@@ -96,23 +103,31 @@ export interface CollectOptions {
   readonly placement?: Omit<WorkWindowInput, 'stream' | 'observedAt'> & {
     readonly repository: string;
     readonly primary?: string | undefined;
+    readonly formerNames?: FormerNames | undefined;
     /** The merges whose commits the main line holds itself (`readLandedLines`). */
     readonly landed?: readonly LandedLine[];
     /** What the commands noted about their calling sessions, for every project of this host. */
     readonly marks?: readonly PlacedMark[];
     /** Heads that a record names for a landed delivery, for the marks below them. */
     readonly heads?: MarkInput['heads'];
+    readonly line?: MarkInput['line'];
     readonly filePlaces?: readonly {
       observation: string;
       session: string;
       worktree: string | null;
     }[];
     readonly roots: ReadonlyMap<string, string | null>;
+    /** The changes whose delivery was refused, their commits, and what else was read for them. */
+    readonly refused?: Pick<RefusedInput, 'refused' | 'commits'> & {
+      readonly lines: readonly string[];
+    };
   };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
   /** The journal's lines that this run has validated already, each with its entry. */
   readonly seen?: Map<string, JournalEntry>;
+  /** Called for each file of the inbox, while a long collection goes on. */
+  readonly working?: () => void;
 }
 
 /** The destination the settings name, for one stream's layout. */
@@ -130,6 +145,7 @@ const temporaryAge = 60 * 60 * 1000;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
 interface InboxRead {
+  readonly ofRefused: ObserverEvent[];
   sessions?: NonNullable<CollectResult['sessions']>;
   readonly events: ObserverEvent[];
   readonly consumed: string[];
@@ -178,9 +194,12 @@ async function readInbox(
   options: CollectOptions,
   journal: JournalRead,
   observedAt: string,
+  squashes: SquashMemory,
 ): Promise<InboxRead> {
   const { settings, stream } = options;
   const known = new Map<string, Reading[]>();
+  const formerNames = options.placement?.formerNames;
+  const resolve = formerNames?.size ? previousCosts(journal.entries, formerNames) : undefined;
   const journalTimes = new Map<string, string>();
   const workIds = options.workResults?.size
     ? workGapLinks(
@@ -199,6 +218,7 @@ async function readInbox(
   }
   const read: InboxRead = {
     events: [],
+    ofRefused: [],
     consumed: [],
     duplicates: 0,
     refused: 0,
@@ -212,7 +232,21 @@ async function readInbox(
       read.events.push(event);
       known.set(event.eventId, [newReading(event)]);
     } else {
-      const answer = compareReading(prior, event);
+      let answer = compareReading(prior, event);
+      if (answer === 'different' && resolve && event.context.delivery !== undefined) {
+        // Compare again only when the same event now names the number of its landing.
+        // All the other fields still have to match under the ordinary comparison.
+        const named = prior.map((reading) => {
+          const old = reading.event;
+          const delivery = resolve(old);
+          if (delivery !== event.context.delivery) return reading;
+          return storedReading(
+            readObserverEvent(JSON.stringify({ ...old, context: { ...old.context, delivery } })),
+            settings,
+          );
+        });
+        answer = compareReading(named, event);
+      }
       if (answer === 'different') return false;
       // A fuller reading is appended once. The report then uses it in place of the earlier one.
       if (answer === 'fuller') {
@@ -311,6 +345,7 @@ async function readInbox(
     .filter((name) => inboxFilePattern.test(name))
     .sort();
   for (const name of names) {
+    options.working?.();
     const path = join(folder, name);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat || stat.isDirectory()) continue;
@@ -368,6 +403,8 @@ async function readInbox(
     const marked = await readMarkedSessions(placement.repository, {
       ...placement,
       marks: placement.marks ?? [],
+      starts: sessionStarts([...stored, ...read.events]),
+      squashes,
     });
     const found = sessionVisits(
       placement.sessions,
@@ -419,6 +456,17 @@ async function readInbox(
     for (const gap of byMarks.doubts) if (!known.has(gap.eventId)) add(gap);
     for (const note of readLaterNotes(stored, byMarks.settled, observedAt))
       if (!known.has(note.eventId)) add(note);
+    if (placement.refused) {
+      const { refused, commits, lines } = placement.refused;
+      const more = await refusedWindows(placement.repository, marked, {
+        ...{ refused, commits, merges: placement.merges, visits: found.visits },
+        ...{ events: [...stored, ...read.events], stream, observedAt },
+      });
+      for (const line of [...lines, ...more]) {
+        const filtered = filterEvent(readObserverEvent(line), settings);
+        if (filtered.status === 'kept') read.ofRefused.push(filtered.event);
+      }
+    }
     read.sessions = { placed: placedSessions(edges), unplaced: windows.unplaced + unplaced };
     const all = [...stored, ...read.events];
     for (const edge of [
@@ -505,7 +553,8 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       if (journal.outOfChain > 0)
         return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
       const now = clock();
-      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString());
+      const squashes = squashMemory(streamFolder);
+      const inbox = await readInbox(inboxFolder, options, journal, now.toISOString(), squashes);
       const { lines, refused } = journalLines(
         journal.tip,
         inbox.events,
@@ -523,11 +572,15 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         throw error;
       }
       lease.guard();
-      for (const path of inbox.consumed) rmSync(path, { force: true });
+      for (const path of inbox.consumed) {
+        options.working?.();
+        removeEntry(path);
+      }
       removeStaleTemporaries(inboxFolder, now);
       return {
         status: 'collected',
         ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
+        refusedLines: journalLines(null, inbox.ofRefused, now.toISOString(), freeText).lines,
         appended: lines.length,
         duplicates: inbox.duplicates,
         refused: inbox.refused,

@@ -71,6 +71,7 @@ export type RecheckReason =
 export type Recheck =
   | {
       readonly outcome: 'holds';
+      readonly fullCommands?: true;
       readonly green: GreenRecord;
       /** The paths the base moved by since the green run, sorted. */
       readonly moved: readonly string[];
@@ -167,7 +168,14 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   ];
   if (foreign.length > 0) return stale('tree_mismatch', [...new Set(foreign)]);
   const impact = await baseChangeImpact(input, moved, plan.configuration);
-  return impact ?? { outcome: 'holds', green, moved };
+  return (
+    impact ?? {
+      outcome: 'holds',
+      green,
+      moved,
+      ...(plan.adapter.name === 'command-full' ? { fullCommands: true as const } : {}),
+    }
+  );
 }
 
 export async function baseChangeImpact(

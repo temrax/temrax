@@ -413,7 +413,10 @@ test('V admits the full selection and dispatches just its part without green', a
   const root = temporaryFolder(t, 'part-job');
   const tool = join(root, 'tool');
   writeFileSync(tool, 'example tool for profile hashing');
-  const environment = { PATH: root };
+  // Every Windows has it, and a private folder cannot be made without it.
+  const system: Record<string, string> =
+    process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot! } : {};
+  const environment = { ...system, PATH: root };
   const profile = environmentProfileDigest(
     environment,
     new Map([['node', { executable: tool, args: [] }]]),
@@ -494,7 +497,7 @@ test('V admits the full selection and dispatches just its part without green', a
       home,
       node: tool,
       platform: process.platform,
-      environment: change.otherEnvironment ? { PATH: home } : environment,
+      environment: change.otherEnvironment ? { ...system, PATH: home } : environment,
       write: (line) => lines.push(line),
       transport: unexpected,
       execution: () => unexpected,

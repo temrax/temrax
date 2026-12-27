@@ -54,7 +54,7 @@ test('the command runs the whole suite with a JUnit report; the listing is pytes
   const draft = step(kettleMembers);
   assert.deepEqual(draft.command, {
     tool: 'python',
-    args: ['-m', 'pytest', '--rootdir=.', '--junitxml=.temrax/reports/pytest.xml'],
+    args: ['-B', '-m', 'pytest', '--rootdir=.', '--junitxml=.temrax/reports/pytest.xml'],
     cwd: '.',
   });
   assert.ok(stepDraftIsCanonical(draft));
@@ -62,6 +62,7 @@ test('the command runs the whole suite with a JUnit report; the listing is pytes
   assert.deepEqual(listing, {
     tool: 'python',
     args: [
+      '-B',
       '-X',
       'utf8',
       '-m',
@@ -284,5 +285,56 @@ test('exact evidence preserves the listed parameter IDs and folds a failed teard
   assert.equal(
     evidence.files.flatMap((file) => file.detail!).filter((row) => row.outcome === 'failed').length,
     5,
+  );
+});
+
+test('exact inventory and evidence assign stable, distinct IDs across runs with changing lambda addresses', (t) => {
+  const runner = pytestRunner({ root: project(t, {}) });
+  const own = identifyStep(step(['tests/test_lambdas.py']));
+  const listingRun1 = bytes(
+    [
+      'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f001111>]',
+      'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7f002222>]',
+      'tests/test_lambdas.py::test_fn[<function <lambda>>]',
+      '',
+      '3 tests collected in 0.01s',
+      '',
+    ].join('\n'),
+  );
+  const listingRun2 = bytes(
+    [
+      'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7fea8888>]',
+      'tests/test_lambdas.py::test_fn[<function <lambda> at 0x7fea9999>]',
+      'tests/test_lambdas.py::test_fn[<function <lambda>>]',
+      '',
+      '3 tests collected in 0.01s',
+      '',
+    ].join('\n'),
+  );
+  const reportRun2 = bytes(
+    '<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" tests="3" errors="0" failures="1" skipped="0">' +
+      '<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt; at 0x7feb1111&gt;]" time="0.001" />' +
+      '<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt; at 0x7feb2222&gt;]" time="0.001"><failure message="no">x</failure></testcase>' +
+      '<testcase classname="tests.test_lambdas" name="test_fn[&lt;function &lt;lambda&gt;&gt;]" time="0.001" />' +
+      '</testsuite></testsuites>',
+  );
+  const inv1 = runner.inventory(listingRun1, own, true);
+  const inv2 = runner.inventory(listingRun2, own, true);
+  const ev = runner.read({
+    step: own,
+    listing: listingRun1,
+    report: reportRun2,
+    exit: 1,
+    exact: true,
+  });
+  const ids1 = inv1[0]!.detail!.map((row) => row.id);
+  const ids2 = inv2[0]!.detail!.map((row) => row.id);
+  const evIds = ev.files[0]!.detail!.map((row) => row.id);
+  assert.equal(new Set(ids1).size, 3);
+  assert.deepEqual(ids1, ids2);
+  assert.deepEqual(evIds, ids1);
+  assert.deepEqual(
+    ev.files[0]!.detail!.map((row) => row.outcome),
+    ['passed', 'failed', 'passed'],
   );
 });

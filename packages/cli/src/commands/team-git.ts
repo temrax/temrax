@@ -56,6 +56,7 @@ export function fetchTeam(
       ],
       { GIT_ALLOW_PROTOCOL: 'https', TEMRAX_FETCH_HEADER: 'AUTHORIZATION: basic ' + auth },
     );
+    invoke(repo, ['remote', 'add', 'origin', server + '/' + event.repository + '.git']);
     invoke(repo, ['checkout', '--quiet', '--detach', event.commit]);
   } catch {
     throw new TeamBlocked('fetch_failed');
@@ -76,6 +77,7 @@ export async function teamBase(repo: GitRepository, event: TeamEvent) {
   if (!base || more.length || second !== event.head) throw new TeamBlocked('state_parents');
   const tip = await resolveCommit(repo, main);
   if (!tip) throw new TeamBlocked('base_not_on_main');
+  let groupRoot = base;
   if (!(await isAncestor(repo, base, tip))) {
     const fork = await mergeBase(repo, base, tip);
     if (
@@ -84,7 +86,12 @@ export async function teamBase(repo: GitRepository, event: TeamEvent) {
       git(repo, ['rev-list', '--min-parents=2', '-1', fork + '..' + base])
     )
       throw new TeamBlocked('base_not_on_main');
+    groupRoot = fork;
   }
+  // A stack can advertise its main fork or the preceding group. Only its
+  // immediate parent supplies the rules, even when main moved after the event.
+  if (event.event === 'merge_group' && event.groupBase !== base && event.groupBase !== groupRoot)
+    throw new TeamBlocked('state_parents');
   return base;
 }
 
@@ -97,10 +104,10 @@ export async function checkWorkflow(repo: GitRepository, event: TeamEvent, base:
     !(await isAncestor(repo, source, main))
   )
     throw new TeamBlocked('source_not_main');
-  // Include intermediate edits even when a later commit restores the file.
-  if (
-    source !== base &&
-    git(repo, ['rev-list', '--full-history', '-1', source + '...' + base, '--', workflowFile])
-  )
+  // A rerun or stacked group can have an older parent than the fetched main.
+  // Inspect both histories even if a later commit restores the file.
+  const edited = (range: string) =>
+    git(repo, ['rev-list', '--full-history', '-1', range, '--', workflowFile]);
+  if ((source !== base && edited(source + '...' + base)) || edited(source + '..' + main))
     throw new TeamBlocked('workflow_changed_ahead');
 }

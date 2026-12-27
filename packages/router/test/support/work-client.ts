@@ -8,7 +8,8 @@ const fs = require('node:fs');
 const { join } = require('node:path');
 const args = process.argv.slice(2);
 const home = process.env.CODEX_HOME;
-const input = fs.readFileSync(0, 'utf8');
+// The command adds the form of the answer to every brief.
+const input = fs.readFileSync(0, 'utf8').split('\n\n## Answer format')[0];
 const call = { args, input, cwd: process.cwd(), scratch: process.env.TMPDIR, account: process.env.OPENAI_API_KEY, routed: process.env.ROUTED_BY_TEMRAX };
 fs.appendFileSync(join(home, 'calls'), JSON.stringify(call) + '\n');
 if (fs.existsSync(join(home, 'lookup-enabled'))) {

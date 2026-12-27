@@ -6,6 +6,8 @@ import {
   baseChangeImpact,
   changedPaths,
   chooseConfirmation,
+  expectedCommandPlan,
+  readCommandChange,
   isAncestor,
   isConfirmation,
   planBinding,
@@ -92,6 +94,13 @@ async function checkSelection(input: LockedVerification, confirmed: Confirmed) {
   const { tree, profile } = green.binding;
   if (approval.subject.base === base && approval.subject.tree !== tree)
     return stale('tree_mismatch');
+  const { changed, recovered } = await readCommandChange(
+    store,
+    base,
+    merge,
+    configuration.settings.stack,
+    changedPaths,
+  );
   const planned = await planChange({
     adapter,
     base,
@@ -99,7 +108,7 @@ async function checkSelection(input: LockedVerification, confirmed: Confirmed) {
     profile,
     contract,
     treePaths: await treePaths(store, merge),
-    changed: await changedPaths(store, base, merge),
+    changed,
     configuration: {
       digest: configuration.digest,
       unknownPolicy: configuration.settings.verify.unknown,
@@ -107,7 +116,17 @@ async function checkSelection(input: LockedVerification, confirmed: Confirmed) {
     graphs: { sources: [], cache: null },
   });
   if (planned.outcome !== 'planned') return stale(planned.reason);
-  const { basePlan } = planned;
+  // A later working diff must not narrow an explicitly confirmed full run.
+  const full = confirmed.basePlan.adapter.name === 'command-full';
+  if (recovered && !full) return stale('selection_unknown');
+  const basePlan =
+    full &&
+    configuration.settings.stack.adapter === 'command' &&
+    planned.basePlan.adapter.name === 'command' &&
+    planned.basePlan.adapter.version === 1 &&
+    planned.basePlan.selection === 'complete'
+      ? expectedCommandPlan(base, configuration, changed, true)
+      : planned.basePlan;
   if (basePlan.selection === 'unknown' && basePlan.unknownPolicy === 'block')
     return stale('selection_unknown');
   const binding = planBinding({ head: merge, tree, base, contract, profile, basePlan });

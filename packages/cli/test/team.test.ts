@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { verifyRules } from '../src/commands/team.ts';
-import { commandNotices } from '../src/commands/team-summary.ts';
 import { fetchTeam, teamBase } from '../src/commands/team-git.ts';
 import { teamEvent } from '@temrax/vcs-github';
 import { untrustedConfigurationKeys } from '@temrax/verify';
@@ -13,27 +12,13 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
-import { run } from '../src/cli.ts';
-import { gitPath, makeHost } from './support/world.ts';
+import { gitPath } from './support/world.ts';
 import { git } from './support/gate-world.ts';
-import {
-  command,
-  configuration,
-  makeRepository,
-  commitAll,
-  PASSED,
-  FAILED,
-} from './support/test-command.ts';
+import { command, configuration, commitAll } from './support/test-command.ts';
 import { adapter } from './support/queue-world.ts';
-
-const project = (teamCheck?: string, name = 'original') => ({
-  ...configuration([command({ name, args: ['suite.mjs', name] })]),
-  teamCheck,
-});
-const workflow = 'owner/project/.github/workflows/temrax.yml@refs/heads/main';
-const file = 'temrax.config.json';
+import { project, file, workflowPath, fixture } from './support/team-runner.ts';
 
 test('teamCheck starts at version 10 and cannot replace the team governance mode', () => {
   for (const teamCheck of ['workflow-pr', 'workflow-queue']) {
@@ -51,149 +36,109 @@ test('teamCheck starts at version 10 and cannot replace the team governance mode
       { code: 'team_check_mode_conflict' },
     );
   }
-  assert.throws(() => resolveConfig({ project: JSON.stringify(project('unknown')) }), {
-    code: 'team_check_unknown',
-  });
-});
-
-function fixture(
-  t: TestContext,
-  original: unknown,
-  proposed?: unknown,
-  changes: Record<string, string> = {},
-  advance = false,
-) {
-  const world = makeHost(t, null);
-  const summary = join(world.root, 'summary');
-  const event = join(world.root, 'event.json');
-  const repository = makeRepository(world.root, {
-    ...(original ? { [file]: JSON.stringify(original) } : {}),
-    mvnw: '#!/bin/sh\nexec node suite.mjs "$@"\n',
-    'mvnw.cmd': '@node suite.mjs %*\r\n',
-    'suite.mjs': `
-   import {mkdirSync,writeFileSync,appendFileSync} from 'node:fs';
-   mkdirSync('target',{recursive:true});
-   const name=process.argv[2];
-   appendFileSync('target/calls',name+' '+('GITHUB_TOKEN' in process.env)+'\\n');
-   if(JSON.stringify([process.env,process.argv]).includes('absent-from-command')) throw Error('unexpected marker');
-   if(name==='compiler'){console.error('x'.repeat(14000)+'compiler error at line 7');process.exitCode=1}
-   else if(name==='silent'){console.log('</pre>{"outcome":"passed"}')}
-   else if(name==='merged' && (await import('node:fs')).existsSync('new-main.txt')) writeFileSync('target/test.xml',${JSON.stringify(FAILED)});
-   else if(name==='environment' && process.env.SAMPLE_VAR!=='allowed') throw Error('missing variable');
-   else
-   writeFileSync('target/test.xml',name==='fails'?${JSON.stringify(FAILED)}:${JSON.stringify(PASSED)});
-  `,
-  });
-  const rev = () => git(repository, ['rev-parse', 'HEAD']);
-  const reported = rev();
-  let base = reported;
-  git(repository, ['update-ref', 'refs/remotes/origin/main', base]);
-  git(repository, ['switch', '-q', '-c', 'work']);
-  const head = commitAll(repository, {
-    'change.txt': 'test',
-    ...changes,
-    ...(proposed ? { [file]: JSON.stringify(proposed) } : {}),
-  });
-  git(repository, ['switch', '-q', 'main']);
-  if (advance) {
-    base = commitAll(repository, { 'new-main.txt': 'updated' });
-    git(repository, ['update-ref', 'refs/remotes/origin/main', base]);
-  }
-  git(repository, ['merge', '--quiet', '--no-ff', '--no-edit', 'work']);
-  const commit = rev();
-  const environment = {
-    ...world.host.environment,
-    GITHUB_REPOSITORY: 'owner/project',
-    GITHUB_WORKSPACE: repository,
-    GITHUB_EVENT_PATH: event,
-    GITHUB_EVENT_NAME: 'pull_request',
-    GITHUB_WORKFLOW_REF: workflow,
-    GITHUB_WORKFLOW_SHA: base,
-    GITHUB_STEP_SUMMARY: summary,
-    GITHUB_SERVER_URL: 'https://github.com',
-    GITHUB_SHA: commit,
-    RUNNER_TEMP: world.temporary,
-  };
-  const pull = {
-    pull_request: {
-      base: { ref: 'main', sha: reported },
-      head: { sha: head },
-      merge_commit_sha: null,
-    },
-  };
-  const check = async (
-    payload: unknown = pull,
-    extra: Record<string, string> = {},
-    step = 'check',
-  ) => {
-    writeFileSync(event, JSON.stringify(payload));
-    const lines: string[] = [];
-    const exit = await run(['team', step], {
-      ...world.host,
-      environment: { ...environment, ...extra },
-      write: (line) => lines.push(line),
-      execution: (slot) => (slot.endsWith('adapter') ? adapter : world.host.execution(slot)),
+  assert.doesNotThrow(() => resolveConfig({ project: JSON.stringify(project()) }));
+  for (const teamCheck of ['unknown', false, null, {}]) {
+    assert.throws(() => resolveConfig({ project: JSON.stringify({ ...project(), teamCheck }) }), {
+      code: 'team_check_unknown',
     });
-    assert.equal(lines.length, 1);
-    const line = JSON.parse(lines[0]!);
-    assert.equal(line.exit, exit);
-    return line;
-  };
-  return {
-    host: world.host,
-    repository,
-    commit,
-    head,
-    base,
-    environment,
-    pull,
-    check,
-    summary,
-    calls: () => readFileSync(join(repository, 'target/calls'), 'utf8').trim().split(/\r?\n/u),
-  };
-}
+  }
+});
 
-test('changed commands run under both sets of rules and the failing set blocks', async (t) => {
-  const f = fixture(t, project('workflow-pr'), project('workflow-pr', 'fails'));
-  const answer = await f.check(undefined, { GITHUB_TOKEN: 'absent-from-command' });
-  assert.equal(answer.reason, 'red_evidence', JSON.stringify(answer));
-  assert.equal(answer.failedRules, 'change');
-  // The verifier retries a red case once within the same run.
-  assert.deepEqual(answer.runs, { base: 1, change: 1 });
-  assert.deepEqual(f.calls(), ['original false', 'fails false', 'fails false']);
-  assert.deepEqual(
-    answer.commands.map((item: { rules: string }) => item.rules),
-    ['base', 'change'],
-  );
-  const text = readFileSync(f.summary, 'utf8');
-  for (const fact of [f.head, f.commit, f.base, 'base / original', 'change / fails', 'keeps'])
-    assert.ok(text.includes(fact), fact);
-  assert.match(text, /Temrax \d+\.\d+\.\d+/u);
-  assert.deepEqual(answer.notices, []);
+test('only the project can choose the runner check beside the other version 10 settings', () => {
+  const settings = {
+    ...configuration([command({ paths: ['src/'] })]),
+    observation: { collectAfterDelivery: false },
+    agents: [{ agent: 'helper', client: 'claude-code', callerModel: true }],
+    review: { writtenBy: [] },
+  };
+  const original = resolveConfig({ project: JSON.stringify(settings) });
+  assert.ok(!('teamCheck' in original));
+  for (const teamCheck of ['workflow-pr', 'workflow-queue']) {
+    const project = JSON.stringify({ ...settings, teamCheck });
+    assert.deepEqual(resolveConfig({ project }), { ...original, teamCheck });
+    assert.throws(
+      () => resolveConfig({ project, override: JSON.stringify({ schemaVersion: 10, teamCheck }) }),
+      { code: 'protected_override' },
+    );
+  }
 });
-test('a compiler failure retains only the tail and no report cannot pass', async (t) => {
-  const f = fixture(t, project('workflow-pr', 'compiler'));
-  const answer = await f.check();
-  assert.equal(answer.outcome, 'blocked');
-  assert.doesNotMatch(JSON.stringify(answer), /compiler error at line/u);
-  const text = readFileSync(f.summary, 'utf8');
-  assert.match(text, /compiler error at line 7/u);
-  assert.ok(text.length < 12000);
+
+test('own-base verification requires the exact event, checkout and base even for identical files', async (t) => {
+  const f = fixture(t, project('workflow-pr', 'fails'));
+  const repo = { repository: f.repository, git: gitPath() };
+  const event = teamEvent(f.environment, () => JSON.stringify(f.pull));
+  const other = git(f.repository, [
+    'commit-tree',
+    git(f.repository, ['write-tree']),
+    '-p',
+    f.base,
+    '-m',
+    'Same files',
+  ]);
+  const host = {
+    ...f.host,
+    environment: f.environment,
+    execution: (slot: Parameters<typeof f.host.execution>[0]) =>
+      slot.endsWith('adapter') ? adapter : f.host.execution(slot),
+  };
+  const check = async (base: string, commit: string) =>
+    verifyRules(host, repo, { ...event, commit }, base, 'change', 'command');
+  for (const [base, commit] of [
+    [other, f.commit],
+    [f.commit, other],
+  ] as const) {
+    const result = await check(base, commit);
+    assert.equal(result.reason, 'no_change', JSON.stringify(result));
+  }
+  git(f.repository, ['checkout', '--quiet', '--detach', other]);
+  assert.equal((await check(f.commit, f.commit)).reason, 'no_change');
+  assert.throws(f.calls);
+  git(f.repository, ['checkout', '--quiet', '--detach', f.commit]);
+  const matching = await check(f.commit, f.commit);
+  assert.equal(matching.reason, 'red_evidence', JSON.stringify(matching));
+  assert.deepEqual(f.calls(), ['fails false', 'fails false']);
 });
-test('initial setup and manual trials run without the protected workflow source', async (t) => {
-  const f = fixture(t, undefined, project('workflow-queue', 'setup'));
-  const extra = { GITHUB_WORKFLOW_REF: 'change' };
-  assert.equal((await f.check(undefined, extra)).trial, 'setup');
-  assert.deepEqual(f.calls(), ['setup false']);
-  const manual = await f.check({}, { ...extra, GITHUB_EVENT_NAME: 'workflow_dispatch' });
-  assert.equal(manual.outcome, 'passed', JSON.stringify(manual));
-  assert.equal(manual.trial, 'manual');
-  assert.deepEqual(f.calls(), ['setup false', 'setup false']);
-  assert.ok(readFileSync(f.summary, 'utf8').trimEnd().endsWith('Trial run, no verdict.'));
+
+const examplePackage = 'sk-' + 'language-pack-examples';
+
+test('PR prose cannot block a valid event or excuse duplicate binding keys', async (t) => {
+  const f = fixture(t, project('workflow-queue'));
+  const body = 'Update ' + examplePackage;
+  const item = { ...f.pull.pull_request, body, title: body };
+  const answer = await f.check({ pull_request: item });
+  assert.equal(answer.outcome, 'admitted');
+  assert.ok(!JSON.stringify(answer).includes(body));
+  assert.ok(!readFileSync(f.summary, 'utf8').includes(body));
+  const duplicate = JSON.stringify(item).replace('"head":', '"h\\u0065ad":{},"head":');
+  assert.throws(() => teamEvent(f.environment, () => '{"pull_request":' + duplicate + '}'), {
+    reason: 'state_mismatch',
+  });
 });
+
 test('admission starts nothing, validates proposed rules and checks event and state first', async (t) => {
   const f = fixture(t, project('workflow-queue'));
-  assert.equal((await f.check()).outcome, 'admitted');
+  const admission = await f.check();
+  assert.equal(admission.outcome, 'admitted');
+  assert.equal(admission.commands, undefined);
+  assert.equal(admission.runs, undefined);
+  assert.match(readFileSync(f.summary, 'utf8'), /Event commit:/u);
+  assert.doesNotMatch(readFileSync(f.summary, 'utf8'), /Tested commit:/u);
+  assert.match(readFileSync(f.summary, 'utf8'), /## Temrax \d+\.\d+\.\d+ · admitted/u);
+  const sameTree = git(f.repository, [
+    'commit-tree',
+    git(f.repository, ['write-tree']),
+    '-p',
+    f.base,
+    '-p',
+    f.head,
+    '-m',
+    'Same content',
+  ]);
+  assert.equal((await f.check(undefined, { GITHUB_SHA: sameTree })).reason, 'state_mismatch');
+  assert.equal(
+    (await f.check({ ...f.pull, repository: { full_name: 'owner/other' } })).reason,
+    'state_mismatch',
+  );
   assert.equal(
     (
       await f.check({
@@ -208,8 +153,12 @@ test('admission starts nothing, validates proposed rules and checks event and st
     'source_not_main',
   );
   assert.equal(
-    (await f.check(undefined, { GITHUB_WORKFLOW_REF: 'change' })).reason,
+    (await f.check({ ...f.pull, status: 'success' }, { GITHUB_WORKFLOW_REF: 'change' })).reason,
     'source_not_main',
+  );
+  assert.match(
+    readFileSync(f.summary, 'utf8'),
+    /import the organization ruleset.*\(source_not_main\)/u,
   );
   assert.equal((await f.check({}, { GITHUB_EVENT_NAME: 'push' })).reason, 'event_unsupported');
   assert.equal(
@@ -228,6 +177,24 @@ test('admission starts nothing, validates proposed rules and checks event and st
     '-m',
     'unrelated',
   ]);
+  for (const [first, second, reason] of [
+    [f.base, unrelated, 'state_parents'],
+    [unrelated, f.head, 'base_not_on_main'],
+  ] as const) {
+    const merge = git(f.repository, [
+      'commit-tree',
+      git(f.repository, ['write-tree']),
+      '-p',
+      first,
+      '-p',
+      second,
+      '-m',
+      'Different parent',
+    ]);
+    git(f.repository, ['checkout', '--quiet', '--detach', merge]);
+    assert.equal((await f.check(undefined, { GITHUB_SHA: merge })).reason, reason);
+  }
+  git(f.repository, ['checkout', '--quiet', '--detach', f.commit]);
   git(f.repository, ['update-ref', 'refs/remotes/origin/main', unrelated]);
   assert.equal((await f.check()).reason, 'base_not_on_main');
   assert.throws(f.calls);
@@ -236,6 +203,9 @@ test('admission starts nothing, validates proposed rules and checks event and st
   assert.equal(refusal.reason, 'new_configuration_refused');
   assert.equal(refusal.detail, 'team_check_unknown');
   assert.throws(bad.calls);
+  const invalid = fixture(t, project('workflow-pr'), project('bad'));
+  assert.equal((await invalid.check()).reason, 'new_configuration_refused');
+  assert.throws(invalid.calls);
 });
 
 test('the first parent still judges the merge when the change drops or weakens the switch', async (t) => {
@@ -247,115 +217,32 @@ test('the first parent still judges the merge when the change drops or weakens t
     assert.equal(answer.failedRules, 'base', JSON.stringify(answer));
     assert.equal(answer.reason, 'red_evidence');
     assert.equal(f.calls().at(-1), 'green false');
-  }
-});
-
-test('unconfigured runs start nothing and a missing report cannot print a verdict', async (t) => {
-  const absent = fixture(t, undefined);
-  assert.equal(
-    (await absent.check(undefined, { GITHUB_WORKFLOW_REF: 'other' })).outcome,
-    'not_set_up',
-  );
-  assert.throws(absent.calls);
-  const f = fixture(t, project('workflow-pr', 'silent'));
-  const answer = await f.check();
-  assert.equal(answer.reason, 'no_results', JSON.stringify(answer));
-  assert.match(readFileSync(f.summary, 'utf8'), /&lt;\/pre&gt;\{"outcome":"passed"\}/u);
-});
-
-test('each judged run uses fresh state and only the configured project variable', async (t) => {
-  const config = {
-    ...configuration(
-      [command({ name: 'environment', args: ['suite.mjs', 'environment'] })],
-      ['SAMPLE_VAR'],
-    ),
-    teamCheck: 'workflow-pr',
-  };
-  const f = fixture(t, config, undefined, { 'state/previous.json': '{}' });
-  for (let i = 0; i < 2; i++) {
-    const answer = await f.check(undefined, {
-      SAMPLE_VAR: 'allowed',
-      GITHUB_TOKEN: 'absent-from-command',
-    });
-    assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
-  }
-  assert.deepEqual(f.calls(), ['environment false', 'environment false']);
-  const forbidden = fixture(t, {
-    ...configuration([command()], ['GITHUB_TOKEN']),
-    teamCheck: 'workflow-pr',
-  });
-  assert.equal((await forbidden.check()).reason, 'configuration_refused');
-  assert.throws(forbidden.calls);
-});
-
-test('a Python run requires the interpreter accepted by delivery', async (t) => {
-  const f = fixture(t, project('workflow-pr'));
-  const event = teamEvent(f.environment, () => JSON.stringify(f.pull));
-  const repo = { repository: f.repository, git: gitPath() };
-  const trial = (python?: string) =>
-    verifyRules(
-      {
-        ...f.host,
-        environment: { ...f.environment, TEMRAX_PYTHON: python, VIRTUAL_ENV: undefined },
-      },
-      repo,
-      event,
-      f.base,
-      'base',
-      'python',
-      async (_host, _repo, _base, _contract, program) => {
-        assert.equal(program, process.execPath);
-        return null;
-      },
+    assert.equal(git(f.repository, ['ls-tree', '--name-only', f.head, 'new-main.txt']), '');
+    assert.equal(
+      git(f.repository, ['ls-tree', '--name-only', f.commit, 'new-main.txt']),
+      'new-main.txt',
     );
-  assert.equal((await trial()).reason, 'missing_python');
-  assert.equal((await trial(process.execPath)).reason, 'no_results');
+  }
 });
 
-test('new wrapper rules check the original paths before either run', async (t) => {
-  const proposed = {
-    ...configuration([command({ tool: './mvnw', wrapper: ['mvnw', 'mvnw.cmd'] })]),
-    teamCheck: 'workflow-pr',
-  };
-  const f = fixture(t, project('workflow-pr'), proposed, { mvnw: '#!/bin/sh\nexit 0\n' });
-  const answer = await f.check();
-  assert.equal(answer.reason, 'wrapper_changed');
-  assert.equal(answer.failedRules, 'change');
+test('removing a single-user configuration leaves the team check unset', async (t) => {
+  const f = fixture(t, project(), null);
+  assert.equal((await f.check()).outcome, 'not_set_up');
   assert.throws(f.calls);
+  const active = fixture(t, project('workflow-pr'), null);
+  assert.equal((await active.check()).reason, 'new_configuration_refused');
+  assert.throws(active.calls);
 });
 
-test('a changed package script is visible beside a passing run', async (t) => {
-  const config = {
-    ...configuration([command({ tool: 'npm', args: ['--offline', '--silent', 'test'] })]),
-    teamCheck: 'workflow-pr',
-  };
-  const f = fixture(t, config, undefined, {
-    'package.json': JSON.stringify({ scripts: { test: 'node suite.mjs script' } }),
-  });
-  const answer = await f.check();
-  assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
-  assert.deepEqual(f.calls(), ['script false']);
-  assert.deepEqual(answer.notices, [{ code: 'command_inputs_changed', files: ['package.json'] }]);
-  assert.match(readFileSync(f.summary, 'utf8'), /command_inputs_changed\npackage.json/u);
-});
-
-test('identical verification base and head run both commands including a wrapper', async (t) => {
-  const proposed = {
-    ...configuration([
-      command({ name: 'first', args: ['suite.mjs', 'first'] }),
-      command({ name: 'second', tool: './mvnw', wrapper: ['mvnw', 'mvnw.cmd'], args: ['second'] }),
-    ]),
-    teamCheck: 'workflow-pr',
-  };
-  const f = fixture(t, project('workflow-pr'), proposed);
-  const answer = await f.check();
-  assert.equal(answer.outcome, 'passed', JSON.stringify(answer));
-  assert.deepEqual(answer.runs, { base: 1, change: 1 });
-  assert.deepEqual(f.calls().sort(), ['first false', 'original false', 'second false']);
-  assert.deepEqual(
-    answer.commands.map((entry: { outcome: string }) => entry.outcome),
-    ['passed', 'passed', 'passed'],
-  );
+test('single-user wrapper edits leave the team check unset', async (t) => {
+  const proposed = configuration([command({ tool: './mvnw', wrapper: ['mvnw', 'mvnw.cmd'] })]);
+  const change = { mvnw: '#!/bin/sh\nexit 0\n' };
+  const f = fixture(t, undefined, proposed, change);
+  assert.equal((await f.check()).outcome, 'not_set_up');
+  assert.throws(f.calls);
+  const setup = fixture(t, undefined, { ...proposed, teamCheck: 'workflow-pr' }, change);
+  assert.equal((await setup.check()).reason, 'wrapper_changed');
+  assert.throws(setup.calls);
 });
 
 test('an earlier group is allowed but a workflow edit in its history blocks even after a revert', async (t) => {
@@ -363,32 +250,68 @@ test('an earlier group is allowed but a workflow edit in its history blocks even
   const repo = f.repository;
   git(repo, ['switch', '-q', '--detach', f.base]);
   const initial = commitAll(repo, { 'initial.txt': 'first' });
+  const groupEnv = { GITHUB_SHA: initial, GITHUB_EVENT_NAME: 'merge_group' };
+  for (const base_sha of [undefined, 'bad', f.head]) {
+    const merge_group = { base_ref: 'refs/heads/main', base_sha, head_sha: initial };
+    const rejected = await f.check({ merge_group }, groupEnv);
+    assert.equal(rejected.reason, base_sha === f.head ? 'state_parents' : 'state_mismatch');
+    assert.equal(rejected.runs, undefined);
+  }
+  for (const [base_ref, head_sha, reason] of [
+    ['refs/heads/other', initial, 'target_not_main'],
+    ['refs/heads/main', f.head, 'state_mismatch'],
+  ])
+    assert.equal(
+      (await f.check({ merge_group: { base_ref, head_sha, base_sha: f.base } }, groupEnv)).reason,
+      reason,
+    );
+  const unrelated = git(repo, ['commit-tree', git(repo, ['write-tree']), '-m', 'Unrelated']);
+  git(repo, ['update-ref', 'refs/remotes/origin/main', unrelated]);
+  assert.equal(
+    (
+      await f.check(
+        { merge_group: { base_ref: 'refs/heads/main', base_sha: f.base, head_sha: initial } },
+        groupEnv,
+      )
+    ).reason,
+    'base_not_on_main',
+  );
+  git(repo, ['update-ref', 'refs/remotes/origin/main', f.base]);
+  assert.throws(f.calls);
   const first = await f.check(
-    { merge_group: { base_ref: 'refs/heads/main', head_sha: initial } },
+    { merge_group: { base_ref: 'refs/heads/main', base_sha: f.base, head_sha: initial } },
     { GITHUB_SHA: initial, GITHUB_EVENT_NAME: 'merge_group' },
   );
   assert.equal(first.outcome, 'passed', JSON.stringify(first));
+  assert.equal(first.base, f.base);
   assert.deepEqual(f.calls(), ['original false']);
   const parent = commitAll(repo, {
     'previous.txt': 'earlier group',
-    [file]: JSON.stringify(project('workflow-queue', 'fails')),
+    [file]: JSON.stringify(project('workflow-queue', 'merged')),
   });
   const check = (commit: string) =>
     f.check(
-      { merge_group: { base_ref: 'refs/heads/main', head_sha: commit } },
+      { merge_group: { base_ref: 'refs/heads/main', base_sha: f.base, head_sha: commit } },
       { GITHUB_SHA: commit, GITHUB_EVENT_NAME: 'merge_group' },
     );
   assert.equal((await check(f.commit)).reason, 'state_mismatch');
-  const group = commitAll(repo, { 'group.txt': 'current group' });
+  const group = commitAll(repo, { 'new-main.txt': 'current group' });
   const answer = await check(group);
   assert.equal(answer.reason, 'red_evidence', JSON.stringify(answer));
   assert.equal(answer.base, parent);
+  assert.deepEqual(f.calls(), ['original false', 'merged false', 'merged false']);
+  git(repo, ['rm', '-q', 'new-main.txt']);
+  const repaired = await check(commitAll(repo, {}));
+  assert.equal(repaired.outcome, 'passed', JSON.stringify(repaired));
+  assert.equal(repaired.base, group);
   const calls = f.calls();
-  assert.deepEqual(calls, ['original false', 'fails false', 'fails false']);
-  const path = '.github/workflows/temrax.yml';
-  commitAll(repo, { [path]: 'edited' });
-  git(repo, ['rm', '-q', path]);
-  commitAll(repo, {});
+  assert.deepEqual(calls, ['original false', 'merged false', 'merged false', 'merged false']);
+  commitAll(repo, { [workflowPath]: 'edited' });
+  assert.equal(
+    (await check(commitAll(repo, { 'ahead.txt': 'while changed' }))).reason,
+    'workflow_changed_ahead',
+  );
+  commitAll(repo, { [workflowPath]: 'required' });
   assert.equal(
     (await check(commitAll(repo, { 'other.txt': 'after revert' }))).reason,
     'workflow_changed_ahead',
@@ -396,82 +319,169 @@ test('an earlier group is allowed but a workflow edit in its history blocks even
   assert.deepEqual(f.calls(), calls);
 });
 
-test('command notices use the tool folder and declared wrapper paths', () => {
-  for (const [tool, input] of [
-    ['npm', 'package.json'],
-    ['mvn', '.mvn/jvm.config'],
-    ['gradle', 'gradle.properties'],
-    ['dotnet', 'Directory.Build.props'],
-    ['composer', 'composer.json'],
-    ['python', 'pytest.ini'],
-    ['make', 'Makefile'],
-  ] as const) {
-    const files = ['app/' + input];
-    assert.deepEqual(
-      commandNotices([command({ tool, cwd: 'app' })], [input, ...files, 'app/extra.txt']),
-      [{ code: 'command_inputs_changed', files }],
-    );
-  }
-  assert.deepEqual(
-    commandNotices([command({ wrapper: ['.mvn/wrapper/'] })], ['.mvn/wrapper/script']),
-    [{ code: 'command_inputs_changed', files: ['.mvn/wrapper/script'] }],
+for (const stacked of [false, true]) {
+  test(
+    'a workflow edit on fetched main blocks a stale ' +
+      (stacked ? 'stacked group' : 'pull request'),
+    async (t) => {
+      const f = fixture(t, project('workflow-queue'));
+      const repo = f.repository;
+      git(repo, ['switch', '-q', '--detach', f.base]);
+      const advance = commitAll(repo, { 'other.txt': 'new on main' });
+      const edit = commitAll(repo, { [workflowPath]: 'edited' });
+      const revert = commitAll(repo, { [workflowPath]: 'required' });
+      git(repo, ['switch', '-q', '--detach', stacked ? f.base : f.commit]);
+      if (stacked) commitAll(repo, { 'group.txt': 'earlier' });
+      const commit = stacked ? commitAll(repo, { 'current.txt': 'now' }) : f.commit;
+      const check = (tip: string) => {
+        git(repo, ['update-ref', 'refs/remotes/origin/main', tip]);
+        return stacked
+          ? f.check(
+              { merge_group: { base_ref: 'refs/heads/main', base_sha: f.base, head_sha: commit } },
+              { GITHUB_SHA: commit, GITHUB_EVENT_NAME: 'merge_group' },
+            )
+          : f.check();
+      };
+      assert.equal((await check(advance)).outcome, stacked ? 'passed' : 'admitted');
+      for (const tip of [edit, revert])
+        assert.equal((await check(tip)).reason, 'workflow_changed_ahead');
+      if (stacked) assert.deepEqual(f.calls(), ['original false']);
+      else assert.throws(f.calls);
+    },
   );
-});
+}
 
 test('fetch failures stop and a local fetch leaves no credential or extra setting', async (t) => {
-  const f = fixture(t, project('workflow-queue'));
+  const f = fixture(t, project('workflow-pr'));
   const folder = join(f.repository, '..', 'checkout');
   mkdirSync(folder);
   const target = { repository: folder, git: gitPath() };
   const event = teamEvent(f.environment, () => JSON.stringify(f.pull));
   const server = f.environment.GITHUB_SERVER_URL;
-  const marker = 'local-test-only';
+  const marker = 'absent-from-command';
+  const existing = join(folder, '.keep');
+  writeFileSync(existing, 'untouched');
+  let attempts = 0;
   assert.throws(
     () =>
       fetchTeam(target, event, server, marker, () => {
-        throw Error('offline');
+        attempts++;
+        return '';
       }),
-    { reason: 'fetch_failed' },
+    {
+      reason: 'work_folder_not_empty',
+    },
   );
-  const existing = join(folder, 'keep.txt');
-  writeFileSync(existing, 'untouched');
-  assert.throws(() => fetchTeam(target, event, server, marker), {
-    reason: 'work_folder_not_empty',
-  });
+  assert.equal(attempts, 0);
   assert.equal(readFileSync(existing, 'utf8'), 'untouched');
   assert.ok(!existsSync(join(folder, '.git')));
   unlinkSync(existing);
   assert.throws(() => fetchTeam(target, event, 'https://other.invalid', marker), {
     reason: 'fetch_failed',
   });
-  let authenticated = 0;
-  fetchTeam(target, event, server, marker, (repo, args, extra) => {
-    assert.ok(!args.join(' ').includes(marker));
-    if (extra) {
-      authenticated++;
-      assert.ok(extra.TEMRAX_FETCH_HEADER);
-      assert.ok(args.includes('fetch'));
-      const start = args.indexOf('fetch');
-      const local = args
-        .slice(start)
-        .map((value) => (value.startsWith('https:') ? f.repository : value));
-      return git(repo.repository, local);
-    }
-    return git(repo.repository, args);
+  const address = new URL(server);
+  for (const part of ['username', 'password'] as const) {
+    address.username = '';
+    address.password = '';
+    address[part] = marker;
+    assert.throws(() => fetchTeam(target, event, address.href.slice(0, -1), marker), {
+      reason: 'fetch_failed',
+    });
+  }
+  assert.deepEqual(readdirSync(folder), []);
+  const download = (destination: string, source: string) => {
+    let authenticated = 0;
+    fetchTeam(
+      { ...target, repository: destination },
+      event,
+      server,
+      marker,
+      (repo, args, extra) => {
+        assert.ok(!args.join(' ').includes(marker));
+        if (extra) {
+          authenticated++;
+          assert.ok(extra.TEMRAX_FETCH_HEADER);
+          assert.ok(args.includes('fetch'));
+          const start = args.indexOf('fetch');
+          const local = args
+            .slice(start)
+            .map((value) => (value.startsWith('https:') ? source : value));
+          return git(repo.repository, local);
+        }
+        return git(repo.repository, args);
+      },
+    );
+    assert.equal(authenticated, 1);
+  };
+  const offline = join(f.repository, '..', 'offline');
+  mkdirSync(offline);
+  assert.throws(() => download(offline, join(offline, 'absent')), {
+    reason: 'fetch_failed',
+    message: 'fetch_failed',
   });
-  assert.equal(authenticated, 1);
-  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const bytes = readFileSync(join(entry.parentPath, entry.name));
-    assert.ok(
-      !bytes.includes(marker) &&
-        !bytes.includes(Buffer.from('x-access-token:' + marker).toString('base64')),
+  assert.ok(existsSync(join(offline, '.git')));
+  download(folder, f.repository);
+  assert.equal(git(folder, ['rev-parse', 'HEAD']), f.commit);
+  for (const root of [offline, folder]) {
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const bytes = readFileSync(join(entry.parentPath, entry.name));
+      assert.ok(
+        !bytes.includes(marker) &&
+          !bytes.includes(Buffer.from('x-access-token:' + marker).toString('base64')),
+      );
+    }
+    assert.doesNotMatch(
+      git(root, ['config', '--local', '--list']),
+      /absent-from-command|http\.|credential/iu,
     );
   }
   assert.deepEqual(await untrustedConfigurationKeys(target), []);
+  assert.equal(git(folder, ['remote', 'get-url', 'origin']), server + '/owner/project.git');
   assert.equal(await teamBase(target, event), f.base);
-  assert.doesNotMatch(
-    git(folder, ['config', '--local', '--list']),
-    /local-test-only|http\.|credential/iu,
-  );
+  const judged = await f.check(undefined, { GITHUB_WORKSPACE: folder, GITHUB_TOKEN: marker });
+  assert.equal(judged.outcome, 'passed', JSON.stringify(judged));
+  assert.equal(readFileSync(join(folder, 'target/calls'), 'utf8').trim(), 'original false');
+  assert.throws(f.calls);
+  assert.ok(!readFileSync(f.summary, 'utf8').includes(marker));
+  assert.ok(!f.output.stderr.includes(marker));
+});
+
+test('queue, manual and pull bindings discard unused prose wherever it appears', () => {
+  const commit = 'a'.repeat(40);
+  const repository = 'org/app';
+  const prose = 'Docs: ' + examplePackage;
+  const group = { head_sha: commit, base_sha: 'b'.repeat(40), base_ref: 'refs/heads/main' };
+  const pull = { base: { ref: 'main' }, head: { sha: commit } };
+  for (const [event, payload] of [
+    [
+      'pull_request',
+      { pull_request: { ...pull, body: prose, title: prose, labels: [{ name: prose }] } },
+    ],
+    ['merge_group', { merge_group: { ...group, head_commit: { message: prose + ' (#42)' } } }],
+    ['workflow_dispatch', { inputs: { note: prose } }],
+  ] as const) {
+    const env = { GITHUB_SHA: commit, GITHUB_REPOSITORY: repository, GITHUB_EVENT_NAME: event };
+    const input = { ...payload, repository: { full_name: repository, description: prose } };
+    const read = (value: unknown) => teamEvent(env, () => JSON.stringify(value));
+    const state = read(input);
+    assert.equal(state.commit, commit);
+    assert.equal(state.repository, repository);
+    assert.ok(!JSON.stringify(state).includes(prose));
+    assert.deepEqual(
+      read({ ...input, other: { description: prose, nested: [{ text: prose }] } }),
+      state,
+    );
+    assert.throws(
+      () => read({ ...input, repository: { ...input.repository, full_name: 'org/other' } }),
+      { reason: 'state_mismatch' },
+    );
+    assert.throws(
+      () =>
+        teamEvent(env, () =>
+          JSON.stringify(input).replace('"description":', '"description":"plain","description":'),
+        ),
+      { reason: 'state_mismatch' },
+    );
+  }
 });

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
+  linkSync,
+  renameSync,
   readFileSync,
   symlinkSync,
   writeFileSync,
@@ -31,6 +33,7 @@ const HOOK_FILES = [
   'lib/gitleaks.ts',
   'lib/process.ts',
   'lib/report.ts',
+  'lib/record-refs.ts',
   'lib/search-list.ts',
   'lists/general.txt',
 ];
@@ -63,7 +66,7 @@ test('SessionStart uses only the registered main checkout and refuses unknown an
   const hooks = JSON.parse(readFileSync(path.join(HOOKS_FOLDER, '../.agents/hooks.json'), 'utf8'));
   const command = hooks['temrax-bootstrap'].SessionStart[0].command;
   const warning =
-    'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.';
+    'Git hook check failed. Run node scripts/bootstrap-hooks.ts before committing or pushing.';
   const marker = path.join(root, 'unexpected');
   const script = (dir: string, body: string) => {
     mkdirSync(path.join(dir, 'scripts'), { recursive: true });
@@ -107,6 +110,22 @@ test('SessionStart uses only the registered main checkout and refuses unknown an
   cpSync(BOOTSTRAP, path.join(repository, 'scripts', 'bootstrap-hooks.ts'));
   run(worktree, 'Git hooks verified.');
   assert.ok(sameFolder(value(sandbox, worktree), path.join(repository, '.githooks')));
+  const copy = path.join(root, 'copy');
+  cpSync(worktree, copy, { recursive: true });
+  run(copy, warning);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  const empty = path.join(root, 'empty');
+  mkdirSync(empty);
+  for (const cwd of [worktree, repository]) {
+    // Only this checkout reads the included override of the shared value.
+    const file = path.join(root, 'override');
+    writeFileSync(file, '[core]\n hooksPath = "' + slashed(empty) + '"\n');
+    const dir = sandbox.git(['rev-parse', '--absolute-git-dir'], { cwd }).stdout.trimEnd();
+    const key = 'includeIf.gitdir:' + slashed(dir) + '.path';
+    sandbox.git(['config', key, slashed(file)]);
+    run(worktree, warning);
+    sandbox.git(['config', '--unset', key]);
+  }
   script(root, canary);
   run(root, warning);
   const bare = path.join(root, 'bare.git'),
@@ -181,6 +200,11 @@ test('a foreign existing hook folder is kept without --switch', (t) => {
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /another existing hook folder; kept/);
+  assert.match(
+    result.stdout,
+    /^Git hooks: another hook folder is configured and was kept\. The Temrax checks do not run here\./,
+  );
+  assert.doesNotMatch(result.stdout, /verified/);
   assert.ok(sameFolder(value(sandbox, worktree), foreign));
 });
 
@@ -259,7 +283,7 @@ test('red case: after the switch a worktree whose branch predates .githooks is s
 
   assert.equal(switched.status, 0, switched.stderr);
   assert.ok(!existsSync(path.join(oldWorktree, '.githooks')));
-  assert.match(switched.stdout, /old: Git runs hooks from .* entry files present/);
+  assert.match(switched.stdout, /^Git hooks: verified for all 2 worktrees\./);
   assert.notEqual(commit.status, 0);
   assert.match(commit.stderr, /general\.txt rule line \d+ \[Z2\]/);
 });
@@ -280,7 +304,7 @@ test('a relative value is replaced, because older worktrees would run no hooks',
 });
 
 test('a hook folder without a library file or a list is never installed', (t) => {
-  for (const file of ['lib/checks.ts', 'lists/general.txt']) {
+  for (const file of ['lib/checks.ts', 'lists/general.txt', 'lib/record-refs.ts']) {
     const { sandbox, worktree } = repositoryWithWorktree(t);
     sandbox.git(['rm', '-q', `.githooks/${file}`]);
 
@@ -423,7 +447,14 @@ test('a private check key with its file reports the private part', (t) => {
 test('the Antigravity hook reports the outcome without sending local paths or diagnostics', (t) => {
   const { sandbox, worktree } = repositoryWithWorktree(t);
   function expectMessage(expected: string, ...args: string[]) {
-    const result = bootstrap(sandbox, worktree, '--antigravity-hook', ...args);
+    const result = bootstrap(
+      sandbox,
+      worktree,
+      '--antigravity-hook',
+      '--worktree',
+      worktree,
+      ...args,
+    );
     assert.equal(result.status, 0);
     assert.equal(result.stderr, '');
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -432,9 +463,23 @@ test('the Antigravity hook reports the outcome without sending local paths or di
   }
 
   const warning =
-    'Git hook check failed. Run node scripts/bootstrap-hooks.ts --check before committing or pushing.';
+    'Git hook check failed. Run node scripts/bootstrap-hooks.ts before committing or pushing.';
   expectMessage(warning, '--check');
   expectMessage(warning, '--unknown');
+  expectMessage(warning, '--all');
+  expectMessage(warning, '--switch');
+  const old = bootstrap(sandbox, worktree, '--antigravity-hook');
+  assert.equal(old.status, 0);
+  assert.deepEqual(JSON.parse(old.stdout), {
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage:
+            'Git hook check incomplete: this worktree was not checked. Merge main into its branch and start the session again.',
+        },
+      },
+    ],
+  });
   expectMessage(warning, '--claude-hook');
   assert.equal(value(sandbox, worktree), '');
 
@@ -618,7 +663,7 @@ for (const row of PATH_CLASSES) {
 
     const before = gitRunsHooksEverywhere(repository);
     const checked = bootstrap(repository.sandbox, repository.main, '--check');
-    const repaired = bootstrap(repository.sandbox, repository.main);
+    const repaired = bootstrap(repository.sandbox, repository.main, '--all');
     const after = gitRunsHooksEverywhere(repository);
     const linkedValue = repository.sandbox.git(['config', '-z', '--get', 'core.hooksPath'], {
       cwd: linked,
@@ -631,3 +676,312 @@ for (const row of PATH_CLASSES) {
     assert.equal(mainHookRefusesEverywhere(repository), true, 'Git runs the main hook everywhere');
   });
 }
+
+function configured(t: TestContext) {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const main = sandbox.repository;
+  const hooks = slashed(path.join(main, '.githooks'));
+  const reg = sandbox.git(['rev-parse', '--absolute-git-dir'], { cwd: worktree }).stdout.trimEnd();
+  sandbox.git(['config', 'core.hooksPath', hooks]);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  return { sandbox, main, worktree, hooks, reg };
+}
+
+test('a start repairs its detached target and Git calls the main hook on commit and push', (t) => {
+  const { sandbox, worktree, main, hooks, reg } = configured(t);
+  const empty = path.join(sandbox.root, 'empty');
+  mkdirSync(empty);
+  assert.equal(sandbox.git(['switch', '--detach'], { cwd: worktree }).status, 0);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(empty)], { cwd: worktree });
+  const checked = bootstrap(sandbox, main, '--check', '--worktree', worktree);
+  assert.equal(checked.status, 1);
+  assert.equal(
+    sandbox.git(['commit', '--allow-empty', '-m', 'Without hook'], { cwd: worktree }).status,
+    0,
+  );
+  const override = path.join(reg, 'config.worktree');
+  const before = readFileSync(override);
+  const start = bootstrap(sandbox, main);
+  assert.match(start.stdout, /^Git hooks: verified for this worktree\./);
+  assert.deepEqual(readFileSync(override), before);
+  const repaired = bootstrap(sandbox, path.join(worktree, '.githooks'));
+  assert.equal(repaired.status, 0, repaired.stderr);
+  assert.match(repaired.stdout, /^Git hooks: verified for this worktree\./);
+  assert.ok(mainHookRefusesEverywhere({ sandbox, main, worktrees: [worktree, main], hooks }));
+  const remote = path.join(sandbox.root, 'remote.git');
+  assert.equal(sandbox.git(['init', '--bare', remote]).status, 0);
+  writeFileSync(path.join(hooks, 'pre-push'), '#!/bin/sh\necho push-probe >&2\nexit 1\n');
+  const push = sandbox.git(['push', remote, 'HEAD:refs/heads/test'], { cwd: worktree });
+  assert.notEqual(push.status, 0);
+  assert.match(push.stderr, /push-probe/);
+});
+
+test('a right override cannot hide a missing shared setting or the wrong main worktree', (t) => {
+  const { sandbox, main, worktree, hooks } = configured(t);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', hooks], { cwd: worktree });
+  sandbox.git(['config', '--unset', 'core.hooksPath']);
+  assert.equal(bootstrap(sandbox, worktree, '--check', '--worktree', worktree).status, 1);
+  assert.equal(value(sandbox, main, '--local'), '');
+  assert.equal(bootstrap(sandbox, worktree).status, 0);
+  assert.equal(value(sandbox, main, '--local'), hooks);
+  const wrong = path.join(sandbox.root, 'empty');
+  mkdirSync(wrong);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(wrong)]);
+  assert.equal(bootstrap(sandbox, worktree).status, 1);
+  assert.ok(sameFolder(value(sandbox, main), wrong));
+});
+
+test('a linked override file is never written through', (t) => {
+  const { sandbox, worktree, reg } = configured(t);
+  const original = path.join(sandbox.root, 'config');
+  writeFileSync(original, '[core]\n hooksPath = relative\n');
+  const override = path.join(reg, 'config.worktree');
+  linkSync(original, override);
+  const result = bootstrap(sandbox, worktree);
+  assert.equal(result.status, 1);
+  assert.equal(readFileSync(override, 'utf8'), '[core]\n hooksPath = relative\n');
+});
+
+test('absolute and relative registrations work, a copy and redirection do not', (t) => {
+  const { sandbox, worktree, reg, main } = configured(t);
+  const check = (dir: string) => bootstrap(sandbox, main, '--check', '--worktree', dir);
+  assert.equal(check(worktree).status, 0);
+  const dot = path.join(worktree, '.git');
+  renameSync(dot, path.join(sandbox.root, 'absolute-link'));
+  writeFileSync(dot, 'gitdir: ' + slashed(path.relative(worktree, reg)) + '\n');
+  writeFileSync(path.join(reg, 'gitdir'), slashed(path.relative(reg, dot)) + '\n');
+  const relative = check(worktree);
+  assert.equal(relative.status, 0, relative.stderr);
+  const copy = path.join(sandbox.root, 'copy');
+  cpSync(worktree, copy, { recursive: true });
+  assert.equal(check(copy).status, 1);
+  assert.equal(check(path.join(worktree, '.githooks')).status, 1);
+  sandbox.env.GIT_DIR = path.join(main, '.git');
+  assert.equal(check(worktree).status, 1);
+});
+
+test('the last foreign shared path is kept even after a correct one', (t) => {
+  const { sandbox, worktree } = configured(t);
+  const other = path.join(sandbox.root, 'other');
+  mkdirSync(other);
+  sandbox.git(['config', '--add', 'core.hooksPath', slashed(other)]);
+  const answer = bootstrap(sandbox, worktree, '--antigravity-hook', '--worktree', worktree);
+  assert.equal(
+    JSON.parse(answer.stdout).injectSteps[0].systemMessage.systemMessage,
+    'Another hook folder is configured. The Temrax checks do not run here.',
+  );
+  assert.ok(sameFolder(value(sandbox, worktree), other));
+});
+
+test(
+  'an unresolved component in the configured path cannot be tidied into a pass',
+  { skip: IS_WINDOWS },
+  (t) => {
+    const { sandbox, main, worktree } = configured(t);
+    const raw = main + '/absent/../.githooks';
+    sandbox.git(['config', 'core.hooksPath', raw]);
+    assert.equal(bootstrap(sandbox, worktree, '--check', '--worktree', worktree).status, 1);
+    assert.equal(
+      sandbox.git(['commit', '--allow-empty', '-m', 'No hook'], { cwd: worktree }).status,
+      0,
+    );
+  },
+);
+
+// A preload confined to this child records real Git calls and provides deterministic cut points.
+function observeGit(sandbox: Sandbox, body = '') {
+  const file = path.join(sandbox.root, 'observe.cjs');
+  const calls = path.join(sandbox.root, 'calls');
+  writeFileSync(
+    file,
+    [
+      "const cp=require('node:child_process'),fs=require('node:fs');",
+      "for(const key of ['spawnSync','execFileSync']){ const run=cp[key];",
+      'cp[key]=function(bin,args,options){',
+      'if(!/[/\\\\]git(\\.exe)?$|^git$/.test(bin))return run(bin,args,options);',
+      'fs.appendFileSync(' + JSON.stringify(calls) + ",args[0]+'\\n');",
+      'const after=()=>run(bin,args,options);',
+      body,
+      'return after()}}',
+      "require('node:module').syncBuiltinESMExports();",
+    ].join('\n'),
+  );
+  sandbox.env.NODE_OPTIONS = '--require ' + JSON.stringify(file);
+  return () => {
+    const result = readFileSync(calls, 'utf8').trim().split('\n');
+    writeFileSync(calls, '');
+    return result;
+  };
+}
+
+test('start cost stays constant for main, linked and adapter at 1, 10 and 100 registrations', (t) => {
+  const { sandbox, main, worktree, reg } = configured(t);
+  const hooks = JSON.parse(readFileSync(path.join(HOOKS_FOLDER, '../.agents/hooks.json'), 'utf8'));
+  const command = hooks['temrax-bootstrap'].SessionStart[0].command;
+  mkdirSync(path.join(main, 'scripts'));
+  cpSync(BOOTSTRAP, path.join(main, 'scripts', 'bootstrap-hooks.ts'));
+  const calls = observeGit(sandbox);
+  let count = 1;
+  for (const size of [1, 10, 100]) {
+    while (count < size) {
+      const name = 'other-' + count++;
+      const folder = path.join(sandbox.root, name);
+      const entry = path.join(path.dirname(reg), name);
+      mkdirSync(folder);
+      mkdirSync(entry);
+      writeFileSync(path.join(folder, '.git'), 'gitdir: ' + slashed(entry) + '\n');
+      writeFileSync(path.join(entry, 'gitdir'), slashed(path.join(folder, '.git')) + '\n');
+      writeFileSync(path.join(entry, 'HEAD'), readFileSync(path.join(reg, 'HEAD')));
+      writeFileSync(path.join(entry, 'commondir'), '../..\n');
+    }
+    for (const [cwd, expected] of [
+      [main, 4],
+      [worktree, 6],
+    ] as const) {
+      const result = bootstrap(sandbox, cwd);
+      assert.equal(result.status, 0, result.stderr);
+      const seen = calls();
+      assert.ok(!seen.includes('worktree'));
+      assert.equal(seen.length, expected);
+    }
+    const result = spawnSync(command, {
+      cwd: worktree,
+      env: sandbox.env,
+      shell: true,
+      encoding: 'utf8',
+      windowsHide: true,
+      input: JSON.stringify({
+        hookEventName: 'SessionStart',
+        cwd: worktree,
+        workspacePaths: [worktree],
+      }),
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      JSON.parse(result.stdout).injectSteps[0].systemMessage.systemMessage,
+      'Git hooks verified.',
+    );
+    assert.equal(calls().length, 8);
+  }
+});
+
+test('a disappearing neighbour does not affect a start and is counted by a full check', (t) => {
+  for (const full of [false, true]) {
+    const { sandbox, worktree, main, reg } = configured(t);
+    observeGit(
+      sandbox,
+      `if(args[0]===${JSON.stringify(full ? 'worktree' : 'version')}&&fs.existsSync(${JSON.stringify(worktree)})){
+ const result=after();
+ fs.renameSync(${JSON.stringify(worktree)},${JSON.stringify(worktree + '-gone')});
+ fs.renameSync(${JSON.stringify(reg)},${JSON.stringify(path.join(sandbox.root, 'old-registration'))});
+ return result;
+ }`,
+    );
+    const result = bootstrap(sandbox, main, ...(full ? ['--check'] : []));
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(!existsSync(worktree));
+    if (full) assert.match(result.stdout, /gone 1/);
+  }
+});
+
+test('a full check reports a hidden registration and a missing but locked worktree as unknown', (t) => {
+  const { sandbox, worktree, main, reg } = configured(t);
+  writeFileSync(path.join(reg, 'gitdir'), '');
+  const hidden = bootstrap(sandbox, main, '--check');
+  assert.equal(hidden.status, 1);
+  assert.match(hidden.stderr, /unknown 1/);
+  writeFileSync(path.join(reg, 'gitdir'), slashed(path.join(worktree, '.git')) + '\n');
+  assert.equal(sandbox.git(['worktree', 'lock', worktree]).status, 0);
+  observeGit(
+    sandbox,
+    "if(args[0]==='worktree'&&fs.existsSync(" +
+      JSON.stringify(worktree) +
+      ')){const result=after();fs.renameSync(' +
+      JSON.stringify(worktree) +
+      ',' +
+      JSON.stringify(worktree + '-moved') +
+      ');return result;}',
+  );
+  const locked = bootstrap(sandbox, main, '--check');
+  assert.equal(locked.status, 1);
+  assert.match(locked.stderr, /unknown 1/);
+});
+
+test('replacing the target or its git entry before the verdict invalidates the check', (t) => {
+  for (const entry of ['', '.git']) {
+    const { sandbox, main, worktree } = configured(t);
+    const item = path.join(worktree, entry);
+    observeGit(
+      sandbox,
+      "if(args.includes('temrax.privateCheck')){const result=after(); const item=" +
+        JSON.stringify(item) +
+        "; fs.renameSync(item,item+'-old');fs.cpSync(item+'-old',item,{recursive:true});return result;}",
+    );
+    const result = bootstrap(sandbox, main, '--worktree', worktree);
+    assert.equal(result.status, 1);
+    assert.ok(existsSync(item + '-old'));
+    assert.match(result.stderr, /changed/);
+  }
+});
+
+test('concurrent starts install one shared value and a persistent lock permits a restart', async (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const lock = path.join(sandbox.repository, '.git', 'config.lock');
+  writeFileSync(lock, '');
+  const blocked = bootstrap(sandbox, worktree);
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /config\.lock/);
+  assert.equal(value(sandbox, worktree), '');
+  renameSync(lock, path.join(sandbox.root, 'released'));
+  const start = () =>
+    new Promise<number | null>((resolve, reject) => {
+      const child = spawn(process.execPath, [BOOTSTRAP], {
+        cwd: worktree,
+        env: sandbox.env,
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      child.once('error', reject);
+      let failure = '';
+      child.stderr.on('data', (chunk) => {
+        failure += chunk;
+      });
+      child.once('close', (code) => (code === 0 ? resolve(code) : reject(new Error(failure))));
+    });
+  assert.deepEqual(await Promise.all([start(), start()]), [0, 0]);
+  assert.equal(
+    sandbox.git(['config', '--get-all', 'core.hooksPath']).stdout.trim().split('\n').length,
+    1,
+  );
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+});
+
+test('a missing executable, a vanished working directory and a timeout give different causes', (t) => {
+  const { sandbox, worktree } = configured(t);
+  const noGit = spawnSync(process.execPath, [BOOTSTRAP], {
+    cwd: worktree,
+    env: { ...sandbox.env, PATH: sandbox.root },
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(noGit.status, 1);
+  assert.match(noGit.stderr, /Git not found/);
+  const vanished = worktree;
+  observeGit(
+    sandbox,
+    "if(args[0]==='rev-parse'){const dir=" +
+      JSON.stringify(vanished) +
+      ";fs.renameSync(dir,dir+'-old');} ",
+  );
+  const gone = bootstrap(sandbox, sandbox.repository, '--worktree', vanished);
+  assert.equal(gone.status, 1);
+  assert.match(gone.stderr, /folder.*gone/);
+  renameSync(vanished + '-old', vanished);
+  observeGit(
+    sandbox,
+    "if(!options.timeout)throw Error('no deadline');return run(process.execPath,['-e','setInterval(()=>{},1000)'],{...options,timeout:30});",
+  );
+  const slow = bootstrap(sandbox, worktree);
+  assert.equal(slow.status, 1);
+  assert.match(slow.stderr, /timeout/);
+});

@@ -106,9 +106,14 @@ function fitsTopLevel(key: string, value: unknown): boolean {
   );
 }
 
-/** A relative configuration path as `extends` may name it: `./` or `../`, a `.json` file. */
+/**
+ * A relative configuration path as `extends` may name it: `./` or `../`, a `.json` file. Each
+ * slash ends exactly one segment, so a value is read once from left to right, however many
+ * segments it has. As before, a doubled slash counts as an empty segment, except in `.//file.json`,
+ * where it follows the dot prefix directly.
+ */
 const extendsPattern =
-  /^\.\.?\/(?:[^\\:*?"<>|\u0000-\u001f]+\/)*[^\\/:*?"<>|\u0000-\u001f]+\.json$/u;
+  /^\.\.?\/(?!\/[^/]*$)(?:[^\\/:*?"<>|\u0000-\u001f]*\/)*[^\\/:*?"<>|\u0000-\u001f]+\.json$/u;
 
 /** Folder options as they hold after the `extends` chain: repository-relative, nearest wins. */
 interface Effective {

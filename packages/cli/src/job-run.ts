@@ -44,7 +44,7 @@ import type { Result } from '@temrax/schema';
 import type { ReadProfile } from '@temrax/schema/governance';
 import type { FailureReport } from '@temrax/gate';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { readGitObjects } from './git-objects.ts';
+import { readGitBlobs, readGitMetadata } from './git-objects.ts';
 import type { Host } from './host.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import type { Places } from './places.ts';
@@ -66,6 +66,7 @@ export type JobConfig = Pick<EffectiveConfig, 'router' | 'models' | 'credentials
 
 /** The commits of one job and where they are read from. */
 export interface JobCommits {
+  readonly authored?: readonly string[] | null;
   readonly repository: string;
   readonly base: string;
   readonly candidate: string;
@@ -112,34 +113,67 @@ export async function readView(
   deadline: number,
   baseOnly = false,
 ): Promise<JobView> {
-  let read;
+  const environment: Readonly<Record<string, string>> =
+    host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {};
+  const execution = host.execution(places.gitJobDirectory);
+  let metadata;
   try {
-    read = await readGitObjects({
-      execution: host.execution(places.gitJobDirectory),
+    metadata = await readGitMetadata({
+      execution,
       node: host.node,
       git: commits.git,
       repository: commits.repository,
       workingFolder: places.state,
       base: commits.base,
       candidate: commits.candidate,
-      environment:
-        host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {},
+      baseOnly,
+      environment,
       deadline,
     });
   } catch (error) {
     const cause = error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed';
     return { cause, failure: viewFailureOf(error, cause) };
   }
+  let readError: unknown = null;
   try {
     const view = await buildView({
-      objects: read.objects,
+      streamed: {
+        base: metadata.base,
+        candidate: metadata.candidate,
+        readBlobs: async (ids) => {
+          try {
+            const batch = await readGitBlobs({
+              execution,
+              node: host.node,
+              git: commits.git,
+              repository: commits.repository,
+              workingFolder: places.state,
+              ids,
+              environment,
+              deadline,
+            });
+            const loaded = new Map<string, Uint8Array>();
+            for (const [id, object] of batch.loaded) loaded.set(id, object.bytes);
+            return { loaded, oversized: batch.oversized };
+          } catch (error) {
+            readError = error;
+            throw error;
+          }
+        },
+      },
       baseOnly,
+      authored: commits.authored ?? null,
       base: commits.base,
       candidate: commits.candidate,
       security,
     });
-    return { view, diffSha256: read.diffSha256 };
+    return { view, diffSha256: metadata.diffSha256 };
   } catch (error) {
+    const source = readError ?? error;
+    if (source instanceof UnconfirmedEnd)
+      return { cause: 'end_unconfirmed', failure: viewFailureOf(source, 'end_unconfirmed') };
+    if (readError !== null)
+      return { cause: 'git_read_failed', failure: viewFailureOf(readError, 'git_read_failed') };
     return { cause: 'view_refused', failure: viewFailureOf(error, 'view_refused') };
   }
 }
@@ -293,6 +327,37 @@ export interface JobRunInput {
   readonly configDir: string | null;
   /** The host's allowance, read once by the command (`readPersonalHost`). */
   readonly personalHost: PersonalHostAllowance | null;
+}
+
+const CODEX_SIGN_IN_MESSAGE =
+  'The Codex CLI subscription sign-in has expired or is missing; sign in again with codex login.';
+
+// The operator-facing message for a blocked job: preserves any message supplied by the router, and
+// adds the Codex sign-in cure ONLY when a Codex CLI subscription probe or attempt failed with
+// `authentication_failed` (leaving read failures such as `view_unread` distinct).
+export function jobFailureMessage(
+  job: {
+    readonly result: { readonly status: string; readonly cause?: string | null };
+    readonly attempts?: JobResult['attempts'];
+    readonly message?: string | null;
+  },
+  probes: readonly Pick<JobProbeEntry, 'channel' | 'passed' | 'outcome'>[],
+): string | null {
+  if (job.message != null) return job.message;
+  if (job.result.status !== 'blocked') return null;
+  if (job.result.cause === 'probe_failed') {
+    const failed = probes.at(-1);
+    if (
+      failed !== undefined &&
+      !failed.passed &&
+      failed.channel === 'codex-cli' &&
+      failed.outcome === 'authentication_failed'
+    )
+      return CODEX_SIGN_IN_MESSAGE;
+  }
+  if (job.result.cause === 'authentication_failed' && job.attempts?.at(-1)?.channel === 'codex-cli')
+    return CODEX_SIGN_IN_MESSAGE;
+  return null;
 }
 
 // Runs the bound job on the configured adapters: the credentials, the native slot, the profile
@@ -536,7 +601,10 @@ export async function runBoundJob(
       })),
       deny,
       readProfile: jobReadProfile(job.result, adapters),
-      message: job.message == null ? null : scrub(job.message),
+      message: (() => {
+        const text = jobFailureMessage(job, probes);
+        return text === null ? null : scrub(text);
+      })(),
     };
   } finally {
     rmSync(probeRoot, { recursive: true, force: true });

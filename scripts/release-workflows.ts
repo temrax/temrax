@@ -24,8 +24,8 @@ import { createHash } from 'node:crypto';
  * Change a workflow, check it with these rules, then put its new digest here in the same change.
  */
 export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
-  'release.yml': 'e2196c2b186ec300aa639c0e0269f164f78820d1978cedd86d70bb60d5ebc924',
-  'release-candidate.yml': '271d8d87803c1b626edd337df451ecb4c2418cb45dc1bd140b5db4b8b1b523a0',
+  'release.yml': 'a092b60b424adb236dc4c103516b048e097d2a6891d2fb7be30da53c40e8f38e',
+  'release-candidate.yml': '744891b9a3c4207c7a0c36911aff520df234d3f2f7563bae6c0cf2aba5ac0864',
 };
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
@@ -51,6 +51,12 @@ const SHARED_JOBS = ['suite', 'windows-install'];
 const WINDOWS_JOB = 'windows-install';
 
 const RELEASE_FOLDER = '"$RUNNER_TEMP/release"';
+/** The parts the packed suite runs in on each Node line, and the lines with their Node versions. */
+export const SUITE_PARTS = 4;
+const SUITE_LINES = [
+  ['24.12', '24.12.0'],
+  ['26', '26.13.1'],
+] as const;
 /** The only two command lines that name a publication: the dry run, and the publication itself. */
 const DRY_RUN = `node scripts/release.ts publish --from ${RELEASE_FOLDER} --dry-run`;
 const PUBLISH = `node scripts/release.ts publish --from ${RELEASE_FOLDER}`;
@@ -59,10 +65,34 @@ const REQUIRED_RUNS: Readonly<Record<string, readonly string[]>> = {
   build: [`node scripts/release.ts pack --out ${RELEASE_FOLDER}`],
   registry: ['node scripts/release-check/registry.ts verify'],
   scope: ['node scripts/ci/version.ts'],
-  suite: [`node scripts/release.ts suite --from ${RELEASE_FOLDER}`],
+  suite: [
+    `node scripts/release.ts suite --from ${RELEASE_FOLDER} --part "$SUITE_PART/${SUITE_PARTS}"`,
+  ],
   'windows-install': ['node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"'],
   publish: [PUBLISH],
 };
+
+/**
+ * The lines of the job `suite` that deal it into parts: its name, its matrix and the part its
+ * command is given. The matrix names every part of each Node line once; a part that is missing
+ * here would leave its test files out of the run.
+ */
+export function suitePartLines(): string[] {
+  return [
+    `    name: suite (\${{ matrix.line }}, part \${{ matrix.part }} of ${SUITE_PARTS})`,
+    '    strategy:',
+    '      fail-fast: false',
+    '      matrix:',
+    '        include:',
+    ...SUITE_LINES.flatMap(([line, node]) =>
+      Array.from({ length: SUITE_PARTS }, (_, at) => [
+        `          - line: '${line}'`,
+        `            node: ${node}`,
+        `            part: ${at + 1}`,
+      ]).flat(),
+    ),
+  ];
+}
 
 const RELEASE_TRIGGER = ['on:', '  push:', '    tags:', "      - 'v*'", "      - '!v*-*'"];
 const CANDIDATE_TRIGGER = ['on:', '  push:', '    tags:', "      - 'v*-rc.*'", '  pull_request:'];
@@ -232,6 +262,29 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
       problems.push(`job ${job.name} must run on ${runner}`);
     if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
       problems.push(`job ${job.name} must not use containers or services`);
+    if (job.name === 'suite') {
+      // The whole dealing, line for line and in this order. The strategy block ends where the job's
+      // next key begins, and every line of it is counted: a key beside `include` would join
+      // entries into one job, and a second strategy would replace the first.
+      const expected = suitePartLines();
+      const strategy = job.lines.indexOf('    strategy:');
+      const end = job.lines.findIndex((line, at) => at > strategy && !/^ {5}/.test(line));
+      const dealt = [
+        ...job.lines.filter((line) => /^ {4}name:/.test(line)),
+        ...(strategy === -1 ? [] : job.lines.slice(strategy, end === -1 ? undefined : end)),
+      ];
+      if (
+        JSON.stringify(dealt) !== JSON.stringify(expected) ||
+        job.lines.filter((line) => /^ *(?:strategy|matrix|include|exclude):/.test(line)).length !==
+          3 ||
+        job.lines.filter((line) => line === '          SUITE_PART: ${{ matrix.part }}').length !==
+          1 ||
+        job.lines.filter((line) => /SUITE_PART:|matrix\.part/.test(line)).length !== 2
+      )
+        problems.push(
+          `job suite must run parts 1 to ${SUITE_PARTS} on each Node line, each exactly once`,
+        );
+    }
     const commands = commandLines(job);
     for (const command of REQUIRED_RUNS[job.name] ?? [])
       if (!commands.includes(command)) problems.push(`job ${job.name} must run ${command}`);

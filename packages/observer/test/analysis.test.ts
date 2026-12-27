@@ -450,6 +450,68 @@ test('a delivery its usage names without a known merge is open and still counts 
   );
 });
 
+test('an idle session adds neither elapsed time nor a missing usage warning', () => {
+  const morning = sha256('morning');
+  const window = (session: string, edge: 'start' | 'end', at: string) =>
+    event(
+      'time_span',
+      { span: sha256(session), phase: 'delivery', activity: 'work', edge, waitReason: null },
+      { adapter: 'git-work-window', at, context: { ...one, session } },
+    );
+  const gap = (session: string) =>
+    event(
+      'gap',
+      { dimension: 'usage', reason: 'missing_usage', records: 1 },
+      { adapter: 'claude-transcript', context: { session } },
+    );
+  const present = [
+    window(session, 'start', '2026-01-02T09:00:00Z'),
+    author(100, 10, '2026-01-02T09:40:00Z'),
+  ];
+  const idle = [
+    author(100, 10, '2026-01-02T00:30:00Z', { session: morning }),
+    window(morning, 'start', '2026-01-02T00:40:00Z'),
+    window(morning, 'end', '2026-01-02T09:00:00Z'),
+    gap(morning),
+  ];
+  const measure = (...extra: ObserverEvent[]) => {
+    const [change] = analyze({
+      journalLines: journal([...present, ...extra]),
+      attribution: { attributed: [] },
+      deliveries: [merged],
+      predicate: defaultPredicate,
+      catalog,
+      expectedSources: [],
+    }).deliveries;
+    const { startedAt, mergedAt } = change!.processFacts;
+    return [
+      change!.secondsByPhase,
+      (Date.parse(mergedAt!) - Date.parse(startedAt!)) / 60_000,
+      change!.coverage.sessionGapEvents,
+    ];
+  };
+  assert.deepEqual(measure(), [{}, 20, {}]);
+  assert.deepEqual(measure(...idle), [{}, 20, {}]);
+  assert.deepEqual(measure(...idle, author(1, 1, '2026-01-02T09:00:00Z', { session: morning })), [
+    {},
+    20,
+    {},
+  ]);
+  assert.deepEqual(measure(...idle, gap(session)), [{}, 20, { 'usage/missing_usage': 1 }]);
+  const after = author(1, 1, '2026-01-02T10:01:00Z', { session: morning });
+  assert.deepEqual(measure(window(morning, 'start', '2026-01-02T00:40:00Z'), after, gap(morning)), [
+    {},
+    20,
+    {},
+  ]);
+  const working = author(1, 1, '2026-01-02T08:00:00Z', { session: morning });
+  assert.deepEqual(measure(...idle, working), [
+    { delivery: 30000 },
+    120,
+    { 'usage/missing_usage': 1 },
+  ]);
+});
+
 test('a gap event alone leaves the coverage incomplete', () => {
   const usage = author(100, 10, '2026-01-02T09:00:00Z', one);
   const gapEvent = event(

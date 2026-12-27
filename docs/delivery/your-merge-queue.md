@@ -13,8 +13,8 @@ main into your branch, push it and run `temrax deliver` again.
 
 **In the queue your own CI decides.** The queue combines your change with those ahead of it.
 Require a workflow on `merge_group` to test that combination. You can use
-[`temrax team check`](../../packages/cli/README.md#temrax-team-checkout-and-temrax-team-check)
-in a required workflow from main or run the project command directly. Here is a Maven example.
+[`temrax team check`](../design/test-commands.md#required-workflow) in a required workflow
+from main or run the project command directly. Here is a Maven example.
 
 ```yaml
 name: tests

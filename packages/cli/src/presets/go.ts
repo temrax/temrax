@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Go';
@@ -58,7 +59,7 @@ const STANDARD_BUILD_TAGS = new Set([
 const isStandardTag = (tag: string) =>
   STANDARD_BUILD_TAGS.has(tag) || /^go1\.\d+$/u.test(tag) || tag.startsWith('goexperiment.');
 
-function stripGoCommentsAndStrings(source: string): string {
+function stripGoCommentsAndStrings(source: string, keepQuotedStrings = false): string {
   let out = '';
   let i = 0;
   while (i < source.length) {
@@ -87,6 +88,7 @@ function stripGoCommentsAndStrings(source: string): string {
       continue;
     }
     if (ch === '"' || ch === "'") {
+      const start = i;
       const quote = ch;
       i += 1;
       while (i < source.length && source[i] !== quote && source[i] !== '\n') {
@@ -94,6 +96,7 @@ function stripGoCommentsAndStrings(source: string): string {
         else i += 1;
       }
       if (source[i] === quote) i += 1;
+      if (keepQuotedStrings && quote === '"') out += source.slice(start, i);
       continue;
     }
     out += ch;
@@ -307,21 +310,51 @@ function fallbackEmbedTags(
     .map(([tag, pattern]) => ({ tag, pattern }));
 }
 
+interface ExcludedSuite {
+  readonly tags: readonly string[];
+  readonly folder: string;
+  readonly file: string;
+  readonly moduleFolder: string;
+  readonly root: string;
+  readonly kind: string;
+}
+
+/** Delimit arguments for the command parser, then quote the entire line for the shell. */
+function goOption(args: readonly string[]): string | null {
+  if ((args[0] === '-C' && args[1]?.startsWith('-')) || args.some((value) => /['{}]/u.test(value)))
+    return null;
+  const words = args.map((value) => (/[\s&;()]/u.test(value) ? `'${value}'` : value));
+  const line = shellWord(`go ${words.join(' ')}`);
+  return line === null
+    ? null
+    : `--test-command ${line} --test-format go-json --test-reports stdout`;
+}
+
+// Named commands replace the presets. Wait for every module before printing the options.
+function suiteAdvice(suite: ExcludedSuite, defaults: readonly (string | null)[]): string {
+  const { moduleFolder, root, kind } = suite;
+  const why = `is left out because the folder is named ${kind}`;
+  const change = moduleFolder === '.' ? [] : ['-C', moduleFolder];
+  const tags = suite.tags.length ? ['-tags', suite.tags.join(',')] : [];
+  const extra = goOption([...change, 'test', '-json', ...tags, `./${root}/...`]);
+  if (extra === null || defaults.includes(null))
+    return `${why}. To include ${JSON.stringify(suite.folder)}, name all project test commands and use go-json reports on stdout for Go.`;
+  return `${why}. To include it, keep all other project commands and use these Go options together \`${[extra, ...defaults].join(' ')}\``;
+}
+
 const excludedSuiteRootOf = (
   relPath: string,
-): { readonly root: string; readonly kind: 'e2e' | 'bench' } | null => {
+): { readonly root: string; readonly kind: 'e2e' | 'integration' | 'bench' } | null => {
   const parts = posix.dirname(relPath).split('/');
   for (let i = 0; i < parts.length; i += 1) {
     const lower = parts[i]!.toLowerCase();
-    if (lower === 'e2e') {
+    const underTestDir =
+      i === 1 && (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests');
+    if ((underTestDir && lower.startsWith('e2e')) || /^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
       return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
     }
-    if (
-      lower === 'bench' &&
-      i === 1 &&
-      (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests')
-    ) {
-      return { root: parts.slice(0, i + 1).join('/'), kind: 'bench' };
+    if (underTestDir && (lower === 'bench' || lower === 'integration')) {
+      return { root: parts.slice(0, i + 1).join('/'), kind: lower };
     }
   }
   return null;
@@ -365,12 +398,27 @@ function packagePatternsExcluding(
   return patterns;
 }
 
+interface TagFolders {
+  readonly filesByFolder: Map<string, string>;
+}
+
+interface SwitchedOffTagFolders extends TagFolders {
+  readonly pattern: string;
+}
+
 interface ModuleSummary {
   readonly folder: string;
   readonly tags: readonly string[];
   readonly patterns: readonly string[];
   readonly tested: boolean;
-  readonly notRun: readonly NotRun[];
+  readonly notRun: readonly ExcludedSuite[];
+  readonly customTags: ReadonlyMap<string, TagFolders>;
+  readonly switchedOffTags: ReadonlyMap<string, SwitchedOffTagFolders>;
+}
+
+function recordTagFolder(filesByFolder: Map<string, string>, folder: string, file: string): void {
+  const prev = filesByFolder.get(folder);
+  if (prev === undefined || file.localeCompare(prev) < 0) filesByFolder.set(folder, file);
 }
 
 // ./... stops at the next go.mod. Only the nearest module owns a file.
@@ -401,17 +449,15 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     const unitRelFiles: string[] = [];
     const excludedSuitesByRoot = new Map<
       string,
-      { readonly kind: 'e2e' | 'bench'; readonly files: string[] }
+      {
+        readonly kind: 'e2e' | 'integration' | 'bench';
+        readonly files: string[];
+        needsTags: boolean;
+      }
     >();
-    const notRun: NotRun[] = [];
-    const customTagFolders = new Map<
-      string,
-      { readonly folders: Set<string>; readonly file: string }
-    >();
-    const switchedOffFolders = new Map<
-      string,
-      { readonly folders: Set<string>; readonly file: string }
-    >();
+    const notRun: ExcludedSuite[] = [];
+    const customTags = new Map<string, TagFolders>();
+    const switchedOffTags = new Map<string, SwitchedOffTagFolders>();
 
     for (const file of files) {
       if (!/^[^._].*_test\.go$/u.test(posix.basename(file))) continue;
@@ -422,55 +468,36 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       const disabledBy = switchedOffByActiveTag(constraint, activeTags);
       if (disabledBy !== null) {
         const testFolder = posix.dirname(file);
-        const group = switchedOffFolders.get(disabledBy) ?? {
-          folders: new Set<string>(),
-          file,
+        const group = switchedOffTags.get(disabledBy) ?? {
+          pattern: patternByTag.get(disabledBy) ?? 'embedded files',
+          filesByFolder: new Map<string, string>(),
         };
-        group.folders.add(testFolder);
-        switchedOffFolders.set(disabledBy, group);
+        recordTagFolder(group.filesByFolder, testFolder, file);
+        switchedOffTags.set(disabledBy, group);
         continue;
       }
       const tag = requiredCustomTag(constraint, activeTags);
       if (tag !== null) {
         const testFolder = posix.dirname(file);
-        const group = customTagFolders.get(tag) ?? { folders: new Set<string>(), file };
-        group.folders.add(testFolder);
-        customTagFolders.set(tag, group);
+        const group = customTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+        recordTagFolder(group.filesByFolder, testFolder, file);
+        customTags.set(tag, group);
         continue;
       }
       const suite = excludedSuiteRootOf(rel);
       if (suite !== null) {
-        const entry = excludedSuitesByRoot.get(suite.root) ?? { kind: suite.kind, files: [] };
+        const entry = excludedSuitesByRoot.get(suite.root) ?? {
+          kind: suite.kind,
+          files: [],
+          needsTags: false,
+        };
+        if (tags.length && requiredCustomTag(constraint, new Set()) !== null)
+          entry.needsTags = true;
         entry.files.push(file);
         excludedSuitesByRoot.set(suite.root, entry);
       } else {
         unitRelFiles.push(rel);
       }
-    }
-
-    for (const [tag, { folders, file }] of [...switchedOffFolders.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      const sorted = [...folders].sort();
-      const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
-      const pattern = patternByTag.get(tag) ?? 'embedded files';
-      notRun.push({
-        folder: sorted[0]!,
-        file,
-        reason: `is switched off by the tag "${tag}"${extra}, which setup adds because "${pattern}" is not tracked`,
-      });
-    }
-
-    for (const [tag, { folders, file }] of [...customTagFolders.entries()].sort(([a], [b]) =>
-      a.localeCompare(b),
-    )) {
-      const sorted = [...folders].sort();
-      const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
-      notRun.push({
-        folder: sorted[0]!,
-        file,
-        reason: `requires build tag "${tag}"${extra}, which default go test does not set`,
-      });
     }
 
     const excludedCount = [...excludedSuitesByRoot.values()].reduce(
@@ -479,17 +506,16 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
     );
     if (unitRelFiles.length > 0 && excludedCount > 0 && unitRelFiles.length >= excludedCount) {
       const excludedRoots = new Set(excludedSuitesByRoot.keys());
-      for (const [suiteRoot, { kind, files: list }] of [...excludedSuitesByRoot.entries()].sort(
-        ([a], [b]) => a.localeCompare(b),
-      )) {
-        const suiteCmd =
-          folder === '.'
-            ? `go test -json ./${suiteRoot}/...`
-            : `go -C ${folder} test -json ./${suiteRoot}/...`;
+      for (const [suiteRoot, { kind, files: list, needsTags }] of [
+        ...excludedSuitesByRoot.entries(),
+      ].sort(([a], [b]) => a.localeCompare(b))) {
         notRun.push({
           folder: posix.join(folder, suiteRoot),
           file: list[0]!,
-          reason: `is left out because the folder is named ${kind}; to run it too, add \`--test-command "${suiteCmd}" --test-format go-json --test-reports stdout\``,
+          moduleFolder: folder,
+          root: suiteRoot,
+          tags: needsTags ? tags : [],
+          kind,
         });
       }
       summaries.push({
@@ -498,12 +524,22 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
         patterns: packagePatternsExcluding(unitRelFiles, excludedRoots),
         tested: true,
         notRun,
+        customTags,
+        switchedOffTags,
       });
       continue;
     }
 
     const tested = unitRelFiles.length > 0 || excludedCount > 0;
-    summaries.push({ folder, tags, patterns: ['./...'], tested, notRun });
+    summaries.push({
+      folder,
+      tags,
+      patterns: ['./...'],
+      tested,
+      notRun,
+      customTags,
+      switchedOffTags,
+    });
   }
   return summaries;
 }
@@ -590,16 +626,118 @@ function enclosingWorkFile(
   }
 }
 
+function isDockerTestModule(modPath: string): boolean {
+  return (
+    modPath === 'github.com/testcontainers/testcontainers-go' ||
+    modPath.startsWith('github.com/testcontainers/testcontainers-go/') ||
+    modPath === 'github.com/ory/dockertest' ||
+    modPath.startsWith('github.com/ory/dockertest/')
+  );
+}
+
+/** Whether a module's tracked `go.mod` declares a Docker-based test library in `require`. */
+function requiresDockerTestModule(modFolder: string, read: PresetProject['read']): boolean {
+  const modFile = modFolder === '.' ? 'go.mod' : `${modFolder}/go.mod`;
+  const text = read(modFile);
+  if (text === null) return false;
+  let inRequire = false;
+  const checkLine = (body: string): boolean => {
+    const token = body.trim().split(/\s+/u)[0];
+    if (!token) return false;
+    const unquoted =
+      ((token.startsWith('"') && token.endsWith('"')) ||
+        (token.startsWith('`') && token.endsWith('`'))) &&
+      token.length >= 2
+        ? token.slice(1, -1)
+        : token;
+    return isDockerTestModule(unquoted);
+  };
+  for (const rawLine of text.split(/\r\n|\n|\r/u)) {
+    const line = rawLine.replace(/\/\/.*$/u, '').trim();
+    if (!line) continue;
+    if (inRequire) {
+      const close = line.indexOf(')');
+      if (close !== -1) {
+        if (checkLine(line.slice(0, close))) return true;
+        inRequire = false;
+      } else if (checkLine(line)) {
+        return true;
+      }
+      continue;
+    }
+    const block = /^require\s*\((.*)$/u.exec(line);
+    if (block) {
+      const rest = block[1]!;
+      const close = rest.indexOf(')');
+      if (close !== -1) {
+        if (checkLine(rest.slice(0, close))) return true;
+      } else {
+        if (checkLine(rest)) return true;
+        inRequire = true;
+      }
+      continue;
+    }
+    const single = /^require\s+(.+)$/u.exec(line);
+    if (single && checkLine(single[1]!)) return true;
+  }
+  return false;
+}
+
+/** Asset generation done by a project's own test driver is absent from direct go test. */
+export function goSetupNotes(
+  configured: readonly PresetCommand[],
+  paths: readonly string[],
+  read: PresetProject['read'],
+): readonly string[] {
+  const notes: string[] = [];
+  const seen = new Set<string>();
+  for (const { tool, args = [], cwd = '.' } of configured) {
+    if (tool !== 'go') continue;
+    const change = args[0] === '-C';
+    if (args[change ? 2 : 0] !== 'test') continue;
+    const folder = posix.join(cwd, change ? args[1]! : '.');
+    const file = posix.join(folder, 'build.go');
+    if (seen.has(file) || !paths.includes(file)) continue;
+    seen.add(file);
+    const source = stripGoCommentsAndStrings(read(file) ?? '', true);
+    if (
+      !/^[ \t]*package[ \t]+main\b/mu.test(source) ||
+      !/^[ \t]*func[ \t]+main[ \t]*\([ \t]*\)/mu.test(source) ||
+      !/^[ \t]*case[ \t]+"assets"[ \t]*:/mu.test(source) ||
+      !/^[ \t]*case[ \t]+"test"[ \t]*:/mu.test(source)
+    )
+      continue;
+    const dir = folder === '.' ? '' : shellWord('./' + folder);
+    const prep =
+      dir === null
+        ? 'use the asset step in ' + JSON.stringify(file)
+        : 'run `go' + (dir ? ' -C ' + dir : '') + ' run build.go assets`';
+    notes.push(
+      `Temrax calls go test directly. If tests need generated assets, ${prep} in each new worktree and after changing the assets.`,
+    );
+  }
+  return notes;
+}
+
 export function commands(project: PresetProject): PresetAnswer {
   const workFiles = workFilesOf(project);
   const commands: PresetCommand[] = [];
   const untested: string[] = [];
-  const notRun: NotRun[] = [];
+  const suiteNotRun: (NotRun | ExcludedSuite)[] = [];
+  const allCustomTags = new Map<string, TagFolders>();
+  const allSwitchedOffTags = new Map<string, SwitchedOffTagFolders>();
+  let needsDockerHost = false;
+
   for (const mod of modulesOf(project)) {
     const work = enclosingWorkFile(mod.folder, workFiles);
+    const hasTests =
+      mod.tested ||
+      mod.notRun.length > 0 ||
+      mod.customTags.size > 0 ||
+      mod.switchedOffTags.size > 0;
     if (work !== null && !work.modules.has(mod.folder)) {
-      if (mod.tested || mod.notRun.length > 0) {
-        notRun.push({
+      if (hasTests) {
+        suiteNotRun.push({
           folder: mod.folder,
           file: work.file,
           reason: `is not listed in ${work.file}`,
@@ -607,13 +745,29 @@ export function commands(project: PresetProject): PresetAnswer {
       }
       continue;
     }
-    notRun.push(...mod.notRun);
+    for (const [tag, { pattern, filesByFolder }] of mod.switchedOffTags) {
+      const target = allSwitchedOffTags.get(tag) ?? {
+        pattern,
+        filesByFolder: new Map<string, string>(),
+      };
+      for (const [dir, file] of filesByFolder) recordTagFolder(target.filesByFolder, dir, file);
+      allSwitchedOffTags.set(tag, target);
+    }
+    for (const [tag, { filesByFolder }] of mod.customTags) {
+      const target = allCustomTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+      for (const [dir, file] of filesByFolder) recordTagFolder(target.filesByFolder, dir, file);
+      allCustomTags.set(tag, target);
+    }
+    suiteNotRun.push(...mod.notRun);
     if (!mod.tested) {
       untested.push(mod.folder);
       continue;
     }
     if (/[{}\\]/u.test(mod.folder))
       return `Cannot use Go module folder "${mod.folder}". Name the command with --test-command, --test-format go-json and --test-reports stdout.`;
+    if (!needsDockerHost && requiresDockerTestModule(mod.folder, project.read)) {
+      needsDockerHost = true;
+    }
     commands.push({
       name: 'go-' + (commands.length + 1),
       tool: 'go',
@@ -632,9 +786,56 @@ export function commands(project: PresetProject): PresetAnswer {
       reports: 'stdout',
     });
   }
+
+  const notRun: NotRun[] = [];
+  for (const [tag, { pattern, filesByFolder }] of [...allSwitchedOffTags.entries()].sort(
+    ([a], [b]) => a.localeCompare(b),
+  )) {
+    const sorted = [...filesByFolder.keys()].sort();
+    const first = sorted[0]!;
+    const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
+    notRun.push({
+      folder: first,
+      file: filesByFolder.get(first)!,
+      reason: `is switched off by the tag "${tag}"${extra}, which setup adds because "${pattern}" is not tracked`,
+    });
+  }
+  for (const [tag, { filesByFolder }] of [...allCustomTags.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const sorted = [...filesByFolder.keys()].sort();
+    const first = sorted[0]!;
+    const extra = sorted.length > 1 ? ` (${sorted.length} folders)` : '';
+    notRun.push({
+      folder: first,
+      file: filesByFolder.get(first)!,
+      reason: `requires build tag "${tag}"${extra}, which default go test does not set`,
+    });
+  }
+  const variables = commands.length
+    ? needsDockerHost
+      ? [...environment, 'DOCKER_HOST']
+      : environment
+    : [];
+  const defaults = [
+    ...commands.map((command) => goOption(command.args ?? [])),
+    ...variables.map((name) => `--test-environment ${name}`),
+  ];
+  for (const suite of suiteNotRun) {
+    notRun.push(
+      'reason' in suite
+        ? suite
+        : {
+            folder: suite.folder,
+            file: suite.file,
+            reason: suiteAdvice(suite, defaults),
+          },
+    );
+  }
+
   return {
     commands,
-    environment: commands.length ? environment : [],
+    environment: variables,
     ...(untested.length ? { withoutTests: untested } : {}),
     ...(notRun.length ? { notRun } : {}),
   };

@@ -8,6 +8,9 @@ import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
 import type { Host } from './host.ts';
+import { rememberDefaultBranch } from './observe-root.ts';
+
+export { rememberDefaultBranch };
 
 /** Where Windows itself stands. No variable is asked for it. */
 const WINDOWS = 'C:\\Windows';
@@ -17,6 +20,8 @@ export interface Delivered {
   /** `owner/name`, the pull request and the programs that served this delivery. */
   readonly name: string;
   readonly pullRequest: number;
+  /** Bound remote-tracking ref of the default branch (e.g. `refs/remotes/origin/develop`). */
+  readonly main?: string;
   readonly git: string;
   readonly gh: string;
 }
@@ -81,12 +86,24 @@ export function backgroundEnvironment(
  */
 export function startCollection(host: Host, delivered: Delivered): void {
   try {
-    const { checkout, name, pullRequest, git, gh } = delivered;
+    const { checkout, name, pullRequest, main, git, gh } = delivered;
+    if (main !== undefined) rememberDefaultBranch(host, checkout, main);
     const github = ['--github-repository', name, '--github-pull-request', String(pullRequest)];
     const environment = backgroundEnvironment(host, git);
     if (environment === null) return;
     host.background?.(
-      ['observe', '--repository', checkout, '--fetch', ...github, '--git', git, '--gh', gh],
+      [
+        'observe',
+        '--repository',
+        checkout,
+        '--fetch',
+        ...(main === undefined ? [] : ['--main', main]),
+        ...github,
+        '--git',
+        git,
+        '--gh',
+        gh,
+      ],
       environment,
     );
   } catch {
@@ -96,9 +113,11 @@ export function startCollection(host: Host, delivered: Delivered): void {
 
 // After a delivery the landing is known on GitHub only. The background collection asks once, as
 // `git fetch` would, so the outcome is there without another command.
-const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,240})$/u;
+const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,255})$/u;
 /** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
 const FETCH_TIMEOUT_MS = 35_000;
+/** Bounded wait for the OS kill helper and child exit once a fetch times out. */
+const STOP_GRACE_MS = 5_000;
 // A hooks folder that never exists: its parent is this module's own file.
 const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
 // Nobody is there to answer a question. The user's own configuration can name programs, and none of it
@@ -160,11 +179,14 @@ const signIn = (gh: string | undefined) => [
 ];
 
 /** Ends Git with every program it started: its helper for the network would outlive it. */
-function stop(pid: number, done: () => void) {
+function stop(pid: number, done: (error: Error | null) => void) {
   if (process.platform === 'win32') {
     const args = ['/PID', String(pid), '/T', '/F'];
-    const options = { windowsHide: true, timeout: 5000, env: { SystemRoot: WINDOWS } };
-    execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, () => done());
+    const options = { windowsHide: true, timeout: STOP_GRACE_MS, env: { SystemRoot: WINDOWS } };
+    const killer = execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, (error) =>
+      done(error),
+    );
+    killer.unref();
     return;
   }
   try {
@@ -172,12 +194,13 @@ function stop(pid: number, done: () => void) {
   } catch {
     // It ended in this very moment.
   }
-  done();
+  done(null);
 }
 
 interface Programs {
   readonly git: string;
   readonly gh: string | undefined;
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -210,7 +233,7 @@ export async function fetchMain(
 export function fetchBranch(
   repository: string,
   main: string,
-  { git, gh }: Programs,
+  { git, gh, timeoutMs = FETCH_TIMEOUT_MS }: Programs,
   github: string | null,
 ): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
@@ -229,25 +252,65 @@ export function fetchBranch(
         [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
         {
           cwd: repository,
-          // Git would ask another remote for an object that is missing, with the program it names.
-          env: { ...environment, ...ALONE, ...(github === null ? { GIT_NO_LAZY_FETCH: '1' } : {}) },
+          // For an object that is missing, Git would ask whatever address the configuration names, or
+          // start the program there. A partial clone may need one: then the branch stays where it is
+          // until the next fetch by hand, which the page names.
+          env: { ...environment, ...ALONE, GIT_NO_LAZY_FETCH: '1' },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.
           detached: process.platform !== 'win32',
         },
       );
-      const timer = setTimeout(() => {
-        // Whatever becomes of it, the collection does not wait for it any longer.
-        child.unref();
-        stop(child.pid!, done);
-      }, FETCH_TIMEOUT_MS);
-      const end = () => {
+      let settled = false;
+      let stopping = false;
+      let childGone = false;
+      let stopDone = false;
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        if (grace !== undefined) clearTimeout(grace);
         done();
       };
-      child.on('error', end);
-      child.on('exit', end);
+      const finishAfterStop = () => {
+        if (stopDone && childGone) finish();
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        stopping = true;
+        // Whatever becomes of it, the collection does not wait for it any longer.
+        child.unref();
+        if (child.pid === undefined || childGone) {
+          finish();
+          return;
+        }
+        // Keep the bounded grace timer referenced until `finish()` clears it so a top-level await
+        // (as in `main.ts`) does not exit with code 13 while waiting for `stop()` and child exit.
+        grace = setTimeout(finish, STOP_GRACE_MS);
+        stop(child.pid, (error) => {
+          if (error !== null && !childGone) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // The process ended while taskkill was failing.
+            }
+          }
+          stopDone = true;
+          finishAfterStop();
+        });
+      }, timeoutMs);
+      const onChildEnd = () => {
+        childGone = true;
+        if (!stopping) {
+          finish();
+          return;
+        }
+        finishAfterStop();
+      };
+      child.on('error', onChildEnd);
+      child.on('exit', onChildEnd);
     } catch {
       done();
     }

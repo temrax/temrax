@@ -12,6 +12,7 @@ test('only a nonempty single-user repair can proceed without the pinned tool', (
   ];
   for (const path of allowed) assert.equal(repairOnly(single, [path]), true, path);
   assert.equal(repairOnly(single, allowed), true);
+  assert.equal(repairOnly({ ...single, schemaVersion: 10 }, allowed), true);
   assert.equal(repairOnly(single, []), false);
   for (const config of [
     undefined,
@@ -19,7 +20,8 @@ test('only a nonempty single-user repair can proceed without the pinned tool', (
     {},
     { operation: {} },
     { schemaVersion: 9, operation: { mode: 'team' } },
-    { schemaVersion: 10, operation: single.operation },
+    { schemaVersion: 10, operation: { mode: 'team' } },
+    { schemaVersion: 11, operation: single.operation },
   ])
     assert.equal(repairOnly(config, allowed), false);
   for (const path of [

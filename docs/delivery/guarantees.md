@@ -6,8 +6,11 @@ Read the [open gaps](gaps.md) before choosing a host, review profile or approval
 
 ## Choose the enforcement point
 
-- **One user, unprotected branch.** `temrax deliver` passes the checked revision to
-  the local gate. This catches mistakes in that path. The caller controls local tools
+- **One user, no merge queue.** `temrax deliver` passes the checked revision to
+  the local gate and lands only that commit, where the rules of the default branch allow it to move
+  the branch. Elsewhere it lands nothing: it tests and judges the commit and names the command for the
+  merge on GitHub. GitHub's rules and whoever runs the command decide then, and a base that moves in
+  between is not tested again. This catches mistakes in that path. The caller controls local tools
   and credentials. Someone with push rights can use a substitute tool or merge outside
   Temrax. Local success gives no server enforcement.
 - **Required merge queue.** Protect the branch and require the queue gate to make
@@ -33,13 +36,13 @@ permitted counterparts, test levels and oracles. The links below open examples.
 | --- | --- | --- | --- |
 | 1 | Mechanics | A required gate checks green evidence for the tree, verdicts for the candidate and required acceptances. See the contract limits below. | [Gate decisions](../../packages/gate/test/bench-table.test.ts) |
 | 2 | Mechanics | A stale or unbound plan cannot start. Fixed and risk-based checks cannot be deselected. | [Admission](../../packages/verify/test/claims-2-11-oracle.test.ts) |
-| 3 | Mechanics | Reuse requires a bound original result with matching effective inputs. A similar file name or an earlier green alone is insufficient. A repeated `deliver` can skip the tests when nothing changed since the passing run ended. | [Input changes](../../packages/verify/test/claim-3-oracle.test.ts) |
+| 3 | Mechanics | Reuse requires a bound original result with matching effective inputs. A similar file name or an earlier green alone is insufficient. A repeated `deliver` can skip the tests when nothing changed since the passing run ended. Before a landing a newer failure on the same files stops it, from whichever worktree of the clone; one on other files does not. | [Input changes](../../packages/verify/test/claim-3-oracle.test.ts) |
 | 4 | Mechanics | Selection preserves mandatory checks. An unknown mapping cannot justify running nothing. | [Selection](../../packages/verify/test/claim-4-oracle.test.ts) |
 | 5 | Mechanics | The strict read profile limits file access to the released view and client runtime. Check [QA inputs](gaps.md#team-and-review) separately. Exclusions follow paths. Copying the same bytes to an allowed path can release them. | [Receiver](../../packages/router/test/claim-5-gegenprobe.test.ts) |
 | 6 | Mechanics | Review binds the candidate, view, authors, role and round. A required verdict must meet the family and read policy. See both weaker modes below. | [Eligibility](../../packages/review/test/assignment-gegenprobe.test.ts) |
 | 7 | Mechanics | Observation failures leave gaps. Keep reports outside the verification checkout to avoid a dirty tree. | [Observation](../../packages/cli/test/claim-7-router.test.ts) |
 | 8 | Mechanics | Protective readers reject unknown versions and invalid records at the checked boundaries. Measurement readers report gaps. | [Boundary cases](../../packages/core/test/boundaries.test.ts) |
-| 9 | Mechanics | A job with an unconfirmed end blocks replacement. Cleanup following a helper crash has different evidence from normal exit. | [Platform mechanisms](#platform-evidence) |
+| 9 | Mechanics | A job with an unconfirmed end blocks replacement. In verification it blocks its own checkout. A step also keeps its load slot. Cleanup following a helper crash has different evidence from normal exit. | [Platform mechanisms](#platform-evidence), [checkouts](../../packages/cli/test/checkout-owner.test.ts) |
 | 10 | Mechanics | Acquisitions through one slot store respect capacity and the exclusive window. A crashed holder needs recovery. This project's slot stage is observing. | [Capacity](../../packages/slots/test/claim-10-oracle.test.ts) |
 | 11 | Mechanics | The protected base selects policy and the pinned queue tool. Local verification trusts caller-selected executables. | [Provenance](../../packages/verify/test/claims-2-11-oracle-2.test.ts) |
 | 12 | Mechanics | Team verification uses the group tree. A changed binding prevents transfer of confirmations or verdicts. The replay exercises the rules offline. | [Concurrent deliveries](../../packages/bench/test/team-mechanics.test.ts) |
