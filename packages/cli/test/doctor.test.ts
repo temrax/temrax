@@ -43,6 +43,7 @@ import {
 } from '../src/probe.ts';
 import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directories.ts';
 import type { JobDirectoryReport } from '../src/job-directories.ts';
+import { passedChecks, qualificationBuilder, writeQualification } from '../src/qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { gitPath, makeDoctorWorld as makeWorld, MODEL } from './support/world.ts';
@@ -1486,4 +1487,46 @@ test('V1.119: doctor gives clear next steps for --config-dir, --probe-profiles, 
     ),
     JSON.stringify(missingBase.operatorSteps),
   );
+});
+
+test('doctor marks remembered qualifications of an older builder as obsolete', async (t) => {
+  const world = makeWorld(t);
+  const store = placesOf(world.home).qualifications;
+  const now = Date.now();
+  const base = {
+    client: 'codex-cli' as const,
+    launcher: 'native' as const,
+    distribution: null,
+    backend: 'mxc' as const,
+    version: 'codex-cli 0.167.1',
+    installationSha256: 'a'.repeat(64),
+    model: 'invented-model',
+    effort: 'high' as const,
+  };
+  const current = qualificationBuilder();
+  const older = current === 'b'.repeat(64) ? 'c'.repeat(64) : 'b'.repeat(64);
+  const oldKey = await writeQualification(store, { ...base, builder: older }, now);
+  const currentKey = await writeQualification(
+    store,
+    { ...base, model: 'invented-model-current', builder: current },
+    now,
+  );
+  const expiredKey = await writeQualification(
+    store,
+    { ...base, model: 'invented-model-expired', builder: current },
+    now - 8 * 86_400_000,
+  );
+
+  assert.equal(await run(['doctor'], world.host), EXIT.passed);
+  const detail = find(report(world), 'qualifications.codex')?.detail as {
+    readonly entries: readonly { readonly key: string; readonly state: string }[];
+  };
+  const byKey = new Map(detail.entries.map((entry) => [entry.key, entry.state]));
+  assert.equal(byKey.get(oldKey), 'obsolete');
+  assert.equal(byKey.get(currentKey), 'valid');
+  assert.equal(byKey.get(expiredKey), 'expired');
+
+  const passed = await passedChecks(store, now);
+  assert.equal(passed['invented-model:high'], undefined);
+  assert.ok(passed['invented-model-current:high'] !== undefined);
 });

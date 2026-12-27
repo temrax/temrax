@@ -135,15 +135,16 @@ export function readMarks(host: MarkHost) {
   const sessions: SessionMark[] = [];
   const jobs = new Map<string, string>();
   const refused: { digest: string; reason: 'invalid_record' | 'unknown_format_version' }[] = [];
-  const read = { sessions, jobs, refused };
   let folder: string;
   let names: string[];
   try {
     folder = marksOf(host);
-    if (rootState(host.platform, folder) !== 'folder') return read;
+    const state = rootState(host.platform, folder);
+    if (state === 'absent') return { sessions, jobs, refused, unreadable: false };
+    if (state !== 'folder') return { sessions, jobs, refused, unreadable: true };
     names = readdirSync(folder).sort();
   } catch {
-    return read;
+    return { sessions, jobs, refused, unreadable: true };
   }
   for (const name of names) {
     if (!MARK_FILE.test(name)) continue;
@@ -154,9 +155,10 @@ export function readMarks(host: MarkHost) {
       else if (mark.kind === 'job-mark') jobs.set(mark.job, mark.role);
       else sessions.push(mark);
     } catch (error) {
-      if (!(error instanceof TelemetryRecordRefusal)) throw error;
-      refused.push({ digest, reason: 'invalid_record' });
+      if (error instanceof TelemetryRecordRefusal || (error as NodeJS.ErrnoException)?.code)
+        refused.push({ digest, reason: 'invalid_record' });
+      else throw error;
     }
   }
-  return read;
+  return { sessions, jobs, refused, unreadable: false };
 }

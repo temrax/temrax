@@ -17,6 +17,7 @@ interface Pair {
 }
 
 export interface RecordPair extends Pair {
+  readonly authored?: readonly string[] | null;
   readonly provider: string;
   readonly operation: 'review' | RoleResult['operation'];
 }
@@ -35,7 +36,7 @@ export function cachedViews(read: ViewReader, config: EffectiveConfig) {
   const views = new Map<string, Promise<PairView>>();
   return (pair: RecordPair) => {
     const { base, head, provider, operation } = pair;
-    const key = JSON.stringify([base, head, provider, operation]);
+    const key = JSON.stringify([base, head, provider, operation, pair.authored]);
     let view = views.get(key);
     if (view === undefined) {
       view = Promise.resolve().then(() => read(pair, config));
@@ -114,6 +115,7 @@ export async function recordValidity(
         ...pair,
         base: subject.base,
         head: context.merge ?? subject.head,
+        ...(context.merge === undefined && context.authored ? { authored: context.authored } : {}),
       });
       if (
         !current.review ||

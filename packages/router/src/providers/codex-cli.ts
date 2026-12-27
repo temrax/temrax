@@ -621,7 +621,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     started: () => void,
   ): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
-      return report('invalid_response', { detail: 'model or effort outside the allowed form' });
+      return report('invalid_response', { detail: 'unsupported_model' });
     if (request.credential !== null)
       return report('authentication_failed', { detail: 'a subscription attempt takes no key' });
     // The reviewer reads the fresh checkout of the bound view under the generated profile only.

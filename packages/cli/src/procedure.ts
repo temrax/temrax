@@ -214,9 +214,13 @@ Without write access beside it, use a branch here. Stay in a worktree your clien
 Keep the main checkout clean.`,
   ],
   [
-    'from another family than the authors.',
-    'from another family than the authors, its files outside the checkout.',
+    `Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from another family than the authors.`,
+    `Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote, its files outside the checkout.`,
   ],
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  ['List minors in the pull request.', 'List minors in a pull request comment.'],
   // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
   [
     ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',

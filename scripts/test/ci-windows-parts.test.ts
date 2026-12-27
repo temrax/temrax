@@ -90,7 +90,7 @@ test('parts: a small set gets one part; long files go to different parts', () =>
   assertPartition(parts, [...long, ...short]);
 });
 
-test('parts: equal files get as many parts as shorten the longest one, and 24 at most', () => {
+test('parts: equal files get as many parts as shorten the longest one, and 36 at most', () => {
   const planned = (size: number) => {
     const files = Array.from({ length: size }, (_, at) => `packages/a/test/equal-${at}.test.ts`);
     const parts = testParts('windows', files, Object.fromEntries(files.map((name) => [name, 1e5])));
@@ -99,8 +99,10 @@ test('parts: equal files get as many parts as shorten the longest one, and 24 at
   };
   // Three files run at once. With 23 parts one of them would hold four and take twice as long.
   assert.equal(planned(72), 24);
-  // A limit of 25 would give these 25 parts.
-  assert.ok(planned(75) <= 24);
+  assert.equal(planned(75), 25);
+  assert.equal(planned(108), 36);
+  // A limit of 37 would give these 37 parts.
+  assert.ok(planned(111) <= 36);
 });
 
 test('parts: unknown files weigh UNKNOWN_MS and are placed like any other', () => {
@@ -127,7 +129,7 @@ test('parts: on the real suite and times, balanced parts end before the old shar
   const shard = Array.from({ length: 8 }, (_, at) => sorted.filter((_, i) => i % 8 === at));
   const sharded = Math.max(...shard.map((part) => predictedEnd(part, weight)));
   assert.ok(balanced < sharded, `balanced ${balanced} ms, shard ${sharded} ms`);
-  // The job limit is 10 minutes; setup takes about one.
+  // Keep the seven-minute target even with a 15-minute job limit.
   assert.ok(balanced < 7 * 60_000, `predicted ${balanced} ms`);
 });
 
@@ -172,17 +174,20 @@ test('partition proof: duplicates, missing, foreign and empty parts are refused'
   assert.match(partitionProblem('windows', '[]', suite)!, /not a list/);
 });
 
-test('partition proof: 24 parts are the most, and none of them may lose or repeat a file', () => {
-  const suite = Array.from({ length: 25 }, (_, at) => `packages/a/test/${at}.test.ts`);
-  const most = suite.slice(0, 24);
+test('partition proof: 36 parts are the most, and none of them may lose or repeat a file', () => {
+  const suite = Array.from({ length: 37 }, (_, at) => `packages/a/test/${at}.test.ts`);
+  const most = suite.slice(0, 36);
   const problem = (parts: string[][], files: string[]) =>
     partitionProblem('windows', parts, files, 'merge_group');
   const single = (files: string[]) => files.map((file) => [file]);
-  assert.equal(problem(single(most), most), undefined);
-  assert.equal(problem(single(suite), suite), 'the parts are not a list of 1 to 24');
-  assert.equal(problem(single(most), suite), `${suite[24]} is in no part`);
-  const repeated = single(most).with(23, [most[23]!, most[0]!]);
-  assert.equal(problem(repeated, most), `${most[0]} is in parts 1 and 24`);
+  for (let count = 24; count <= 36; count++) {
+    const files = suite.slice(0, count);
+    assert.equal(problem(single(files), files), undefined);
+  }
+  assert.equal(problem(single(suite), suite), 'the parts are not a list of 1 to 36');
+  assert.equal(problem(single(most), suite), `${suite[36]} is in no part`);
+  const repeated = single(most).with(35, [most[35]!, most[0]!]);
+  assert.equal(problem(repeated, most), `${most[0]} is in parts 1 and 36`);
 });
 
 test('runner: only a pull request part runs when the plan misses a test file of the checkout', () => {

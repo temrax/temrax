@@ -389,7 +389,6 @@ test('a second clone cannot use the first journal even with the same approvals a
   assert.equal(listings() - beforeClone, 1);
   assert.equal(service.advances().length, 2);
 });
-
 test('V1.119 item 5: deliver checkout_refused gives a specific sentence and command for each cause', async (t) => {
   const { world } = await setup(t, 'counted');
   const expectMsg = async (root: string, gh: string, pattern: RegExp) => {
@@ -486,7 +485,7 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     'git@github.com:' + NAME + '.git',
   ]);
 
-  // 7. Non-GitHub origin (must not echo URL, credentials, or host path)
+  // 7. Non-GitHub origin on another host names only the server (must not echo credentials or paths)
   const originCreds = ['origin-user', 'origin-pass'];
   const originAuth = originCreds.join(':');
   git(world.work, [
@@ -501,7 +500,10 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
   await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
     assert.equal((error as { code?: string }).code, 'checkout_refused');
     const msg = (error as Error).message;
-    assert.match(msg, /not a GitHub repository.*temrax verify run/u);
+    assert.equal(
+      msg,
+      'Temrax works with repositories on github.com. This one is on gitlab.example.com.',
+    );
     const rawParts = [
       msg,
       ...world.world.lines.slice(originLinesStart),
@@ -510,7 +512,30 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     ];
     const serialized = JSON.stringify(rawParts);
     for (const text of [...rawParts, serialized]) {
-      assert.doesNotMatch(text, /gitlab\.example\.com|origin-user|origin-pass/u);
+      assert.doesNotMatch(text, /origin-user|origin-pass|\/org\/repo/u);
+      assert.equal(text.includes(world.work), false);
+    }
+    return true;
+  });
+
+  // 7b. Non-GitHub origin without a dotted host falls back to the generic sentence without echoing URL, host, or path
+  git(world.work, ['remote', 'set-url', 'origin', 'git@acme-host:org/repo.git']);
+  const acmeLinesStart = world.world.lines.length;
+  const acmeStdoutStart = world.world.output.stdout.length;
+  const acmeStderrStart = world.world.output.stderr.length;
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.match(msg, /not a GitHub repository.*temrax verify run/u);
+    const rawParts = [
+      msg,
+      ...world.world.lines.slice(acmeLinesStart),
+      world.world.output.stdout.slice(acmeStdoutStart),
+      world.world.output.stderr.slice(acmeStderrStart),
+    ];
+    const serialized = JSON.stringify(rawParts);
+    for (const text of [...rawParts, serialized]) {
+      assert.doesNotMatch(text, /acme-host|org\/repo/u);
       assert.equal(text.includes(world.work), false);
     }
     return true;
@@ -527,4 +552,35 @@ test('V1.119 item 5: deliver checkout_refused gives a specific sentence and comm
     gitPath(),
     /Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository/u,
   );
+});
+
+test('project names another Git host without echoing credentials or paths', async (t) => {
+  const { world } = await setup(t);
+  const cred = ['secret-user', 'secret-pass'].join(':');
+  git(world.work, [
+    'remote',
+    'set-url',
+    'origin',
+    `https://${cred}@gitlab.example.com/org/repo.git`,
+  ]);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.equal(
+      msg,
+      'Temrax works with repositories on github.com. This one is on gitlab.example.com.',
+    );
+    assert.doesNotMatch(msg, /secret-user|secret-pass|\/org\/repo/u);
+    assert.equal(msg.includes(world.work), false);
+    return true;
+  });
+
+  git(world.work, ['remote', 'set-url', 'origin', 'git@acme-host:org/repo.git']);
+  await assert.rejects(project(world.host, world.work, gitPath()), (error: unknown) => {
+    assert.equal((error as { code?: string }).code, 'checkout_refused');
+    const msg = (error as Error).message;
+    assert.doesNotMatch(msg, /acme-host|org\/repo/u);
+    assert.equal(msg.includes(world.work), false);
+    return true;
+  });
 });

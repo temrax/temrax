@@ -17,6 +17,7 @@ import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { codexBuilderDigest, readProfiles } from '@temrax/router';
 import type { AttemptReport, ProcessOutcome, ProviderAdapter } from '@temrax/router';
+import { auditScript } from '../../router/src/launchers/script-audit.ts';
 import { PROBE_CRITERIA_VERSION, probeFolders, probePrompt } from '../src/probe.ts';
 import type { ProbeEntry } from '../src/probe.ts';
 import {
@@ -94,8 +95,19 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 8, source: '3260b940ca1ab904f6e96cd47d6573abb3e8f3732e1032d8af8025e61af5df6d' },
+    { version: 9, source: 'c8c956409bac637f01f0f2871b839c34a05d8b3ed16d4cecb15dad01e20a8004' },
   );
+});
+
+test('every model of Codex is told the form that shows a refusal, and no other client is', () => {
+  const targets = { denied: '<denied>', outside: '<outside>', temp: '<temp>' };
+  const form = /use exactly this form .*: text\(await tools\.exec_command\(\{cmd: "COMMAND"\}\)\)/u;
+  // The audit accepts what the prompt asks for.
+  const script = 'text(await tools.exec_command({cmd: "Get-Content a.txt"}))';
+  assert.deepEqual(auditScript(script, 'windows'), { kind: 'command', line: 'Get-Content a.txt' });
+  assert.match(probePrompt(targets, 'codex-cli'), form);
+  for (const client of ['claude-cli', 'agy-cli'])
+    assert.doesNotMatch(probePrompt(targets, client), /code mode|exec_command/u);
 });
 
 test('a remembered pass is valid until the maximum age, then expired; a missing one is missing', async (t) => {
@@ -296,7 +308,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, 'codex-cli'),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
@@ -554,4 +566,35 @@ test('non-strict: an adapter under it starts without a probe and without an entr
   assert.equal(s.attempts(), 0);
   assert.deepEqual(entries, []);
   assert.deepEqual(await listQualifications(s.store, NOW, 7), []);
+});
+
+test('listQualifications marks another builder as obsolete when a current builder is given', async (t) => {
+  const store = folder(t);
+  const current = 'c'.repeat(64);
+  const older = 'd'.repeat(64);
+  const validKey = await writeQualification(store, { ...PARTS, builder: current }, NOW);
+  const expiredKey = await writeQualification(
+    store,
+    { ...PARTS, effort: 'low', builder: current },
+    NOW - 8 * DAY,
+  );
+  const obsoleteKey = await writeQualification(store, { ...PARTS, builder: older }, NOW);
+  const oldExpiredKey = await writeQualification(
+    store,
+    { ...PARTS, effort: 'low', builder: older },
+    NOW - 8 * DAY,
+  );
+  const listed = (await listQualifications(store, NOW, 7, current)).map((entry) => [
+    entry.key,
+    entry.state,
+  ]);
+  assert.deepEqual(
+    listed,
+    [
+      [validKey, 'valid'],
+      [expiredKey, 'expired'],
+      [obsoleteKey, 'obsolete'],
+      [oldExpiredKey, 'obsolete'],
+    ].sort(([a], [b]) => (a! < b! ? -1 : 1)),
+  );
 });

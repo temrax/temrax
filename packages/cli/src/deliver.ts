@@ -19,6 +19,7 @@ import {
 } from '@temrax/core/config';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { AdapterRefusal } from '@temrax/core/vcs';
+import { otherOrigin } from '@temrax/observer';
 import {
   baseChangeImpact,
   checkProvenance,
@@ -39,7 +40,7 @@ import { gateVerified, staleBaseHint } from './gate.ts';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
-import { baseCure, cures, deliveryMergedMessage } from './cures.ts';
+import { baseCure, cures, deliveryDuties, deliveryMergedMessage, gateCure } from './cures.ts';
 import type { VerifiedCases } from './red-steps.ts';
 import { baseBranchMessage } from './init-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -165,10 +166,11 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   } catch {
     /* Neither remote strings nor local paths belong in a refusal. */
   }
-  throw new CliRefusal(
-    'checkout_refused',
-    keys.length > 0 ? cures.gitSettings(keys) : await checkoutRefusalMessage(repo),
-  );
+  if (keys.length > 0) throw new CliRefusal('checkout_refused', cures.gitSettings(keys));
+  // The name of the server is the only part of the address that is shown.
+  const other = await otherOrigin(root, git);
+  if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
+  throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
@@ -790,6 +792,8 @@ async function decide(
     }
     if (counted) verifiedCases = { passed, skipped };
   }
+  const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
+  const duties = deliveryDuties(configuration.config, changed);
   const answering: Host = {
     ...host,
     write: (answer) => {
@@ -815,12 +819,17 @@ async function decide(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
+      const cure =
+        parsed['decision'] !== undefined
+          ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
+          : null;
       host.write(
         JSON.stringify({
           ...(message === undefined ? {} : { message }),
           ...parsed,
           ...(rawReport === undefined ? {} : { report }),
           ...found,
+          ...(cure === null ? {} : { hint: cure }),
         }),
       );
     },

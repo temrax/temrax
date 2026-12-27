@@ -282,6 +282,38 @@ test('the report state is the first line alone, with an optional label', () => {
   assert.equal(parseReportState(null), null);
 });
 
+test('a second state on the same line is read without regard to case', async () => {
+  const contradictory: readonly [string, string][] = [
+    ['capitalised second state', 'State: finished. State: Blocked'],
+    ['capitalised second state below heading', '# P\n\nState: finished. State: Blocked'],
+    ['uppercase label and state', 'State: finished. STATE: BLOCKED'],
+    ['mixed case report state', 'State: finished. Report State: Owner_Needed'],
+    ['emphasis before second state', 'State: finished. __State:__ Blocked'],
+  ];
+  for (const [what, text] of contradictory) assert.equal(parseReportState(text), null, what);
+
+  // Valid controls: the same state repeated with a capital stays valid; later lines are not read.
+  assert.equal(parseReportState('State: finished. State: Finished.'), 'finished');
+  assert.equal(parseReportState('State: finished.\nBlocked jobs are listed below.'), 'finished');
+  assert.equal(parseReportState('Finished'), null);
+
+  // End-to-end report job refuses the contradictory line as state_missing and accepts a clean one.
+  const bad = await runJob(
+    job({ operation: 'role' }),
+    context(scripted({ openaiApi: [answer('State: finished. State: Blocked')] }).registry),
+  );
+  assert.equal(bad.result.status, 'blocked');
+  assert.equal(blocked(bad.result), 'state_missing');
+  assert.equal(last(bad.result), 'invalid_response');
+  assert.ok(!('reportState' in bad.result));
+  const good = await runJob(
+    job({ operation: 'role' }),
+    context(scripted({ openaiApi: [answer('State: finished\n\n# Plan\n')] }).registry),
+  );
+  assert.equal(good.result.status, 'finished');
+  assert.ok('reportState' in good.result && good.result.reportState === 'finished');
+});
+
 // ---- Results of dispatched jobs ----
 
 test('a review with a canonical verdict is finished with the verdict line, counts and every attempt field', async () => {

@@ -17,6 +17,12 @@ import type { Notice } from './text.ts';
 
 const WORK = '--written-by';
 const WORK_OPTIONS = { [WORK]: 'value', '--by': 'value', '--second': 'value' } as const;
+const ALL_OPTIONS = {
+  ...WRITE_OPTIONS,
+  [WORK]: 'list',
+  '--by': 'list',
+  '--second': 'list',
+} as const;
 const VENDORS = Object.keys(PROVIDERS).join(', ');
 
 /** The options before the first work, and those of each work from its `--written-by` on. */
@@ -162,9 +168,13 @@ function noticesOf(
 }
 
 export async function reviewAgents(argv: readonly string[], host: Host): Promise<ExitCode> {
+  parseOptions(argv, ALL_OPTIONS);
   const { common, works } = groupsOf(argv);
-  const options = parseOptions(common, WRITE_OPTIONS);
   if (works.length === 0) throw new CliRefusal('missing_option', `option ${WORK} is required`);
+  const beforeWork = common.find((word) => Object.hasOwn(WORK_OPTIONS, word));
+  if (beforeWork !== undefined)
+    throw new CliRefusal('invalid_option', `option ${beforeWork} must follow ${WORK}`);
+  const options = parseOptions(common, WRITE_OPTIONS);
   return changeAgents(options, host, (file, config) => {
     const rows = worksOf(works, file, config);
     const { length } = file.review?.required ?? [];

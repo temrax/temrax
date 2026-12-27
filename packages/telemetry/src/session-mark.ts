@@ -105,6 +105,17 @@ export function callingSession(
   return { client: caller.client, session: clients[caller.client].pseudonym(caller.id) };
 }
 
+/**
+ * Whether a client started this command, also when it stays open which one or which session. A worker
+ * of `temrax route` is one, too, whatever its client says of itself.
+ */
+export const startedByClient = (
+  environment: Readonly<Record<string, string | undefined>>,
+): boolean =>
+  Boolean(environment[ROUTED_WORKER]) ||
+  Boolean(environment.CLAUDECODE) ||
+  Object.values(clients).some(({ variable }) => environment[variable]);
+
 /** Keeps a mark as one whole file in an existing folder of its own. A link is no such folder. */
 export function keepMark(folder: string, mark: SessionMark | JobMark): void {
   if (!lstatSync(folder).isDirectory()) return;

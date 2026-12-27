@@ -162,6 +162,8 @@ export function makeHost(
         : {}),
     },
     home,
+    // No test may find a client of this computer.
+    programFolders: [],
     node: process.execPath,
     transport: () => {
       throw new Error('no network in tests');

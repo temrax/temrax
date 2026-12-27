@@ -2,41 +2,62 @@
 // object ID nor a new field enters the manifest, checkout or prompt.
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import {
+  buildPathIndex,
+  directImportTargets,
+  parseGoModules,
+  retainedImport,
+  type GoModuleRoot,
+  type PathIndex,
+} from './imports.ts';
 import type { ReviewView, Side } from './view.ts';
 
-interface Entry {
+export interface RetainedEntry {
   readonly state: string;
   readonly text: string | null;
   readonly id: string;
   readonly mode: string;
 }
-type Index = ReadonlyMap<string, string>;
-const retained = new WeakMap<
-  ReviewView,
-  Record<Side, { entries: Index; manifests: ReadonlyMap<string, string> }>
->();
 
-export function retainEntries(view: ReviewView, sides: Record<Side, ReadonlyMap<string, Entry>>) {
-  const index = (entries: ReadonlyMap<string, Entry>) => {
+type Index = ReadonlyMap<string, string>;
+interface RetainedSide {
+  readonly entries: Index;
+  readonly manifests: ReadonlyMap<string, string>;
+  readonly goModules: readonly GoModuleRoot[];
+  pathIndex?: PathIndex;
+}
+const retained = new WeakMap<ReviewView, Record<Side, RetainedSide>>();
+
+const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|rs)$/u;
+
+function retainedSide(entries: Index, manifests: Index): RetainedSide {
+  return { entries, manifests, goModules: parseGoModules(manifests) };
+}
+
+export function retainEntries(
+  view: ReviewView,
+  sides: Record<Side, ReadonlyMap<string, RetainedEntry>>,
+) {
+  const index = (entries: ReadonlyMap<string, RetainedEntry>): RetainedSide => {
     const result = new Map<string, string>();
-    for (const [path, entry] of entries)
+    const manifests = new Map<string, string>();
+    for (const [path, entry] of entries) {
       result.set(
         path,
         createHash('sha256')
           .update(JSON.stringify([path, entry.mode, entry.id]))
           .digest('hex'),
       );
-    // Keep only released manifests. Incidental context selection can vary when
-    // another path changes, but module resolution must stay the same.
-    const manifests = new Map<string, string>();
-    for (const [path, entry] of entries)
-      if (
-        entry.state === 'released' &&
-        entry.text !== null &&
-        /^packages\/[^/]+\/package\.json$/u.test(path)
-      )
-        manifests.set(path, entry.text);
-    return { entries: result, manifests };
+      if (entry.state === 'released' && entry.text !== null) {
+        if (
+          /^packages\/[^/]+\/package\.json$/u.test(path) ||
+          path === 'go.mod' ||
+          path.endsWith('/go.mod')
+        )
+          manifests.set(path, entry.text);
+      }
+    }
+    return retainedSide(result, manifests);
   };
   retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
@@ -65,7 +86,8 @@ function* pythonModules(path: string, text: string) {
 
 // A workspace import without a file entry point selects the imported package's source.
 // Resolve explicit relative paths at file granularity, without following transitive imports.
-function targets(path: string, text: string, entries: Index, files: ReadonlyMap<string, string>) {
+function targets(path: string, text: string, side: RetainedSide) {
+  const { entries, manifests: files } = side;
   const paths = new Set<string>();
   function include(target: string) {
     const name = posix.normalize(target);
@@ -78,14 +100,27 @@ function targets(path: string, text: string, entries: Index, files: ReadonlyMap<
     ];
     if (name.endsWith('.js')) matches.push(name.slice(0, -3) + '.ts', name.slice(0, -3) + '.tsx');
     if (name.endsWith('.mjs') || name.endsWith('.cjs')) matches.push(name.slice(0, -2) + 'ts');
-    for (const file of matches) if (entries.has(file)) paths.add(file);
-    for (let dir = posix.dirname(name); dir !== '.' && dir !== '/'; dir = posix.dirname(dir))
-      if (entries.has(dir + '/')) paths.add(dir + '/');
+    for (const file of matches) {
+      const hit = retainedImport(file, entries);
+      if (hit) paths.add(hit);
+    }
   }
   if (path.endsWith('.py')) {
     for (const name of pythonModules(path, text)) {
       include(name + '.py');
       include(name + '/__init__.py');
+    }
+    return paths;
+  }
+  const csharp = path.endsWith('.cs') || path.endsWith('.csproj');
+  if (MULTI_LANG_EXT.test(path) || csharp) {
+    const pathIndex = (side.pathIndex ??= buildPathIndex(entries.keys()));
+    for (const dependency of directImportTargets(path, text, pathIndex, {
+      manifests: files,
+      goModules: side.goModules,
+    })) {
+      // Visible C# project references and namespace suffixes guide filling only.
+      if (!csharp || dependency.endsWith('/')) paths.add(dependency);
     }
     return paths;
   }
@@ -125,6 +160,21 @@ function targets(path: string, text: string, entries: Index, files: ReadonlyMap<
   return paths;
 }
 
+/** Overlay only the authored change on the incoming protected tree. */
+export function overlay<T>(
+  base: ReadonlyMap<string, T>,
+  candidate: ReadonlyMap<string, T>,
+  changes: ReadonlySet<string>,
+) {
+  const merged = new Map(base);
+  for (const path of changes) {
+    const value = candidate.get(path);
+    if (value === undefined) merged.delete(path);
+    else merged.set(path, value);
+  }
+  return merged;
+}
+
 /** Fingerprint the judged files and their direct context on both sides of the change.
  * A disjoint base refresh shows the branch before integration. Its untouched files
  * come from the base at merge time, including imports changed only by that refresh. */
@@ -135,8 +185,17 @@ export function viewUnits(
 ) {
   const found = retained.get(view);
   if (!found) throw new Error('Unknown review view');
-  const sides = found;
   const changes = new Set(authored);
+  // Resolve imports in the same tree whose entries we fingerprint. On a
+  // disjoint refresh the branch still has the previous workspace manifests.
+  const { base, candidate } = found;
+  const proposed = view.changes.every(({ path }) => changes.has(path))
+    ? candidate
+    : retainedSide(
+        overlay(base.entries, candidate.entries, changes),
+        overlay(base.manifests, candidate.manifests, changes),
+      );
+  const sides = { base, candidate: proposed };
   const selected = new Set(judged);
   const imports = new Set<string>();
   for (const side of ['base', 'candidate'] as const) {
@@ -144,18 +203,18 @@ export function viewUnits(
     for (const path of selected) {
       const text = files.get(path);
       if (text === undefined) continue;
-      for (const dependency of targets(path, text, sides[side].entries, sides[side].manifests))
+      for (const dependency of targets(path, text, sides[side]))
         if (!selected.has(dependency)) imports.add(dependency);
     }
   }
   function units(paths: Set<string>) {
     return [...paths]
       .sort()
-      .map((path) => {
-        const base = sides.base.entries.get(path) ?? null;
-        const candidate = changes.has(path) ? (sides.candidate.entries.get(path) ?? null) : base;
-        return { path, base, candidate };
-      })
+      .map((path) => ({
+        path,
+        base: base.entries.get(path) ?? null,
+        candidate: proposed.entries.get(path) ?? null,
+      }))
       .filter((unit) => unit.base !== null || unit.candidate !== null);
   }
   return { judged: units(selected), imports: units(imports) };
