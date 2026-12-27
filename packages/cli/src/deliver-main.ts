@@ -3,6 +3,7 @@ import { lstatSync } from 'node:fs';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
+import { readVitestSuites } from '@temrax/runner-vitest';
 import { bindLaunchers, launcherIdentity, projectLockfile, projectTools } from '@temrax/stack-node';
 import { isBranchName, readPersonalTarget } from '@temrax/vcs-github';
 import {
@@ -79,8 +80,16 @@ async function installed({ repo, head }: Project) {
   if (lock.outcome !== 'read' || !lock.lockfile.npmPaths || lock.lockfile.importers.size !== 1)
     return false;
   const tool = launcherIdentity(lock.lockfile, '.', projectTools.vitest);
+  if (
+    tool.outcome !== 'found' ||
+    bindLaunchers(repo.repository, [tool.tool])[0]?.outcome !== 'bound'
+  )
+    return false;
+  const reading = readVitestSuites(repo.repository);
   return (
-    tool.outcome === 'found' && bindLaunchers(repo.repository, [tool.tool])[0]?.outcome === 'bound'
+    reading.outcome === 'suites' &&
+    reading.suites.length === 1 &&
+    reading.suites[0]!.folder === undefined
   );
 }
 

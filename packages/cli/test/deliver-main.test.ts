@@ -30,6 +30,7 @@ async function example(
   t: TestContext,
   change: Record<string, string> = { 'docs/guide.md': 'updated\n' },
   queue = false,
+  testPath = 'src/view.test.mjs',
 ) {
   const fixture = await setup(t, 'pass', queue, {
     configText: JSON.stringify({
@@ -43,7 +44,7 @@ async function example(
       'ui/screen.ts': 'export const screen = 2;\n',
       'package.json': JSON.stringify(manifest),
       'package-lock.json': lock({ '': manifest, ...packages }),
-      'src/view.test.mjs': combined,
+      [testPath]: combined,
       'docs/guide.md': 'original\n',
       'docs/AGENTS.md': 'project rules\n',
     },
@@ -149,6 +150,20 @@ test('a moved npm lock gives manual steps and leaves the branch alone', async (t
   );
   assert.equal(current(), world.head);
   assert.deepEqual(pushes, []);
+});
+
+test('a bound Vitest without a test candidate must not change the checkout', async (t) => {
+  const { world, run, current, pushes, service } = await example(
+    t,
+    undefined,
+    false,
+    'src/view.mjs',
+  );
+  await assert.rejects(run(), { code: 'base_changed' });
+  assert.equal(current(), world.head);
+  assert.equal(git(world.work, ['status', '--porcelain']), '');
+  assert.deepEqual(pushes, []);
+  assert.deepEqual(service.advances(), []);
 });
 
 test('a queue keeps the original PR head', async (t) => {

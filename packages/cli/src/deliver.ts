@@ -768,7 +768,7 @@ async function decide(
       moved,
     );
     if (impact !== null) {
-      if (!supportsRefresh(target, pull, configuration))
+      if (impact.reason !== 'test_impact' || !supportsRefresh(target, pull, configuration))
         throw new CliRefusal('base_changed', staleBaseHint(pull.main));
       return ownCheckout(host, repo.repository, async (places) => {
         const refresh = await mergeMain(
