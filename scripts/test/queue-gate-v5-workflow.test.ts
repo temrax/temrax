@@ -1230,6 +1230,7 @@ function runWorld(options: WorldOptions = {}) {
     RUNNER_TEMP: TEMP,
     PATH: '/usr/bin',
     HOME: '/home/runner',
+    QUEUE_GATE_PLAN_RESULT: 'success',
     QUEUE_RUNNER: 'ubuntu-latest',
     // What a runner holds beside: none of it may reach a process the wrapper starts.
     ACTIONS_RUNTIME_TOKEN: RUNTIME_VALUE,

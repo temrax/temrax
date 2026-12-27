@@ -166,6 +166,7 @@ test('P and G read with the token, V gets no token, secret, cache or environment
   assert.equal(launch('gate').run, 'node scripts/queue-gate/v5/main.ts');
   assert.deepEqual(launch('gate').env, {
     GITHUB_TOKEN: '${{ github.token }}',
+    QUEUE_GATE_PLAN_RESULT: '${{ needs.plan.result }}',
     QUEUE_GATE_COUNT: '${{ needs.plan.outputs.count }}',
     QUEUE_GATE_RESULT: '${{ needs.verify.result }}',
     QUEUE_GATE_PARTS: '${{ toJSON(needs.verify.outputs) }}',
@@ -485,6 +486,7 @@ function runWorld(options: Options = {}) {
     QUEUE_GATE_INDEX: '1',
     QUEUE_GATE_COUNT: '1',
     QUEUE_GATE_FILES: FILES,
+    QUEUE_GATE_PLAN_RESULT: 'success',
     QUEUE_GATE_PLAN_DIGEST: options.digest ?? DIGEST,
     QUEUE_RUNNER: GITHUB_RUNNER,
   };
@@ -578,6 +580,7 @@ test('G on a pull request checks the pin without starting the tool or writing qu
   for (const ancestor of [true, false]) {
     const world = runWorld({ ancestor });
     world.environment.GITHUB_EVENT_NAME = 'pull_request';
+    world.environment.QUEUE_GATE_PLAN_RESULT = 'skipped';
     const result = await execute(
       {
         ...world.sources,
@@ -1025,4 +1028,50 @@ test('P and G avoid a broken tool for a pin-only repair and still reject a bad w
   assert.equal(mixed.outcome?.repair, false);
   assert.equal(mixed.exitCode, 1);
   assert.deepEqual(mixed.outcome?.gateReasons, ['queue_run_blocked']);
+});
+
+test('a failed P blocks G even on a single-user pin-only repair, and drops any plan digest', async () => {
+  const paths = ['temrax.pin.json'];
+  // P refuses an invalid runner even on a pin-only repair, leaving no outputs.
+  const badPlan = runWorld({ paths, absent: true, broken: true });
+  badPlan.environment.QUEUE_RUNNER = 'self-hosted';
+  const planned = await run(badPlan, 'plan');
+  assert.equal(planned.exitCode, 1);
+  assert.deepEqual(badPlan.runs, []);
+  assert.deepEqual(badPlan.outputs, []);
+
+  // G receives P's non-success result and blocks instead of taking the repair shortcut.
+  for (const planResult of ['failure', 'cancelled', 'skipped', '', undefined]) {
+    const blockedRepair = runWorld({ paths, absent: true, broken: true });
+    if (planResult === undefined) delete blockedRepair.environment.QUEUE_GATE_PLAN_RESULT;
+    else blockedRepair.environment.QUEUE_GATE_PLAN_RESULT = planResult;
+    const result = await run(blockedRepair, 'gate');
+    assert.equal(result.exitCode, 1, String(planResult));
+    assert.equal(result.outcome?.repair, false, String(planResult));
+    assert.equal(result.outcome?.decision, 'would-block', String(planResult));
+    assert.equal(result.outcome?.red, true, String(planResult));
+    assert.ok(result.outcome?.gateReasons.includes('plan_failed'), String(planResult));
+    assert.deepEqual(blockedRepair.runs, [], String(planResult));
+  }
+
+  // On a non-repair group with a failed P, G also drops any plan digest and blocks.
+  const failedPlanGate = runWorld({ digest: '9'.repeat(64) });
+  failedPlanGate.environment.QUEUE_GATE_PLAN_RESULT = 'failure';
+  const gated = await run(failedPlanGate, 'gate');
+  assert.equal(gated.exitCode, 1);
+  assert.ok(gated.outcome?.gateReasons.includes('plan_failed'));
+  const [gateCall] = failedPlanGate.toolRuns('gate queue-run');
+  assert.ok(gateCall);
+  assert.ok(!gateCall.args.includes('--plan-digest'));
+  assert.ok(!gateCall.args.includes('--part-digest'));
+
+  // Matching valid twin: P succeeds with an allowed runner and G completes the pin-only repair.
+  const validRepair = runWorld({ paths, absent: true, broken: true });
+  validRepair.environment.QUEUE_RUNNER = 'ubicloud-standard-8';
+  assert.equal((await run(validRepair, 'plan')).exitCode, 0);
+  assert.deepEqual(validRepair.outputs.at(-1), [RUNNER_OUTPUT, 'ubicloud-standard-8']);
+  const repaired = await run(validRepair, 'gate');
+  assert.equal(repaired.exitCode, 0, repaired.lines.join('\n'));
+  assert.equal(repaired.outcome?.repair, true);
+  assert.deepEqual(validRepair.runs, []);
 });

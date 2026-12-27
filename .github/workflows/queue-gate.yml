@@ -284,6 +284,7 @@
           "shell": "bash",
           "env": {
             "GITHUB_TOKEN": "${{ github.token }}",
+            "QUEUE_GATE_PLAN_RESULT": "${{ needs.plan.result }}",
             "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
             "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
             "QUEUE_GATE_RESULT": "${{ needs.verify.result }}",
