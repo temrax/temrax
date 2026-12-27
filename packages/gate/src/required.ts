@@ -1,10 +1,12 @@
 // The required set (REQ-GATE-016): derived only from the contract head, the base configuration and
 // the diff. Received verdicts, results and acceptances never reach this function, so they can
 // neither add to the set nor remove from it. `docs/design/gate.md` is the note.
+import { isDeepStrictEqual } from 'node:util';
 import { fromVersion8, reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
-import type { ContractHead, PathScope } from '@temrax/schema/verify';
-import { enforcingCovers } from '@temrax/verify';
+import type { ContractHead } from '@temrax/schema/verify';
+import { coveredPaths, enforcingCovers } from '@temrax/verify';
+export { coveredPaths };
 import type { RequiredAssignment, RequiredSet } from './types.ts';
 
 export interface RequiredInput {
@@ -19,12 +21,27 @@ export interface RequiredInput {
 const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const sortedUnique = (values: readonly string[]) => [...new Set(values)].sort(byString);
 
-/** The paths of `changed` that `scope` covers, in the order of `changed`. */
-export function coveredPaths(scope: PathScope, changed: readonly string[]): string[] {
-  if (scope === 'repository') return [...changed];
-  return changed.filter((path) => scope.some((prefix) => enforcingCovers(prefix, path)));
+/** An import can protect a different role from the one judging its caller. */
+export function protectedImport(config: EffectiveConfig, path: string): boolean {
+  return reviewSettings(config).required.some(
+    ({ paths }) =>
+      paths === 'repository' ||
+      paths.some(
+        (prefix) =>
+          enforcingCovers(prefix, path) ||
+          // A withheld folder represents all of its children with one tree ID.
+          (path.endsWith('/') && enforcingCovers(path, prefix)),
+      ),
+  );
 }
 
+export function sameRequiredPaths(before: EffectiveConfig, now: EffectiveConfig): boolean {
+  const qa = (config: EffectiveConfig) => (fromVersion8(config) ? (config.qa?.required ?? []) : []);
+  return (
+    isDeepStrictEqual(reviewSettings(before).required, reviewSettings(now).required) &&
+    isDeepStrictEqual(qa(before), qa(now))
+  );
+}
 /**
  * The assignments and acceptances a delivery needs. Pass `contract` only when the contract store
  * authorizes it; a version-1 head declares no surfaces and is ignored here.

@@ -232,7 +232,7 @@ const unresolvedMain = (Refusal = CliRefusal) =>
 // The router job record's file names: beside a result (`route`, `review run`, `doctor`), or the
 // name the pinned review starter gives it.
 const JOB_RECORD_FILES: ReadonlySet<string> = new Set(['job-record.json', 'probe-record.json']);
-const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
+export const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
   readonly reportVersion: '2' | '3' | '4';
@@ -375,7 +375,7 @@ async function observeBase(host: Host, options: ParsedOptions, current?: () => s
       if (hasOriginMain) {
         chosenMain = DEFAULT_MAIN;
         if (recorded !== null && recorded !== DEFAULT_MAIN) {
-          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default.`;
+          mainNote = `Using ${DEFAULT_MAIN} instead of origin/HEAD (${recorded}). Pass --main ${recorded} if another branch is the default, or run "${temraxCommand('deliver')}" once so Temrax remembers GitHub's default branch.`;
         }
       } else {
         chosenMain = recorded ?? DEFAULT_MAIN;
@@ -691,7 +691,7 @@ function isOwn(folder: string, project: ProjectIdentity): boolean {
 // Every entry below a folder: a regular file whose name passes the test is `file`; a link (never
 // followed: it may lead to or name a source file) and a folder that cannot be listed are
 // `refused`, so the caller counts them instead of reading nothing in silence.
-function* entriesBelow(
+export function* entriesBelow(
   folder: string,
   test: (name: string) => boolean,
 ): Generator<{ readonly path: string; readonly kind: 'file' | 'refused' }> {
@@ -722,7 +722,7 @@ const claudeSession = (folder: string, path: string) =>
   );
 
 /** The files of the marked sessions in a project folder that belongs to other work. */
-function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
+export function* markedEntries(folder: string, marked: (session: string | null) => boolean) {
   let names: string[] = [];
   try {
     names = readdirSync(folder);
@@ -939,8 +939,8 @@ function* parsedLines(record: TelemetryFile): Generator<unknown> {
 
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
-function rolloutStart(record: TelemetryFile) {
-  const none = { folder: null, parent: null, at: -Infinity };
+export function rolloutStart(record: TelemetryFile) {
+  const none = { folder: null, parent: null, isRead: false, at: -Infinity };
   const [first] = parsedLines(record);
   if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return none;
@@ -953,6 +953,7 @@ function rolloutStart(record: TelemetryFile) {
     folder: typeof cwd === 'string' && cwd.length > 0 ? cwd : null,
     // The thread that started this one as its helper.
     parent: typeof parent === 'string' ? fileSession('codex', `${parent}.jsonl`) : null,
+    isRead: true,
     at: (typeof first.timestamp === 'string' && Date.parse(first.timestamp)) || -Infinity,
   };
 }
@@ -998,7 +999,7 @@ function transcriptFolder(record: TelemetryFile): string | null {
 }
 
 /** The folders of the marked Antigravity conversations. The others are only listed by name. */
-function markedConversations(host: ClientHost, marked: ReadonlySet<string>): string[] {
+export function markedConversations(host: ClientHost, marked: ReadonlySet<string>): string[] {
   if (marked.size === 0) return [];
   return ['antigravity', 'antigravity-cli'].flatMap((client) => {
     const brain = join(host.home, '.gemini', client, 'brain');

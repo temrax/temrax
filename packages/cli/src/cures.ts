@@ -1,6 +1,9 @@
 // What a user does next when Temrax stops: one sentence for each stop a new project meets first.
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
+import type { EffectiveConfig } from '@temrax/core/config';
+import type { HandOver } from '@temrax/core/vcs';
+import { deriveRequired } from '@temrax/gate';
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
@@ -69,6 +72,61 @@ const isMissingPhpDependencies = (problem: string) =>
   /^Could not open input file: [^"\s]+[/\\](?:phpunit|pest|simple-phpunit)$/iu.test(problem) ||
   /^Unable to find the `simple-phpunit` script in `[^`\r\n]+`\.\r?$/mu.test(problem);
 
+interface Verified {
+  readonly repository: string;
+  readonly id: number;
+  readonly target: string;
+  readonly base: string;
+  readonly head: string;
+  /** The command that merges, or `null` when the rules allow none that Temrax knows. */
+  readonly merge: string | null;
+  /** What the branch asks before a change lands. Empty when it is the form of the commits. */
+  readonly asks: HandOver['asks'];
+  readonly shape: HandOver['shape'];
+  /** The project, when the command that collects does not name it. */
+  readonly folder: string | null;
+}
+
+const DEMANDS: Readonly<Record<string, string>> = {
+  pull_request: 'a pull request',
+  approval: 'enough approvals by others than its author',
+  owner_approval: 'an approval by a code owner where a changed file has one',
+  signatures: 'a signature that GitHub can verify on every commit',
+  linear_history: 'no merge commit',
+  conversations: 'resolved conversations',
+  deployment: 'a deployment',
+  pushers: 'an account that may push there',
+  locked: 'a branch that is not locked',
+  hidden: 'what only an administrator of the repository can read',
+  unlisted: 'more rules than GitHub listed',
+};
+
+/** What the branch asks, in words. A rule that Temrax does not know keeps the name that GitHub gives it. */
+function demanded(asks: HandOver['asks']): string {
+  return asks
+    .map(({ name, checks = [] }) =>
+      name === 'checks'
+        ? checks.length === 0
+          ? 'passed checks'
+          : `the passed check${checks.length === 1 ? '' : 's'} ${someOf(checks)}`
+        : Object.hasOwn(DEMANDS, name)
+          ? DEMANDS[name]!
+          : `"${name.replaceAll('_', ' ')}"`,
+    )
+    .join(', ');
+}
+
+/** Why GitHub has to land this change: the rules of the branch, or the form of its commits. */
+function whyGithub({ target, asks, shape }: Verified): string {
+  if (asks.length > 0)
+    return `Temrax leaves a landing under the rules of ${target} to GitHub: it has tested and judged the change and changed nothing. They ask at least for: ${demanded(asks)}.`;
+  // Behind a moved base the merge commit is the one that GitHub would write.
+  const has = shape.hasMerge
+    ? 'a merge commit would have to land'
+    : `this branch has ${shape.commits} ${shape.commits === 1 ? 'commit' : 'commits'}`;
+  return `This repository does not take the commits of a branch as they are, and ${has}. So GitHub has to land this change in the form that the settings allow, and Temrax has tested and judged it and changed nothing.`;
+}
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.',
@@ -120,11 +178,37 @@ export const cures = {
   },
   unread: (paths: readonly string[]) =>
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
-  get queueRequired(): string {
-    return `The main branch is protected on GitHub and has no merge queue. Temrax moves main itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`;
+  queueRequired:
+    'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
+  verified: (change: Verified) => {
+    const { repository, id, target, base, head, merge, folder } = change;
+    const deliver = temraxCommand('deliver');
+    return `Nothing has landed yet. ${whyGithub(change)} ${
+      merge === null
+        ? 'They leave no way to merge that Temrax can name: the pull request on GitHub shows what stands against it.'
+        : `First check that ${target} still points to ${base}. If it moved, run ${deliver} again instead. Run the command "merge" under "next" once. It checks the pull request head only. GitHub may create a different commit. Then read whether the pull request is merged, and say so. When GitHub refuses, the command often does not say why: name what is still missing${change.asks.length > 0 ? ' of what the rules ask' : ''}, as the page of the pull request shows it (gh pr view ${id} --repo ${repository} --web), and stop. Never repeat the command, add an option or go around a rule. After the merge run "collect" once. A failure of that changes nothing.`
+    } The result holds for ${head} on ${base} alone: when the branch or ${target} has moved, or what was missing is there, run ${deliver} again.${folder === null ? '' : ` Run "collect" in the project folder: ${folder}`}`;
   },
-  queueRequiredFor: (branch: string) =>
-    `The ${branch} branch is protected on GitHub and has no merge queue. Temrax moves ${branch} itself and cannot do that here. Verify the change with ${temraxCommand('verify run')} and merge the pull request on GitHub yourself, or set up a merge queue where GitHub offers one.`,
+  /** `address` is the new one in the form that the clone has today, or `null` when it has another form. */
+  renamed: (repository: string, address: string | null) =>
+    `This repository is called ${repository} on GitHub now, and "origin" still has its old name. ${
+      address === null
+        ? 'Put the new name into the address: "git remote get-url origin" shows it and "git remote set-url origin" with the new address changes it.'
+        : `Run: git remote set-url origin "${address}"`
+    } Then start again.`,
+  aheadOfGithub:
+    'GitHub shows another commit for this pull request than this checkout has. Push your commit. Right after a push wait a few seconds and start again.',
+  behindGithub:
+    'GitHub shows another commit for this pull request than this checkout has. This branch does not have it, so it came from somewhere else, for example "Update branch", an edit in the browser or a bot. Run "git pull" and start again.',
+  bothMoved:
+    'GitHub shows another commit for this pull request than this checkout has, and each side has commits that the other one lacks. Right after a push wait a few seconds and start again. Otherwise bring both together: "git pull" takes in what GitHub has, and a branch that you have rewritten has to be pushed again.',
+  /** `variable` holds the token that GitHub CLI takes, or is `undefined` when it uses its own sign-in. */
+  noSuchRepository: (repository: string, variable: string | undefined) =>
+    variable === undefined
+      ? `GitHub shows no repository ${repository} to the account that GitHub CLI uses. "gh auth status" names the account, and "gh auth switch" takes another one.`
+      : `GitHub shows no repository ${repository} to the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell, or use a token that can read the repository, and start again.`,
+  tokenRefused: (variable: string) =>
+    `GitHub does not accept the token in the variable ${variable} of this shell, and GitHub CLI takes it in place of your sign-in. Take the variable out of this shell and start again.`,
   // Temrax reads none of the user's own configuration, so a setting there does no harm.
   gitSettings: (keys: readonly string[]) =>
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
@@ -137,6 +221,20 @@ export const cures = {
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
   redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message in the files under "reports" if available. ${AGAIN}`,
+  otherHost: (host: string) =>
+    `Temrax works with repositories on github.com. This one is on ${host}.`,
+  planHolds:
+    'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
+  planMissing: (role: string) =>
+    `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
+  planAndReviewMissing: (role: string) =>
+    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa, then temrax review run, then temrax deliver again. What is current costs nothing.`,
+  planBlocked: (role: string) =>
+    `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then temrax deliver again.`,
+  reviewMissing: (role: string) =>
+    `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
+  changesRequested: (role: string) =>
+    `The review of the role "${role}" asks for changes. Correct the findings, commit, push and run temrax review run, then temrax deliver again.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:
@@ -218,6 +316,71 @@ function missingCommandTool(commands: readonly CommandAnswer[]): boolean {
       exit === 127 ||
       (exit !== 0 && problems.some((problem) => MISSING_COMMAND_TOOL.test(problem))),
   );
+}
+
+/** Path-matched QA planner and reviewer roles for a delivery's changed files. */
+export function deliveryDuties(
+  config: EffectiveConfig,
+  changed: readonly string[],
+): { readonly planners: readonly string[]; readonly reviewers: readonly string[] } {
+  const { assignments } = deriveRequired({ contract: null, changed, config });
+  return {
+    planners: assignments.filter((entry) => entry.qa !== undefined).map(({ role }) => role),
+    reviewers: assignments.filter((entry) => entry.qa !== 'only').map(({ role }) => role),
+  };
+}
+
+/**
+ * The line to type when the gate waits for a review or a QA plan, or `null`. The QA plan comes first,
+ * because the reviewer reads it. Then come changes that a review asks for, which end its round for
+ * every role. An outdated one of these waits for a new review instead: the work goes on already. The
+ * decision does not say which roles plan and which review, so `duties` names them.
+ */
+export function gateCure(
+  decision: {
+    readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
+    readonly required: {
+      readonly assignments: readonly {
+        readonly role: string;
+        readonly paths?: boolean;
+        readonly tags?: readonly string[];
+        readonly qa?: 'only' | 'also';
+      }[];
+    };
+  },
+  duties: { readonly planners: readonly string[]; readonly reviewers: readonly string[] },
+): string | null {
+  const { reasons, required } = decision;
+  const has = (role: string, ...codes: string[]) =>
+    reasons.some((reason) => reason.role === role && codes.includes(reason.code));
+  const isOpen = (role: string) => has(role, 'assignment_missing', 'record_stale');
+  const open = required.assignments.filter(({ role }) => isOpen(role));
+  const isPlanner = (entry: { readonly role: string; readonly qa?: 'only' | 'also' }) =>
+    entry.qa !== undefined || duties.planners.includes(entry.role);
+  const isReviewer = (entry: {
+    readonly role: string;
+    readonly tags?: readonly string[];
+    readonly qa?: 'only' | 'also';
+  }) =>
+    entry.qa === 'only'
+      ? false
+      : entry.qa === 'also' ||
+        (entry.tags?.length ?? 0) > 0 ||
+        duties.reviewers.includes(entry.role);
+  const plan = open.find(isPlanner);
+  // Respect per-assignment `qa` (`only` vs `also`) or path-matched `duties` so unchanged paths are not advised.
+  if (plan)
+    return isReviewer(plan) ? cures.planAndReviewMissing(plan.role) : cures.planMissing(plan.role);
+  const halted = required.assignments.find(
+    (entry) => isPlanner(entry) && has(entry.role, 'result_blocked', 'result_owner_needed'),
+  );
+  if (halted) return cures.planBlocked(halted.role);
+  const red = required.assignments.find(
+    ({ role }) => has(role, 'changes_requested') && !isOpen(role),
+  );
+  if (red) return cures.changesRequested(red.role);
+  const review = open[0];
+  return review === undefined ? null : cures.reviewMissing(review.role);
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */

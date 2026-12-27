@@ -87,7 +87,13 @@ interface StoredAttempt {
   readonly decisions: ImageDecision[];
 }
 
+interface StoredReceipt {
+  readonly head: string | null;
+  readonly attempts: StoredAttempt[];
+}
+
 const UUID = /^[a-f0-9-]{36}$/u;
+const COMMIT_ID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const COMMIT_JSON = /^([a-f0-9]{40}|[a-f0-9]{64})\.json$/u;
 const ANSWER_FILE = /^([a-f0-9]{64})\.answer$/u;
 
@@ -99,8 +105,8 @@ function readSaved(file: string, expectedHead?: string, green?: string): Saved |
       !value ||
       (expectedHead && value.head !== expectedHead) ||
       (green && green !== value.green) ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value.base) ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value.head) ||
+      !COMMIT_ID.test(value.base) ||
+      !COMMIT_ID.test(value.head) ||
       !Array.isArray(value.requests) ||
       !Array.isArray(value.pictures) ||
       hash !== sha256(JSON.stringify(value))
@@ -112,22 +118,30 @@ function readSaved(file: string, expectedHead?: string, green?: string): Saved |
   }
 }
 
-function readAttempts(file: string): StoredAttempt[] {
+function readReceipt(file: string): StoredReceipt {
   try {
     const parsed = JSON.parse(read(file)) as Record<string, unknown>;
+    const head =
+      typeof parsed.head === 'string' && COMMIT_ID.test(parsed.head) ? parsed.head : null;
     if (Array.isArray(parsed.attempts))
-      return parsed.attempts.filter(
-        (entry): entry is StoredAttempt =>
-          Boolean(entry) &&
-          typeof entry === 'object' &&
-          typeof (entry as StoredAttempt).job === 'string' &&
-          Array.isArray((entry as StoredAttempt).decisions),
-      );
+      return {
+        head,
+        attempts: parsed.attempts.filter(
+          (entry): entry is StoredAttempt =>
+            Boolean(entry) &&
+            typeof entry === 'object' &&
+            typeof (entry as StoredAttempt).job === 'string' &&
+            Array.isArray((entry as StoredAttempt).decisions),
+        ),
+      };
     if (typeof parsed.job === 'string' && Array.isArray(parsed.decisions))
-      return [{ job: parsed.job, decisions: parsed.decisions as ImageDecision[] }];
-    return [];
+      return {
+        head,
+        attempts: [{ job: parsed.job, decisions: parsed.decisions as ImageDecision[] }],
+      };
+    return { head, attempts: [] };
   } catch {
-    return [];
+    return { head: null, attempts: [] };
   }
 }
 
@@ -185,15 +199,15 @@ export function imageStore(state: string, repository: string, head: string) {
     // Blocked or malformed jobs carry no decisions and do not consume the allowed retry.
     if (!decisions || !UUID.test(job)) return;
     const path = receipt(batch);
-    const previous = readAttempts(path).filter((entry) => entry.job !== job);
-    write(path, { attempts: [...previous, { job, decisions }] });
+    const previous = readReceipt(path).attempts.filter((entry) => entry.job !== job);
+    write(path, { head: batch.head, attempts: [...previous, { job, decisions }] });
   }
   function answer(
     batch: Saved,
     input: ReturnType<typeof batchInput>,
     keeper: Keeper,
   ): BatchJudgement | null {
-    const stored = readAttempts(receipt(batch));
+    const stored = readReceipt(receipt(batch)).attempts;
     if (!stored.length) return null;
     const seen = new Set<string>();
     const attempts: VerifiedAttempt[] = [];
@@ -235,6 +249,15 @@ export function imageStore(state: string, repository: string, head: string) {
     } catch {
       return;
     }
+    const known = new Map<string, boolean>();
+    const exists = async (commit: string) => {
+      if (commit === head) return true;
+      const cached = known.get(commit);
+      if (cached !== undefined) return cached;
+      const present = await commitExists(commit).catch(() => true);
+      known.set(commit, present);
+      return present;
+    };
     const activeDigests = new Set<string>();
     for (const name of entries) {
       const match = COMMIT_JSON.exec(name);
@@ -246,7 +269,7 @@ export function imageStore(state: string, repository: string, head: string) {
         if (saved) activeDigests.add(batchDigest(saved));
         continue;
       }
-      if (!saved || !(await commitExists(commit).catch(() => true))) {
+      if (!saved || !(await exists(commit))) {
         try {
           unlinkSync(path);
         } catch {
@@ -258,9 +281,14 @@ export function imageStore(state: string, repository: string, head: string) {
     }
     for (const name of entries) {
       const match = ANSWER_FILE.exec(name);
-      if (!match || activeDigests.has(match[1]!)) continue;
+      if (!match) continue;
+      const digest = match[1]!;
+      const path = join(folder, name);
+      if (activeDigests.has(digest)) continue;
+      const { head: receiptHead } = readReceipt(path);
+      if (receiptHead !== null && (await exists(receiptHead))) continue;
       try {
-        unlinkSync(join(folder, name));
+        unlinkSync(path);
       } catch {
         /* Best-effort cleanup of orphaned receipts. */
       }

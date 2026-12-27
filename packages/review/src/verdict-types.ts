@@ -121,6 +121,8 @@ export type Validity =
   | { readonly status: 'effective' }
   | {
       readonly status: 'stale';
+      /** Changing the required set needs the full scope even when the delta is readable. */
+      readonly requiredPathsChanged?: true;
       /** In the order head, view, base. */
       readonly reasons: readonly StaleCause[];
       /** The role that reviews again, and the sorted union of the reasons' paths. */

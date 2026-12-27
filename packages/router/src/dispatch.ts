@@ -3,7 +3,7 @@ import { attemptCost, bundledCatalog, modelProvider, priceEntry } from '@temrax/
 import type { AttemptCost, PriceCatalog, Usage } from '@temrax/pricing';
 import type { EffectiveConfig } from '@temrax/schema/config';
 import { billingRoute, decide, firstBilling } from './billing.ts';
-import { credentialName } from './credentials.ts';
+import { assertCredentialOwnership, credentialName } from './credentials.ts';
 import type { CredentialSource } from './credentials.ts';
 import { coversSubscription } from './host.ts';
 import type { PersonalHostAllowance } from './host.ts';
@@ -108,7 +108,8 @@ export interface CliRelease {
 export interface DispatchContext {
   readonly registry: ProviderRegistry;
   readonly credentials: CredentialSource;
-  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'>;
+  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'> &
+    Partial<Pick<EffectiveConfig, 'models'>>;
   readonly cli?: CliRelease;
   readonly catalog?: PriceCatalog;
   readonly clock?: () => number;
@@ -368,6 +369,7 @@ export async function dispatch(
   if (route === 'api-first') {
     for (const profile of profiles) {
       const name = credentialName(context.config, profile);
+      if (name !== null) assertCredentialOwnership(context.config, profile, name);
       const value = name === null ? undefined : context.credentials.read(name);
       if (typeof value !== 'string' || value.trim() === '')
         throw new RouterRefusal(

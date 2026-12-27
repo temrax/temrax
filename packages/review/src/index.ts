@@ -1,3 +1,4 @@
+export { isLinkEntry } from '@temrax/router';
 export {
   contentKey,
   compareContent,

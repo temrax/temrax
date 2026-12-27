@@ -34,6 +34,8 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     ship,
     /inspect the generated files\. Commit and push only those files to the unprotected default branch\. Otherwise use normal review\. Never change protections\./u,
   );
+  // An edit of its text would end the QA plan of the pull request.
+  assert.match(ship, /List minors in a pull request comment\./u);
   assert.doesNotMatch(
     ship,
     /with permission|review status|Read `review\.required`|For each required review/iu,
@@ -44,10 +46,21 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery reports `assignment_missing` for a review role, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
+    /`temrax deliver`.*Delivery checks required reviews\. Only if delivery asks for a review, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
   );
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
+  assert.ok(ship.includes('Watch the merge and later checks.'));
+  // An answer that hands the landing over is no landing, and nobody forces one.
+  assert.match(
+    ship,
+    /`verified` landed nothing\. If offered, run `next\.merge` once\. Report GitHub's answer\. Never force it\./u,
+  );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
+  assert.ok(
+    ship.includes(
+      "Take each agent's model and effort from `agents` in `temrax.config.json`, if set.",
+    ),
+  );
   assert.ok(ship.includes('Teams follow the configured approval and queue rules.'));
   assert.equal(
     section('Owner decisions').trim(),
@@ -102,7 +115,7 @@ test('a delivery gets its worktree beside the project folder, by a command that 
   // The three files of a review are no part of the change either.
   assert.ok(
     ship.includes(
-      'use `temrax review run` with a fresh read-only reviewer from another family than the authors, its files outside the checkout.',
+      'Only if delivery asks for a review, use `temrax review run`, with `--author <family>` if it asks who wrote, its files outside the checkout.',
     ),
   );
   for (const name of ['spec', 'define'])

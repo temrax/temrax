@@ -4,7 +4,13 @@ import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
-import { landingAnswer, ok, platform, pullAnswer } from '../../../vcs-github/test/support/world.ts';
+import {
+  defaultBranchAnswer,
+  landingAnswer,
+  ok,
+  platform,
+  pullAnswer,
+} from '../../../vcs-github/test/support/world.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
 import { gateWorld, git, NAME, PULL } from './gate-world.ts';
 import { reviewOnly } from './review.ts';
@@ -17,6 +23,46 @@ export const answer = 'finished\nPLAN-MARK\nCheck the negative example.';
 export const major =
   'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.';
 export const deviation = 'A test that deviates from the QA plan is a finding.';
+
+export function withProtectedImport(t: TestContext, concept = false) {
+  return setup(
+    t,
+    concept,
+    2,
+    ['src/'],
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    ['src/direct.ts'],
+  );
+}
+
+export function withDirectCaller(t: TestContext, scope: 'reviewed' | 'qa-only', concept = false) {
+  const reviewPaths = scope === 'reviewed' ? ['src/new.ts'] : [];
+  return setup(
+    t,
+    concept,
+    2,
+    ['src/'],
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    reviewPaths,
+    true,
+  );
+}
 
 export async function setup(
   t: TestContext,
@@ -33,6 +79,9 @@ export async function setup(
   amount?: number,
   /** Secret patterns of the project's own, as its configuration names them. */
   secretPatterns?: readonly string[],
+  defaultBranch = 'main',
+  reviewPaths: readonly string[] = inventory ? ['src/'] : [],
+  productOnly = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -63,7 +112,7 @@ export async function setup(
     review: {
       ...template.review,
       rounds,
-      required: inventory ? [{ role: 'code-review', paths: ['src/'] }] : [],
+      required: reviewPaths.length ? [{ role: 'code-review', paths: reviewPaths }] : [],
     },
     mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
     evidence: { verify: { effectLevel: 'required' } },
@@ -82,17 +131,18 @@ export async function setup(
       ...(inventory ? { 'src/mode.ts': 'same', 'src/removed.ts': 'gone' } : {}),
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
-    delivery: reviewer
-      ? { 'src/new.ts': 'CAND-2' }
-      : {
-          'src/a.ts': 'CAND-1',
-          'src/new.ts': 'CAND-2',
-          '.temrax/test-concept.md': 'CAND-3',
-          'temrax.config.json': JSON.stringify({
-            ...config,
-            qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
-          }),
-        },
+    delivery:
+      reviewer || productOnly
+        ? { 'src/new.ts': 'CAND-2' }
+        : {
+            'src/a.ts': 'CAND-1',
+            'src/new.ts': 'CAND-2',
+            '.temrax/test-concept.md': 'CAND-3',
+            'temrax.config.json': JSON.stringify({
+              ...config,
+              qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
+            }),
+          },
   });
   const { work, world } = w;
   const local = (...args: string[]) => git(work, args);
@@ -107,19 +157,24 @@ export async function setup(
     draft: true,
     head: w.head,
     base: w.base,
-    ref: 'main',
+    ref: defaultBranch,
   };
   const order = { title, body: 'BODY-MARK' };
   const service = platform({
     read: () =>
       ok(
         pullAnswer(
-          { headRefOid: row.head, baseRef: { target: { oid: row.base } } },
-          { mergeQueue: null },
+          {
+            headRefOid: row.head,
+            baseRefName: row.ref,
+            baseRef: { target: { oid: row.base } },
+          },
+          { mergeQueue: null, defaultBranchRef: { name: defaultBranch } },
         ),
       ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2))),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref, NAME))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+    defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base, NAME)),
   });
   let platformCalls = 0;
   const host: typeof w.host = {

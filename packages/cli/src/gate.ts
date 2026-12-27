@@ -6,11 +6,12 @@ import { orderReader } from './qa-order.ts';
 // configuration in Git, every record from its store's reader. Merging happens only in
 // the merge step; no option of either command skips a check (REQ-GATE-007).
 // `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AdapterRefusal,
   teamMergePath,
+  type HandOver,
   type PullRequest,
   type RevisionPair,
   type Vcs,
@@ -34,7 +35,14 @@ import type {
 } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
-import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
+import {
+  addCheckout,
+  githubTarget,
+  LocalGitFailure,
+  mergeCommit,
+  PlatformUnavailable,
+  removeCheckout,
+} from '@temrax/vcs-github';
 import {
   gitGovernanceStore,
   isAncestor,
@@ -45,12 +53,27 @@ import {
   repositoryHead,
   refTips,
   resolveCommit,
+  readCommandChange,
   treeOf,
   VerifyRefusal,
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { runMergeStep, runSerializedStep, type MergeRun } from './gate-merge.ts';
+import { readRoleResults } from '@temrax/review';
+import {
+  allowsMerge,
+  runMergeStep,
+  runSerializedStep,
+  type MergeRun,
+  type MergeStep,
+} from './gate-merge.ts';
+import {
+  roleResultTipOf,
+  type ImageBinding,
+  type ImageDeliveryBlocked,
+  type ImageDeliveryDecision,
+  type ImageDeliveryPassed,
+} from './commands/image-delivery.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
@@ -58,10 +81,12 @@ import { pairViews } from './gate-views.ts';
 import { cures, untrackedCure } from './cures.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
+import { printedPath } from './printed-path.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { ownCheckout } from './checkout-owner.ts';
+import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import {
@@ -179,13 +204,14 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
 }
 
 // The pull request as the adapter holds it now.
-function readPull(host: Host, delivery: Delivery) {
+function readPull(host: Host, delivery: Delivery, main?: string) {
   return readAdapterPull(
     host,
     delivery.adapter,
     delivery.repository,
     delivery.name,
     delivery.number,
+    main,
   );
 }
 
@@ -264,15 +290,21 @@ async function gateInput(
   const environment = knownEnvironment(host);
   let journal: string;
   let tree: string;
+  let commands;
   try {
     journal = await journalFolder(checkout, configuration.settings.git.approvalRef, verifying);
     tree = await treeOf(checkout, merge);
+    // A serialized recheck plans the current merge against its current base.
+    const { stack } = configuration.settings;
+    if (initialBase !== undefined && stack.adapter === 'command')
+      commands = (await readCommandChange(checkout, pull.base, merge, stack)).commands;
   } catch (error) {
     return stopped(error, checkout);
   }
   // The stack adapter answers for the merge commit's tree: what lands when nothing is ahead.
   const adapter = installedAdapter(host, checkout, configuration, tree, {
     profile: { environment },
+    ...(commands ? { commands } : {}),
     places: verifying,
   });
   const input: GateInput = {
@@ -303,8 +335,45 @@ async function gateInput(
 
 type Decided = Extract<GateAnswer, { status: 'decided' }>;
 
-function decisionSummary(answer: Decided) {
+const BASE_MOVED_REASONS: ReadonlySet<string> = new Set([
+  'base_not_ancestor',
+  'moved_own_path',
+  'rule_path_moved',
+  'configuration_changed',
+  'test_impact',
+]);
+
+/** Recovery sentence when the branch is behind the default branch on changes that affect verification. */
+export function staleBaseHint(main?: string): string {
+  if (main !== undefined)
+    return `The branch is behind ${main} on changes that affect verification. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'The branch is behind the default branch on changes that affect verification. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
+}
+
+export function decisionSummary(answer: Decided, main?: string) {
   const { decision } = answer;
+  const qaMessage = answer.judgement.required.assignments.some(
+    (assignment) =>
+      assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
+  )
+    ? decision.reasons.some(
+        (reason) =>
+          (reason.code === 'record_stale' || reason.code === 'assignment_missing') &&
+          answer.judgement.required.assignments.some(
+            (assignment) => assignment.qa && assignment.role === reason.role,
+          ),
+      )
+      ? 'Merge the default branch first if the base moved. Run temrax qa for the current order before delivering.'
+      : 'Run temrax qa for the current order before delivering.'
+    : undefined;
+  const staleMessage =
+    qaMessage === undefined &&
+    decision.reasons.some((reason) => reason.code === 'verify_stale') &&
+    answer.recheckReason !== undefined &&
+    BASE_MOVED_REASONS.has(answer.recheckReason)
+      ? staleBaseHint(main)
+      : undefined;
+  const message = qaMessage ?? staleMessage;
   return {
     // Each record whose validity is unknown, with the step that failed and its own message.
     views: answer.unknownValidity ?? [],
@@ -314,19 +383,43 @@ function decisionSummary(answer: Decided) {
     repeated: answer.repeated,
     current: answer.current,
     reasons: decision.reasons,
-    ...(answer.judgement.required.assignments.some(
-      (assignment) =>
-        assignment.qa && decision.reasons.some((reason) => reason.role === assignment.role),
-    )
-      ? { message: 'Run temrax qa for the current order before delivering.' }
-      : {}),
+    ...(message === undefined ? {} : { message }),
     disclosures: decision.disclosures,
     required: decision.required,
   };
 }
 
+/**
+ * What is left when the rules of the branch or the settings of the repository keep the landing for GitHub: the command that merges the
+ * pull request at the checked head in a way the rules allow, and the one that collects what landed.
+ * `folder` is the project when the caller need not be in it.
+ */
+function handOver(
+  repository: string,
+  { pull, target, methods: [method], asks, shape }: HandOver,
+  folder: string | null,
+  platform: NodeJS.Platform,
+) {
+  const { id, base, head } = pull;
+  const printed = folder === null ? null : printedPath(folder, platform);
+  const merge = method
+    ? `gh pr merge ${id} --repo ${repository} --${method} --match-head-commit ${head}`
+    : null;
+  return {
+    hint: cures.verified({
+      ...{ repository, id, target, base, head, merge, asks, shape },
+      folder: printed === null ? folder : null,
+    }),
+    next: {
+      merge,
+      // As the collection in the background does: without its name the main line would be guessed.
+      collect: `temrax observe ${printed === null ? '' : `--repository ${printed} `}--fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
+    },
+  };
+}
+
 function mergeSummary(run: MergeRun) {
-  if (run.outcome === 'merged' || run.outcome === 'enqueued')
+  if (run.outcome === 'merged' || run.outcome === 'enqueued' || run.outcome === 'verified')
     return { outcome: run.merge.outcome, state: run.merge.pull.state };
   if (run.outcome === 'merge_refused') return { refused: run.reason };
   return null;
@@ -345,6 +438,26 @@ const notLanding = (out: GateOut, refused: string) =>
     judgements: 0,
   });
 
+export interface ImageGateControl {
+  binding: ImageBinding;
+  recheck(
+    pull: PullRequest,
+    config: EffectiveConfig,
+    merge: string,
+    order?: string | null,
+  ): Promise<ImageDeliveryDecision>;
+  onUpdate?(decision: ImageDeliveryPassed): void;
+}
+
+class ImageGateBlocked extends Error {
+  readonly stop: ImageDeliveryBlocked;
+
+  constructor(stop: ImageDeliveryBlocked) {
+    super(stop.reason);
+    this.stop = stop;
+  }
+}
+
 /** Judges at `merge` read in `checkout`, reports, and merges an open decision of a required gate. */
 async function judgeAndMerge(
   host: Host,
@@ -352,12 +465,14 @@ async function judgeAndMerge(
   checkout: GitRepository,
   configuration: BaseConfiguration,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string;
   },
   merge: string,
   out: GateOut,
+  main?: string,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   await checkCheckout(checkout, merge);
   return ownCheckout(host, checkout.repository, async (verifying) => {
@@ -372,14 +487,89 @@ async function judgeAndMerge(
       merge,
     );
     const refs = snapshotRefs(configuration.config);
-    const step = await runMergeStep({
-      pull: run.pull,
-      vcs: run.vcs,
-      tips: () => refTips(delivery.repository, refs),
-      judge: () => judgeGate(input),
-    });
-    return writeMerge(out, step, run.pull, tree);
+    let step: MergeRun;
+    try {
+      step = await runMergeStep({
+        pull: run.pull,
+        vcs: run.vcs,
+        tips: () => refTips(delivery.repository, refs),
+        judge: async () => {
+          if (images !== undefined) {
+            const currentTip = await roleResultTipOf(delivery.repository);
+            if (
+              run.pull.base !== images.binding.base ||
+              currentTip !== images.binding.roleResultTip
+            ) {
+              const rechecked = await images.recheck(
+                run.pull,
+                configuration.config,
+                merge,
+                run.pull.base === images.binding.base ? images.binding.order : undefined,
+              );
+              if (rechecked.blocked) throw new ImageGateBlocked(rechecked);
+              images.binding = rechecked.binding;
+              images.onUpdate?.(rechecked);
+            }
+          }
+          const answer = await judgeGate(input);
+          if (images !== undefined && answer.status === 'decided' && allowsMerge(answer)) {
+            if (run.pull.base !== images.binding.base)
+              throw new ImageGateBlocked({
+                blocked: true,
+                reason: 'image_batch_missing',
+                next: 'temrax verify run',
+              });
+            if (answer.judgement.required.assignments.some((assignment) => assignment.qa)) {
+              const unverified = answer.judgement.counted.results.filter(
+                (digest) => !images.binding.qaDigests.has(digest),
+              );
+              if (unverified.length > 0) {
+                const stored = await readRoleResults(
+                  gitGovernanceStore(delivery.repository, 'role-result'),
+                  { repository: delivery.name, pullRequest: delivery.number },
+                );
+                const byDigest =
+                  stored.status === 'read'
+                    ? new Map(stored.results.map((entry) => [entry.digest, entry.record]))
+                    : null;
+                if (
+                  !byDigest ||
+                  unverified.some((digest) => byDigest.get(digest)?.operation !== 'role')
+                )
+                  throw new ImageGateBlocked({
+                    blocked: true,
+                    reason: 'image_demand_unreadable',
+                    next: 'temrax qa',
+                  });
+              }
+            }
+          }
+          return answer;
+        },
+      });
+    } catch (error) {
+      if (error instanceof ImageGateBlocked) {
+        const { blocked: _blocked, ...stop } = error.stop;
+        host.write(
+          JSON.stringify({
+            command: 'deliver',
+            exit: EXIT.domainBlocked,
+            outcome: 'blocked',
+            ...stop,
+          }),
+        );
+        return EXIT.domainBlocked;
+      }
+      throw error;
+    }
+    return writeMerge(out, step, run.pull, tree, main);
   });
+}
+
+function staleBaseMergeMessage(main?: string): string {
+  if (main !== undefined)
+    return `GitHub's recorded pull request base is behind ${main}. Run "git fetch origin", then "git merge origin/${main}", push the branch, and run "temrax deliver" again.`;
+  return 'GitHub\'s recorded pull request base is behind the default branch. Fetch the default branch, merge it into this branch, push, and run "temrax deliver" again.';
 }
 
 function writeMerge(
@@ -387,15 +577,22 @@ function writeMerge(
   step: MergeRun,
   pull: PullRequest,
   tree: string | null,
+  main?: string,
 ): ExitCode {
+  const message =
+    step.outcome === 'merge_refused' && step.reason === 'stale_base'
+      ? staleBaseMergeMessage(main)
+      : undefined;
   return out(step.exit, {
     outcome: step.outcome,
+    ...(step.outcome === 'verified' ? { landing: step.merge } : {}),
     base: pull.base,
     head: pull.head,
     tree,
-    decision: 'answer' in step && step.answer ? decisionSummary(step.answer) : null,
+    decision: 'answer' in step && step.answer ? decisionSummary(step.answer, main) : null,
     report: 'report' in step ? (step.report ?? null) : null,
     merge: mergeSummary(step),
+    ...(message === undefined ? {} : { message }),
     ...(step.outcome === 'refused' ? { reason: step.reason } : {}),
     judgements: step.judgements,
   });
@@ -410,12 +607,14 @@ async function decideOnPlatform(
   host: Host,
   delivery: GateDelivery,
   run: {
-    readonly vcs: Pick<Vcs, 'merge' | 'report'>;
+    readonly vcs: MergeStep['vcs'];
     readonly pull: PullRequest;
     readonly green: string | null;
   },
   configuration: BaseConfiguration,
   out: GateOut,
+  main?: string,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   let merged: Awaited<ReturnType<typeof mergeCommit>>;
   try {
@@ -448,15 +647,28 @@ async function decideOnPlatform(
         });
       green = verification.green;
     }
-    return judgeAndMerge(
-      host,
-      delivery,
-      checkout,
-      configuration,
-      { ...run, green },
-      merged.commit,
-      (exit, fields) => out(exit, { ...fields, green }),
-    );
+    try {
+      return await judgeAndMerge(
+        host,
+        delivery,
+        checkout,
+        configuration,
+        { ...run, green },
+        merged.commit,
+        (exit, fields) => out(exit, { ...fields, green }),
+        main,
+        images,
+      );
+    } catch (error) {
+      if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
+        throw new CliRefusal(
+          'vcs_unavailable',
+          error.afterWrite
+            ? cures.rateLimitedAfterWrite(error.retryAfter)
+            : cures.rateLimited(error.retryAfter),
+        );
+      throw error;
+    }
   });
 }
 
@@ -470,7 +682,8 @@ async function withCheckout<T>(
   createPrivateFolder(places.state, host.platform, host.environment);
   const parent = join(places.state, 'gate', 'checkouts');
   mkdirSync(parent, { recursive: true });
-  const folder = mkdtempSync(join(parent, 'merge-'));
+  // What a command left that was ended from outside goes first; the prune below forgets it.
+  const folder = newCheckout(parent, 'merge');
   try {
     try {
       await addCheckout(delivery.repository, commit, folder);
@@ -483,6 +696,7 @@ async function withCheckout<T>(
     return await run(checkout);
   } finally {
     await removeCheckout(delivery.repository, folder);
+    forgetMaker(folder);
   }
 }
 
@@ -681,7 +895,8 @@ export async function preliminaryOutcome(
   return { answer, exit };
 }
 
-type ExpectedPull = { number: number; base: string; head: string };
+/** `main` is the default branch the delivery was bound to before it was verified. */
+type ExpectedPull = { number: number; base: string; head: string; main: string };
 
 /** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
 export function gateVerified(
@@ -691,6 +906,7 @@ export function gateVerified(
   gh: string,
   pull: ExpectedPull,
   green: string,
+  images?: ImageGateControl,
 ) {
   return decide(
     [
@@ -711,6 +927,7 @@ export function gateVerified(
     ],
     host,
     pull,
+    images,
   );
 }
 
@@ -719,6 +936,7 @@ async function decide(
   argv: readonly string[],
   host: Host,
   expected?: ExpectedPull,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
   const source = deliveryOf(host, options);
@@ -740,20 +958,30 @@ async function decide(
           git: source.repository.git,
         }
       : null;
-  const { vcs, pull, capabilities } = await readPull(host, source);
+  const { vcs, pull, capabilities } = await readPull(host, source, expected?.main);
+  const targetBranch = expected?.main ?? githubTarget(vcs) ?? 'main';
   const delivery: GateDelivery = {
     ...source,
-    qaOrder: orderReader(host, source.adapter, source.name, vcs),
+    qaOrder:
+      images !== undefined
+        ? async () => images.binding.order
+        : orderReader(host, source.adapter, source.name, vcs),
   };
   if (expected) {
-    const same = pull.state === 'ready' && pull.head === expected.head;
-    if (!same || pull.base !== expected.base)
+    if (pull.state !== 'ready' || pull.head !== expected.head)
       throw new CliRefusal(
         'pull_changed',
-        same
-          ? 'The main branch moved. Run "git fetch origin", "git merge origin/main" and "git push", then start temrax deliver again.'
-          : 'The verified pull request changed. Start delivery again.',
+        'The verified pull request changed. Start delivery again.',
       );
+    if (pull.base !== expected.base) {
+      const knownBase =
+        (await resolveCommit(delivery.repository, pull.base).catch(() => null)) === pull.base;
+      if (!knownBase)
+        throw new CliRefusal(
+          'pull_changed',
+          `The default branch ${expected.main} moved during verification. Run "git fetch origin", then "git merge origin/${expected.main}" if needed, push the branch, and run "temrax deliver" again.`,
+        );
+    }
     if ((await resolveCommit(delivery.repository, 'HEAD')) !== expected.head)
       throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
     if (!(await isWorkingTreeClean(delivery.repository, expected.head))) {
@@ -762,18 +990,29 @@ async function decide(
       throw new CliRefusal('dirty_tree', cure === null ? changed : `${changed} ${cure}`);
     }
   }
-  const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+  const out = (
+    exit: ExitCode,
+    { landing, ...fields }: Record<string, unknown> & { readonly landing?: HandOver },
+  ): ExitCode => {
     host.write(
       JSON.stringify({
         command: expected ? 'deliver' : 'gate',
         exit,
+        // Before everything else: this exit of 0 is no landing.
+        ...(landing
+          ? handOver(
+              delivery.name,
+              landing,
+              expected ? null : delivery.repository.repository,
+              host.platform,
+            )
+          : {}),
         pullRequest: delivery.number,
         base: pull.base,
         head: pull.head,
         contract: { package: delivery.contract.package, digest: delivery.digest },
         green,
         ...fields,
-        // Without a verdict of its own the platform refuses to move a protected main.
         ...((fields['merge'] as { refused?: string } | null)?.refused === 'queue_required'
           ? { hint: cures.queueRequired }
           : {}),
@@ -830,9 +1069,25 @@ async function decide(
         return stopped(error, delivery.repository);
       }
       const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
-      return decideOnPlatform(host, delivery, { vcs: direct, pull, green }, configuration, out);
+      return decideOnPlatform(
+        host,
+        delivery,
+        { vcs: direct, pull, green },
+        configuration,
+        out,
+        expected?.main,
+        images,
+      );
     }
-    return decideOnPlatform(host, delivery, { vcs, pull, green }, configuration, out);
+    return decideOnPlatform(
+      host,
+      delivery,
+      { vcs, pull, green },
+      configuration,
+      out,
+      expected?.main,
+      images,
+    );
   }
   if (green === null) throw new CliRefusal('missing_option', 'option --green is required');
   if (checkout === null) throw new CliRefusal('missing_option', 'option --checkout is required');

@@ -2,8 +2,7 @@
 
 A project that is neither a plain Node nor a plain Python project names its own test commands.
 Temrax runs them, reads the test reports they write and decides from both. This is
-[support tier](../requirements/stack.md) one: the whole suite on every change, no impact selection
-and no evidence reuse.
+[support tier](../requirements/stack.md) one. Each selected command runs its whole suite.
 
 ## Configuration
 
@@ -110,6 +109,37 @@ On Windows a program name also finds a `.cmd` or `.bat` file, and `./mvnw` finds
 starts such a script through the command interpreter. It refuses arguments the interpreter would
 change: `"`, `%`, `!`, `^`, `&`, `|`, `<` and `>`.
 
+## Which commands run
+
+By default every command runs. To limit a command, add `paths` to its entry in
+`evidence.stack.commands`. These examples show the selection fields. Keep each command's
+`format` and `reports` as well.
+
+```json
+[
+  { "name": "backend", "tool": "mvn", "args": ["verify"], "paths": ["backend/", "shared/"] },
+  { "name": "web", "tool": "npx", "args": ["vitest", "run"], "paths": ["shared/", "web/"] }
+]
+```
+
+A change in `web/` runs only `web`. A change in `shared/` or a move from `backend/` to
+`web/` runs both. **The project says what depends on what, and a dependency it forgets is
+not tested.** This is why `temrax init` leaves the choice to the project.
+
+Paths use `"repository"` or a sorted list of distinct files and folders relative to the repository
+root, even for commands with a different `cwd`. End folder names with `/`. A command without `paths`
+or with `"paths": "repository"` always runs and does not own paths for narrowing. Scope matching
+for narrowing uses exact Git path case; if even one changed path matches no declared path list,
+every command runs. The same applies to a change to `temrax.config.json` or a declared wrapper, or
+an unknown change list (an empty difference stops at planning with `no_change`). If Git cannot list
+the diff, Temrax compares both trees for the safety checks and runs all commands. An unreadable tree
+still blocks verification. Wrapper changes still require a separate delivery.
+
+Only the protected base supplies these rules. The plan stores the required steps.
+`verify plan`, `verify run` and `deliver` explain path omissions in `skippedCommands`. The gate reads the
+base and the Git diff again, checks the exact steps before accepting receipts and includes
+the omissions in its gate report (kept in local refs).
+
 ## Green, red and blocked
 
 Each command is one test step. Its result follows from the exit code and the reports, in this order:
@@ -122,7 +152,7 @@ Each command is one test step. Its result follows from the exit code and the rep
 3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
    least one passed.
 
-The change is green only when every command is green. After the first red command the others do not
+The change is green only when every selected command is green. After the first red command the others do not
 run. The rules for a second attempt, the runtime limit and the end of every started process are the
 ones of every test step. See [the verify command](verify-command.md).
 
@@ -140,6 +170,11 @@ names what the user has to know, at most 20 entries of each kind:
   what belongs to the step is named: on Windows by its job object, on Linux below the supervisor's
   helper, on macOS by the process group, which a daemon can leave.
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
+
+On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
+step summary, including when a command produces no report. The summary and the JSON field
+`skippedCommands` identify each command omitted by its paths, the rules used and the reason.
+The count of commands left unstarted after a failure excludes these omissions.
 
 When you repeat `deliver`, each test command may have written ignored files such as
 `target/` or `build/`. Temrax checks the whole passing run. Each command must have started
@@ -258,7 +293,29 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 `temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
 your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
-Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+Temrax inside the queue refuses project test commands as `tool_missing`. A separate required workflow
+can use `temrax team check` to test each merge group under its first parent's rules.
+
+## Required workflow
+
+Run `temrax team checkout` and `temrax team check` as separate steps of the required
+`.github/workflows/temrax.yml` from main. The commands take no options. Give only checkout
+a read-only `GITHUB_TOKEN`. It fetches the event commit and main into an empty workspace and
+checks the Git parents. Install the project's tools between the steps. Python projects use
+the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
+
+Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
+`workflow-queue`, it admits a pull request without tests. Both modes test merge groups.
+When a change edits the configuration, the proposed rules must also pass on a judging run.
+The JSON answer names the rules for each command. The step summary shows failed cases.
+A `command_inputs_changed` notice alone does not block the change.
+
+Adding the switch to a project without it starts a setup trial under the proposed rules.
+A manual dispatch tries the selected commit's own rules. Neither trial proves enforcement.
+GitHub must require the workflow and the corresponding check or queue. The project tests
+share the job and produce their own reports. Temrax cannot establish that the reports
+describe what the tests actually did.
 
 ## Environment
 

@@ -10,6 +10,11 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## Unreleased
+
+Open approvals for Go, Java, Kotlin or Rust changes may need one new review after the update
+when the reviewer now sees additional direct imports in the content key.
+
 ## 1.0.0
 
 The first stable release. Set a project up once with `temrax init`. After that your coding agent

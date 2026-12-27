@@ -214,9 +214,13 @@ Without write access beside it, use a branch here. Stay in a worktree your clien
 Keep the main checkout clean.`,
   ],
   [
-    'from another family than the authors.',
-    'from another family than the authors, its files outside the checkout.',
+    `Only if delivery reports \`assignment_missing\` for a review role, use \`temrax review run\`
+with a fresh read-only reviewer from another family than the authors.`,
+    `Only if delivery asks for a review, use \`temrax review run\`,
+with \`--author <family>\` if it asks who wrote, its files outside the checkout.`,
   ],
+  // An edit of the pull request would end the QA plan that is bound to its text.
+  ['List minors in the pull request.', 'List minors in a pull request comment.'],
   // Paid for with what the method files of SPEC and DEFINE and the SHIP command say themselves.
   [
     ' Account for every promise through a milestone, existing behavior or a visible\nremainder.',
@@ -224,4 +228,15 @@ Keep the main checkout clean.`,
   ],
   [' Defining\na package may still split it. For a public', '\nFor a public'],
   ['A delivery ticks its package in the plan.\n', ''],
+  // A wrong interpreter is named by the refusal itself.
+  ['`TEMRAX_PYTHON` must name its interpreter outside the checkout.\n', ''],
+  [
+    'Obtain required acceptance for this head.\n',
+    `Obtain required acceptance for this head.
+\`verified\` landed nothing. If offered, run \`next.merge\` once. Report GitHub's answer. Never force it.
+`,
+  ],
+  ['For one user, the pull\nrequest is the order.', 'For one user, the PR\nis the order.'],
+  ['Make the smallest change that satisfies the order.', 'Make the smallest change needed.'],
+  ['out of changes and public messages.', 'out of changes and messages.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);

@@ -59,6 +59,46 @@ export function checkoutOf(root: string): string | null {
 
 const packages = /(?:^|[\\/])node_modules(?:[\\/]|$)/iu;
 
+// npm puts the checkout's and its ancestors' package bins on PATH. An independent
+// installer (for example pnpm/action-setup) can also have node_modules in its path.
+function projectPackages(roots: readonly string[], file: string): boolean {
+  if (/(?:^|[\\/])(?:_npx|node-gyp-bin)(?:[\\/]|$)/iu.test(file)) return true;
+  if (!packages.test(file)) return false;
+  let folder = resolve(file);
+  for (;;) {
+    const parent = dirname(folder);
+    if (parent === folder) return false;
+    if (
+      path.basename(folder).toLowerCase() === 'node_modules' &&
+      roots.some((root) => isInside(parent, root))
+    )
+      return true;
+    folder = parent;
+  }
+}
+
+// A linked dependency tree need not be spelled node_modules at its destination.
+function dependencyRoots(roots: readonly string[]) {
+  const seen = new Set<string>();
+  const linked = new Set<string>();
+  for (const root of roots) {
+    for (let dir = resolve(root); !seen.has(dir); dir = dirname(dir)) {
+      seen.add(dir);
+      const modules = join(dir, 'node_modules');
+      for (const folder of [modules, join(modules, '.bin')]) {
+        try {
+          linked.add(realpathSync.native(folder));
+        } catch {
+          // Missing package directories contribute no alternate path.
+        }
+      }
+    }
+  }
+  return [...linked];
+}
+
+const globalPackages = /(?:^|[\\/])lib[\\/]node_modules(?:[\\/]|$)/iu;
+
 // On Unix, Node installs links in <prefix>/bin to programs in <prefix>/lib/node_modules.
 function globalLauncher(directory: string, file: string): boolean {
   if (process.platform === 'win32' || path.basename(directory) !== 'bin') return false;
@@ -80,22 +120,23 @@ export function programOnPath(
   } catch {
     return null;
   }
+  const excludedRoots = [...roots, ...dependencyRoots(roots)];
   const inCheckout = (file: string) =>
-    roots.some((root) => relative(root, file) === '' || isInside(root, file));
-  const excluded = (folder: string) => packages.test(folder) || inCheckout(folder);
+    excludedRoots.some((root) => relative(root, file) === '' || isInside(root, file));
+  const excluded = (file: string) => inCheckout(file) || projectPackages(roots, file);
   for (const folder of [...usual, ...(path ?? '').split(delimiter)]) {
     // A relative entry can name a different program when the child starts in another directory.
     if (!isAbsolute(folder) || (process.platform === 'win32' && parse(folder).root.length < 2))
       continue;
-    if (excluded(folder)) continue;
+    if (excluded(folder) || globalPackages.test(folder)) continue;
     for (const name of names) {
       const found = join(folder, name);
       try {
         if (!statSync(found).isFile()) continue;
         const directory = realpathSync.native(folder);
         const file = realpathSync.native(found);
-        if (excluded(directory) || inCheckout(file)) continue;
-        if (packages.test(file) && !globalLauncher(directory, file)) continue;
+        if (excluded(directory) || globalPackages.test(directory) || excluded(file)) continue;
+        if (globalPackages.test(file) && !globalLauncher(directory, file)) continue;
         if (process.platform !== 'win32') accessSync(found, constants.X_OK);
         return { found, file };
       } catch {

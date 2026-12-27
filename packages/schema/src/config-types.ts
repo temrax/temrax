@@ -163,6 +163,8 @@ export interface ReportPlace {
 /** One test command of version 10, read from the base only. */
 export interface TestCommandConfig {
   readonly name: string;
+  /** From the repository root. An unscoped command always runs. */
+  readonly paths?: 'repository' | readonly string[];
   /** The repository root when absent. */
   readonly cwd?: string;
   /** A program name on `PATH`, or `./name` for a wrapper script in `cwd`. */
@@ -363,6 +365,7 @@ export interface ConfigLayerV10 extends Omit<
   'schemaVersion' | 'observation' | 'review'
 > {
   readonly schemaVersion: 10;
+  readonly teamCheck?: 'workflow-pr' | 'workflow-queue';
   readonly observation?: ObservationConfigV10;
   readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
   readonly agents?: readonly ClientAgent[];
@@ -448,6 +451,8 @@ export type ConfigRefusalCode =
   | 'invalid_reference'
   | 'environment_name'
   | 'agent_routed'
+  | 'team_check_unknown'
+  | 'team_check_mode_conflict'
   | 'team_queue_gate_required'
   | 'team_approvers_required'
   | 'protected_override'

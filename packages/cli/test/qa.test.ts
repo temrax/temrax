@@ -7,8 +7,8 @@ import { run } from '../src/cli.ts';
 import { placesOf } from '../src/places.ts';
 import { qaEngineerRole, defaultTestConcept } from '../src/qa-engineer.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
-import { NAME } from './support/gate-world.ts';
-import { title, answer, setup } from './support/qa-world.ts';
+import { NAME, PULL } from './support/gate-world.ts';
+import { title, answer, setup, withProtectedImport, withDirectCaller } from './support/qa-world.ts';
 import { STATE_FORMAT } from '@temrax/router';
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
 import { parseOptions } from '../src/options.ts';
@@ -112,7 +112,7 @@ for (const concept of [true, false])
       const base = w.row.base;
       if (!concept) {
         w.local('switch', '-qc', 'upstream', base);
-        w.row.base = w.commit('src/a.ts', 'NEWER-BASE');
+        w.row.base = w.commit('src/unrelated.ts', 'NEWER-BASE');
         w.local('switch', '-q', 'feature');
       }
       const before = w.snapshot();
@@ -248,6 +248,37 @@ test(
 );
 
 test(
+  'nobody is led to edit the order of a plan: neither by the engineer nor by the answer',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const { exit, line } = await w.invoke('qa');
+    assert.equal(exit, 0, JSON.stringify(line));
+    assert.match(
+      line.hint,
+      /put evidence into a comment: a change of the title or the text needs/u,
+    );
+    const { input } = w.calls()[0]!;
+    for (const said of [
+      /One-time evidence goes into a comment on the pull request\./u,
+      /use the number of the pull request as the ID/u,
+      /name it as a finding and return "blocked"/u,
+      new RegExp(`pull request #${PULL} as the order`, 'u'),
+    ])
+      assert.match(input, said);
+    // The task stands before the order, which cannot take it back.
+    assert.ok(input.indexOf('One-time evidence goes') < input.indexOf(title));
+    // What the hint says is so: the comment leaves the plan alone, the edit does not.
+    await w.judge();
+    w.order.body += '\n\nEvidence of E-1.';
+    await w.judge('record_stale');
+    w.respond('**State:** blocked\n\nThe text ends in the middle.');
+    const open = await w.invoke('qa');
+    assert.deepEqual([open.exit, open.line.hint], [1, undefined]);
+  },
+);
+
+test(
   'an answer without a readable state is shown and never counts as a plan',
   compiledToyOptions(),
   async (t) => {
@@ -379,7 +410,7 @@ test(
 );
 
 test(
-  'QA survives head changes and unrelated base movement but follows the order and covered files',
+  'QA survives head changes and unrelated protected base movement but follows the order',
   compiledToyOptions(),
   async (t) => {
     const w = await setup(t);
@@ -400,6 +431,7 @@ test(
     await w.judge('result_owner_needed');
     w.order.body = 'BODY-MARK  \t\r\n\r\n\r\n';
     await w.judge();
+    const beforeMerges = w.calls().length;
     function advance(name: string) {
       w.local('switch', '-qC', 'upstream', w.row.base);
       w.row.base = w.commit(name, 'change');
@@ -410,7 +442,8 @@ test(
     advance('docs/note.md');
     await w.judge();
     advance('src/b.ts');
-    await w.judge('record_stale');
+    await w.judge();
+    assert.equal(w.calls().length, beforeMerges);
   },
 );
 
@@ -437,6 +470,179 @@ for (const old of [true, false])
       await w.judge('record_stale');
     },
   );
+
+test(
+  'T12: qa command plans a draft PR to non-main default branch develop and refuses a PR to main',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(
+      t,
+      false,
+      2,
+      ['src/'],
+      undefined,
+      undefined,
+      false,
+      false,
+      undefined,
+      false,
+      undefined,
+      undefined,
+      'develop',
+    );
+    // Wrong target `main` stops before any model call or record write.
+    w.row.ref = 'main';
+    const refused = await w.invoke('qa');
+    assert.equal(refused.exit, 3, JSON.stringify(refused.line));
+    assert.equal(refused.line.refusal, 'pull_refused');
+    assert.match(refused.line.message, /targets main, not the default branch develop/u);
+    assert.equal(w.calls().length, 0);
+    assert.equal((await w.records()).length, 0);
+
+    // Draft PR to `develop` succeeds and stores the QA plan bound to merge base.
+    w.row.ref = 'develop';
+    await w.finish();
+    assert.equal(w.calls().length, 1);
+    const [stored] = await w.records();
+    assert.equal(stored?.binding.base, w.row.base);
+    assert.equal(stored?.state, 'finished');
+  },
+);
+
+for (const movedFile of [
+  'src/a.ts',
+  '.temrax/test-concept.md',
+  'src/direct.ts',
+  'unprotected-direct',
+  'qa-only-direct',
+  'temrax.config.json',
+  'temrax.config.json-effort',
+] as const)
+  test(
+    'QA preflight when main changed ' + movedFile + ' since the merge base',
+    compiledToyOptions(),
+    async (t) => {
+      const w =
+        movedFile === 'src/direct.ts'
+          ? await withProtectedImport(t, true)
+          : movedFile === 'unprotected-direct' || movedFile === 'qa-only-direct'
+            ? await withDirectCaller(
+                t,
+                movedFile === 'unprotected-direct' ? 'reviewed' : 'qa-only',
+                true,
+              )
+            : await setup(t, true);
+      const direct =
+        movedFile === 'src/direct.ts' ||
+        movedFile === 'unprotected-direct' ||
+        movedFile === 'qa-only-direct';
+      w.row.draft = false;
+      if (direct) {
+        w.row.head = w.commit('src/new.ts', "import './direct.ts';\n");
+      }
+      w.local('switch', '-qc', 'upstream', w.row.base);
+      w.row.base =
+        movedFile === 'temrax.config.json'
+          ? w.commit(
+              'temrax.config.json',
+              JSON.stringify({
+                ...w.config,
+                qa: { required: [{ role: 'qa', paths: ['docs/', 'src/'] }] },
+              }),
+            )
+          : movedFile === 'temrax.config.json-effort'
+            ? w.commit(
+                'temrax.config.json',
+                JSON.stringify({
+                  ...w.config,
+                  models: w.config.models.map((m) =>
+                    m.id === 'claude-review' ? { ...m, effort: 'low' } : m,
+                  ),
+                }),
+              )
+            : w.commit(direct ? 'src/direct.ts' : movedFile, 'UPSTREAM-CHANGE');
+      w.local('switch', '-q', 'feature');
+      if (movedFile === 'unprotected-direct') {
+        await w.finish();
+        assert.equal(w.calls().length, 1);
+        return;
+      }
+      const blocked = await w.invoke('qa');
+      assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));
+      assert.equal(blocked.line.refusal, 'base_moved_in_view');
+      assert.match(blocked.line.message, /merge it first/iu);
+      assert.deepEqual(w.stub.calls(), []);
+      assert.deepEqual(await w.records(), []);
+      const checkDelivery = movedFile === 'src/direct.ts' || movedFile === 'qa-only-direct';
+      if (checkDelivery) {
+        const behind = await w.invoke('deliver');
+        assert.equal(behind.exit, 3);
+        assert.deepEqual(behind.line, {
+          command: 'deliver',
+          exit: 3,
+          refusal: 'base_changed',
+          message:
+            'The branch is behind main on changes that affect verification. Run "git fetch origin", then "git merge origin/main", push the branch, and run "temrax deliver" again.',
+        });
+        assert.deepEqual(w.service.advances(), []);
+      }
+      // Only after integration can delivery reach the gate with the QA plan still missing.
+      w.local('merge', '-X', 'ours', '--no-edit', 'upstream');
+      w.row.head = w.local('rev-parse', 'HEAD');
+      if (checkDelivery) {
+        const delivery = await w.invoke('deliver');
+        assert.notEqual(delivery.exit, 0);
+        assert.match(JSON.stringify(delivery.line), /merge the default branch first/iu);
+        assert.match(JSON.stringify(delivery.line), /temrax qa/iu);
+        assert.equal(delivery.exit, 1);
+        assert.equal(delivery.line.outcome, 'blocked');
+        assert.deepEqual(
+          delivery.line.decision.reasons.filter((reason: { role: string }) => reason.role === 'qa'),
+          [{ code: 'assignment_missing', role: 'qa', surface: null, record: null }],
+        );
+        assert.deepEqual(w.service.advances(), []);
+        assert.deepEqual(w.stub.calls(), []);
+        assert.deepEqual(await w.records(), []);
+      }
+      await w.finish();
+      assert.equal(w.calls().length, 1);
+    },
+  );
+
+test(
+  'QA refuses an empty draft before calling the model when main changed a file in the QA scope',
+  compiledToyOptions(),
+  async (t) => {
+    const w = await setup(t);
+    const base = w.row.base;
+    w.local('switch', '-qC', 'feature', base);
+    w.local('commit', '--allow-empty', '-qm', 'Empty draft');
+    w.row.head = w.local('rev-parse', 'HEAD');
+
+    // Moving a file outside the QA scope still lets the empty draft plan cleanly.
+    w.local('switch', '-qc', 'upstream', base);
+    w.row.base = w.commit('docs/note.md', 'UPSTREAM-DOCS');
+    w.local('switch', '-q', 'feature');
+    await w.finish();
+    assert.equal(w.calls().length, 1);
+
+    // Moving a file inside the QA scope refuses before calling the model.
+    w.local('switch', '-q', 'upstream');
+    w.row.base = w.commit('src/a.ts', 'UPSTREAM-SRC');
+    w.local('switch', '-q', 'feature');
+    const blocked = await w.invoke('qa');
+    assert.equal(blocked.exit, 3, JSON.stringify(blocked.line));
+    assert.equal(blocked.line.refusal, 'base_moved_in_view');
+    assert.match(blocked.line.message, /merge it first/iu);
+    assert.equal(w.calls().length, 1);
+
+    // Merging main into the empty draft clears the refusal.
+    w.local('merge', '--no-edit', 'upstream');
+    w.row.head = w.local('rev-parse', 'HEAD');
+    await w.finish();
+    assert.equal(w.calls().length, 2);
+  },
+);
 
 test(
   'Major 3: QA includes IMAGE guidance only when command tests, OpenAI image-checker and attachments are configured',

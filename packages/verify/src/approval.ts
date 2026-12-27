@@ -13,6 +13,8 @@ import type {
   PlanBinding,
   PlanScaffold,
 } from '@temrax/schema/verify';
+import { evidenceSettings } from '@temrax/core/evidence';
+import { requiresAllCommands } from './command-selection.ts';
 import { bindingDifferences } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import { mandatoryGroups, type MandatoryReason } from './plan.ts';
@@ -38,6 +40,11 @@ export function isConfirmation(
   return (
     approval.schemaVersion !== 1 &&
     approval.subject !== null &&
+    !(
+      approval.mode === 'team' &&
+      approval.decisions.some((d) => d.decision === 'exclude') &&
+      requiresAllCommands(evidenceSettings(config).stack)
+    ) &&
     approvalAccountAllowed(approval, config)
   );
 }

@@ -47,7 +47,7 @@ async function report(repository: string, git: string, host: Host): Promise<Agen
   const names = [main.file, folder].flatMap((file) =>
     file.state === 'read' ? configuredKeyNames(file.config) : [],
   );
-  const computer = readComputer(host, names);
+  const computer = await readComputer(host, names);
   const inEffect = readingOf(main.file, computer);
   const working = readingOf(folder, computer);
   const both = inEffect.state === 'read' && working.state === 'read';

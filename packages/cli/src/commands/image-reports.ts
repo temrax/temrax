@@ -1,6 +1,12 @@
 import { lstatSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { bindPictures, checkPictureCount, imagePrompt, type SecurityRules } from '@temrax/router';
+import {
+  bindPictures,
+  checkPictureCount,
+  imagePrompt,
+  type Picture,
+  type SecurityRules,
+} from '@temrax/router';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { CliRefusal } from '../outcome.ts';
 import { sha256 } from '../qa-order.ts';
@@ -113,8 +119,21 @@ export function batchDigest({ head, base, requests }: Batch & { head: string; ba
   return sha256(JSON.stringify({ head, base, requests }));
 }
 
+export interface BatchInput {
+  readonly pictures: readonly Buffer[];
+  readonly boundPictures: readonly Picture[];
+  readonly digests: readonly string[];
+  readonly claims: readonly {
+    readonly id: string;
+    readonly picture: string;
+    readonly position: string;
+  }[];
+  readonly expectations: readonly string[];
+  readonly prompt: string;
+}
+
 // A claim refers to the position of its bytes, even when several commands used the same basename.
-export function batchInput(batch: Batch & { head: string; base: string }) {
+export function batchInput(batch: Batch & { head: string; base: string }): BatchInput {
   const pictures = batch.pictures.map((data) => Buffer.from(data, 'base64'));
   const boundPictures = bindPictures(pictures);
   const digests = boundPictures.map((p) => p.digest);

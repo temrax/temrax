@@ -6,6 +6,9 @@
     "schemaVersion": {
       "const": 10
     },
+    "teamCheck": {
+      "enum": ["workflow-pr", "workflow-queue"]
+    },
     "router": {
       "$ref": "#/$defs/router"
     },
@@ -421,11 +424,25 @@
       "type": "string",
       "pattern": "^(?=.{1,512}$)(?:!(?:\\.|(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:?\"<>|{}\\[\\]]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:?\"<>|{}\\[\\]]+)*)|\\{module\\}/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:?\"<>|{}\\[\\]]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:?\"<>|{}\\[\\]]+)*)$"
     },
+    "pathScope": {
+      "anyOf": [
+        { "const": "repository" },
+        {
+          "type": "array",
+          "items": { "$ref": "#/$defs/pathPrefix" },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      ]
+    },
     "testCommand": {
       "type": "object",
       "properties": {
         "name": {
           "$ref": "#/$defs/stateDir"
+        },
+        "paths": {
+          "$ref": "#/$defs/pathScope"
         },
         "cwd": {
           "$ref": "#/$defs/repositoryFolder"
@@ -537,7 +554,7 @@
         "rounds": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 20
+          "maximum": 50
         },
         "shortCheck": {
           "type": "boolean"
@@ -773,19 +790,7 @@
           "$ref": "#/$defs/identifier"
         },
         "paths": {
-          "anyOf": [
-            {
-              "const": "repository"
-            },
-            {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/pathPrefix"
-              },
-              "minItems": 1,
-              "maxItems": 1024
-            }
-          ]
+          "$ref": "#/$defs/pathScope"
         }
       },
       "required": ["role", "paths"],

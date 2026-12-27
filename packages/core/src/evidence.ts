@@ -135,7 +135,11 @@ export function stackAdapter(transport: StackTransport, tree: string): StackAdap
   }
   return Object.freeze<StackAdapter>({
     describe: () => call('describe', {}),
-    layout: (paths) => call('layout', { paths }),
+    // The protocol requires at least one path. The empty change has exactly one layout.
+    layout: async (paths) =>
+      paths.length === 0
+        ? { outcome: 'answered', output: { classes: [] } }
+        : call('layout', { paths }),
     affected: (changed) => call('affected', { changed }),
     steps: (groups) => call('steps', { groups }),
     inventory: (steps, reports = [], exact = false) =>

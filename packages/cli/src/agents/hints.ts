@@ -243,6 +243,11 @@ function imageHints({ agents, shares }: Omit<AgentMatrix, 'hints'>): Hint[] {
   });
 }
 
+function keyHint({ provider, access: { keyName } }: AgentEntry, { ci }: Computer): string {
+  if (ci) return `Set the variable ${keyName} for this run.`;
+  return `Run temrax keys set ${provider} in a terminal.`;
+}
+
 function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly string[]) {
   const label = labelOf(entry.provider);
   const client = providerOf(entry.provider)?.client;
@@ -250,7 +255,7 @@ function accessHint(entry: AgentEntry, computer: Computer, wanted: readonly stri
     case 'key_missing':
       return {
         cause: `The key ${entry.access.keyName} is not set on this computer.`,
-        next: `Set ${entry.access.keyName} in your shell or in ~/.temrax/keys.env.`,
+        next: keyHint(entry, computer),
       };
     case 'subscription_not_personal':
       return {

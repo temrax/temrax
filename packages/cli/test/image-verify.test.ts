@@ -13,7 +13,7 @@ import { placesOf } from '../src/places.ts';
 import { commandWorld, commitAll, FAILED } from './support/test-command.ts';
 import { baseConfig, both, checker, plain, requests, tool } from './support/image-reports.ts';
 import { git } from './support/gate-world.ts';
-import { writing, jpeg, webp } from '../../router/test/support/pictures.ts';
+import { writing, jpeg, webp, yes } from '../../router/test/support/pictures.ts';
 
 test('C1, V1, V2: only fresh requests are counted and verification needs no provider', async (t) => {
   const world = commandWorld(t, tool(both), plain);
@@ -167,8 +167,13 @@ if (existsSync('../corrupt')) writeFileSync(join(folder, 'bad.json'), '{}');
   const bucket = join(stateDir, repoBucket!);
   const goneCommit = '0'.repeat(40);
   const orphanDigest = 'f'.repeat(64);
+  const goneHeadDigest = 'e'.repeat(64);
   writeFileSync(join(bucket, `${goneCommit}.json`), JSON.stringify({ value: null, hash: '' }));
   writeFileSync(join(bucket, `${orphanDigest}.answer`), JSON.stringify({ attempts: [] }));
+  writeFileSync(
+    join(bucket, `${goneHeadDigest}.answer`),
+    JSON.stringify({ head: goneCommit, attempts: [] }),
+  );
   // 2. Gap 9: a bad report at the SAME commit invalidates the saved batch.
   writeFileSync(join(world.root, 'corrupt'), '');
   const bad = await world.verify();
@@ -185,5 +190,61 @@ if (existsSync('../corrupt')) writeFileSync(join(folder, 'bad.json'), '{}');
   assert.equal(wiped.line.imageChecks, 0);
   assert.equal(existsSync(join(bucket, `${goneCommit}.json`)), false);
   assert.equal(existsSync(join(bucket, `${orphanDigest}.answer`)), false);
+  assert.equal(existsSync(join(bucket, `${goneHeadDigest}.answer`)), false);
   assert.equal(realpathSync.native(world.repository) !== '', true);
+});
+
+test('Pre-round Major 2: exhausted retry receipts survive invalidate + prune on another commit or transient batch swap', async (t) => {
+  const files = tool(requests());
+  files['tool.mjs'] += `
+import {existsSync} from 'node:fs';
+if (existsSync('../fail-test')) process.exit(1);
+if (existsSync('../alt-picture')) {
+  writeFileSync(join(folder, 'hero.png'), ${JSON.stringify(jpeg.toString('base64'))}, 'base64');
+}
+`;
+  const world = commandWorld(t, files, baseConfig());
+  const h1 = world.head;
+  const { calls, check, set } = checker(world);
+  assert.equal((await world.verify()).exit, 0);
+  set([{ ...yes, decision: 'no', reason: 'Clipped heading' }]);
+  assert.equal((await check()).exit, 1);
+  assert.equal((await check()).exit, 1);
+  const blocked = await check();
+  assert.equal(blocked.exit, 1);
+  assert.equal(blocked.line.reason, 'image_retries_exhausted');
+  assert.equal(calls.length, 2);
+
+  // 2A: Failing verify on H1 (invalidates <H1>.json) + passing verify on another commit H2 (prunes).
+  writeFileSync(join(world.root, 'fail-test'), '');
+  assert.equal((await world.verify()).exit, 1);
+  unlinkSync(join(world.root, 'fail-test'));
+  const h2 = commitAll(world.repository, { 'other.txt': 'other\n' });
+  assert.notEqual(h2, h1);
+  assert.equal((await world.verify()).exit, 0);
+
+  // Return to exact H1 with unchanged picture bytes and claim -> still exhausted, zero 3rd call.
+  git(world.repository, ['checkout', '--quiet', h1]);
+  assert.equal((await world.verify()).exit, 0);
+  set([yes]);
+  const stillBlocked = await check();
+  assert.equal(stillBlocked.exit, 1, JSON.stringify(stillBlocked.line));
+  assert.equal(stillBlocked.line.reason, 'image_retries_exhausted');
+  assert.equal(stillBlocked.line.reused, true);
+  assert.equal(calls.length, 2);
+
+  // 2B: Same commit H1 transiently verified with a different batch B2 (prunes while <H1>.json holds B2),
+  // then restored to B1 -> B1 stays exhausted (0 extra calls on B1), while B2 itself proceeds cleanly.
+  writeFileSync(join(world.root, 'alt-picture'), '');
+  assert.equal((await world.verify()).exit, 0);
+  const altPass = await check();
+  assert.equal(altPass.exit, 0, JSON.stringify(altPass.line));
+  assert.equal(calls.length, 3);
+  unlinkSync(join(world.root, 'alt-picture'));
+  assert.equal((await world.verify()).exit, 0);
+  const restoredBlocked = await check();
+  assert.equal(restoredBlocked.exit, 1, JSON.stringify(restoredBlocked.line));
+  assert.equal(restoredBlocked.line.reason, 'image_retries_exhausted');
+  assert.equal(restoredBlocked.line.reused, true);
+  assert.equal(calls.length, 3);
 });

@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
-import { ProviderRegistry, responsesApiProvider, runJob, Secret } from '../src/index.ts';
+import {
+  environmentCredentials,
+  geminiApiProvider,
+  ProviderRegistry,
+  responsesApiProvider,
+  runJob,
+  Secret,
+} from '../src/index.ts';
 import type { AttemptRequest, ModelProfile, Transport } from '../src/index.ts';
-import { exercise, reply as googleReply } from './support/google.ts';
+import { config } from './support/fixtures.ts';
+import { exercise, google, reply as googleReply } from './support/google.ts';
 import { context, job, LIMITS, openaiFallback, openaiPrimary } from './support/jobs.ts';
 import {
   call,
@@ -15,6 +23,7 @@ import {
   transport,
   usage,
 } from './support/openai.ts';
+import { personalHost } from './support/personal-host.ts';
 import { releaseFor } from './support/view.ts';
 
 const MINUTE = 60_000;
@@ -294,6 +303,90 @@ test('openai-agents-api: the deadline and the user end a stream that is still ru
   const again = new AbortController();
   const stopped = await review([endless(() => again.abort())], { signal: again.signal });
   assert.equal(stopped.cause, 'interrupted');
+});
+
+test('openai-agents-api and gemini-api: a real-clock deadline never aborts early as limit_exceeded', async () => {
+  const endlessOpenai =
+    (onAbort: (at: number) => void): Reply =>
+    ({ signal }) => {
+      let isSent = false;
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            const end = () => {
+              onAbort(Date.now());
+              controller.error(signal!.reason);
+            };
+            if (signal!.aborted) end();
+            else signal!.addEventListener('abort', end);
+          },
+          pull(controller) {
+            if (isSent) return;
+            isSent = true;
+            controller.enqueue(new TextEncoder().encode(`${ALIVE}\n\n`));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+    };
+  const hangingGoogle =
+    (onAbort: (at: number) => void): Transport =>
+    async (url, init) => {
+      if (url.endsWith(':countTokens')) return Response.json({ totalTokens: 100 });
+      return await new Promise<Response>((_, reject) => {
+        const end = () => {
+          onAbort(Date.now());
+          reject(init.signal!.reason);
+        };
+        if (init.signal?.aborted) end();
+        else init.signal?.addEventListener('abort', end, { once: true });
+      });
+    };
+  const googleKey = 'TEMRAX_TEST_GOOGLE';
+  for (let round = 0; round < 5; round++) {
+    let openaiAbortedAt = 0;
+    const openaiStarted = Date.now();
+    const openai = await review(
+      [
+        endlessOpenai((at) => {
+          openaiAbortedAt = at;
+        }),
+      ],
+      { jobTimeoutMs: 30 },
+    );
+    assert.equal(openai.cause, 'time_limit_exceeded');
+    if (openaiAbortedAt !== 0) assert.ok(openaiAbortedAt >= openaiStarted + 30);
+
+    let googleAbortedAt = 0;
+    const googleStarted = Date.now();
+    const { result } = await runJob(
+      job({
+        operation: 'review',
+        profiles: [google()],
+        limits: { ...LIMITS, limits: { ...LIMITS.limits, jobTimeoutMs: 30 } },
+      }),
+      {
+        registry: new ProviderRegistry([
+          geminiApiProvider({
+            transport: hangingGoogle((at) => {
+              googleAbortedAt = at;
+            }),
+          }),
+        ]),
+        config: { ...config, credentials: { names: [{ provider: 'google', name: googleKey }] } },
+        credentials: environmentCredentials({ [googleKey]: 'invented-for-the-stub' }),
+        priceCatalog: 'test-prices',
+        personalHost: personalHost(['google']),
+      },
+    );
+    assert.equal(result.status === 'blocked' ? result.cause : null, 'time_limit_exceeded');
+    if (googleAbortedAt !== 0) assert.ok(googleAbortedAt >= googleStarted + 30);
+  }
+  // Matching valid case: a stream that completes before the real-clock deadline still finishes.
+  const completed = await review([() => eventStream([finished()])], { jobTimeoutMs: 500 });
+  assert.equal(completed.cause, null);
+  assert.equal(completed.text, 'VERDICT: APPROVE');
 });
 
 test('openai-agents-api: a stream is read however its pieces are cut, and only to its final event', async () => {

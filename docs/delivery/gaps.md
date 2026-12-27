@@ -3,6 +3,11 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
+## Review coverage
+
+A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
+A computed path or an unrecognized alias can leave even a protected dependency out of the key.
+
 ## Supported projects
 
 - **Other languages and tools.** Any project can name its own
@@ -10,7 +15,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
   including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
   Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite then runs for every change. `temrax init` recognizes Java,
+  The whole suite runs by default unless the project narrows test commands with declared paths. `temrax init` recognizes Java,
   Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
   refuse and ask for the command.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
@@ -19,13 +24,17 @@ Read these limits alongside the [guarantees](guarantees.md). The
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
   matching host OS.
+- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
+  another server `init`, `qa`, `deliver` and `review` stop in the checkout and say so.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
   queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check, so it does not support project test commands yet.
-- **Output of a red test command.** The answer names the failed cases and the file with what the
-  command printed. It does not show the text itself, and Temrax never deletes that file.
+  requires that check. The separate `teamCheck` workflow can run project commands with
+  `operation.mode` set to `single-user`.
+- **Output of a red test command.** Local delivery names the failed cases and the file with what the
+  command printed (it does not show the text itself, and Temrax never deletes that file). The
+  runner's step summary includes the end of the output.
 - Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
 - **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
   Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
@@ -104,10 +113,14 @@ Read these limits alongside the [guarantees](guarantees.md). The
 - **Team cost.** A team report does not yet show a QA run, or a stored review whose
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
-  at the merge base. It does not rebuild the plan under today's provider release
-  or reject omitted base files. Replan after restricting access. Keep QA inputs
-  within the permissions of every provider that could receive the plan in a review.
-  A file filter on the review checkout alone cannot protect text in the prompt.
+  since the plan's base: a QA plan stays valid when the default branch moves files
+  that the judged files do not refer to, falling back to the base-path rule when
+  a judged file uses dynamic loaders, unknown bare JavaScript package names,
+  tracked symlinks, or unreadable text. It does not rebuild the plan under today's
+  provider release or reject omitted base files. Replan after restricting access.
+  Keep QA inputs within the permissions of every provider that could receive the
+  plan in a review. A file filter on the review checkout alone cannot protect text
+  in the prompt.
 - **Owner display.** [Review labels](../design/review-command.md) support English
   and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
   covers verdicts and severity labels. Stored codes stay English. There is no

@@ -167,7 +167,7 @@ export function baseBranchMessage(
   const current =
     branch === null
       ? 'This checkout is on a detached HEAD, not a branch.'
-      : `You are on branch "${branch}", not "${main}".`;
+      : `You are on branch "${branch}", not the default branch "${main}".`;
   return `${current} Run "git switch ${main}" and "git pull --ff-only", then run "${temraxCommand('init')}" again.`;
 }
 

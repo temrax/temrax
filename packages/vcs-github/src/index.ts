@@ -1,4 +1,11 @@
-export { ENQUEUE_MUTATION, QUEUE_QUERY, READ_QUERY } from './answers.ts';
+export {
+  teamEvent,
+  TeamBlocked,
+  workflowFile,
+  commitId as teamCommitId,
+  type TeamEvent,
+} from './team.ts';
+export { ENQUEUE_MUTATION, isBranchName, QUEUE_QUERY, READ_QUERY } from './answers.ts';
 export {
   addCheckout,
   LocalGitFailure,
@@ -14,6 +21,8 @@ export {
   githubAccount,
   githubAppVcs,
   githubCapabilities,
+  githubDefaultBranch,
+  githubTarget,
   githubVcs,
   PlatformUnavailable,
   type GitHubRunner,

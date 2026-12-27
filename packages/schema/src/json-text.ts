@@ -13,38 +13,103 @@ export const fixedSecretPatterns: readonly RegExp[] = [
   /\bAKIA[A-Z0-9]{16}\b/u,
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/iu,
-  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/iu,
+  // Try a possible scheme once per run of scheme characters, even on a long compiler line.
+  // The first letter starts the scheme. A leading digit or punctuation cannot hide it.
+  /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/iu,
 ];
 
 export function hasFixedSecret(strings: readonly string[]): boolean {
   return strings.some((value) => fixedSecretPatterns.some((pattern) => pattern.test(value)));
 }
 
-// Syntax has already been checked by JSON.parse. Tokens retain all occurrences, including values
-// that JSON.parse would otherwise discard after a duplicate key.
-function checkKeysAndSecrets(text: string, refuse: Refuse): void {
+type EventName = 'pull_request' | 'merge_group' | 'workflow_dispatch';
+
+/** Only the fields that bind the revision can leave the webhook decoder.
+ * Unrelated prose is never part of a binding, even in future payload fields. */
+function bindingFields(payload: unknown, event: EventName, refuse: Refuse) {
+  function object(value: unknown) {
+    if (!isRecord(value)) throw refuse('invalid_document');
+    return value;
+  }
+  function field(value: unknown) {
+    if (value !== undefined && typeof value !== 'string') throw refuse('invalid_document');
+    return value;
+  }
+  const root = object(payload);
+  const repository =
+    root['repository'] === undefined
+      ? undefined
+      : { full_name: field(object(root['repository'])['full_name']) };
+  if (event === 'workflow_dispatch') return { repository };
+  const item = object(root[event]);
+  if (event === 'merge_group')
+    return {
+      repository,
+      merge_group: {
+        base_ref: field(item['base_ref']),
+        head_sha: field(item['head_sha']),
+        base_sha: field(item['base_sha']),
+      },
+    };
+  return {
+    repository,
+    pull_request: {
+      base: { ref: field(object(item['base'])['ref']) },
+      head: item['head'] === undefined ? undefined : { sha: field(object(item['head'])['sha']) },
+    },
+  };
+}
+
+/** Check every original key, including escaped duplicates, before trusting decoded members. */
+function checkKeys(text: string, refuse: Refuse): void {
   const tokens = text.match(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]:,]/gu) ?? [];
   const scopes: (Set<string> | null)[] = [];
-  const strings: string[] = [];
   for (const [index, token] of tokens.entries()) {
     if (token === '{') scopes.push(new Set());
     else if (token === '[') scopes.push(null);
     else if (token === '}' || token === ']') scopes.pop();
-    else if (token.startsWith('"')) {
+    else if (token.startsWith('"') && tokens[index + 1] === ':') {
       const decoded: string = JSON.parse(token);
-      strings.push(decoded);
-      if (tokens[index + 1] !== ':') continue;
       const keys = scopes.at(-1);
       if (!keys || keys.has(decoded) || ['__proto__', 'constructor', 'prototype'].includes(decoded))
         throw refuse('invalid_document');
       keys.add(decoded);
     }
   }
-  if (hasFixedSecret(strings)) throw refuse('secret_value');
+}
+
+function checkStrings(root: unknown, refuse: Refuse) {
+  const pending = [root];
+  while (pending.length) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (hasFixedSecret([value])) throw refuse('secret_value');
+    } else if (Array.isArray(value)) {
+      for (const child of value) pending.push(child);
+    } else if (isRecord(value)) {
+      for (const [key, child] of Object.entries(value)) {
+        if (hasFixedSecret([key])) throw refuse('secret_value');
+        pending.push(child);
+      }
+    }
+  }
 }
 
 /** Decodes JSON text with exact number tokens; refuses duplicate, reserved keys and secrets. */
 export function decodeJsonText(text: string, maximumLength: number, refuse: Refuse): unknown {
+  return decode(text, maximumLength, refuse);
+}
+
+export function decodeTeamEvent(
+  text: string,
+  maximumLength: number,
+  refuse: Refuse,
+  event: EventName,
+): unknown {
+  return decode(text, maximumLength, refuse, event);
+}
+
+function decode(text: string, maximumLength: number, refuse: Refuse, event?: EventName): unknown {
   if (typeof text !== 'string') throw refuse('invalid_json');
   if (text.length > maximumLength) throw refuse('invalid_document');
   let document: unknown;
@@ -55,7 +120,9 @@ export function decodeJsonText(text: string, maximumLength: number, refuse: Refu
     if (error instanceof RangeError) throw refuse('invalid_document');
     throw error;
   }
-  checkKeysAndSecrets(text, refuse);
+  checkKeys(text, refuse);
+  if (event) document = bindingFields(document, event, refuse);
+  checkStrings(document, refuse);
   return document;
 }
 

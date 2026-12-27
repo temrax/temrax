@@ -12,15 +12,23 @@ the scanner's default rules and a fresh empty ignore file outside the checkout.
 node scripts/bootstrap-hooks.ts
 ```
 
-The bootstrap points `core.hooksPath` at `.githooks/` of the main worktree as an absolute path, so
-every worktree runs the checks of the main worktree, also one whose branch predates the hooks. A
-relative value is never kept, and a folder that lacks any runtime file is never installed. A
-worktree-level value (`config.worktree`) is made to follow the repository-level value in every live
-worktree. A repository-level value that points to another existing hook folder is kept and
-reported; `--switch` replaces it. For every live worktree the bootstrap shows the effective value,
-its origin and whether the hook entry files exist there, and fails when Git would run no hooks.
-`--check` changes nothing and exits 1 when the state is not right. The Claude Code `SessionStart`
-hook and the Codex local environment run the bootstrap for every new session or worktree.
+A start checks the main checkout, the shared `core.hooksPath` and the worktree in use. It installs
+the absolute path to the main checkout's `.githooks/` when needed, so even older branches can use
+those hooks. It repairs an existing override in the selected worktree. A foreign shared hook
+folder is kept and reported. An incomplete hook installation prevents writes.
+
+Run the command above in the worktree you use or pass `--worktree <folder>` with its top level.
+A session start leaves other worktrees' own overrides alone. A stale override there can disable
+checks until that worktree's next start. Check the configuration before the first commit there.
+
+- `--check --worktree <folder>` checks one worktree without changing it.
+- `--check` checks the registrations at the start without changing them. It reports worktrees
+  that disappeared and fails if a remaining registration cannot be checked.
+- `--all` repairs settings across those worktrees. Use `--switch` to replace a foreign shared
+  hook folder as well, only with the owner's agreement.
+
+Full checks can take minutes. Session hooks never start them. An older branch can still run its
+old setup script. Merge main into that branch to pick up the faster start.
 
 ## What runs where
 

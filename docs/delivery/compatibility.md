@@ -52,6 +52,8 @@ A supplied executable is never evidence of a passed probe.
 | `agents` | `--all --json --repository --git` |
 | `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
 | `agents review` | `--written-by --by --second --expect --repository --git` |
+| `team checkout` | None |
+| `team check` | None |
 | `doctor` | Clients + Pull + `--claude-model --claude-effort --codex-model --codex-effort --probe-profiles --claude-billing --config-dir --verify-repository --verify-base` |
 | `host mark-personal` | `--subscription` |
 | `host unmark` | None |
@@ -59,8 +61,8 @@ A supplied executable is never evidence of a passed probe.
 | `route --operation work` | `--repository --base --worktree --role --delivery --conversation --git --codex --codex-home --launcher --prompt-file --result --answer` |
 | `route status` | `--job` |
 | `route reap` | `--job --worktree --git` |
-| `review status` | Pull + App + `--git --role --operation --profile --authors --contract` |
-| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
+| `review status` | Pull + App + `--git --role --operation --profile --authors --author --contract` |
+| `review run` | Clients + Pull + App + `--agy --role --operation --profile --authors --author --contract --prompt-file --result --answer --probe-record --first-role --locale --route --read-confinement --caller-provider` |
 | `gate` | Pull + `--contract --git --green --checkout --authors` |
 | `gate accept` | Pull + App + `--contract --git --surface` |
 | `gate records` | `--repository --repository-name --pull-request --base --head --contract --git` |
@@ -107,7 +109,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 <!-- prettier-ignore -->
 | Object | Keys |
 | --- | --- |
-| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents` |
+| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents teamCheck` |
 | `router` | `route assignments maxBudgetUsd budgetPolicy timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |
@@ -125,7 +127,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `evidence.collection` | `recommendAfter` |
 | `evidence.store` | `destination` |
 | `evidence.stack` | `adapter checks commands environment` |
-| `evidence.stack.commands[]` | `name cwd tool wrapper args format reports` |
+| `evidence.stack.commands[]` | `name cwd tool wrapper args format reports paths` |
 | `evidence.stack.commands[].reports[]` | `files modules optional` |
 | `review` | `familyMode familyPolicy required rounds shortCheck fixLevels second acceptNonStrict writtenBy` |
 | `review.familyPolicy[]` | `role policy` |

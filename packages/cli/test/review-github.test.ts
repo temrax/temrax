@@ -301,6 +301,7 @@ test('team review requires CI, the attesting login at report and reuse, and an a
             'graphql',
             '--hostname',
             'github.com',
+            '--include',
             '-f',
             'query=query { viewer { login } }',
           ]);
@@ -847,10 +848,14 @@ test('after the ring command review run asks the reviewer that temrax agents nam
 
 test('selection oracle: a review from before the lists stays valid when lists for others come', async (t) => {
   const { p, config, calls, check } = selection(t);
+  // Only the author lists change after approval. Introducing a requirement would itself invalidate it.
+  const required = [{ role: 'code-review', paths: 'repository' }];
+  const initial = { ...config, review: { ...config.review, required } };
+  p.tip = p.commitOn(p.tip, { 'temrax.config.json': JSON.stringify(initial) });
+  p.head = p.commitOn(p.tip, { 'example.ts': 'export const changed = 1;\n' });
   assert.equal(await check('run', 'high', [author]), EXIT.passed, JSON.stringify(p.last()));
   const { digest } = p.last().record;
   const before = p.verdicts();
-  const required = [{ role: 'code-review', paths: 'repository' }];
   const setLists = (...lists: (readonly [family: string, profile: string])[]) => {
     const writtenBy = lists.map(([family, id]) => ({
       role: 'code-review',
@@ -969,47 +974,68 @@ test('selection oracle: no eligible profile and a later head are distinct decisi
   assert.equal(p.verdicts().length, 2);
 });
 
-test('a refresh sends only visible PR paths and assigns QA only to authored changes', async (t) => {
-  // The first reviewer can read both authored files. The refresh uses the same role
-  // with a narrower release. Only the imported base file belongs in the short delta.
-  const { p, config, check, prompts } = selection(t);
-  const base = {
-    ...config,
-    schemaVersion: 8,
-    review: { ...config.review, rounds: 1, shortCheck: true },
-    qa: {
-      required: [
-        { role: 'qa-authored', paths: ['example.ts'] },
-        { role: 'qa-base', paths: ['other.ts'] },
-      ],
+for (const protectedHelper of [false, true])
+  test(
+    protectedHelper
+      ? 'a refresh sends only visible PR paths and assigns QA only to authored changes'
+      : 'a QA path alone does not force a review refresh for an upstream helper',
+    async (t) => {
+      // The first reviewer can read both authored files. The refresh uses the same role
+      // with a narrower release. Only the imported base file belongs in the short delta.
+      const { p, config, check, prompts } = selection(t);
+      const base = {
+        ...config,
+        schemaVersion: 8,
+        review: {
+          ...config.review,
+          rounds: 1,
+          shortCheck: true,
+          ...(protectedHelper ? { required: [{ role: 'code-review', paths: 'repository' }] } : {}),
+        },
+        qa: {
+          required: [
+            { role: 'qa-authored', paths: ['example.ts'] },
+            { role: 'qa-base', paths: ['other.ts'] },
+          ],
+        },
+      };
+      p.tip = p.commitOn(p.tip, {
+        'temrax.config.json': JSON.stringify(base),
+        'other.ts': 'export const other = 1;\n',
+      });
+      p.head = p.commitOn(p.tip, {
+        'example.ts': "import { other } from './other.ts';\nexport const example = other;\n",
+        'unused/private.ts': 'export const hidden = 2;\n',
+      });
+      assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+      const original = p.verdicts();
+      p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
+      if (!protectedHelper) {
+        assert.equal(await check('status', 'sol'), EXIT.passed, JSON.stringify(p.last()));
+        assert.equal(p.last().plan.status, 'current');
+        assert.equal(await check('run', 'high'), EXIT.refused);
+        assert.equal(p.last().refusal, 'record_mismatch');
+        assert.deepEqual(prompts, []);
+        assert.deepEqual(p.verdicts(), original);
+        return;
+      }
+      assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
+      assert.equal(prompts.length, 1);
+      const [brief] = prompts;
+      assert.ok(brief);
+      assert.match(brief, /The head is unchanged\./u);
+      assert.match(brief, /Other differences are changes on the base branch\./u);
+      assert.deepEqual(
+        brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
+        '["example.ts"]',
+      );
+      assert.ok(!brief.includes('unused/private.ts'));
+      assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
+      assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
+      assert.equal(brief.split('No current QA plan.').length - 1, 1);
+      assert.ok(!brief.includes('qa-base'));
     },
-  };
-  p.tip = p.commitOn(p.tip, {
-    'temrax.config.json': JSON.stringify(base),
-    'other.ts': 'export const other = 1;\n',
-  });
-  p.head = p.commitOn(p.tip, {
-    'example.ts': "import { other } from './other.ts';\nexport const example = other;\n",
-    'unused/private.ts': 'export const hidden = 2;\n',
-  });
-  assert.equal(await check('run', 'sol'), EXIT.passed, JSON.stringify(p.last()));
-  p.tip = p.commitOn(p.tip, { 'other.ts': 'export const other = 2;\n' });
-  assert.equal(await check('run', 'high'), EXIT.passed, JSON.stringify(p.last()));
-  assert.equal(prompts.length, 1);
-  const [brief] = prompts;
-  assert.ok(brief);
-  assert.match(brief, /The head is unchanged\./u);
-  assert.match(brief, /Other differences are changes on the base branch\./u);
-  assert.deepEqual(
-    brief.split('PR paths in this view (JSON)\n')[1]?.split('\n')[0],
-    '["example.ts"]',
   );
-  assert.ok(!brief.includes('unused/private.ts'));
-  assert.ok(brief.includes('Delta paths:\n- other.ts\n'));
-  assert.ok(brief.includes('QA plan for qa-authored (evidence only)'));
-  assert.equal(brief.split('No current QA plan.').length - 1, 1);
-  assert.ok(!brief.includes('qa-base'));
-});
 
 for (const team of [false, true])
   test(
@@ -1081,4 +1107,33 @@ test('after an empty commit a third family is eligible and the reviewer family i
   }
   assert.deepEqual(p.verdicts(), before);
   assert.deepEqual(calls, ['count HIGH', 'review HIGH']);
+});
+
+test('T13: review run stores a verdict for merge base and head on non-main default branch develop and non-default target branches', async (t) => {
+  for (const baseRefName of ['develop', 'main', 'feature/parent']) {
+    const p = onPlatform(t, CONFIG);
+    const host: Host = {
+      ...p.host,
+      github: () => ({
+        run: async () => ({
+          exit: 0,
+          stdout: Buffer.from(
+            pullAnswer(
+              {
+                headRefOid: p.head,
+                baseRefName,
+                baseRef: { target: { oid: p.tip } },
+              },
+              { mergeQueue: null, defaultBranchRef: { name: 'develop' } },
+            ),
+          ),
+        }),
+      }),
+    };
+    assert.equal(await run(p.args('run'), host), EXIT.passed, JSON.stringify(p.last()));
+    assert.equal(p.last().status, 'written', baseRefName);
+    assert.equal(p.verdicts().length, 1, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.head, p.head, baseRefName);
+    assert.equal(p.verdicts()[0]!.binding.base, p.tip, baseRefName);
+  }
 });

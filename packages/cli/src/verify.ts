@@ -44,10 +44,14 @@ import {
   countCases,
   environmentProfileDigest,
   deliveryGreen,
+  gitEnvironment,
+  gitSettings,
   isWorkingTreeClean,
   localAggregateRefusal,
   localEvidenceStore,
   mandatoryGroups,
+  readApproval,
+  requiresAllCommands,
   mixedChangeGuard,
   planBinding,
   planScaffold,
@@ -96,7 +100,14 @@ import {
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
-import { redSteps, retriedSteps, timeWasUp, unmatchedPytestCase } from './red-steps.ts';
+import {
+  greenCaseCounts,
+  redSteps,
+  retriedSteps,
+  timeWasUp,
+  unmatchedPytestCase,
+  type VerifiedCases,
+} from './red-steps.ts';
 import { stackAdapterProgram } from './stacks.ts';
 import {
   finishWindow,
@@ -115,6 +126,7 @@ import {
   boundLaunchers,
   type BoundLaunchers,
   checkedBase,
+  installedAdapter,
   countInventory,
   obligationsOf,
   planCandidate,
@@ -228,6 +240,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  readonly teamCommit?: string;
+  readonly allowedEnvironment?: readonly string[];
   /** The places of a caller that owns the checkout already. */
   readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
@@ -329,7 +343,10 @@ function verifyRequest(
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const base = windowStart ?? requiredValue(options, '--base');
   if (!OBJECT_ID.test(base))
-    throw new CliRefusal('invalid_option', 'option --base takes a full object ID');
+    throw new CliRefusal(
+      'invalid_option',
+      'Option --base needs a full commit SHA (40 or 64 hex characters), not a branch name. Resolve the tip of your default branch (for example with "git rev-parse origin/<default-branch>") and pass that commit to --base.',
+    );
   const git = gitExecutable(host, options);
   const tools = new Map<string, ToolCommand>();
   tools.set('node', { executable: toolPath(host, options, '--node') ?? host.node, args: [] });
@@ -430,8 +447,17 @@ function scaffoldOf(
   return planScaffold({ binding, basePlan: planned.basePlan, inventory: count.inventory });
 }
 
+function requiredGroups(planned: PlannedChange, contract: ContractHead) {
+  const required = new Map<string, string>(mandatoryGroups(planned.basePlan, contract));
+  const { config, settings } = planned.configuration;
+  if (operationSettings(config).mode === 'team' && requiresAllCommands(settings.stack))
+    for (const { group } of planned.basePlan.groups)
+      if (!required.has(group)) required.set(group, 'paths');
+  return required;
+}
+
 function planView(planned: PlannedChange, contract: ContractHead) {
-  const mandatory = mandatoryGroups(planned.basePlan, contract);
+  const mandatory = requiredGroups(planned, contract);
   return {
     adapter: planned.basePlan.adapter,
     checks: planned.checks,
@@ -461,7 +487,7 @@ async function approvalOf(
   merge: PredictedMerge | null,
 ): Promise<PlanApproval> {
   const approving = request.approving!;
-  const mandatory = mandatoryGroups(planned.basePlan, request.contract);
+  const mandatory = requiredGroups(planned, request.contract);
   const groups = new Set(scaffold.groups.map((group) => group.group));
   if (approving.exclude.some((group) => !groups.has(group)))
     throw new CliRefusal('invalid_option', 'option --exclude names a group the plan does not have');
@@ -558,7 +584,53 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
   };
 }
 
-function runView(verification: Verification, planned: PlannedChange) {
+interface DirtyTreeStatus {
+  readonly trackedOrStaged: readonly string[];
+  readonly untracked: readonly string[];
+}
+
+function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
+  const result = spawnSync(
+    git,
+    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
+    {
+      env: gitEnvironment(),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+  const trackedOrStaged: string[] = [];
+  const untracked: string[] = [];
+  if (result.status === 0 && typeof result.stdout === 'string') {
+    const parts = result.stdout.split('\0');
+    for (let index = 0; index < parts.length; index += 1) {
+      const entry = parts[index]!;
+      if (entry.length < 4) continue;
+      const status = entry.slice(0, 2);
+      const path = entry.slice(3);
+      if (path) (status === '??' ? untracked : trackedOrStaged).push(path);
+      if (status[0] === 'R' || status[0] === 'C') index += 1;
+    }
+  }
+  return { trackedOrStaged, untracked };
+}
+
+function dirtyTreeHint(status: DirtyTreeStatus): string {
+  const paths = [...status.trackedOrStaged, ...status.untracked];
+  if (paths.length === 0)
+    return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run temrax verify run again.';
+  const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run temrax verify run again.`;
+}
+
+function runView(
+  verification: Verification,
+  planned: PlannedChange,
+  dirty: DirtyTreeStatus | null,
+) {
   const labels = new Map(planned.basePlan.steps.map((step) => [step.id, step.label]));
   const run = verification.execution;
   return {
@@ -583,7 +655,7 @@ function runView(verification: Verification, planned: PlannedChange) {
         }
       : verification.result.reason === 'dirty_tree'
         ? {
-            hint: 'The index or working tree differs from the commit. Check staged, modified and untracked files.',
+            hint: dirtyTreeHint(dirty ?? { trackedOrStaged: [], untracked: [] }),
           }
         : {}),
     counts: verification.result.counts,
@@ -610,6 +682,7 @@ async function causeView(
   places: VerifyPlaces,
   launchers: BoundLaunchers['report'],
   commands: CommandWatch,
+  dirty: DirtyTreeStatus | null,
 ) {
   const { basePlan } = planned;
   const run = verification.execution;
@@ -624,10 +697,14 @@ async function causeView(
   });
   const red = await redSteps(verification, basePlan.steps, places.evidence);
   const { reason, candidate } = verification.result;
+  // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
+  // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
+  // tracked or staged changed, and keep stale_plan behavior unchanged.
+  const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : // A command that leaves files behind makes its own plan stale.
-      reason === 'dirty_tree' || reason === 'stale_plan'
+      onlyUntrackedDirty || reason === 'stale_plan'
       ? await untrackedCure(planned.candidate, candidate)
       : runCure(
           reason,
@@ -817,6 +894,22 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   return confirm(host, request, verifyOperation);
 }
 
+// Breadth is independent of the approved run. A scoped adapter cannot see
+// the other commands when the aggregate compares its plan with the whole tree.
+function aggregateAdapter(
+  host: Host,
+  planned: PlannedChange,
+  profile: Profile,
+  places: OwnedPlaces,
+) {
+  if (!planned.commands.skipped.length) return planned.adapter;
+  return installedAdapter(host, planned.candidate, planned.configuration, planned.tree, {
+    profile,
+    places,
+    ...(planned.reportRoot ? { reportRoot: planned.reportRoot } : {}),
+  });
+}
+
 /** The protected job supplies the checkout and stored plan approval. The platform
  * supplies the target and the marker supplies the start, never command-line values. */
 async function aggregateCi(
@@ -901,7 +994,7 @@ async function aggregateIn(
       if (
         !(await approvedAggregatePlan({
           repository: candidate,
-          adapter: planned.adapter,
+          adapter: aggregateAdapter(host, planned, profile, places),
           approvals,
           approval,
           plan,
@@ -1077,7 +1170,20 @@ async function profileOf(
     }
     return { configuration, ...given, pythonEnvironment: null };
   }
+  const approval =
+    request.operation === 'run' &&
+    request.approval &&
+    requiresAllCommands(configuration.settings.stack)
+      ? await readApproval(
+          { ...candidate, ref: configuration.settings.git.approvalRef },
+          request.approval,
+        )
+      : null;
   const commandResult = await commandProfile({
+    ...(approval && approval.binding.contract === recordDigest(request.contract)
+      ? { confirmed: approval.binding }
+      : {}),
+    ...(request.allowedEnvironment && { allowedEnvironment: request.allowedEnvironment }),
     host,
     candidate,
     configuration,
@@ -1088,6 +1194,7 @@ async function profileOf(
   const profile: Profile = {
     environment: commandResult.environment,
     tools: commandResult.tools,
+    ...(commandResult.commandChange ? { commandChange: commandResult.commandChange } : {}),
   };
   return {
     configuration,
@@ -1107,8 +1214,10 @@ export async function verifyMerge(
   base: string,
   contract: ContractHead,
   python?: string,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
   onLine?: (line: string) => void,
+  teamCommit?: string,
+  allowedEnvironment?: readonly string[],
 ): Promise<Verification | null> {
   const options = parseOptions(
     [
@@ -1126,7 +1235,13 @@ export async function verifyMerge(
   let answer: Verification | null = null;
   await verifyOperation(
     { ...host, write: (line) => onLine?.(line) },
-    { ...request, contract, fullSelection: true },
+    {
+      ...request,
+      contract,
+      fullSelection: true,
+      ...(teamCommit ? { teamCommit } : {}),
+      ...(allowedEnvironment && { allowedEnvironment }),
+    },
     null,
     (verification) => {
       answer = verification;
@@ -1145,7 +1260,7 @@ async function verifyOperation(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   // Refuse before preparing any local run state. A base that cannot be read is refused below.
   if (request.operation === 'aggregate') {
@@ -1187,7 +1302,7 @@ async function operateIn(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   let profile: Profile = { environment, tools: request.tools };
@@ -1219,6 +1334,7 @@ async function operateIn(
     ({ profile, profileDigest, pythonEnvironment } = own);
     planned = await planCandidate({
       configuration: own.configuration,
+      ...(request.teamCommit ? { teamCommit: request.teamCommit } : {}),
       ...(request.queueRepository ? { queueRepository: request.queueRepository } : {}),
       reportRoot: reports.open(places.reports),
       host,
@@ -1247,6 +1363,9 @@ async function operateIn(
             stage: 'admission',
             reason: guard.reason,
             admission: guard,
+            ...(planned.commands.skipped.length
+              ? { skippedCommands: planned.commands.skipped }
+              : {}),
           }),
         );
         return EXIT.domainBlocked;
@@ -1273,6 +1392,7 @@ async function operateIn(
           outcome: 'blocked',
           stage: 'plan',
           reason: error.stop,
+          ...(error.skippedCommands.length ? { skippedCommands: error.skippedCommands } : {}),
           detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );
@@ -1293,6 +1413,8 @@ async function operateIn(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    const skipped = planned.commands.skipped;
+    const omissions = skipped.length ? { skippedCommands: skipped } : {};
     const configured = commandsOf(planned.configuration.settings.stack);
     const images =
       configured.length && operation === 'run'
@@ -1316,8 +1438,11 @@ async function operateIn(
         ),
       );
       if (digest && (!images || images.current(digest)?.base === planned.base)) {
-        if (pythonEnvironment) host.write(JSON.stringify({ pythonEnvironment }));
-        onOriginal(digest);
+        if (pythonEnvironment || skipped.length)
+          host.write(
+            JSON.stringify({ ...(pythonEnvironment ? { pythonEnvironment } : {}), ...omissions }),
+          );
+        onOriginal(digest, await greenCaseCounts(places.evidence, digest));
         return EXIT.passed;
       }
     }
@@ -1367,6 +1492,7 @@ async function operateIn(
             inventory: cases,
             scaffold: recordDigest(scaffold),
             ...(pythonEnvironment ? { pythonEnvironment } : {}),
+            ...omissions,
           }),
         );
         return EXIT.passed;
@@ -1461,7 +1587,7 @@ async function operateIn(
     };
     using commands = watchCommands(
       planned.reportRoot!,
-      commandsOf(planned.configuration.settings.stack),
+      planned.commands.run,
       (line) => host.output('stderr', Buffer.from(`${line}\n`)),
       () => runningStep(places),
     );
@@ -1473,7 +1599,11 @@ async function operateIn(
         ...(check ? { knownFailing: check } : {}),
       },
     });
-    const cause = await causeView(verification, planned, places, bound.report, commands);
+    const dirty =
+      verification.result.reason === 'dirty_tree'
+        ? dirtyTreeStatus(request.git, request.repository)
+        : null;
+    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
     let imageChecks = 0;
     if (images) {
       images.invalidate();
@@ -1506,7 +1636,13 @@ async function operateIn(
     const end =
       window === null
         ? null
-        : await finishWindow(planned, places, journal!, window, verification.green);
+        : await finishWindow(
+            { ...planned, adapter: aggregateAdapter(host, planned, profile, places) },
+            places,
+            journal!,
+            window,
+            verification.green,
+          );
     const file = writeResultFile(places, verification);
     const refresh =
       window &&
@@ -1526,9 +1662,10 @@ async function operateIn(
         exit,
         outcome: verification.result.verdict,
         plan: view,
-        ...runView(verification, planned),
+        ...runView(verification, planned, dirty),
         imageChecks,
         ...cause,
+        ...omissions,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(pythonEnvironment ? { pythonEnvironment } : {}),

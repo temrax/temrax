@@ -13,7 +13,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { watchFolder } from './folder-watch.ts';
 import type { FolderWatch, WatchSystem } from './folder-watch.ts';
-import { changesText } from './read-functions.ts';
+import { changesText, listingText } from './read-functions.ts';
 import { SIDES } from './view.ts';
 import type { ReviewView } from './view.ts';
 import type { Picture } from './pictures.ts';
@@ -22,6 +22,7 @@ import type { Picture } from './pictures.ts';
 const FILE_MODE = 0o444;
 const DIRECTORY_MODE = 0o555;
 export const CHANGES_FILE = 'changes.txt';
+export const LISTING_FILE = 'listing.txt';
 
 export class CheckoutRefusal extends Error {
   constructor(reason: string) {
@@ -115,6 +116,8 @@ async function writeView(view: ReviewView, root: string): Promise<void> {
     }
   for (const side of SIDES) await mkdir(join(root, side), { recursive: true });
   await writeFile(join(root, CHANGES_FILE), changesText(view), { flag: 'wx' });
+  if (view.listingDigest !== undefined)
+    await writeFile(join(root, LISTING_FILE), listingText(view), { flag: 'wx' });
 }
 
 /** The empty folder for temporary files of the attempt that reads `checkout`: beside it, never in it. */

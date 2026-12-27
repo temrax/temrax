@@ -4,8 +4,9 @@ import { evidenceSettings } from '@temrax/core/evidence';
 import { deriveRequired, qaResults } from '@temrax/gate';
 import { readRoleResults } from '@temrax/review';
 import { providerDataOf, releaseFor } from '@temrax/router';
+import { governanceRefs } from '@temrax/schema/governance';
 import { localReport } from '@temrax/vcs-local';
-import { changedPaths, gitGovernanceStore, type GitRepository } from '@temrax/verify';
+import { changedPaths, gitGovernanceStore, refTips, type GitRepository } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { placesOf } from '../places.ts';
 import { commonFolder } from '../pull-vcs.ts';
@@ -16,6 +17,13 @@ import { imageStore, type VerifiedAttempt } from './image-state.ts';
 import { commandsOf } from './settings.ts';
 
 const IMAGE_ROLE = 'image-checker';
+const ROLE_RESULT_REF = governanceRefs['role-result'];
+const REF_READ_ATTEMPTS = 3;
+
+export async function roleResultTipOf(repo: GitRepository): Promise<string> {
+  const [tip] = await refTips(repo, [ROLE_RESULT_REF]);
+  return tip ?? '';
+}
 
 function imageSetupNext(config: EffectiveConfig): string | null {
   const workRoles = workSettings(config).roles;
@@ -72,31 +80,63 @@ interface Pull {
   number: number;
 }
 
+export interface ImageBinding {
+  readonly base: string;
+  readonly order: string | null;
+  readonly qaDigests: ReadonlySet<string>;
+  readonly roleResultTip: string;
+}
+
+async function readRoleResultsSnapshot(repo: GitRepository, name: string, pullRequest: number) {
+  const store = gitGovernanceStore(repo, 'role-result');
+  for (let attempt = 0; attempt < REF_READ_ATTEMPTS; attempt++) {
+    const before = await roleResultTipOf(repo);
+    const stored = await readRoleResults(store, { repository: name, pullRequest });
+    const after = await roleResultTipOf(repo);
+    if (stored.status !== 'read') return null;
+    if (before === after) return { results: stored.results, roleResultTip: after };
+  }
+  return null;
+}
+
 async function requiredClaims(
   host: Host,
   { repo, name, gh }: Target,
   pull: Pull,
   base: string,
   config: EffectiveConfig,
+  merge: string,
+  knownOrder?: string | null,
 ) {
-  if (!fromVersion8(config) || !config.qa?.required.length) return [];
-  const changed = await changedPaths(repo, base, pull.head);
+  if (!fromVersion8(config) || !config.qa?.required.length) {
+    return {
+      claims: [] as Claim[],
+      order: null,
+      qaDigests: new Set<string>(),
+      roleResultTip: await roleResultTipOf(repo),
+    };
+  }
+  const changed = await changedPaths(repo, base, merge);
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
-  if (!roles.length) return [];
-  const order = await orderDigest(
-    host.github?.(gh) ?? ghCommand({ program: gh }),
-    name,
-    pull.number,
-  );
-  const stored = await readRoleResults(gitGovernanceStore(repo, 'role-result'), {
-    repository: name,
-    pullRequest: pull.number,
-  });
-  if (!order || stored.status !== 'read') return null;
-  const results = await qaResults(repo, pull, config, order, stored.results);
+  if (!roles.length) {
+    return {
+      claims: [] as Claim[],
+      order: null,
+      qaDigests: new Set<string>(),
+      roleResultTip: await roleResultTipOf(repo),
+    };
+  }
+  const order =
+    knownOrder !== undefined
+      ? knownOrder
+      : await orderDigest(host.github?.(gh) ?? ghCommand({ program: gh }), name, pull.number);
+  const snapshot = await readRoleResultsSnapshot(repo, name, pull.number);
+  if (!order || !snapshot) return null;
+  const results = await qaResults(repo, { base, head: pull.head }, config, order, snapshot.results);
   const claims: Claim[] = [];
+  const qaDigests = new Set<string>();
   for (const { role } of roles) {
     const result = results.find(
       (r) => r.record.binding.assignment.role === role && r.validity.status !== 'stale',
@@ -113,13 +153,15 @@ async function requiredClaims(
       () => null,
     );
     if (!body || sha256(body) !== result.record.binding.diff) return null;
+    qaDigests.add(result.digest);
     claims.push(...demands(body));
   }
-  return claims;
+  return { claims, order, qaDigests, roleResultTip: snapshot.roleResultTip };
 }
 
 export interface ImageDeliveryPassed {
   readonly blocked: false;
+  readonly binding: ImageBinding;
   readonly imageChecks?: {
     readonly claims: readonly {
       readonly id: string;
@@ -149,6 +191,7 @@ export async function imageDelivery(
   config: EffectiveConfig,
   green: string,
   commands: boolean,
+  options?: { readonly merge?: string; readonly order?: string | null },
 ): Promise<ImageDeliveryDecision> {
   const store = imageStore(placesOf(host.home).state, target.repo.repository, pull.head);
   const batch = commands ? store.current(green) : null;
@@ -156,15 +199,29 @@ export async function imageDelivery(
     return { blocked: true, reason: 'image_batch_missing', next: 'temrax verify run' };
   let required;
   try {
-    required = await requiredClaims(host, target, pull, base, config);
+    required = await requiredClaims(
+      host,
+      target,
+      pull,
+      base,
+      config,
+      options?.merge ?? pull.head,
+      options?.order,
+    );
   } catch (error) {
     if (error instanceof SyntaxError)
       return { blocked: true, reason: 'image_demand_invalid', next: 'temrax qa' };
     throw error;
   }
   if (!required) return { blocked: true, reason: 'image_demand_unreadable', next: 'temrax qa' };
+  const binding: ImageBinding = {
+    base,
+    order: required.order,
+    qaDigests: required.qaDigests,
+    roleResultTip: required.roleResultTip,
+  };
   const setupNext = imageSetupNext(config);
-  const missing = unmet(required, batch?.requests ?? []);
+  const missing = unmet(required.claims, batch?.requests ?? []);
   if (missing) {
     const next = !commands
       ? 'Configure a test command with temrax init --test-command ... so tests receive TEMRAX_IMAGE_REPORTS, or update the QA plan.'
@@ -178,12 +235,13 @@ export async function imageDelivery(
       next,
     };
   }
-  if (!batch?.requests.length) return { blocked: false };
+  if (!batch?.requests.length) return { blocked: false, binding };
   const input = batchInput(batch);
   const answer = store.answer(batch, input, await keeperFor(host, target.repo, target.name));
   if (answer?.passed) {
     return {
       blocked: false,
+      binding,
       imageChecks: {
         claims: input.claims,
         attempts: answer.attempts,

@@ -130,9 +130,40 @@ const DUTIES = {
   image: 'checks pictures',
 } as const;
 
-function readyText({ ready, code }: Access): string {
+const CHECKS = { not_yet: 'not checked yet', each_job: 'set up' } as const;
+
+function readyText({ ready, check, code }: Access): string {
   if (code !== null) return `not ready (${code})`;
-  return ready === null ? 'key unknown' : 'ready';
+  if (ready) return 'ready';
+  return check === 'not_yet' || check === 'each_job' ? CHECKS[check] : 'key unknown';
+}
+
+/** What the words of the last column leave open. */
+function checkLines(shown: readonly AgentEntry[]): string[] {
+  const has = (check: Access['check']) =>
+    shown.some(({ access }) => access.code === null && access.check === check);
+  const what = 'that this model reads only what it may';
+  // Whether Codex was updated since, only a start of Codex tells.
+  const versions = new Set(
+    shown.flatMap(({ access: { ready, checkedWith } }) =>
+      ready && checkedWith !== undefined ? [checkedWith.replace(/^codex-cli /u, 'Codex ')] : [],
+    ),
+  );
+  return [
+    ...(versions.size > 0
+      ? [
+          `  Ready: ${[...versions].sort().join(' and ')} passed the check ${what}. After an update of Codex the next job checks once more.`,
+        ]
+      : []),
+    ...(has('not_yet')
+      ? [
+          `  Not checked yet: the first job checks ${what}. That takes about half a minute and can fail.`,
+        ]
+      : []),
+    ...(has('each_job')
+      ? [`  Set up: the client is installed and may be used. Each job first checks ${what}.`]
+      : []),
+  ];
 }
 const PAYMENTS = { api: 'API key', subscription: 'subscription' } as const;
 
@@ -166,6 +197,7 @@ function agentsTable(agents: readonly AgentEntry[], all: boolean): string[] {
         ? [line]
         : [line, `    ${others.length} more in this order: ${others.map(unitOf).join(', ')}`];
     }),
+    ...checkLines(shown),
     ...(agents.some(({ access }) => access.payments.length > 1)
       ? [
           '  The subscription takes over when the credit of the key is used up, not when the key is missing.',
@@ -254,7 +286,7 @@ function computerLines({ clients, subscriptions, ci, keys }: Computer): string[]
       ? [`  Keys: ${names.map(([name, state]) => `${name} ${words[state]}`).join(', ')}`]
       : []),
     ...(names.some(([, state]) => state === 'unknown')
-      ? ['  Unknown: not in the shell. ~/.temrax/keys.env exists, but only a job opens it.']
+      ? ['  Unknown: not in the shell. temrax keys shows whether ~/.temrax/keys.env holds it.']
       : []),
   ];
 }
