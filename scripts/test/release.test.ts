@@ -744,8 +744,12 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
   const cases: [Partial<Manifest>, RegExp][] = [
     [{ description: undefined }, /description/],
     [{ description: '' }, /description/],
+    [{ description: '.' }, /one sentence/],
+    [{ description: '...' }, /one sentence/],
     [{ description: 'Missing period' }, /one sentence/],
     [{ description: 'First sentence. Second sentence.' }, /one sentence/],
+    [{ description: 'Need help? Read this.' }, /one sentence/],
+    [{ description: 'Watch out! Read this.' }, /one sentence/],
     [{ description: 'Line one.\nLine two.' }, /single trimmed line/],
     [{ description: 'Internal helper (REQ-CORE-001) for temrax.' }, /workshop/],
     [{ description: 'Shared kernel (Claim 5) for temrax.' }, /workshop/],
@@ -828,13 +832,17 @@ test('readmeFirstSentence and checkReadmeDescriptions match a package descriptio
     'Node.js built-in test runner plugin (node --test) for temrax.',
   );
   assert.equal(readmeFirstSentence('# Heading only\n\n**Tagline only**\n'), null);
+  assert.equal(readmeFirstSentence('# Question\n\nNeed help? Read this.\n'), null);
+  assert.equal(readmeFirstSentence('# Exclamation\n\nWatch out! Read this.\n'), null);
+  assert.equal(readmeFirstSentence('# Empty prose\n\n...\n'), null);
 
   const rootDir = scratch(t);
   const okDir = join(rootDir, 'ok');
   const mismatchDir = join(rootDir, 'mismatch');
   const missingDir = join(rootDir, 'missing');
   const headingOnlyDir = join(rootDir, 'heading-only');
-  for (const dir of [okDir, mismatchDir, missingDir, headingOnlyDir])
+  const questionDir = join(rootDir, 'question');
+  for (const dir of [okDir, mismatchDir, missingDir, headingOnlyDir, questionDir])
     mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(okDir, 'README.md'),
@@ -845,12 +853,21 @@ test('readmeFirstSentence and checkReadmeDescriptions match a package descriptio
     '# @temrax/mismatch\n\nDifferent first sentence for temrax.\n',
   );
   writeFileSync(join(headingOnlyDir, 'README.md'), '# @temrax/heading-only\n');
+  writeFileSync(join(questionDir, 'README.md'), '# @temrax/question\n\nNeed help? Read this.\n');
 
   const okPkg: WorkspacePackage = {
     ...fixturePackage('ok', { description: 'Node.js helper for temrax.' }),
     directory: okDir,
   };
   assert.deepEqual(checkReadmeDescriptions([okPkg]), []);
+
+  const questionPkg: WorkspacePackage = {
+    ...fixturePackage('question', { description: 'Need help? Read this.' }),
+    directory: questionDir,
+  };
+  assert.deepEqual(checkReadmeDescriptions([questionPkg]), [
+    '@temrax/question: README.md has no opening sentence',
+  ]);
 
   const mismatchPkg: WorkspacePackage = {
     ...fixturePackage('mismatch', { description: 'Old description for temrax.' }),

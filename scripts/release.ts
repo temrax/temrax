@@ -216,7 +216,11 @@ function descriptionProblems(name: string, description: string | undefined): str
     return [`${name}: description must be a non-empty sentence`];
   if (description !== description.trim() || /[\r\n]/u.test(description))
     return [`${name}: description must be a single trimmed line`];
-  if (!description.endsWith('.') || /\.\s+\S/u.test(description))
+  if (
+    !description.endsWith('.') ||
+    !/[\p{L}\p{N}]/u.test(description.slice(0, -1)) ||
+    /[.!?]\s+\S/u.test(description)
+  )
     return [`${name}: description must be one sentence ending with a period`];
   if (WORKSHOP_TERMS.test(description))
     return [`${name}: description must not name internal workshop terms`];
@@ -247,8 +251,11 @@ export function readmeFirstSentence(readme: string): string | null {
     .replace(/`([^`]+)`/gu, '$1')
     .replace(/\*\*([^*]+)\*\*/gu, '$1')
     .trim();
-  const match = /^(.+?\.)(?:\s|$)/u.exec(plain);
-  return match === null ? null : match[1]!.trim();
+  const match = /^(.+?[.!?])(?:\s|$)/u.exec(plain);
+  if (match === null) return null;
+  const sentence = match[1]!.trim();
+  if (!sentence.endsWith('.') || !/[\p{L}\p{N}]/u.test(sentence.slice(0, -1))) return null;
+  return sentence;
 }
 
 /** Checks that each shipped package has a README whose first sentence matches its description. */
