@@ -15,7 +15,7 @@ import {
   ROUTES,
   RouterRefusal,
 } from '@temrax/router';
-import { resolveCommit } from '@temrax/verify';
+import { mergeBase, resolveCommit } from '@temrax/verify';
 import { personalHostPlace, type Host } from '../host.ts';
 import { bindJobRequest, jobSecurity, runBoundJob } from '../job-run.ts';
 import { choice, parseOptions, requiredValue, type ParsedOptions } from '../options.ts';
@@ -175,14 +175,23 @@ export async function image(argv: readonly string[], host: Host) {
   const files = imageFiles(rawCommits.repository, security);
   const places = placesOf(host.home);
   const revision = fromTests ? await resolveCommit(rawCommits, 'HEAD') : null;
-  const commits = revision ? { ...rawCommits, candidate: revision } : rawCommits;
-  const store = revision ? imageStore(places.state, commits.repository, revision) : null;
+  const store = revision ? imageStore(places.state, rawCommits.repository, revision) : null;
   const batch = store?.current();
-  if (fromTests && (!batch || batch.base !== commits.base || !batch.requests.length))
+  const batchBaseMatches =
+    Boolean(batch && revision) &&
+    (batch!.base === rawCommits.base ||
+      batch!.base === (await mergeBase(rawCommits, rawCommits.base, revision!).catch(() => null)));
+  if (fromTests && (!batchBaseMatches || !batch!.requests.length))
     throw new CliRefusal(
       'image_batch_missing',
       'Run verification on this checkout and base with image requests first.',
     );
+  const commits =
+    fromTests && batch && revision
+      ? { ...rawCommits, base: batch.base, candidate: revision }
+      : revision
+        ? { ...rawCommits, candidate: revision }
+        : rawCommits;
   const collected = batch ? batchInput(batch) : null;
   const { pictures, expectations, prompt } = collected ?? input(options, files);
   const claims = collected?.claims;

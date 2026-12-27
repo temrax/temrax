@@ -104,7 +104,6 @@ async function requiredClaims(
   host: Host,
   { repo, name, gh, githubHost }: Target,
   pull: Pull,
-  base: string,
   config: EffectiveConfig,
   merge: string,
   knownOrder?: string | null,
@@ -117,7 +116,7 @@ async function requiredClaims(
       roleResultTip: await roleResultTipOf(repo),
     };
   }
-  const changed = await changedPaths(repo, base, merge);
+  const changed = await changedPaths(repo, pull.base, merge);
   const roles = deriveRequired({ contract: null, changed, config }).assignments.filter(
     (item) => item.qa,
   );
@@ -140,7 +139,13 @@ async function requiredClaims(
         );
   const snapshot = await readRoleResultsSnapshot(repo, name, pull.number);
   if (!order || !snapshot) return null;
-  const results = await qaResults(repo, { base, head: pull.head }, config, order, snapshot.results);
+  const results = await qaResults(
+    repo,
+    { base: pull.base, head: pull.head },
+    config,
+    order,
+    snapshot.results,
+  );
   const claims: Claim[] = [];
   const qaDigests = new Set<string>();
   for (const { role } of roles) {
@@ -193,7 +198,7 @@ export async function imageDelivery(
   host: Host,
   target: Target,
   pull: Pull,
-  base: string,
+  verifyBase: string,
   config: EffectiveConfig,
   green: string,
   commands: boolean,
@@ -201,7 +206,7 @@ export async function imageDelivery(
 ): Promise<ImageDeliveryDecision> {
   const store = imageStore(placesOf(host.home).state, target.repo.repository, pull.head);
   const batch = commands ? store.current(green) : null;
-  if (commands && (!batch || batch.base !== base))
+  if (commands && (!batch || batch.base !== verifyBase))
     return { blocked: true, reason: 'image_batch_missing', next: 'temrax verify run' };
   let required;
   try {
@@ -209,7 +214,6 @@ export async function imageDelivery(
       host,
       target,
       pull,
-      base,
       config,
       options?.merge ?? pull.head,
       options?.order,
@@ -221,7 +225,7 @@ export async function imageDelivery(
   }
   if (!required) return { blocked: true, reason: 'image_demand_unreadable', next: 'temrax qa' };
   const binding: ImageBinding = {
-    base,
+    base: pull.base,
     order: required.order,
     qaDigests: required.qaDigests,
     roleResultTip: required.roleResultTip,

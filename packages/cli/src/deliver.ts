@@ -920,12 +920,12 @@ async function decide(
   };
   return gateVerified(answering, repo, name, gh, pull, green, {
     binding: images.binding,
-    recheck: (freshPull, freshConfig, freshMerge, knownOrder) =>
+    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) =>
       imageDelivery(
         host,
         target,
         { base: freshPull.base, head: freshPull.head, number: freshPull.id },
-        freshPull.base,
+        (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
         freshConfig,
         green,
         commandsOf(evidenceSettings(freshConfig).stack).length > 0,

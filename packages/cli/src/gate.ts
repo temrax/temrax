@@ -496,6 +496,9 @@ async function judgeAndMerge(
         judge: async () => {
           if (images !== undefined) {
             const currentTip = await roleResultTipOf(delivery.repository);
+            // `images.binding.base` is the pull subject base (`pull.base`), distinct from the
+            // verification merge-base checked inside `imageDelivery`; recheck only if the subject
+            // base or `refs/temrax/role-result` moved since `imageDelivery` ran.
             if (
               run.pull.base !== images.binding.base ||
               currentTip !== images.binding.roleResultTip
