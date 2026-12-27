@@ -21,6 +21,7 @@ import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
 import { queueEntry, repairOnly } from './repair.ts';
+import { queueRunner, RUNNER_OUTPUT } from './runner.ts';
 import {
   mergeGroupOf,
   pullRequestBaseOf,
@@ -72,6 +73,7 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 
 export type PinReason = 'pin_unknown' | 'pin_unsupported';
 export type GateReason =
+  | 'plan_failed'
   | 'tool_unavailable'
   | 'queue_run_blocked'
   | 'queue_run_void'
@@ -138,12 +140,16 @@ export interface DecideInput {
   readonly wouldRunReasons: readonly WouldRunReason[];
   readonly gate: GateResult;
   readonly repair: boolean;
+  readonly planFailed?: boolean;
 }
 
 /** An unreadable successor always blocks. At the required stage any reason blocks. */
 export function decide(input: DecideInput): Outcome {
   const gateReason = gateReasonOf(input.gate);
-  const gateReasons = gateReason === null ? [] : [gateReason];
+  const gateReasons: GateReason[] = [
+    ...(input.planFailed ? (['plan_failed'] as const) : []),
+    ...(gateReason === null ? [] : [gateReason]),
+  ];
   const decided = decidedBy(input.gate);
   const any =
     input.subjectReasons.length +
@@ -306,12 +312,13 @@ export function stageOf1b(
   history: string,
 ): GateStageOneB {
   const digest = sources.env('QUEUE_GATE_PLAN_DIGEST');
+  const planReady = sources.env('QUEUE_GATE_PLAN_RESULT') === 'success';
   return {
     workflowRef: run.workflowRef,
     workflowSha: run.workflowSha,
     pin,
     plan:
-      digest !== undefined && DIGEST.test(digest)
+      planReady && digest !== undefined && DIGEST.test(digest)
         ? { digest, partDigests: partDigests(sources.env) }
         : null,
     historyOut: history,
@@ -466,9 +473,13 @@ function toolOf(
 export async function planJob(sources: WrapperSources): Promise<JobRun> {
   const read = readRun(sources);
   if (read.run.eventName !== 'merge_group') throw new Error('P runs only in a merge group run');
+  const runner = queueRunner(sources.env('QUEUE_RUNNER'));
   const places = placesOf(read.required('RUNNER_TEMP'));
   const target = targetOf(sources, read);
-  const lines = [`- job P; group commit ${target.group}; base ${target.base}`];
+  const lines = [
+    `- job P; group commit ${target.group}; base ${target.base}`,
+    `- V runner: ${runner}`,
+  ];
   let manifest = '';
   let include: ReturnType<typeof matrixOf> = [];
   const chosen = read.repair()
@@ -508,6 +519,7 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
   sources.output('manifest', manifest);
   sources.output('count', String(include.length));
   sources.output('matrix', JSON.stringify({ include }));
+  sources.output(RUNNER_OUTPUT, runner);
   return { lines };
 }
 
@@ -586,7 +598,10 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     { subject: run.sha },
     { blob, readModule: sources.readModule, onMain },
   );
-  const repair = subjectFirst.length === 0 && wouldRunReasons.length === 0 && read.repair();
+  const planSucceeded = sources.env('QUEUE_GATE_PLAN_RESULT') === 'success';
+  const planFailed = mode === 'queue' && !planSucceeded;
+  const repair =
+    subjectFirst.length === 0 && wouldRunReasons.length === 0 && planSucceeded && read.repair();
   const pins: PinReason[] = [];
   let gate: GateResult = { kind: 'not_started' };
   let tool: Tool | null = null;
@@ -633,6 +648,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     wouldRunReasons,
     gate,
     repair,
+    planFailed,
   });
   const base = mode === 'queue' ? mergeGroupOf(event).baseSha : '(none)';
   const lines = [

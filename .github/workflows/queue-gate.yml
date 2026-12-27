@@ -50,7 +50,8 @@
         "manifest": "${{ steps.plan.outputs.manifest }}",
         "planned": "${{ steps.plan.outputs.planned }}",
         "count": "${{ steps.plan.outputs.count }}",
-        "matrix": "${{ steps.plan.outputs.matrix }}"
+        "matrix": "${{ steps.plan.outputs.matrix }}",
+        "runner": "${{ steps.plan.outputs.runner }}"
       },
       "steps": [
         {
@@ -78,7 +79,10 @@
           "id": "plan",
           "name": "Plan the group commit with the pinned tool",
           "shell": "bash",
-          "env": { "GITHUB_TOKEN": "${{ github.token }}" },
+          "env": {
+            "GITHUB_TOKEN": "${{ github.token }}",
+            "QUEUE_RUNNER": "${{ vars.QUEUE_RUNNER || 'ubuntu-latest' }}"
+          },
           "run": "node scripts/queue-gate/v5/main.ts plan"
         },
         {
@@ -111,7 +115,7 @@
         "part7": "${{ matrix.index == 7 && steps.verify.outputs.digest || '' }}",
         "part8": "${{ matrix.index == 8 && steps.verify.outputs.digest || '' }}"
       },
-      "runs-on": "ubuntu-latest",
+      "runs-on": "${{ needs.plan.outputs.runner }}",
       "timeout-minutes": 30,
       "permissions": {},
       "steps": [
@@ -280,6 +284,7 @@
           "shell": "bash",
           "env": {
             "GITHUB_TOKEN": "${{ github.token }}",
+            "QUEUE_GATE_PLAN_RESULT": "${{ needs.plan.result }}",
             "QUEUE_GATE_PLAN_DIGEST": "${{ needs.plan.outputs.manifest }}",
             "QUEUE_GATE_COUNT": "${{ needs.plan.outputs.count }}",
             "QUEUE_GATE_RESULT": "${{ needs.verify.result }}",
