@@ -281,7 +281,7 @@ for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
           ),
         ),
       landing: (n) => {
-        const answer = landingAnswer(base, head, n === 2);
+        const answer = landingAnswer(base, head, n === 2, 'main', NAME);
         if (state === 'protected')
           Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
         // GitHub can show the new tip before marking the PR merged.
@@ -543,7 +543,7 @@ test('T13: plain temrax gate merges a PR to develop and refuses a PR to main wit
         ),
       ),
     landing: () => {
-      const answer = landingAnswer(world.base, world.head, false, 'main');
+      const answer = landingAnswer(world.base, world.head, false, 'main', NAME);
       answer.data.repository.defaultBranchRef.name = 'develop';
       return ok(JSON.stringify(answer));
     },
@@ -579,7 +579,7 @@ test('T13: plain temrax gate merges a PR to develop and refuses a PR to main wit
         ),
       ),
     landing: (n) => {
-      const answer = landingAnswer(world.base, world.head, n === 2, 'develop');
+      const answer = landingAnswer(world.base, world.head, n === 2, 'develop', NAME);
       answer.data.repository.defaultBranchRef.name = 'develop';
       return ok(JSON.stringify(answer));
     },

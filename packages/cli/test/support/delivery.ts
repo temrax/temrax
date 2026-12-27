@@ -215,7 +215,7 @@ export async function setup(
       const after = advanced;
       if (after) advanced = false;
       const tip = remote.tip ?? row.base;
-      const result = landingAnswer(tip, row.head, after, row.ref);
+      const result = landingAnswer(tip, row.head, after, row.ref, remote.name ?? NAME);
       result.data.repository.defaultBranchRef.name = remote.main;
       Object.assign(result.data.repository.defaultBranchRef, remote.rules);
       Object.assign(result.data.repository, remote.merges);

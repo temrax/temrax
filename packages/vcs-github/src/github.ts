@@ -347,7 +347,14 @@ class GitHubAdapter implements Vcs {
       if (exit !== 0 && landed !== null)
         throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      const landing = landingRepository(document, request, landed, needsMerge, this.#target);
+      const landing = landingRepository(
+        document,
+        request,
+        landed,
+        needsMerge,
+        this.#target,
+        `${this.owner}/${this.name}`,
+      );
       this.#target = landing.branch;
       return landing;
     };

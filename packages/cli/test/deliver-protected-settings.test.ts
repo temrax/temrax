@@ -7,7 +7,7 @@ import { deliverProject } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
 import { printedPath } from '../src/printed-path.ts';
 import { accountHome } from './support/account-home.ts';
-import { deliver, pullRule, settings, typed } from './support/deliver-protected.ts';
+import { decided, deliver, pullRule, settings, typed } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
@@ -181,6 +181,43 @@ test('a change that does not pass is stopped as before, whatever the rules are',
   assert.equal(await deliver(at), EXIT.jobBlocked);
   assert.equal(at.world.last().merge.refused, 'invalid_record');
   assert.deepEqual([...red.service.advances(), ...at.service.advances()], []);
+
+  // Mid-run repository rename or transfer refuses without handing over or writing to GitHub.
+  const moved = await setup(t);
+  accountHome(t, moved.world.host.home);
+  moved.remote.rules = pullRule('SQUASH');
+  moved.onLanding(() => {
+    moved.remote.name = 'other-org/example-repo';
+  });
+  assert.equal(await deliver(moved), EXIT.jobBlocked);
+  const movedLine = moved.world.last();
+  assert.equal(movedLine.outcome, 'merge_refused');
+  assert.equal(movedLine.merge.refused, 'wrong_target');
+  assert.equal(movedLine.next, undefined);
+  assert.doesNotMatch(JSON.stringify(movedLine), /Nothing has landed yet/u);
+  assert.deepEqual(moved.service.advances(), []);
+
+  // A missing required review blocks under branch protection with no next.merge, zero writes and no merge decision.
+  const reviewed = await setup(t, 'reviewed');
+  accountHome(t, reviewed.world.host.home);
+  reviewed.remote.rules = pullRule('SQUASH');
+  assert.equal(await deliver(reviewed), EXIT.domainBlocked);
+  const revLine = reviewed.world.last();
+  assert.equal(revLine.outcome, 'blocked');
+  assert.equal(revLine.decision?.decision, 'block');
+  assert.ok(
+    revLine.decision?.reasons?.some(
+      (r: { code: string; role: string }) => r.code === 'assignment_missing' && r.role === 'review',
+    ),
+    JSON.stringify(revLine),
+  );
+  assert.equal(revLine.next, undefined);
+  assert.doesNotMatch(JSON.stringify(revLine), /Nothing has landed yet/u);
+  assert.deepEqual(reviewed.service.advances(), []);
+  assert.equal(
+    decided(reviewed).filter((r: { decision: string }) => r.decision === 'merge').length,
+    0,
+  );
 });
 
 test('a printed path is one word in the shell of this system, and any other is not printed', () => {

@@ -129,7 +129,7 @@ export async function setup(
           { mergeQueue: null, defaultBranchRef: { name: defaultBranch } },
         ),
       ),
-    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref))),
+    landing: (n) => ok(JSON.stringify(landingAnswer(row.base, row.head, n === 2, row.ref, NAME))),
     advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
     defaultBranch: () => ok(defaultBranchAnswer(defaultBranch, row.base, NAME)),
   });

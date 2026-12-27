@@ -91,7 +91,7 @@ const defaultBranch =
 function landingQuery(proof: string) {
   return (
     'query($owner: String!, $name: String!, $number: Int!) { ' +
-    'repository(owner: $owner, name: $name) { id ' +
+    'repository(owner: $owner, name: $name) { id nameWithOwner ' +
     defaultBranch +
     ' ' +
     'pullRequest(number: $number) { number state isDraft isCrossRepository isMergeQueueEnabled ' +
@@ -136,6 +136,7 @@ export const QUEUE_QUERY =
 export const ANSWER_LIMIT = 1 << 20;
 
 const objectId = /^[0-9a-f]{40}$/u;
+const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u;
 const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
 export const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
 // A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
@@ -277,11 +278,7 @@ export function readDefaultBranch(document: Json) {
   const repository = exactly(nested(data, 'repository'), 'nameWithOwner', 'defaultBranchRef');
   const branch = exactly(nested(repository, 'defaultBranchRef'), 'name', 'target');
   return {
-    repository: text(
-      repository,
-      'nameWithOwner',
-      /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u,
-    ),
+    repository: text(repository, 'nameWithOwner', repositoryName),
     name: text(branch, 'name', /./u),
     tip: oidOf(nested(branch, 'target')),
   };
@@ -360,18 +357,23 @@ export function landingRepository(
   document: Json,
   request: MergeRequest,
   landed: string | null,
-  needsMerge = false,
-  bound?: string,
+  needsMerge: boolean,
+  bound: string | undefined,
+  expectedRepository: string,
 ) {
   const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
   const repo = exactly(
     nested(exactly(data, 'repository'), 'repository'),
     'id',
+    'nameWithOwner',
     ...MERGE_SETTINGS,
     'defaultBranchRef',
     'pullRequest',
   );
+  const canonical = text(repo, 'nameWithOwner', repositoryName);
+  if (canonical.toLowerCase() !== expectedRepository.toLowerCase())
+    throw new AdapterRefusal('wrong_target');
   const pull = exactly(
     nested(repo, 'pullRequest'),
     'number',

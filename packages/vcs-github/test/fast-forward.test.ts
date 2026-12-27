@@ -595,3 +595,64 @@ test('lost and landed on diverged server-merge confirms exact potentialMergeComm
   assert.equal(github.advances().length, 1);
   assert.equal(observations, 2);
 });
+
+test('a repository renamed or transferred before the landing read refuses wrong_target without a hand-over or write', async (t) => {
+  const { local, git, commit, base } = records(t);
+  const head = commit({ 'a.txt': 'renamed-check' }, [base]);
+  const tree = git(['rev-parse', `${head}^{tree}`]);
+  for (const renamed of ['other-owner/example-repo', 'example-owner/renamed-repo']) {
+    for (const protectedBranch of [true, false]) {
+      const github = platform({
+        read: () => assert.fail('unexpected queue read'),
+        landing: () => {
+          const answer = landingAnswer(base, head, false, 'main', renamed);
+          if (protectedBranch)
+            Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
+          return ok(JSON.stringify(answer));
+        },
+        advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
+      });
+      await assert.rejects(
+        adapter(github.runner, local).fastForward!({ id: 7, base, head, tree }),
+        { name: 'AdapterRefusal', reason: 'wrong_target' },
+        `${renamed} protected=${protectedBranch}`,
+      );
+      assert.equal(github.advances().length, 0);
+    }
+  }
+  // Missing or malformed nameWithOwner refuses as invalid_record.
+  for (const bad of [undefined, '', 'bad name/repo']) {
+    const github = platform({
+      read: () => assert.fail('unexpected queue read'),
+      landing: () => {
+        const answer = landingAnswer(base, head, false);
+        if (bad === undefined)
+          delete (answer.data.repository as { nameWithOwner?: string }).nameWithOwner;
+        else answer.data.repository.nameWithOwner = bad;
+        return ok(JSON.stringify(answer));
+      },
+    });
+    await assert.rejects(
+      adapter(github.runner, local).fastForward!({ id: 7, base, head, tree }),
+      { name: 'AdapterRefusal', reason: 'invalid_record' },
+      String(bad),
+    );
+  }
+  // Valid twin: case-only canonical spelling on the same protected repository still hands over.
+  const sameCase = platform({
+    read: () => assert.fail('unexpected queue read'),
+    landing: () => {
+      const answer = landingAnswer(base, head, false, 'main', 'EXAMPLE-OWNER/EXAMPLE-REPO');
+      Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
+      return ok(JSON.stringify(answer));
+    },
+  });
+  const result = await adapter(sameCase.runner, local).fastForward!({
+    id: 7,
+    base,
+    head,
+    tree,
+  });
+  assert.equal(result.outcome, 'verified');
+  assert.equal(sameCase.advances().length, 0);
+});

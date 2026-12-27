@@ -262,11 +262,18 @@ export const pullParameters = (allowedMergeMethods: readonly string[] | null) =>
 
 /** A default branch without a rule and its same-repository PR, before or after a fast-forward. */
 
-export function landingAnswer(base: string, head: string, merged = false, main = 'main') {
+export function landingAnswer(
+  base: string,
+  head: string,
+  merged = false,
+  main = 'main',
+  nameWithOwner = REPOSITORY,
+) {
   return {
     data: {
       repository: {
         id: 'R_example',
+        nameWithOwner,
         squashMergeAllowed: true,
         mergeCommitAllowed: true,
         rebaseMergeAllowed: true,
