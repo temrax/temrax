@@ -6,6 +6,9 @@
     "schemaVersion": {
       "const": 10
     },
+    "teamCheck": {
+      "enum": ["workflow-pr", "workflow-queue"]
+    },
     "router": {
       "$ref": "#/$defs/router"
     },

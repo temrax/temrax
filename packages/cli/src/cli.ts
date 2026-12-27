@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
+import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
@@ -21,6 +22,7 @@ import { verify } from './verify.ts';
 
 const COMMANDS = {
   init,
+  team,
   deliver,
   qa,
   agents,
@@ -39,6 +41,7 @@ const COMMANDS = {
 type CommandName = keyof typeof COMMANDS;
 
 const HELP = {
+  team: 'temrax team <checkout|check>\nFetch or verify the commit of a GitHub Actions run.',
   init: 'temrax init [--repository <dir>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
   deliver:
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
@@ -105,6 +108,7 @@ export const USAGE = [
   'temrax --help | -h',
   '',
   'Commands:',
+  '  team     fetch or verify the commit of a GitHub Actions run',
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',

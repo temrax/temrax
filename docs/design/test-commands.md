@@ -171,6 +171,11 @@ names what the user has to know, at most 20 entries of each kind:
   helper, on macOS by the process group, which a daemon can leave.
 - `output`: the absolute path of the file with what the command printed, only when it did not pass
 
+On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
+step summary, including when a command produces no report. The summary and the JSON field
+`skippedCommands` identify each command omitted by its paths, the rules used and the reason.
+The count of commands left unstarted after a failure excludes these omissions.
+
 When you repeat `deliver`, each test command may have written ignored files such as
 `target/` or `build/`. Temrax checks the whole passing run. Each command must have started
 with the files the previous command left, and the checkout must still match the last command's
@@ -288,7 +293,29 @@ On Linux and macOS a wrapper needs its executable bit. Without it the plan is re
 
 `temrax deliver` works with [your merge queue](../delivery/your-merge-queue.md). It runs the commands on
 your computer and queues exactly the verified head. The [server check](queue-gate.md) that runs
-Temrax inside the queue does not run project test commands yet. Its plan is refused as `tool_missing`.
+Temrax inside the queue refuses project test commands as `tool_missing`. A separate required workflow
+can use `temrax team check` to test each merge group under its first parent's rules.
+
+## Required workflow
+
+Run `temrax team checkout` and `temrax team check` as separate steps of the required
+`.github/workflows/temrax.yml` from main. The commands take no options. Give only checkout
+a read-only `GITHUB_TOKEN`. It fetches the event commit and main into an empty workspace and
+checks the Git parents. Install the project's tools between the steps. Python projects use
+the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
+
+Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
+`workflow-queue`, it admits a pull request without tests. Both modes test merge groups.
+When a change edits the configuration, the proposed rules must also pass on a judging run.
+The JSON answer names the rules for each command. The step summary shows failed cases.
+A `command_inputs_changed` notice alone does not block the change.
+
+Adding the switch to a project without it starts a setup trial under the proposed rules.
+A manual dispatch tries the selected commit's own rules. Neither trial proves enforcement.
+GitHub must require the workflow and the corresponding check or queue. The project tests
+share the job and produce their own reports. Temrax cannot establish that the reports
+describe what the tests actually did.
 
 ## Environment
 

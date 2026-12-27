@@ -225,6 +225,7 @@ export interface PlannedChange {
 }
 
 export interface PlanInput {
+  readonly teamCommit?: string;
   readonly queueRepository?: string;
   /** Absent for planning without inventory or execution. */
   readonly reportRoot?: string;
@@ -419,7 +420,9 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const tree = await treeOf(candidate, head);
   const reader =
     input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
-  if (changed.length === 0) throw new PlanStopped('no_change', { hint: cures.noChange });
+  // Only a manual trial or proposed rules can run against the exact event commit itself.
+  if (changed.length === 0 && !(head === base && input.teamCommit === head))
+    throw new PlanStopped('no_change', { hint: cures.noChange });
   const release =
     input.queueRepository === 'temrax/temrax' &&
     settings.stack.adapter === 'node' &&
