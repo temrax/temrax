@@ -1075,7 +1075,12 @@ for (const isReal of [false, true])
     // 35 folders with three files and a link each.
     const setLink = (path: string, target: string) => {
       if (!isReal) return world.toy.write({ [path]: target });
-      rmSync(join(world.toy.repository, path), { force: true });
+      // Node 24.12 `rmSync(..., { force: true })` skips dangling symlinks; unlink the entry directly.
+      try {
+        unlinkSync(join(world.toy.repository, path));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
       symlinkSync(target, join(world.toy.repository, path));
     };
     const stubBlob = world.toy.feed('file-a.txt', 'hash-object', '-w', '--stdin');
