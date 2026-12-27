@@ -12,7 +12,7 @@ import { git } from './support/gate-world.ts';
 import { makeHost } from './support/world.ts';
 
 const packageVersion = (
-  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+  JSON.parse(readFileSync(new URL(import.meta.resolve('../package.json')), 'utf8')) as {
     readonly version: string;
   }
 ).version;

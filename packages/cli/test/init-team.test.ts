@@ -180,7 +180,7 @@ test('T1.2: Maven project with wrapper writes concept 3.3 workflow with shell: b
   // Workflow matches concept 3.3 + shell: bash on all three Temrax steps.
   const workflow = repo.read(TEAM_WORKFLOW_PATH);
   const manifestVersion = (
-    JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
+    JSON.parse(readFileSync(new URL(import.meta.resolve('../package.json')), 'utf8')) as {
       version: string;
     }
   ).version;
@@ -344,7 +344,7 @@ test('T1.2: .NET project with --queue writes setup-dotnet, restore, merge_queue 
     ),
   );
   const manifestVersion = (
-    JSON.parse(readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')) as {
+    JSON.parse(readFileSync(new URL(import.meta.resolve('../package.json')), 'utf8')) as {
       version: string;
     }
   ).version;

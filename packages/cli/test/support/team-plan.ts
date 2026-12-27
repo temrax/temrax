@@ -82,8 +82,9 @@ async function localCli(): Promise<typeof import('../../src/cli.ts')> {
   const team = import.meta.resolve('../../src/commands/team.ts?rows614');
   const verify = import.meta.resolve('../../src/verify.ts?rows614');
   const hook = registerHooks({
-    resolve(source, context, next) {
+    resolve(specifier, context, next) {
       const { parentURL } = context;
+      const source = specifier.replace(/\.js$/, '.ts');
       if (parentURL === cli && source === './commands/team.ts')
         return { url: team, shortCircuit: true };
       if ((parentURL === cli || parentURL === team) && source.endsWith('/verify.ts'))
@@ -94,7 +95,7 @@ async function localCli(): Promise<typeof import('../../src/cli.ts')> {
         (parentURL === team && source === './team-git.ts')
       )
         return { url: import.meta.url, shortCircuit: true };
-      return next(source, context);
+      return next(specifier, context);
     },
   });
   try {
