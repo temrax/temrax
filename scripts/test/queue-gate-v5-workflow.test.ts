@@ -1230,6 +1230,8 @@ function runWorld(options: WorldOptions = {}) {
     RUNNER_TEMP: TEMP,
     PATH: '/usr/bin',
     HOME: '/home/runner',
+    QUEUE_GATE_PLAN_RESULT: 'success',
+    QUEUE_RUNNER: 'ubuntu-latest',
     // What a runner holds beside: none of it may reach a process the wrapper starts.
     ACTIONS_RUNTIME_TOKEN: RUNTIME_VALUE,
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: ID_REQUEST_VALUE,
@@ -1532,6 +1534,7 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
       ['manifest', sha256(MANIFEST)],
       ['count', '1'],
       ['matrix', JSON.stringify({ include: [{ index: 1, files: FILES, tools: {} }] })],
+      ['runner', 'ubuntu-latest'],
     ],
     planned.trace,
   );
@@ -1563,6 +1566,7 @@ test('run: P outputs the artifact name of its attempt first, then planned true a
         ['manifest', ''],
         ['count', '0'],
         ['matrix', '{"include":[]}'],
+        ['runner', 'ubuntu-latest'],
       ],
       `${name}\n${twin.trace}`,
     );

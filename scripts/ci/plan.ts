@@ -10,7 +10,7 @@
 // may use a larger runner (scripts/ci/runner.ts); a value outside the allowed labels fails the plan.
 //
 // A ready pull request passes admission, the format and type checks and the tests near its change
-// (scripts/ci/select.ts). The merge group runs the full suite once, on the content that lands: the
+// (scripts/ci/select.ts). The merge group verifies the content that lands: the
 // required queue verifier runs Linux with the format and type checks, CI runs the secret scan and,
 // where the change can alter their result, Windows and its proof. When the verifier does not run, CI
 // runs its share too. scripts/ci/gate.ts holds each plan to that split.
@@ -49,8 +49,16 @@ import {
   type QueueGateStage,
 } from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
+import { recentFullRun } from './full-ci.ts';
+import { modifiedPaths, previousTree, requiredWindows } from './windows-queue.ts';
 import { versionOnly } from './version.ts';
-import { affectsWindows, select, windowsTests, type RepositoryTree } from './select.ts';
+import {
+  affectsWindows,
+  select,
+  windowsPage,
+  windowsTests,
+  type RepositoryTree,
+} from './select.ts';
 import {
   PREVIOUS_WINDOWS_TIMES,
   TIMES_FILE,
@@ -71,6 +79,8 @@ export class PlanRefused extends Error {
 
 /** Everything the plan reads from outside; tests replace it with invented answers. */
 export interface PlanSources {
+  previousTree?: typeof previousTree;
+  allowMappedWindows?(base: string, head: string, paths: readonly string[]): Promise<boolean>;
   versionOnly?(base: string, head: string): Promise<boolean>;
   /** The active rules that apply to `main` (`rules/branches/main`), raw. */
   rulesOfMain(): Promise<unknown>;
@@ -299,7 +309,18 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         };
       }
       const onWindows =
-        paths === undefined ? 'the change set is unreadable' : affectsWindows(paths, tree);
+        paths === undefined
+          ? 'the change set is unreadable'
+          : (affectsWindows(paths, tree) ?? windowsPage(paths, tree));
+      const previous = sources.previousTree;
+      const mapped =
+        verified && onWindows !== undefined && paths && sources.allowMappedWindows
+          ? requiredWindows(paths, tree, previous && (() => previous(groupBase, paths, tree)))
+          : undefined;
+      const selection =
+        mapped && paths && (await sources.allowMappedWindows?.(groupBase, head, paths))
+          ? mapped
+          : undefined;
       const jobs = jobsFor(
         OBLIGATIONS.filter((name) =>
           WINDOWS_JOBS.includes(name)
@@ -315,7 +336,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         admission: null,
         jobs,
         linuxParts: verified ? null : partsFor('linux', tree),
-        windowsParts: onWindows === undefined ? null : partsFor('windows', tree),
+        windowsParts: onWindows === undefined ? null : partsFor('windows', tree, selection),
         typecheck: jobs.static,
         reasons: [
           verified
@@ -323,7 +344,9 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
             : 'The queue verifier does not run for this group, so CI runs the full Linux suite',
           onWindows === undefined
             ? 'No Windows: no changed path can alter a Windows result'
-            : `Full Windows suite: ${onWindows}`,
+            : selection
+              ? `Windows regression set and mapped tests (${selection.length} files)`
+              : `Full Windows suite: ${onWindows}`,
         ],
       };
     }
@@ -359,6 +382,7 @@ function gitOutput(args: readonly string[]): string {
 function liveSources(): PlanSources {
   return {
     versionOnly,
+    previousTree,
     rulesOfMain: () => readRepository(RULES_OF_MAIN),
     pullRequest: (number) => readRepository(`/pulls/${number}`),
     changedPaths: async (base, head) => gitChangedPaths(base, head),
@@ -404,8 +428,31 @@ async function main(): Promise<void> {
       process.env.CI_RUNNER,
       isForkPullRequest(input.eventName, input.event, requiredEnvironment('GITHUB_REPOSITORY')),
     );
-    const contract = await plan(input, liveSources());
-    const lines = [...outputLines(contract), `${RUNNER_OUTPUT}=${runner}`];
+    let windowsGroup = '';
+    const contract = await plan(input, {
+      ...liveSources(),
+      async allowMappedWindows(base, head, paths) {
+        try {
+          const changed = modifiedPaths(base, head);
+          if (
+            !changed ||
+            changed.length !== paths.length ||
+            !changed.every((file, i) => file === paths[i]) ||
+            !(await recentFullRun(readRepository, Date.now()))
+          )
+            return false;
+          windowsGroup = head;
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+    const lines = [
+      ...outputLines(contract),
+      `${RUNNER_OUTPUT}=${runner}`,
+      `windows-group=${windowsGroup}`,
+    ];
     process.stdout.write(
       `plan:\n${[...contract.reasons, ...lines.slice(1)].map((line) => `  ${line}`).join('\n')}\n`,
     );

@@ -200,7 +200,8 @@ Rejected:
   is needed. The `user` domain refused the bootstrap from the runner's session. Whether a headless
   login can supply a domain is open. Whether a standard account sees a notice per job stays open.
 - The hosted runners have system integrity protection disabled and an administrator account. No
-  step uses a privilege, but no run with protection enabled and a standard account is recorded.
+  step uses a privilege. The separate [Mac desktop trial](gaps.md#qualification) used a standard
+  account with protection enabled.
 - Abort and `reap` signal a member by PID right after reading its coalition. A PID reused in that
   interval would be hit; on a single-user host the PID space would have to wrap within it.
 - Processes started for the job through launchd or LaunchServices (`open`, `launchctl submit`, XPC

@@ -3,6 +3,7 @@
 // same sentence before that.
 import { execFileSync } from 'node:child_process';
 import { gitEnvironment, VerifyRefusal } from '@temrax/verify';
+import { clientAdvice, type ClientHost } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
 
 /** `git --attr-source` came with it. A checkout with other line ends than its commit needs it. */
@@ -58,8 +59,16 @@ export const gitCure = (git: string): string =>
   'Git ended with an error. Run "git fsck" in this repository to see why.';
 
 /** The refusal of a merge that Git did not compute. Its message is one of the fixed texts of that call. */
-export const mergeRefused = ({ message }: Error, git: string) =>
-  new CliRefusal(
+export const mergeRefused = (
+  { message }: Error,
+  git: string,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+) => {
+  if (message === 'Git could not merge base and head') {
+    const advice = clientAdvice(host);
+    if (advice) return new CliRefusal('git_failed', advice);
+  }
+  return new CliRefusal(
     'git_failed',
     [
       `The merge of main and this branch could not be computed: ${message}.`,
@@ -68,6 +77,7 @@ export const mergeRefused = ({ message }: Error, git: string) =>
       .filter((part) => part !== null)
       .join(' '),
   );
+};
 
 /** The refusal of the command line for one of verification; `what` stands before its code. */
 export const refusedBy = ({ code }: { readonly code: string }, git: string, what: string) =>

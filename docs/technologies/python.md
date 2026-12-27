@@ -163,10 +163,6 @@ Verification (`verify run` and `deliver`) accepts either an **external virtual e
      reused runs and `inventory_missing` refusals) and bound into the verification environment
      profile digest. A linked Git worktree without its own virtual environment refuses with
      `missing_python` instead of reaching back into another checkout's `.venv/`.
-     _(Note: `temrax init` may still print an older non-blocking advisory line suggesting an external
-     `venv --copies` environment when an in-project `.venv/` is detected; `verify run` and `deliver`
-     accept both PEP 405 external environments without `--copies` and committed-ignored in-project
-     environments meeting the six terms above.)_
 
 ## Caches and working-tree hygiene
 

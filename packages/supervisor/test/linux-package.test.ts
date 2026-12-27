@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import {
   cpSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -12,11 +13,13 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { linuxKeepers } from '../src/posix/linux-pins.ts';
 import { freshHelperStore } from './support/helper-store.ts';
 
 test(
@@ -86,3 +89,40 @@ test(
     await refused('forged');
   },
 );
+
+test('emitted posix compiler authorises the pinned Linux keeper for x64 and arm64', async (t) => {
+  if (process.arch !== 'x64' && process.arch !== 'arm64') return;
+  const expectedPin = linuxKeepers[process.arch];
+  const resolved = fileURLToPath(import.meta.resolve('../src/posix/compiler.ts'));
+  let moduleUrl: string;
+  const fromBuiltPackage = resolved.endsWith('.js');
+  if (fromBuiltPackage) {
+    moduleUrl = pathToFileURL(resolved).href;
+  } else {
+    const root = mkdtempSync(join(tmpdir(), 'posix-compiler-emitted-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const replacements: readonly [string, string][] = [
+      ['../artifact.ts', import.meta.resolve('../src/artifact.ts')],
+      ['../helper.ts', import.meta.resolve('../src/helper.ts')],
+      ['./linux-pins.ts', import.meta.resolve('../src/posix/linux-pins.ts')],
+      ['./keeper-source.ts', import.meta.resolve('../src/posix/keeper-source.ts')],
+    ];
+    let stripped = stripTypeScriptTypes(readFileSync(resolved, 'utf8'), { mode: 'strip' });
+    for (const [specifier, target] of replacements)
+      stripped = stripped.replaceAll(`'${specifier}'`, `'${target}'`);
+    const nested = join(root, 'a', 'b');
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(root, `keeper-linux-${process.arch}`), 'wrong-bytes');
+    const emitted = join(nested, 'compiler.mjs');
+    writeFileSync(emitted, stripped);
+    moduleUrl = pathToFileURL(emitted).href;
+  }
+  const mod = (await import(moduleUrl)) as typeof import('../src/posix/compiler.ts');
+  assert.equal(mod.posixBuilder.prebuilt, true);
+  assert.deepEqual(mod.posixBuilder.authorised, [expectedPin]);
+  if (fromBuiltPackage) {
+    assert.equal(mod.posixBuilder.identity(), `static-musl-${expectedPin}`);
+  } else {
+    assert.throws(() => mod.posixBuilder.identity(), /invalid-linux-keeper/u);
+  }
+});

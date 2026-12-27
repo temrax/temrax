@@ -32,7 +32,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   - **macOS (Apple Silicon):** in our hosted macOS trial across 20 repositories, 11 started a
     command compared with 15 on Linux (the 4-project gap was missing Go, PHP, and `uv` on the Mac
     image; once installed, all 4 started). Hosted runs used administrator accounts with system
-    integrity protection off; a private Mac with a standard account and SIP on remains open.
+    integrity protection off. The [Mac desktop trial](#qualification) used a standard account
+    with protection on.
   - **Windows:** Windows 11 x64 upgrade and installation runs passed with Smart App Control on.
     PowerShell may refuse `npx` until the execution policy allows scripts (use `npx.cmd`). Visual
     Studio C++ builds can hang on `vctip.exe` without `vctip.exe -unstable:mark`. Windows arm64 is
@@ -164,8 +165,8 @@ binding require a fresh grant after upgrading to 1.1.0.
 - **Fresh installation.** The [installation
   runs](guarantees.md#installation-runs) cover two desktop apps on Windows 11
   and one command-line client on WSL2, on earlier releases, and one scripted
-  delivery on hosted macOS runners. The run on a private Mac with a standard
-  account is still open. The Windows runs used an existing account and measure
+  delivery on hosted macOS runners. The Mac desktop trial used a terminal without
+  a client app. The Windows runs used an existing account and measure
   an upgrade. No installation run used native Linux or a command-line client on
   Windows. Cost per verified delivery was not recorded. For other hosts, record
   the same measures and compare the delivered result with the original order.
@@ -177,6 +178,20 @@ binding require a fresh grant after upgrading to 1.1.0.
   commands. In the first WSL2 run the four answers took 5 min 17 s, including
   time when nobody watched. A new project in the Codex desktop app starts in a
   sandbox mode that asked for eight approvals in the Windows run.
+- **Client sandboxes on macOS.** On a hosted Mac with Apple silicon and macOS 26,
+  Temrax 1.1.0 could not finish `init`, `doctor`, either of two `verify` runs or
+  `deliver` inside the Codex workspace sandbox or the Claude Code sandbox runtime.
+  Both blocked writes under `~/.temrax`. Codex also blocked writing Git objects.
+  Even after allowing those writes, both blocked the system query the helper needs.
+  The same commands in a plain terminal worked as expected, including rejection
+  of the failing test. The delivery used a stand-in for GitHub. In a follow-up with the
+  updated CLI, all five commands reported the sandbox restriction in each of the five
+  sandbox configurations. A damaged, readable verification record kept its own advice.
+  Ask for permission to run just the affected command outside the sandbox.
+  [Codex approvals](https://developers.openai.com/codex/agent-approvals-security/)
+  let you review that request. In [Claude Code](https://code.claude.com/docs/en/sandbox-setup),
+  `sandbox.excludedCommands` can name a specific command. An exclusion applies
+  again on a match. The trial did not test either client's interactive approval process.
 - **Windows.** Application control can deny the runtime. An installation check
   cannot establish behavior under every policy. Windows arm64 is unsupported.
   An x64 runtime under emulation may still start without a refusal. On a fresh PC,
@@ -194,21 +209,23 @@ binding require a fresh grant after upgrading to 1.1.0.
   WSL1 and WSL2 with Windows interop enabled are unsupported. Disabling interop takes a
   root edit of the distribution's settings and a restart from Windows. In one new
   distribution, Ubuntu's first-start setup stopped responding with interop disabled.
-- **Mac desktop.** The run on a private Mac with a standard account and system
-  integrity protection on is still open, with first launch, quarantine and the
-  process checks there. Nobody has observed whether macOS shows a background
-  notice for supervised jobs. Version 1 does not wait for either; both are to be
-  closed after it. A client app started from the Dock may not see the shell's
+- **Mac desktop.** We tested the 26 December preview on macOS 27.3.1 (Apple M4 Pro) with
+  a standard account and System Integrity Protection on. The test material carried the
+  download mark. macOS started the helper. `temrax doctor`, JavaScript with Vitest, Swift,
+  interruption, a seven-minute run and the upgrade from 1.0.0 passed. No job remained in
+  `launchd`. This trial used a terminal. The separate hosted trial above covered client
+  sandboxes. Interactive approvals and reviews on the desktop remain untested. Nobody
+  watched for a background notice, so whether one appears is open.
+  A client app started from the Dock may not see the shell's
   `PATH` (for example tools installed via `nvm`, `pyenv`, or Homebrew) and so not
   find `node`, `gh`, or a project's build tools; when that happens, Temrax advises starting Temrax
-  with the same `PATH` as your shell. The hosted delivery used no agent,
-  so a client's sandbox and approvals on macOS are unobserved. The [hosted product
+  with the same `PATH` as your shell. The [hosted product
   run](https://github.com/temrax/temrax/actions/runs/50499293024) counts as the
   macOS 15 measurement. It used administrator accounts with system integrity
   protection disabled. The two kernel interfaces are undocumented. Supervision
   needs the user's desktop sign-in. Headless use and a remote shell without a
   desktop sign-in are refused.
-- **Managed Macs.** No run on a managed Mac exists. For the open private-Mac run,
+- **Managed Macs.** No run on a managed Mac exists. For a future managed run,
   record at the start device enrollment and configuration payload names only.
   If a profile controls Login Items, Gatekeeper or notifications, label the background-notice result **managed Mac only**.
   Keep the unmanaged desktop result open until measured separately. An unknown

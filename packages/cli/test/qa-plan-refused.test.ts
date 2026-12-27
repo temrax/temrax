@@ -116,3 +116,48 @@ test(
     );
   },
 );
+
+test(
+  'team mode records QA as schema version 3 with the acting account; single-user records version 1 without reading GitHub user',
+  compiledToyOptions(),
+  async (t) => {
+    const none = undefined;
+    const team = await setup(
+      t,
+      false,
+      2,
+      ['src/'],
+      none,
+      none,
+      false,
+      false,
+      none,
+      false,
+      none,
+      none,
+      'main',
+      [],
+      false,
+      none,
+      true,
+    );
+    team.stub.behave({ billing: 'subscription', answer: clean });
+    const teamRan = await team.invoke('qa');
+    assert.equal(teamRan.exit, 0, JSON.stringify(teamRan.line));
+    const [teamRecord] = await team.records();
+    assert.equal(teamRecord?.schemaVersion, 3);
+    assert.deepEqual(teamRecord?.team, { account: 'toy-owner' });
+
+    const single = await setup(t);
+    single.stub.behave({ billing: 'subscription', answer: clean });
+    const singleRan = await single.invoke('qa');
+    assert.equal(singleRan.exit, 0, JSON.stringify(singleRan.line));
+    const [singleRecord] = await single.records();
+    assert.equal(singleRecord?.schemaVersion, 1);
+    assert.equal(singleRecord?.team, null);
+    assert.equal(
+      single.requests.some((args) => args.some((arg) => arg.includes('viewer { login }'))),
+      false,
+    );
+  },
+);

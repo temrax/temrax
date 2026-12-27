@@ -142,9 +142,18 @@ If the change touches a \`qa.required\` path, run \`temrax qa\` on the draft bef
 
 const planningProcedure = firstStable.slice(0, firstStable.indexOf('## SPEC')) + planning;
 
+const earlierProcedures = [
+  previousProcedure,
+  originalSetup,
+  qaProcedure,
+  npxProcedure,
+  firstStable,
+  planningProcedure,
+];
+
 // Each package adds its own pairs. The whole text keeps to 500 words, so new sentences are paid for with
 // shorter ones.
-const release110Procedure = [
+const versionOneOne = [
   [
     `For Python, activate a trusted external \`venv --copies\` with pytest.
 Any \`TEMRAX_PYTHON\` must name its regular interpreter file.`,
@@ -232,17 +241,18 @@ with \`--author <family>\` if it asks who wrote, its files outside the checkout.
   ['out of changes and public messages.', 'out of changes and messages.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);
 
-export const previousProcedures = [
-  previousProcedure,
-  originalSetup,
-  qaProcedure,
-  npxProcedure,
-  firstStable,
-  planningProcedure,
-  release110Procedure,
-];
+const sandboxProcedure = versionOneOne.replace(
+  `Test a refusal and its valid counterpart. For a protective function, derive the expected
+answer independently. Make the smallest change needed. Run affected
+tests.`,
+  `Test refusals and valid cases. For safeguards, derive expected results independently.
+Minimize changes. Run affected tests.
+If blocked, request permission for this \`temrax\` command alone outside the sandbox.`,
+);
 
-export const procedure = release110Procedure.replace(
+export const previousProcedures = [...earlierProcedures, versionOneOne, sandboxProcedure];
+
+export const procedure = sandboxProcedure.replace(
   'For one user on GitHub, include its base.',
   'For one user, include the current target branch.',
 );

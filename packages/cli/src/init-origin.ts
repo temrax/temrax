@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
 import { disposableFolder } from '@temrax/supervisor/host';
+import { pinnedGithubHost } from './github-site.ts';
 import type { Host } from './host.ts';
 import { baseBranchMessage, runGit } from './init-advice.ts';
 import { parseOptions } from './options.ts';
@@ -42,8 +43,15 @@ function remoteMain(host: Host, remote: string): string | null {
   }
 }
 
-/** No origin, several origins and github.com keep their existing checkout checks. */
-export function otherSetup(host: Host, root: string, checkRemote = true) {
+/** No origin, several origins, github.com and pinned Enterprise hosts keep their existing checkout checks. */
+export async function otherSetup(host: Host, root: string, checkRemote = true) {
+  let git: string;
+  try {
+    git = gitExecutable(host, parseOptions([], {}));
+  } catch {
+    return null;
+  }
+  if ((await pinnedGithubHost({ repository: root, git })) !== null) return null;
   const raw = runGit(host, root, [
     'config',
     '--no-includes',

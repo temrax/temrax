@@ -1,8 +1,7 @@
 // The tests a ready pull request runs: the changed ones and what reads the changed files directly.
 //
-// This selection is feedback, not the decision. The merge group runs the full suite on the content
-// that lands, so a test left out here still stops the change there. It therefore stays small and
-// needs no list of exceptions.
+// This selection gives pull request feedback. The merge group checks the full Linux suite
+// and independently selects the required Windows tests for the content that lands.
 //
 // A file reads another when it names it: a relative path (`../src/a.ts`, `../docs/glossary.md`), a
 // package import (`@temrax/core/config`, through the `exports` of that package), a path from the
@@ -127,6 +126,7 @@ const PATH_WORDS = /[\w.@+-]*\/[\w.@+/-]*|[\w.@+-]*\.[\w.@+-]*[\w@+-]/g;
 const QUOTED_RUN = /(?:(['"`])[^'"`\n]*\1\s*,\s*)+(['"`])[^'"`\n]*\2/g;
 const QUOTED = /(['"`])([^'"`\n]*)\1/g;
 const PATH_PART = /^[\w.@+/-]+$/;
+const QUOTED_PATH = /^[\w.@+ /-]+$/;
 
 function isTestSide(path: string): boolean {
   return path.startsWith('test/') || path.includes('/test/');
@@ -137,11 +137,17 @@ function packageOf(path: string): string | undefined {
 }
 
 /** The path-like words of a text, and the paths its quoted parts in a row join to. */
-function pathWordsOf(text: string): string[] {
+function pathWordsOf(text: string, includePages: boolean): string[] {
   const words = [...text.matchAll(PATH_WORDS)].map(([word]) => word);
+  // A quoted path or a component passed to join can contain spaces.
+  if (includePages) {
+    for (const [, , part = ''] of text.matchAll(QUOTED))
+      if (part.includes(' ') && QUOTED_PATH.test(part) && /[./]/.test(part)) words.push(part);
+  }
+  const pathPart = includePages ? QUOTED_PATH : PATH_PART;
   for (const [run] of text.matchAll(QUOTED_RUN)) {
     const parts = [...run.matchAll(QUOTED)].map((match) => match[2] ?? '');
-    if (parts.every((part) => PATH_PART.test(part))) words.push(parts.join('/'));
+    if (parts.every((part) => pathPart.test(part))) words.push(parts.join('/'));
   }
   return words;
 }
@@ -152,10 +158,10 @@ function pathWordsOf(text: string): string[] {
  * of its own package in every package test. Product code reads the files of the project it is
  * given, so its bare words name nothing here.
  */
-export function referencesOf(file: string, text: string): Reference[] {
+export function referencesOf(file: string, text: string, includePages = false): Reference[] {
   const here = posix.dirname(file);
   const ownPackage = packageOf(file);
-  const words = pathWordsOf(text).map((word) => {
+  const words = pathWordsOf(text, includePages).map((word) => {
     const trimmed = word.replace(/(?<=[^./])\.+$/, '');
     const path = trimmed.replace(/\/+$/, '');
     return {
@@ -177,7 +183,7 @@ export function referencesOf(file: string, text: string): Reference[] {
   for (const { path, bare, folder } of words) {
     add(path, folder);
     if (!bareWords || bare === '') continue;
-    if (fromRoot) add(bare, folder);
+    if (fromRoot || (includePages && (isPage(bare) || bare === 'docs'))) add(bare, folder);
     if (ownPackage !== undefined) add(`packages/${ownPackage}/${bare}`, folder);
   }
   return references;
@@ -206,12 +212,12 @@ class Readers {
   private readonly exact = new Map<string, Set<string>>();
   private readonly below = new Map<string, Set<string>>();
 
-  constructor(tree: RepositoryTree, prepare = (text: string) => text) {
+  constructor(tree: RepositoryTree, prepare = (text: string) => text, includePages = false) {
     const imports = packageImports(tree);
     for (const file of tree.files) {
       if (!CODE.test(file)) continue;
       const text = prepare(tree.read(file));
-      for (const { path, folder } of referencesOf(file, text)) {
+      for (const { path, folder } of referencesOf(file, text, includePages)) {
         add(this.exact, path, file);
         if (folder) add(this.below, path, file);
       }
@@ -301,4 +307,64 @@ export function affectsWindows(
 /** The selected tests that also run on Windows: package tests. */
 export function windowsTests(selection: Selection): string[] {
   return selection.windows ? selection.tests.filter((file) => PACKAGE_TEST.test(file)) : [];
+}
+
+function isPage(file: string): boolean {
+  return file.endsWith('.md') || (file.startsWith('docs/') && !CODE.test(file));
+}
+
+// A group previously left to Linux can still have a package test naming a page.
+// With a deleted page, let the group read the old tree before narrowing.
+export function windowsPage(changes: readonly string[], tree: RepositoryTree): string | undefined {
+  const pages = changes.filter(isPage);
+  if (!pages.length) return undefined;
+  const tests = windowsReaders(pages, tree);
+  return !tests || [...tests].some((file) => !WHOLE_TREE_TESTS.includes(file))
+    ? pages[0]
+    : undefined;
+}
+
+function canMap(file: string): boolean {
+  if (
+    !QUOTED_PATH.test(file) ||
+    isBroad(file) ||
+    /^(?:scripts|\.github)\//.test(file) ||
+    file.endsWith('.schema.json')
+  )
+    return false;
+  if (isPage(file)) return true;
+  return (
+    /^packages\/[^/]+\/(?:src\/.+\.[jt]s|test\/.+\.(?:ts|txt))$/.test(file) &&
+    !WINDOWS_CODE.test(file) &&
+    !/^packages\/(?:keeper-|supervisor\/)/.test(file)
+  );
+}
+
+// Follow test helpers and package exports to a fixed point, independently of
+// the shorter search used for pull requests. A page may have no test reader.
+export function windowsReaders(
+  changes: readonly string[],
+  tree: RepositoryTree,
+): Set<string> | undefined {
+  const tracked = new Set(tree.files);
+  if (!changes.length || changes.some((file) => !tracked.has(file) || !canMap(file)))
+    return undefined;
+  const result = new Set(
+    WHOLE_TREE_TESTS.filter((file) => PACKAGE_TEST.test(file) && tracked.has(file)),
+  );
+  const readers = new Readers(tree, undefined, true);
+  for (const change of changes) {
+    let mapped = false;
+    const reached = new Set([change]);
+    for (const file of reached) {
+      if (PACKAGE_TEST.test(file)) {
+        mapped = true;
+        result.add(file);
+      } else if (!isRunnableTest(file)) {
+        for (const reader of readers.of(file)) reached.add(reader);
+      }
+    }
+    if (!mapped && !isPage(change)) return undefined;
+  }
+  return result;
 }

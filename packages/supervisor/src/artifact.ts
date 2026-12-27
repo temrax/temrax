@@ -130,21 +130,15 @@ export function helperStore(): string {
   return configured;
 }
 
-// The store folders this process has checked. A store folder is checked once per process (a job
-// directory at every call, as before); every version is checked against its digest at every use.
-const checked = new Set<string>();
-
 // A folder of the store, created private when missing, and checked like a job directory.
 function storeFolder(path: string, builder: HelperBuilder): string {
   builder.createFolder(path);
   return checkedFolder(path, builder);
 }
 
-// A folder of the store that exists, checked once per process.
+// Identical file bytes say nothing about a change of folder ownership or write access.
 function checkedFolder(path: string, builder: HelperBuilder): string {
-  if (checked.has(path)) return path;
   builder.checkFolder(path);
-  checked.add(path);
   return path;
 }
 
@@ -234,7 +228,7 @@ function provisionChecked(builder: HelperBuilder, host: PublishHost): HelperArti
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
-  const failed = failedBuildFolder(builder);
+  const failed = join(variant, 'failed-' + key);
   if (builder.prebuilt) {
     // One try for each start of Temrax: a failure of this process answers its later provisions.
     const earlier = failedHere.get(failed);
@@ -506,6 +500,7 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
   )
     throw new Error('artifact-unavailable');
   try {
+    checkedFolder(dirname(variant), builder);
     checkedFolder(variant, builder);
     checkedFolder(version, builder);
   } catch (error) {

@@ -6,6 +6,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { callCause, classifyHelper } from '../helper.ts';
+import { storageCheck } from './storage-reader.ts';
 
 const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
 // System tools run with only SystemRoot so shell keys never reach ACL or user-SID children.
@@ -59,7 +60,7 @@ export function systemRoot(): string {
 
 // The user's security identifier, asked once per process: it cannot change while the process runs.
 let user: string | undefined;
-function currentUser(windows: string): string {
+export function currentUser(windows: string): string {
   if (user !== undefined) return user;
   const answer = step(
     'owner',
@@ -96,6 +97,7 @@ export function createOwnedFolder(folder: string): void {
  */
 export function ownFolder(folder: string): void {
   const windows = systemRoot();
+  if (storageCheck(folder, 'owner', windows)) return;
   step(
     'owner-set',
     join(windows, 'System32', 'icacls.exe'),
@@ -115,13 +117,18 @@ export function checkOwnedFolder(folder: string): void {
   folder = resolve(folder);
   if (realpathSync.native(folder).toLowerCase() !== folder.toLowerCase())
     throw new Error('redirected-slot');
-  // The check answers only with its exit status; a refusal names the folder it refused.
+  const detail = 'not owned by the user alone, or writable by others: ' + folder;
+  const since = Date.now();
+  const allowed = storageCheck(folder, 'check', windows);
+  if (allowed === true) return;
+  if (allowed === false)
+    throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
   step(
     'owner-check',
     join(windows, 'System32', 'cscript.exe'),
     ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows)],
     quiet(windows),
-    'not owned by the user alone, or writable by others: ' + folder,
+    detail,
   );
 }
 

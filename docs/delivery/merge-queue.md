@@ -24,7 +24,7 @@ It runs for every push to main. A failure freezes other merges until the repair 
 | -------------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | Draft PR             | Jobs skip                                                                    | Check PR scope only                                                      |
 | Ready PR             | Admission, format, types and the tests near the change                       | Check PR scope, source and proposed workflow                             |
-| Ordinary merge group | Secret scan, full Windows suite and proof where the change can matter there  | Plan, run the full Linux suite with format and types and judge the group |
+| Ordinary merge group | Secret scan, required Windows tests and proof where the change matters       | Plan, run the full Linux suite with format and types and judge the group |
 | Single-user repair   | The Linux share as well: Linux on both Node lines, static, Docker, synthetic | Check the subject and successor without launching the tool under repair  |
 | Version change       | Release checks and secret scan in the group, admission alone on the PR       | Plan, verify and judge the group                                         |
 | Nightly at 04:43 UTC | Full Linux suite on Node 24.12, full Windows suite and proof                 | No group to judge                                                        |
@@ -41,16 +41,26 @@ it. Three tests that read the whole tree always run. Changes to Windows code als
 selected package tests and the proof on Windows. A PR of Markdown alone skips the type
 check. An unreadable diff fails the plan.
 
-The selection is short on purpose and can miss a test. That test then fails in the merge
-group and the change does not land. Fix the cause on the branch and submit the new head.
+A pull request gives early feedback. The merge group checks the actual commit that
+would land. Apart from a version change it runs the full Linux suite and the secret scan.
+Where Windows can be affected, its independent proof still runs.
 
-Apart from a version change every merge group runs the full Linux suite and the secret
-scan. The full Windows suite and the proof run where the change can alter their result. That holds for broad inputs
-such as the lock file and `scripts/ci/`, for every change in a package except its shipped
-Markdown, for code outside the packages that a package or a Windows script reads through
-any number of files, for data a Windows script reads that way, and for every path the
-selector cannot place. Documents, settings
-and other scripts stay with the Linux suite. The nightly run repeats Windows on main.
+The default Windows check covers all package tests. When the queue verifies Linux and
+a complete run on main started less than 24 hours ago and passed, a group that only
+modifies mapped package tests or TypeScript sources can run the
+[regression set](../../scripts/ci/windows-regressions.ts) plus affected tests.
+The planner follows readers through package exports and test helpers without the
+two-step limit of pull requests. Windows runners reconstruct that set from the group
+commits and require an exact partition. New, renamed or deleted paths, shared fixtures,
+changes to the CI rules and unknown mappings keep full Windows coverage.
+Documents and settings that cannot affect a Windows result stay with Linux.
+
+A scheduled or manual run on main requires both complete suites and the Windows proof.
+A failed or cancelled scheduled run triggers the [daily issue](../../.github/workflows/daily-issue.yml)
+in this repository. Check the linked run within the hour. A missing or unsuccessful
+recent result keeps full Windows checks in the queue. Before a release, use a successful
+full run on the release commit itself. The release check requires its Windows jobs,
+proof and gate from a single attempt in addition to the package installation checks.
 
 The [gate](../../scripts/ci/gate.ts) refuses a group plan without the secret scan, with half
 of the Linux share or with one Windows job alone. The protected base determines whether
@@ -85,7 +95,10 @@ The planner, gate, audit and Docker check use GitHub's Ubuntu runner. Windows jo
 use Windows runners. For other Linux jobs the workflow supplies `ubuntu-latest` when
 the repository variable `CI_RUNNER` is empty or absent. The [runner selector](../../scripts/ci/runner.ts)
 allows that label or the configured standard sizes. A fork PR always uses
-`ubuntu-latest`. An unrecognised label fails the plan.
+`ubuntu-latest`. An unrecognised label fails the plan. In `queue-gate`, `scope`, `plan`
+and `gate` stay on GitHub's Ubuntu runner while `verify` uses the same allowed list
+through the [queue runner selector](../../scripts/queue-gate/v5/runner.ts) and the
+repository variable `QUEUE_RUNNER` (defaulting to `ubuntu-latest` when unset or empty).
 
 ## Submitting a pull request
 

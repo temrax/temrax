@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { run } from '../src/cli.ts';
@@ -136,4 +136,112 @@ test('setup renews only an unchanged previous SHIP skill and keeps personal edit
   commitAll(repo, { [file]: previous + 'Keep this.\n' });
   assert.equal((await invoke('init', '--repository', repo)).result.refusal, 'init_conflict');
   assert.match(readFileSync(join(repo, file), 'utf8'), /Keep this\./u);
+});
+
+test('explicit init on a clean feature branch without config preserves Enterprise pin on origin/main', async (t) => {
+  const enterprise = 'division.ghe.com';
+  const { root, host, lines } = makeHost(t);
+  const repo = join(root, 'ghe-feature');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'a.test.js': "import 'node:test';\n",
+    'temrax.config.json':
+      JSON.stringify({ schemaVersion: 10, githubHost: enterprise }, null, 2) + '\n',
+  });
+  git(repo, ['remote', 'add', 'origin', `https://${enterprise}/acme/demo.git`]);
+  git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+  git(repo, ['switch', '--quiet', '-c', 'feature/no-config']);
+  git(repo, ['rm', '--quiet', 'temrax.config.json']);
+  git(repo, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '--quiet',
+    '-m',
+    'Remove config in feature branch',
+  ]);
+  assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+
+  const shown: string[] = [];
+  const exit = await run(['init', '--repository', repo], {
+    ...host,
+    terminal: () => ({ show: (line) => shown.push(line), ask: async () => '' }),
+    github: () => assert.fail('explicit init --repository makes no platform API call'),
+  });
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  assert.equal(result.githubHost, enterprise, JSON.stringify(result));
+  assert.equal(result.note, undefined, JSON.stringify(result));
+  assert.doesNotMatch(shown.join('\n'), /deliver is not available yet/iu);
+  const written = JSON.parse(readFileSync(join(repo, 'temrax.config.json'), 'utf8'));
+  assert.equal(written.githubHost, enterprise);
+});
+
+test('explicit init recovers fetched Enterprise origin/trunk pin even beside unpinned origin/main', async (t) => {
+  const enterprise = 'ghe.multi.example';
+  const { root, host, lines } = makeHost(t);
+  const repo = join(root, 'ghe-trunk-init');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'trunk']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'a.test.js': "import 'node:test';\n",
+    'temrax.config.json':
+      JSON.stringify({ schemaVersion: 10, githubHost: enterprise }, null, 2) + '\n',
+  });
+  const trunkBase = git(repo, ['rev-parse', 'HEAD']);
+  git(repo, ['remote', 'add', 'origin', `https://${enterprise}/acme/app.git`]);
+  git(repo, ['update-ref', 'refs/remotes/origin/trunk', trunkBase]);
+
+  git(repo, ['checkout', '--quiet', '--orphan', 'unpinned-main']);
+  git(repo, ['rm', '-rf', '--quiet', '.']);
+  writeFileSync(join(repo, 'package.json'), '{"scripts":{"test":"node --test"}}');
+  writeFileSync(
+    join(repo, 'temrax.config.json'),
+    JSON.stringify({ schemaVersion: 10 }, null, 2) + '\n',
+  );
+  git(repo, ['add', 'package.json', 'temrax.config.json']);
+  git(repo, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '--quiet',
+    '-m',
+    'Unpinned main with committed config',
+  ]);
+  git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+  git(repo, ['switch', '--quiet', '-c', 'feature/work', trunkBase]);
+  git(repo, ['rm', '--quiet', 'temrax.config.json']);
+  git(repo, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.com',
+    'commit',
+    '--quiet',
+    '-m',
+    'Clean feature without config',
+  ]);
+
+  const shown: string[] = [];
+  const exit = await run(['init', '--repository', repo], {
+    ...host,
+    terminal: () => ({ show: (line) => shown.push(line), ask: async () => '' }),
+    github: () => assert.fail('explicit init makes no platform call'),
+  });
+  const result = JSON.parse(lines.at(-1)!);
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  assert.equal(result.githubHost, enterprise, JSON.stringify(result));
+  assert.equal(result.note, undefined, JSON.stringify(result));
+  assert.doesNotMatch(shown.join('\n'), /deliver is not available yet/iu);
+  const written = JSON.parse(readFileSync(join(repo, 'temrax.config.json'), 'utf8'));
+  assert.equal(written.githubHost, enterprise);
 });

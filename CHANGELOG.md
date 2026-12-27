@@ -10,6 +10,11 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## Unreleased
+
+Overlapping observations now preserve the cost of a refused change, but the journal alone cannot
+restore a link to a pull request that an earlier observation lost.
+
 ## 1.1.0
 
 Temrax is no longer limited to Node.js and Python. In any language you can name the command that runs your tests and writes a JUnit XML or TRX report. `temrax init` often writes that command for the common build tools. A blocked verification reports the reason. After a delivery you can see an estimate of what the change cost.

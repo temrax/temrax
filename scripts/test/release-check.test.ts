@@ -8,6 +8,7 @@ import { writeZip } from '../../packages/ci-github-actions/test/support/zip.ts';
 import { checkRefs, observe, parseCheck, sameBuild } from '../release-check.ts';
 import { checkArtifact } from '../release-check/artifact.ts';
 import {
+  checkLanding,
   checkDeployment,
   checkHistory,
   checkJobs,
@@ -221,6 +222,34 @@ function examples() {
         head_sha: sha,
       },
     ]),
+  );
+  const daily = {
+    ...success,
+    path: '.github/workflows/ci.yml',
+    repository,
+    head_repository: repository,
+    event: 'workflow_dispatch',
+    id: 80,
+    run_attempt: 1,
+    head_branch: 'main',
+    head_sha: sha,
+  };
+  records.set(
+    'actions/workflows/ci.yml/runs?branch=main&head_sha=' + sha,
+    list('workflow_runs', [daily]),
+  );
+  records.set(
+    'actions/runs/80/attempts/1/jobs',
+    list(
+      'jobs',
+      [
+        'plan',
+        'ci-gate',
+        'windows-proof',
+        'windows-test (part 1 of 2)',
+        'windows-test (part 2 of 2)',
+      ].map((name) => ({ ...success, name, run_id: 80, run_attempt: 1, head_sha: sha })),
+    ),
   );
   const rc = sample(13),
     final = sample(14);
@@ -1475,5 +1504,37 @@ test('only the two known npm placeholders can accompany the first keeper version
         preflight(workspace, '0.9.0', manifest, bad, 'compare'),
         /unexpected first publication/,
       );
+  }
+});
+
+test('a release needs the full Windows matrix on the commit being released', () => {
+  const { api, records } = examples();
+  checkLanding(api, cut);
+  const path = 'actions/runs/80/attempts/1/jobs';
+  const { jobs } = api(path) as { jobs: Record<string, unknown>[] };
+  for (const bad of [
+    jobs.slice(0, -1),
+    jobs.slice(0, 2),
+    jobs.filter((job) => job.name !== 'windows-proof'),
+    [...jobs.slice(0, -1), jobs[3]],
+    jobs.map((job) => ({ ...job, run_attempt: 2 })),
+    jobs.map((job) => ({ ...job, run_id: 81 })),
+    jobs.map((job) => ({ ...job, head_sha: 'f'.repeat(40) })),
+    jobs.map((job) => ({ ...job, conclusion: 'skipped' })),
+  ]) {
+    records.set(path, list('jobs', bad));
+    assert.throws(() => checkLanding(api, cut), /missing/);
+  }
+  records.set(path, list('jobs', jobs));
+  const endpoint = 'actions/workflows/ci.yml/runs?branch=main&head_sha=' + sha;
+  const [run] = (api(endpoint) as { workflow_runs: Record<string, unknown>[] }).workflow_runs;
+  for (const change of [
+    { head_sha: 'b'.repeat(40) },
+    { event: 'merge_group' },
+    { head_branch: 'topic' },
+    { conclusion: 'cancelled' },
+  ]) {
+    records.set(endpoint, list('workflow_runs', [{ ...run, ...change }]));
+    assert.throws(() => checkLanding(api, cut), /successful full/);
   }
 });

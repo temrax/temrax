@@ -54,7 +54,7 @@ const extraFiles = {
     .filter((entry) => entry.endsWith('.schema.json'))
     .map((entry) => entry.slice(2)),
   pricing: ['price-catalog.json', 'price-catalog-v1.schema.json', 'price-catalog-v2.schema.json'],
-  supervisor: ['check-storage.js'],
+  supervisor: ['check-storage.js', 'check-storage.py'],
 };
 const compiler = fileURLToPath(
   new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),

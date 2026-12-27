@@ -1521,7 +1521,8 @@ export async function init(
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
   let knownGh: string | undefined;
-  const other = !team && confirm === undefined ? otherSetup(host, root, arg === undefined) : null;
+  const other =
+    !team && confirm === undefined ? await otherSetup(host, root, arg === undefined) : null;
   if (arg === undefined && !other) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
