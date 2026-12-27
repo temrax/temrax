@@ -9,7 +9,12 @@ import { configOf, contractHead, verdict } from './support/world.ts';
 
 type Files = Record<string, FileSpec>;
 
-async function approved(baseFiles: Files, candidate: Files, paths: string[]) {
+async function approved(
+  baseFiles: Files,
+  candidate: Files,
+  paths: string[],
+  exclude: string[] = [],
+) {
   const objects = memoryObjects();
   const role = 'review';
   const contract = contractHead();
@@ -19,7 +24,7 @@ async function approved(baseFiles: Files, candidate: Files, paths: string[]) {
       objects,
       base: objects.commit(base),
       candidate: objects.commit(head),
-      security: { exclude: [], secretPatterns: [] },
+      security: { exclude, secretPatterns: [] },
     });
   const original = await view(baseFiles, candidate);
   const prior = verdict({ role, base: original.base, head: original.candidate });
@@ -88,3 +93,45 @@ test('author changes to a resolved import invalidate credit even when resolution
     cases.map(([name]) => name),
   );
 });
+
+for (const [caller, source, target, neighbour, hidden] of [
+  [
+    'src/main.rs',
+    'use crate::{secret::Tax, other};',
+    'src/secret/mod.rs',
+    'src/unused.rs',
+    'src/secret',
+  ],
+  ['src/main.rs', 'use crate::{secret::Tax, other};', 'src/other.rs', 'src/unused.rs'],
+  [
+    'src/orders.rs',
+    '#[cfg(test)] mod tests;',
+    'src/orders/tests/mod.rs',
+    'src/tests.rs',
+    'src/orders/tests',
+  ],
+  ['src/lib.rs', '#[cfg(test)] pub(crate) mod tests;', 'src/tests.rs', 'src/unused.rs'],
+  [
+    'src/lib.rs',
+    'pub use crate::{orders::{tax::Rate as Local,\n fees}, other};',
+    'src/orders/fees.rs',
+    'src/fees.rs',
+  ],
+] as const) {
+  for (const directory of hidden ? [undefined, hidden] : [undefined]) {
+    const expected = directory ? directory + '/' : target;
+    test(`Rust review follows ${expected} but ignores ${neighbour}`, async () => {
+      const files = { [target]: '// original', [neighbour]: '// unrelated' };
+      const candidate = { ...files, [caller]: source };
+      const check = await approved(files, candidate, [caller], directory ? [directory] : []);
+      assert.equal((await check(files, candidate)).status, 'effective');
+      const changed = await check(files, { ...candidate, [target]: '// edited' });
+      assert.equal(changed.status, 'stale');
+      assert.deepEqual(changed.delta.paths, [expected]);
+      assert.equal(
+        (await check(files, { ...candidate, [neighbour]: '// edited' })).status,
+        'effective',
+      );
+    });
+  }
+}
