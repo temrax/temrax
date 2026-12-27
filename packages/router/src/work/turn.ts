@@ -2,6 +2,7 @@ import { relative, isAbsolute, sep } from 'node:path';
 import { realpathSync } from 'node:fs';
 import type { ProviderRelease } from '@temrax/schema/config';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { withFolderChecks } from '@temrax/supervisor/host';
 import { coversSubscription, type PersonalHostAllowance } from '../host.ts';
 import { THREAD } from '../launchers/evidence.ts';
 import { slugFor } from '../providers/agy-cli.ts';
@@ -169,7 +170,11 @@ function workerFailure(error: unknown, stage: Stage): WorkAttempt {
   return stopped('end_unconfirmed');
 }
 
-export async function runWorkTurn(request: WorkRequest) {
+export function runWorkTurn(request: WorkRequest) {
+  return withFolderChecks(() => runTurn(request));
+}
+
+async function runTurn(request: WorkRequest) {
   const profile = admission(request);
   const state = realpathSync.native(request.state);
   let tree: string;
