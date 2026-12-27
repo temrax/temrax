@@ -21,6 +21,7 @@ import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
 import { queueEntry, repairOnly } from './repair.ts';
+import { queueRunner, RUNNER_OUTPUT } from './runner.ts';
 import {
   mergeGroupOf,
   pullRequestBaseOf,
@@ -466,9 +467,13 @@ function toolOf(
 export async function planJob(sources: WrapperSources): Promise<JobRun> {
   const read = readRun(sources);
   if (read.run.eventName !== 'merge_group') throw new Error('P runs only in a merge group run');
+  const runner = queueRunner(sources.env('QUEUE_RUNNER'));
   const places = placesOf(read.required('RUNNER_TEMP'));
   const target = targetOf(sources, read);
-  const lines = [`- job P; group commit ${target.group}; base ${target.base}`];
+  const lines = [
+    `- job P; group commit ${target.group}; base ${target.base}`,
+    `- V runner: ${runner}`,
+  ];
   let manifest = '';
   let include: ReturnType<typeof matrixOf> = [];
   const chosen = read.repair()
@@ -508,6 +513,7 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
   sources.output('manifest', manifest);
   sources.output('count', String(include.length));
   sources.output('matrix', JSON.stringify({ include }));
+  sources.output(RUNNER_OUTPUT, runner);
   return { lines };
 }
 

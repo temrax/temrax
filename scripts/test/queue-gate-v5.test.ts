@@ -8,6 +8,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import {
+  GITHUB_RUNNER as CI_GITHUB_RUNNER,
+  RUNNER_LABELS as CI_RUNNER_LABELS,
+} from '../ci/runner.ts';
 import { launcherGraph } from '../queue-gate/v5/imports.ts';
 import { parseExactJson } from '../queue-gate/v5/json.ts';
 import {
@@ -18,6 +22,13 @@ import {
   type Job,
   type WrapperSources,
 } from '../queue-gate/v5/main.ts';
+import {
+  GITHUB_RUNNER,
+  queueRunner,
+  RUNNER_LABELS,
+  RUNNER_OUTPUT,
+  RunnerRefused,
+} from '../queue-gate/v5/runner.ts';
 import { EXIT } from '../../packages/cli/src/outcome.ts';
 import { partRules } from '../../packages/cli/src/queue-parts.ts';
 import { matrixOf, checkPythonAction } from '../queue-gate/v5/parts.ts';
@@ -104,15 +115,20 @@ test('only merge groups plan and verify, G depends on both jobs', () => {
   );
   assert.deepEqual(jobs.verify!.needs, ['plan']);
   assert.deepEqual(jobs.gate!.needs, ['plan', 'verify']);
-  // One runner image, as P's plan names the environment V runs in.
-  for (const job of Object.values(jobs)) assert.equal(job['runs-on'], 'ubuntu-latest');
-  // P hands G the digest of its manifest and V whether it planned.
+  // scope, P and G stay on GitHub; V runs on the label P chooses from QUEUE_RUNNER.
+  for (const name of ['scope', 'plan', 'gate'])
+    assert.equal(jobs[name]!['runs-on'], 'ubuntu-latest');
+  assert.equal(jobs.verify!['runs-on'], '${{ needs.plan.outputs.runner }}');
+  assert.equal(workflowText.split('vars.QUEUE_RUNNER').length - 1, 1);
+  assert.equal(workflowText.split('needs.plan.outputs.runner').length - 1, 1);
+  // P hands G the digest of its manifest and V its plan, matrix and runner label.
   assert.deepEqual(jobs.plan!.outputs, {
     artifact: '${{ steps.plan.outputs.artifact }}',
     manifest: '${{ steps.plan.outputs.manifest }}',
     planned: '${{ steps.plan.outputs.planned }}',
     count: '${{ steps.plan.outputs.count }}',
     matrix: '${{ steps.plan.outputs.matrix }}',
+    runner: '${{ steps.plan.outputs.runner }}',
   });
 });
 
@@ -133,7 +149,10 @@ test('P and G read with the token, V gets no token, secret, cache or environment
       (step) => typeof step.run === 'string' && step.run.startsWith('node scripts/queue-gate/'),
     )!;
   assert.equal(launch('plan').run, 'node scripts/queue-gate/v5/main.ts plan');
-  assert.deepEqual(launch('plan').env, { GITHUB_TOKEN: '${{ github.token }}' });
+  assert.deepEqual(launch('plan').env, {
+    GITHUB_TOKEN: '${{ github.token }}',
+    QUEUE_RUNNER: "${{ vars.QUEUE_RUNNER || 'ubuntu-latest' }}",
+  });
   assert.equal(launch('verify').run, 'node scripts/queue-gate/v5/main.ts verify');
   assert.equal(launch('verify').id, 'verify');
   assert.deepEqual(launch('verify').env, {
@@ -467,6 +486,7 @@ function runWorld(options: Options = {}) {
     QUEUE_GATE_COUNT: '1',
     QUEUE_GATE_FILES: FILES,
     QUEUE_GATE_PLAN_DIGEST: options.digest ?? DIGEST,
+    QUEUE_RUNNER: GITHUB_RUNNER,
   };
   const sources: WrapperSources = {
     env: (name) => environment[name],
@@ -599,6 +619,7 @@ test('P: the pinned tool plans Q from Q and B with the token; the outputs name t
     ['manifest', DIGEST],
     ['count', '1'],
     ['matrix', JSON.stringify({ include: [{ ...PART, tools: {} }] })],
+    ['runner', GITHUB_RUNNER],
   ]);
 });
 
@@ -613,6 +634,63 @@ test('P: a tool that plans nothing, or no pin, outputs no plan; P itself stays g
       ['manifest', ''],
       ['count', '0'],
       ['matrix', '{"include":[]}'],
+      ['runner', GITHUB_RUNNER],
+    ]);
+  }
+});
+
+test('queue-gate runner allowlist matches scripts/ci/runner.ts', () => {
+  assert.equal(GITHUB_RUNNER, CI_GITHUB_RUNNER);
+  assert.deepEqual([...RUNNER_LABELS], [...CI_RUNNER_LABELS]);
+  assert.equal(RUNNER_OUTPUT, 'runner');
+});
+
+test('P refuses an unknown or empty QUEUE_RUNNER before running the tool or writing outputs; the valid twin passes every allowed label', async () => {
+  const refused = [
+    undefined,
+    '',
+    ' ',
+    'ubuntu-22.04',
+    'ubuntu-latest ',
+    ' ubuntu-latest',
+    'Ubuntu-Latest',
+    'ubicloud',
+    'ubicloud-standard-16',
+    'ubicloud-standard-4-arm',
+    'ubicloud-standard-2,ubicloud-standard-4',
+    'windows-latest',
+    'self-hosted',
+  ];
+  for (const value of refused) {
+    assert.throws(
+      () => queueRunner(value),
+      (error: unknown) =>
+        error instanceof RunnerRefused &&
+        RUNNER_LABELS.every((label) => error.message.includes(label)),
+      `unit refusal: ${JSON.stringify(value)}`,
+    );
+    const world = runWorld();
+    if (value === undefined) delete world.environment.QUEUE_RUNNER;
+    else world.environment.QUEUE_RUNNER = value;
+    const ran = await run(world, 'plan');
+    assert.equal(ran.exitCode, 1, `plan refusal: ${JSON.stringify(value)}`);
+    assert.deepEqual(world.runs, [], `no tool run: ${JSON.stringify(value)}`);
+    assert.deepEqual(world.outputs, [], `no output: ${JSON.stringify(value)}`);
+    assert.match(ran.lines.join('\n'), /wrapper_failed: QUEUE_RUNNER is /u);
+  }
+
+  for (const label of RUNNER_LABELS) {
+    assert.equal(queueRunner(label), label);
+    const world = runWorld();
+    world.environment.QUEUE_RUNNER = label;
+    const ran = await run(world, 'plan');
+    assert.equal(ran.exitCode, 0, `${label}\n${ran.lines.join('\n')}`);
+    assert.equal(world.toolRuns('gate queue-plan').length, 1, label);
+    assert.deepEqual(world.outputs.at(-1), [RUNNER_OUTPUT, label]);
+    assert.deepEqual(Object.keys(world.toolRuns('gate queue-plan')[0]!.env).sort(), [
+      'GH_TOKEN',
+      'HOME',
+      'PATH',
     ]);
   }
 });
