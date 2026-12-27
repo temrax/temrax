@@ -14,6 +14,8 @@ export const SECOND_REVIEW: Hint = {
   cause: 'Standard single-user delivery has no risk tags.',
   next: 'For a second review, use a contract with a risk tag listed in review.second.tags.',
 };
+/** The agent of `temrax image check`. It judges pictures, never a change, so no author matters. */
+export const IMAGE_ROLE = 'image-checker';
 export const LONG_EFFORTS: ReadonlySet<string> = new Set(['xhigh', 'max', 'ultra']);
 // What the default of `router.timeoutMs` allows. Reviews at these efforts often need most of it.
 export const LONG_REVIEW_MS = 1_800_000;
@@ -213,6 +215,31 @@ function qaHints(matrix: Omit<AgentMatrix, 'hints'>, required: readonly string[]
   return required.flatMap((agent) => {
     const fault = planFault(matrix, agent);
     return fault === null ? [] : [{ level, ...fault }];
+  });
+}
+
+function imageHints({ agents, shares }: Omit<AgentMatrix, 'hints'>): Hint[] {
+  const checker = agents.find(({ agent }) => agent === IMAGE_ROLE);
+  if (!checker) return [];
+  const warn = (code: string, hint: Pick<Hint, 'cause' | 'next'>): Hint[] => [
+    { level: 'warning', code, ...hint },
+  ];
+  const { provider } = checker;
+  if (provider !== 'openai')
+    return warn('route_unsupported', {
+      cause: 'Only a model of OpenAI can check pictures.',
+      next: `Put a profile of the provider openai first in the agent ${IMAGE_ROLE}.`,
+    });
+  const share = shares.find((entry) => entry.provider === provider);
+  if (!share?.operations.includes('review'))
+    return warn(
+      shares.length > 0 ? 'provider_data_unreleased' : 'provider_data_missing',
+      releaseHint(provider, 'review'),
+    );
+  if (share.attachments) return [];
+  return warn('attachments_unreleased', {
+    cause: `${labelOf(provider)} may not receive pictures, so no image check starts.`,
+    next: `Set attachments to true for ${provider} in security.providerData in ${FILE}.`,
   });
 }
 
@@ -430,6 +457,7 @@ export function hintsOf(
     ...reviewHints(matrix, hasSetup),
     ...(matrix.agents.some(({ risks }) => risks.length > 0) ? [SECOND_REVIEW] : []),
     ...qaHints(matrix, plans),
+    ...imageHints(matrix),
     ...accessHints(matrix, computer),
     ...budgetHints(matrix),
     ...modelHints(matrix, plans),

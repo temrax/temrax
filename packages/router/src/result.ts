@@ -7,6 +7,7 @@ import type { AttemptRecord, DispatchResult } from './dispatch.ts';
 import { OUTPUT_LIMIT } from './providers/openai-responses-api.ts';
 import type { Operation, Outcome, Route } from './types.ts';
 import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
+import { readImageAnswer } from './view/image-answer.ts';
 
 export type Binding = Exclude<Result['binding'], null>;
 type SchemaAttempt = Result['attempts'][number];
@@ -150,6 +151,7 @@ export function stopCause(dispatched: DispatchResult): string {
 }
 
 export interface DispatchedInput {
+  readonly imageExpectations?: number | undefined;
   readonly head: ResultHead;
   readonly binding: Binding;
   readonly dispatched: DispatchResult;
@@ -164,7 +166,21 @@ export interface DispatchedInput {
 // What a finished answer says for its operation, or why it cannot be a finished result.
 type Reading = { readonly cause: string } | { readonly fields: Record<string, unknown> };
 
-function readAnswer(operation: Operation, text: string | null): Reading {
+function readAnswer(
+  operation: Operation,
+  text: string | null,
+  imageExpectations?: number,
+): Reading {
+  if (imageExpectations !== undefined) {
+    const decisions = readImageAnswer(text, imageExpectations);
+    if (!decisions) return { cause: 'image_answer_invalid' };
+    // Picture checks record a role result, never a code-review verdict or approval credit.
+    return {
+      fields: {
+        reportState: decisions.every((row) => row.decision === 'yes') ? 'finished' : 'blocked',
+      },
+    };
+  }
   if (operation === 'review') {
     const verdict = parseVerdict(text);
     if (verdict.kind === 'line')
@@ -193,7 +209,9 @@ export function dispatchedResult(input: DispatchedInput): Result {
   const records = dispatched.attempts;
   const finishing = dispatched.status === 'finished' && records.at(-1)?.outcome === 'completed';
   const reading =
-    finishing && limit === undefined ? readAnswer(head.operation, dispatched.text) : null;
+    finishing && limit === undefined
+      ? readAnswer(head.operation, dispatched.text, input.imageExpectations)
+      : null;
   const blocked = reading === null || 'cause' in reading || input.cause !== undefined;
   const lastOutcome = (record: AttemptRecord): SchemaOutcome => {
     const mapped = SCHEMA_OUTCOME[record.outcome];

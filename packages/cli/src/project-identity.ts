@@ -3,7 +3,9 @@
 // keeps it writes the project's identity beside it, and `temrax observe` takes only its own.
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { commonGitFolder, githubOrigin } from '@temrax/observer';
+import { CliRefusal } from './outcome.ts';
+import { githubSite, publicHost } from './github-site.ts';
+import { commonGitFolder, githubOrigin, observerProgram } from '@temrax/observer';
 
 /** The file with the identity, in the folder of each kept job. */
 export const PROJECT_FILE = 'project.json';
@@ -22,19 +24,36 @@ export interface ProjectIdentity {
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
+/** Keep local observation usable without a Git remote. Only a pinned Enterprise host can supply links. */
+export async function observedSite(repository: string, git = observerProgram(repository, 'git')) {
+  if (!git) return { host: publicHost, name: null };
+  // The local page still explains a broken checkout. No platform call uses this fallback.
+  const site = await githubSite({ repository, git }, 'local').catch((error: unknown) => {
+    if (error instanceof CliRefusal && error.code === 'github_host_unavailable') return null;
+    throw error;
+  });
+  if (!site) return { host: publicHost, name: null };
+  return site.host === publicHost
+    ? { host: publicHost, name: await githubOrigin(repository, git) }
+    : site;
+}
+
 export async function projectIdentity(
   _platform: NodeJS.Platform,
   repository: string,
   given: string | null = null,
   git?: string,
+  knownSite?: Awaited<ReturnType<typeof observedSite>>,
 ): Promise<ProjectIdentity> {
-  const name = (await githubOrigin(repository, git)) ?? given;
+  const site = knownSite ?? (await observedSite(repository, git));
+  const name = site.name ?? given;
+  const prefix = site.host === publicHost ? '' : site.host + '/';
   const folder = await commonGitFolder(repository, git)
     .then((path) => realpathSync.native(path))
     .catch(() => null);
   return {
     schemaVersion: 1,
-    name: name === null ? null : sha256(name.toLowerCase()),
+    name: name === null ? null : sha256(prefix + name.toLowerCase()),
     folder: folder === null ? null : sha256(folder),
   };
 }

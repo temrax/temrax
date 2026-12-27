@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { processHost } from '../src/host.ts';
+import { localInitRead } from './support/init-origin.ts';
 import { init } from '../src/init.ts';
 import { pytestPathFilter } from '../src/presets/python.ts';
 
@@ -28,11 +29,13 @@ function project(t: TestContext, files: Record<string, string>) {
       _file: string,
       args: string[],
       _options: unknown,
-      done: (error: null, out: Buffer) => void,
+      done: (error: null | { code: number }, out: Buffer) => void,
     ) => {
+      if (localInitRead(args, done)) return {};
       if (args.includes('rev-parse')) done(null, Buffer.from('1'.repeat(40)));
       else if (args.includes('--name-only')) done(null, Buffer.from([...paths].join('\0') + '\0'));
       else assert.fail(args.join(' '));
+      return {};
     },
   );
   t.mock.method(childProcess, 'execFileSync', () => '');

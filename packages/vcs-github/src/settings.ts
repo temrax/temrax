@@ -5,7 +5,7 @@
 import { classifyGhResult } from '@temrax/core';
 import { decodeJsonText } from '@temrax/schema/json-text';
 import { ANSWER_LIMIT, isBranchName, personalTarget, PERSONAL_QUERY } from './answers.ts';
-import { graphqlCall, platformTarget, PlatformUnavailable } from './github.ts';
+import { adapterOptions, graphqlCall, platformTarget, PlatformUnavailable } from './github.ts';
 import type { GitHubRunner } from './github.ts';
 
 export interface QueueSettingsOptions {
@@ -97,6 +97,7 @@ export interface QueueSettingsReport {
   readonly workflows: readonly RequiredWorkflow[];
   readonly checks: readonly { readonly context: string; readonly app: number | null }[];
   readonly notes: readonly QueueSettingsNote[];
+  readonly actionsApp?: 'unknown';
   readonly rulesets: readonly number[];
 }
 
@@ -158,9 +159,9 @@ export async function get(runner: GitHubRunner, host: string, path: string): Pro
 
 /** Check the same default branch a personal gate can advance, before a PR exists. */
 export async function readPersonalTarget(
-  options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
+  options: Pick<QueueSettingsOptions, 'repository' | 'runner' | 'host'>,
 ) {
-  const { owner, name, host } = platformTarget(options);
+  const { owner, name, host } = platformTarget(adapterOptions(options));
   const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${PERSONAL_QUERY}`,
@@ -180,7 +181,9 @@ export async function readPersonalTarget(
  * branch, which is `null` when it cannot be read. A call that did not complete throws.
  */
 export async function readRuleAnswers(
-  options: Pick<QueueSettingsOptions, 'repository' | 'host' | 'target' | 'runner'>,
+  options: Pick<QueueSettingsOptions, 'repository' | 'host' | 'target' | 'runner'> & {
+    host: string;
+  },
 ): Promise<QueueSettingsAnswers & { readonly target: string | null }> {
   const { owner, name, host, target: named } = platformTarget(options);
   const base = `/repos/${owner}/${name}`;
@@ -204,9 +207,9 @@ export async function readRuleAnswers(
 export async function readQueueSettings(
   options: QueueSettingsOptions,
 ): Promise<QueueSettingsReport> {
-  const { owner, name } = platformTarget(options);
-  const answers = await readRuleAnswers(options);
-  return judgeQueueSettings(answers, `${owner}/${name}`, answers.target, options.workflow);
+  const { owner, name, host } = platformTarget(adapterOptions(options));
+  const answers = await readRuleAnswers({ ...options, host });
+  return judgeQueueSettings(answers, `${owner}/${name}`, answers.target, options.workflow, host);
 }
 
 function defaultBranch(repository: unknown): string | null {
@@ -275,6 +278,7 @@ export function judgeQueueSettings(
   repository: string,
   target: string | null,
   workflow: string = GATE_WORKFLOW,
+  host = 'github.com',
 ): QueueSettingsReport {
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
     repository,
@@ -354,10 +358,19 @@ export function judgeQueueSettings(
       if (app !== null && !isId(app)) return unreadable('rules');
       checks.push({ context: entry.context, app });
       if (app === null) problems.push({ code: 'check_unbound', context: entry.context });
-      else if (app === ACTIONS_APP)
+      else if (host === 'github.com' && app === ACTIONS_APP)
         notes.push({ code: 'candidate_satisfiable', context: entry.context });
     }
   }
 
-  return { repository, target, problems, workflows, checks, notes, rulesets: [...rulesets.keys()] };
+  return {
+    repository,
+    target,
+    problems,
+    workflows,
+    checks,
+    notes,
+    rulesets: [...rulesets.keys()],
+    ...(host === 'github.com' ? {} : { actionsApp: 'unknown' as const }),
+  };
 }

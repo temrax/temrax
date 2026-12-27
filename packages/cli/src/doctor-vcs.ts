@@ -1,6 +1,7 @@
 // Read-only platform checks for doctor (REQ-VCS-005, REQ-TEAM-003). GitHub supplies active
 // branch rules. The single-user local bench emulates a team with a specific pull target.
 import { classifyGhResult, ghCommand } from '@temrax/core';
+import { doctorHost, publicHost, singleUserOnly, teamHostMessage } from './github-site.ts';
 import { queueGateStage } from '@temrax/gate';
 import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { AdapterRefusal, teamMergePath, type VcsCapabilities } from '@temrax/core/vcs';
@@ -137,21 +138,39 @@ export async function platformChecks(
   configurations: readonly EffectiveConfig[],
   /** The origin of the current folder, when it is on another server than GitHub's. */
   other: Awaited<ReturnType<typeof otherOrigin>> = null,
+  checkoutHost?: string,
 ): Promise<Check[]> {
   const team = configurations.some((config) => operationSettings(config).mode === 'team');
   const teamCheck = teamCheckOf(configurations);
+  const githubHost = doctorHost(configurations, checkoutHost);
   if (teamCheck !== null) {
     if (team) return [finding(TEAM_CHECK, 'team_check_mode_conflict', { teamCheck })];
+    if (githubHost !== publicHost)
+      return [
+        finding(TEAM_CHECK, 'team_check_host', {
+          teamCheck,
+          githubHost,
+          message: teamHostMessage,
+        }),
+      ];
     if (request === null || 'localTarget' in request) return [teamNotAsked(teamCheck)];
   }
   if (request === null) return team ? [finding('team.settings', 'settings_required', {})] : [];
   if ('localTarget' in request) return team ? localChecks(request.localTarget) : [];
 
+  if (team) singleUserOnly(githubHost, 'Team mode');
+  if (configurations.some((config) => queueGateStage(config).stage !== 'absent'))
+    singleUserOnly(githubHost, 'The queue server check');
+  const site = githubHost === publicHost ? {} : { githubHost, actionsApp: 'unknown' };
   // The path a single user delivers on says nothing about a team, so its check stands instead.
   const settings = teamCheck === null ? VCS_SETTINGS_CHECK : TEAM_CHECK;
 
   // The same name on github.com would be another project.
-  if (other !== null && other.path.toLowerCase() === request.repository.toLowerCase())
+  if (
+    githubHost === publicHost &&
+    other !== null &&
+    other.path.toLowerCase() === request.repository.toLowerCase()
+  )
     return [finding(settings, 'host_unsupported', { message: cures.otherHost(other.host) })];
   let needsServer = team;
   let expectedTarget: string | null = null;
@@ -162,7 +181,7 @@ export async function platformChecks(
       // A public repository read alone does not establish sign-in. Keep `--silent` so the user
       // response body is discarded at source, and `--include` so rate-limit headers are classified.
       const auth = await runner.run(
-        ['api', '--hostname', 'github.com', '-X', 'GET', '/user', '--silent', '--include'],
+        ['api', '--hostname', githubHost, '-X', 'GET', '/user', '--silent', '--include'],
         null,
         4096,
       );
@@ -183,8 +202,16 @@ export async function platformChecks(
           }),
         ];
       if (auth.exit !== 0)
-        return [finding(settings, 'gh_sign_in_required', { action: 'gh auth login' })];
-      if (teamCheck !== null) return [await teamRulesCheck(request.repository, runner, teamCheck)];
+        return [
+          finding(settings, 'gh_sign_in_required', {
+            action:
+              githubHost === publicHost
+                ? 'gh auth login'
+                : 'gh auth login --hostname ' + githubHost,
+          }),
+        ];
+      if (teamCheck !== null)
+        return [await teamRulesCheck(request.repository, runner, teamCheck, githubHost)];
       for (const config of configurations) {
         const stage = queueGateStage(config);
         if (stage.status === 'refused')
@@ -195,6 +222,7 @@ export async function platformChecks(
         const { path, target } = await readPersonalTarget({
           repository: request.repository,
           runner,
+          host: githubHost,
         });
         if (path !== 'queue') {
           // On both ways a change is checked. They differ in who lands it, Temrax or GitHub.
@@ -203,6 +231,7 @@ export async function platformChecks(
             finding(VCS_SETTINGS_CHECK, available ? null : path, {
               repository: request.repository,
               target,
+              ...site,
               path: available ? path : 'blocked',
             }),
           ];
@@ -210,7 +239,7 @@ export async function platformChecks(
         expectedTarget = target;
       }
     }
-    report = await readQueueSettings({ repository: request.repository, runner });
+    report = await readQueueSettings({ repository: request.repository, runner, host: githubHost });
   } catch (error) {
     if (!(error instanceof PlatformUnavailable || error instanceof AdapterRefusal)) throw error;
     if (error instanceof PlatformUnavailable && error.failure === 'rate_limit') {
@@ -240,7 +269,14 @@ export async function platformChecks(
       ? report.problems
       : report.problems.filter(({ code }) => code !== 'required_workflow_missing');
     const path = problems.length ? 'blocked' : 'queue';
-    return [finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, { ...report, problems, path })];
+    return [
+      finding(VCS_SETTINGS_CHECK, problems[0]?.code ?? null, {
+        ...report,
+        ...site,
+        problems,
+        path,
+      }),
+    ];
   }
 
   // A failed read gives no evidence about the queue or either protection.

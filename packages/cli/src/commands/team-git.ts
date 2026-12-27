@@ -33,6 +33,8 @@ export function fetchTeam(
   invoke = git,
 ) {
   if (readdirSync(repo.repository).length) throw new TeamBlocked('work_folder_not_empty');
+  if (server && server !== 'https://github.com' && /^https:\/\/[a-z0-9.-]+$/iu.test(server))
+    throw new TeamBlocked('team_check_host');
   if (server !== 'https://github.com' || !token || /[\r\n]/u.test(token))
     throw new TeamBlocked('fetch_failed');
   try {

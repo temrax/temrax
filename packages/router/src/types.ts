@@ -48,6 +48,7 @@ export interface AttemptRelease {
 // The input of one attempt. `credential` is set only for an attempt under API billing; `prompt`
 // is the bound request's text.
 export interface AttemptRequest {
+  readonly pictures?: readonly import('./view/pictures.ts').Picture[];
   readonly operation: Operation;
   readonly model: string;
   readonly effort: string;

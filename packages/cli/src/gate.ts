@@ -59,7 +59,21 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
-import { runMergeStep, runSerializedStep, type MergeRun, type MergeStep } from './gate-merge.ts';
+import { readRoleResults } from '@temrax/review';
+import {
+  allowsMerge,
+  runMergeStep,
+  runSerializedStep,
+  type MergeRun,
+  type MergeStep,
+} from './gate-merge.ts';
+import {
+  roleResultTipOf,
+  type ImageBinding,
+  type ImageDeliveryBlocked,
+  type ImageDeliveryDecision,
+  type ImageDeliveryPassed,
+} from './commands/image-delivery.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
 import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
@@ -424,6 +438,26 @@ const notLanding = (out: GateOut, refused: string) =>
     judgements: 0,
   });
 
+export interface ImageGateControl {
+  binding: ImageBinding;
+  recheck(
+    pull: PullRequest,
+    config: EffectiveConfig,
+    merge: string,
+    order?: string | null,
+  ): Promise<ImageDeliveryDecision>;
+  onUpdate?(decision: ImageDeliveryPassed): void;
+}
+
+class ImageGateBlocked extends Error {
+  readonly stop: ImageDeliveryBlocked;
+
+  constructor(stop: ImageDeliveryBlocked) {
+    super(stop.reason);
+    this.stop = stop;
+  }
+}
+
 /** Judges at `merge` read in `checkout`, reports, and merges an open decision of a required gate. */
 async function judgeAndMerge(
   host: Host,
@@ -438,6 +472,7 @@ async function judgeAndMerge(
   merge: string,
   out: GateOut,
   main?: string,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   await checkCheckout(checkout, merge);
   return ownCheckout(host, checkout.repository, async (verifying) => {
@@ -452,12 +487,84 @@ async function judgeAndMerge(
       merge,
     );
     const refs = snapshotRefs(configuration.config);
-    const step = await runMergeStep({
-      pull: run.pull,
-      vcs: run.vcs,
-      tips: () => refTips(delivery.repository, refs),
-      judge: () => judgeGate(input),
-    });
+    let step: MergeRun;
+    try {
+      step = await runMergeStep({
+        pull: run.pull,
+        vcs: run.vcs,
+        tips: () => refTips(delivery.repository, refs),
+        judge: async () => {
+          if (images !== undefined) {
+            const currentTip = await roleResultTipOf(delivery.repository);
+            // `images.binding.base` is the pull subject base (`pull.base`), distinct from the
+            // verification merge-base checked inside `imageDelivery`; recheck only if the subject
+            // base or `refs/temrax/role-result` moved since `imageDelivery` ran.
+            if (
+              run.pull.base !== images.binding.base ||
+              currentTip !== images.binding.roleResultTip
+            ) {
+              const rechecked = await images.recheck(
+                run.pull,
+                configuration.config,
+                merge,
+                run.pull.base === images.binding.base ? images.binding.order : undefined,
+              );
+              if (rechecked.blocked) throw new ImageGateBlocked(rechecked);
+              images.binding = rechecked.binding;
+              images.onUpdate?.(rechecked);
+            }
+          }
+          const answer = await judgeGate(input);
+          if (images !== undefined && answer.status === 'decided' && allowsMerge(answer)) {
+            if (run.pull.base !== images.binding.base)
+              throw new ImageGateBlocked({
+                blocked: true,
+                reason: 'image_batch_missing',
+                next: 'temrax verify run',
+              });
+            if (answer.judgement.required.assignments.some((assignment) => assignment.qa)) {
+              const unverified = answer.judgement.counted.results.filter(
+                (digest) => !images.binding.qaDigests.has(digest),
+              );
+              if (unverified.length > 0) {
+                const stored = await readRoleResults(
+                  gitGovernanceStore(delivery.repository, 'role-result'),
+                  { repository: delivery.name, pullRequest: delivery.number },
+                );
+                const byDigest =
+                  stored.status === 'read'
+                    ? new Map(stored.results.map((entry) => [entry.digest, entry.record]))
+                    : null;
+                if (
+                  !byDigest ||
+                  unverified.some((digest) => byDigest.get(digest)?.operation !== 'role')
+                )
+                  throw new ImageGateBlocked({
+                    blocked: true,
+                    reason: 'image_demand_unreadable',
+                    next: 'temrax qa',
+                  });
+              }
+            }
+          }
+          return answer;
+        },
+      });
+    } catch (error) {
+      if (error instanceof ImageGateBlocked) {
+        const { blocked: _blocked, ...stop } = error.stop;
+        host.write(
+          JSON.stringify({
+            command: 'deliver',
+            exit: EXIT.domainBlocked,
+            outcome: 'blocked',
+            ...stop,
+          }),
+        );
+        return EXIT.domainBlocked;
+      }
+      throw error;
+    }
     return writeMerge(out, step, run.pull, tree, main);
   });
 }
@@ -510,6 +617,7 @@ async function decideOnPlatform(
   configuration: BaseConfiguration,
   out: GateOut,
   main?: string,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   let merged: Awaited<ReturnType<typeof mergeCommit>>;
   try {
@@ -552,6 +660,7 @@ async function decideOnPlatform(
         merged.commit,
         (exit, fields) => out(exit, { ...fields, green }),
         main,
+        images,
       );
     } catch (error) {
       if (error instanceof PlatformUnavailable && error.failure === 'rate_limit')
@@ -744,7 +853,7 @@ async function preliminary(argv: readonly string[], host: Host): Promise<ExitCod
     verification: null,
     viewOf: pairViews(host, places, repository),
     authors: delivery.authors,
-    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs),
+    qaOrder: orderReader(host, delivery.adapter, delivery.name, vcs, delivery.repository),
   });
   const { answer, exit } = await preliminaryOutcome(judged, (tree) =>
     pathsOutsideScope(
@@ -800,6 +909,7 @@ export function gateVerified(
   gh: string,
   pull: ExpectedPull,
   green: string,
+  images?: ImageGateControl,
 ) {
   return decide(
     [
@@ -820,6 +930,7 @@ export function gateVerified(
     ],
     host,
     pull,
+    images,
   );
 }
 
@@ -828,6 +939,7 @@ async function decide(
   argv: readonly string[],
   host: Host,
   expected?: ExpectedPull,
+  images?: ImageGateControl,
 ): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
   const source = deliveryOf(host, options);
@@ -853,7 +965,10 @@ async function decide(
   const targetBranch = expected?.main ?? githubTarget(vcs) ?? 'main';
   const delivery: GateDelivery = {
     ...source,
-    qaOrder: orderReader(host, source.adapter, source.name, vcs),
+    qaOrder:
+      images !== undefined
+        ? async () => images.binding.order
+        : orderReader(host, source.adapter, source.name, vcs, source.repository),
   };
   if (expected) {
     if (pull.state !== 'ready' || pull.head !== expected.head)
@@ -964,6 +1079,7 @@ async function decide(
         configuration,
         out,
         expected?.main,
+        images,
       );
     }
     return decideOnPlatform(
@@ -973,6 +1089,7 @@ async function decide(
       configuration,
       out,
       expected?.main,
+      images,
     );
   }
   if (green === null) throw new CliRefusal('missing_option', 'option --green is required');

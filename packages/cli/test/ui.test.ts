@@ -98,6 +98,20 @@ const page: PageFigures = runInNewContext(
   `${read('figures.js')};({ totalOf, money, select, openRoles, mergedByHand, fetchHeads, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
+test('Enterprise pull links use the chosen host and public projects keep their links', () => {
+  for (const githubHost of ['source.example.org', 'org.ghe.com', undefined]) {
+    const href = runInNewContext(
+      read('detail.js') + "\nlinksOf({pullRequest:7},{id:'cost'}).children[1].attr.href",
+      {
+        COST: null,
+        DATA: { project: { github: 'toy/team', githubHost } },
+        h: (tag: string, attr: unknown, ...children: unknown[]) => ({ tag, attr, children }),
+      },
+    );
+    assert.equal(href, 'https://' + (githubHost ?? 'github.com') + '/toy/team/pull/7');
+  }
+});
+
 const FACTS = {
   format: 'temrax-ui/1',
   generatedAt: '2026-02-01T00:00:00.000Z',
@@ -1222,4 +1236,20 @@ test('V1.119: drawArea distinguishes default-branch vs --config-dir config_refus
   // Healthy collected journal renders neither unreadable config banner.
   const healthyText = renderAreaText(FACTS);
   assert.doesNotMatch(healthyText, /No figures|could not read temrax\.config\.json/u);
+});
+
+test('Major 4: the UI page labels image-checker runs as Image checker and image phase as Image check', () => {
+  const outcomesJs = read('outcomes.js');
+  const performanceJs = read('performance.js');
+  const helpers = runInNewContext(
+    `const DATA = { cost: null }; ${read('figures.js')}; ${outcomesJs}; ({ roleName, roleOf, ROLE_ORDER })`,
+  ) as {
+    roleName(role: string): string;
+    roleOf(entry: { role: string; name: string | null }): string;
+    ROLE_ORDER: readonly string[];
+  };
+  assert.equal(helpers.roleOf({ role: 'other', name: 'image-checker' }), 'image-checker');
+  assert.equal(helpers.roleName('image-checker'), 'Image checker');
+  assert.ok(helpers.ROLE_ORDER.includes('image-checker'));
+  assert.match(performanceJs, /image:\s*'Image check'/u);
 });

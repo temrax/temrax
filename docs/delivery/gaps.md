@@ -35,6 +35,7 @@ A computed path or an unrecognized alias can leave even a protected dependency o
 - **Output of a red test command.** Local delivery names the failed cases and the file with what the
   command printed (it does not show the text itself, and Temrax never deletes that file). The
   runner's step summary includes the end of the output.
+- Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
 - **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
   Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
   and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)

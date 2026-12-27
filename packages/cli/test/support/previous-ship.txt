@@ -1,0 +1,16 @@
+---
+name: temrax-ship
+description: Deliver one package with Temrax, checked and merged. Runs only when the user calls it.
+---
+
+# SHIP: deliver one package
+
+If `AGENTS.md` has no Temrax section, stop and name `temrax init`. Follow its SHIP section for the
+order given with this command. If the package already has a draft pull request, continue there. If
+the draft lacks the acceptance or the QA plan that the DEFINE section asks for, do that first.
+
+If the order is a package from `docs/plan/`, read its entry, its milestone, "For every milestone",
+the decisions and the source sections it names. In the same pull request, tick `delivered` on that
+package's own line; change other lines of the plan only for a split. A package is delivered when
+its pull request is merged. Where the plan and `main` disagree about what is delivered or how the
+product behaves today, `main` is right.

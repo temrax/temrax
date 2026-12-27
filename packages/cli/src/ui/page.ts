@@ -11,6 +11,7 @@ export interface PageData {
     readonly name: string;
     /** `owner/name` on GitHub, for the links to pull requests. */
     readonly github: string | null;
+    readonly githubHost?: string;
   };
   /**
    * `collected`: this call collected; `stored`: it did not, and the page shows the journal as it

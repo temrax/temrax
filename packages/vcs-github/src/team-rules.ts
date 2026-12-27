@@ -3,7 +3,7 @@
 // the state it tested is the one that lands. See docs/design/vcs-github.md.
 // Code-owner review checks the active ruleset requirement on `refs/heads/main` only; `.github/CODEOWNERS`
 // updates and precedence stay outside this read-only ruleset check.
-import { platformTarget } from './github.ts';
+import { adapterOptions, platformTarget } from './github.ts';
 import {
   ACTIONS_APP,
   activeRules,
@@ -86,12 +86,13 @@ const isList = (value: unknown): value is readonly unknown[] => Array.isArray(va
 
 /** Reads the rules, read only, and compares them. A call that did not complete throws. */
 export async function readTeamRules(
-  options: Pick<QueueSettingsOptions, 'repository' | 'runner'>,
+  options: Pick<QueueSettingsOptions, 'repository' | 'runner' | 'host'>,
   teamCheck: TeamCheck,
 ): Promise<TeamRulesReport> {
   // The workflow file comes from `main`, whatever the default branch is called.
-  const answers = await readRuleAnswers({ ...options, target: 'main' });
-  const { owner, name, host } = platformTarget(options);
+  const platform = adapterOptions(options);
+  const { owner, name, host } = platformTarget(platform);
+  const answers = await readRuleAnswers({ ...platform, target: 'main' });
   const isPrivate = isObject(answers.repository) && answers.repository.private === true;
   const access = isPrivate
     ? await get(options.runner, host, `/repos/${owner}/${name}/actions/permissions/access`)

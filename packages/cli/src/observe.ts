@@ -74,7 +74,6 @@ import {
   endAtLanding,
   currentCostNames,
   commonGitFolder,
-  githubOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -128,6 +127,7 @@ import {
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
+import { githubSite } from './github-site.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -135,7 +135,7 @@ import type { ExitCode } from './outcome.ts';
 import { fetchMain } from './collection.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
-import { qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
+import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
 import { ciChoice, CI_OPTIONS } from './ci.ts';
 import { operationEvent, OPERATION_OPTIONS, refusedOperation } from './observe-emit.ts';
 import { resolveCommit, VerifyRefusal } from '@temrax/verify';
@@ -162,6 +162,7 @@ import {
   PROJECT_FILE,
   projectIdentity,
   type ProjectIdentity,
+  observedSite,
 } from './project-identity.ts';
 import { MARK_SOURCE as SESSION_MARKS, nameSession, readMarks } from './session-mark.ts';
 import {
@@ -237,6 +238,7 @@ export const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 interface ObserveRequest {
   readonly reportVersion: '2' | '3' | '4';
   readonly github: GitHubObservation;
+  readonly githubHost: string;
   readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
@@ -506,7 +508,11 @@ async function besideOwnRoot(
   const queueRuns = folderList(host, options, '--queue-runs', `${prefix}QUEUE_RUNS`);
   const namedRecords =
     options.value('--record-repository') ?? host.environment[`${prefix}RECORD_REPOSITORY`];
-  const recordRepository = namedRecords ?? (await githubOrigin(repository, options.value('--git')));
+  const github = githubObservation(host, options, prefix, repository);
+  const site = github
+    ? await githubSite({ repository, git: github.git })
+    : await observedSite(repository, options.value('--git'));
+  const recordRepository = namedRecords ?? site.name;
   if (recordRepository !== null && !repositoryName.test(recordRepository))
     throw new CliRefusal('invalid_option', 'option --record-repository needs a repository name');
   if (queueRuns.length && !recordRepository)
@@ -517,7 +523,8 @@ async function besideOwnRoot(
   if (line !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(line))
     throw new CliRefusal('invalid_option', 'option --measurement-line takes a delivery id');
   const request = {
-    github: githubObservation(host, options, prefix, repository),
+    github,
+    githubHost: site.host,
     platform: host.platform,
     repository,
     stream: choice(options, '--stream', STREAMS, 'operational'),
@@ -545,7 +552,13 @@ async function besideOwnRoot(
       ...byHost('--verify-results', namedResults),
     ]),
     keptRuns,
-    project: await projectIdentity(host.platform, repository, namedRecords, options.value('--git')),
+    project: await projectIdentity(
+      host.platform,
+      repository,
+      namedRecords,
+      options.value('--git'),
+      site,
+    ),
     verifyEvidence,
     queueRuns,
     recordRepository,
@@ -1259,7 +1272,9 @@ export function workTimes(host: Host, job: string): WorkTimes | null {
 /** Where each result read went: the delivery it was journaled with, or left for a later run. */
 type ResultPlaces = Map<
   string,
-  | ({ readonly delivery: string | null } & Partial<Pick<ResultReading, 'review' | 'qa'>>)
+  | ({ readonly delivery: string | null } & Partial<
+      Pick<ResultReading, 'review' | 'qa' | 'image' | 'role'>
+    >)
   | 'awaiting'
 >;
 
@@ -1320,12 +1335,14 @@ async function readResults(
       records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
     );
     records = records.filter(
-      ({ shared, candidate, digest, qa }) =>
+      ({ shared, candidate, digest, qa, image }) =>
         !shared ||
-        (qa === undefined
-          ? candidate !== null &&
-            [known, commits.decided, commits.landed].some((held) => held.has(candidate))
-          : witnesses.plans.has(digest)),
+        (qa !== undefined
+          ? witnesses.plans.has(digest)
+          : image !== undefined && candidate === null
+            ? true
+            : candidate !== null &&
+              [known, commits.decided, commits.landed].some((held) => held.has(candidate))),
     );
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
@@ -1342,7 +1359,19 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
-  for (const { record, digest, sources, candidate, work, review, qa, tested, path } of records) {
+  for (const {
+    record,
+    digest,
+    sources,
+    candidate,
+    work,
+    review,
+    qa,
+    image,
+    role,
+    tested,
+    path,
+  } of records) {
     if (work) collected.workResults.set(digest, work.run);
     if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
@@ -1370,10 +1399,11 @@ async function readResults(
         continue;
       }
     } else {
-      places.set(digest, { delivery, review, qa });
+      places.set(digest, { delivery, review, qa, image, role });
     }
     const context = {
       ...(delivery === null ? {} : { delivery }),
+      ...(role ? { role } : {}),
       ...(work ? { role: jobs.get(work.run) ?? 'author', run: work.run } : {}),
     };
     for (const source of sources)
@@ -1484,8 +1514,13 @@ function readJobRecords(
         unstored(collected, path);
         continue;
       }
+      if (place.delivery !== null || place.role) {
+        context = {
+          ...(place.delivery === null ? {} : { delivery: place.delivery }),
+          ...(place.role ? { role: place.role } : {}),
+        };
+      }
       if (place.delivery !== null) {
-        context = { delivery: place.delivery };
         // Only a review of the landed head has a verdict here. An earlier round or a blocked review
         // has its time by the binding of its result, as it has its cost. `null`: verdicts disagree.
         const witness = reviews.get(job.result);
@@ -1511,6 +1546,13 @@ function readJobRecords(
             collected.lines.push(timingGap(input, 'qa-timing', job.result, 'invalid_record'));
           else if (timing) collected.lines.push(...qaTimes(input, job.result, timing));
           else collected.lines.push(timingGap(input, 'qa-timing', job.result, 'missing_time'));
+        }
+        if (place.image !== undefined) {
+          const input = { ...telemetry, delivery: place.delivery };
+          if (place.image !== job.job)
+            collected.lines.push(timingGap(input, 'image-timing', job.result, 'invalid_record'));
+          else if (timing) collected.lines.push(...imageTimes(input, job.result, timing));
+          else collected.lines.push(timingGap(input, 'image-timing', job.result, 'missing_time'));
         }
       }
     }
@@ -1569,7 +1611,7 @@ async function observerAccount(host: Host, options: ParsedOptions, repository: s
     const account = await actingAccount(
       approvalAccount(host, chosen, {
         repository,
-        git: chosen.vcs === 'local' ? observationGit(host, options, repository) : '',
+        git: observationGit(host, options, repository),
       }),
     );
     return teamAccount(account) ? account : null;
@@ -1642,8 +1684,11 @@ async function readProject(
       git: observationGit(host, options, base.repository),
       gh: githubProgram(host, options, base.repository),
     };
-    const github = await githubOrigin(base.repository, programs.git);
-    await fetchMain(base.repository, base.main, programs, github);
+    const site = await githubSite(
+      { repository: base.repository, git: programs.git },
+      options.value('--github-repository') ? 'api' : 'checkout',
+    );
+    await fetchMain(base.repository, base.main, programs, site.name, site.host);
   }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
@@ -1952,7 +1997,7 @@ async function checkOptions(
   const named =
     git === null ||
     host.environment[variablePrefix + records] !== undefined ||
-    (await githubOrigin(base.repository, git)) !== null;
+    (await observedSite(base.repository, git)).name !== null;
   const own = { ...host, environment: named ? { [records]: 'named/elsewhere' } : {} };
   const root = folderOption(own, options, '--root', null, '');
   await besideOwnRoot(own, options, base, '', root).catch((error: unknown) => {
@@ -2166,6 +2211,7 @@ async function collectProject(
           ci,
           request.repository,
           options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
+          request.githubHost,
         );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(

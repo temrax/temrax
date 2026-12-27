@@ -75,6 +75,7 @@ export interface ModelEvidence {
   readonly effort: string | null;
   readonly toolCalls?: readonly ToolCall[];
   readonly commands?: readonly CommandRun[];
+  readonly inputImages?: number;
 }
 
 export interface CodexCliOptions {
@@ -449,6 +450,7 @@ export function codexArgs(
   model: string,
   effort: string,
   permissions: readonly string[],
+  pictures: readonly string[] = [],
 ): string[] {
   return [
     'exec',
@@ -469,6 +471,7 @@ export function codexArgs(
     'approval_policy="never"',
     '-c',
     'web_search="disabled"',
+    ...pictures.flatMap((file) => ['--image', file]),
     '--json',
     '-',
   ];
@@ -477,13 +480,14 @@ export function codexArgs(
 // The digest of how the `strict` confinement is built: the arguments of an inference call for a
 // placeholder profile and the audit version. A remembered qualification is bound to it, so a change
 // of either asks for a new one.
-export function codexBuilderDigest(): string {
+export function codexBuilderDigest(imageCheck = false): string {
   return builderDigestOf(
     codexArgs(
       '<checkout>',
       '<model>',
       '<effort>',
       codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
+      imageCheck ? ['<picture>'] : [],
     ),
     AUDIT_VERSION,
   );
@@ -733,6 +737,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
               ...(linuxExecutable === undefined ? {} : { executable: linuxExecutable }),
             })
           : codexNonStrictConfig(credentials),
+        request.pictures?.map((picture) => join(checkout, picture.name)),
       ),
       input: request.prompt,
       signal: request.signal,
@@ -774,10 +779,24 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         evidencedModel: evidence?.model ?? null,
         ...toolCalls,
       };
+    // Every bound picture must appear as an `input_image` in the session record; a client that
+    // silently dropped or omitted a picture never produces a result.
+    if (request.pictures?.length && evidence.inputImages !== request.pictures.length)
+      return {
+        ...classified,
+        outcome: 'invalid_response',
+        text: null,
+        detail: 'the client did not send every bound picture',
+        evidencedModel: evidence.model,
+        ...toolCalls,
+      };
     // An answer whose reviewer read nothing in the checkout is no review: it ends the job blocked
     // and writes no verdict, so it uses up no round.
     const voided = voidAttempt(evidence.commands, checkout);
-    if (voided !== null)
+    // Only a direct picture check can read its entire input without a command.
+    const direct =
+      !request.probeTargets && request.pictures?.length && evidence.commands?.length === 0;
+    if (voided !== null && !(direct && voided === 'view_unread'))
       return {
         ...classified,
         outcome: voided,

@@ -19,6 +19,7 @@ import {
   type ActionsApi,
   type PreviousGroup,
 } from '@temrax/ci-github-actions';
+import { checkQueueBase, checkQueueMirror, queueServer } from './github-site.ts';
 import { ghCommand } from '@temrax/core';
 import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
@@ -212,6 +213,7 @@ function runOf(host: Host, options: ParsedOptions): Run {
   const remote = requiredValue(options, '--remote');
   try {
     transportOf(remote);
+    queueServer(remote);
   } catch (error) {
     if (error instanceof FetchRefusal)
       throw new CliRefusal('invalid_option', 'option --remote takes an https URL or a full path');
@@ -388,13 +390,21 @@ export function queueSubjectSeams(input: {
 }): QueueSubjectInput {
   const { git, remote } = input;
   const home = join(input.folder, 'home');
-  const queue = githubQueue({ repository: input.name, runner: input.runner });
+  const queue = githubQueue({
+    repository: input.name,
+    runner: input.runner,
+    host: queueServer(remote),
+  });
   return {
     git,
     repository: input.name,
     base: input.base,
     group: input.group,
-    entry: (expected) => readEntry(queue, input, expected),
+    entry: async (expected) => {
+      // Both jobs fetch the group and check its parent before reading the platform entry.
+      if (!expected && remote.startsWith('https://')) await checkQueueBase(git, input.base);
+      return readEntry(queue, input, expected);
+    },
     fetchCommit: (commit) => seam(() => fetchCommit(git, remote, commit)),
     mergeTree: (base, head) => seam(() => mergeTree(git, base, head)),
     fetchRecords: (refs) =>
@@ -584,6 +594,8 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   const folder = mkdtempSync(join(parent, 'run-'));
   try {
     const git = await ownRepository(run.git, folder);
+    const githubHost = queueServer(run.remote);
+    await checkQueueMirror(run.remote, run.git, run.base);
     const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
     const { stage } = run;
     const answer = await judgeQueueRun({
@@ -599,8 +611,10 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       enforcing: run.enforcing,
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: pairViews(host, places, git),
-      qaOrder: (number) => orderDigest(runner, run.name, number),
-      ...(stage ? stageChecks(host, run, git, stage, actionsApi(run.name, runner)) : {}),
+      qaOrder: (number) => orderDigest(runner, run.name, number, githubHost),
+      ...(stage
+        ? stageChecks(host, run, git, stage, actionsApi(run.name, runner, githubHost))
+        : {}),
     });
     if (stage) writeStoreTips(run, stage, answer);
     const exit = EXITS[answer.outcome];

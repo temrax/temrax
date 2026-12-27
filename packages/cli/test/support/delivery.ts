@@ -99,6 +99,7 @@ export async function setup(
   /** Whether main has a merge queue, or the default branch name. */
   queueOrMain: boolean | string = false,
   given?: { configText: string; files: Files },
+  githubHost = 'github.com',
 ) {
   const queue = typeof queueOrMain === 'boolean' ? queueOrMain : false;
   const main = typeof queueOrMain === 'string' ? queueOrMain : 'main';
@@ -121,9 +122,11 @@ export async function setup(
           }
         : {}),
     config: {
+      ...(githubHost === 'github.com' ? {} : { version: 10 }),
       required: mode === 'reviewed' ? [{ role: 'review', paths: ['src/'] }] : [],
       gateEffect: 'required',
       extra: {
+        ...(githubHost === 'github.com' ? {} : { githubHost }),
         evidence: {
           ...(mode === 'python' ? { stack: { adapter: 'python' } } : {}),
           verify: { effectLevel: mode === 'observing' ? 'observing' : 'required' },
@@ -186,7 +189,11 @@ export async function setup(
   });
   const { work, head, base } = world;
   git(work, ['branch', '-m', 'feature/first']);
-  git(work, ['remote', 'add', 'origin', 'https://github.com/' + NAME + '.git']);
+  git(work, ['remote', 'add', 'origin', 'https://' + githubHost + '/' + NAME + '.git']);
+  if (githubHost !== 'github.com') {
+    git(work, ['update-ref', 'refs/remotes/origin/' + main, base]);
+    git(work, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/' + main]);
+  }
   const row = {
     number: PULL,
     source: NAME,
@@ -366,7 +373,7 @@ export async function setup(
       github: () => ({
         run: async (args, input, limit) => {
           if (args[0] === 'api' && args[1] === '--hostname') {
-            assert.equal(args[2], 'github.com');
+            assert.equal(args[2], githubHost);
             if (
               args[3] ===
               'repos/' + NAME + '/pulls?state=open&per_page=10&head=example-org%3Afeature%2Ffirst'

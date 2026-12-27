@@ -6,6 +6,7 @@ import { hasFixedSecret } from '@temrax/schema/json-text';
 import { enforcingCovers } from '@temrax/verify';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import type { CommandAnswer } from './answer.ts';
+import { teamHostMessage } from '../github-site.ts';
 
 const names = new Map<string, string[]>();
 for (const [tools, files] of [
@@ -55,6 +56,7 @@ export interface TeamResult {
   runs?: Record<Origin, number>;
 }
 const messages: Readonly<Record<string, string>> = {
+  team_check_host: teamHostMessage,
   source_not_main:
     "This run was not started by the organization's rule, so it is no verdict. main has the team check switched on: import the organization ruleset that requires the workflow from main (docs/design/test-commands.md, Required workflow). Until then this check is red on every pull request, and nothing requires it.",
   event_unsupported:

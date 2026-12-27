@@ -85,7 +85,7 @@ import {
 } from './doctor-vcs.ts';
 import { doctorOutcome, type EnvironmentResult } from './doctor-environment.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
-import { verifyJobDirectories } from './checkout-owner.ts';
+import { checkoutRoot, verifyJobDirectories } from './checkout-owner.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { verifyPlaces } from './verify-plan.ts';
 import { JOB_RECORD_FILE, jobRecord, writeJobRecord } from './job-record.ts';
@@ -103,6 +103,7 @@ import type { JobProbeEntry, QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { recordingOf } from './recorded.ts';
+import { githubSite } from './github-site.ts';
 import { gitAdvice } from './git-version.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import {
@@ -883,7 +884,22 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     }
 
     const other = vcsRequest === null ? null : await originElsewhere(host, options);
-    checks.push(...(await platformChecks(host, vcsRequest, configurations, other)));
+    // A standalone settings check also works outside a checkout. A supplied
+    // verification target or an enclosing worktree must still resolve its own pin.
+    let githubHost: string | undefined;
+    if (vcsRequest && 'gh' in vcsRequest) {
+      const repository = checkoutRoot(process.cwd());
+      const target =
+        verifyRequest?.candidate ??
+        (repository && { repository, git: gitExecutable(host, options) });
+      if (target) {
+        // For the same project on another server, platformChecks reports host_unsupported
+        // locally. An Enterprise pin still requires a single matching origin.
+        const elsewhere = other?.path.toLowerCase() === vcsRequest.repository.toLowerCase();
+        githubHost = (await githubSite(target, elsewhere ? 'checkout' : 'api')).host;
+      }
+    }
+    checks.push(...(await platformChecks(host, vcsRequest, configurations, other, githubHost)));
 
     // The personal-host mark, then the read-profile probe of each client, under its launcher, in
     // disposable folders. A probe on the subscription of a provider the mark does not cover is not

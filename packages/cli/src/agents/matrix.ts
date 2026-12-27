@@ -27,7 +27,7 @@ import { checkDays } from '../qualification.ts';
 import { jobProfiles } from '../review.ts';
 import { isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
 import type { Computer } from './computer.ts';
-import { hintsOf, MODEL_FORM } from './hints.ts';
+import { hintsOf, IMAGE_ROLE, MODEL_FORM } from './hints.ts';
 
 /** What an agent works with. Model and effort are one choice and are shown together. */
 export interface Setup {
@@ -41,7 +41,7 @@ export interface Profile extends Setup {
   readonly family: string;
 }
 
-export type Duty = 'review' | 'qa' | 'work';
+export type Duty = 'review' | 'qa' | 'work' | 'image';
 
 export type Payment = 'subscription' | 'api';
 
@@ -306,10 +306,17 @@ function routedAgents(config: EffectiveConfig, computer: Computer): AgentEntry[]
   ];
   return lists.flatMap(({ role, profiles, writtenBy }) => {
     const plan = plans.find((entry) => entry.role === role);
-    const duty: Duty = workers.has(role) ? 'work' : plan ? 'qa' : 'review';
+    const duty: Duty = workers.has(role)
+      ? 'work'
+      : plan
+        ? 'qa'
+        : role === IMAGE_ROLE
+          ? 'image'
+          : 'review';
     const required = plan ?? reviews.find((entry) => entry.role === role);
-    // A review tries its list in order. The other two jobs take the first profile only.
-    return (duty === 'review' ? profiles : profiles.slice(0, 1)).map((id, index) => {
+    // A review and an image check try their list in order. The other jobs take the first profile only.
+    const single = duty === 'qa' || duty === 'work';
+    return (single ? profiles.slice(0, 1) : profiles).map((id, index) => {
       const profile = config.models.find((model) => model.id === id)!;
       const access = accessOf(config, profile, duty, computer);
       const efforts = effortsOf(profile.provider, profile.model, access.payments[0]!);
@@ -469,7 +476,9 @@ function pairingsOf(config: EffectiveConfig): Pairing[] {
   const { required, second, familyPolicy } = reviewSettings(config);
   const plans = new Set(qaRequired(config).map(({ role }) => role));
   // A file that requires no review can still name reviewers for a review by hand.
-  const byHand = familyPolicy.map(({ role }) => role).filter((role) => !plans.has(role));
+  const byHand = familyPolicy
+    .map(({ role }) => role)
+    .filter((role) => !plans.has(role) && role !== IMAGE_ROLE);
   const roles = new Set([
     ...(required.length > 0 ? required.map(({ role }) => role) : byHand),
     ...(second.tags.length > 0 || writtenByEntries(config).some(({ role }) => role === second.role)

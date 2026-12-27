@@ -8,6 +8,7 @@ import type { TestCommandConfig } from '@temrax/schema/config';
 import { githubCheckout } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { installedProgram } from './deliver.ts';
+import { refuseTeamHost, singleUserOnly } from './github-site.ts';
 import {
   applyLineEnding,
   existingLineEnding,
@@ -130,15 +131,17 @@ function githubProgramForRead(host: Host): string | null {
 export async function readTeamRepository(
   host: Host,
   root: string,
+  githubHost: string,
   knownName?: string,
   knownGh?: string,
 ): Promise<TeamRepositoryInfo> {
+  singleUserOnly(githubHost, 'Team mode');
   const ghProgram = knownGh ?? githubProgramForRead(host);
   let name = knownName ?? null;
   if (!name) {
     try {
       const git = gitExecutable(host, parseOptions([], {}));
-      const checkout = await githubCheckout({ repository: root, git });
+      const checkout = await githubCheckout({ repository: root, git }, githubHost);
       if (checkout) name = checkout.name;
     } catch {
       /* Not a GitHub checkout or Git unavailable; proceed with warning. */
@@ -176,7 +179,7 @@ export async function readTeamRepository(
       [
         'api',
         '--hostname',
-        'github.com',
+        githubHost,
         `repos/${name}`,
         '--jq',
         '{id,private,owner:{login:.owner.login,type:.owner.type}}',
@@ -212,7 +215,7 @@ export async function readTeamRepository(
             [
               'api',
               '--hostname',
-              'github.com',
+              githubHost,
               `orgs/${ownerLogin}`,
               '--jq',
               '{plan:(.plan.name // null)}',
@@ -320,6 +323,7 @@ export function checkExistingTeamCompatibility(root: string): void {
   }
   const version = parsed.schemaVersion;
   if (typeof version === 'number' && version > 10) return;
+  if (parsed.githubHost !== undefined) refuseTeamHost();
   const operation = parsed.operation as { mode?: unknown } | undefined;
   if (operation?.mode === 'team') {
     throw new CliRefusal(

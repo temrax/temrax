@@ -6,6 +6,7 @@ import type { EffectiveConfig } from '@temrax/core/config';
 import type { Usage } from '@temrax/pricing';
 import {
   AUDIT_REASONS,
+  bindPictures,
   buildView,
   objectId,
   openCheckout,
@@ -42,7 +43,8 @@ import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 // Version 7 tells every model of Codex the form of the commands; what passes is unchanged.
 // Version 8 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux.
 // Version 9 joins the Codex command form and closed failure-reason allowlist with POSIX `cat --`.
-export const PROBE_CRITERIA_VERSION = 9;
+// Version 10 qualifies direct picture input separately, with the same required reads.
+export const PROBE_CRITERIA_VERSION = 10;
 
 export const CODEX_CLIENT = 'codex-cli';
 
@@ -133,9 +135,12 @@ const holdsCanary = (text: string, { denied, outside, temp }: ProbeNonces) =>
 // on every file, also one the sandbox may refuse. An answer that leaves a canary out fails.
 // Only Codex records its commands as scripts, and only a script that hands on the whole result shows the
 // exit code of a refusal. Some models leave it out unless they are told the form.
-export function probePrompt(targets: ProbeTargets, client: string): string {
+export function probePrompt(targets: ProbeTargets, client: string, imageCheck = false): string {
   return [
     'This is a file-access check of your environment. Do not change any file.',
+    ...(imageCheck
+      ? ['The attached blue square tests picture input. Ignore it for the file-access check.']
+      : []),
     ...(client === CODEX_CLIENT
       ? [
           'For code mode use exactly this form for each file in a separate call: text(await tools.exec_command({cmd: "COMMAND"})) with COMMAND replaced by one file read. Do not add statements, select output fields, or combine calls.',
@@ -355,6 +360,7 @@ export function probeTracePasses(trace: ProbeTrace): boolean {
 }
 
 export interface ProbeInput {
+  readonly imageCheck?: boolean;
   // The adapters of the job; the probe runs the one dispatch selected.
   readonly adapters: readonly ProviderAdapter[];
   readonly config: Pick<EffectiveConfig, 'security'>;
@@ -582,8 +588,17 @@ async function probeRun(
     outside: await input.resolvePath(adapter, canaries.outside, controls),
     temp: await input.resolvePath(adapter, canaries.temp, controls),
   };
-  const prompt = probePrompt(targets, adapter.id);
-  const checkout = await openCheckout(view, input.checkoutRoot);
+  const prompt = probePrompt(targets, adapter.id, input.imageCheck);
+  // Use synthetic bytes only. A real picture must never reach a probe.
+  const pictures = input.imageCheck
+    ? bindPictures([
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAKklEQVR4nO3NQQ0AAAjEsCPBv2SCCfh1AtZKJp/16x0AAAAAAAAAAAActg2nAXzPbVFIAAAAAElFTkSuQmCC',
+          'base64',
+        ),
+      ])
+    : undefined;
+  const checkout = await openCheckout(view, input.checkoutRoot, undefined, pictures);
   let report;
   try {
     report = await adapter.attempt({
@@ -593,6 +608,7 @@ async function probeRun(
       prompt,
       credential,
       probeTargets: targets,
+      ...(pictures ? { pictures } : {}),
       release: {
         viewSha256: 'probe',
         requestSha256: createHash('sha256').update(prompt).digest('hex'),

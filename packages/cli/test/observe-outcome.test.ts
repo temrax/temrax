@@ -606,8 +606,21 @@ test('the collection after a delivery fetches the landing, and a missing origin 
       return { exit: 1, stdout: new Uint8Array() };
     },
   });
-  const collected = async () => {
-    assert.equal(await run(command, { ...world.host, github }), EXIT.passed);
+  const collected = async (source: 'mirror' | 'github' | 'landed' = 'mirror') => {
+    // The local mirrors exercise Git, but cannot authorize an explicit GitHub adapter.
+    if (source === 'mirror') {
+      const before = asked.length;
+      assert.equal(await run(command, { ...world.host, github }), EXIT.refused);
+      assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'github_host_mismatch');
+      assert.equal(asked.length, before);
+    }
+    const argv =
+      source === 'mirror'
+        ? ['observe', '--repository', repository, '--fetch', '--git', programs.git]
+        : source === 'landed'
+          ? command.filter((arg) => arg !== '--fetch')
+          : command;
+    assert.equal(await run(argv, { ...world.host, github }), EXIT.passed, world.lines.at(-1));
     const { collect, deliveries } = JSON.parse(world.lines.at(-1)!);
     assert.equal(collect, 'collected');
     return deliveries;
@@ -626,7 +639,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   assert.equal(await collected(), 0);
   // The fetch below the check of the configuration.
   const main = 'refs/remotes/origin/main';
-  const fetched = () => fetchBranch(repository, main, programs, null);
+  const fetched = () => fetchBranch(repository, main, programs, null, 'github.com');
   // An origin that wants a password: nobody is there, so every configured way to get one stays shut.
   const slashes = (path: string) => path.replaceAll('\\', '/');
   const program = (
@@ -685,7 +698,7 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   // For a project on GitHub nothing but HTTPS counts, whatever its address is replaced with.
   const { length } = requests;
   git(repository, null, 'config', `url.${address}/.insteadOf`, GITHUB);
-  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo', 'github.com');
   assert.equal(requests.length, length);
   // The tests of the project can write its configuration after `deliver` has checked it. With a
   // setting that can name a program, the collection asks nobody.
@@ -708,15 +721,24 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'config', `remote.${GITHUB}toy-org/toy-repo.git.${key}`, value!);
   git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
   process.env.HTTPS_PROXY = address;
-  assert.equal(await collected(), 0);
+  assert.equal(await collected('github'), 0);
   assert.deepEqual([...new Set(proxied)], []);
-  await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
+  await fetchBranch(repository, main, programs, 'toy-org/toy-repo', 'github.com');
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
   git(repository, null, 'config', '--remove-section', `remote.${GITHUB}toy-org/toy-repo.git`);
   proxied.length = 0;
-  assert.equal(await collected(), 0);
-  delete process.env.HTTPS_PROXY;
+  assert.equal(await collected('github'), 0);
   assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+  proxied.length = 0;
+  await fetchBranch(
+    repository,
+    'refs/remotes/origin/develop',
+    programs,
+    'toy-org/toy-repo',
+    'git.example.org',
+  );
+  assert.deepEqual([...new Set(proxied)], ['git.example.org:443']);
+  delete process.env.HTTPS_PROXY;
   assert.equal(git(repository, null, 'rev-parse', main), known);
   // A remote-tracking branch that stands for another branch would move that one.
   git(repository, null, 'remote', 'set-url', 'origin', origin);
@@ -753,9 +775,12 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   // fetch by hand; here the branch that the remote no longer has and the user's own tag stay.
   git(repository, null, '-c', noHooks, 'update-ref', main, known);
   for (const [key, value] of HARMLESS) git(repository, null, 'config', key, value);
-  await fetchMain(repository, main, programs, null);
+  await fetchMain(repository, main, programs, null, 'github.com');
   assert.equal(git(repository, null, 'rev-parse', main), later);
   delete process.env.GIT_DIR;
+  // Ask the real adapter about the fetched commits with a matching origin and recorded answers.
+  git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
+  assert.equal(await collected('landed'), 2);
   // Only the remote-tracking branch moved, and GitHub was asked about this one pull request.
   assert.deepEqual(local(), untouched);
   assert.ok(!existsSync(join(world.root, 'started')));
@@ -792,7 +817,7 @@ test('a fetch asks no other remote for a missing object', async (t) => {
     git(local, null, 'config', key!, value!);
   const blob = git(local, null, 'rev-parse', 'HEAD:long.txt');
   rmSync(join(local, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
-  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null, 'github.com');
   assert.ok(!existsSync(ran));
 });
 
@@ -829,12 +854,12 @@ test('the fetch itself asks no other remote, where plain Git starts the program 
   rmSync(ran);
   // `fetchMain` refuses before it fetches, because the configuration names a program.
   const known = git(local, null, 'rev-parse', main);
-  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null, 'github.com');
   assert.ok(!existsSync(ran));
   // The new commit cannot be built without the text. With it, the same fetch brings that commit.
   assert.equal(git(local, null, 'rev-parse', main), known);
   renameSync(kept, object);
-  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null);
+  await fetchBranch(local, main, { git: gitPath(), gh: undefined }, null, 'github.com');
   assert.equal(git(local, null, 'rev-parse', main), git(origin, null, 'rev-parse', 'HEAD'));
   assert.notEqual(git(local, null, 'rev-parse', main), known);
   assert.ok(!existsSync(ran));
@@ -865,12 +890,12 @@ test('the collection fetches nothing while any setting of the closed list is the
     'filter.example.clean',
   ]) {
     git(local, null, 'config', key, 'x');
-    await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+    await fetchMain(local, main, { git: gitPath(), gh: undefined }, null, 'github.com');
     assert.equal(git(local, null, 'rev-parse', main), known, key);
     writeFileSync(own, before);
   }
   // Without them the same call brings the new commit.
-  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null);
+  await fetchMain(local, main, { git: gitPath(), gh: undefined }, null, 'github.com');
   assert.equal(git(local, null, 'rev-parse', main), git(origin, null, 'rev-parse', 'HEAD'));
   assert.notEqual(git(local, null, 'rev-parse', main), known);
 });
@@ -928,7 +953,13 @@ test('the fetch for a project on GitHub asks no other address for a missing obje
     );
     chmodSync(gh, 0o755);
     const programs = { git: gitPath(), gh: gh.replaceAll('\\', '/') };
-    await fetchMain(repository, 'refs/remotes/origin/main', programs, 'toy-org/toy-repo');
+    await fetchMain(
+      repository,
+      'refs/remotes/origin/main',
+      programs,
+      'toy-org/toy-repo',
+      'github.com',
+    );
     assert.deepEqual([...new Set(proxied)], ['github.com:443']);
     assert.equal(readFileSync(told, 'utf8').trim(), '1');
   } finally {
@@ -980,7 +1011,13 @@ test('a fetch that gets no answer ends with every program it started', async (t)
     t.mock.timers.enable({ apis: ['setTimeout'] });
     timersEnabled = true;
     const programs = { git: gitPath(), gh: join(world.root, 'gh') };
-    fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null).finally(() => {
+    fetched = fetchMain(
+      repository,
+      'refs/remotes/origin/main',
+      programs,
+      null,
+      'github.com',
+    ).finally(() => {
       fetchSettled = true;
     });
     await withinRealTime(first, 20_000, 'fetch never connected', realSetTimeout, realClearTimeout);
@@ -1036,6 +1073,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       'refs/remotes/origin/main',
       { git: join(world.root, 'missing-git'), gh: undefined },
       null,
+      'github.com',
     ),
     5_000,
     'missing git did not settle',
@@ -1101,6 +1139,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       'refs/remotes/origin/main',
       { git: gitPath(), gh: slashes(gh) },
       null,
+      'github.com',
     ).finally(() => {
       fetchSettled = true;
     });
@@ -1201,7 +1240,7 @@ test('a timed-out fetch continues a standalone top-level await process cleanly',
       join(world.root, 'standalone-fetch.mjs'),
       [
         `import { fetchBranch } from ${JSON.stringify(collectionUrl)};`,
-        `await fetchBranch(${JSON.stringify(repository)}, 'refs/remotes/origin/main', { git: ${JSON.stringify(gitPath())}, gh: undefined, timeoutMs: 1500 }, null);`,
+        `await fetchBranch(${JSON.stringify(repository)}, 'refs/remotes/origin/main', { git: ${JSON.stringify(gitPath())}, gh: undefined, timeoutMs: 1500 }, null, 'github.com');`,
         "console.log('CONTINUED');",
         '',
       ].join('\n'),

@@ -16,6 +16,7 @@ import type { FolderWatch, WatchSystem } from './folder-watch.ts';
 import { changesText, listingText } from './read-functions.ts';
 import { SIDES } from './view.ts';
 import type { ReviewView } from './view.ts';
+import type { Picture } from './pictures.ts';
 
 // The read-only modes of the checkout; the router restores write modes only to remove it.
 const FILE_MODE = 0o444;
@@ -128,6 +129,7 @@ export async function openCheckout(
   view: ReviewView,
   parent: string,
   system?: WatchSystem,
+  pictures: readonly Picture[] = [],
 ): Promise<Checkout> {
   if (!isAbsolute(parent) || (await realpath(parent)) !== resolve(parent))
     throw new CheckoutRefusal('the checkout root must be an absolute canonical directory');
@@ -138,6 +140,13 @@ export async function openCheckout(
   let watching: FolderWatch | undefined;
   try {
     await writeView(view, root);
+    for (const [index, picture] of pictures.entries()) {
+      if (!new RegExp(`^image-${index + 1}\\.(png|jpeg|webp)$`, 'u').test(picture.name))
+        throw new CheckoutRefusal('invalid picture name');
+      await writeFile(join(root, picture.name), Buffer.from(picture.base64, 'base64'), {
+        flag: 'wx',
+      });
+    }
     await setModes(root, FILE_MODE, DIRECTORY_MODE);
     await mkdir(temporaryFolder(root), { mode: 0o700 });
     const expected = await fingerprint(root);

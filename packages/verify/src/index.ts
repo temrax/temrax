@@ -96,6 +96,7 @@ export {
   type PathClass,
   type RuleKind,
 } from './guard.ts';
+export { isGithubHost, parseGithubOrigin } from './github-origin.ts';
 export {
   blobBytes,
   blobContents,
@@ -105,6 +106,7 @@ export {
   commonDirectory,
   gitBlobDigest,
   githubCheckout,
+  githubRemote,
   gitlinkPaths,
   isAncestor,
   isWorkingTreeClean,

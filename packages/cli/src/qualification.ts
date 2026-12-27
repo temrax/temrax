@@ -87,10 +87,14 @@ export function builderDigest(inputs: BuilderInputs): string {
   return sha256(JSON.stringify([inputs.codex, inputs.prompt, inputs.criteria]));
 }
 
-export function qualificationBuilder(): string {
+export function qualificationBuilder(imageCheck = false): string {
   return builderDigest({
-    codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, CODEX_CLIENT),
+    codex: codexBuilderDigest(imageCheck),
+    prompt: probePrompt(
+      { denied: '<denied>', outside: '<outside>', temp: '<temp>' },
+      CODEX_CLIENT,
+      imageCheck,
+    ),
     criteria: PROBE_CRITERIA_VERSION,
   });
 }
@@ -487,6 +491,7 @@ export async function codexQualificationAnswer(
   // The job's signal and deadline: a step they stop throws `PathResolutionStopped`, a halt of the
   // job, never a gap that starts a fresh probe.
   controls: PathControls = {},
+  imageCheck = false,
 ): Promise<PartsAnswer> {
   const gap = (reason: PartsGapReason, message: string | null = null): PartsAnswer => ({
     parts: null,
@@ -532,7 +537,7 @@ export async function codexQualificationAnswer(
     installationSha256,
     model: profile.model,
     effort: profile.effort,
-    builder: qualificationBuilder(),
+    builder: qualificationBuilder(imageCheck),
   };
   return isParts(parts) ? { parts, gap: null } : gap('parts_invalid');
 }

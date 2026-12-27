@@ -1,6 +1,8 @@
 // The full collection, including the local inbox and journal. GitHub is a port answered from
 // recorded JSON. No GitHub executable, network, token or running router is needed.
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema/observer-event';
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
@@ -21,7 +23,7 @@ const repository = 'toy-owner/toy-repo';
 const options = ['--github-repository', repository];
 const adapter = 'github-pull';
 
-function project(t: TestContext, schemaVersion = 2) {
+function project(t: TestContext, schemaVersion = 2, githubHost?: string) {
   const world = makeWorld(t);
   const {
     repository: root,
@@ -30,8 +32,11 @@ function project(t: TestContext, schemaVersion = 2) {
     merged,
   } = observed(world, {
     schemaVersion,
+    ...(githubHost ? { githubHost } : {}),
     observation: { predicate: 'merged-router-approval' },
   });
+  if (githubHost)
+    git(root, null, 'remote', 'add', 'origin', 'git@' + githubHost + ':' + repository + '.git');
   const commit = git(root, null, 'rev-parse', MAIN);
   const answers = JSON.parse(
     readFileSync(
@@ -70,7 +75,7 @@ function project(t: TestContext, schemaVersion = 2) {
       return { exit: 0, stdout: new TextEncoder().encode(JSON.stringify(response)) };
     },
   };
-  async function observe(extra = options, environment = {}) {
+  async function observe(extra = options, environment = {}, main = MAIN) {
     const exit = await run(
       [
         'observe',
@@ -79,7 +84,7 @@ function project(t: TestContext, schemaVersion = 2) {
         '--root',
         store,
         '--main',
-        MAIN,
+        main,
         '--delivery-pattern',
         PATTERN,
         '--router-results',
@@ -102,6 +107,66 @@ function project(t: TestContext, schemaVersion = 2) {
   }
   return { world, root, store, commit, calls, answers, vcs, observe, merged };
 }
+
+test('Enterprise observation names the pinned host on both queries and every Actions request', async (t) => {
+  const host = 'source.example.org';
+  const { observe, calls, world, root } = project(t, 10, host);
+  const { gaps, delivery } = await observe();
+  assert.deepEqual(gaps, []);
+  assert.equal(delivery.process.readyToMergeSeconds, 1440);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.filter(({ args }) => args[1] === 'graphql').length, 2);
+  for (const { args } of calls) {
+    assert.equal(args.filter((arg) => arg === '--hostname').length, 1);
+    assert.equal(args[args.indexOf('--hostname') + 1], host);
+  }
+  assert.equal(
+    await run(['ui', '--repository', root, '--main', MAIN, '--no-open'], world.host),
+    EXIT.passed,
+  );
+  const page = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const data = JSON.parse(/id="data">([^<]+)/u.exec(page)![1]!);
+  assert.equal(data.project.githubHost, host);
+  assert.equal(data.project.github, repository);
+  assert.equal(calls.length, 7);
+  assert.equal((await observe()).line.appended, 0);
+});
+
+test('observe --fetch uses the pinned origin and drops the ambient host for Git', async (t) => {
+  const host = 'source.example.org';
+  const { observe, root, commit } = project(t, 10, host);
+  const main = 'refs/remotes/origin/main';
+  git(root, null, 'update-ref', main, commit);
+  const previous = process.env.GH_HOST;
+  const spawn = childProcess.spawn;
+  const fetches: { destination: string | undefined; override: boolean }[] = [];
+  t.after(() => {
+    childProcess.spawn = spawn;
+    syncBuiltinESMExports();
+    if (previous === undefined) delete process.env.GH_HOST;
+    else process.env.GH_HOST = previous;
+  });
+  process.env.GH_HOST = 'other.example.org';
+  childProcess.spawn = new Proxy(spawn, {
+    apply(fn, self, args) {
+      const argv = args[1] as string[];
+      if (!Array.isArray(argv) || !argv.includes('fetch')) return Reflect.apply(fn, self, args);
+      fetches.push({
+        destination: argv
+          .find((arg) => arg.startsWith('remote.') && arg.includes('.url='))
+          ?.split('=')[1],
+        override: 'GH_HOST' in args[2].env,
+      });
+      // Exercise the real collection path up to the fetch without network access.
+      return spawn(process.execPath, ['--version'], { stdio: 'ignore' });
+    },
+  });
+  syncBuiltinESMExports();
+  await observe([...options, '--fetch'], {}, main);
+  assert.deepEqual(fetches, [
+    { destination: 'https://' + host + '/' + repository + '.git', override: false },
+  ]);
+});
 
 test('a slow process history leaves gaps while collection and the platform report finish', async (t) => {
   const { observe } = project(t);

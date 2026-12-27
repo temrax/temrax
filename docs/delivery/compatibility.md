@@ -47,10 +47,10 @@ A supplied executable is never evidence of a passed probe.
 <!-- prettier-ignore -->
 | Command | Groups and additional flags |
 | --- | --- |
-| `init` | `--repository --json --test-command --test-reports --test-folder --test-format --test-environment --team --queue --owner` |
+| `init` | `--repository --json --github-host --test-command --test-reports --test-folder --test-format --test-environment --team --queue --owner` |
 | `qa` | None |
 | `agents` | `--all --json --repository --git` |
-| `agents apply` | `--setup --writers --reviewers --qa --scope --pay --expect --repository --git` |
+| `agents apply` | `--setup --writers --reviewers --qa --image --scope --pay --expect --repository --git` |
 | `agents review` | `--written-by --by --second --expect --repository --git` |
 | `team checkout` | None |
 | `team check` | None |
@@ -109,7 +109,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 <!-- prettier-ignore -->
 | Object | Keys |
 | --- | --- |
-| Root | `schemaVersion router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents teamCheck` |
+| Root | `schemaVersion githubHost router models credentials security delivery operation evidence review mergeGovernance observation execution work qa agents teamCheck` |
 | `router` | `route assignments maxBudgetUsd budgetPolicy timeoutMs effectLevel readConfinement qualificationMaxAgeDays` |
 | `router.assignments[]` | `role profiles` |
 | `models[]` | `id provider family model effort credentialName endpoint` |

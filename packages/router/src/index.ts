@@ -157,6 +157,7 @@ export {
 export {
   buildView,
   changedItems,
+  emptyView,
   isIntactView,
   listingDigestOf,
   MAX_ENTRIES,
@@ -176,6 +177,13 @@ export type {
   ViewInput,
 } from './view/view.ts';
 export { bindRequest, carriesRawDiff, requestObjection } from './view/request.ts';
+export { imagePrompt, readImageAnswer, type ImageDecision } from './view/image-answer.ts';
+export {
+  MAX_PICTURE_BYTES,
+  checkPictureCount,
+  bindPictures,
+  type Picture,
+} from './view/pictures.ts';
 export type {
   Attachment,
   BoundOmission,

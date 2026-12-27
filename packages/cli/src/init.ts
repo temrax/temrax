@@ -36,6 +36,8 @@ import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
+import { githubSite, publicHost, refuseTeamHost } from './github-site.ts';
+import { gitExecutable } from './settings.ts';
 import { checkDefaultBranch, project, installedProgram } from './deliver.ts';
 import { procedure, previousProcedures } from './procedure.ts';
 import { withDenied } from './claude-settings.ts';
@@ -44,6 +46,7 @@ import { isInstalledStack, languageRunners } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
+import { sha256 } from './qa-order.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import { pythonInProjectVenvNote } from './python-init-note.ts';
 import { nonExecutableWrapperNotes } from './wrapper-mode-note.ts';
@@ -154,6 +157,16 @@ const earlier = previousProcedures.map(wordsOf);
 const known = [wordsOf(procedure), ...earlier];
 const editedAdvice = () =>
   `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
+const previousShip = new Map([
+  [
+    '.claude/skills/temrax-ship/SKILL.md',
+    'a06783f6e46fc34065a8130ca7d0ec4145c5ca7a896215fa6a085dc4b158b782',
+  ],
+  [
+    '.agents/skills/temrax-ship/SKILL.md',
+    '8fb2b7e13c82619874a7833d2b5c637dacfaf45cea48fbb5983202b6e12a0c56',
+  ],
+]);
 const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
@@ -315,6 +328,7 @@ function prepare(
     const nextLines = lines(content);
     const same =
       prevLines === nextLines ||
+      previousShip.get(name) === sha256(prevLines) ||
       (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines) ||
       (name.endsWith('/agents/openai.yaml') &&
         normalizeYamlText(prevLines) === normalizeYamlText(nextLines));
@@ -1435,6 +1449,7 @@ export async function init(
   const options = parseOptions(argv, {
     '--repository': 'value',
     '--json': 'flag',
+    '--github-host': 'value',
     ...COMMAND_OPTIONS,
     ...TEAM_OPTIONS,
   });
@@ -1457,6 +1472,10 @@ export async function init(
     checkExistingTeamCompatibility(root);
     checkExistingConfiguration(root);
   }
+  const confirm = options.value('--github-host');
+  if (team && confirm !== undefined) refuseTeamHost();
+  const initHost = confirm === undefined ? { team: Boolean(team) } : { confirm };
+  let githubHost = publicHost;
   let selected;
   try {
     selected = await stackSettings(host, root, options, false, recognize);
@@ -1480,7 +1499,7 @@ export async function init(
     return EXIT.refused;
   }
   const { stack, presetNotes, files } = selected;
-  const settings = team ? withTeamSwitch(selected.settings, team.mode) : selected.settings;
+  let settings = team ? withTeamSwitch(selected.settings, team.mode) : selected.settings;
   const commands =
     selected.commands.length > 0 ? selected.commands : commandsFromSettings(settings);
   const profiles = 'profiles' in selected ? selected.profiles : [];
@@ -1498,15 +1517,6 @@ export async function init(
   const omitted = total - notCovered.length - notRun.length;
   const coverageNote = 'coverageNote' in selected ? selected.coverageNote : null;
   const style = detectProjectStyle(host, root, files);
-  const formattedSettings =
-    style.jsonIndent === '  ' && style.jsonPrintWidth === null
-      ? settings
-      : formatProjectJson(
-          JSON.parse(settings),
-          style.jsonIndent,
-          style.jsonPrintWidth,
-          style.yamlIndent.length,
-        );
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
   let knownGh: string | undefined;
@@ -1514,7 +1524,9 @@ export async function init(
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
-      checkout = await project(host, root);
+      checkout = await project(host, root, undefined, initHost);
+      githubHost = checkout.githubHost;
+      if (team && githubHost !== publicHost) refuseTeamHost();
     } catch (error) {
       if (error instanceof CliRefusal && error.code === 'checkout_refused')
         throw new CliRefusal(
@@ -1545,9 +1557,31 @@ export async function init(
         'launcher_failed',
         [...steps, `Run ${temraxCommand('doctor')} to diagnose host supervision.`].join('\n'),
       );
+  } else if (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false })) {
+    githubHost = (
+      await githubSite({ repository: root, git: gitExecutable(host, options) }, initHost)
+    ).host;
+  }
+  if (githubHost !== publicHost) {
+    const config = JSON.parse(settings);
+    if (team || config.teamCheck !== undefined) refuseTeamHost();
+    // Keep the project's command layout byte for byte when its host is already confirmed.
+    if (config.githubHost !== githubHost)
+      settings = json({ ...config, schemaVersion: 10, githubHost });
   }
 
-  const teamRepo = team ? await readTeamRepository(host, root, knownRepoName, knownGh) : null;
+  const formattedSettings =
+    style.jsonIndent === '  ' && style.jsonPrintWidth === null
+      ? settings
+      : formatProjectJson(
+          JSON.parse(settings),
+          style.jsonIndent,
+          style.jsonPrintWidth,
+          style.yamlIndent.length,
+        );
+  const teamRepo = team
+    ? await readTeamRepository(host, root, githubHost, knownRepoName, knownGh)
+    : null;
   const teamWarning = team && teamRepo ? teamEnforcementWarning(teamRepo, team.mode) : null;
   const teamWorkflow = team
     ? prepare(
@@ -1653,6 +1687,11 @@ export async function init(
   const clean = dirty !== null && dirty.files.size === 0 && dirty.dirs.size === 0;
   const hasOtherUncommitted = dirty !== null && !clean && changes.length > 0;
   const personalNote = clean ? personalIgnoreNote(host, root) : null;
+  const older = wanted
+    .filter(
+      (f) => f.previous !== undefined && previousShip.get(f.name) === sha256(lines(f.previous)),
+    )
+    .map((f) => f.name);
   for (const change of changes) {
     try {
       writeChange(change);
@@ -1731,6 +1770,7 @@ export async function init(
       ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote?.hint }),
       clients,
       hostChecked: arg === undefined,
+      ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
       ...(coverageNote
         ? { message: coverageNote.message }
@@ -1764,6 +1804,7 @@ export async function init(
         ? { codeownersAppended: codeownersPlan.appended }
         : {}),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
+      ...(older.length ? { outdated: older } : {}),
     }),
   );
   if (full) return EXIT.passed;
@@ -1794,6 +1835,9 @@ export async function init(
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
+    ...(older.length
+      ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
+      : []),
     ...presetNotes,
     ...(commands.length > 1
       ? [

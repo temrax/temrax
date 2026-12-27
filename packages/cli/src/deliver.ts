@@ -17,6 +17,7 @@ import {
   operationSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { collectsAfterDelivery } from '@temrax/core/observation';
 import { otherOrigin } from '@temrax/observer';
 import {
@@ -35,7 +36,9 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { rememberDefaultBranch, startCollection } from './collection.ts';
+import { checkTipHost, githubSite, type InitSite } from './github-site.ts';
 import { commandsOf } from './commands/settings.ts';
+import { imageDelivery } from './commands/image-delivery.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
 import type { Host } from './host.ts';
@@ -111,7 +114,7 @@ function readCheckedGit(repo: GitRepository, args: readonly string[]): string | 
   return result.status === 0 && typeof result.stdout === 'string' ? result.stdout : null;
 }
 
-async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
+async function checkoutRefusalMessage(repo: GitRepository, matchedOrigin = false): Promise<string> {
   const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
   if (top === null)
     return 'This folder is not a Git repository. Clone your GitHub repository first, then run "temrax deliver" in its root folder.';
@@ -136,17 +139,21 @@ async function checkoutRefusalMessage(repo: GitRepository): Promise<string> {
     return 'This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://github.com/<owner>/<repo>.git" and run "temrax deliver" again.';
   if (urls.length > 1)
     return 'The "origin" remote has multiple URLs; temrax deliver needs one GitHub repository URL on "origin", or run "temrax verify run" locally.';
-  if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!))
-    return 'The "origin" remote is not a GitHub repository. temrax deliver works only with repositories on github.com; run "temrax verify run" locally.';
+  if (
+    !matchedOrigin &&
+    !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/iu.test(urls[0]!)
+  )
+    return 'The "origin" remote is not a GitHub repository. Check the origin and configured host, or run "temrax verify run" locally.';
   if (readCheckedGit(repo, ['symbolic-ref', '--short', 'HEAD']) === null)
     return 'This checkout is not on a branch (detached HEAD). Run "git switch -c <name>" to create a branch from where you stand without losing your work, then run "temrax deliver" again.';
   return 'Deliver from the root of a Git checkout on a branch whose "origin" remote names one GitHub repository, or run "temrax verify run" locally.';
 }
 
-export async function project(host: Host, root: string, gh = githubProgram(host)) {
+export async function project(host: Host, root: string, gh = githubProgram(host), init?: InitSite) {
   const git = gitExecutable(host, parseOptions([], {}));
   const repo = { repository: root, git };
   let keys: readonly string[] = [];
+  let matchedOrigin = false;
   try {
     checkProvenance(root, [
       { role: 'verifier', location: verifierLocation },
@@ -161,16 +168,27 @@ export async function project(host: Host, root: string, gh = githubProgram(host)
   }
   try {
     keys = await untrustedConfigurationKeys(repo);
-    const checkout = keys.length > 0 ? null : await githubCheckout(repo);
-    if (checkout) return { ...checkout, repo, gh };
-  } catch {
+    if (keys.length === 0) {
+      const { host: githubHost, hostBranch, name } = await githubSite(repo, init ?? 'checkout');
+      matchedOrigin = name !== null;
+      const checkout = await githubCheckout(repo, githubHost);
+      if (checkout) return { ...checkout, repo, gh, githubHost, hostBranch };
+    }
+  } catch (error) {
+    if (
+      error instanceof CliRefusal &&
+      error.code === 'github_host_unavailable' &&
+      readCheckedGit(repo, ['rev-parse', '--show-toplevel']) === null
+    )
+      throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
+    if (error instanceof CliRefusal) throw error;
     /* Neither remote strings nor local paths belong in a refusal. */
   }
   if (keys.length > 0) throw new CliRefusal('checkout_refused', cures.gitSettings(keys));
   // The name of the server is the only part of the address that is shown.
-  const other = await otherOrigin(root, git);
+  const other = matchedOrigin ? null : await otherOrigin(root, git);
   if (other !== null) throw new CliRefusal('checkout_refused', cures.otherHost(other.host));
-  throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
+  throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo, matchedOrigin));
 }
 
 type Project = Awaited<ReturnType<typeof project>>;
@@ -239,7 +257,7 @@ async function readGithub(
       [
         'api',
         '--hostname',
-        'github.com',
+        target.githubHost,
         'repos/' + target.name + '/' + resource,
         '--include',
         '--jq',
@@ -284,7 +302,11 @@ async function defaultBranch(host: Host, target: Project) {
   const runner = host.github?.(target.gh) ?? ghCommand({ program: target.gh });
   let branch;
   try {
-    branch = await githubDefaultBranch({ repository: target.name, runner });
+    branch = await githubDefaultBranch({
+      repository: target.name,
+      runner,
+      host: target.githubHost,
+    });
   } catch (error) {
     if (error instanceof AdapterRefusal && error.reason === 'missing_repository')
       throw new CliRefusal(
@@ -308,6 +330,11 @@ async function defaultBranch(host: Host, target: Project) {
     throw new CliRefusal(
       'branch_unsupported',
       'Temrax accepts a default branch name of ASCII letters, digits, ".", "_", "-" and "/".',
+    );
+  if (target.hostBranch !== undefined && branch.name !== target.hostBranch)
+    throw new CliRefusal(
+      'wrong_target',
+      'The default branch has changed. Fetch it and refresh origin/HEAD before trying again.',
     );
   return branch;
 }
@@ -373,6 +400,7 @@ export async function checkoutPull(
   const { name, branch, head } = target;
   // Bound before the pull request is read, so the pull request cannot choose where it lands.
   const { name: main, tip } = await defaultBranch(host, target);
+  await checkTipHost(target.repo, tip, target.githubHost);
   const selector = encodeURIComponent(name.split('/')[0] + ':' + branch);
   const rows = await readGithub(
     host,
@@ -821,12 +849,39 @@ async function decide(
     }
     if (counted) verifiedCases = { passed, skipped };
   }
+  const own = commandsOf(configuration.settings.stack).length > 0;
+  const merge = 'conflict' in merged ? pull.head : merged.commit;
+  const images = await imageDelivery(host, target, pull, base, configuration.config, green, own, {
+    merge,
+  });
+  if (images.blocked) {
+    const { blocked: _blocked, ...stop } = images;
+    host.write(
+      JSON.stringify({
+        command: 'deliver',
+        exit: EXIT.domainBlocked,
+        outcome: 'blocked',
+        ...stop,
+        ...found,
+      }),
+    );
+    return EXIT.domainBlocked;
+  }
   const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
   const duties = deliveryDuties(configuration.config, changed);
+  let currentImageChecks = images.imageChecks;
   const answering: Host = {
     ...host,
     write: (answer) => {
       const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const imageBlocked =
+        parsed['outcome'] === 'blocked' &&
+        typeof parsed['reason'] === 'string' &&
+        parsed['reason'].startsWith('image_');
+      const extra = {
+        ...found,
+        ...(imageBlocked || !currentImageChecks ? {} : { imageChecks: currentImageChecks }),
+      };
       const message =
         parsed['outcome'] === 'merged'
           ? deliveryMergedMessage({
@@ -857,11 +912,30 @@ async function decide(
           ...(message === undefined ? {} : { message }),
           ...parsed,
           ...(rawReport === undefined ? {} : { report }),
-          ...found,
+          ...extra,
           ...(cure === null ? {} : { hint: cure }),
         }),
       );
     },
   };
-  return gateVerified(answering, repo, name, gh, pull, green);
+  return gateVerified(answering, repo, name, gh, pull, green, {
+    binding: images.binding,
+    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) =>
+      imageDelivery(
+        host,
+        target,
+        { base: freshPull.base, head: freshPull.head, number: freshPull.id },
+        (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
+        freshConfig,
+        green,
+        commandsOf(evidenceSettings(freshConfig).stack).length > 0,
+        {
+          merge: freshMerge,
+          ...(knownOrder === undefined ? {} : { order: knownOrder }),
+        },
+      ),
+    onUpdate: (updated) => {
+      currentImageChecks = updated.imageChecks;
+    },
+  });
 }

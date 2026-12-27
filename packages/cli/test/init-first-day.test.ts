@@ -282,13 +282,26 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
     /review, back up, or remove it, then run temrax init again/u,
   );
 
-  // 6. Non-GitHub origin names github.com and gives temrax verify run as next step.
+  // A two-segment origin can be Enterprise. A subgroup path cannot.
   const gitlab = repository(t);
   writeFileSync(gitlab.path('package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
   writeFileSync(gitlab.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
   gitlab.commit('Node project');
   git(gitlab.dir, ['remote', 'add', 'origin', 'https://gitlab.example/team/app.git']);
   await inFolder(gitlab.dir, async () => {
+    assert.equal(await run(['init'], gitlab.client), EXIT.refused);
+    assert.equal(gitlab.answer().refusal, 'github_host_confirmation');
+    assert.equal(
+      gitlab.answer().message,
+      'Found gitlab.example on origin. If you trust it, run temrax init --github-host gitlab.example.',
+    );
+    assert.equal(existsSync(gitlab.path('temrax.config.json')), false);
+    git(gitlab.dir, [
+      'remote',
+      'set-url',
+      'origin',
+      'https://gitlab.example/team/subgroup/app.git',
+    ]);
     assert.equal(await run(['init'], gitlab.client), EXIT.refused);
     assert.equal(gitlab.answer().refusal, 'checkout_refused');
     assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);

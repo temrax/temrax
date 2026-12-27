@@ -98,7 +98,7 @@ const invalidAnswer = (error: unknown) =>
 // Only the two platform identifiers and the expected commit reach the runner side. If the
 // pull request listing is malformed the group listing can still stand on its own.
 async function* readFacts(
-  target: PullTarget,
+  target: PullTarget & { host: string },
   runner: GhRunner,
   ci: CiChoice,
   local: string,
@@ -108,6 +108,7 @@ async function* readFacts(
   const { head, ...timeline } = await readPullTimeline(target, runner);
   const vcs = githubVcs({
     repository: target.repository,
+    host: target.host,
     runner,
     local: { repository: local, git },
     reports: {
@@ -132,7 +133,9 @@ async function* readFacts(
       yield { kind: subject.kind, runs };
       const last = timeline.queue.at(-1);
       if (subject.kind === 'group' && last && last.removed === null && runs.length) {
-        const identities = await actionsApi(target.repository, runner).queueRuns(target.commit);
+        const identities = await actionsApi(target.repository, runner, target.host).queueRuns(
+          target.commit,
+        );
         yield {
           kind: 'timing' as const,
           identities,
@@ -157,6 +160,7 @@ export async function collectGitHub(
   ci: CiChoice,
   local: string,
   limitMs = Infinity,
+  githubHost: string,
 ) {
   const merge =
     source.pullRequest === null
@@ -165,7 +169,12 @@ export async function collectGitHub(
   const adapter = githubPullSource.adapter;
   if (!merge) return { adapter, lines: [], read: 0, refused: 1, pull: null };
   const { pullRequest, commit, delivery } = merge;
-  const target = { repository: source.repository, pullRequest, commit };
+  const target = {
+    repository: source.repository,
+    pullRequest,
+    commit,
+    host: githubHost,
+  };
   const input = { ...telemetry, delivery };
   const lines: string[] =
     ci === 'none' ? [timingGap(input, 'ci-disabled', commit, 'missing_source')] : [];

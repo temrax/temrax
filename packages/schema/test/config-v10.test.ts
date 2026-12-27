@@ -44,6 +44,41 @@ test('only configuration 10 can switch off the collection after a delivery', () 
   ]);
 });
 
+test('a team check cannot be combined with an Enterprise host', () => {
+  for (const teamCheck of ['workflow-pr', 'workflow-queue']) {
+    const project = { schemaVersion: 10, teamCheck };
+    assert.equal(code(JSON.stringify(project)), 'accepted');
+    assert.equal(
+      code(JSON.stringify({ ...project, githubHost: 'division.ghe.com' })),
+      'team_check_host',
+    );
+  }
+});
+
+test('only version 10 pins a single DNS host, without a scheme, path or port', () => {
+  for (const githubHost of ['org.ghe.com', 'git.example.org', 'github.com'])
+    assert.equal(code(JSON.stringify({ schemaVersion: 10, githubHost })), 'accepted');
+  for (const githubHost of [
+    '',
+    ['git.example.org'],
+    'https://git.example.org',
+    'git',
+    'a..com',
+    '-x.com',
+    'git.example.org/',
+    'git.example.org:443',
+    'git.example.org\n',
+    'A.org',
+    1,
+    null,
+  ])
+    assert.equal(code(JSON.stringify({ schemaVersion: 10, githubHost })), 'invalid_document');
+  assert.equal(
+    code(JSON.stringify({ schemaVersion: 9, githubHost: 'org.ghe.com' })),
+    'invalid_document',
+  );
+});
+
 test('only configuration 10 writes down agents of a client, each once and with a model', () => {
   const text = (agents: unknown, schemaVersion = 10, routed: string[] = []) =>
     JSON.stringify({
@@ -96,7 +131,7 @@ test('only configuration 10 allows up to 50 review rounds', () => {
   for (const rounds of [11, 20]) assert.equal(code(text(9, rounds)), 'invalid_document');
 });
 
-test('configuration 10 adds only the test commands, environment names, two switches, agents of a client, reviewers for an author and up to 50 review rounds', () => {
+test('configuration 10 adds only the test commands, environment names, a host, two switches, agents of a client, reviewers for an author and up to 50 review rounds', () => {
   const bytes = readFileSync(new URL('../config-v9.schema.json', import.meta.url), 'utf8');
   assert.equal(
     createHash('sha256').update(bytes.replaceAll('\r\n', '\n')).digest('hex'),
@@ -113,7 +148,12 @@ test('configuration 10 adds only the test commands, environment names, two switc
     writtenBy,
     ...definitions
   } = structuredClone(v10.$defs);
-  const { agents, teamCheck, ...properties } = v10.properties;
+  const { githubHost, agents, teamCheck, ...properties } = v10.properties;
+  assert.deepEqual(githubHost, {
+    type: 'string',
+    pattern:
+      '^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$',
+  });
   const { collectAfterDelivery, ...observation } = definitions.observation.properties;
   assert.ok(collectAfterDelivery);
   assert.ok(repositoryFolder && environmentName && reportPattern && modulePattern && testCommand);

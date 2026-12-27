@@ -109,7 +109,7 @@ export async function checkCredit(w: QaWorld, digest: string, stale: boolean, ve
     green: null,
     verification: null,
     viewOf: pairViews(w.host, placesOf(w.world.home), git),
-    qaOrder: (number) => orderDigest(runner, NAME, number),
+    qaOrder: (number) => orderDigest(runner, NAME, number, 'github.com'),
   });
   assert.equal(gate.status, 'judged');
   assert.deepEqual(gate.judgement.counted.results, stale ? [] : [digest]);

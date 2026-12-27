@@ -41,6 +41,13 @@ import { ownCheckout } from './checkout-owner.ts';
 import { placesOf } from './places.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import {
+  checkQueueBase,
+  checkQueueMirror,
+  githubSite,
+  singleUserOnly,
+  queueServer,
+} from './github-site.ts';
 import { FetchRefusal, transportOf } from './records-fetch.ts';
 import { readContract } from './verify.ts';
 import {
@@ -89,6 +96,7 @@ const commitValue = (value: string, name: string) => {
 function remoteOf(remote: string): string {
   try {
     transportOf(remote);
+    queueServer(remote);
   } catch (error) {
     if (error instanceof FetchRefusal)
       throw new CliRefusal('invalid_option', 'option --remote takes an https URL or a full path');
@@ -134,7 +142,10 @@ async function subjectOf(input: {
   readonly given: GivenSubject | null;
 }): Promise<SubjectOf> {
   const { host, given } = input;
-  if (input.remote === null)
+  if (input.remote === null) {
+    const repo = { repository: input.repository!, git: input.git };
+    singleUserOnly((await githubSite(repo)).host, 'The queue server check');
+    await checkQueueBase(repo, input.base);
     return {
       outcome: 'resolved',
       target: {
@@ -145,11 +156,13 @@ async function subjectOf(input: {
       head: given!.head,
       contract: given!.contract,
     };
+  }
   if (input.gh === null)
     throw new CliRefusal('invalid_option', 'option --remote needs --gh for the queue entry');
   const folder = join(input.work, 'own');
   mkdirSync(folder);
   const target = await ownRepository(input.git, folder);
+  await checkQueueMirror(input.remote, input.git, input.base);
   const resolved = await resolveQueueSubject(
     queueSubjectSeams({
       git: target,

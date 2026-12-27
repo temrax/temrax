@@ -403,6 +403,8 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   checkUnique((layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()));
   // Check stated values on each layer. The effective team configuration supplies all three
   // levels and both lists, including empty lists for missing project decisions.
+  if (fromVersion10(layer) && layer.teamCheck !== undefined && layer.githubHost !== undefined)
+    throw new ConfigRefusal('team_check_host');
   if (layer.operation?.mode !== 'team') return;
   if (fromVersion10(layer) && layer.teamCheck !== undefined)
     throw new ConfigRefusal('team_check_mode_conflict');

@@ -17,6 +17,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
+import { githubSite, singleUserOnly } from './github-site.ts';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
@@ -87,6 +88,9 @@ import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
+import { collectImages } from './commands/image-reports.ts';
+import { imageStore } from './commands/image-state.ts';
+import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
@@ -933,7 +937,9 @@ async function aggregateIn(
 ): Promise<ExitCode> {
   const program = '/usr/bin/gh';
   const runner = host.github?.(program) ?? ghCommand({ program });
-  const vcs = githubAggregate(runner, host.environment);
+  const site = await githubSite(candidate);
+  singleUserOnly(site.host, 'Team mode');
+  const vcs = githubAggregate(runner, host.environment, site.host);
   const run = randomBytes(16).toString('hex');
   let resultFile: string | null = null;
   using reports = verificationReports();
@@ -1412,6 +1418,11 @@ async function operateIn(
   async function afterStart(): Promise<ExitCode> {
     const skipped = planned.commands.skipped;
     const omissions = skipped.length ? { skippedCommands: skipped } : {};
+    const configured = commandsOf(planned.configuration.settings.stack);
+    const images =
+      configured.length && operation === 'run'
+        ? imageStore(placesOf(host.home).state, candidate.repository, planned.head)
+        : null;
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
       layout = await layoutOf(planned);
@@ -1429,7 +1440,7 @@ async function operateIn(
           boundLaunchers(candidate.repository, planned.basePlan, profile.tools),
         ),
       );
-      if (digest) {
+      if (digest && (!images || images.current(digest)?.base === planned.base)) {
         if (pythonEnvironment || skipped.length)
           host.write(
             JSON.stringify({ ...(pythonEnvironment ? { pythonEnvironment } : {}), ...omissions }),
@@ -1591,6 +1602,32 @@ async function operateIn(
         ...(check ? { knownFailing: check } : {}),
       },
     });
+    const dirty =
+      verification.result.reason === 'dirty_tree'
+        ? dirtyTreeStatus(request.git, request.repository)
+        : null;
+    const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
+    let imageChecks = 0;
+    if (images) {
+      images.invalidate();
+      try {
+        const batch = collectImages(
+          planned.reportRoot!,
+          verification.green ? configured : (cause.commands ?? []),
+          jobSecurity(planned.configuration.config, 'openai'),
+        );
+        if (verification.green) {
+          images.save(planned.base, verification.green, batch);
+          await images.prune(async (commit) =>
+            Boolean(await resolveCommit(candidate, `${commit}^{commit}`).catch(() => null)),
+          );
+        }
+        imageChecks = batch.requests.length;
+      } catch (error) {
+        // A red test remains the primary failure even when it left incomplete reports.
+        if (verification.green || !(error instanceof CliRefusal)) throw error;
+      }
+    }
     onVerification?.(verification);
     const retried = await retriedSteps(
       verification,
@@ -1622,10 +1659,6 @@ async function operateIn(
       verification.blocks || (end !== null && end.outcome !== 'advanced')
         ? EXIT.domainBlocked
         : EXIT.passed;
-    const dirty =
-      verification.result.reason === 'dirty_tree'
-        ? dirtyTreeStatus(request.git, request.repository)
-        : null;
     host.write(
       JSON.stringify({
         ...head,
@@ -1633,7 +1666,8 @@ async function operateIn(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned, dirty),
-        ...(await causeView(verification, planned, places, bound.report, commands, dirty)),
+        imageChecks,
+        ...cause,
         ...omissions,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),

@@ -93,16 +93,17 @@ const same = (left: Checkout, right: Checkout) =>
   left.path === right.path || left.folder === right.folder;
 
 /** The top of the work tree that holds `folder`: a job started below it works in the same files. */
-function topOf(folder: string): string {
+export function checkoutRoot(folder: string): string | null {
   for (let at = folder; ; at = dirname(at)) {
     if (!isGone(join(at, '.git'))) return at;
-    if (dirname(at) === at) return folder;
+    if (dirname(at) === at) return null;
   }
 }
 
 function checkoutOf(repository: string): Checkout & { readonly birth?: bigint } {
   try {
-    const path = topOf(realpathSync.native(repository));
+    const folder = realpathSync.native(repository);
+    const path = checkoutRoot(folder) ?? folder;
     const { dev, ino, birthtimeNs, ctimeNs } = statSync(path, { bigint: true });
     // Linux can reuse the inode of a removed checkout immediately. Some filesystems
     // report no birth time or use the changing ctime instead. Neither proves reuse.

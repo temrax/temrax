@@ -25,7 +25,7 @@ const OPENAI_KEY = 'TEMRAX_EXAMPLE_OPENAI_KEY';
 
 // The world's host with an invented OpenAI key and a stub of the Responses API transport that
 // answers every response request with `answer()`; no network.
-export function apiHost(world: World, answer: () => string): Host {
+export function apiHost(world: Pick<World, 'host'>, answer: () => string): Host {
   return {
     ...world.host,
     environment: { ...world.host.environment, [OPENAI_KEY]: 'invented-openai-value-never-real' },

@@ -6,10 +6,17 @@ import { realpathSync } from 'node:fs';
 import { ghCommand } from '@temrax/core';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { AccountReader, PullRequest, PullTarget, Vcs } from '@temrax/core/vcs';
-import { githubAccount, githubAppVcs, githubVcs, PlatformUnavailable } from '@temrax/vcs-github';
+import {
+  githubAccount,
+  githubAppVcs,
+  githubDefaultBranch,
+  githubVcs,
+  PlatformUnavailable,
+} from '@temrax/vcs-github';
 import { localAccount, localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import { commonDirectory } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
+import { checkTipHost, githubSite, singleUserOnly } from './github-site.ts';
 import { CI_OPTIONS } from './ci.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
@@ -78,7 +85,13 @@ export function approvalAccount(
   if (chosen.vcs === 'local')
     return { currentAccount: async () => localAccount(await commonFolder(target)) };
   const gh = chosen.gh!;
-  return { currentAccount: () => githubAccount(host.github?.(gh) ?? ghCommand({ program: gh })) };
+  return {
+    currentAccount: async () =>
+      githubAccount(
+        host.github?.(gh) ?? ghCommand({ program: gh }),
+        (await githubSite(target)).host,
+      ),
+  };
 }
 
 /** The real path of a repository's common Git directory, where its refs live. */
@@ -104,11 +117,16 @@ export async function openVcs(
   } catch {
     throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
   }
+  const site = await githubSite(records);
+  if ('appId' in chosen) singleUserOnly(site.host, 'The GitHub App');
+  if (main !== undefined && site.hostBranch !== undefined && site.hostBranch !== main)
+    throw new CliRefusal('wrong_target', 'Refresh origin/HEAD to match the default branch.');
   const options = {
+    host: site.host,
     repository: name,
     local: records,
     reports: localReportStore(common),
-    target: main,
+    target: main ?? site.hostBranch,
   };
   if ('appId' in chosen)
     return githubAppVcs({
@@ -119,7 +137,16 @@ export async function openVcs(
       now: host.now,
     });
   const gh = chosen.gh!;
-  return githubVcs({ ...options, runner: host.github?.(gh) ?? ghCommand({ program: gh }) });
+  const runner = host.github?.(gh) ?? ghCommand({ program: gh });
+  // Delivery already checked the tip when it bound the default branch.
+  if (main === undefined && site.hostBranch !== undefined) {
+    const branch = await githubDefaultBranch({ repository: name, host: site.host, runner });
+    if (branch.repository.toLowerCase() !== name.toLowerCase())
+      throw new AdapterRefusal('invalid_repository');
+    if (branch.name !== site.hostBranch) throw new AdapterRefusal('wrong_target');
+    await checkTipHost(records, branch.tip, site.host);
+  }
+  return githubVcs({ ...options, runner });
 }
 
 /** The pull request as the adapter holds it now; a refusal or an unreadable platform refuses. */

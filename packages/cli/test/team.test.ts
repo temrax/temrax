@@ -376,9 +376,17 @@ test('fetch failures stop and a local fetch leaves no credential or extra settin
   assert.equal(readFileSync(existing, 'utf8'), 'untouched');
   assert.ok(!existsSync(join(folder, '.git')));
   unlinkSync(existing);
-  assert.throws(() => fetchTeam(target, event, 'https://other.invalid', marker), {
-    reason: 'fetch_failed',
-  });
+  assert.throws(
+    () =>
+      fetchTeam(target, event, 'https://other.invalid', marker, () => {
+        attempts++;
+        return '';
+      }),
+    {
+      reason: 'team_check_host',
+    },
+  );
+  assert.equal(attempts, 0);
   const address = new URL(server);
   for (const part of ['username', 'password'] as const) {
     address.username = '';

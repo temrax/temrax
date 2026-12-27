@@ -94,13 +94,18 @@ export interface PlatformTarget {
   readonly target?: string;
 }
 
+/** Preserve the published adapters' optional host at their boundary. */
+export function adapterOptions<T extends { repository: string; host?: string }>(options: T) {
+  return { ...options, host: options.host ?? 'github.com' };
+}
+
 /** Checks the names of `options`; any malformed name is `invalid_repository`. */
 export function platformTarget(options: {
   readonly repository: string;
-  readonly host?: string;
+  readonly host: string;
   readonly target?: string;
 }): PlatformTarget {
-  const host = options.host ?? 'github.com';
+  const host = options.host;
   const { target } = options;
   if (
     typeof options.repository !== 'string' ||
@@ -160,7 +165,7 @@ export async function githubAccount(runner: GitHubRunner, host = 'github.com'): 
 export async function githubDefaultBranch(
   options: Pick<GitHubVcsOptions, 'repository' | 'host' | 'runner'>,
 ) {
-  const { owner, name, host } = platformTarget(options);
+  const { owner, name, host } = platformTarget(adapterOptions(options));
   const { exit, document, failure, retryAfter } = await graphqlCall(options.runner, host, [
     '-f',
     `query=${DEFAULT_BRANCH_QUERY}`,
@@ -488,7 +493,7 @@ function pullOf(id: number, platform: PlatformPull): PullRequest {
 
 /** The GitHub adapter on `options.repository`. */
 export function githubVcs(options: GitHubVcsOptions): Vcs {
-  const platform = platformTarget(options);
+  const platform = platformTarget(adapterOptions(options));
   const { runner } = options;
   return new GitHubAdapter(
     platform,
@@ -509,7 +514,7 @@ export function githubVcs(options: GitHubVcsOptions): Vcs {
 
 /** Bind the account and every pull request operation to one installation on GitHub.com. */
 export async function githubAppVcs(options: GitHubAppVcsOptions): Promise<Vcs> {
-  const platform = platformTarget(options);
+  const platform = platformTarget(adapterOptions(options));
   if (
     platform.host !== 'github.com' ||
     [platform.owner, platform.name].some((part) => part === '.' || part === '..')
@@ -529,6 +534,7 @@ export async function githubOrder(
   runner: GitHubRunner | Vcs,
   repository: string,
   number: number,
+  host = 'github.com',
 ): Promise<string | null> {
   try {
     if (!isNumber(number) || !repositoryName.test(repository)) return null;
@@ -538,7 +544,7 @@ export async function githubOrder(
       [
         'api',
         '--hostname',
-        'github.com',
+        host,
         'repos/' + repository + '/pulls/' + number,
         '--jq',
         '{title,body}',

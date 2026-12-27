@@ -19,6 +19,7 @@ import { platformChecks, VCS_SETTINGS_CHECK } from '../src/doctor-vcs.ts';
 import type { Host } from '../src/host.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
 import { greenDigests, setup } from './support/delivery.ts';
+import { git } from './support/gate-world.ts';
 import { makeWorld } from './support/world.ts';
 
 const NOW = Date.parse('2026-12-25T12:22:00Z');
@@ -538,22 +539,30 @@ test('V1.154 (b): doctor reports rate-limit message in operatorSteps via real gh
     exit: 1,
   });
 
+  // With no --repository, doctor checks the origin of the current checkout.
+  git(world.repository, ['remote', 'add', 'origin', 'https://github.com/temrax/temrax']);
   const runDoctor = async (dir: string, runner: GhRunner) => {
-    const exit = await run(
-      [
-        'doctor',
-        '--config-dir',
-        dir,
-        '--vcs',
-        'github',
-        '--gh',
-        GH,
-        '--repository-name',
-        'temrax/temrax',
-      ],
-      { ...world.host, github: () => runner },
-    );
-    return { exit, report: JSON.parse(world.lines.at(-1)!) };
+    const cwd = process.cwd();
+    process.chdir(world.repository);
+    try {
+      const exit = await run(
+        [
+          'doctor',
+          '--config-dir',
+          dir,
+          '--vcs',
+          'github',
+          '--gh',
+          GH,
+          '--repository-name',
+          'temrax/temrax',
+        ],
+        { ...world.host, github: () => runner },
+      );
+      return { exit, report: JSON.parse(world.lines.at(-1)!) };
+    } finally {
+      process.chdir(cwd);
+    }
   };
 
   // (3a) /user rate-limited with retry time -> blocked rate_limited + operatorSteps message, never sign-in.
@@ -789,4 +798,53 @@ test('V1.192 company: init and deliver name proxy HTTP 407 and SSO 403 truthfull
       });
     }
   }
+});
+
+test('V1.154 (b): doctor /user rate limit reports rate_limited instead of gh_sign_in_required', async () => {
+  const single = resolveConfig({ project: '{"schemaVersion":7}' });
+  const github = { gh: GH, repository: 'temrax/temrax' };
+
+  const limitedHost = {
+    platform: process.platform,
+    github: () => ({
+      run: async () => ({
+        exit: 1,
+        stdout: new Uint8Array(),
+        failure: 'rate_limit' as const,
+        retryAfter: '2026-12-25T13:00:00Z',
+      }),
+    }),
+  } as unknown as Host;
+
+  const limitedChecks = await platformChecks(limitedHost, github, [single]);
+  assert.deepEqual(limitedChecks, [
+    {
+      id: VCS_SETTINGS_CHECK,
+      status: 'blocked',
+      reason: 'rate_limited',
+      detail: { retryAfter: '2026-12-25T13:00:00Z' },
+    },
+  ]);
+
+  // Valid twin: real unauthenticated /user failure still reports gh_sign_in_required.
+  const signedOutHost = {
+    platform: process.platform,
+    github: () => ({
+      run: async () => ({
+        exit: 4,
+        stdout: new Uint8Array(),
+        failure: 'auth' as const,
+      }),
+    }),
+  } as unknown as Host;
+
+  const signedOutChecks = await platformChecks(signedOutHost, github, [single]);
+  assert.deepEqual(signedOutChecks, [
+    {
+      id: VCS_SETTINGS_CHECK,
+      status: 'blocked',
+      reason: 'gh_sign_in_required',
+      detail: { action: 'gh auth login' },
+    },
+  ]);
 });

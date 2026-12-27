@@ -365,6 +365,8 @@ export interface ConfigLayerV10 extends Omit<
   'schemaVersion' | 'observation' | 'review'
 > {
   readonly schemaVersion: 10;
+  /** Host confirmed at setup, authoritative only on the default branch. */
+  readonly githubHost?: string;
   readonly teamCheck?: 'workflow-pr' | 'workflow-queue';
   readonly observation?: ObservationConfigV10;
   readonly review?: ReviewConfig & { readonly writtenBy?: readonly WrittenBy[] };
@@ -452,6 +454,7 @@ export type ConfigRefusalCode =
   | 'environment_name'
   | 'agent_routed'
   | 'team_check_unknown'
+  | 'team_check_host'
   | 'team_check_mode_conflict'
   | 'team_queue_gate_required'
   | 'team_approvers_required'

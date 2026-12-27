@@ -1779,7 +1779,7 @@ test('Part C — C1/C2/C3/C4: full filesystem table delta, builder digest pin, d
   // C1: entire filesystem table delta = exactly 1 extra entry [bin, "read"] after workspace & before first deny.
   assert.equal(
     codexBuilderDigest(),
-    '430523ef6688d9977ea65095a26785bdb58ac09474aeaf508623ec29b9e2ea74',
+    '9006f270c8fac73acfb937a6ff7a9ef69c5e40fdcdec28600ecb2dcecec41e96',
   );
   const bin = '/opt/codex-bin/codex';
   const baseArgs = codexConfig({ deny: ['/srv/repo', '/srv/home/.codex'], denyNames: ['.git'] });

@@ -66,6 +66,12 @@ test('no variable but the sign-in and the proxies changes the environment of the
     ...{ HTTPS_PROXY: 'http://127.0.0.1:9', no_proxy: 'example.invalid' },
   };
   assert.deepEqual(made({ ...every(foreign), ...taken }), { ...plain, ...taken });
+  const enterprise = {
+    ...taken,
+    GH_ENTERPRISE_TOKEN: 'enterprise-one',
+    GITHUB_ENTERPRISE_TOKEN: 'enterprise-two',
+  };
+  assert.deepEqual(made({ ...every(foreign), ...enterprise }), { ...plain, ...enterprise });
 });
 
 test('the run starts only from the home of the user account', (t) => {

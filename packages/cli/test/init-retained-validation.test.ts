@@ -9,6 +9,7 @@ import { lockfileOf } from '../../stack-node/test/support/lockfile.ts';
 import { run } from '../src/cli.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { processHost } from '../src/host.ts';
+import { localInitRead } from './support/init-origin.ts';
 import { EXIT } from '../src/outcome.ts';
 
 const config = 'temrax.config.json';
@@ -81,8 +82,9 @@ function trackedProject(t: TestContext, files: Record<string, string>) {
       _file: string,
       args: string[],
       _options: unknown,
-      done: (error: null, out: Buffer) => void,
+      done: (error: null | { code: number }, out: Buffer) => void,
     ) => {
+      if (localInitRead(args, done)) return {};
       assert.ok(args.includes('rev-parse') || args.includes('ls-tree'));
       const output = args.includes('rev-parse')
         ? '1'.repeat(40)

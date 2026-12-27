@@ -6,6 +6,7 @@ import { AdapterRefusal } from '@temrax/core/vcs';
 import { entryId, QUEUE_QUERY, readQueueAnswer, type EntryState } from './answers.ts';
 import {
   graphqlCall,
+  adapterOptions,
   platformTarget,
   PlatformUnavailable,
   type GitHubRunner,
@@ -94,7 +95,7 @@ class GitHubQueueReader implements GitHubQueue {
   private readonly runner: GitHubRunner;
   #target: string | undefined;
 
-  constructor(options: GitHubQueueOptions) {
+  constructor(options: GitHubQueueOptions & { host: string }) {
     this.platform = platformTarget(options);
     this.runner = options.runner;
     this.#target = this.platform.target;
@@ -155,5 +156,5 @@ class GitHubQueueReader implements GitHubQueue {
 
 /** The merge queue reader on `options.repository`; malformed names are `invalid_repository`. */
 export function githubQueue(options: GitHubQueueOptions): GitHubQueue {
-  return new GitHubQueueReader(options);
+  return new GitHubQueueReader(adapterOptions(options));
 }

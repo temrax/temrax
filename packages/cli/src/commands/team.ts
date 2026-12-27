@@ -48,7 +48,11 @@ async function configuration(repo: GitRepository, commit: string, optional: bool
       !(await treePaths(repo, commit)).includes(configPath)
     )
       return null;
-    if (code === 'team_check_mode_conflict' || code === 'team_check_unknown')
+    if (
+      code === 'team_check_mode_conflict' ||
+      code === 'team_check_unknown' ||
+      code === 'team_check_host'
+    )
       throw new TeamBlocked(code);
     if (error.stop === 'commands_unsupported' || error.stop === 'format_unknown')
       throw new TeamBlocked(error.stop, typeof code === 'string' ? code : error.stop);
@@ -216,6 +220,7 @@ export async function judgeTeam(
     try {
       proposed = await configuration(repo, event.commit, !policy);
     } catch (error) {
+      if (error instanceof TeamBlocked && error.reason === 'team_check_host') throw error;
       if (error instanceof TeamBlocked)
         return { ...blocked('new_configuration_refused'), detail: error.detail ?? error.reason };
       throw error;

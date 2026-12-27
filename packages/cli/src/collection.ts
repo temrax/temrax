@@ -28,7 +28,7 @@ export interface Delivered {
 
 // All that is taken over: the sign-in of the GitHub CLI, when a variable holds it, and the way to the
 // network. None of them names a program, a folder or a configuration.
-const TAKEN = /^(?:GH_TOKEN|GITHUB_TOKEN|(?:HTTPS?|ALL|NO)_PROXY)$/iu;
+const TAKEN = /^(?:(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN|(?:HTTPS?|ALL|NO)_PROXY)$/iu;
 
 /**
  * The environment of the background run is made here and not inherited, because there is no end of the
@@ -160,12 +160,12 @@ const ONE_BRANCH = [
 ];
 
 /** The remote to ask, and the settings that lead there. */
-function source(github: string | null) {
+function source(github: string | null, host: string) {
   const over = (ways: readonly string[]) => ways.map((way) => `protocol.${way}.allow=always`);
   if (github === null) return { remote: 'origin', settings: over(['https', 'http', 'file']) };
   // A section of `.git/config` with the address as its name would lead elsewhere. Nobody knows this name.
   const remote = `collection-${randomUUID()}`;
-  const address = `remote.${remote}.url=https://github.com/${github}.git`;
+  const address = `remote.${remote}.url=https://${host}/${github}.git`;
   return { remote, settings: [...over(['https']), address] };
 }
 
@@ -217,6 +217,7 @@ export async function fetchMain(
   main: string,
   programs: Programs,
   github: string | null,
+  host: string,
 ): Promise<void> {
   const project = { repository, git: programs.git };
   try {
@@ -226,7 +227,7 @@ export async function fetchMain(
   } catch {
     return;
   }
-  await fetchBranch(repository, main, programs, github);
+  await fetchBranch(repository, main, programs, github, host);
 }
 
 /** The fetch itself. Its settings hold against a configuration that names programs, too. */
@@ -235,14 +236,17 @@ export function fetchBranch(
   main: string,
   { git, gh, timeoutMs = FETCH_TIMEOUT_MS }: Programs,
   github: string | null,
+  host: string,
 ): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
   if (branch === undefined) return Promise.resolve();
   // As in every other Git call of the observer: no variable points Git at another repository.
   const environment = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !/^(?:(?:GIT|GCM)_|SystemRoot$)/iu.test(name)),
+    Object.entries(process.env).filter(
+      ([name]) => !/^(?:(?:GIT|GCM)_|GH_HOST$|SystemRoot$)/iu.test(name),
+    ),
   );
-  const { remote, settings } = source(github);
+  const { remote, settings } = source(github, host);
   const configured = [...SETTINGS, ...settings].flatMap((setting) => ['-c', setting]);
   const refspec = `+refs/heads/${branch}:${main}`;
   return new Promise((done) => {

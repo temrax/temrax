@@ -10,6 +10,7 @@ import {
   type TeamState,
 } from '@temrax/vcs-github';
 import type { Check } from './doctor.ts';
+import { singleUserOnly } from './github-site.ts';
 
 export const TEAM_CHECK = 'team.check';
 
@@ -176,8 +177,10 @@ export async function teamRulesCheck(
   repository: string,
   runner: GitHubRunner,
   teamCheck: TeamCheck,
+  host: string,
 ): Promise<Check> {
-  const report = await readTeamRules({ repository, runner }, teamCheck);
+  singleUserOnly(host, 'Team mode');
+  const report = await readTeamRules({ repository, runner, host }, teamCheck);
   const { state } = report;
   const isEnforced = state === 'enforced_pr' || state === 'enforced_queue';
   return {

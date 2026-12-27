@@ -260,6 +260,7 @@ test('native model evidence follows the bound Codex home and refuses wrong ident
       effort: 'high',
       toolCalls: [],
       commands: [],
+      inputImages: 0,
     });
     writeFileSync(record, rows(randomUUID(), ['example-model']));
     assert.equal(await env.binding.modelEvidence(thread), null);

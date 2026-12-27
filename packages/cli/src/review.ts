@@ -255,6 +255,7 @@ interface PullTarget {
 /** The checkout whose branch the review is about, when no option names a pull request. */
 interface Here {
   readonly branch: string;
+  readonly githubHost: string;
   readonly gh: string;
   readonly operation: PullTarget['operation'];
   readonly target: Omit<PullTarget, 'role'>;
@@ -301,6 +302,7 @@ async function readPlace(host: Host, options: ParsedOptions): Promise<Here | Pul
   return {
     branch,
     gh,
+    githubHost: checkout.githubHost,
     operation: common.operation,
     target,
     pull: { base: pull.base, head: pull.head },
@@ -1545,6 +1547,7 @@ async function qaPlans(host: Host, target: PullTarget, planned: Planned) {
     target.adapter,
     target.name,
     planned.vcs,
+    repo,
   )(target.number).catch(() => null);
   const stored = await readRoleResults(gitGovernanceStore(repo, 'role-result'), {
     repository: target.name,
@@ -1721,9 +1724,9 @@ async function checkWriters(
     await checkStored(review, authors, firstRole);
 }
 
-async function readOrder(host: Host, { gh, target }: Here): Promise<string> {
+async function readOrder(host: Host, { gh, githubHost, target }: Here): Promise<string> {
   const runner = host.github?.(gh) ?? ghCommand({ program: gh });
-  const order = await githubOrder(runner, target.name, target.number);
+  const order = await githubOrder(runner, target.name, target.number, githubHost);
   if (order === null)
     throw new CliRefusal('order_unreadable', 'Cannot read the text of the pull request.');
   return order;

@@ -1,9 +1,12 @@
 // Recorded GitHub settings and local target capabilities for doctor. No live call or process.
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import type { VcsCapabilities } from '@temrax/core/vcs';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { run } from '../src/cli.ts';
+import { makeWorld } from './support/world.ts';
 import { ciChoice } from '../src/ci.ts';
 import { DOCTOR_OPTIONS } from '../src/doctor.ts';
 import { doctorOutcome } from '../src/doctor-environment.ts';
@@ -36,8 +39,13 @@ const MERGES = { squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMerge
 const GH = process.platform === 'win32' ? 'C:\\tools\\gh.exe' : '/usr/bin/gh';
 
 // A host whose `gh` answers from `answers`; the check uses nothing else of it.
-function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?: unknown) {
-  const gh = fakeGh(answers);
+function hostWith(
+  answers: ReadonlyMap<string, Answer>,
+  signedIn = true,
+  target?: unknown,
+  expectedHost = 'github.com',
+) {
+  const gh = fakeGh(answers, expectedHost);
   const asked: string[] = [];
   const host = {
     platform: process.platform,
@@ -49,7 +57,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
             assert.deepEqual(args[0], [
               'api',
               '--hostname',
-              'github.com',
+              expectedHost,
               '-X',
               'GET',
               '/user',
@@ -59,6 +67,7 @@ function hostWith(answers: ReadonlyMap<string, Answer>, signedIn = true, target?
             return { exit: signedIn ? 0 : 1, stdout: new Uint8Array() };
           }
           if (args[0][1] === 'graphql') {
+            assert.equal(args[0][args[0].indexOf('--hostname') + 1], expectedHost);
             const query = args[0].find((field) => field.startsWith('query='));
             assert.ok(query && query.startsWith('query=query'));
             assert.doesNotMatch(query, /mutation/u);
@@ -149,14 +158,56 @@ async function singleUserCheck(host: Host) {
   return checks[0]!;
 }
 
+const branch = { name: 'main', target: { oid: 'a'.repeat(40) }, ...branchRules() };
+const writable = {
+  viewerPermission: 'WRITE',
+  mergeQueue: null,
+  ...MERGES,
+  defaultBranchRef: branch,
+};
+
+test('standalone doctor outside Git checks public GitHub with and without a config directory', async (t) => {
+  const world = makeWorld(t);
+  t.mock.method(process, 'cwd', () => world.root);
+  const { host, asked } = hostWith(new Map(), true, { data: { repository: writable } });
+  for (const extra of [[], ['--config-dir', world.repository]]) {
+    await run(
+      ['doctor', '--vcs', 'github', '--repository-name', github.repository, '--gh', GH, ...extra],
+      { ...world.host, github: host.github! },
+    );
+    const report = JSON.parse(world.lines.at(-1)!);
+    const settings = report.checks?.find(
+      (check: { id: string }) => check.id === VCS_SETTINGS_CHECK,
+    );
+    assert.equal(settings?.status, 'passed', JSON.stringify(settings ?? report.refusal));
+    assert.equal(settings.detail.target, 'main');
+  }
+  assert.deepEqual(asked, [GH, GH]);
+});
+
+test('a nested or explicit checkout with a missing Enterprise origin makes no public request', async (t) => {
+  const world = makeWorld(t, {
+    config: { schemaVersion: 10, githubHost: 'division.ghe.com' },
+    candidateFiles: { 'sub/note.md': 'example' },
+  });
+  let cwd = join(world.repository, 'sub');
+  t.mock.method(process, 'cwd', () => cwd);
+  const { host, asked } = hostWith(new Map());
+  for (const extra of [[], ['--verify-repository', world.repository]]) {
+    const exit = await run(
+      ['doctor', '--vcs', 'github', '--repository-name', github.repository, '--gh', GH, ...extra],
+      { ...world.host, github: host.github! },
+    );
+    const report = JSON.parse(world.lines.at(-1)!);
+    assert.equal(exit, EXIT.refused);
+    assert.equal(report.refusal, 'github_host_mismatch');
+    assert.deepEqual(asked, []);
+    cwd = world.root;
+  }
+});
+
 test('a single user needs a writable default branch, and its rules say who lands the change', async () => {
-  const branch = { name: 'main', target: { oid: 'a'.repeat(40) }, ...branchRules() };
-  const repository = {
-    viewerPermission: 'WRITE',
-    mergeQueue: null,
-    ...MERGES,
-    defaultBranchRef: branch,
-  };
+  const repository = writable;
   const check = (fields: Record<string, unknown>) =>
     singleUserCheck(
       hostWith(new Map(), true, { data: { repository: { ...repository, ...fields } } }).host,
@@ -240,6 +291,10 @@ test('a signed-in single user can use a queue without a required server workflow
       },
     }),
   });
+  await assert.rejects(
+    platformChecks(hostWith(answers).host, github, [required], null, 'division.ghe.com'),
+    /queue server check is unavailable/,
+  );
   for (const pair of [
     [single, required],
     [required, single],
@@ -251,6 +306,37 @@ test('a signed-in single user can use a queue without a required server workflow
     assert.equal(configuredServer?.status, 'passed');
     assert.equal(configuredServer?.detail.path, 'queue');
   }
+});
+
+test('Enterprise doctor checks the personal queue and names the host for sign-in', async () => {
+  const host = 'source.example.org';
+  const answers = configured();
+  const [check] = await platformChecks(
+    hostWith(answers, true, undefined, host).host,
+    github,
+    [single],
+    null,
+    host,
+  );
+  assert.equal(check?.status, 'passed', JSON.stringify(check));
+  assert.equal(check.detail.actionsApp, 'unknown');
+  const [signIn] = await platformChecks(
+    hostWith(answers, false, undefined, host).host,
+    github,
+    [single],
+    null,
+    host,
+  );
+  assert.equal(signIn?.detail.action, 'gh auth login --hostname ' + host);
+});
+
+test('Enterprise refuses team mode before asking the platform', async () => {
+  const { host, asked } = hostWith(new Map());
+  await assert.rejects(
+    platformChecks(host, github, [team], null, 'division.ghe.com'),
+    /Team mode is unavailable/,
+  );
+  assert.deepEqual(asked, []);
 });
 
 test('a team needs platform evidence even when the other configuration is single-user', async () => {
@@ -496,4 +582,23 @@ test('doctor asks github.com nothing about a project that is on another server',
   const [check] = await platformChecks(host, github, [single], elsewhere);
   assert.equal(check!.reason, 'gh_sign_in_required');
   assert.deepEqual(asked, [GH]);
+});
+
+test('standalone doctor honors the configured host and refuses a conflicting checkout before calls', async () => {
+  const site = 'division.ghe.com';
+  const config = resolveConfig({
+    project: JSON.stringify({ schemaVersion: 10, githubHost: site }),
+  });
+  const client = hostWith(configured(), true, undefined, site);
+  const [answer] = await platformChecks(client.host, github, [config]);
+  assert.equal(answer?.status, 'passed');
+  assert.equal(answer.detail.githubHost, site);
+  const { host, asked } = hostWith(new Map());
+  await assert.rejects(platformChecks(host, github, [config], null, 'github.com'), {
+    code: 'github_host_mismatch',
+  });
+  await assert.rejects(platformChecks(host, github, [config, team]), {
+    code: 'enterprise_unsupported',
+  });
+  assert.deepEqual(asked, []);
 });
