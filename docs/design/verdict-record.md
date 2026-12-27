@@ -113,7 +113,12 @@ the pin gives `view_changed`. Each pending pull request needs one fresh review.
    `packages/*/src/` imports directly through `@temrax/<name>` or a relative path.
 4. Keep the root files `temrax.config.json`, `package.json`, `pnpm-workspace.yaml` and every
    `tsconfig*.json` that exists.
-5. If any path changes outside `packages/` and `docs/`, keep the whole tree.
+5. Stream tree metadata and fetch blobs selectively up to 50,000 entries and 64 MiB by priority
+   (changed files, resolved direct imports across JavaScript/TypeScript, Python, Go, Java, Kotlin,
+   and Rust, plus C# priority-fill context), placing remaining paths in a metadata-only `listing`
+   instead of failing whole monorepos with `view_too_large` (required items or omissions exceeding
+   50,000 entries or 64 MiB still refuse with `view_too_large`).
+6. If any path changes outside `packages/` and `docs/`, keep the whole tree within the fill budget.
 
 ## Validity
 
@@ -130,28 +135,31 @@ references, workspace entry points and literal Python module names in the projec
 source directory or local package. An unresolved workspace export binds the package
 source. Neighbours, incidental root context and transitive imports do not by themselves
 require another review. During a disjoint refresh, unchanged imports come from the base.
-The stored key still records every resolved direct import. When comparing version 4 keys,
-an import stays bound if any role in the current base's `review.required` covers it or the
-pull request changes it in either pair. A second review triggered by the order's risk tags
-covers imports across the repository. Adding, removing, retargeting or replacing a directly
-imported symbolic link requires another review. An ordinary unprotected import unchanged
-by the pull request can move on main without another review. A withheld folder represents its protected
-children. Computed imports and other references the reader cannot resolve may go undetected.
-The judged files always count. A change to `review.required` or `qa.required` invalidates
-the review decision even if the judged paths stay the same.
+The stored key still records every resolved direct import. When comparing version 4 keys (`#609`),
+an import stays bound if any role in the current base's `review.required` covers it or the pull
+request changes it in either pair. A second review triggered by the order's risk tags covers
+imports across the repository. Adding, removing, retargeting, or replacing a directly imported
+symbolic link (even with identical bytes) invalidates credit by comparing the union of `before` and
+`after` import paths (consulting the authenticated historical base when needed). Only an ordinary
+unprotected direct import unchanged by the pull request can move on `main` without another review.
+Authored deletions and renames invalidate credit, a withheld folder represents its protected
+children, and a change to `review.required` or `qa.required` invalidates review credit and binds
+round grants; `reopenedByCorrection` is replayed accurately across rounds. Computed imports and
+other references the reader cannot resolve may go undetected. The judged files always count.
 
 The key includes those sorted lists, the release rule digest, the canonical contract head
 digest excluding the package label, and the actual reviewer profile (ID, provider, family,
-model and effort). After applying the import rule above, a change to any remaining component
-makes the verdict stale. The delta names the affected paths for the same role. An empty
-commit, a replay and a merge of unrelated base changes keep the same original record.
-The repository and pull request must still match. The highest round decides even after a revert.
+model and effort). After applying the import rule above, a change to any remaining component makes
+the verdict stale. The delta names the affected paths for the same role. An empty commit, a replay
+and a merge of unrelated base changes keep the same original record. The repository and pull request
+must still match. The highest round decides even after a revert.
 
 For versions 1 to 3, first rebuild the original pair and authenticate the full recorded
 manifest and paths under the current release rules. Project that pair under the same order
 and role as the current pair. A different historical view is stale. Missing inputs give
-unknown validity and block credit. Version 4 uses its stored key, the current
-projection and, when the base moves, the required path lists from the earlier base. Role results keep their existing pair and view checks.
+unknown validity and block credit. Version 4 uses its stored key, the current projection, and (when
+the base moves) the required path lists and authenticated historical base entries when needed to
+detect symlink transitions. Role results keep their existing pair and view checks.
 
 ## Trust boundaries
 

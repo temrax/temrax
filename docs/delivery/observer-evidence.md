@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Observation evidence
 
 Observation must leave the underlying delivery and its evidence unchanged. A missing or

@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Self-hosting Temrax
 
 Temrax runs its own delivery tools from a clean checkout of a known commit. The protected

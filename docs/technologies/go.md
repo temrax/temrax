@@ -1,16 +1,21 @@
-# Test Go modules with Temrax
+# Go
 
-Install Go on PATH outside the repository. Run `temrax init` from the root
-after committing your module files and tests. Setup reads tracked names without
-starting Go. Each `go.mod` with a `*_test.go` file defining a `Test`, `Example` or `Fuzz`
-function gets one command; modules with only benchmarks or helpers are listed
-under `notCovered`. A nested module owns its own tests. Setup skips vendored code, `testdata`, hidden names
-and names starting with an underscore.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Go on `PATH` outside the checkout with module dependencies fetched.
 
-For example, with a [workspace](https://go.dev/ref/mod#workspaces) containing
-`orders` and `tax`, Temrax runs both commands and requires a result from each.
-When a root `go.work` lists `use` directories, setup runs only the modules
-listed in `go.work` and names other tested `go.mod` folders under `notRun`.
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
+## Setup
+
+Commit your module files and tests first; `npx temrax init` reads tracked files without starting Go.
+Each `go.mod` with a `*_test.go` file defining a `Test`, `Example` or `Fuzz` function gets one
+command in `temrax.config.json`. Modules with only benchmarks or helpers are listed under
+`notCovered` in `temrax init`'s JSON output (folders with no runnable tests) and do not block setup. A nested module owns its own
+tests, and setup skips vendored code, `testdata`, hidden names and names starting with an
+underscore.
+
+For a single root module, Temrax runs `go test -json -count=1 -run=. -skip= -short=false ./...`.
+For a [workspace](https://go.dev/ref/mod#workspaces) containing `orders` and `tax`, Temrax runs one
+command per module and requires a result from each:
 
 ```sh
 go -C orders test -json -count=1 -run=. -skip= -short=false ./...
@@ -18,26 +23,40 @@ go -C tax test -json -count=1 -run=. -skip= -short=false ./...
 ```
 
 A root module runs without `-C`. Tests guarded by a custom build tag such as
-`//go:build integration` are named under `notRun` (grouped into one line per
-tag with the number of folders) rather than run silently; to
-include them, specify a test command with `-tags integration`. When a package
-uses a negated tag with an untracked `//go:embed` beside a positive-tag stub
-(such as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags`
-automatically and names any test files switched off by that tag under `notRun`.
-When a module has unit tests alongside a smaller `e2e` or `test/bench`
-(`tests/bench`) folder, setup leaves that folder out of the package list and
-names it under `notRun` with the command to run it too. Go selects the workspace and the
-[vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep
-the workspace members in the checkout. A module outside the checkout has no
-test command. Check the configured commands when adding or moving modules.
-Setup lists modules without tracked tests in `notCovered` and continues with
-the other modules. If a configured module loses all its tests, verification
-blocks until the tests or the configuration change. To select modules yourself,
-repeat the following options for each command in the project.
+`//go:build integration` are listed under `notRun` (grouped into one line per tag with the number
+of folders) rather than run silently; to include them, pass a test command with `-tags integration`.
+When a package uses a negated tag with an untracked `//go:embed` beside a positive-tag stub (such
+as `//go:build !noweb` beside `//go:build noweb`), setup adds `-tags` automatically and lists any
+test files switched off by that tag under `notRun`. When a module has unit tests alongside a
+smaller `e2e`, `test/bench` (`tests/bench`) or `test/integration` (`tests/integration`) folder,
+setup leaves that folder out of the package list and lists it under `notRun` with the command to
+run it too. When an enclosing `go.work` lists `use` directories, setup runs only the modules listed
+in `go.work` and lists other tested `go.mod` folders
+under `notRun` in `temrax init`'s JSON output (tests setup left out). Go selects the workspace and
+the [vendor directory](https://go.dev/ref/mod#vendoring) in the usual way. Keep workspace members
+inside the checkout; a module outside the checkout has no test command. Setup lists modules without
+tracked tests in `notCovered` and continues with the other modules. Check the configured commands
+when adding or moving modules. If a configured module loses all its tests, verification blocks until
+the tests or `temrax.config.json` change. To select modules yourself, repeat these options for each
+command in the project:
 
 ```sh
-temrax init --test-command "go -C orders test -json -count=1 -run=. -skip= -short=false ./..." --test-format go-json --test-reports stdout
+npx temrax init --test-command "go -C orders test -json -count=1 -run=. -skip= -short=false ./..." --test-format go-json --test-reports stdout
 ```
+
+## Build tags and excluded folders
+
+- **Custom build tags:** Tests guarded by a custom build tag such as `//go:build integration` are
+  listed under `notRun` rather than skipped silently. To include them, specify a test command with
+  `-tags integration`.
+- **Untracked `//go:embed` stubs:** If a package embeds generated files that are not checked into
+  Git behind a build tag (for example `//go:build !noweb` alongside a `//go:build noweb` stub),
+  `temrax init` automatically passes `-tags noweb` so tests compile in a clean checkout, and lists
+  any test files switched off by that tag under `notRun`.
+- **Separate `e2e`, integration and benchmark folders:** When a module has unit tests alongside a
+  smaller `e2e`, `test/bench` (`tests/bench`) or `test/integration` (`tests/integration`) folder,
+  setup leaves that folder out of the package list and lists it under `notRun` with the command to
+  run it too.
 
 ## What counts
 
@@ -51,8 +70,9 @@ such as a panic or timeout blocks delivery even if other packages passed.
 [`-count=1`](https://pkg.go.dev/cmd/go#hdr-Test_packages) disables test result
 reuse. Build and module caches remain available. Fetch private dependencies in
 advance. Setup adds `GOPATH`, `GOMODCACHE`, `GOCACHE`, `GOPRIVATE`,
-`XDG_CACHE_HOME` and `APPDATA` to the platform environment. Windows also
-provides `LOCALAPPDATA`. Temrax passes no proxy credentials or `GOFLAGS`.
+`XDG_CACHE_HOME` and `APPDATA` to the platform environment (and `DOCKER_HOST`
+when `go.mod` declares Testcontainers or Dockertest). Windows also provides
+`LOCALAPPDATA`. Temrax passes no proxy credentials or `GOFLAGS`.
 
 The explicit run, skip and short options override persisted test filters.
 Check [Go's user settings](https://pkg.go.dev/cmd/go#hdr-Environment_variables)

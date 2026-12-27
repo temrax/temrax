@@ -155,6 +155,9 @@ passes the same fields on, with the `stage` at which verification stopped:
 --attr-source`, which came with 2.41.
   All sentences are in `src/cures.ts` and `src/git-version.ts`.
 
+When `dirty_tree` comes from tracked or staged changes (including staged additions and renames),
+the hint keeps the `git status` guidance rather than listing untracked entries alone.
+
 `temrax init` gives the same sentence for what it can see without starting anything. A hint decides
 nothing. No verdict, reason or exit code depends on it. The paths lead into the private state of this
 computer. A stored report can contain private data.

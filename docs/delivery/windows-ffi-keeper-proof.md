@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Windows keeper over `node:ffi`: prototype proof
 
 **Verdict: meets the containment contract in every proof case, on one condition, and is not ready

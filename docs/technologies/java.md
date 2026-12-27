@@ -1,14 +1,19 @@
 # Java and Kotlin
 
-Temrax runs the tests of Java and Kotlin projects that build with Maven or Gradle. By default it
-runs the whole suite on every change (projects can narrow commands with declared paths) and reads
-the JUnit reports both tools write by themselves. JUnit 4, JUnit 5
-and TestNG work the same way. You install nothing extra.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus a JDK with Maven or Gradle on `PATH` outside the checkout (or tracked `./mvnw` / `./gradlew`; Android projects also need the Android SDK).
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
 ## Setup
 
-Run `temrax init` in the project folder. It recognizes `pom.xml`, `settings.gradle(.kts)` and
-`build.gradle(.kts)` and writes the test command into `temrax.config.json`:
+Temrax runs the Maven or Gradle test tasks configured in `temrax.config.json` (by default running
+the whole suite on every change; projects can narrow commands with declared paths) and reads the JUnit
+XML reports both tools write by themselves. JUnit 4, JUnit 5 and TestNG work the same way, with
+nothing extra to install. (Temrax ignores repo-local binaries on `PATH` other than tracked
+`mvnw`/`gradlew` wrappers, so an installed `mvn` or `gradle` must live outside the checkout.)
+
+`npx temrax init` recognizes `pom.xml`, `settings.gradle(.kts)` and `build.gradle(.kts)` and writes
+the test command into `temrax.config.json`:
 
 - Maven: `mvn --batch-mode --no-transfer-progress --fail-at-end clean verify`
 - Gradle: `gradle --no-daemon --console=plain --continue --no-build-cache check`
@@ -18,10 +23,15 @@ Run `temrax init` in the project folder. It recognizes `pom.xml`, `settings.grad
   `com.android.kotlin.multiplatform.library` with `withHostTest`, and `testDebugUnitTest` for
   legacy `androidTarget()` + `com.android.library`
 
-A tracked `mvnw` or `gradlew` is used instead of the installed program. Further arguments keep the
-Kotlin compiler inside the build, put Kotlin's project folder below `build/` and turn off Maven's
-build cache extension. Keep them: a process that outlives the build blocks the run, and a cached
-result is no test run.
+A tracked `mvnw` or `gradlew` is used instead of the installed program. On Windows, `temrax init`
+also warns when tracked `mvnw` or `gradlew` wrappers lack the executable bit (`100644`) for Linux
+or macOS colleagues and prints `git update-index --chmod=+x`. When `temrax init` writes
+the command, it also adds flags that keep the Kotlin compiler inside the build, put Kotlin's
+project folder in `{reports}` outside the checkout (`-Pkotlin.project.persistent.dir={reports}`),
+and disable Maven's build cache extension, and add missing `.kotlin/` (Gradle Kotlin) and `.quarkus/`
+(Quarkus) lines to `.gitignore`. Keep those generated
+arguments if you edit `temrax.config.json`: a process that outlives the build blocks the run, and
+a cached result is no test run.
 
 If you run the command yourself in PowerShell, put quotes around every argument with a `-D` or
 `-P` and an equals sign, such as `"-Dmaven.build.cache.enabled=false"`. PowerShell otherwise splits it
@@ -30,7 +40,8 @@ at the first dot.
 Projects that need a choice:
 
 - With build files for Maven and for Gradle, `temrax init` stops and prints one complete command
-  line for each. Run the one for the build that counts. Set up this way, Temrax reads every report it
+  line for each. Run the one for the build that counts. When configured with a generic
+  `--test-reports` glob instead of per-module `modules` patterns, Temrax reads every report it
   finds but does not notice a single module that writes none.
 - Android projects with `productFlavors` (and default `debug`/`release` build types) whose unit
   tests live only in shared `src/test` (no variant-specific `src/test<Variant>` folders) run
@@ -52,16 +63,37 @@ Projects that need a choice:
 - Integration tests count when they run. Maven's Failsafe plugin runs them as part of `verify`.
   Gradle runs a further test suite only if your build adds it to `check`.
 - A failed test is red, even if the build is set to ignore test failures.
-- A test that fails first and passes when Surefire repeats it counts as passed. The result names it.
+- A test that fails first and passes when Surefire repeats it counts as passed. The JSON output of
+  delivery names it under `flaky`.
 
 If a module has test sources but runs no tests on purpose, or only helpers for other modules, take it
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
-`"!e2e"`, to each `modules` list whose report is missing.
+`"!e2e"`, to each `modules` list inside `evidence.stack.commands[].reports`:
+
+```json
+{
+  "evidence": {
+    "stack": {
+      "commands": [
+        {
+          "reports": [
+            {
+              "files": "{module}/target/surefire-reports/TEST-*.xml",
+              "modules": ["{module}/src/test/java/**/*Test.java", "!e2e"]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
 
 ## Tests your build leaves out
 
-Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` names the tests it finds that
-this does not start, with the folder, the build file and the reason, under `notRun`:
+Temrax runs what `mvn verify` or `gradle check` runs. `temrax init` lists tests it finds that this
+does not start, with the folder, the build file and the reason, under `notRun` in its JSON output
+(tests setup left out):
 
 - Maven: a module, or the parent it names, sets `skipTests`, `skipITs`, `maven.test.skip` or
   `maven.test.skip.exec` to `true`, switches Surefire or Failsafe off (also through a property of
@@ -85,23 +117,32 @@ this does not start, with the folder, the build file and the reason, under `notR
 - Kotlin Multiplatform: platform-specific test folders such as `src/iosTest`, `src/jsTest`, or
   `src/nativeTest` are not run by `jvmTest` and are named under `notRun`.
 
-To run them as well, let `verify` or `check` start them, or name a second command with
-`--test-command`. If no other test is left, `temrax init` stops and says why.
+To run them as well, let `verify` or `check` start them, or configure explicit commands with
+`--test-command` and `--test-reports` (repeat both flags for multiple commands; see
+[Project test commands](../design/test-commands.md)):
+
+```sh
+npx temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
+```
+
+If no other test is left, `temrax init` stops and says why.
 
 Temrax reads the build files as text. It does not see a switch that a plugin, a profile or a
 variable sets. Tests that need a running server are part of `check` like all others and fail without
-it. Start the server first, or take the module out of `check`.
+it. Start the server locally before running delivery, or take the module out of `check`.
 
 ## Environment
 
 The tests receive `JAVA_HOME`. Maven also receives `MAVEN_USER_HOME` and `MVNW_REPOURL`, Gradle
 receives `GRADLE_USER_HOME`, and Android projects also receive `ANDROID_HOME` and
-`ANDROID_SDK_ROOT`. Put memory settings into `.mvn/jvm.config` or `gradle.properties`.
+`ANDROID_SDK_ROOT`. When Maven or Gradle (including Android and Kotlin Multiplatform builds)
+declares Testcontainers, setup also adds `DOCKER_HOST` to `environment`. Put memory settings into
+`.mvn/jvm.config` or `gradle.properties`.
 
-Android local unit tests need the Android SDK installed and its licenses accepted (in headless CI:
-`yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses`), with `ANDROID_HOME` set or
-an untracked `local.properties` naming `sdk.dir`. No emulator or device is required for local unit
-tests.
+Android local unit tests need the Android SDK installed and its licenses accepted (in Linux/macOS
+CI: `yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses`; on Windows accept them
+via Android Studio or `sdkmanager --licenses`), with `ANDROID_HOME` set or an untracked
+`local.properties` naming `sdk.dir`. No emulator or device is required for local unit tests.
 
 Credentials from the environment do not reach the tests. If your Maven settings read a password from
 there, download the libraries before Temrax runs.
@@ -111,14 +152,27 @@ there, download the libraries before Temrax runs.
 - **A Gradle test that ends its own process can hide other tests.** If a test calls
   `System.exit(0)`, Gradle reports success although the remaining tests never ran, and its report
   does not show it. Temrax cannot see it either. Maven reports this case as a failure.
-- If a build moves the report folder or turns the XML reports off, the run is blocked. Change the
-  report pattern in `temrax.config.json` or restore the default.
+- If a build moves the report folder or turns the XML reports off, the run is blocked. When two
+  Gradle test tasks in the same module would write into colliding XML report folders, `temrax init`
+  splits them automatically by excluding the colliding task from the main `check` command
+  (`-x <task>`) and adding a separate command for that task (or refuses with a command line if the
+  build cannot be split safely). For checkout
+  report patterns matching Gradle's `build/test-results/.../*.xml` layout, Temrax also cleans
+  untracked `build/test-results/*/binary/` files before running and blocks if any module finishes
+  with fewer XML task folders than test tasks that wrote `binary/` results (including when one test
+  task overwrites another's XML folder). Custom Gradle build or binary directories outside
+  `build/test-results/` are outside this check. Update the report pattern in `temrax.config.json`
+  (see [Reports](../design/test-commands.md#reports)) or restore the default.
 - On Linux and macOS the wrapper script must be executable. If it was committed on Windows, run
   `git update-index --chmod=+x gradlew` or the same for `mvnw`.
 - On Windows Temrax finds `mvnw.cmd` and `gradlew.bat` only in small letters. If Git holds another
   spelling, such as `mvnw.CMD`, or tracks only the POSIX wrapper (`gradlew`/`mvnw`) without its
   Windows twin, `temrax init` prints a one-line note and verification on Windows stops with
-  `tool_missing`. Commit or rename the lowercase Windows twin with `git mv`.
+  `tool_missing` (wrapper not found). Commit or rename the lowercase Windows twin with `git mv`.
+- Kotlin writes `.kotlin/sessions` beside your Gradle build. An empty `.kotlin/sessions` directory
+  no longer triggers `dirty_tree`, but any file written inside `.kotlin/` does. The command from
+  `temrax init` redirects Kotlin's project folder outside the checkout and adds `.kotlin/` to
+  `.gitignore`; if you name your own Gradle command, keep `.kotlin/` in `.gitignore`.
 - When Maven configures `frontend-maven-plugin` or an included Gradle module configures frontend
   tasks alongside a detected JavaScript test command, `temrax init` prints a one-line note so you
   can pass skip flags (such as `-x :ui:test`) in `--test-command` if the build would otherwise run

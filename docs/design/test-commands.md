@@ -1,7 +1,14 @@
 # Project test commands
 
-A project that is neither a plain Node nor a plain Python project names its own test commands.
-Temrax runs them, reads the test reports they write and decides from both. This is
+Built-in presets configure [JavaScript and TypeScript](../technologies/javascript.md),
+[Python](../technologies/python.md), [Java, Kotlin and Android](../technologies/java.md),
+[.NET (C#, F#, Visual Basic)](../technologies/dotnet.md), [Go](../technologies/go.md), [Rust](../technologies/rust.md),
+[C and C++](../technologies/cpp.md), [PHP](../technologies/php.md), [Ruby](../technologies/ruby.md),
+[Scala](../technologies/scala.md) (sbt) and [Swift](../technologies/swift.md) (Swift Package Manager)
+automatically with plain `temrax init`. [Dart and Flutter](../technologies/dart.md) and
+[Elixir](../technologies/elixir.md) are recognized and named under `notRun` with their setup flags.
+Any other project names its own test commands with `--test-command` and `--test-reports`.
+Temrax runs each command, reads the test reports it writes and decides from both. This is
 [support tier](../requirements/stack.md) one. Each selected command runs its whole suite.
 
 ## Configuration
@@ -61,7 +68,7 @@ and the gate for `temrax deliver`.
 }
 ```
 
-For a restored C# test project, use one command per project and target framework.
+For a restored .NET test project, use one command per project and target framework.
 Choose `--test-format trx` at setup or use the following command in the configuration.
 The reader accepts flat TRX from VSTest and Microsoft.Testing.Platform and
 MSTest data rows in `InnerResults`. Each execution needs a unique ID. Repeated
@@ -101,6 +108,7 @@ results and points to the test host and target runtime without quoting host outp
 | `args`    | The arguments. `{reports}` stands for a fresh folder outside the checkout with an empty [images folder](../image-checks.md).                                    |
 | `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
 | `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
+| `paths`   | Optional `"repository"` or sorted unique repository-relative paths (`/`-terminated for folders) narrowing when this command runs.                               |
 
 There are at most 64 commands. The schema accepts a format it does not know. Verification then
 refuses to start, so a new format needs no new configuration version.
@@ -173,7 +181,7 @@ names what the user has to know, at most 20 entries of each kind:
 
 On a GitHub runner, `temrax team check` keeps the last 8192 bytes per failing command for the
 step summary, including when a command produces no report. The summary and the JSON field
-`skippedCommands` identify each command omitted by its paths, the rules used and the reason.
+`skippedCommands` identify each command omitted by its paths, the rules used, and the reason.
 The count of commands left unstarted after a failure excludes these omissions.
 
 When you repeat `deliver`, each test command may have written ignored files such as
@@ -301,15 +309,19 @@ can use `temrax team check` to test each merge group under its first parent's ru
 Run `temrax team checkout` and `temrax team check` as separate steps of the required
 `.github/workflows/temrax.yml` from main. The commands take no options. Give only checkout
 a read-only `GITHUB_TOKEN`. It fetches the event commit and main into an empty workspace and
-checks the Git parents. Install the project's tools between the steps. Python projects use
-the same external interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
+checks the Git parents (requiring a two-parent merge commit `(base, head)` whose stacked earlier
+merge groups above `main`, if any, are single-parent commits). Install the project's tools between
+the steps. Python projects use the same external interpreter as `deliver` through `TEMRAX_PYTHON`
+or `VIRTUAL_ENV`.
 
 Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
 With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
 `workflow-queue`, it admits a pull request without tests. Both modes test merge groups.
-When a change edits the configuration, the proposed rules must also pass on a judging run.
-The JSON answer names the rules for each command. The step summary shows failed cases.
-A `command_inputs_changed` notice alone does not block the change.
+When a change edits the configuration, the proposed rules must also pass on a judging run; only
+wrapper declarations already on the base authorize a standalone wrapper edit (`wrapper_changed`
+stops a proposed wrapper list from self-authorizing config and code edits). The JSON answer names
+the rules for each command, and the step summary shows failed cases. A `command_inputs_changed`
+notice alone does not block the change.
 
 Adding the switch to a project without it starts a setup trial under the proposed rules.
 A manual dispatch tries the selected commit's own rules. Neither trial proves enforcement.
@@ -337,7 +349,10 @@ Verification refuses these names, compared without case:
 
 - A repository with only a Node or only a Python project keeps its adapter and its configuration
   unless its preset refuses or hands over to test commands.
-- A known technology, or several of them, gets one command each from a preset.
+- A known technology, or several of them, gets one command each from a preset — including
+  [Python](../technologies/python.md) (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` via
+  `.config/temrax-unittest.py`) and [Ruby](../technologies/ruby.md) (Bundler + RSpec with native
+  `rspec-json` reports and Rails Minitest with `minitest-junit`).
 - When covered technologies hold at least one test file and at least as many test files as refused
   technologies and markerless Python test folders, setup configures the covered technologies and
   lists every refused part under `notRun`. Otherwise a refusal stops setup and names every refused
@@ -392,3 +407,11 @@ For a project folder it answers the commands and the environment names, or a tex
 cannot. It sees and returns paths relative to that folder, and `init` adds the folder. A reader for
 another report format is one file in `packages/cli/src/commands/formats/` and one entry in the list
 beside it. It turns bytes into cases or refuses. It never decides whether a run is green.
+
+## Image requests from test commands (`#526`)
+
+Each project test command receives a fresh empty `{reports}/images` directory via
+`TEMRAX_IMAGE_REPORTS`. Tests may write UTF-8 JSON image requests and static PNG, JPEG, or WebP
+screenshots there (up to 16 KiB per request, 256 requests per batch, and 8 distinct pictures up to
+5 MiB each) for `temrax image check --from-tests` and single-user `temrax deliver`. See
+[Check a picture](../image-checks.md).

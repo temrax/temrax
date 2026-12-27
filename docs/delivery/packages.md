@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Delivery packages
 
 The [pull requests](https://github.com/temrax/temrax/pulls?q=is%3Apr) record the work. Search by

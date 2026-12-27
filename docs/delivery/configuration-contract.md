@@ -9,28 +9,36 @@ Keep older readers and fixtures.
 
 ## Context ownership
 
-| First version | Configuration available from this version                                                                                                                                                                                                                      |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1             | `router`, `models`, `credentials`, `security` and `delivery.stages`                                                                                                                                                                                            |
-| 2             | `observation`, with the prefix `TEMRAX_OBS_` reserved for observation variables                                                                                                                                                                                |
-| 3             | `execution` slots and named resources                                                                                                                                                                                                                          |
-| 4             | `evidence` policies, storage, Git refs and stack checks                                                                                                                                                                                                        |
-| 5             | [Operating mode, review and merge governance](../design/config-v5-contract-head-v2.md)                                                                                                                                                                         |
-| 6             | [Data released to each provider](../design/config-v6-provider-data.md)                                                                                                                                                                                         |
-| 7             | [Worker turns and measurement lines](../design/config-v7-work.md)                                                                                                                                                                                              |
-| 8             | [QA plans for protected paths](../design/review-command.md#planning-qa)                                                                                                                                                                                        |
-| 9             | [API budget policy](../../packages/router/README.md#limits-and-budgets)                                                                                                                                                                                        |
-| 10            | [Test commands of the project](../design/test-commands.md), [agents that work in a client](../../packages/cli/README.md#all-agents-of-a-project), [reviewers for each author](../../packages/cli/README.md#temrax-agents-review), `teamCheck` and `githubHost` |
+<!-- prettier-ignore -->
+| First version | Configuration available from this version |
+| --- | --- |
+| 1 | `router`, `models`, `credentials`, `security` and `delivery.stages` |
+| 2 | `observation`, with the prefix `TEMRAX_OBS_` reserved for observation variables |
+| 3 | `execution` slots and named resources |
+| 4 | `evidence` policies, storage, Git refs and stack checks |
+| 5 | [Operating mode, review and merge governance](../design/config-v5-contract-head-v2.md) |
+| 6 | [Data released to each provider](../design/config-v6-provider-data.md) |
+| 7 | [Worker turns and measurement lines](../design/config-v7-work.md) |
+| 8 | [QA plans for protected paths](../design/review-command.md#planning-qa) |
+| 9 | [API budget policy](../../packages/router/README.md#limits-and-budgets) |
+| 10 | [Test commands of the project](../design/test-commands.md), [agents that work in a client](../../packages/cli/README.md#all-agents-of-a-project), [reviewers for each author](../../packages/cli/README.md#temrax-agents-review), and `review.rounds` up to 50 |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`
 before merging any layers.
+
+In version 10, top-level `teamCheck` (`workflow-pr` or `workflow-queue`) enables the
+[required GitHub workflow check](../design/test-commands.md#required-workflow) with
+`operation.mode: "single-user"`.
 
 ## Layers and trust
 
 The loader applies package defaults (1), protected project configuration (3), then per-run overrides (5). Objects merge recursively; arrays replace completely, scalars replace, omission inherits, and null never deletes. Each supplied document carries `schemaVersion` and is checked before merging, so an invalid lower layer cannot be hidden by an override. Validate the merged result again, including profile and credential references. Procedure-package and project-overlay layers (2 and 4) are unsupported.
 
 The loader requires an explicit source: a trusted installation directory or a repository plus full immutable base commit. It reads only `temrax.config.json`; the Git source reads the blob at that commit, never the working tree. There is no candidate source or implicit cwd search. The trusted launcher is responsible for selecting the installation/base; a caller-supplied label alone is not proof of trust. Run overrides may change only router route, assignments, budget and timeout. They cannot change security, credentials, model definitions, effect levels or stages. Defaults grant no credential, model or read permission. Filesystem and Git reads have explicit injectable seams.
+
+In version 10, top-level `githubHost` pins a single-user repository's confirmed GitHub Enterprise
+host (`*.ghe.com` or GHES 3.21+) from the default branch only.
 
 ## Secrets and stages
 

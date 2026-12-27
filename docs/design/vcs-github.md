@@ -22,27 +22,6 @@ The CLI passes `ghCommand` with the chosen executable. The executable authentica
 and GraphQL's `viewer.login` names the developer. The runner drops `GH_REPO` and `GH_HOST`
 and disables prompts.
 
-## GitHub Enterprise for one user
-
-This path is built for GitHub Enterprise, proven against recorded answers, not yet on a real server.
-It covers `*.ghe.com` and GitHub Enterprise Server 3.21 or newer with a personal GitHub CLI sign-in.
-Check the company hostname independently. Run `temrax init` at the tip of the default branch.
-If the reported name is correct, repeat with `temrax init --github-host <hostname>`.
-Use the exact lower-case DNS name without a scheme, path or port. Commit the generated version 10
-configuration and publish it on the default branch before starting a delivery.
-
-The optional top-level `githubHost` defaults to `github.com`. Fetch the default branch before working.
-Temrax reads its commit through `origin/HEAD` before contacting GitHub. After a rename, fetch
-the new branch and run `git remote set-head origin --auto`. A repository created without
-`origin/HEAD` uses `origin/main` or, when that is absent, local `main`. The proposed change,
-the working copy and `GH_HOST` cannot choose the host. A single HTTPS, SSH or scp-style origin
-must name it exactly. If the expected name differs, check the remote and the configuration on
-the default branch before trying again. The host follows every REST and GraphQL request and each pull request link.
-
-The GitHub App, team mode and the server check in the queue are unavailable on Enterprise.
-The Actions app number is unknown there. The public app number gives no evidence about an
-Enterprise check. Company certificates, proxy settings and API version selection are unchanged.
-
 ## GitHub App as a developer
 
 `githubAppVcs` takes an app ID and an absolute private key path. It signs a short-lived
@@ -166,8 +145,11 @@ The adapter recomputes the merge locally and reads GitHub's `potentialMergeCommi
 It requires exactly two parents in order (current base, PR head) and the same tree.
 Only that server commit can advance the branch in this case. The plain gate still
 requires the head to include the base. The ready PR must belong to the same repository and target its
-[default branch](#the-target-branch). One fresh read holds the branch name and tip,
-the PR, the classic protection and every active rule. Missing evidence stops the update.
+[default branch](#the-target-branch). One fresh read holds the repository identity (`nameWithOwner`), branch name and tip,
+the PR, the classic protection and every active rule. A missing or malformed `nameWithOwner`
+refuses with `invalid_record`; a repository rename or transfer whose `nameWithOwner` disagrees with
+the bound `owner/name` (ignoring case) refuses with `wrong_target` before returning `verified` or
+writing, and fails confirmation with `update_unconfirmed` if detected after a write. Missing evidence stops the update.
 
 The rules allow the update when all of this holds. Everything else is [handed over](#the-hand-over).
 
@@ -522,28 +504,32 @@ answer the check cannot read, a full page of rules or a ruleset that does not ma
 
 ### The rules of a team
 
-`readTeamRules` compares the same answers with `teamCheck` of the base. For a private repository it also reads who
-may use its workflows (`/repos/<owner>/<name>/actions/permissions/access`), because GitHub takes the workflow
-rule for a private repository only when that shares its workflows with the organization. It expects:
+`readTeamRules` compares the same answers with `teamCheck` of the base. For a private repository it
+also reads who may use its workflows (`/repos/<owner>/<name>/actions/permissions/access`), because
+GitHub takes the workflow rule for a private repository only when that shares its workflows with
+the organization. It expects:
 
-- a `workflows` rule for `.github/workflows/temrax.yml` of this repository at `refs/heads/main`. A fixed commit does
-  not count, because a change of the file on `main` would never take effect;
-- with `workflow-pr`, the required check `temrax` from GitHub Actions, and a `temrax` status-check rule that asks for an up-to-date
-  branch (across one or more rulesets). The workflow rule alone lets a pull request behind `main` land, which was measured on GitHub on
-  24 December 2026;
-- with `workflow-queue`, a merge queue. Under either value a queue has the grouping strategy `ALLGREEN`, because
-  otherwise it lands an entry that failed when a later one of its group passes;
+- a `workflows` rule for `.github/workflows/temrax.yml` of this repository at `refs/heads/main`. A
+  fixed commit does not count, because a change of the file on `main` would never take effect;
+- with `workflow-pr`, the required check `temrax` from GitHub Actions in a rule that asks for an
+  up-to-date branch (if missing, `check_missing` reports: "Error: a workflow is required, but the
+  check temrax is not, so GitHub does not require an up-to-date branch. A pull request behind main
+  can land on a state that was never tested.");
+- with `workflow-queue`, a merge queue. Under either value a queue has the grouping strategy
+  `ALLGREEN`, because otherwise it lands an entry that failed when a later one of its group passes;
 - a `pull_request` rule with approval by a code owner, `non_fast_forward` and `deletion`;
-- no exception in the rulesets that hold these rules.
+- no exception in the rulesets that hold these rules (including `merge_queue` rulesets under both
+  `workflow-pr` and `workflow-queue`).
 
 Required files of other repositories say nothing about this one and are passed over.
 
-The first of these gives the state: rules that cannot be read (`unreadable`); neither the workflow rule nor the second
-rule (`prepared`); one of the two without the other (`incomplete`, for the second only while `main` has no queue, since
-with one no pull request lands behind `main`); access that cannot be read (`unreadable`); any
-other finding (`mismatch`); somebody excepted (`exception`); exceptions that cannot be read (`unreadable`). The findings always name everything that
-applies. Only without a finding does `doctor` say that changes are tested. A setting of a shape that is not known
-is unreadable, never absent.
+The first of these gives the state: rules that cannot be read (`unreadable`); neither the workflow
+rule nor the second rule (`prepared`); one of the two without the other (`incomplete`, for the
+second only while `main` has no queue, since with one no pull request lands behind `main`); access
+that cannot be read (`unreadable`); any other finding (`mismatch`); somebody excepted
+(`exception`); exceptions that cannot be read (`unreadable`). The findings always name everything
+that applies. Only without a finding does `doctor` say that changes are tested. A setting of a
+shape that is not known is unreadable, never absent.
 
 ## Trust boundaries
 
@@ -557,6 +543,33 @@ adapter's.
 For the queue read: external, read exactly, are the exit of `gh` and the GraphQL text; Git is the
 gate's check 6. Internal, trusted and out of scope, are Q, B and `expected` (their form is checked)
 and the gate's use of the result.
+
+## GitHub Enterprise for one user
+
+Single-user support covers `*.ghe.com` and GitHub Enterprise Server 3.21 or newer (built against
+recorded answers, not yet proven on a real server). Set `temrax init --github-host <hostname>`
+(an exact lowercase DNS hostname; malformed values refuse with `invalid_option` before checking
+`origin`, and `github_host_mismatch` names the expected host) and commit `githubHost` in
+configuration version 10 on the default branch.
+
+Temrax reads `githubHost` from the default branch through `origin/HEAD` before contacting GitHub
+(or `origin/main` / local `main` when `origin/HEAD` is absent) and rechecks the default-branch tip's
+`githubHost` before acting. After a default-branch rename, fetch the new branch and run
+`git remote set-head origin --auto`. The candidate, working copy, and `GH_HOST` cannot choose the
+host; `parseGithubOrigin` refuses local paths, `file://`, and `http://` URLs before any API call
+(never echoing raw URLs in diagnostics), and a single HTTPS, SSH, or scp-style `origin` must match
+the confirmed host exactly. Every REST and GraphQL request (including QA order reads for image
+demands) and pull-request link uses that host, and post-delivery background collection preserves
+`GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` alongside `GH_TOKEN` and `GITHUB_TOKEN` (while
+dropping `GH_HOST` and `GH_REPO`). `temrax doctor` reconciles `--config-dir` and checkout host pins
+(`github_host_mismatch` on disagreement) and refuses Enterprise team mode or a required queue gate.
+Both local queue mirrors and fetched `https://` queue runs check the actual base's `githubHost` and
+refuse Enterprise hosts with `enterprise_unsupported`, and when a repository's GitHub Actions app ID
+is unknown on an Enterprise host, checks fail closed rather than assuming the `github.com` app ID.
+
+The GitHub App, team mode, `teamCheck` (`init --team`, `team checkout`, and `doctor` all enforce
+`team_check_host` across layers when an Enterprise host is present), and the server check in the
+queue stay restricted to `github.com`.
 
 ## Evidence
 
