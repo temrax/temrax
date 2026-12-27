@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { trx } from '../src/commands/formats/trx.ts';
 import { UnreadableReport } from '../src/commands/formats/types.ts';
+import { readXml } from '../src/commands/formats/xml.ts';
 import { command, runOnce } from './support/test-command.ts';
 
 const report = (name: string) =>
@@ -154,4 +155,12 @@ test('the data-row boundary cannot hide a failed or missing execution', async (t
     assert.notEqual(text, red, why);
     assert.throws(() => read(text), UnreadableReport, why);
   }
+});
+
+test('readXml refuses one unclosed root element at EOF and accepts its closed twin', () => {
+  const truncated = '<testsuites><testsuite tests="1"><testcase name="a"/></testsuite>';
+  assert.throws(() => readXml(Buffer.from(truncated)), UnreadableReport);
+  const closed = readXml(Buffer.from(`${truncated}</testsuites>`));
+  assert.equal(closed.name, 'testsuites');
+  assert.equal(closed.children.length, 1);
 });
