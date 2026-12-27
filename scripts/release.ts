@@ -47,6 +47,8 @@ import { darwinKeepers } from '../packages/supervisor/src/darwin/pins.ts';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 export const REPOSITORY_URL = 'git+https://github.com/temrax/temrax.git';
+export const HOMEPAGE_URL = 'https://github.com/temrax/temrax#readme';
+export const BUGS_URL = 'https://github.com/temrax/temrax/issues';
 /** The release set is these packages plus every workspace package they depend on. */
 export const RELEASE_ROOTS: readonly string[] = ['temrax', '@temrax/router'];
 /** The CLI name of REQ-DIST-002; no other package ships a binary. */
@@ -77,8 +79,12 @@ type Dependencies = Record<string, string>;
 export interface Manifest {
   readonly name: string;
   readonly version: string;
+  readonly description?: string;
   readonly private?: boolean;
   readonly license?: string;
+  readonly homepage?: string;
+  readonly bugs?: { readonly url?: string };
+  readonly keywords?: readonly string[];
   readonly repository?: {
     readonly type?: string;
     readonly url?: string;
@@ -202,6 +208,65 @@ export function releaseSet(workspace: readonly WorkspacePackage[]): WorkspacePac
 }
 
 const EXACT_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const WORKSHOP_TERMS = /\b(?:REQ-[A-Z]+-\d+|Claim\s+\d+|Phase\s+P\d+|record\s+00\d+)\b/iu;
+const KEYWORD = /^[a-z0-9][a-z0-9-]*$/u;
+
+function descriptionProblems(name: string, description: string | undefined): string[] {
+  if (typeof description !== 'string' || description.length === 0)
+    return [`${name}: description must be a non-empty sentence`];
+  if (description !== description.trim() || /[\r\n]/u.test(description))
+    return [`${name}: description must be a single trimmed line`];
+  if (!description.endsWith('.') || /\.\s+\S/u.test(description))
+    return [`${name}: description must be one sentence ending with a period`];
+  if (WORKSHOP_TERMS.test(description))
+    return [`${name}: description must not name internal workshop terms`];
+  return [];
+}
+
+function keywordsValid(keywords: readonly string[] | undefined): boolean {
+  return (
+    Array.isArray(keywords) &&
+    keywords.length > 0 &&
+    keywords.every((entry) => typeof entry === 'string' && KEYWORD.test(entry)) &&
+    new Set(keywords).size === keywords.length
+  );
+}
+
+/** Extracts the plain-text opening sentence of a package README, skipping headings and taglines. */
+export function readmeFirstSentence(readme: string): string | null {
+  const paragraphs = readme
+    .replaceAll('\r\n', '\n')
+    .split(/\n\s*\n/u)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const prose = paragraphs.find((part) => !part.startsWith('#') && !/^\*\*[^*]+\*\*$/u.test(part));
+  if (prose === undefined) return null;
+  const plain = prose
+    .replace(/\s+/gu, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+    .replace(/`([^`]+)`/gu, '$1')
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .trim();
+  const match = /^(.+?\.)(?:\s|$)/u.exec(plain);
+  return match === null ? null : match[1]!.trim();
+}
+
+/** Checks that each shipped package has a README whose first sentence matches its description. */
+export function checkReadmeDescriptions(set: readonly WorkspacePackage[]): string[] {
+  const problems: string[] = [];
+  for (const { directory, manifest } of set) {
+    const file = join(directory, 'README.md');
+    if (!existsSync(file)) {
+      problems.push(`${manifest.name}: missing README.md`);
+      continue;
+    }
+    const first = readmeFirstSentence(readFileSync(file, 'utf8'));
+    if (first === null) problems.push(`${manifest.name}: README.md has no opening sentence`);
+    else if (manifest.description !== first)
+      problems.push(`${manifest.name}: description must equal the first sentence of README.md`);
+  }
+  return problems;
+}
 
 /** Publish fields every shipped manifest must carry; returns one line per problem. */
 export function checkManifests(set: readonly WorkspacePackage[], engine: string): string[] {
@@ -212,7 +277,13 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
     problems.push(`release set has more than one version: ${[...versions].join(', ')}`);
   for (const { folder, manifest } of set) {
     const at = manifest.name;
+    problems.push(...descriptionProblems(at, manifest.description));
     if (manifest.license !== 'Apache-2.0') problems.push(`${at}: license must be Apache-2.0`);
+    if (manifest.homepage !== HOMEPAGE_URL)
+      problems.push(`${at}: homepage must be ${HOMEPAGE_URL}`);
+    if (manifest.bugs?.url !== BUGS_URL) problems.push(`${at}: bugs.url must be ${BUGS_URL}`);
+    if (!keywordsValid(manifest.keywords))
+      problems.push(`${at}: keywords must be a non-empty list of distinct lowercase terms`);
     if (
       manifest.repository?.type !== 'git' ||
       manifest.repository.url !== REPOSITORY_URL ||
@@ -392,6 +463,14 @@ export function checkPacked(
   const packed = readJson<Manifest>(join(extracted, 'package.json'));
   if (packed.name !== at || packed.version !== version)
     problems.push(`${at}: packed manifest names ${packed.name}@${packed.version}`);
+  if (packed.description !== source.manifest.description)
+    problems.push(`${at}: packed description differs from the source manifest`);
+  if (packed.homepage !== source.manifest.homepage)
+    problems.push(`${at}: packed homepage differs from the source manifest`);
+  if (packed.bugs?.url !== source.manifest.bugs?.url)
+    problems.push(`${at}: packed bugs.url differs from the source manifest`);
+  if (JSON.stringify(packed.keywords ?? []) !== JSON.stringify(source.manifest.keywords ?? []))
+    problems.push(`${at}: packed keywords differ from the source manifest`);
   for (const field of ['dependencies', 'optionalDependencies'] as const) {
     const sourceSpecs = source.manifest[field] ?? {};
     const packedSpecs = packed[field] ?? {};

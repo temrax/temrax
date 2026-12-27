@@ -20,10 +20,9 @@ import {
 import { sha256 } from './canonical.ts';
 import {
   addToStore,
-  checkStoreChain,
-  checkStoreHistory,
   checkStoreRef,
   readStoreEntries,
+  readStoreSnapshot,
   readStoreTip,
   type DigestStore,
 } from './digest-store.ts';
@@ -132,12 +131,8 @@ export async function readPublishedGovernanceStore<K extends GovernanceRecordKin
     ref: governanceRefs[kind],
   };
   try {
-    await checkStoreRef(store, broken);
-    const tip = await readStoreTip(store, broken);
+    const { tip, entries } = await readStoreSnapshot(store, storeMessage(kind), broken);
     if (tip === null) return { tip, records: [] };
-    const entries = await readStoreEntries(store, tip, broken);
-    await checkStoreChain(store, tip, storeMessage(kind), broken);
-    await checkStoreHistory(store, tip, entries, broken);
     return { tip, records: await readRecords(store, entries, kind) };
   } catch (error) {
     const port = portRefusal(error);
