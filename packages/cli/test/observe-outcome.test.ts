@@ -2,7 +2,7 @@
 // the pull request's own commit, and only the stored gate decision names the pull request. Typed in
 // the project folder, the command needs no option. Every name, time and value is invented.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   chmodSync,
@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createServer } from 'node:http';
-import { createServer as createNetServer, type AddressInfo } from 'node:net';
+import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -565,6 +565,11 @@ test('an unknown cost is named with its reason, never 0', async (t) => {
 });
 
 test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
+  const cleanups: (() => void)[] = [];
+  // Registered before `project()` so server and environment teardown always runs before `removeAll`.
+  t.after(() => {
+    for (const runCleanup of cleanups.reverse()) runCleanup();
+  });
   const { world, repository } = project(t, 'tests', false);
   const landed = git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
   const known = git(repository, null, 'rev-parse', 'main');
@@ -637,13 +642,27 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     requests.push(headers.authorization ?? headers['x-toy']?.toString());
     response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
   });
+  const sockets = new Set<{ destroy(): void }>();
   // As a proxy it notes the host that is asked over HTTPS, and lets nobody through.
   const proxied: (string | undefined)[] = [];
   server.on('connect', ({ url }, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
     proxied.push(url);
     socket.on('error', () => {}).end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });
-  t.after(() => server.close());
+  const priorHttpsProxy = process.env.HTTPS_PROXY;
+  const priorGitDir = process.env.GIT_DIR;
+  cleanups.push(() => {
+    if (priorHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = priorHttpsProxy;
+    if (priorGitDir === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = priorGitDir;
+    for (const socket of sockets) socket.destroy();
+    server.closeAllConnections();
+    server.close();
+    server.unref();
+  });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const ask = program(join(world.root, 'ask'));
@@ -689,7 +708,6 @@ test('the collection after a delivery fetches the landing, and a missing origin 
     git(repository, null, 'config', `remote.${GITHUB}toy-org/toy-repo.git.${key}`, value!);
   git(repository, null, 'remote', 'set-url', 'origin', 'git@github.com:toy-org/toy-repo.git');
   process.env.HTTPS_PROXY = address;
-  t.after(() => delete process.env.HTTPS_PROXY);
   assert.equal(await collected(), 0);
   assert.deepEqual([...new Set(proxied)], []);
   await fetchBranch(repository, main, programs, 'toy-org/toy-repo');
@@ -723,7 +741,6 @@ test('the collection after a delivery fetches the landing, and a missing origin 
   git(repository, null, 'remote', 'set-url', 'origin', origin);
   // A variable of a surrounding Git call would send the fetch to another repository.
   process.env.GIT_DIR = join(world.root, 'nowhere.git');
-  t.after(() => delete process.env.GIT_DIR);
   const noHooks = `core.hooksPath=${join(world.root, 'none')}`;
   assert.equal(await collected(), 0);
   assert.equal(git(repository, null, 'rev-parse', main), known);
@@ -858,67 +875,381 @@ test('the collection fetches nothing while any setting of the closed list is the
   assert.notEqual(git(local, null, 'rev-parse', main), known);
 });
 
+/** Real-clock deadline that stays active even while `t.mock.timers` mocks `setTimeout`. */
+function withinRealTime<T>(
+  promise: Promise<T>,
+  milliseconds: number,
+  label: string,
+  schedule: typeof globalThis.setTimeout,
+  cancel: typeof globalThis.clearTimeout,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const limit = schedule(
+      () => reject(new Error(`${label} after ${milliseconds} ms`)),
+      milliseconds,
+    );
+    limit.unref();
+    promise.then(
+      (value) => {
+        cancel(limit);
+        resolve(value);
+      },
+      (error) => {
+        cancel(limit);
+        reject(error);
+      },
+    );
+  });
+}
+
 test('the fetch for a project on GitHub asks no other address for a missing object either', async (t) => {
   const { world, repository } = project(t, 'tests', false);
   // As a proxy it lets nobody through, so no call leaves this computer.
   const proxied: (string | undefined)[] = [];
+  const sockets = new Set<{ destroy(): void }>();
   const server = createServer().on('connect', ({ url }, socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
     proxied.push(url);
     socket.on('error', () => {}).end('HTTP/1.1 403 Forbidden\r\n\r\n');
   });
-  t.after(() => server.close());
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address() as AddressInfo;
-  // Git asks the GitHub CLI for the password of a proxy that names a user, and starts it with its own
-  // environment. There stands whether it would ask the remotes of the project for an object.
-  process.env.HTTPS_PROXY = `http://toy@127.0.0.1:${port}`;
-  t.after(() => delete process.env.HTTPS_PROXY);
-  const told = join(world.root, 'told');
-  const lines = ['#!/bin/sh', `echo "$GIT_NO_LAZY_FETCH" > "${told.replaceAll('\\', '/')}"`];
-  const gh = put(
-    join(world.root, 'gh'),
-    [...lines, "printf 'username=toy\\npassword=example\\n'", ''].join('\n'),
-  );
-  chmodSync(gh, 0o755);
-  const programs = { git: gitPath(), gh: gh.replaceAll('\\', '/') };
-  await fetchMain(repository, 'refs/remotes/origin/main', programs, 'toy-org/toy-repo');
-  assert.deepEqual([...new Set(proxied)], ['github.com:443']);
-  assert.equal(readFileSync(told, 'utf8').trim(), '1');
+  const priorHttpsProxy = process.env.HTTPS_PROXY;
+  try {
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    // Git asks the GitHub CLI for the password of a proxy that names a user, and starts it with its own
+    // environment. There stands whether it would ask the remotes of the project for an object.
+    process.env.HTTPS_PROXY = `http://toy@127.0.0.1:${port}`;
+    const told = join(world.root, 'told');
+    const lines = ['#!/bin/sh', `echo "$GIT_NO_LAZY_FETCH" > "${told.replaceAll('\\', '/')}"`];
+    const gh = put(
+      join(world.root, 'gh'),
+      [...lines, "printf 'username=toy\\npassword=example\\n'", ''].join('\n'),
+    );
+    chmodSync(gh, 0o755);
+    const programs = { git: gitPath(), gh: gh.replaceAll('\\', '/') };
+    await fetchMain(repository, 'refs/remotes/origin/main', programs, 'toy-org/toy-repo');
+    assert.deepEqual([...new Set(proxied)], ['github.com:443']);
+    assert.equal(readFileSync(told, 'utf8').trim(), '1');
+  } finally {
+    if (priorHttpsProxy === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = priorHttpsProxy;
+    for (const socket of sockets) socket.destroy();
+    server.closeAllConnections();
+    server.close();
+    server.unref();
+  }
 });
 
 test('a fetch that gets no answer ends with every program it started', async (t) => {
   const { world, repository } = project(t, 'tests', false);
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
   const connections: Promise<unknown>[] = [];
+  const sockets = new Set<Socket>();
   let connected = () => {};
   const first = new Promise<void>((done) => (connected = done));
   const server = createNetServer((socket) => {
+    sockets.add(socket);
     socket.resume().on('error', () => {});
-    connections.push(new Promise((closed) => socket.on('close', closed)));
+    connections.push(
+      new Promise((closed) =>
+        socket.on('close', () => {
+          sockets.delete(socket);
+          closed(undefined);
+        }),
+      ),
+    );
     connected();
   });
-  t.after(() => server.close());
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address() as AddressInfo;
-  git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
-  // A foreign folder that looks like Windows. Its program would leave Git alone.
-  const system = join(world.root, 'foreign', 'System32');
-  mkdirSync(system, { recursive: true });
   const { SystemRoot } = process.env;
-  if (SystemRoot !== undefined) {
-    copyFileSync(join(SystemRoot, 'System32', 'where.exe'), join(system, 'taskkill.exe'));
-    process.env.SystemRoot = dirname(system);
-    t.after(() => (process.env.SystemRoot = SystemRoot));
+  let timersEnabled = false;
+  let fetchSettled = false;
+  let fetched: Promise<void> | undefined;
+  try {
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+    // A foreign folder that looks like Windows. Its program would leave Git alone.
+    const system = join(world.root, 'foreign', 'System32');
+    mkdirSync(system, { recursive: true });
+    if (SystemRoot !== undefined) {
+      copyFileSync(join(SystemRoot, 'System32', 'where.exe'), join(system, 'taskkill.exe'));
+      process.env.SystemRoot = dirname(system);
+    }
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    timersEnabled = true;
+    const programs = { git: gitPath(), gh: join(world.root, 'gh') };
+    fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null).finally(() => {
+      fetchSettled = true;
+    });
+    await withinRealTime(first, 20_000, 'fetch never connected', realSetTimeout, realClearTimeout);
+    const began = performance.now();
+    t.mock.timers.tick(35_000);
+    await withinRealTime(
+      fetched,
+      20_000,
+      'fetch did not end after timeout',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    // Git's helper held the connection. By itself it would give up after 30 silent seconds.
+    await withinRealTime(
+      Promise.all(connections),
+      20_000,
+      'fetch helper kept connection open',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    assert.ok(performance.now() - began < 20_000);
+  } finally {
+    // Cleanup always runs before `t.after(removeAll)` so a failure cannot leave a listening server,
+    // a running Git tree, mocked timers or a poisoned SystemRoot behind.
+    for (const socket of sockets) socket.destroy();
+    if (fetched !== undefined && !fetchSettled) {
+      if (timersEnabled) {
+        t.mock.timers.tick(35_000);
+        t.mock.timers.tick(5_000);
+      }
+      await withinRealTime(fetched, 5_000, 'fetch cleanup', realSetTimeout, realClearTimeout).catch(
+        () => {},
+      );
+    }
+    if (timersEnabled) t.mock.timers.reset();
+    if (SystemRoot !== undefined) process.env.SystemRoot = SystemRoot;
+    else delete process.env.SystemRoot;
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    server.unref();
   }
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const programs = { git: gitPath(), gh: join(world.root, 'gh') };
-  const fetched = fetchMain(repository, 'refs/remotes/origin/main', programs, null);
-  await first;
-  const began = performance.now();
-  t.mock.timers.tick(35_000);
-  await fetched;
-  // Git's helper held the connection. By itself it would give up after 30 silent seconds.
-  await Promise.all(connections);
-  assert.ok(performance.now() - began < 20_000);
+});
+
+test('a timed-out fetch ends its credential grandchild before returning, and a missing git settles at once', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  // Refusal / error twin: a missing Git program resolves immediately without leaving a timer behind.
+  const startedMissing = performance.now();
+  await withinRealTime(
+    fetchBranch(
+      repository,
+      'refs/remotes/origin/main',
+      { git: join(world.root, 'missing-git'), gh: undefined },
+      null,
+    ),
+    5_000,
+    'missing git did not settle',
+    realSetTimeout,
+    realClearTimeout,
+  );
+  assert.ok(performance.now() - startedMissing < 5_000);
+
+  // Valid timeout counterpart: when the server asks for credentials and the helper blocks,
+  // `fetchBranch` waits until the OS stop call and Git have ended the whole descendant tree.
+  const helperSockets = new Set<Socket>();
+  const helperClosed: Promise<void>[] = [];
+  let helperConnected = () => {};
+  const helperReady = new Promise<void>((done) => (helperConnected = done));
+  const helperSignal = createNetServer((socket) => {
+    helperSockets.add(socket);
+    socket.resume().on('error', () => {});
+    helperClosed.push(
+      new Promise((closed) =>
+        socket.on('close', () => {
+          helperSockets.delete(socket);
+          closed();
+        }),
+      ),
+    );
+    helperConnected();
+  });
+  const httpServer = createServer((_request, response) => {
+    response.writeHead(401, { 'www-authenticate': 'Basic realm="toy"' }).end();
+  });
+  let timersEnabled = false;
+  let fetchSettled = false;
+  let fetched: Promise<void> | undefined;
+  const pidFile = join(world.root, 'helper.pid');
+  try {
+    await new Promise<void>((done) => helperSignal.listen(0, '127.0.0.1', done));
+    await new Promise<void>((done) => httpServer.listen(0, '127.0.0.1', done));
+    const signalPort = (helperSignal.address() as AddressInfo).port;
+    const httpPort = (httpServer.address() as AddressInfo).port;
+    git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${httpPort}/toy.git`);
+    const worker = put(
+      join(world.root, 'hold-helper.mjs'),
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "import { connect } from 'node:net';",
+        `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+        `const socket = connect(${signalPort}, '127.0.0.1');`,
+        "socket.on('error', () => {});",
+        'setInterval(() => {}, 60_000);',
+        '',
+      ].join('\n'),
+    );
+    const slashes = (path: string) => path.replaceAll('\\', '/');
+    const gh = put(
+      join(world.root, 'gh-hold'),
+      `#!/bin/sh\nexec "${slashes(process.execPath)}" "${slashes(worker)}"\n`,
+    );
+    chmodSync(gh, 0o755);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    timersEnabled = true;
+    fetched = fetchBranch(
+      repository,
+      'refs/remotes/origin/main',
+      { git: gitPath(), gh: slashes(gh) },
+      null,
+    ).finally(() => {
+      fetchSettled = true;
+    });
+    await withinRealTime(
+      helperReady,
+      20_000,
+      'credential helper never started',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    const helperPid = Number(readFileSync(pidFile, 'utf8').trim());
+    assert.ok(Number.isInteger(helperPid) && helperPid > 0);
+    const began = performance.now();
+    t.mock.timers.tick(35_000);
+    await withinRealTime(
+      fetched,
+      20_000,
+      'fetch did not settle after stopping grandchild',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    // The grandchild's connection must close promptly, and its PID must disappear once reaped
+    // (on Linux a killed grandchild can linger briefly as a zombie until init reaps it).
+    await withinRealTime(
+      Promise.all(helperClosed),
+      5_000,
+      'credential grandchild kept connection open',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    const deadline = performance.now() + 5_000;
+    while (true) {
+      try {
+        process.kill(helperPid, 0);
+      } catch {
+        break;
+      }
+      assert.ok(performance.now() < deadline, 'credential grandchild stayed alive after timeout');
+      await new Promise<void>((done) => realSetTimeout(done, 20).unref());
+    }
+    assert.ok(performance.now() - began < 10_000);
+  } finally {
+    for (const socket of helperSockets) socket.destroy();
+    if (fetched !== undefined && !fetchSettled) {
+      if (timersEnabled) {
+        t.mock.timers.tick(35_000);
+        t.mock.timers.tick(5_000);
+      }
+      await withinRealTime(fetched, 5_000, 'fetch cleanup', realSetTimeout, realClearTimeout).catch(
+        () => {},
+      );
+    }
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, 'utf8').trim());
+      if (Number.isInteger(pid) && pid > 0) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already ended.
+        }
+      }
+    }
+    if (timersEnabled) t.mock.timers.reset();
+    for (const socket of helperSockets) socket.destroy();
+    helperSignal.close();
+    helperSignal.unref();
+    httpServer.closeAllConnections();
+    httpServer.close();
+    httpServer.unref();
+  }
+});
+
+test('a timed-out fetch continues a standalone top-level await process cleanly', async (t) => {
+  const { world, repository } = project(t, 'tests', false);
+  const sockets = new Set<Socket>();
+  const closedAll: Promise<void>[] = [];
+  const server = createNetServer((socket) => {
+    sockets.add(socket);
+    socket.resume().on('error', () => {});
+    closedAll.push(
+      new Promise((closed) =>
+        socket.on('close', () => {
+          sockets.delete(socket);
+          closed();
+        }),
+      ),
+    );
+  });
+  let runner: ReturnType<typeof spawn> | undefined;
+  try {
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const { port } = server.address() as AddressInfo;
+    git(repository, null, 'remote', 'add', 'origin', `http://127.0.0.1:${port}/toy.git`);
+    // Run `fetchBranch` in its own Node process with top-level await and no server or extra timer,
+    // matching `main.ts`: keeping the bounded grace timer referenced prevents exit code 13.
+    const collectionUrl = new URL('../src/collection.ts', import.meta.url).href;
+    const entry = put(
+      join(world.root, 'standalone-fetch.mjs'),
+      [
+        `import { fetchBranch } from ${JSON.stringify(collectionUrl)};`,
+        `await fetchBranch(${JSON.stringify(repository)}, 'refs/remotes/origin/main', { git: ${JSON.stringify(gitPath())}, gh: undefined, timeoutMs: 1500 }, null);`,
+        "console.log('CONTINUED');",
+        '',
+      ].join('\n'),
+    );
+    let stdout = '';
+    let stderr = '';
+    const child = spawn(process.execPath, [entry], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    runner = child;
+    child.stdout?.on('data', (chunk) => (stdout += String(chunk)));
+    child.stderr?.on('data', (chunk) => (stderr += String(chunk)));
+    const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      (resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code, signal) => resolve({ code, signal }));
+      },
+    );
+    const { code, signal } = await withinRealTime(
+      exited,
+      20_000,
+      'standalone fetch process did not exit',
+      globalThis.setTimeout,
+      globalThis.clearTimeout,
+    );
+    assert.equal(signal, null, stderr);
+    assert.equal(code, 0, stderr);
+    assert.equal(stdout.trim(), 'CONTINUED');
+    await withinRealTime(
+      Promise.all(closedAll),
+      5_000,
+      'standalone fetch left connection open',
+      globalThis.setTimeout,
+      globalThis.clearTimeout,
+    );
+  } finally {
+    if (runner !== undefined && runner.exitCode === null && runner.signalCode === null) {
+      try {
+        runner.kill('SIGKILL');
+      } catch {
+        // Already ended.
+      }
+    }
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    server.unref();
+  }
 });
 
 /** The changes as the finished page holds them, and its usage without one. */

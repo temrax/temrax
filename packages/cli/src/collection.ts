@@ -116,6 +116,8 @@ export function startCollection(host: Host, delivered: Delivered): void {
 const REMOTE_MAIN = /^refs\/remotes\/origin\/([A-Za-z0-9._/-]{1,255})$/u;
 /** Together with the questions to GitHub (`observe-github.ts`) the network gets less than a minute. */
 const FETCH_TIMEOUT_MS = 35_000;
+/** Bounded wait for the OS kill helper and child exit once a fetch times out. */
+const STOP_GRACE_MS = 5_000;
 // A hooks folder that never exists: its parent is this module's own file.
 const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
 // Nobody is there to answer a question. The user's own configuration can name programs, and none of it
@@ -177,11 +179,14 @@ const signIn = (gh: string | undefined) => [
 ];
 
 /** Ends Git with every program it started: its helper for the network would outlive it. */
-function stop(pid: number, done: () => void) {
+function stop(pid: number, done: (error: Error | null) => void) {
   if (process.platform === 'win32') {
     const args = ['/PID', String(pid), '/T', '/F'];
-    const options = { windowsHide: true, timeout: 5000, env: { SystemRoot: WINDOWS } };
-    execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, () => done());
+    const options = { windowsHide: true, timeout: STOP_GRACE_MS, env: { SystemRoot: WINDOWS } };
+    const killer = execFile(join(WINDOWS, 'System32', 'taskkill.exe'), args, options, (error) =>
+      done(error),
+    );
+    killer.unref();
     return;
   }
   try {
@@ -189,12 +194,13 @@ function stop(pid: number, done: () => void) {
   } catch {
     // It ended in this very moment.
   }
-  done();
+  done(null);
 }
 
 interface Programs {
   readonly git: string;
   readonly gh: string | undefined;
+  readonly timeoutMs?: number;
 }
 
 /**
@@ -227,7 +233,7 @@ export async function fetchMain(
 export function fetchBranch(
   repository: string,
   main: string,
-  { git, gh }: Programs,
+  { git, gh, timeoutMs = FETCH_TIMEOUT_MS }: Programs,
   github: string | null,
 ): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
@@ -256,17 +262,55 @@ export function fetchBranch(
           detached: process.platform !== 'win32',
         },
       );
-      const timer = setTimeout(() => {
-        // Whatever becomes of it, the collection does not wait for it any longer.
-        child.unref();
-        stop(child.pid!, done);
-      }, FETCH_TIMEOUT_MS);
-      const end = () => {
+      let settled = false;
+      let stopping = false;
+      let childGone = false;
+      let stopDone = false;
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
+        if (grace !== undefined) clearTimeout(grace);
         done();
       };
-      child.on('error', end);
-      child.on('exit', end);
+      const finishAfterStop = () => {
+        if (stopDone && childGone) finish();
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        stopping = true;
+        // Whatever becomes of it, the collection does not wait for it any longer.
+        child.unref();
+        if (child.pid === undefined || childGone) {
+          finish();
+          return;
+        }
+        // Keep the bounded grace timer referenced until `finish()` clears it so a top-level await
+        // (as in `main.ts`) does not exit with code 13 while waiting for `stop()` and child exit.
+        grace = setTimeout(finish, STOP_GRACE_MS);
+        stop(child.pid, (error) => {
+          if (error !== null && !childGone) {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // The process ended while taskkill was failing.
+            }
+          }
+          stopDone = true;
+          finishAfterStop();
+        });
+      }, timeoutMs);
+      const onChildEnd = () => {
+        childGone = true;
+        if (!stopping) {
+          finish();
+          return;
+        }
+        finishAfterStop();
+      };
+      child.on('error', onChildEnd);
+      child.on('exit', onChildEnd);
     } catch {
       done();
     }
