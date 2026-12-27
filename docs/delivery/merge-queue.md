@@ -71,8 +71,8 @@ The unfiltered suite also checks the tracked files and requires Git.
 ## Windows parts
 
 The [partitioner](../../scripts/ci/test-parts.ts) distributes files by measured time.
-A Windows matrix uses at most 24 parts. A Linux matrix uses at most eight parts per
-Node line. Each runner of a full suite checks that the parts cover the files of its
+A Windows matrix uses at most 36 parts with a 15-minute limit per part.
+A Linux matrix uses at most eight parts per Node line. Each runner of a full suite checks that the parts cover the files of its
 checkout exactly once. On a pull request it checks that every selected file exists and
 none runs twice. The timing reporter writes one `TEMRAX_FILE_TIME` record per completed
 file to the job log. Use those measurements to update the weights.
