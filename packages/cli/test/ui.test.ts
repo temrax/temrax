@@ -13,8 +13,14 @@ import {
   type UsageMeasurement,
 } from '@temrax/observer';
 import { resolveConfig, reviewSettings, workSettings } from '@temrax/core/config';
+import { reasonCodes } from '@temrax/gate';
 import { checkCatalog } from '@temrax/pricing';
-import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  readJournalEntry,
+  type JournalEntry,
+  readObserverEvent,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
 import {
   event,
   journal,
@@ -31,6 +37,8 @@ import {
 } from '../src/ui/cost-model.ts';
 import type { ConfigHistory } from '../src/ui/config-history.ts';
 import { renderPage, type PageData } from '../src/ui/page.ts';
+import schemaV1 from '../../schema/verify-result-v1.schema.json' with { type: 'json' };
+import schemaV2 from '../../schema/verify-result-v2.schema.json' with { type: 'json' };
 import { dataOf } from './support/page.ts';
 
 const PAGE = new URL('../src/ui/page/', import.meta.url);
@@ -48,6 +56,8 @@ interface PageFigures {
   money(total: Total): string | null;
   select(model: CostModel, filters: object, now: number): object;
   openRoles(outcome: Outcome): readonly string[];
+  mergedByHand(outcome: Outcome): boolean;
+  fetchHeads(outcome: Outcome, outcomes: readonly Outcome[]): string;
   timingOf(outcome: Outcome): { readonly state: string };
   linesOf(
     outcome: Outcome,
@@ -64,7 +74,7 @@ interface PageFigures {
     readonly measured: { readonly count: number; readonly verified: number; readonly allIn: Total };
   };
   setupsOf(outcomes: readonly Outcome[]): readonly {
-    readonly implementer: Setup | 'several' | null;
+    readonly implementer: Outcome['implementer'];
     readonly landed: number;
     readonly verified: number;
     readonly total: Total;
@@ -85,7 +95,7 @@ interface PageFigures {
   }[];
 }
 const page: PageFigures = runInNewContext(
-  `${read('figures.js')};({ totalOf, money, select, openRoles, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
+  `${read('figures.js')};({ totalOf, money, select, openRoles, mergedByHand, fetchHeads, timingOf, linesOf, figuresOf, setupsOf, summaryOf, around, rolesOf })`,
 );
 
 const FACTS = {
@@ -229,8 +239,9 @@ function view(more: readonly ObserverEvent[] = []) {
     models: [{ ...profile, model: 'invented-reviewer' }],
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
-  const stored = { decisions: [], runs: null };
-  return { report, analysis, measurements, lines, deliveries, ...stored, config, unfetched: 0 };
+  const stored = { decisions: [], refused: [], runs: null };
+  const none = { unfetched: 0, headless: new Set<number>(), unnamed: [] };
+  return { report, analysis, measurements, lines, deliveries, ...stored, config, ...none };
 }
 
 /** Each kind of record was read and names no run. */
@@ -281,6 +292,145 @@ test('the page adds up to the figures of the report for the same journal', () =>
       ['TOY.3', 'not_verified', null, ['model_not_in_catalog']],
       ['TOY.4', 'open', '6.00', []],
     ],
+  );
+});
+
+test('the page asks for the heads of changes that somebody merged by hand, the latest first', () => {
+  const [, second, third] = costModel({ ...view(), headless: new Set([12]) }).outcomes as [
+    ...[Outcome, Outcome, Outcome],
+  ];
+  assert.deepEqual([second.headless, third.headless], [true, false]);
+  const byHand = (pullRequest: number, day = pullRequest): Outcome => ({
+    ...{ ...third, pullRequest, headless: true, implementer: null },
+    landedAt: new Date(Date.UTC(2026, 0, day)).toISOString(),
+    evidence: { ...third.evidence, gate: [] },
+  });
+  const change = byHand(1);
+  assert.ok(page.mergedByHand(change));
+  // Its head or its author is known, or the gate decided it and named the head itself.
+  assert.ok(!page.mergedByHand({ ...change, headless: false }));
+  assert.ok(!page.mergedByHand({ ...change, implementer: 'several' }));
+  const gate = [{ decision: 'merge', reasons: [], digest: null, at: null }];
+  assert.ok(!page.mergedByHand({ ...change, evidence: { ...change.evidence, gate } }));
+
+  const others = Array.from({ length: 30 }, (_, index) => byHand(index + 2));
+  const numbers = [...Array.from({ length: 19 }, (_, index) => 31 - index), 1];
+  const heads = numbers.map((number) => `"refs/pull/${number}/head*:refs/pull/${number}/head*"`);
+  assert.equal(
+    page.fetchHeads(change, [change, third, ...others]),
+    `git fetch origin ${heads.join(' ')}`,
+  );
+});
+
+test('the page says that a change may be missing only when main got a commit without a name since', () => {
+  const whole = view();
+  const days = costModel(whole).unbound.flatMap(({ day }) => day ?? []);
+  assert.ok(days.length > 0);
+  const day = Date.parse(days.toSorted()[0]!);
+  const at = (hours: number) => new Date(day + hours * 3_600_000).toISOString();
+  const shows = (...unnamed: string[]) => costModel({ ...whole, unnamed }).unnamed;
+  assert.deepEqual([shows(), shows(at(-1)), shows(at(-1), at(24))], [false, false, true]);
+  // Without such usage nothing is missing that somebody could look for.
+  const bound = new Map(
+    [...whole.measurements].filter(([, { delivery }]) => delivery !== undefined),
+  );
+  const nothing = costModel({ ...whole, measurements: bound, unnamed: [at(24)] });
+  assert.deepEqual([nothing.unbound.length, nothing.unnamed], [0, false]);
+});
+
+test('a project with 200,000 answers from before Temrax gets its page', () => {
+  const whole = view();
+  const [name] = [...whole.measurements].find(([, { delivery }]) => delivery === undefined)!;
+  const line = whole.lines.find((text) => readJournalEntry(text).event.eventId === name)!;
+  const entry = readJournalEntry(line);
+  const names = Array.from({ length: 200_000 }, (_, index) => sha256(`answer ${index}`));
+  const model = costModel({
+    ...whole,
+    lines: names,
+    readEntry: (eventId) => ({ ...entry, event: { ...entry.event, eventId } }) as JournalEntry,
+    measurements: new Map(names.map((id) => [id, whole.measurements.get(name)!])),
+    unnamed: ['2026-01-03T00:00:00Z'],
+  });
+  const [day, ...others] = model.unbound;
+  assert.deepEqual([day!.cost.valued, others.length, model.unnamed], [200_000, 0, true]);
+});
+
+/** What the page's own pieces draw, as text. */
+function drawn(script: string, data: object): string {
+  const node = () => {
+    const self = {
+      textContent: '',
+      setAttribute() {},
+      addEventListener() {},
+      append(...children: (string | { textContent: string })[]) {
+        for (const child of children)
+          self.textContent += typeof child === 'string' ? child : child.textContent;
+      },
+    };
+    return self;
+  };
+  const document = {
+    getElementById: () => ({ textContent: JSON.stringify(data) }),
+    createElement: node,
+  };
+  const pieces = runInNewContext(`${read('parts.js')};[${script}].flat(Infinity)`, { document });
+  return [...pieces].flatMap((piece) => piece?.textContent ?? []).join('\n');
+}
+
+test('the page says since when it reads, and that another collection is still running', () => {
+  const setup = { setUpAt: '2026-06-10T10:00:00.000Z', since: '2026-06-09T10:00:00.000Z' };
+  const standing = (journal: object, cost: object | null = { setup: null }) =>
+    drawn('standing()', { ...FACTS, journal: { ...FACTS.journal, ...journal }, cost });
+  assert.match(
+    standing({}, { setup }),
+    /\nTemrax was set up on 2026-06-10\. Sessions last used before 2026-06-09 are not read\.$/u,
+  );
+  assert.doesNotMatch(standing({}), /set up/u);
+  assert.doesNotMatch(standing({}, null), /set up/u);
+  const busy = { state: 'stored', code: 'busy' };
+  assert.match(
+    standing(busy),
+    /still running.*Nothing was stored before, so costs are missing here\./su,
+  );
+  const last = { ...busy, lastCollection: '2026-06-11T10:00:00.000Z' };
+  assert.match(standing(last), /still running.*from 2026-06-11 10:00 UTC\. Run temrax ui again/su);
+  assert.match(standing({ ...last, code: 'failed' }), /Not refreshed.*stopped with failed/su);
+});
+
+test('the page names what lists the merged pull requests, and only where a change can be missing', () => {
+  const words = (unnamed: boolean, github: string | null) =>
+    runInNewContext(`${read('figures.js')};${read('outcomes.js')};missingChange()`, {
+      ...{ DATA: { cost: { unnamed }, project: { github } } },
+      code: (text: string) => text,
+    }) as readonly string[] | null;
+  const shown = words(true, 'toy-org/toy-repo')?.join('');
+  assert.match(shown ?? '', /merged on GitHub is missing here .* gh pr list --state merged/u);
+  assert.deepEqual([words(false, 'toy-org/toy-repo'), words(true, null)], [null, null]);
+});
+
+test('the page has plain words for every reason to refuse a delivery', () => {
+  const words = runInNewContext(`${read('figures.js')};${read('outcomes.js')};REFUSALS`, {
+    DATA: { cost: null },
+  }) as Readonly<Record<string, string>>;
+  const [first, second] = [schemaV1, schemaV2].map((schema) => JSON.stringify(schema));
+  const codes = Object.keys(words);
+  // The codes of a test run are those of its two formats, and the rest are those of the gate.
+  const ofTests = codes.filter((name) => `${first}${second}`.includes(`"${name}"`));
+  assert.deepEqual(
+    codes.filter((name) => !ofTests.includes(name)).toSorted(),
+    [...reasonCodes].toSorted(),
+  );
+  assert.equal(ofTests.length, 14);
+  for (const [name, text] of Object.entries(words))
+    assert.ok(/^[A-Z][^_]+\.$/u.test(text), `${name}: ${text}`);
+
+  const why = runInNewContext(`${read('figures.js')};${read('outcomes.js')};whyRefused`, {
+    DATA: { cost: null },
+  }) as (item: object) => readonly string[];
+  const reasons = ['red_evidence', 'a_reason_of_a_newer_gate'];
+  assert.deepEqual(
+    [...why({ state: 'refused', reasons })],
+    ['A test failed.', 'a_reason_of_a_newer_gate'],
   );
 });
 
@@ -362,6 +512,30 @@ test('an outcome belongs to the setup with more than half of its implementer cos
   assert.deepEqual(first.evidence.reviews[0]?.reviewer, reviewer);
   assert.equal(second.evidence.reviews[0]?.reviewer, null);
   assert.deepEqual(model.current, [{ role: 'review', name: 'review', ...reviewer }]);
+  // The reviewer of one author's work is set as well.
+  const own = { model: 'invented-second', effort: 'low' };
+  const other = { model: 'invented-third', effort: 'high' };
+  const { config } = rest;
+  const profile = { ...config.models.find(({ model: name }) => name === reviewer.model)!, ...own };
+  const more = {
+    ...{ ...config, schemaVersion: 10 },
+    models: [
+      ...config.models,
+      { ...profile, id: 'second' },
+      { ...profile, ...other, id: 'third', family: 'other' },
+    ],
+    review: {
+      ...reviewSettings(config),
+      writtenBy: [
+        { role: 'review', family: 'toy', profiles: ['second', config.models[0]!.id] },
+        { role: 'review', family: 'other', profiles: ['third', 'second'] },
+      ],
+    },
+    work: workSettings(config),
+  } as unknown as typeof config;
+  assert.deepEqual(costModel({ report, ...rest, config: more }).current, [
+    ...[reviewer, own, other].map((setup) => ({ role: 'review', name: 'review', ...setup })),
+  ]);
   // Two verified outcomes are too few for a figure, three are enough.
   const sizeFor = (...items: Outcome[]) => page.setupsOf(items)[0]!.size;
   assert.equal(sizeFor(second, second), null);
@@ -719,6 +893,26 @@ test('the decision that let a change land stands last, whatever order the record
     ['block', 'merge'],
   );
   assert.deepEqual(landed.demanded, []);
+  // The store of this computer also holds what the gate said about an earlier commit. A decision on
+  // another pull request, or one that the journal has already, adds nothing.
+  const stored = (digest: string, pullRequest: number, decidedAt: string | null) => ({
+    ...{ digest, pullRequest, decidedAt, head: 'c'.repeat(40), merge: null },
+    said: { decision: 'block', reasons: ['record_stale'] },
+  });
+  const decisions = [
+    stored('d'.repeat(64), 11, '2026-01-09T10:00:00Z'),
+    stored('e'.repeat(64), 12, '2026-01-09T10:00:00Z'),
+    stored(sha256('toy-block'), 11, '2026-01-09T11:00:00Z'),
+  ];
+  const all = costModel({ ...rest, lines: [...lines, ...records], decisions }).outcomes[0]!;
+  assert.deepEqual(
+    all.evidence.gate.map(({ digest, reasons }) => [digest, reasons]),
+    [
+      ['d'.repeat(64), ['record_stale']],
+      [sha256('toy-block'), ['assignment_missing']],
+      [sha256('toy-merge'), []],
+    ],
+  );
   // Where no decision let it through, the page names the review that the gate asked for.
   const context = { delivery: 'TOY.3' };
   const asked = [blocked, reason].map((item) =>
@@ -791,6 +985,51 @@ test('an outcome without a usage of its implementer before the landing is partly
   const reviewed = outcomeWith(new Map(before));
   assert.deepEqual([reviewed.implementer, reviewed.complete], [null, false]);
   assert.ok(reviewed.cost.valued > 0);
+});
+
+test('a plan needed no implementer, unless work was left out of the change', () => {
+  const seen = (plans: readonly string[], ...more: ObserverEvent[]) => {
+    const { measurements, analysis, ...rest } = view(more);
+    const planned = [...measurements].map(
+      ([id, item]) =>
+        [
+          id,
+          item.delivery === 'TOY.1' && item.part === 'worker'
+            ? { ...item, part: 'architect' as const, role: 'architect' }
+            : item,
+        ] as const,
+    );
+    const complete = analysis.deliveries.map((item) => ({
+      ...item,
+      coverage: { ...item.coverage, complete: more.length === 0 },
+    }));
+    const outcome = costModel(
+      {
+        ...rest,
+        analysis: { ...analysis, deliveries: complete },
+        measurements: new Map(planned),
+      },
+      new Map(),
+      new Set(plans),
+    ).outcomes[0]!;
+    const matrix = [{ role: 'implementer', name: null }] as const;
+    const line = page.linesOf(outcome, matrix).find(({ role }) => role === 'implementer')!;
+    const [row] = page.setupsOf([outcome]);
+    return [
+      ...[outcome.complete, line.gap, line.why, page.openRoles(outcome).includes('implementer')],
+      row!.implementer,
+    ];
+  };
+  const unrecorded = [false, 'unrecorded', 'implementer', true, null];
+  assert.deepEqual(seen(['TOY.1']), [true, 'unused', null, false, 'unused']);
+  // The same session and the same landing, but the change holds more than its plan.
+  assert.deepEqual(seen(['TOY.2']), unrecorded);
+  const leftOut = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: { delivery: 'TOY.1' } },
+  );
+  assert.deepEqual(seen(['TOY.1'], leftOut), unrecorded);
 });
 
 test('speed and reviews count only what is known, and a change has the same time on both sides', () => {
@@ -880,4 +1119,107 @@ test('the page carries the brand files unchanged', () => {
       ),
       name,
     );
+});
+
+test('V1.119: drawArea distinguishes default-branch vs --config-dir config_refused and stays quiet when healthy', () => {
+  interface FakeNode {
+    readonly tag: string;
+    readonly children: (FakeNode | string)[];
+    append(...items: (FakeNode | string)[]): void;
+    setAttribute(name: string, value: string): void;
+    addEventListener(name: string, handler: unknown): void;
+    textContent: string;
+  }
+  const makeNode = (tag: string): FakeNode => {
+    const children: (FakeNode | string)[] = [];
+    return {
+      tag,
+      children,
+      append(...items) {
+        children.push(...items);
+      },
+      setAttribute() {},
+      addEventListener() {},
+      get textContent() {
+        return children
+          .map((child) => (typeof child === 'string' ? child : child.textContent))
+          .join('');
+      },
+      set textContent(value: string) {
+        children.length = 0;
+        children.push(value);
+      },
+    };
+  };
+  const renderAreaText = (data: PageData): string => {
+    const html = renderPage(data);
+    const json = dataOf(html);
+    const fakeDocument = {
+      getElementById: (id: string) =>
+        id === 'data' ? { textContent: JSON.stringify(json) } : makeNode('div'),
+      createElement: (tag: string) => makeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+    };
+    const nodes: FakeNode[] = runInNewContext(
+      `${read('parts.js')}\n${read('figures.js')}\n${read('outcomes.js')}\ndrawArea({ id: 'cost', title: 'Cost', lead: '', columns: [] }, [], '')`,
+      { document: fakeDocument, Intl, Date, Math, Object, Array, Set, Map, JSON, String, Number },
+    );
+    return nodes.map((node) => node.textContent).join('\n');
+  };
+
+  // Default-branch malformed config blames default branch and instructs fix + commit + rerun.
+  const defaultBranchText = renderAreaText({
+    ...FACTS,
+    journal: {
+      state: 'unreadable',
+      code: 'config_refused',
+      message:
+        'Could not read temrax.config.json on the default branch (invalid_document, project). Check the file syntax and settings, or pass --config-dir with a valid configuration folder.',
+      lastCollection: null,
+    },
+  });
+  assert.match(
+    defaultBranchText,
+    /Temrax could not read temrax\.config\.json on the default branch/u,
+  );
+  assert.match(
+    defaultBranchText,
+    /Fix temrax\.config\.json on the default branch, commit it, and run temrax ui again\./u,
+  );
+
+  // Explicit --config-dir malformed config blames --config-dir and NEVER blames default branch or asks to commit it.
+  const configDirText = renderAreaText({
+    ...FACTS,
+    journal: {
+      state: 'unreadable',
+      code: 'config_refused',
+      message:
+        'Could not read temrax.config.json from --config-dir (invalid_document, project). Check the file syntax and settings, or omit --config-dir to use the default branch.',
+      lastCollection: null,
+    },
+  });
+  assert.match(configDirText, /Temrax could not read temrax\.config\.json from --config-dir/u);
+  assert.match(configDirText, /Run temrax ui again after fixing the configuration folder\./u);
+  assert.doesNotMatch(configDirText, /on the default branch|commit it/u);
+
+  // Explicit --config-dir missing file (not_set_up) blames --config-dir, NOT main branch / temrax init.
+  const missingConfigDirText = renderAreaText({
+    ...FACTS,
+    journal: {
+      state: 'not_set_up',
+      code: 'config_refused',
+      message:
+        'Could not find temrax.config.json in --config-dir (source_unavailable, project). Check the folder path, or omit --config-dir to use the default branch.',
+      lastCollection: null,
+    },
+  });
+  assert.match(missingConfigDirText, /Could not find temrax\.config\.json in --config-dir/u);
+  assert.doesNotMatch(
+    missingConfigDirText,
+    /Your main branch holds no Temrax configuration yet|temrax init/u,
+  );
+
+  // Healthy collected journal renders neither unreadable config banner.
+  const healthyText = renderAreaText(FACTS);
+  assert.doesNotMatch(healthyText, /No figures|could not read temrax\.config\.json/u);
 });

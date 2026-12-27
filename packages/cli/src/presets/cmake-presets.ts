@@ -30,6 +30,8 @@ export interface TestPresets {
   readonly misnamed: readonly string[];
   /** The visible configure presets that have no test preset. */
   readonly untested: readonly string[];
+  /** Whether each of the `untested` ones names a toolchain file, which a plain build would miss. */
+  readonly needToolchain: boolean;
 }
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -87,8 +89,10 @@ function presetsOf(files: readonly Fields[], kind: string): ReadonlyMap<string, 
       string,
       unknown
     >;
-    const executions = [...inherited, preset].map((entry) => entry['execution']).filter(isFields);
-    if (executions.length > 0) merged['execution'] = Object.assign({}, ...executions);
+    for (const key of ['execution', 'cacheVariables']) {
+      const groups = [...inherited, preset].map((entry) => entry[key]).filter(isFields);
+      if (groups.length > 0) merged[key] = Object.assign({}, ...groups);
+    }
     return merged;
   };
   return new Map([...written.keys()].map((name) => [name, complete(name, [])]));
@@ -96,6 +100,10 @@ function presetsOf(files: readonly Fields[], kind: string): ReadonlyMap<string, 
 
 const visible = (presets: ReadonlyMap<string, Fields>) =>
   [...presets].filter(([, preset]) => preset['hidden'] !== true);
+
+const hasToolchain = (preset: Fields) =>
+  textOf(preset['toolchainFile']) !== null ||
+  Boolean(fieldsOf(preset['cacheVariables'])['CMAKE_TOOLCHAIN_FILE']);
 
 function filterOf(preset: Fields): readonly string[] {
   const filter = fieldsOf(preset['filter']);
@@ -137,7 +145,7 @@ export function readPresets(
   read: (path: string) => string | null,
   commonGenerator: string,
 ): TestPresets | string {
-  if (read(FILE) === null) return { usable: [], misnamed: [], untested: [] };
+  if (read(FILE) === null) return { usable: [], misnamed: [], untested: [], needToolchain: false };
   const files = readFiles(read);
   if (typeof files === 'string') return files;
   const configurePresets = presetsOf(files, 'configurePresets');
@@ -145,6 +153,7 @@ export function readPresets(
   const tests = visible(presetsOf(files, 'testPresets'));
   const usable = tests.filter(([name, preset]) => preset['configurePreset'] === name);
   const tested = new Set(tests.map(([, preset]) => preset['configurePreset']));
+  const untested = visible(configurePresets).filter(([name]) => !tested.has(name));
   return {
     usable: usable.map(([name, preset]) => {
       const configured = textOf(configurePresets.get(name)?.['generator']);
@@ -163,8 +172,7 @@ export function readPresets(
     misnamed: tests
       .filter(([name, preset]) => preset['configurePreset'] !== name)
       .map(([name]) => name),
-    untested: visible(configurePresets)
-      .filter(([name]) => !tested.has(name))
-      .map(([name]) => name),
+    untested: untested.map(([name]) => name),
+    needToolchain: untested.length > 0 && untested.every(([, preset]) => hasToolchain(preset)),
   };
 }

@@ -15,7 +15,9 @@ type Plumbing = (
   input?: Buffer,
 ) => Promise<string>;
 
-function objectName(bytes: Buffer, length: number) {
+/** Git's own blob digest (SHA-1 for 40-char OIDs, SHA-256 for 64-char OIDs), computed in-process. */
+export function gitBlobDigest(bytes: Buffer, length: number): string {
+  if (length !== 40 && length !== 64) throw new VerifyRefusal('git_failed');
   return createHash(length === 64 ? 'sha256' : 'sha1')
     .update('blob ' + bytes.length + '\0')
     .update(bytes)
@@ -42,11 +44,12 @@ async function prepare(root: string, objects: string, commit: string) {
   await mkdir(join(dir, 'refs'));
   await mkdir(join(dir, 'info'));
   await writeFile(join(dir, 'HEAD'), 'ref: refs/heads/none\n');
+  const longPaths = process.platform === 'win32' ? ' longpaths = true\n' : '';
   await writeFile(
     join(dir, 'config'),
     commit.length === 64
-      ? '[core]\n repositoryformatversion = 1\n[extensions]\n objectformat = sha256\n'
-      : '[core]\n repositoryformatversion = 0\n',
+      ? `[core]\n repositoryformatversion = 1\n${longPaths}[extensions]\n objectformat = sha256\n`
+      : `[core]\n repositoryformatversion = 0\n${longPaths}`,
   );
   await writeFile(join(dir, 'objects', 'info', 'alternates'), objects + '\n');
   await writeFile(join(dir, 'info', 'attributes'), '* !filter !ident !working-tree-encoding\n');
@@ -96,7 +99,7 @@ export async function checkoutDifference(
     for (const file of files) {
       const blob = blobs.get(file.object)!;
       // The object store is not trusted to return bytes matching the requested ID.
-      if (objectName(blob, file.object.length) !== file.object) return 'dirty_tree';
+      if (gitBlobDigest(blob, file.object.length) !== file.object) return 'dirty_tree';
       const object = checkedIn.get(file.path);
       if (!object) throw new VerifyRefusal('git_failed');
       if (object === file.object) continue;

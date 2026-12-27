@@ -14,7 +14,8 @@ the verdict binding takes its parts (`authors`, `assignment.role`, `familyMode`,
 
 - `config`: the effective configuration of the **base**, never of the candidate. The assignment
   reads `router.assignments` (the role list, which the per-run override may replace), `models`,
-  `review.familyPolicy` and `review.familyMode`; the last two come from the project layer only.
+  `review.familyPolicy`, `review.familyMode` and `review.writtenBy`; the last three come from the
+  project layer only.
 - `role`: the role to assign, from the caller.
 - `base` and `candidate`: object IDs. `diff`: the digest of the retained original diff.
 - `view`: the router's `ReviewView` of `base` and `candidate`. `scope` (optional): the view items
@@ -52,8 +53,32 @@ answer read the copy only. An input that is no object has no fields and so no ro
    family. The detail names the entry's family or model and the remedy, a profile of that family in
    `models`. So a misspelt family never passes as another family.
 7. `first_review_missing`: the role's policy is `other-model` and `firstReview` is `null`.
-8. Eligibility, per entry of the role list (below). If no entry is eligible: `no_eligible_profile`,
+8. Eligibility, per entry of [the list that counts](#the-list-of-a-role) (below). If no entry is eligible: `no_eligible_profile`,
    whose detail names every entry as `{ profile, cause }`.
+
+## The list of a role
+
+The general list of a role is its entry in `router.assignments`. From configuration version 10 on,
+`review.writtenBy` can give the role another list for the work of one author: an entry names the role,
+`profiles` in their order, and either a `family` or a `model`.
+
+- Only entries of kind `author` choose. Each leads to the entry of its model, else to the entry of its
+  family, else to the general list. Strings compare exactly.
+- When all of them lead to the same profiles in the same order, that list counts. When they lead to
+  different lists, the general list counts: no single author speaks for the others.
+- Co-authors and writers do not choose. Eligibility below sees every author as before, so an entry can
+  end in `no_eligible_profile` and never in a review that the family policy forbids.
+- An override of `router.assignments` replaces the general list and no entry.
+
+`resolveRole` gives this list, and nothing else reads the entries for a choice: not the check of a
+stored verdict, the gate or `temrax agents`. A verdict therefore stays valid when an entry changes that
+did not choose for its authors. When its own list loses the profile, its use is `profile_unlisted`.
+
+The reader refuses an entry that could never choose (`invalid_reference`): a role without a general list
+in the project's own file or without a family policy, a role of `work.roles`, a role that only plans
+tests (in `qa.required`, and neither in `review.required` nor `review.second.role`), and a family or a
+model of no profile. Neither or both of `family` and `model`, one author twice for a role and a profile
+twice in a list are `invalid_document`.
 
 ## Eligibility
 
@@ -99,12 +124,9 @@ fallback to a model the assignment would not have chosen blocks. The answer is t
 
 ## Not in V1
 
-A role bound to its authors' own family, such as a role meant for the reviews of one family's
-authors that lists a profile of that family. Configuration version 5 has no link from a role to the
-authors' family, and it stays frozen. The assignment needs no link: it checks every entry against
-the declared authors at call time, so such a role blocks with `family_shared`, or passes as an
-`other-model` second review. A link would only add a static report of such entries in `doctor` and a
-choice of role by the authors' family; both wait for a later configuration version. The `doctor`
+A static report in `doctor` of a list for one family that names a profile of that family. The
+assignment checks every entry against the declared authors at call time, so such a profile is skipped
+with `family_shared`, or passes as an `other-model` second review. `temrax agents` shows who remains. The `doctor`
 check of the role lists stays as the governance records note describes it.
 
 ## Evidence
@@ -117,7 +139,9 @@ another model of the same family passes, marked); the order in the mode `single-
 co-author from the reviewer's family; an override that lists only ineligible profiles; and a fallback
 to an ineligible profile. A counter-test with an oracle written by a separate author from this note
 only decides a matrix of author sets, policies, modes, first reviews and switch chains independently,
-including a misspelt family with an unknown model and a known model under the wrong family.
+including a misspelt family with an unknown model and a known model under the wrong family. A second
+counter-test, by another separate author, decides the list of a role over author sets, entries,
+policies and modes, for a new assignment and for a stored verdict.
 
 The router exports two read-only functions for this package, `isIntactView` and `viewItems`; its
 behaviour does not change.

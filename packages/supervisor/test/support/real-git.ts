@@ -1,7 +1,8 @@
 // The Git executable the tests start. On Windows, Git for Windows ships launchers (`cmd\git.exe`
-// and `bin\git.exe`) that start the real `mingw64\bin\git.exe` as a child, so each call costs two
-// process starts. A test that picks its own Git path uses the real executable when it exists. A test
-// whose statement is about the product's default Git path keeps that path and does not use this.
+// and `bin\git.exe`) that start the real executable as a child, so each call costs two process
+// starts. The real one is `ucrt64\bin\git.exe` since 2.56, `mingw64\bin\git.exe` before. A test that
+// picks its own Git path uses the real executable when it exists. A test whose statement is about the
+// product's default Git path keeps that path and does not use this.
 import { accessSync, constants, existsSync } from 'node:fs';
 import { delimiter, join, win32 } from 'node:path';
 
@@ -15,8 +16,11 @@ export function realGitBehind(launcher: string, platform: string = process.platf
   const name = win32.basename(folder).toLowerCase();
   if (win32.basename(launcher).toLowerCase() !== 'git.exe') return launcher;
   if (name !== 'cmd' && name !== 'bin') return launcher;
-  const real = win32.join(win32.dirname(folder), 'mingw64', 'bin', 'git.exe');
-  return existsSync(real) ? real : launcher;
+  return (
+    ['ucrt64', 'mingw64']
+      .map((tree) => win32.join(win32.dirname(folder), tree, 'bin', 'git.exe'))
+      .find((real) => existsSync(real)) ?? launcher
+  );
 }
 
 /** The first `git` on the search path as an absolute path, found without starting a process. */

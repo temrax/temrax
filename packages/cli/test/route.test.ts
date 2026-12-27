@@ -1,10 +1,12 @@
 // `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
 // an invented Claude CLI. No network, no listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parseResult } from '@temrax/schema';
 import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
@@ -337,13 +339,30 @@ test(
 );
 
 test(
-  'a key file holding a name the configuration does not know is refused without its value',
+  'a key file with the key of another project runs, and one with a name of another form is refused without its value',
   compiledToyOptions(),
   async (t) => {
+    const shared = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    // A person has connected all three vendors, and this project has a name for one of them.
+    for (const [vendor, value] of [
+      ['openai', `${KEY_VALUE}-openai`],
+      ['anthropic', KEY_VALUE],
+      ['google', `${KEY_VALUE}-google`],
+    ] as const) {
+      const askHidden = async () => value;
+      const terminal = () => ({ show: () => {}, ask: async () => null, askHidden });
+      const argv = ['keys', 'set', vendor, '--no-check', '--repository', shared.world.repository];
+      assert.equal(await run(argv, { ...shared.world.host, terminal }), EXIT.passed);
+    }
+    const passed = await run(routeArgs(shared.world, shared.stub.executable), shared.world.host);
+    assert.equal(passed, EXIT.passed);
+    const given = shared.stub.calls().map((call) => call.key);
+    assert.ok(given.includes(KEY_VALUE) && given.every((key) => !key || key === KEY_VALUE));
+
     const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
     writeFileSync(
       placesOf(world.home).keyFile,
-      `${KEY_NAME}=${KEY_VALUE}\nTEMRAX_EXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
+      `${KEY_NAME}=${KEY_VALUE}\nEXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
     );
     const exit = await run(routeArgs(world, stub.executable), world.host);
     assert.equal(exit, EXIT.jobBlocked);
@@ -381,8 +400,16 @@ test(
       for (const name of refused) assert.ok(!names.includes(name), name);
       // On Linux the child's environment is exactly what the supervisor was given; on Windows the
       // test's starter program adds the system's own variables, so only the refused names are checked.
+      // macOS itself adds one name to every process that uses its text functions.
+      const own = process.platform === 'darwin' ? ['__CF_USER_TEXT_ENCODING'] : [];
+      const temporary = ['TEMP', 'TMP', 'TMPDIR'];
       if (process.platform !== 'win32')
-        for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
+        for (const name of names)
+          assert.ok(['PATH', 'CODEX_HOME', ...temporary, ...own].includes(name), name);
+      assert.deepEqual(
+        temporary.filter((name) => !names.includes(name)),
+        [],
+      );
     }
   },
 );
@@ -448,20 +475,32 @@ test(
         },
       });
       const pidFile = join(world.root, 'during.pid');
+      const winKeeperRoot = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
+      const winPython = join(winKeeperRoot, 'runtime', 'python.exe');
+      const winKeeper = join(winKeeperRoot, 'keeper.py');
+      const useWinBirth = slow && process.platform === 'win32' && existsSync(winPython);
       // During each model call the client waits for a helper of its own that records its process
-      // id and sleeps far beyond the job's limit; the twin's helper returns at once.
+      // id (and Windows creation time so the post-check distinguishes PID reuse or a dead handle)
+      // and sleeps far beyond the job's limit; the twin's helper returns at once.
       const helper = world.file(
         'slow-helper.cjs',
         [
           "const fs = require('node:fs');",
-          'fs.writeFileSync(process.argv[2], String(process.pid));',
+          "const cp = require('node:child_process');",
+          "const birth = process.argv[3] ? cp.execFileSync(process.argv[3], ['-I', '-S', '-B', process.argv[4], 'birth', String(process.pid)], { encoding: 'utf8', windowsHide: true }).trim() : '';",
+          'const content = birth ? `${process.pid}\\n${birth}` : String(process.pid);',
+          "fs.writeFileSync(process.argv[2] + '.tmp', content);",
+          "fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);",
           `setTimeout(() => {}, ${slow ? 90_000 : 0});`,
         ].join('\n'),
       );
       const stub = claudeStub(join(world.root, 'claude'), {
         billing: 'subscription',
         answer: 'VERDICT: APPROVE',
-        during: { script: helper, args: [pidFile] },
+        during: {
+          script: helper,
+          args: useWinBirth ? [pidFile, winPython, winKeeper] : [pidFile],
+        },
       });
       const started = Date.now();
       const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
@@ -474,11 +513,28 @@ test(
         assert.equal(reviews.length, 0);
         // The probe's run was started, and its whole tree ended with the job's limit.
         assert.ok(existsSync(pidFile));
-        const pid = Number(readFileSync(pidFile, 'utf8'));
-        assert.throws(
-          () => process.kill(pid, 0),
-          (error: NodeJS.ErrnoException) => error.code === 'ESRCH',
-        );
+        const [rawPid, birth] = readFileSync(pidFile, 'utf8').trim().split('\n');
+        const pid = Number(rawPid);
+        let gone = false;
+        try {
+          process.kill(pid, 0);
+        } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+          gone = true;
+        }
+        // On Windows, OpenProcess/uv_kill(pid, 0) still succeeds after termination if the PID was
+        // recycled or an OS handle still references the exited EPROCESS. Verify the exact identity
+        // (PID + creation time + signaled exit) with the keeper instead of sleeping blindly.
+        if (!gone && useWinBirth && birth) {
+          const identity = spawnSync(
+            winPython,
+            ['-I', '-S', '-B', winKeeper, 'identity', String(pid), birth],
+            { windowsHide: true, timeout: 5000 },
+          );
+          assert.equal(identity.status, 3);
+          gone = true;
+        }
+        assert.equal(gone, true, `helper process ${pid} still alive`);
         assert.ok(Date.now() - started < 80_000);
       } else {
         assert.equal(exit, EXIT.passed);

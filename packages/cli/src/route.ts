@@ -4,7 +4,13 @@ import { factsBlock, reviewFacts } from './review-input.ts';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { ConfigSource, ReadConfinement } from '@temrax/core/config';
-import { readPersonalHost, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
+import {
+  readPersonalHost,
+  ROUTES,
+  routerLimits,
+  STATE_FORMAT,
+  writeResultFile,
+} from '@temrax/router';
 import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { JobRecordProbe } from '@temrax/schema/router-job-record';
@@ -19,6 +25,7 @@ import type { ExitCode } from './outcome.ts';
 import { checkOutputFiles, keeperFor, resultExit, writeJobRecordOf } from './route-output.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { readConfinement, requireReadRole, routeJobConfig } from './route-release.ts';
+import { clientsFor } from './clients.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 import { workControl } from './work-control.ts';
 import { workRoute } from './work-route.ts';
@@ -240,7 +247,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   if (operation >= 0 && argv[operation + 1] === 'work') return workRoute(argv, host);
   const options = parseOptions(argv, ROUTE_OPTIONS);
   const request = routeRequest(host, options);
-  const settings = clientSettings(host, options);
+  const settings = clientsFor(host, request.repository, clientSettings(host, options));
   const { config, project } = await routeConfig(request);
   const profiles = assignedProfiles(config, request.role);
   const places = placesOf(host.home);
@@ -269,11 +276,13 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   );
   // The installation can supply the job settings, but only the project defines its scope.
   const prompt =
-    request.operation === 'review' && project && 'view' in read
-      ? request.prompt +
-        '\n\n' +
-        factsBlock(reviewFacts(read.view, project, await verifyEnforcing()))
-      : request.prompt;
+    request.operation !== 'review'
+      ? `${request.prompt}\n\n${STATE_FORMAT}`
+      : project && 'view' in read
+        ? request.prompt +
+          '\n\n' +
+          factsBlock(reviewFacts(read.view, project, await verifyEnforcing()))
+        : request.prompt;
   const bound = bindJobRequest(head, read, {
     operation: request.operation,
     prompt,

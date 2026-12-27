@@ -6,7 +6,7 @@ import { readTeamEntry, readTeamReport, type TimingReport } from '@temrax/schema
 import { mergedPull, store as storeRounds } from './support/timing-pull.ts';
 import assert from 'node:assert/strict';
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { GhRunner } from '@temrax/ci-github-actions';
 import type { ObservationReport } from '@temrax/observer';
@@ -95,9 +95,7 @@ function project(t: TestContext, schemaVersion = 2) {
     const line = JSON.parse(world.lines.at(-1)!);
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(line.collect, 'collected');
-    const report: ObservationReport = JSON.parse(
-      readFileSync(join(store, line.reportJson), 'utf8'),
-    );
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
     const delivery = report.deliveries.find((item) => item.delivery === 'TOY.1')!;
     const gaps = report.gaps.filter((gap) => gap.adapter === adapter);
     return { line, report, delivery, gaps };
@@ -226,7 +224,7 @@ test('the CLI keeps version 2 JSON and Markdown available to previous readers', 
   assert.equal(Object.hasOwn(legacy.report, 'timing'), false);
   assert.deepEqual(legacy.delivery, earlier);
   assert.deepEqual(legacy.report.figures, current.report.figures);
-  const text = (path: string) => readFileSync(join(store, path), 'utf8');
+  const text = (path: string) => readFileSync(resolve(store, path), 'utf8');
   assert.match(text(current.line.report), /Ready to merge 1440 s/u);
   assert.doesNotMatch(text(legacy.line.report), /## `process`|Ready to merge/u);
   for (const item of [current.line.report, current.line.reportJson]) {
@@ -562,7 +560,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   const { report, line } = await observe(all);
   const full = report.timing;
   oracle(full, missing);
-  assert.match(readFileSync(join(store, line.report), 'utf8'), /queue drop .*120 s/u);
+  assert.match(readFileSync(line.report, 'utf8'), /queue drop .*120 s/u);
   assert.deepEqual((await observe([])).report.timing, full);
   for (const mutate of [
     (a: TimingReport, b: TimingReport) => Object.assign(b.totals.review, { seconds: 0 }),
@@ -601,7 +599,7 @@ test('two review rounds and a dropped entry survive replay and the team projecti
   );
   storeRounds(root, 'verdicts', rounds(folder, base, merged, true));
   const team = await observe([...all, '--config-dir', root]);
-  const companion = readTeamReport(readFileSync(join(store, team.line.teamReportJson), 'utf8'));
+  const companion = readTeamReport(readFileSync(team.line.teamReportJson, 'utf8'));
   assert.equal(companion.schemaVersion, 2);
   oracle(companion.timing, missing);
   const journal = git(
@@ -669,4 +667,58 @@ test('a session is no architect of an open pull request once its marks name anot
   const [marked, unattributed] = await costs();
   assert.deepEqual([marked, unattributed], [0, open! + 2]);
   assert.deepEqual(await costs(), [0, unattributed, 0]);
+});
+
+test('a review without a verdict on the landed head keeps its time, a contradicted one has none', async (t) => {
+  const { world, root, store, merged, answers, vcs, observe } = project(t);
+  const base = vcs.data.repository.pullRequest.mergeCommit.parents.nodes[0]!.oid;
+  answers.timeline.data.repository.pullRequest.headRefOid = merged;
+  vcs.data.repository.pullRequest.headRefOid = merged;
+  answers.ci.workflow_runs[0].head_sha = merged;
+  const folder = join(world.root, 'rounds');
+  const source = [...options, '--record-repository', repository, '--router-results', folder];
+  const [first] = rounds(folder, base, merged, false);
+  const journal = join(store, '.temrax', 'observation', 'operational', 'journal');
+  // The end of the work and the result of every timed review, read without the observer.
+  const timed = () =>
+    world
+      .listing(journal)
+      .flatMap((name) => readFileSync(join(journal, name), 'utf8').split('\n').filter(Boolean))
+      .map((line) => JSON.parse(line).event)
+      .filter(({ kind, payload }) => kind === 'time_span' && payload.phase === 'review')
+      .map(({ occurredAt, payload, context }) => [context.run, payload.edge, occurredAt])
+      .sort();
+  const one = JSON.parse(first!).job.result;
+  // The second review was blocked, so it has no verdict. It took its time all the same.
+  const { verdictLine, findings, ...result } = JSON.parse(
+    readFileSync(join(folder, '2', 'result.json'), 'utf8'),
+  );
+  Object.assign(result, { status: 'blocked', cause: 'probe_failed', attempts: [] });
+  const blocked = JSON.stringify(result);
+  const two = createHash('sha256').update(blocked).digest('hex');
+  writeFileSync(join(folder, '2', 'result.json'), blocked);
+  const job = JSON.parse(readFileSync(join(folder, '2', 'job-record.json'), 'utf8'));
+  Object.assign(job.record, { result: two, attempts: [] });
+  writeFileSync(join(folder, '2', 'job-record.json'), JSON.stringify(job));
+  // Two rounds that claim one result contradict each other.
+  const other = JSON.parse(first!);
+  other.binding.assignment.round = 3;
+  storeRounds(root, 'verdicts', [first!, JSON.stringify(other)]);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(timed(), [
+    [two, 'end', at(85)],
+    [two, 'start', at(60)],
+  ]);
+  // Without the contradiction the first review has its time as well, as one of an earlier commit.
+  storeRounds(root, 'verdicts', []);
+  await observe([...source, '--router-job-records', folder]);
+  assert.deepEqual(
+    timed(),
+    [
+      [one, 'end', at(43)],
+      [one, 'start', at(3)],
+      [two, 'end', at(85)],
+      [two, 'start', at(60)],
+    ].sort(),
+  );
 });

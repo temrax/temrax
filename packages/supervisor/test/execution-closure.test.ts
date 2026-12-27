@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executionWith, UnconfirmedEnd } from '../src/execution.ts';
 import { decodeWslResult } from '../src/wsl-result.ts';
 import { wslExecution } from '../src/wsl.ts';
 import type { State } from '../src/windows/index.ts';
+import { temporary } from './support/temporary.ts';
 
 test('a delayed start reservation is cancelled and awaited; occupied never cancels its owner', async () => {
-  const slot = mkdtempSync(join(tmpdir(), 'temrax-start-error-')),
+  const slot = mkdtempSync(join(temporary(), 'temrax-start-error-')),
     ticket = { slot, generation: 1, token: randomUUID() },
     abort = new AbortController();
   const terminal: State = {
@@ -128,7 +128,7 @@ test(
   { skip: process.platform !== 'linux' },
   async () => {
     const { mkdirSync, symlinkSync } = await import('node:fs');
-    const folder = mkdtempSync(join(tmpdir(), 'temrax-linked-slot-'));
+    const folder = mkdtempSync(join(temporary(), 'temrax-linked-slot-'));
     const slot = join(folder, 'slot'),
       alias = join(folder, 'alias');
     mkdirSync(slot);
@@ -168,7 +168,7 @@ test(
 );
 
 test('repeated cancellation I/O failure remains an unconfirmed end', async () => {
-  const slot = mkdtempSync(join(tmpdir(), 'temrax-cancel-error-'));
+  const slot = mkdtempSync(join(temporary(), 'temrax-cancel-error-'));
   const ticket = { slot, generation: 1, token: randomUUID() };
   let cancellations = 0;
   const execute = executionWith(
@@ -199,7 +199,7 @@ test('repeated cancellation I/O failure remains an unconfirmed end', async () =>
 
 for (const progress of [true, false]) {
   test(`pending output receipt ${progress ? 'preserves a progressing burst' : 'fails closed after progress stops'}`, async (t) => {
-    const slot = mkdtempSync(join(tmpdir(), 'temrax-pending-output-'));
+    const slot = mkdtempSync(join(temporary(), 'temrax-pending-output-'));
     const ticket = { slot, generation: 1, token: randomUUID() };
     const terminal: State = {
       state: 'confirmed-end',

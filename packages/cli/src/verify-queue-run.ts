@@ -48,17 +48,17 @@ import {
   suiteEnvironment,
   type MatrixInput,
 } from './queue-parts.ts';
+import { ownCheckout } from './checkout-owner.ts';
 import type { Host } from './host.ts';
 import { verificationReports } from './verify-reports.ts';
 import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
-import { placesOf } from './places.ts';
 import {
   countInventory,
   PlanStopped,
   planCandidate,
   readBase,
-  stepEnvironment,
-  verifyPlaces,
+  knownEnvironment,
+  type OwnedPlaces,
   type Profile,
   type PlannedChange,
 } from './verify-plan.ts';
@@ -66,6 +66,8 @@ import {
 /** What V asks of `verify run`: the approval stored, the obligations it covers. */
 export interface QueueRunRequest {
   readonly queueRepository: string;
+  /** The places of the queue run, which owns the checkout already. */
+  readonly places: OwnedPlaces;
   readonly repository: string;
   readonly git: string;
   readonly base: string;
@@ -182,18 +184,33 @@ function readPlan(folder: string) {
  * P's artifact folder of the same run, `out` the folder V uploads. Answers `ran` with the green
  * record's digest, or `failed`; either way the manifest is written, so G can bind what V did.
  */
-export async function verifyQueueRun(
+export function verifyQueueRun(
   host: Host,
-  input: {
-    readonly repository: string;
-    readonly git: string;
-    readonly planFolder: string;
-    readonly matrix?: MatrixInput;
-    readonly out: string;
-    /** V's own attempt of the run; P may have run in an earlier one. */
-    readonly attempt: number;
-    readonly tools: ReadonlyMap<string, ToolCommand>;
-  },
+  input: QueueRunInput,
+  runVerify: RunVerify,
+  runPart?: RunPart,
+): Promise<ExitCode> {
+  knownEnvironment(host);
+  return ownCheckout(host, input.repository, (places) =>
+    queueRunIn(places, host, input, runVerify, runPart),
+  );
+}
+
+interface QueueRunInput {
+  readonly repository: string;
+  readonly git: string;
+  readonly planFolder: string;
+  readonly matrix?: MatrixInput;
+  readonly out: string;
+  /** V's own attempt of the run; P may have run in an earlier one. */
+  readonly attempt: number;
+  readonly tools: ReadonlyMap<string, ToolCommand>;
+}
+
+async function queueRunIn(
+  places: OwnedPlaces,
+  host: Host,
+  input: QueueRunInput,
   runVerify: RunVerify,
   runPart?: RunPart,
 ): Promise<ExitCode> {
@@ -267,12 +284,7 @@ export async function verifyQueueRun(
     plan.schemaVersion === 2 && plan.parts.length > 1
       ? { ...plan.binding, basePlan: plan.executionPlan }
       : plan.binding;
-  let environment = stepEnvironment(host.platform, host.environment);
-  if (environment === null)
-    throw new CliRefusal(
-      'environment_ambiguous',
-      'a variable of the step environment is given twice',
-    );
+  let environment = knownEnvironment(host);
   if (plan.schemaVersion === 2) {
     environment = suiteEnvironment(host.home, environment, plan.parts);
     checkPartTools(part!, environment);
@@ -281,8 +293,7 @@ export async function verifyQueueRun(
   const profileDigest = environmentProfileDigest(environment, input.tools);
   if (plan.schemaVersion === 2 && profileDigest !== binding.profile)
     throw new CliRefusal('environment_mismatch', 'the step environment differs from the plan');
-  const places = verifyPlaces(placesOf(host.home).state);
-  for (const folder of [places.root, places.evidence, places.journal, places.results, places.jobs])
+  for (const folder of [places.evidence, places.journal, places.results])
     mkdirSync(folder, { recursive: true });
 
   // The manifest, written whatever happens below: G binds what V did, or that it did not.
@@ -346,7 +357,7 @@ export async function verifyQueueRun(
     using reports = verificationReports();
     let planned = await planCandidate({
       queueRepository: plan.repository,
-      reportRoot: reports.open(places.root),
+      reportRoot: reports.open(places.reports),
       host,
       candidate: target,
       base: plan.subject.base,
@@ -378,6 +389,7 @@ export async function verifyQueueRun(
     }
     const request: QueueRunRequest = {
       queueRepository: plan.repository,
+      places,
       repository: input.repository,
       git: input.git,
       base: plan.subject.base,

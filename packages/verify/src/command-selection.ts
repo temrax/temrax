@@ -52,9 +52,15 @@ export async function readCommandChange(
     const after = await files(head);
     const paths = new Set([...before.keys(), ...after.keys()]);
     changed = [...paths].filter((path) => before.get(path) !== after.get(path)).sort();
-    return { changed, commands: selectCommands(stack, null) };
+    return { changed, commands: selectCommands(stack, null), recovered: true };
   }
-  return { changed, commands: selectCommands(stack, changed) };
+  return { changed, commands: selectCommands(stack, changed), recovered: false };
+}
+
+export function requiresAllCommands(stack: StackConfig): boolean {
+  return (
+    stack.adapter === 'command' && !!stack.commands?.some((command) => command.paths !== undefined)
+  );
 }
 
 export function selectCommands(
@@ -115,20 +121,34 @@ export function commandStep(name: string): StepDraft {
   };
 }
 
-/** Build the expected identities and groups without taking even the changed paths from the plan. */
-export function commandPlanMatches(
-  plan: BasePlan,
+/** The full adapter variant binds tree recovery into the v1 plan digest. It can only add obligations. */
+export function expectedCommandPlan(
+  revision: string,
   base: BaseConfiguration,
   changed: readonly string[],
-): boolean {
-  const { run } = selectCommands(base.settings.stack, changed);
-  const expected = basePlan({
-    base: plan.base,
+  full: boolean,
+): BasePlan {
+  const { run } = selectCommands(base.settings.stack, full ? null : changed);
+  return basePlan({
+    base: revision,
     configuration: { digest: base.digest, unknownPolicy: base.settings.verify.unknown },
-    adapter: { name: 'command', version: 1 },
+    adapter: { name: full ? 'command-full' : 'command', version: 1 },
     changed,
     unknown: [],
     groups: run.map(({ name }) => ({ group: name, steps: [commandStep(name)] })),
   });
-  return canonicalJson(expected) === canonicalJson(plan);
+}
+
+/** Reconstruct the exact obligations from the protected base, including on a later successful diff. */
+export function commandPlanMatches(
+  plan: BasePlan,
+  base: BaseConfiguration,
+  changed: readonly string[],
+  recovered = false,
+): boolean {
+  const full = plan.adapter.name === 'command-full';
+  if (full && !base.settings.stack.commands?.some((c) => Array.isArray(c.paths))) return false;
+  if (!full && recovered && selectCommands(base.settings.stack, changed).skipped.length)
+    return false;
+  return canonicalJson(expectedCommandPlan(plan.base, base, changed, full)) === canonicalJson(plan);
 }

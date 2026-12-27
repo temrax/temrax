@@ -345,7 +345,7 @@ test('a key is read from exactly its TEMRAX_ variable; other forms are refused',
     assert.throws(() => source.read(name), RouterRefusal);
 });
 
-test('a key file holds configured names only, opens lazily and never names a value', (t) => {
+test('a key file holds key names only, opens lazily and never names a value', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'router-keys-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const first = join(root, 'shared', 'keys.env');
@@ -356,20 +356,139 @@ test('a key file holds configured names only, opens lazily and never names a val
   assert.equal(source.read(OPENAI_KEY_NAME), 'second-value');
   assert.equal(source.read('TEMRAX_EXAMPLE_UNLISTED'), undefined);
   mkdirSync(join(root, 'shared'));
-  writeFileSync(first, `${OPENAI_KEY_NAME}=first-value\nTEMRAX_EXAMPLE_EXTRA=extra-value\n`);
-  const strict = keyFileCredentials([first, second], [OPENAI_KEY_NAME]);
-  assert.throws(
-    () => strict.read(OPENAI_KEY_NAME),
-    (error: unknown) => {
-      assert.ok(error instanceof RouterRefusal && error.code === 'key_file_refused');
-      assert.ok(!error.message.includes('first-value') && !error.message.includes('extra-value'));
-      return true;
-    },
-  );
+  // The key of another project beside it is passed over.
+  const key = `${OPENAI_KEY_NAME}=first-value\n`;
+  writeFileSync(first, `${key}TEMRAX_EXAMPLE_EXTRA=extra-value\n`);
+  const shared = keyFileCredentials([first, second], [OPENAI_KEY_NAME]);
+  assert.equal(shared.read('TEMRAX_EXAMPLE_EXTRA'), undefined);
+  assert.equal(shared.read(OPENAI_KEY_NAME), 'first-value');
+  for (const name of ['EXTRA', 'OPENAI_API_KEY', 'temrax_example_extra', 'TEMRAX_', 'TEMRAX_1X']) {
+    writeFileSync(first, `${key}${name}=extra-value\n`);
+    assert.throws(
+      () => keyFileCredentials([first, second], [OPENAI_KEY_NAME]).read(OPENAI_KEY_NAME),
+      (error: unknown) => {
+        assert.ok(error instanceof RouterRefusal && error.code === 'key_file_refused', name);
+        assert.ok(!error.message.includes('first-value') && !error.message.includes('extra-value'));
+        return true;
+      },
+    );
+  }
   // A directory in place of a file is skipped, never opened.
   const dir = join(root, 'dir.env');
   mkdirSync(dir);
   assert.equal(keyFileCredentials([dir], [OPENAI_KEY_NAME]).read(OPENAI_KEY_NAME), undefined);
+});
+
+test('a job refuses a key name owned by or shared with another vendor before reading the key file', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'router-vendor-keys-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const keyFile = join(root, 'keys.env');
+  writeFileSync(
+    keyFile,
+    [
+      'TEMRAX_OPENAI_API_KEY=openai-secret-value',
+      'TEMRAX_GOOGLE_API_KEY=google-secret-value',
+      'TEMRAX_SHARED_KEY=shared-secret-value',
+    ].join('\n') + '\n',
+  );
+  const runWith = async (
+    names: { readonly provider: string; readonly name: string }[],
+    models: ReturnType<typeof profile>[],
+    selected: ReturnType<typeof profile>[],
+    allowedNames: readonly string[],
+  ) => {
+    const calls: AttemptRequest[] = [];
+    const adapters = [
+      stub({ id: 'google-api', provider: 'google', billing: 'api' }, ['completed'], calls),
+      stub({ id: 'openai-api', provider: 'openai', billing: 'api' }, ['completed'], calls),
+    ];
+    const result = await dispatch(
+      {
+        operation: 'review',
+        configuredRoute: 'api-first',
+        callerProvider: null,
+        profiles: selected,
+        bound: bound('review', 'p'),
+      },
+      {
+        registry: new ProviderRegistry(adapters),
+        credentials: keyFileCredentials([keyFile], allowedNames),
+        config: {
+          ...config,
+          credentials: { names },
+          models,
+        },
+        catalog,
+      },
+    );
+    return { result, calls };
+  };
+
+  const google = profile('g1', 'google', 'gemini-4-neon');
+  const openai = profile('o1', 'openai', 'gpt-6.1-sol');
+
+  // 1) google configured with OpenAI's usual key name via credentials.names.
+  await assert.rejects(
+    runWith(
+      [{ provider: 'google', name: 'TEMRAX_OPENAI_API_KEY' }],
+      [google],
+      [google],
+      ['TEMRAX_OPENAI_API_KEY'],
+    ),
+    (error: unknown) => {
+      assert.ok(error instanceof RouterRefusal && error.code === 'key_name_shared');
+      assert.ok(!error.message.includes('openai-secret-value'));
+      return true;
+    },
+  );
+
+  // 2) google profile overriding credentialName with OpenAI's usual key name.
+  const hijacked = { ...google, credentialName: 'TEMRAX_OPENAI_API_KEY' };
+  await assert.rejects(
+    runWith(
+      [{ provider: 'google', name: 'TEMRAX_GOOGLE_API_KEY' }],
+      [hijacked],
+      [hijacked],
+      ['TEMRAX_GOOGLE_API_KEY', 'TEMRAX_OPENAI_API_KEY'],
+    ),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'key_name_shared',
+  );
+
+  // 3) two vendors sharing the same custom key name in credentials.names.
+  await assert.rejects(
+    runWith(
+      [
+        { provider: 'openai', name: 'TEMRAX_SHARED_KEY' },
+        { provider: 'google', name: 'TEMRAX_SHARED_KEY' },
+      ],
+      [openai, google],
+      [google],
+      ['TEMRAX_SHARED_KEY'],
+    ),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'key_name_shared',
+  );
+
+  // 4) google profile using a custom key name owned by an openai model in the same config.
+  const openaiCustom = { ...openai, credentialName: 'TEMRAX_SHARED_KEY' };
+  const googleCustom = { ...google, credentialName: 'TEMRAX_SHARED_KEY' };
+  await assert.rejects(
+    runWith([], [openaiCustom, googleCustom], [googleCustom], ['TEMRAX_SHARED_KEY']),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'key_name_shared',
+  );
+
+  // Valid control: google reads its own key from the shared file while OpenAI's key sits beside it.
+  const googleSecond = profile('g2', 'google', 'gemini-4-carbon');
+  const { calls } = await runWith(
+    [
+      { provider: 'openai', name: 'TEMRAX_OPENAI_API_KEY' },
+      { provider: 'google', name: 'TEMRAX_GOOGLE_API_KEY' },
+    ],
+    [openai, google, googleSecond],
+    [google, googleSecond],
+    ['TEMRAX_OPENAI_API_KEY', 'TEMRAX_GOOGLE_API_KEY'],
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.credential?.reveal(), 'google-secret-value');
 });
 
 test('a missing key names the key, never a value, and an empty value counts as missing', async () => {

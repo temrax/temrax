@@ -1,10 +1,12 @@
 export {
   commandStep,
+  expectedCommandPlan,
   commandTool,
   commandMember,
   commandReportFolder,
   commandIndex,
   readCommandChange,
+  requiresAllCommands,
   selectCommands,
   type CommandSelection,
 } from './command-selection.ts';
@@ -40,6 +42,7 @@ export {
   type ApprovalVerdict,
 } from './approval.ts';
 export {
+  approvalStoreOrigin,
   readApproval,
   readStoredRecord,
   storeApproval,
@@ -100,18 +103,24 @@ export {
   changedPaths,
   versionChange,
   commonDirectory,
+  gitBlobDigest,
   githubCheckout,
+  gitlinkPaths,
   isAncestor,
   isWorkingTreeClean,
   mergeBase,
   refTips,
   resolveCommit,
+  runBounded,
+  symlinkSetting,
   trackedEntries,
   treeOf,
   treePaths,
+  untrackedAdditions,
   untrustedConfigurationKeys,
   gitEnvironment,
   gitSettings,
+  TREE_WALK_CONCURRENCY,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
@@ -204,6 +213,7 @@ export { runMeasuredEvaluation } from './evaluation.ts';
 export {
   environmentProfileDigest,
   executePlan,
+  hidingIgnoreFiles,
   type AdmittedPlan,
   type Attempt,
   type BlockReason,

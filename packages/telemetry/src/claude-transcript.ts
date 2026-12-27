@@ -283,6 +283,8 @@ type Reading =
       readonly advice: readonly Advice[];
       /** A subagent of the session wrote it. */
       readonly helper: boolean;
+      /** Whether the answer came at the speed that the price list knows. */
+      readonly atStandardPrice: boolean;
       readonly model: string;
       /** The client version of the line, an attribute only. */
       readonly version: string | null;
@@ -349,10 +351,12 @@ function readLine(line: JsonLine): Reading {
   const tokens = typeof read === 'string' ? read : read.tokens;
   const advice = typeof read === 'string' ? [] : read.advice;
   const cache = isPlainObject(usage) ? usage.cache_creation : null;
+  const speed = isPlainObject(usage) ? (usage.speed ?? 'standard') : 'standard';
   return {
     effort: usageEffort(textOf(document, 'effort')),
     advice,
     helper: document.isSidechain === true,
+    atStandardPrice: speed === 'standard',
     cacheWriteTiers:
       typeof tokens === 'string' ? null : tiersOf(line.json, cache, tokens.cacheWrite ?? -1),
     kind: 'message',
@@ -627,6 +631,15 @@ ${id}`;
       );
     const { model, cacheWriteTiers, advice, helper } = first!;
     answer(place, helper ? 'helper' : null, { model, tokens, cacheWriteTiers }, first!.effort);
+    // The price list knows the standard speed only, so the amount of any other one leaves a part out.
+    if (!first!.atStandardPrice)
+      out.push(
+        gapLine(written, `speed\n${id}`, {
+          dimension: 'cost',
+          reason: 'missing_cost',
+          records: 1,
+        }),
+      );
     // The client names no effort of the advisor. An older reader left one gap for such a message.
     for (const [index, usage] of advice.entries())
       answer(`${place}\nadvisor-${index}`, 'advisor', usage, null);

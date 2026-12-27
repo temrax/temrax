@@ -19,6 +19,7 @@ import {
   checkedOutCommit,
   commonGitFolder,
   githubOrigin,
+  otherOrigin,
   blobsAt,
   gitReadForms,
   gitSubcommands,
@@ -27,7 +28,7 @@ import {
   readProcessState,
 } from '../src/index.ts';
 import { runGit } from '../src/git-ref-destination.ts';
-import { commitsOffMain, reflog } from '../src/local-git.ts';
+import { changedFiles, commitsOffMain, reflog } from '../src/local-git.ts';
 import { git, world } from './support/world.ts';
 
 const source = join(import.meta.dirname, '..', 'src');
@@ -35,8 +36,11 @@ const allowed = new Set([
   'node:child_process',
   'node:crypto',
   'node:fs',
+  'node:os',
   'node:path',
+  '@temrax/core',
   '@temrax/core/observation',
+  '@temrax/core/project-files',
   '@temrax/pricing',
   '@temrax/schema/observer-event',
 ]);
@@ -76,9 +80,13 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'first-parent-log',
     'is-ancestor',
     'known-commits',
+    'main-log',
+    'merged-trees',
     'off-main-graph',
     'origin',
+    'origin-default',
     'process-history',
+    'pull-heads',
     'range-graph',
     'record-additions',
     'record-blob',
@@ -119,8 +127,12 @@ test('the delivery and process readers run only read-only Git forms, with checke
     assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
 });
 
-test('the journal passes Git a hooks folder whose parent is a regular file', async (t) => {
+test('the journal and observer reads give Git a hooks folder below a regular file', async (t) => {
   const root = world(t);
+  writeFileSync(join(root, 'one.txt'), 'one');
+  git(root, 'add', 'one.txt');
+  git(root, 'commit', '--quiet', '--no-gpg-sign', '-m', 'one');
+  const head = git(root, 'rev-parse', 'HEAD').trim();
   const children: ChildProcess[] = [];
   const starts = channel('child_process');
   const capture = (message: unknown) =>
@@ -131,9 +143,24 @@ test('the journal passes Git a hooks folder whose parent is a regular file', asy
   });
   assert.equal((await runGit(root, ['for-each-ref'])).code, 0);
   const prefix = 'core.hooksPath=';
-  const folder = children[0]?.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
-  assert.ok(folder && isAbsolute(folder));
-  assert.ok(statSync(dirname(folder)).isFile());
+  await commonGitFolder(root, testGit);
+  assert.deepEqual((await changedFiles(root, [head])).get(head), new Set(['one.txt']));
+  assert.equal(children.length, 3);
+  for (const child of children) {
+    const folder = child.spawnargs.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+    assert.ok(folder && isAbsolute(folder));
+    assert.ok(statSync(dirname(folder)).isFile());
+  }
+  for (const child of children.slice(1))
+    for (const setting of [
+      'core.fsmonitor=false',
+      'log.showSignature=false',
+      'protocol.allow=never',
+    ])
+      assert.ok(child.spawnargs.includes(setting), setting);
+  for (const flag of ['diff-tree', '--no-ext-diff', '--no-textconv'])
+    assert.ok(children[2]!.spawnargs.includes(flag), flag);
+  assert.equal(git(root, 'rev-parse', 'HEAD').trim(), head);
 });
 
 test('readers honor explicit Git paths and refuse names that depend on the checkout', async (t) => {
@@ -263,10 +290,42 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
     git(root, 'config', 'remote.origin.url', origin!);
     assert.equal(await githubOrigin(root), expected, origin!);
   }
+  // Another server is named by its host alone. Nothing of a sign-in in the address comes along.
+  const found = { host: 'git.example.invalid', path: name };
+  for (const [origin, expected] of [
+    [`https://git.example.invalid/${name}.git`, found],
+    [`https://${account}@Git.Example.invalid:8443/${name}`, found],
+    [`git@git.example.invalid:${name}.git`, found],
+    [`ssh://git@git.example.invalid/${name}/`, found],
+    [`https://github.com/${name}`, null],
+    [`git@github.com:${name}`, null],
+    [`ssh://git@ssh.github.com:443/${name}`, null],
+    // A name from the SSH settings, a folder and a text that is no host.
+    [`git@work:${name}`, null],
+    // It often has a dot, as for a second account.
+    [`git@github.com-work:${name}.git`, null],
+    [`git@github.com.work:${name}.git`, null],
+    [`git@github.work:${name}.git`, null],
+    [`ssh://git@github.com-work/${name}.git`, null],
+    [`git@git.example.invalid-work:${name}.git`, null],
+    // Such a name in a web address is a server.
+    [`https://github.work/${name}`, { ...found, host: 'github.work' }],
+    [`git@github.example.invalid:${name}`, { ...found, host: 'github.example.invalid' }],
+    ['C:/toy/repository', null],
+    ['/srv/git/toy.example/repository', null],
+    ['file://git.example.invalid/toy', null],
+    [`git@toy word.example:${name}`, null],
+  ] as const) {
+    git(root, 'config', 'remote.origin.url', origin);
+    assert.deepEqual(await otherOrigin(root), expected, origin);
+  }
   // With two addresses it is open which one names the project.
   git(root, 'config', 'remote.origin.url', `https://github.com/${name}`);
   git(root, 'config', '--add', 'remote.origin.url', 'https://github.com/toy-org/another');
   assert.equal(await githubOrigin(root), null);
+  git(root, 'config', '--replace-all', 'remote.origin.url', `https://one.example/${name}`);
+  git(root, 'config', '--add', 'remote.origin.url', `https://two.example/${name}`);
+  assert.equal(await otherOrigin(root), null);
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {

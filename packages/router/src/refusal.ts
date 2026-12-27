@@ -23,6 +23,7 @@ export type RouterRefusalCode =
   | 'provider_mismatch'
   | 'key_missing'
   | 'key_file_refused'
+  | 'key_name_shared'
   | 'save_failed'
   | 'view_unbound'
   | 'view_refused'

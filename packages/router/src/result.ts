@@ -4,6 +4,7 @@ import { parseResult } from '@temrax/schema';
 import type { Result } from '@temrax/schema';
 import { parseWorkResult, type WorkAttempt, type WorkResult } from '@temrax/schema/work-result';
 import type { AttemptRecord, DispatchResult } from './dispatch.ts';
+import { OUTPUT_LIMIT } from './providers/openai-responses-api.ts';
 import type { Operation, Outcome, Route } from './types.ts';
 import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
 
@@ -137,12 +138,14 @@ export function refusedResult(head: ResultHead, binding: Binding | null, cause: 
   });
 }
 
-// Why a dispatch that did not finish stopped. A stop between attempts names dispatch's cause;
-// otherwise the last attempt's outcome, by its router name, is the cause.
+// Why a dispatch that did not finish stopped. A stop between attempts names dispatch's cause, and an
+// answer cut off at its output limit has a cause of its own; otherwise the last attempt's outcome, by
+// its router name, is the cause.
 export function stopCause(dispatched: DispatchResult): string {
   if (dispatched.cause === 'deadline') return 'time_limit_exceeded';
   if (dispatched.cause === 'budget') return 'budget_exceeded';
   if (dispatched.cause !== null) return dispatched.cause;
+  if (dispatched.attempts.at(-1)?.detail?.startsWith(OUTPUT_LIMIT)) return 'output_limit_exceeded';
   return dispatched.outcome ?? 'invalid_response';
 }
 

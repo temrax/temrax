@@ -3,7 +3,7 @@
 // never needed: whatever fails here, the command runs as if there were none (REQ-OBS-001).
 import { readdirSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { checkedOutCommit } from '@temrax/observer';
+import { checkedOutCommit, madeIn, reflog } from '@temrax/observer';
 import {
   callingSession,
   hookWorktree,
@@ -60,14 +60,18 @@ export async function markSession(
     const checkout = checkoutOf(realpathSync.native(resolve(folder)));
     if (checkout === null) return 'not_marked';
     const git = gitExecutable(host, parseOptions([], {}));
-    const [head, project] = await Promise.all([
+    const [head, project, history] = await Promise.all([
       checkedOutCommit(checkout, git, GIT_TIMEOUT_MS),
       projectIdentity(host.platform, checkout, null, git),
+      reflog(checkout, GIT_TIMEOUT_MS, git).catch(() => ''),
     ]);
     if (head === null) return 'not_marked';
     const worktree = hookWorktree(host.platform, checkout, realpathSync.native);
     const place = { worktree, head, at, project };
-    const mark = { schemaVersion: 2, kind: 'session-mark', ...caller, ...place, ...named } as const;
+    // An agent removes its worktree after the landing, and the history of the folder goes with it.
+    const made = madeIn(history, head);
+    const facts = { ...caller, ...place, ...named, made };
+    const mark = { schemaVersion: 3, kind: 'session-mark', ...facts } as const;
     return keep(host, mark) ? 'marked' : 'not_marked';
   } catch {
     // Observation is optional. Even a message could disclose where the project is.
@@ -107,9 +111,12 @@ export async function nameSession(argv: readonly string[], host: Host): Promise<
     role,
     pullRequest,
   });
-  host.write(
-    JSON.stringify({ command: 'observe', operation: 'session', exit: EXIT.passed, role, session }),
-  );
+  // A client that runs commands in a sandbox often lets them write to the project only.
+  const named = pullRequest === null ? '' : ` --pull-request ${pullRequest}`;
+  const again = `temrax observe session --role ${role}${named}`;
+  const hint = `Nothing was noted. In the checkout of the project, run this one command outside the sandbox: ${again}`;
+  const answer = { command: 'observe', operation: 'session', exit: EXIT.passed, role, session };
+  host.write(JSON.stringify(session === 'not_marked' ? { ...answer, hint } : answer));
   return EXIT.passed;
 }
 
@@ -128,15 +135,16 @@ export function readMarks(host: MarkHost) {
   const sessions: SessionMark[] = [];
   const jobs = new Map<string, string>();
   const refused: { digest: string; reason: 'invalid_record' | 'unknown_format_version' }[] = [];
-  const read = { sessions, jobs, refused };
   let folder: string;
   let names: string[];
   try {
     folder = marksOf(host);
-    if (rootState(host.platform, folder) !== 'folder') return read;
+    const state = rootState(host.platform, folder);
+    if (state === 'absent') return { sessions, jobs, refused, unreadable: false };
+    if (state !== 'folder') return { sessions, jobs, refused, unreadable: true };
     names = readdirSync(folder).sort();
   } catch {
-    return read;
+    return { sessions, jobs, refused, unreadable: true };
   }
   for (const name of names) {
     if (!MARK_FILE.test(name)) continue;
@@ -147,9 +155,10 @@ export function readMarks(host: MarkHost) {
       else if (mark.kind === 'job-mark') jobs.set(mark.job, mark.role);
       else sessions.push(mark);
     } catch (error) {
-      if (!(error instanceof TelemetryRecordRefusal)) throw error;
-      refused.push({ digest, reason: 'invalid_record' });
+      if (error instanceof TelemetryRecordRefusal || (error as NodeJS.ErrnoException)?.code)
+        refused.push({ digest, reason: 'invalid_record' });
+      else throw error;
     }
   }
-  return read;
+  return { sessions, jobs, refused, unreadable: false };
 }

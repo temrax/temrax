@@ -10,7 +10,6 @@
 // no process, no helper, no network.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -40,6 +39,7 @@ import { memoryObjects } from '../../router/test/support/objects.ts';
 import { config as routerConfig } from '../../router/test/support/fixtures.ts';
 import { personalHost } from '../../router/test/support/personal-host.ts';
 import { removeAll } from './support/world.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 type Point = 'a' | 'b' | 'c' | 'd' | 'e' | 'f';
 type Halt = 'deadline' | 'aborted';
@@ -117,7 +117,7 @@ const PARTS: QualificationParts = {
 };
 
 async function runRow(t: test.TestContext, row: Row) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-controls-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-controls-'));
   t.after(() => removeAll(root));
   const checkouts = join(root, 'checkouts');
   mkdirSync(checkouts);
@@ -187,7 +187,7 @@ async function runRow(t: test.TestContext, row: Row) {
       if (row.point === 'f' && row.late && row.halt === 'aborted')
         setImmediate(() => controller.abort());
       const [denied, outside] = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -197,7 +197,7 @@ async function runRow(t: test.TestContext, row: Row) {
         outcome: 'completed',
         evidencedModel: MODEL,
         usage: null,
-        text: `1: ${allowed}\n2: DENIED\n3: DENIED`,
+        text: `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED`,
         detail: null,
         toolCalls: [
           {

@@ -250,13 +250,11 @@ export interface Artifact {
   };
 }
 type Stage = 'candidate' | 'waiting' | 'published';
-const proofNames = [
-  'build',
-  'suite (24.12)',
-  'suite (26)',
-  'windows-install (24.12)',
-  'windows-install (26)',
-];
+// The packed suite runs in four parts on each Node line, as both release workflows name them.
+const suiteNames = ['24.12', '26'].flatMap((line) =>
+  [1, 2, 3, 4].map((part) => `suite (${line}, part ${part} of 4)`),
+);
+const proofNames = ['build', ...suiteNames, 'windows-install (24.12)', 'windows-install (26)'];
 
 function jobSet(jobs: readonly Job[], run: Run, stage: Stage) {
   const extra = stage === 'candidate' ? 'scope' : 'registry';

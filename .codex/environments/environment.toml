@@ -13,6 +13,13 @@ node scripts/bootstrap-hooks.ts
 [setup.win32]
 script = '''
 $ErrorActionPreference = 'Stop'
+if (-not (Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+    $gitDir = Join-Path $env:ProgramFiles 'Git\cmd'
+    if (-not (Test-Path -LiteralPath "$gitDir\git.exe" -PathType Leaf)) {
+        throw 'Git for Windows not found. Add its cmd directory to PATH and restart Codex.'
+    }
+    $env:Path = "$gitDir;$env:Path"
+}
 node scripts/bootstrap-hooks.ts
 if (-not $? -or $LASTEXITCODE -ne 0) { exit 1 }
 '''

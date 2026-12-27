@@ -12,8 +12,8 @@ export interface ReferenceSide {
   readonly links: ReadonlySet<string>;
   /** Package and dependency names declared across all tracked `package.json` files (lowercased). */
   readonly knownJsPackages: ReadonlySet<string>;
-  /** Workspace package roots from tracked `package.json` files: lowercased `name` -> folded folder. */
-  readonly workspaceRoots: ReadonlyMap<string, string>;
+  /** Workspace package roots from tracked `package.json` files: lowercased `name` -> folded folders across snapshots. */
+  readonly workspaceRoots: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 const JS_EXT = /\.(?:[cm]?[jt]sx?|vue|svelte)$/iu;
@@ -24,9 +24,10 @@ const NAMED_LANG_EXT =
   /\.(?:[cm]?[jt]sx?|vue|svelte|pyi?|rb|php|rs|c|h|cc|cpp|cxx|hh|hpp|hxx|ipp|tpp|inl)$/iu;
 const FOLDER_AND_SELF_STEMS = new Set(['index', 'init', 'mod', 'package', 'main']);
 
-const JS_SPECIFIER = /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)['"`]([^'"`\r\n]+)['"`]/gu;
+const JS_SPECIFIER =
+  /(?:\bfrom\s*|\b(?:import|require)\s*(?:\(\s*)?)(['"`])((?:(?!\1)[^\r\n])+)\1/gu;
 const JS_DYNAMIC_OR_LOADER =
-  /\b(?:import|require)\s*\(\s*(?!['"`][^'"`\r\n]*['"`]\s*[),])|\bcreateRequire\b|\brequire\s*\.\s*context\b|\bimport\s*\.\s*meta\s*\.\s*glob\w*/u;
+  /\b(?:import|require)\s*\((?!\s*(['"`])(?:(?!\1)[^\r\n])*\1\s*[),])|\bcreateRequire\b|\brequire\s*\.\s*context\b|\bimport\s*\.\s*meta\s*\.\s*glob\w*/u;
 const PY_LOADER = /\b(?:importlib|__import__|runpy|pytest_plugins)\b/u;
 const PY_STRING_OR_COMMENT =
   /(?:[rRuUbBfF]{0,2})(?:'''[\s\S]*?'''|"""[\s\S]*?"""|'(?:\\.|[^'\\\r\n])*'|"(?:\\.|[^"\\\r\n])*")|#[^\r\n]*/gu;
@@ -34,7 +35,7 @@ const PY_IDENT = /^[\p{L}\p{N}_]+$/u;
 const PY_DOTTED = /^[\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*$/u;
 const PY_IMPORT_ITEM = /^([\p{L}\p{N}_]+(?:\.[\p{L}\p{N}_]+)*)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
 const PY_FROM_ITEM = /^([\p{L}\p{N}_]+)(?:\s+as\s+[\p{L}\p{N}_]+)?$/u;
-const QUOTED_NO_SPACE = /['"`]([^\s'"`\r\n]+)['"`]/gu;
+const QUOTED_NO_SPACE = /(['"`])((?:(?!\1)\S)+)\1/gu;
 
 /** Case- and trailing-dot/space-folded POSIX path for QA reference matching. */
 export function foldPath(path: string): string {
@@ -108,6 +109,15 @@ interface ParsedPythonImport {
 
 function stripPythonStringsAndComments(text: string): string {
   return text.replace(PY_STRING_OR_COMMENT, (match) => match.replace(/[^\r\n]/gu, ' '));
+}
+
+function hasPythonLoader(text: string) {
+  // Formatted strings may contain executable replacement fields. Keep those for the
+  // conservative loader check, independently of the import statement parser.
+  const code = text.replace(PY_STRING_OR_COMMENT, (match) =>
+    /^[rR]?[fF][rR]?['"]/u.test(match) && match.replaceAll('{{', '').includes('{') ? match : ' ',
+  );
+  return PY_LOADER.test(code);
 }
 
 function unclosedParens(line: string): number {
@@ -222,7 +232,8 @@ function extractPythonImportStatements(text: string): {
         continue;
       }
       if (entry.wildcard) fallback = true;
-      statements.push(stmt);
+      // Relative names bind only under the resolved package, never as global words.
+      if (entry.dots === 0) statements.push(stmt);
       parsed.push(entry);
     }
   }
@@ -246,7 +257,7 @@ function extractReferences(
   let fallback = false;
 
   // Point 2 (string path/module suffixes, in-role only per Point 5): strings without whitespace.
-  for (const [, raw] of text.matchAll(QUOTED_NO_SPACE)) {
+  for (const [, , raw] of text.matchAll(QUOTED_NO_SPACE)) {
     if (!raw || raw.includes('://') || /^[./]+$/u.test(raw)) continue;
     const cleanRaw = raw.replace(/[?#].*$/u, '');
     if (!cleanRaw || /^[./]+$/u.test(cleanRaw)) continue;
@@ -266,17 +277,18 @@ function extractReferences(
   }
 
   if (JS_EXT.test(judgedPath)) {
-    const clean = text.replace(/\/\*[\s\S]*?\*\//gu, ' ');
+    const clean = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/gu, ' ');
     const source = clean === text ? text : `${text}\n${clean}`;
     if (JS_DYNAMIC_OR_LOADER.test(source)) fallback = true;
     const refText: string[] = [];
-    for (const [, specifier] of source.matchAll(JS_SPECIFIER)) {
+    for (const [, , specifier] of source.matchAll(JS_SPECIFIER)) {
       if (!specifier) continue;
       if (specifier.includes('${')) {
         fallback = true;
         continue;
       }
-      const cleanSpec = specifier.replace(/[?#].*$/u, '');
+      // A leading hash is a package import alias, not a URL fragment.
+      const cleanSpec = specifier.replace(/\?.*$|(?<!^)#.*$/u, '');
       if (/^\.\.?(?:\/\.\.?)*\/?$/u.test(cleanSpec)) {
         const dir = foldPath(posix.join(judgedDir, cleanSpec)).replace(/\/+$/u, '');
         indexOnlyDirs.push(dir === '.' ? '' : dir);
@@ -303,10 +315,9 @@ function extractReferences(
         importModuleSuffixes.push(foldPath(stripped));
       }
       const pkg = barePackageRoot(cleanSpec);
-      const wsRoot = side.workspaceRoots.get(pkg);
-      if (wsRoot !== undefined) {
-        workspaceDirs.push(wsRoot);
-      } else if (!side.knownJsPackages.has(pkg) && !isBuiltin(cleanSpec)) {
+      const roots = side.workspaceRoots.get(pkg);
+      if (roots) workspaceDirs.push(...roots);
+      if (!side.knownJsPackages.has(pkg) && !isBuiltin(cleanSpec)) {
         fallback = true;
       }
     }
@@ -325,7 +336,7 @@ function extractReferences(
   }
 
   if (PY_EXT.test(judgedPath)) {
-    if (PY_LOADER.test(text)) fallback = true;
+    if (hasPythonLoader(text)) fallback = true;
     const pyImports = extractPythonImportStatements(text);
     if (pyImports.fallback) fallback = true;
     for (const { dots, mod, names } of pyImports.parsed) {
@@ -333,6 +344,7 @@ function extractReferences(
         const base = posix.join(judgedDir, '../'.repeat(dots - 1));
         const prefix = mod ? posix.join(base, mod) : base;
         if (mod) pyRelativeDirs.push(foldPath(prefix));
+        else pyRelativeDirs.push(foldPath(posix.join(base, '__init__')));
         for (const name of names)
           pyRelativeDirs.push(foldPath(posix.join(prefix, name.replaceAll('.', '/'))));
       } else {
@@ -366,7 +378,11 @@ function extractReferences(
     stringPathSuffixes,
     stringModuleSuffixes,
     workspaceDirs,
-    refWords: wordsOf(text),
+    refWords: wordsOf(
+      text.replace(QUOTED_NO_SPACE, (match, _quote: string, raw: string) =>
+        /^\.\.?\//u.test(raw) ? ' ' : match,
+      ),
+    ),
     fallback,
   };
 }
@@ -432,16 +448,21 @@ function matchesTarget(
   // bare `.` / `..` imports match index in that folder; Python relative imports match stem or __init__).
   for (const rel of refs.relativePaths) {
     const relStem = stemPath(rel);
-    if (targetStemPath === relStem || targetDir === rel) return true;
+    if (wordKey(targetStemPath) === wordKey(relStem) || wordKey(targetDir) === wordKey(rel))
+      return true;
   }
   for (const dir of refs.indexOnlyDirs) {
     if (targetDir === dir && wordKey(targetStem) === 'index') return true;
   }
   for (const rel of refs.pyRelativeDirs) {
-    if (targetStemPath === rel || (targetDir === rel && targetStem === '__init__')) return true;
+    if (
+      wordKey(targetStemPath) === wordKey(rel) ||
+      (wordKey(targetDir) === wordKey(rel) && targetStem === '__init__')
+    )
+      return true;
   }
 
-  // Point 2b + Point 5: workspace packages and full import paths/module names count inside and outside the role.
+  // Point 2b + Point 5: workspace packages and full JS/TS/Vue/Svelte or Python import paths/module names count inside and outside the role.
   for (const ws of refs.workspaceDirs) {
     if (ws === '' || foldedTarget === ws || foldedTarget.startsWith(`${ws}/`)) return true;
   }
@@ -526,7 +547,15 @@ function hitsSymlink(
   if (matchesTarget(judgedPath, refs, link, inRole)) return true;
   // A relative reference passing through a symlinked ancestor directory also falls back.
   for (const rel of [...refs.relativePaths, ...refs.pyRelativeDirs, ...refs.indexOnlyDirs]) {
-    if (rel === link || rel.startsWith(`${link}/`)) return true;
+    if (wordKey(rel) === wordKey(link) || wordKey(rel).startsWith(`${wordKey(link)}/`)) return true;
+  }
+  // Imports can be rooted below a source folder. Match whole path segments only.
+  for (const specifier of [...refs.importPathSuffixes, ...refs.importModuleSuffixes]) {
+    for (let start = 0; start < link.length; start = link.indexOf('/', start) + 1) {
+      const suffix = link.slice(start);
+      if (specifier === suffix || specifier.startsWith(`${suffix}/`)) return true;
+      if (!suffix.includes('/')) break;
+    }
   }
   return false;
 }

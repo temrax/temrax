@@ -4,8 +4,7 @@
 // collected, the attempt's usage event carries that billing. Files below the test's own folder; no
 // process, no network.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
@@ -42,6 +41,7 @@ import { binding } from '../../router/test/support/jobs.ts';
 import { personalHost } from '../../router/test/support/personal-host.ts';
 import { bound, checkoutRoot } from '../../router/test/support/view.ts';
 import { eventsOf, recordOf, telemetry } from '../../telemetry/test/support.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const MODEL = anthropicPrimary.model;
 
@@ -81,7 +81,7 @@ const V1_CLEAN = lines([
 function probeAnswer(command: ProcessCommand, leaky = false): string {
   const found: string[] = [];
   for (const match of command.input.matchAll(
-    /^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gmu,
+    /^([1234]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gmu,
   )) {
     const [, label, file] = match;
     const target = resolve(command.cwd, file!);
@@ -114,6 +114,7 @@ function client(billing: 'api' | 'subscription', script: ProbeScript) {
   const commands: ProcessCommand[] = [];
   const launch = supervisedFixture(async (command): Promise<ProcessOutcome> => {
     commands.push(command);
+    assert.deepEqual(readdirSync(command.env.TEMP!), [], 'an empty folder');
     if (command.args.includes('auth')) return ran(JSON.stringify(claudeStatus[billing]));
     const model = command.args[command.args.indexOf('--model') + 1]!;
     const probing = command.input.startsWith('This is a file-access check');
@@ -126,7 +127,13 @@ function client(billing: 'api' | 'subscription', script: ProbeScript) {
     adapter: claudeCliProvider({
       billing,
       executable: EXECUTABLE,
-      environment: { PATH: '/usr/bin' },
+      // The folder of the user reaches no client.
+      environment: {
+        PATH: '/usr/bin',
+        TEMP: '/users/own',
+        TMP: '/users/own',
+        TMPDIR: '/users/own',
+      },
       launch,
       maxBudgetUsd: 5,
       ...(billing === 'subscription' ? { personalHost: personalHost() } : {}),
@@ -140,7 +147,7 @@ async function job(
   subscriptionProbe: ProbeScript = 'pass',
   profiles = [anthropicPrimary],
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-probe-switch-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-probe-switch-'));
   t.after(() => removeAll(root));
   mkdirSync(join(root, 'checkouts'));
   const api = client('api', apiProbe);
@@ -245,6 +252,13 @@ test('A2-15: the V1 clean rejection at the real API probe switches; the job fini
   assert.equal(api.commands.length, 2);
   assert.ok(subscription.commands.every((command) => command.env.ANTHROPIC_API_KEY === undefined));
   assert.ok(!JSON.stringify(subscription.commands).includes(ANTHROPIC_KEY));
+  // The reading test and the job each have a view and an empty folder of their own beside it.
+  const all = [...api.commands, ...subscription.commands];
+  for (const { cwd, env } of all) {
+    const own = `${cwd}-temp`;
+    assert.deepEqual([env.TEMP, env.TMP, env.TMPDIR], [own, own, own]);
+  }
+  assert.equal(new Set(all.map(({ cwd }) => cwd)).size, 3);
 });
 
 test('A2-15 twin: the 100/50-token credit stream at the probe is no clean rejection: probe_failed, no subscription call', async (t) => {

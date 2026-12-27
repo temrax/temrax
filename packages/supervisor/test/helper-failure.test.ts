@@ -5,9 +5,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executionWith, UnconfirmedEnd } from '../src/execution.ts';
 import {
@@ -23,6 +22,7 @@ import {
 import { blockRecords, codeIntegrityBlock } from '../src/windows/policy.ts';
 import type { Command, State, Ticket } from '../src/windows/index.ts';
 import { devicePath } from './support/inject.ts';
+import { temporary } from './support/temporary.ts';
 
 const fixtureCause = {
   call: 'birth',
@@ -144,6 +144,38 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
   );
 });
 
+test(
+  'the state of Windows is read without a line of its programs on the terminal',
+  { skip: process.platform === 'win32' ? false : 'only Windows has these programs' },
+  (t) => {
+    const windows = mkdtempSync(join(temporary(), 'temrax-policy-'));
+    t.after(() => rmSync(windows, { recursive: true, force: true }));
+    mkdirSync(join(windows, 'System32'));
+    // Node in their place finds no program with the name of the first argument and says so.
+    for (const name of ['reg.exe', 'wevtutil.exe'])
+      copyFileSync(process.execPath, join(windows, 'System32', name));
+    const source = new URL('../src/windows/policy.ts', import.meta.url).href;
+    const node = (program: string, ...args: string[]) =>
+      childProcess.spawnSync(program, args, { encoding: 'utf8', windowsHide: true });
+    assert.match(node(join(windows, 'System32', 'reg.exe'), 'query').stderr, /Cannot find module/u);
+    const read = (place: string) =>
+      node(
+        process.execPath,
+        ...['--input-type=module', '--eval'],
+        `const { policyContext } = await import(${JSON.stringify(source)});
+        process.env.SystemRoot = ${JSON.stringify(place)};
+        console.log(JSON.stringify(policyContext()));`,
+      );
+    const { stdout, stderr } = read(windows);
+    assert.deepEqual(JSON.parse(stdout), {
+      ...{ smartAppControl: 'unknown', codeIntegrityLog: 'unreadable' },
+    });
+    assert.equal(stderr, '');
+    // The real programs, whether this Windows has the value or not.
+    assert.equal(read(process.env.SystemRoot!).stderr, '');
+  },
+);
+
 test('a helper that ran is never a policy block; its status is the cause', () => {
   const ran = classifyHelper(callCause('identity', 'fixture-helper.exe', { status: 4 }), 0);
   assert.equal(ran.record.outcome, 'helper_start_failed');
@@ -181,7 +213,7 @@ test('a helper that ran is never a policy block; its status is the cause', () =>
 });
 
 test('a job keeps its first helper failure in one record; later ones never replace it', (t) => {
-  const folder = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  const folder = mkdtempSync(join(temporary(), 'temrax-first-cause-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const first = failure().record;
   const later = failure('policy_blocked').record;
@@ -201,7 +233,7 @@ test('a job keeps its first helper failure in one record; later ones never repla
     state: 'launch-failed',
   });
   // A record not in its exact form proves nothing.
-  const other = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  const other = mkdtempSync(join(temporary(), 'temrax-first-cause-'));
   t.after(() => rmSync(other, { recursive: true, force: true }));
   writeFileSync(join(other, 'helper-failure'), JSON.stringify({ ...first, extra: 1 }));
   assert.equal(firstCause(other), undefined);
@@ -251,7 +283,7 @@ test(
   'Windows names a policy block only on a record of exactly this file in the attempt',
   { skip: process.platform !== 'win32' },
   (t) => {
-    const folder = mkdtempSync(join(tmpdir(), 'temrax-policy-'));
+    const folder = mkdtempSync(join(temporary(), 'temrax-policy-'));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const helper = join(folder, 'keeper.exe');
     writeFileSync(helper, 'fixture helper bytes');
@@ -333,7 +365,7 @@ function fakeSupervisor(
 }
 
 function slotFolder(t: import('node:test').TestContext) {
-  const slot = mkdtempSync(join(tmpdir(), 'temrax-helper-release-'));
+  const slot = mkdtempSync(join(temporary(), 'temrax-helper-release-'));
   t.after(() => rmSync(slot, { recursive: true, force: true }));
   return slot;
 }

@@ -220,8 +220,7 @@ const COMPARISONS = {
       if (b === undefined) return null;
       const pick = (key) => {
         const { implementer } = byLanded.find((row) => keyOf(row.implementer) === key);
-        const own = (item) =>
-          item.implementer && item.implementer !== 'several' && keyOf(item.implementer) === key;
+        const own = (item) => isSetup(item.implementer) && keyOf(item.implementer) === key;
         return [setup(implementer), outcomes.filter(own)];
       };
       return {
@@ -421,8 +420,7 @@ addArea({
       },
     },
   ],
-  table:
-    'One row for each change. Select a row to see every role that worked on it, with its times, and what else took time.',
+  table: 'Select a row to see how much time each role and each step took.',
   inside: performanceInside,
   panels: ({ outcomes, ...rest }, view, change) => [
     performanceFigures(outcomes),

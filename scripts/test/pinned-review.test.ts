@@ -13,7 +13,6 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
@@ -49,6 +48,7 @@ import {
 } from '../pinned-review.ts';
 import type { StarterInput } from '../pinned-review.ts';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
+import { temporary } from '../../packages/supervisor/test/support/temporary.ts';
 
 const STARTER_FILE = fileURLToPath(new URL('../pinned-review.ts', import.meta.url));
 const STARTER = readFileSync(STARTER_FILE);
@@ -219,7 +219,7 @@ function fixture(
   } = {},
 ): Fixture {
   const tag = options.pin ?? 'pin-1';
-  const root = mkdtempSync(join(tmpdir(), 'pinned-review-'));
+  const root = mkdtempSync(join(temporary(), 'pinned-review-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
   const source = join(root, 'source');
@@ -964,6 +964,32 @@ test('decision: only a review record in use moves the path, and only with versio
   lowered.delivery.stages.push({ ...lowered.delivery.stages.at(-1), stage: 'suspended' });
   assert.equal(choosePath(lowered, pin('pin-8')).path, 'route');
   assert.equal(LAST_ROUTE_ONLY_PIN, 7);
+});
+
+test('review preparation keeps the version 9 stages and arguments at version 10', (t) => {
+  const commands = (schemaVersion: number) => {
+    const document = JSON.parse(configV5({ schemaVersion }));
+    document.delivery.stages[0].stage = 'required';
+    const slots = JSON.parse(configV3());
+    document.execution = slots.execution;
+    document.delivery.stages.push(slots.delivery.stages.at(-1));
+    const f = reviewFixture(t, JSON.stringify(document));
+    const prepared = prepare(f.input(reviewInput), STARTER);
+    assert.deepEqual(prepared.decision, {
+      path: 'review',
+      reviewStage: 'observing',
+      schemaVersion,
+      pin: 'pin-8',
+    });
+    assert.equal(prepared.role, 'review');
+    assert.equal(prepared.slots, 'observing');
+    assert.ok(prepared.checkArgv);
+    // Each checkout has its own temporary root. Compare every other argument literally.
+    const normalize = (args: readonly string[]) =>
+      args.map((arg) => arg.replace(realpathSync(f.root), '<root>').replace(f.root, '<root>'));
+    return [normalize(prepared.argv), normalize(prepared.checkArgv)];
+  };
+  assert.deepEqual(commands(10), commands(9));
 });
 
 test('review path: the starter builds the review command line, the status check and the author set', (t) => {

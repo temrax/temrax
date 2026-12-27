@@ -382,7 +382,9 @@ test(
     skip:
       process.platform === 'win32'
         ? 'Raw POSIX filename bytes are not a Windows path representation.'
-        : false,
+        : process.platform === 'darwin'
+          ? 'The file system of macOS takes no name that is not UTF-8.'
+          : false,
   },
   async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'temrax-path-bytes-'));

@@ -4,8 +4,10 @@ import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -30,6 +32,7 @@ import {
   ViewRefusal,
 } from '../src/index.ts';
 import type { GitObjects, ReviewView } from '../src/index.ts';
+import { temporaryFolder } from '../src/view/checkout.ts';
 import { memoryObjects } from './support/objects.ts';
 import type { FileSpec } from './support/objects.ts';
 import { checkoutRoot, security } from './support/view.ts';
@@ -509,9 +512,16 @@ test('a checkout root that is not canonical is refused; a removed checkout leave
   const view = await pair({}, { 'a.txt': 'a\n' });
   await assert.rejects(openCheckout(view, 'relative'), /canonical/u);
   const checkout = await openCheckout(view, realpathSync.native(checkoutRoot()));
+  t.after(() => checkout.remove().catch(() => undefined));
+  // The folder for temporary files is empty, and what a client writes there is no change of the view.
+  const temporary = temporaryFolder(checkout.path);
+  assert.deepEqual(readdirSync(temporary), []);
+  writeFileSync(join(temporary, 'client.log'), 'invented');
+  assert.equal(await checkout.intact(), true);
   await checkout.remove();
   assert.equal(await checkout.intact(), false);
   assert.throws(() => readFileSync(join(checkout.path, 'changes.txt')));
+  assert.equal(existsSync(temporary), false);
   t.diagnostic('removed');
 });
 

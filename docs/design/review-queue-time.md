@@ -39,7 +39,9 @@ Check the review operation, repository, pull request, base and reviewed head usi
 the [existing bindings](observation-contracts.md#records-and-their-bindings).
 Keep role and round from the assignment. Count a result once across copies and
 accounts. A reused verdict contributes no new time. A conflicting assignment or
-a head without a witness leaves an attribution gap. Preserve the existing delivery
+a head without a witness leaves an attribution gap for the round. A result that no stored
+verdict of the landed head names, such as one of an earlier round or a blocked one, keeps its
+time by its own binding, as it keeps its cost. Preserve the existing delivery
 predicate and report any uncovered round alongside the measured ones.
 
 ## Queue and workflows

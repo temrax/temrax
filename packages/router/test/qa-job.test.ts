@@ -4,22 +4,31 @@
 // a halt).
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { plantLink } from '../../core/test/support/link-target.ts';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   readdirSync,
   statSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkQaTargets, runJob, ProviderRegistry, buildView, bindRequest } from '../src/index.ts';
+import {
+  checkQaTargets,
+  fileWorkspaceGuard,
+  runJob,
+  ProviderRegistry,
+  buildView,
+  bindRequest,
+} from '../src/index.ts';
 import type { Result } from '@temrax/schema';
 import type { QaWrite } from '../src/index.ts';
 import {
@@ -35,11 +44,12 @@ import {
 import { memoryObjects } from './support/objects.ts';
 import { security } from './support/view.ts';
 import type { Script, Step } from './support/jobs.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const ORIGINAL = '# Test plan\n\nInvented original.\n';
 
 function workspace(t: { after: (fn: () => void) => void }) {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-qa-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-qa-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const plans = join(root, 'plans');
   const outside = join(root, 'outside');
@@ -145,7 +155,7 @@ test('unguarded QA releases only reads and invalidates a write to the disposable
       .filter((name) => statSync(join(space.root, name)).isFile())
       .map((name) => [name, readFileSync(join(space.root, name))]);
   const before = snapshot();
-  const root = mkdtempSync(join(tmpdir(), 'temrax-read-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-read-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   let wrote = false;
   const { registry: clients } = scripted({
@@ -497,3 +507,24 @@ test('read-only QA follows the configured route and switches on exhausted credit
     assert.ok('reportState' in result && result.reportState === 'finished');
   }
 });
+
+for (const kind of ['missing', 'populated'] as const) {
+  test(`the halt snapshot replaces a link to a ${kind} directory with the partial copy`, (t) => {
+    const space = workspace(t);
+    const write = space.write();
+    const guard = fileWorkspaceGuard(write);
+    guard.save();
+    writeFileSync(space.target, 'partial');
+    plantLink(t, kind, join(write.stateDirectory, '.halt.tmp'));
+    guard.keepPartial();
+    assert.deepEqual(readdirSync(write.stateDirectory).sort(), ['before', 'halt']);
+    const halt = join(write.stateDirectory, 'halt');
+    assert.ok(lstatSync(halt).isDirectory());
+    assert.equal(read(join(halt, '0')), 'partial');
+    assert.equal(read(join(write.stateDirectory, 'before', '0')), ORIGINAL);
+    assert.equal(read(space.target), 'partial');
+    assert.deepEqual(JSON.parse(read(join(halt, 'manifest.json'))), {
+      files: [{ path: space.target, sha256: createHash('sha256').update('partial').digest('hex') }],
+    });
+  });
+}

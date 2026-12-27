@@ -26,7 +26,7 @@ test('the queue counts the published QA record after an evidence edit', async (t
   await checkQueue(t, orderHash, [[updatedEvidence, []]]);
 });
 
-for (const kind of ['neighbour', 'judged'] as const)
+for (const kind of ['neighbour', 'judged', 'unknown'] as const)
   test(
     'the queue ' +
       (kind === 'neighbour' ? 'keeps' : 'blocks') +
@@ -40,8 +40,8 @@ for (const kind of ['neighbour', 'judged'] as const)
       const original = roleResult({
         repository: NAME,
         pullRequest: PULL,
-        base: planBase,
-        head: planBase,
+        base: kind === 'unknown' ? 'f'.repeat(40) : planBase,
+        head: kind === 'unknown' ? 'f'.repeat(40) : planBase,
       });
       const digest = await storeQa(
         { repository: q.remote, git: gitPath() },
@@ -57,7 +57,7 @@ for (const kind of ['neighbour', 'judged'] as const)
       );
       const work = join(q.world.root, 'work');
       git(work, ['checkout', '--quiet', '--detach', planBase]);
-      if (kind === 'neighbour') {
+      if (kind === 'neighbour' || kind === 'unknown') {
         writeFileSync(join(work, 'src/neighbour.ts'), 'export const neighbour = 1;\n');
       } else {
         writeFileSync(join(work, 'src/a.ts'), 'export const a = 3;\n');
@@ -132,7 +132,11 @@ for (const kind of ['neighbour', 'judged'] as const)
         const file = JSON.parse(readFileSync(join(out, 'decision.json'), 'utf8'));
         assert.deepEqual(file.inputs.results, [digest]);
       } else {
-        assert.deepEqual(qaReasons, ['record_stale'], JSON.stringify(line));
+        assert.deepEqual(
+          qaReasons,
+          [kind === 'unknown' ? 'validity_unknown' : 'record_stale'],
+          JSON.stringify(line),
+        );
         assert.match(line.decision.decision, /block/u);
       }
     },

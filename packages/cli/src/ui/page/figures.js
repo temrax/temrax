@@ -85,19 +85,37 @@ const byRank = (a, b) => rankOf(a.role) - rankOf(b.role);
 const isRunOf = (item) => (entry) =>
   entry.role === item.role && (item.name === null || entry.name === item.name);
 /** Why no run of a role stands in an outcome: it was not used, or nothing says so and why. */
-function idleLine(item, { work, absence, demanded, notYet }) {
+function idleLine(item, { work, absence, demanded, notYet, implementer }) {
   const { role, name } = item;
   const line = (gap, why) => ({ role: roleOf(item), name, entry: null, gap, why });
   if (demanded.some((asked) => asked.name === name)) return line('unrecorded', 'demanded');
   // The project did not have the role yet, so nothing could run in it.
   if (notYet.includes(name)) return line('unused', null);
   if (name === null && absence[role] === undefined) return line('unrecorded', role);
-  if (name === null && role === 'implementer') return line('unrecorded', role);
+  if (name === null && role === 'implementer')
+    return implementer === 'unused' ? line('unused', null) : line('unrecorded', role);
   // The key of a run is not always recorded. Then it may have been this role's.
   const keyless = ({ client, ...entry }) =>
     entry.role === role && entry.name === null && (role !== 'implementer' || client === 'router');
   if (work.some(keyless)) return line('unrecorded', 'keyless');
   return absence[role] === 'unused' ? line('unused', null) : line('unrecorded', absence[role]);
+}
+/** Somebody merged it on GitHub by hand, and no session is known that wrote it. */
+const mergedByHand = ({ headless, implementer, evidence }) =>
+  headless && implementer === null && evidence.gate.length === 0;
+/**
+ * What brings the heads for an outcome: its own one, and those of the latest others like it, 20 in all.
+ * Git refuses the whole call for a name that is not there, as when a title ends with the number of an
+ * issue. A pattern that finds nothing is no error. The quotes keep every shell from reading it.
+ */
+function fetchHeads(outcome, outcomes) {
+  const others = outcomes
+    .filter((item) => mergedByHand(item) && item.pullRequest !== outcome.pullRequest)
+    .toSorted((a, b) => Date.parse(b.landedAt) - Date.parse(a.landedAt))
+    .slice(0, 19);
+  const numbers = [outcome, ...others].map((item) => item.pullRequest).toSorted((a, b) => b - a);
+  const heads = numbers.map((number) => `refs/pull/${number}/head*`);
+  return `git fetch origin ${heads.map((head) => `"${head}:${head}"`).join(' ')}`;
 }
 /**
  * One outcome's lines: first what worked, each setup of each role with the largest cost of a role
@@ -135,15 +153,15 @@ function select(model, { period, result, implementer, reviewer, search }, now) {
   return {
     outcomes: model.outcomes.filter(
       (item) =>
-        recent(item.landedAt ?? item.lastUsageAt) &&
+        recent(item.landedAt ?? item.refusedAt ?? item.lastUsageAt) &&
         (result === '' || item.state === result) &&
         roleHas(item, 'implementer', implementer) &&
         roleHas(item, 'review', reviewer) &&
         (item.id.toLowerCase().includes(words) || String(item.pullRequest).includes(words)),
     ),
-    // It has a day, but no result, no setup of an outcome and no number.
+    // Unassigned work has no result, setup of an outcome or number.
     unbound: [result, implementer, reviewer, words].every((value) => value === '')
-      ? model.unbound.filter((item) => recent(item.day === null ? null : `${item.day}T23:59:59Z`))
+      ? model.unbound.filter((item) => recent(item.at))
       : [],
   };
 }
@@ -158,11 +176,11 @@ const mayLackReviews = ({ work, reviewsKept }) =>
  * Nothing records whether an architect, an advisor or a helper worked, so none of them decides here.
  */
 function openRoles(outcome) {
-  const { work, absence, demanded } = outcome;
+  const { work, absence, demanded, implementer } = outcome;
   const without = ['implementer', 'qa', 'review'].filter(
     (role) =>
       !work.some((entry) => entry.role === role) &&
-      (role === 'implementer' || absence[role] !== 'unused'),
+      (role === 'implementer' ? implementer !== 'unused' : absence[role] !== 'unused'),
   );
   const open = work.filter((entry) => entry.cost === null || isPartlyPriced(entry)).map(roleOf);
   const more = mayLackReviews(outcome) ? ['review'] : [];
@@ -183,14 +201,15 @@ const costOf = (outcomes) => ({ ...totalOf(costs(outcomes)), sure: outcomes.ever
 const isOfSession = (role) => role === 'architect' || role === 'implementer';
 /** Whether the time of an outcome is recorded, and which of the roles that worked have none. */
 function timingOf(outcome) {
-  const { startToLandedSeconds, sessionSeconds, work } = outcome;
+  const { startToLandedSeconds, sessionSeconds, work, implementer } = outcome;
   // An advisor or a helper works inside the turn of the session that called it.
   const untimed = work.filter(
     ({ role, caller, seconds, timed, runs }) =>
       !isOfSession(role) && caller === null && (seconds === null || timed < runs),
   );
   const planned = work.some(({ role }) => role === 'architect');
-  const turn = [...(planned ? ['architect'] : []), 'implementer'].filter(
+  const made = implementer === 'unused' ? [] : ['implementer'];
+  const turn = [...(planned ? ['architect'] : []), ...made].filter(
     (role) => sessionSeconds[role] === undefined,
   );
   const roles = [...new Set([...turn, ...untimed.map(roleOf)])];
@@ -248,17 +267,24 @@ function summaryOf(outcomes) {
   };
 }
 
+function unboundTotal(entries) {
+  const total = totalOf(costs(entries));
+  return { ...total, sure: Object.keys(total.gaps).length === 0 };
+}
+
 function figuresOf({ outcomes, unbound }) {
   const everything = [...outcomes, ...unbound];
   const count = (state) => outcomes.filter((item) => measurementOf(item) === state).length;
   const measured = outcomes.filter(isMeasured);
-  const sure = measured.length === outcomes.length;
+  const outside = unboundTotal(unbound);
+  const sure = outside.sure && measured.length === outcomes.length;
   return {
     ...summaryOf(outcomes),
+    refused: outcomes.filter((item) => item.state === 'refused').length,
     open: outcomes.filter((item) => item.state === 'open').length,
-    recorded: totalOf(costs(everything)),
+    recorded: { ...totalOf(costs(everything)), sure },
     lost: { ...totalOf(costs(everything.filter((item) => item.state !== 'verified'))), sure },
-    unbound: totalOf(costs(unbound)),
+    unbound: outside,
     partial: count('partial'),
     unknown: count('unknown'),
     /** The same figures over those outcomes only in whose cost nothing is unknown. */
@@ -266,6 +292,8 @@ function figuresOf({ outcomes, unbound }) {
   };
 }
 
+/** Whether an outcome or a row goes by the setup of its implementer, not by a word or by nothing. */
+const isSetup = (implementer) => implementer !== null && typeof implementer !== 'string';
 const costRank = ({ verified, allIn }) => (verified < MINIMUM ? null : sizeOf(allIn));
 const timeRank = ({ time }) => time.value;
 /**
@@ -275,14 +303,14 @@ const timeRank = ({ time }) => time.value;
  */
 function setupsOf(outcomes, rank = costRank) {
   const groups = Map.groupBy(outcomes, ({ implementer }) =>
-    implementer === null || implementer === 'several' ? implementer : keyOf(implementer),
+    isSetup(implementer) ? keyOf(implementer) : implementer,
   );
   const rows = [...groups.values()].map((group) => {
     const { implementer } = group[0];
     const figures = summaryOf(group);
-    const named = implementer !== null && implementer !== 'several';
+    const named = isSetup(implementer);
     const size = named ? rank(figures) : null;
-    const order = named ? 0 : implementer === 'several' ? 1 : 2;
+    const order = named ? 0 : ['several', 'unused', null].indexOf(implementer) + 1;
     return { implementer, ...figures, size, order, outcomes: group };
   });
   return rows.sort(

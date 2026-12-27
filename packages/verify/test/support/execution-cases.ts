@@ -1,5 +1,6 @@
-// Fixtures shared by execution.test.ts, execution-2.test.ts and execution-3.test.ts: the reports,
-// the plan answers and the helper failure records. It registers no test.
+// Fixtures shared by execution.test.ts, execution-2.test.ts, execution-3.test.ts and
+// execution-tree.test.ts: the reports, the plan answers and the helper failure records. It
+// registers no test.
 import assert from 'node:assert/strict';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import { type ExecutionRun } from '../../src/index.ts';

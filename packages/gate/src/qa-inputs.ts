@@ -22,7 +22,7 @@ function decodeReadableText(bytes: Uint8Array): string | undefined {
 
 function collectJsPackages(manifests: readonly [string, string][]) {
   const knownJsPackages = new Set<string>();
-  const workspaceRoots = new Map<string, string>();
+  const workspaceRoots = new Map<string, Set<string>>();
   for (const [path, raw] of manifests) {
     let parsed: unknown;
     try {
@@ -36,7 +36,9 @@ function collectJsPackages(manifests: readonly [string, string][]) {
       const name = record['name'].toLowerCase();
       knownJsPackages.add(name);
       const dir = posix.dirname(foldPath(path));
-      workspaceRoots.set(name, dir === '.' ? '' : dir);
+      const roots = workspaceRoots.get(name) ?? new Set<string>();
+      roots.add(dir === '.' ? '' : dir);
+      workspaceRoots.set(name, roots);
     }
     for (const field of [
       'dependencies',
@@ -97,23 +99,37 @@ async function sources(
 /** QA may predate the first edit. Take the subject from the pull request now. */
 export async function qaInputs(git: GitRepository, base: string, head: string, paths: PathScope) {
   const judged = new Set(coveredPaths(paths, await changedPaths(git, base, head)));
-  let sides: Promise<SideSources[]> | undefined;
-  return async (moved: readonly string[]) => {
+  const snapshots = new Map<string, Promise<SideSources>>();
+  function snapshot(commit: string) {
+    // Historical endpoints supply manifest names only. Judge the current delivery on its two sides.
+    const files = commit === base || commit === head ? judged : new Set<string>();
+    if (!snapshots.has(commit)) snapshots.set(commit, sources(git, commit, files));
+    return snapshots.get(commit)!;
+  }
+  return async (moved: readonly string[], endpoints: readonly string[]) => {
     if (!judged.size || !moved.length) return false;
     if (coveredPaths([...judged], moved).length) return true;
     const inRole = (path: string) => coveredPaths(paths, [path]).length > 0;
     const planMoved = coveredPaths(paths, moved).length > 0;
-    sides ??= Promise.allSettled([sources(git, base, judged), sources(git, head, judged)]).then(
-      (settled) => {
-        const list: SideSources[] = [];
-        for (const item of settled) {
-          if (item.status === 'rejected') throw item.reason;
-          list.push(item.value);
-        }
-        return list;
-      },
-    );
-    const resolvedSides = await sides;
+    const snapshotsRead = await Promise.allSettled(
+      [base, head, ...new Set(endpoints)].map(snapshot),
+    ).then((settled) => {
+      const list: SideSources[] = [];
+      for (const item of settled) {
+        if (item.status === 'rejected') throw item.reason;
+        list.push(item.value);
+      }
+      return list;
+    });
+    const workspaceRoots = new Map<string, Set<string>>();
+    for (const snapshot of snapshotsRead) {
+      for (const [name, folders] of snapshot.workspaceRoots) {
+        const roots = workspaceRoots.get(name) ?? new Set<string>();
+        for (const folder of folders) roots.add(folder);
+        workspaceRoots.set(name, roots);
+      }
+    }
+    const resolvedSides = snapshotsRead.slice(0, 2).map((side) => ({ ...side, workspaceRoots }));
     for (const path of judged) {
       for (const side of resolvedSides) {
         if (side.unreadable.has(path)) {

@@ -26,6 +26,10 @@ in a fixed order: the configuration version, the role's family policy (a role wi
 blocked even when an override lists profiles for it), the role list, the input forms, the view, the
 authors, the first review, then each role-list entry.
 
+From configuration version 10 on, `review.writtenBy` can give a role a list for the work of one family
+or one model. It chooses the list and nothing else. See
+[the list of a role](../../docs/design/review-assignment.md#the-list-of-a-role).
+
 | Policy         | Eligible entry                                                            |
 | -------------- | ------------------------------------------------------------------------- |
 | `other-family` | a family other than every author's                                        |

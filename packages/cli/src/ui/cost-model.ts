@@ -4,6 +4,7 @@ import {
   fromVersion8,
   reviewSettings,
   workSettings,
+  writtenByEntries,
   type EffectiveConfig,
 } from '@temrax/core/config';
 import {
@@ -13,6 +14,7 @@ import {
   type CostPart,
   type DeliveryAnalysis,
   type ProcessView,
+  type SetupDay,
   type UsageMeasurement,
 } from '@temrax/observer';
 import { sumValuations, type Valuation } from '@temrax/pricing';
@@ -112,7 +114,8 @@ export interface Tokens {
 export interface Outcome {
   readonly id: string;
   readonly pullRequest: number | null;
-  readonly state: 'verified' | 'not_verified' | 'open';
+  /** `refused`: it has not landed, and the tests or the gate stopped its last delivery. */
+  readonly state: 'verified' | 'not_verified' | 'refused' | 'open';
   /** What was green, where a stored merge decision shows it. */
   readonly level: 'tests' | 'tests + review' | null;
   /**
@@ -125,6 +128,8 @@ export interface Outcome {
   readonly reasons: readonly string[];
   /** When it landed, or `null` for work that is still open. */
   readonly landedAt: string | null;
+  /** When its last delivery was refused, for a change that is in this state. */
+  readonly refusedAt: string | null;
   readonly lastUsageAt: string | null;
   readonly cost: Amount;
   readonly work: readonly Work[];
@@ -138,8 +143,11 @@ export interface Outcome {
   readonly notYet: readonly string[];
   /** Roles by their keys that the last gate decision asked for and no run names. */
   readonly demanded: readonly (MatrixRole & { readonly name: string })[];
-  /** The setup with more than half of the known implementer cost. `null`: no implementer is recorded. */
-  readonly implementer: Setup | 'several' | null;
+  /**
+   * The setup with more than half of the known implementer cost. `unused`: the change holds only files
+   * of the plan, and an architect wrote them. `null`: no implementer is recorded.
+   */
+  readonly implementer: Setup | 'several' | 'unused' | null;
   readonly startToLandedSeconds: number | null;
   /** Closed spans of the phases that were recorded. Phases can lie inside one another. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
@@ -152,6 +160,10 @@ export interface Outcome {
   /** Blockers and majors of all finished reviews. `null`: not known for each of them. */
   readonly findings: number | null;
   readonly complete: boolean;
+  /** Its recorded work began before the project got Temrax, so earlier sessions can be left out. */
+  readonly begunBefore: boolean;
+  /** It landed, and nothing on this computer names the head of its branch. */
+  readonly headless: boolean;
   /** Missing records by `dimension/reason`. */
   readonly missing: Readonly<Record<string, number>>;
   readonly evidence: Evidence;
@@ -197,12 +209,26 @@ export interface Evidence {
 
 export interface CostModel {
   readonly outcomes: readonly Outcome[];
-  /** Changes that landed before the first one with any record. The outcomes leave them out. */
+  /** Changes without a record before setup or, if unknown, before the first recorded landing. */
   readonly earlier: number;
+  /** Without either date the excluded changes may have landed after setup. */
+  readonly startKnown: boolean;
   /** Pull requests the gate let through that the local copy of the main line does not hold. */
   readonly unfetched: number;
-  /** Usage that belongs to no outcome, by UTC day, so a period can take its share. */
-  readonly unbound: readonly { readonly day: string | null; readonly cost: Amount }[];
+  /** A rolling period can split a UTC day, so only simultaneous calls share an amount. */
+  readonly unbound: readonly {
+    readonly at: string | null;
+    readonly day: string | null;
+    readonly cost: Amount;
+    readonly unpricedModels: readonly string[];
+  }[];
+  /** Set where this call left out sessions that ended before the project got Temrax. */
+  readonly setup: SetupDay | null;
+  /**
+   * Whether the main line got a commit without a pull request since that usage began. It can be a change
+   * that somebody merged on GitHub, and Git holds nothing that says so.
+   */
+  readonly unnamed: boolean;
   /** What the project's configuration sets for the roles that Temrax starts itself. */
   readonly current: readonly (Setup & { readonly role: Role; readonly name: string })[];
   /** Every role of the project: what the clients have, then what its configuration names. */
@@ -272,6 +298,22 @@ interface Usage {
 
 const keyOf = ({ model, effort }: Setup) => JSON.stringify([model, effort]);
 const amountOfAll = (usages: readonly Usage[]) => amountOf(usages.map((usage) => usage.valuation));
+
+function unboundCosts(usages: readonly Usage[]): CostModel['unbound'] {
+  const calls = Map.groupBy(usages, ({ event }) => event.occurredAt);
+  return [...calls].map(([at, group]) => {
+    const models = new Set<string>();
+    for (const { valuation, setup } of group)
+      if (valuation.status === 'gap' && valuation.reason === 'model_not_in_catalog')
+        models.add(setup.model);
+    return {
+      at,
+      day: at?.slice(0, 10) ?? null,
+      cost: amountOfAll(group),
+      unpricedModels: [...models],
+    };
+  });
+}
 
 function tokensOf(usages: readonly Usage[]): Tokens {
   const counts = usages.map(({ event }) => event.payload.tokens);
@@ -408,14 +450,15 @@ function workOf(
 // The upper end, or the lower one where that is all there is.
 const sizeOf = ({ min, max, lower }: Amount) => BigInt(lower > 0 ? min : max);
 
-function implementerOf(usages: readonly Usage[]): Outcome['implementer'] {
+function implementerOf(usages: readonly Usage[], nothingToBuild: boolean): Outcome['implementer'] {
   const implementers = usages.filter((usage) => usage.role === 'implementer');
   const groups = [...Map.groupBy(implementers, ({ setup }) => keyOf(setup)).values()];
   const sizes = groups.map((group) => sizeOf(amountOfAll(group)));
   const whole = sizes.reduce((sum, size) => sum + size, 0n);
   const main = groups.length === 1 ? groups[0] : groups.find((_, i) => sizes[i]! * 2n > whole);
   if (main) return main[0]!.setup;
-  return groups.length === 0 ? null : 'several';
+  if (groups.length > 0) return 'several';
+  return nothingToBuild ? 'unused' : null;
 }
 
 /**
@@ -465,9 +508,10 @@ export const baseOf = ({ base, decision }: JournalView['deliveries'][number]['me
 /** The roles that every client has. Nothing of the project names them. */
 const CLIENT_ROLES = ['architect', 'implementer', 'advisor', 'helper'] as const;
 
-/** The first profile of a role is the one it runs. A session's model is chosen in the client. */
+/** The first profile of a list is the one its role runs. A session's model is chosen in the client. */
 function currentOf({ config }: JournalView, { dutyOf }: Duties): CostModel['current'] {
-  return config.router.assignments.flatMap(({ role: name, profiles }) => {
+  const lists = [...config.router.assignments, ...writtenByEntries(config)];
+  return lists.flatMap(({ role: name, profiles }) => {
     const profile = config.models.find((item) => item.id === profiles[0]);
     const role = dutyOf(name);
     if (role === 'implementer' || !profile) return [];
@@ -539,6 +583,28 @@ function decisionsOf(
   return byTime(timed).toSorted((a, b) => Number(a.passed) - Number(b.passed));
 }
 
+/**
+ * Every decision on a change. The journal holds those on the landed head, and the store of this
+ * computer the ones on earlier heads of the same pull request as well.
+ */
+function allDecisions(
+  landing: Evidence['gate'],
+  landed: readonly { readonly pullRequest: number | null }[],
+  stored: ReadonlyMap<number, JournalView['decisions']>,
+): Evidence['gate'] {
+  const known = new Set(landing.map(({ digest }) => digest));
+  const numbers = new Set(landed.flatMap(({ pullRequest }) => pullRequest ?? []));
+  const earlier = [...numbers]
+    .flatMap((number) => stored.get(number) ?? [])
+    .flatMap(({ said, digest, decidedAt }) =>
+      said && !known.has(digest) ? [{ ...said, digest, at: decidedAt }] : [],
+    );
+  const last = landing.at(-1);
+  return byTime([...earlier, ...landing]).toSorted(
+    (a, b) => Number(a === last) - Number(b === last),
+  );
+}
+
 // Without collected governance records, the decision store of this computer shows what let it land.
 function gateOf(
   events: readonly ObserverEvent[],
@@ -595,6 +661,13 @@ function spansOf(events: readonly ObserverEvent[]): Outcome['spans'] {
   );
 }
 
+/** What a session did within a day before the setup is read in any case. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The first of the moments that are known. A call takes no list this long as its arguments. */
+const firstMoment = (moments: readonly number[]) =>
+  moments.reduce((first, moment) => (moment < first ? moment : first), Infinity);
+
 const RECORDS = [
   { role: 'qa', operation: 'qa', store: 'role-result' },
   { role: 'review', operation: 'review', store: 'verdict' },
@@ -623,7 +696,7 @@ function absenceOf(
   const kinds = [...recorded, workers].map(({ moments, ...kind }) => ({
     ...kind,
     known: moments.length > 0,
-    since: moments.length > 0 ? Math.min(...moments) : -Infinity,
+    since: moments.length > 0 ? firstMoment(moments) : -Infinity,
     never: moments.length === 0 && !keys.some((key) => key.role === kind.role),
   }));
   return (landed: number | null) => {
@@ -661,6 +734,7 @@ function demandedOf(
 const TELLS_CALLED: Readonly<Record<string, number>> = {
   'claude-transcript': 3,
   'codex-rollout': 3,
+  'antigravity-transcript': 3,
 };
 const sessionKey = ({ source, context }: ObserverEvent) =>
   context.session === undefined ? null : `${source.adapter}\n${context.session}`;
@@ -771,9 +845,17 @@ const UNKNOWN_REVIEW: Work = {
   },
 };
 
-/** `history` holds the configuration at the base of each landing, where it is known. */
-export function costModel(view: JournalView, history: ConfigHistory = new Map()): CostModel {
+/**
+ * `history` holds the configuration at the base of each landing, where it is known, and `plans` the
+ * deliveries that hold only files of the plan.
+ */
+export function costModel(
+  view: JournalView,
+  history: ConfigHistory = new Map(),
+  plans: ReadonlySet<string> = new Set(),
+): CostModel {
   const { events } = analysisEvents(view.lines, undefined, undefined, view.readEntry);
+  const cutoff = view.leftOut ? view.setup : undefined;
   const bound = new Map<string, Usage[]>();
   const unbound: Usage[] = [];
   const stored = view.runs?.events ?? [];
@@ -843,12 +925,14 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
   const recordsAt = absenceOf(view.runs, landings, routed, duties);
   const decisionTimes = new Map(view.decisions.map((item) => [item.digest, item.decidedAt]));
   const decisionsByHeadVerify = new Map<string, JournalView['decisions'][number]>();
+  const decisionsByPull = Map.groupBy(view.decisions, ({ pullRequest }) => pullRequest);
   for (const item of view.decisions) {
     if (item.merge === null) continue;
     const key = `${item.head}\0${item.merge.verify}`;
     if (!decisionsByHeadVerify.has(key)) decisionsByHeadVerify.set(key, item);
   }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
+  const refusals = new Map(view.refused.map((item) => [String(item.pullRequest), item]));
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
     const own = evidence.get(id) ?? [];
@@ -863,23 +947,33 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       level === 'tests + review' && !recorded.some((entry) => entry.role === 'review')
         ? [...recorded, UNKNOWN_REVIEW]
         : recorded;
-    const implementer = implementerOf(usages);
-    const pullRequest = landed.at(-1)?.pullRequest ?? null;
+    const refusal = landed.length === 0 ? refusals.get(id) : undefined;
+    const pullRequest = landed.at(-1)?.pullRequest ?? refusal?.pullRequest ?? null;
     const cost = amountOfAll(usages);
     const out = ruledOut(landed, history, duties);
     const { absence, reviewsKept } = recordsAt(landings.get(id) ?? null);
     const missing = missingOf(item, unpaid);
+    // Work that was left out may have been the implementer's, whatever the files say.
+    const leftOut = missing.has('attribution/missing_source');
+    const implementer = implementerOf(usages, plans.has(id) && !leftOut);
     const judged = decisionsOf(own, checked, decisionTimes);
     return {
       id,
       pullRequest,
-      state: checked ? 'verified' : landed.length > 0 ? 'not_verified' : 'open',
+      state: checked
+        ? 'verified'
+        : landed.length > 0
+          ? 'not_verified'
+          : refusal
+            ? 'refused'
+            : 'open',
       level: level ?? null,
       queued: checked && queued.has(id),
       direct:
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
-      reasons: [...reasons],
+      reasons: [...(refusal?.reasons ?? reasons)],
       landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      refusedAt: refusal?.at ?? null,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,
       work,
@@ -903,11 +997,24 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
             missing.size + Object.keys(cost.gaps).length === 0)) &&
         implementer !== null &&
         work.every((entry) => entry.cost !== null),
+      begunBefore:
+        cutoff !== undefined &&
+        firstMoment(usages.map((usage) => Date.parse(usage.event.occurredAt ?? ''))) <
+          Date.parse(cutoff.setUpAt) - DAY_MS &&
+        !(
+          Date.parse(latest(landed.map((merge) => merge.mergedAt)) ?? '') <
+          Date.parse(cutoff.setUpAt)
+        ),
+      headless: landed.some((merge) => view.headless.has(merge.pullRequest)),
       missing: Object.fromEntries(missing),
       evidence: {
         verification: verificationOf(own),
         reviews,
-        gate: gateOf(own, judged, landed, decisionsByHeadVerify),
+        gate: allDecisions(
+          gateOf(own, judged, landed, decisionsByHeadVerify),
+          refusal ? [refusal] : landed,
+          decisionsByPull,
+        ),
         merges: landed.map((merge) => ({
           commit: merge.commit,
           base: merge.base ?? null,
@@ -925,16 +1032,21 @@ export function costModel(view: JournalView, history: ConfigHistory = new Map())
       verification.length + reviews.length + gate.length > 0,
   );
   const recordedSet = new Set(recorded);
-  const first = Math.min(...recorded.map((item) => Date.parse(item.landedAt ?? '') || Infinity));
+  const first = view.setup
+    ? Date.parse(view.setup.setUpAt)
+    : firstMoment(recorded.map((item) => Date.parse(item.landedAt ?? '')));
   const counted = outcomes.filter(
     (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
-  const days = Map.groupBy(unbound, (usage) => usage.event.occurredAt?.slice(0, 10) ?? null);
+  const begun = firstMoment(unbound.map(({ event }) => Date.parse(event.occurredAt ?? '')));
   return {
     outcomes: counted,
     earlier: outcomes.length - counted.length,
+    startKnown: Number.isFinite(first),
     unfetched: view.unfetched,
-    unbound: [...days].map(([day, usages]) => ({ day, cost: amountOfAll(usages) })),
+    unbound: unboundCosts(unbound),
+    setup: cutoff ?? null,
+    unnamed: view.unnamed.some((at) => Date.parse(at) >= begun),
     current: currentOf(view, duties),
     matrix: [...CLIENT_ROLES.map((role) => ({ role, name: null })), ...duties.keys],
     changes: view.report.processComparisons.windows

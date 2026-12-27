@@ -159,6 +159,8 @@ export type GateAnswer =
       readonly report: string;
       /** Each record whose validity is unknown, with why; the composition always names them. */
       readonly unknownValidity?: readonly UnknownValidity[];
+      /** Closed recheck reason when verification was stale, so callers can guide recovery. */
+      readonly recheckReason?: string;
     }
   | {
       readonly status: 'refused';
@@ -220,6 +222,7 @@ async function readVerify(
   input: GateInput,
   configuration: BaseConfiguration,
   contract: ContractInput,
+  onFullCommands: () => void,
 ): Promise<VerifyInput | null> {
   if (input.green === null) return null;
   const { git, subject, verification } = input;
@@ -268,6 +271,7 @@ async function readVerify(
         if (refusal !== null) throw new Refused('verify_refused', refusal);
       }
     }
+    if (answer.fullCommands) onFullCommands();
     return { ...record, recheck: { outcome: 'holds' } };
   });
 }
@@ -358,10 +362,13 @@ async function readAndJudge(input: GateInput) {
   const contract: ContractInput = await reading('verify_refused', () =>
     deliveryContract(git, config, input.contract),
   );
+  let fullCommands = false;
   const verify =
     input.verified !== undefined
       ? input.verified
-      : await readVerify(input, configuration, contract);
+      : await readVerify(input, configuration, contract, () => {
+          fullCommands = true;
+        });
   const { changed, tree, headTree } = await reading('git_failed', async () => {
     await commitOf(git, 'head', subject.head);
     await commitOf(git, 'merge', subject.merge);
@@ -450,7 +457,18 @@ async function readAndJudge(input: GateInput) {
     },
     config,
   );
-  return { configuration, refs, before, judged, changed, judgement, unknownValidity };
+  const recheckReason = verify?.recheck.outcome === 'stale' ? verify.recheck.reason : undefined;
+  return {
+    configuration,
+    refs,
+    before,
+    judged,
+    changed,
+    fullCommands,
+    judgement,
+    unknownValidity,
+    recheckReason,
+  };
 }
 
 export async function judgeGate(input: GateInput): Promise<GateAnswer> {
@@ -488,8 +506,17 @@ export async function judgePreliminary(input: GateInput): Promise<PreliminaryJud
 
 async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
   const { git } = input;
-  const { configuration, refs, before, judged, changed, judgement, unknownValidity } =
-    await readAndJudge(input);
+  const {
+    configuration,
+    refs,
+    before,
+    judged,
+    changed,
+    fullCommands,
+    judgement,
+    unknownValidity,
+    recheckReason,
+  } = await readAndJudge(input);
   const { config } = configuration;
   const built = decisionRecord({
     judgement,
@@ -531,8 +558,9 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     report: renderGateReport(
       decision,
       added.digest,
-      selectCommands(configuration.settings.stack, changed).skipped,
+      selectCommands(configuration.settings.stack, fullCommands ? null : changed).skipped,
     ),
     unknownValidity,
+    ...(recheckReason === undefined ? {} : { recheckReason }),
   };
 }

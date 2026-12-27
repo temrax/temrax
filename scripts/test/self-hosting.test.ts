@@ -224,10 +224,7 @@ test('without a verdict the gate blocks protective changes and admits verified r
     assert.equal(judgement.open, false, path);
     assert.deepEqual(
       judgement.reasons.map(({ code, role }) => [code, role]),
-      [
-        ['assignment_missing', 'qa-engineer'],
-        ['assignment_missing', NEUTRAL_ROLE],
-      ],
+      [['assignment_missing', NEUTRAL_ROLE]],
       path,
     );
   }
@@ -325,12 +322,12 @@ test('assignments stay within the approved data release and workers cannot take 
   }
 });
 
-test('one QA assignment covers every protected review path under the project route', () => {
+test('no path requires a QA plan and the QA role keeps its profile and model', () => {
   assert.ok(fromVersion9(config));
   const role = 'qa-engineer';
   const review = config.review.required.find((entry) => entry.role === NEUTRAL_ROLE);
   assert.ok(review);
-  assert.deepEqual(config.qa?.required, [{ role, paths: review.paths }]);
+  assert.deepEqual(config.qa?.required, []);
   assert.equal(config.review.familyPolicy.find((entry) => entry.role === role)?.policy, 'any');
   assert.deepEqual(config.router.assignments.find((entry) => entry.role === role)?.profiles, [
     'anthropic-qa',

@@ -3,7 +3,8 @@
 // -009); an observing gate records and never merges; no option skips a check (REQ-GATE-007); the
 // first two recovery cases of record 0016 decision 8; the checkout and the command line are read
 // exactly. No helper starts: without a green record and without review records the gate runs no
-// stack adapter and builds no view. The green cases are in gate-green.test.ts.
+// stack adapter and builds no view. The green cases are in gate-green.test.ts and
+// gate-green-unmerged.test.ts.
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

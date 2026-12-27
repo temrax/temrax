@@ -6,6 +6,7 @@
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
+  blobContents,
   commitContents,
   decodeText,
   gitText,
@@ -194,6 +195,31 @@ export async function checkStoreChain(
   }
 }
 
+/**
+ * The first commit under `tip`, by the parents the raw commits name. The boundary of a shallow clone
+ * hides what lies below it from a walk, and it can come and go. A history that is cut short here has
+ * no first commit and breaks the store.
+ */
+export async function readStoreOrigin(
+  store: DigestStore,
+  tip: string,
+  broken: BrokenStore,
+): Promise<string> {
+  for (let at = tip; ;) {
+    const walk = await runGit(store, ['rev-list', '--max-parents=0', at]);
+    const [first = '', ...others] =
+      walk.code === 0 ? decodeText(walk.stdout).trim().split('\n') : [];
+    if (!objectIdPattern.test(first) || others.length > 0) throw new VerifyRefusal(broken);
+    const [headers = ''] = decodeText((await commitContents(store, [first])).get(first)!).split(
+      '\n\n',
+    );
+    const parents = [...headers.matchAll(/^parent (.+)$/gmu)].map(([, parent]) => parent!);
+    if (parents.length === 0) return first;
+    if (parents.length > 1 || !objectIdPattern.test(parents[0]!)) throw new VerifyRefusal(broken);
+    at = parents[0]!;
+  }
+}
+
 /** The bytes of a stored blob, which must hash to the digest it is named by. */
 export async function readStoreBlob(
   store: DigestStore,
@@ -203,6 +229,25 @@ export async function readStoreBlob(
   const bytes = await blobBytes(store, blob);
   if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
   return bytes;
+}
+
+/** The bytes of several blobs that `entries` names, by digest, read together as `readStoreBlob` reads one. */
+export async function readStoreBlobs(
+  store: DigestStore,
+  digests: readonly string[],
+  entries: ReadonlyMap<string, string>,
+): Promise<ReadonlyMap<string, Buffer>> {
+  const contents = await blobContents(
+    store,
+    digests.map((digest) => entries.get(digest)!),
+  );
+  return new Map(
+    digests.map((digest) => {
+      const bytes = contents.get(entries.get(digest)!)!;
+      if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+      return [digest, bytes];
+    }),
+  );
 }
 
 async function zeroId(store: DigestStore): Promise<string> {

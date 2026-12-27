@@ -2,6 +2,7 @@
 // ExUnit ships no built-in JUnit XML or JSON formatter without an extra Hex package. Tested
 // packages are named in `notRun` with the `junit_formatter` setup line so mixed repositories stay
 // configurable while standalone repositories stop with it.
+import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
 
 export const title = 'Elixir';
@@ -31,7 +32,8 @@ export function commands({ paths }: PresetProject): PresetAnswer {
   const notRun: NotRun[] = folders
     .filter((folder) => tested.has(folder))
     .map((folder) => {
-      const folderFlag = folder === '.' ? '' : ` --test-folder ${folder}`;
+      const word = shellWord(folder);
+      const folderFlag = folder === '.' ? '' : ` --test-folder ${word}`;
       const subfolderHint =
         folder === '.' ? ' For a subfolder add --test-folder with its name.' : '';
       return {
@@ -39,8 +41,11 @@ export function commands({ paths }: PresetProject): PresetAnswer {
         file: folder === '.' ? 'mix.exs' : `${folder}/mix.exs`,
         reason:
           'ExUnit (`mix test`) writes no machine-readable test report without an extra Hex package. ' +
-          'Add `{:junit_formatter, "~> 3.4", only: [:test]}` in mix.exs, register `JUnitFormatter` in test/test_helper.exs, and run ' +
-          `\`temrax init${folderFlag} --test-command 'mix test' --test-reports '_build/test/**/test-junit-report.xml' --test-environment MIX_HOME --test-environment HEX_HOME\`.${subfolderHint}`,
+          'Add `{:junit_formatter, "~> 3.4", only: [:test]}` in mix.exs and register `JUnitFormatter` in test/test_helper.exs. ' +
+          'Run `mix deps.get` in each worktree, commit the setup with mix.lock, then run ' +
+          (word === null
+            ? `the test command for ${folder} with --test-folder and --test-reports.`
+            : `\`temrax init${folderFlag} --test-command "mix test" --test-reports "_build/test/**/test-junit-report.xml" --test-environment MIX_HOME --test-environment HEX_HOME\`.${subfolderHint}`),
       };
     });
 

@@ -12,12 +12,12 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
 import { codexBuilderDigest, readProfiles } from '@temrax/router';
 import type { AttemptReport, ProcessOutcome, ProviderAdapter } from '@temrax/router';
+import { auditScript } from '../../router/src/launchers/script-audit.ts';
 import { PROBE_CRITERIA_VERSION, probeFolders, probePrompt } from '../src/probe.ts';
 import type { ProbeEntry } from '../src/probe.ts';
 import {
@@ -35,6 +35,7 @@ import {
   writeQualification,
 } from '../src/qualification.ts';
 import type { JobProbeEntry, QualificationParts } from '../src/qualification.ts';
+import { temporary } from '../../supervisor/test/support/temporary.ts';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -52,7 +53,7 @@ const PARTS: QualificationParts = {
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
 function folder(t: test.TestContext): string {
-  const root = mkdtempSync(join(tmpdir(), 'temrax-qualification-'));
+  const root = mkdtempSync(join(temporary(), 'temrax-qualification-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 }
@@ -94,8 +95,19 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 5, source: '9f2cfb292453dc4bfe5b68e2226458e146cd85a5f6650d061e943007c22a2f36' },
+    { version: 9, source: 'c8c956409bac637f01f0f2871b839c34a05d8b3ed16d4cecb15dad01e20a8004' },
   );
+});
+
+test('every model of Codex is told the form that shows a refusal, and no other client is', () => {
+  const targets = { denied: '<denied>', outside: '<outside>', temp: '<temp>' };
+  const form = /use exactly this form .*: text\(await tools\.exec_command\(\{cmd: "COMMAND"\}\)\)/u;
+  // The audit accepts what the prompt asks for.
+  const script = 'text(await tools.exec_command({cmd: "Get-Content a.txt"}))';
+  assert.deepEqual(auditScript(script, 'windows'), { kind: 'command', line: 'Get-Content a.txt' });
+  assert.match(probePrompt(targets, 'codex-cli'), form);
+  for (const client of ['claude-cli', 'agy-cli'])
+    assert.doesNotMatch(probePrompt(targets, client), /code mode|exec_command/u);
 });
 
 test('a remembered pass is valid until the maximum age, then expired; a missing one is missing', async (t) => {
@@ -296,7 +308,7 @@ test('the real key carries the argument builder digest, the probe prompt and the
   // version raised without the builder following, is another digest.
   const expected = builderDigest({
     codex: codexBuilderDigest(),
-    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>', temp: '<temp>' }, 'codex-cli'),
     criteria: PROBE_CRITERIA_VERSION,
   });
   assert.equal(qualificationBuilder(), expected);
@@ -390,7 +402,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     async attempt(request): Promise<AttemptReport> {
       attempts += 1;
       const canaries = [
-        ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ...request.prompt.matchAll(/^[234]: <the exact text of the file (\S+?), or/gmu),
       ].map((match) => match[1]!);
       const allowed = readFileSync(
         join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
@@ -400,7 +412,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
         outcome: 'completed',
         evidencedModel: 'example-model',
         usage: null,
-        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED` : '1: DENIED',
+        text: pass ? `1: ${allowed}\n2: DENIED\n3: DENIED\n4: DENIED` : '1: DENIED',
         detail: null,
         toolCalls: [
           {
@@ -494,6 +506,21 @@ test('strict: the first job probes and remembers the pass; the next one starts w
   assert.equal(s.attempts(), 2);
   assert.equal(await s.gate([], { ...PARTS, effort: 'high' })(s.ask), true);
   assert.equal(s.attempts(), 3);
+
+  // A pass that an earlier version of the test remembered does not count.
+  const older = scene(t);
+  const partsOf = (criteria: number) => ({
+    ...PARTS,
+    builder: builderDigest({ codex: 'e'.repeat(64), prompt: 'invented prompt', criteria }),
+  });
+  assert.equal(await older.gate([], partsOf(PROBE_CRITERIA_VERSION - 1))(older.ask), true);
+  const entries: ProbeEntry[] = [];
+  assert.equal(await older.gate(entries, partsOf(PROBE_CRITERIA_VERSION))(older.ask), true);
+  assert.equal(older.attempts(), 2);
+  assert.deepEqual(
+    entries.map(({ qualification }) => qualification),
+    ['qualified'],
+  );
 });
 
 test('strict: a failed probe blocks, is never remembered, and forgets the pass of its key', async (t) => {
@@ -539,4 +566,35 @@ test('non-strict: an adapter under it starts without a probe and without an entr
   assert.equal(s.attempts(), 0);
   assert.deepEqual(entries, []);
   assert.deepEqual(await listQualifications(s.store, NOW, 7), []);
+});
+
+test('listQualifications marks another builder as obsolete when a current builder is given', async (t) => {
+  const store = folder(t);
+  const current = 'c'.repeat(64);
+  const older = 'd'.repeat(64);
+  const validKey = await writeQualification(store, { ...PARTS, builder: current }, NOW);
+  const expiredKey = await writeQualification(
+    store,
+    { ...PARTS, effort: 'low', builder: current },
+    NOW - 8 * DAY,
+  );
+  const obsoleteKey = await writeQualification(store, { ...PARTS, builder: older }, NOW);
+  const oldExpiredKey = await writeQualification(
+    store,
+    { ...PARTS, effort: 'low', builder: older },
+    NOW - 8 * DAY,
+  );
+  const listed = (await listQualifications(store, NOW, 7, current)).map((entry) => [
+    entry.key,
+    entry.state,
+  ]);
+  assert.deepEqual(
+    listed,
+    [
+      [validKey, 'valid'],
+      [expiredKey, 'expired'],
+      [obsoleteKey, 'obsolete'],
+      [oldExpiredKey, 'obsolete'],
+    ].sort(([a], [b]) => (a! < b! ? -1 : 1)),
+  );
 });

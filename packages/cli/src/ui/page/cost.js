@@ -1,11 +1,42 @@
 // The area "Cost per verified outcome": the key figures, which setup delivers, and what costs most.
 const UNBOUND = 'work that belongs to no outcome, such as work before a change began';
+const outside = (...words) => h('span', { class: 'ui-outside' }, ...words);
+
+function unboundWarning(total, entries) {
+  if (total.sure) return null;
+  const models = [...new Set(entries.flatMap((entry) => entry.unpricedModels))];
+  const missing = gapsOf(total).map((reason) =>
+    reason === 'model_not_in_catalog' && models.length > 0
+      ? `no list price for ${models.join(', ')}`
+      : unpriced([reason]),
+  );
+  return outside(
+    `Check the provider’s usage report for missing unassigned costs (${missing.join(', ')}).`,
+  );
+}
+
+function unboundPanel({ unbound }) {
+  if (unbound.length === 0) return null;
+  const total = unboundTotal(unbound);
+  return h(
+    'dl',
+    { class: 'tx-panel' },
+    moneyFigure(
+      'Spent without a verified outcome',
+      total,
+      `Cost of ${UNBOUND}.`,
+      unboundWarning(total, unbound),
+    ),
+  );
+}
 
 function keyFigures(figures, all) {
-  const { verified, priced, landed, open, allIn, direct, lost, unbound, recorded } = figures;
+  const { verified, priced, landed, open, refused, allIn, direct, lost, unbound, recorded } =
+    figures;
   const { partial, unknown: none, measured } = figures;
   const count = all.outcomes.length;
-  const outside = (text) => h('span', { class: 'ui-outside' }, text);
+  const amount =
+    unbound.valued === 0 ? null : `${money(unbound)} USD${unbound.sure ? '' : ' recorded'}`;
   const hero =
     verified === 0
       ? keyFigure(
@@ -30,12 +61,11 @@ function keyFigures(figures, all) {
                       .filter(Boolean)
                       .join(' and ')} of ${count} outcomes.`,
               ),
-          unbound.valued === 0
-            ? null
-            : outside(`Not included: ${money(unbound)} USD of ${UNBOUND}.`),
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
             : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
+          amount === null ? null : outside(`Another ${amount} went into ${UNBOUND}.`),
+          unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
   hero.classList.add('ui-hero');
   restsOn(hero, verified, 'verified outcome');
@@ -88,6 +118,7 @@ function keyFigures(figures, all) {
         null,
         [
           landed > verified ? `${landed - verified} landed without a proof recorded here.` : null,
+          refused > 0 ? `${refused} refused.` : null,
           open > 0 ? `${open} still open.` : null,
         ]
           .filter(Boolean)
@@ -99,8 +130,9 @@ function keyFigures(figures, all) {
             'Spent without a verified outcome',
             lost,
             share === null ? null : `${share} of the recorded cost. `,
-            'Outcomes not verified or still open',
-            unbound.valued === 0 ? '.' : `, and ${money(unbound)} USD of ${UNBOUND}.`,
+            'Outcomes not verified, refused or still open',
+            amount === null ? '.' : `, and ${amount} of ${UNBOUND}.`,
+            unboundWarning(unbound, all.unbound),
           ),
     ),
   );
@@ -265,9 +297,9 @@ addArea({
   id: 'cost',
   title: 'Cost per verified outcome',
   lead: 'Dollar amounts are API equivalents, calculated from the recorded tokens at list prices, and no invoice.',
-  table:
-    'One row for each change. Select a row to see every role that worked on it, with its cost, and the evidence.',
+  table: 'Select a row to see the cost of each role and the evidence for this change.',
   columns: COST_COLUMNS,
   inside: costInside,
+  unbound: unboundPanel,
   panels: costPanels,
 });

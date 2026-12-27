@@ -148,9 +148,10 @@ Find the files the pull request changes from its current merge base and keep the
 covered by the QA role. Compare the plan's bound base with the protected branch tip.
 An upstream change to `.temrax/test-concept.md`, to one of those files, or to a file
 referenced by one of them on either side of the change invalidates the plan. References
-are matched case-insensitively (ignoring `_` and `-` in names and stripping trailing
-dots and spaces per path segment): relative paths, workspace packages, and full import
-paths/module names match both inside and outside the role's paths; within the role's
+ignore case and trailing dots and spaces per path segment. Name comparisons and relative
+references also ignore `_` and `-`. Relative paths, workspace packages, and full
+JavaScript, TypeScript, Vue, Svelte, or Python import paths/module names match both
+inside and outside the role's paths; within the role's
 paths, string path/module suffixes, referenced file or folder names (with `index`,
 `init`, `mod`, `package`, and `main` standing for their folder and themselves, and
 `__init__` standing for its folder), and place rules (`conftest.py` for Python files

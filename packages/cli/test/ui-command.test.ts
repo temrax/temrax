@@ -1,7 +1,7 @@
 // `temrax ui` always comes about, with or without a browser, and holds no private value. Every name and
 // value is invented.
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, ChildProcess } from 'node:child_process';
 import { channel } from 'node:diagnostics_channel';
 import { once } from 'node:events';
 import {
@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { Server, Socket } from 'node:net';
-import { delimiter, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -34,12 +34,14 @@ import { observationDefaults } from '@temrax/core/observation';
 import { canaries } from '../../observer/test/support/canaries.ts';
 import { intervention } from '../../observer/test/support/world.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
+import { excludedPrograms } from '../../core/test/support/excluded-programs.ts';
 import { inspect } from '../../supervisor/test/support/work-root.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { tooOldToRead } from '../src/observe-git.ts';
 import { placesOf } from '../src/places.ts';
-import { browserFor } from '../src/ui/browser.ts';
+import { browserFor, showPage, whereToOpen } from '../src/ui/browser.ts';
 import { renderPage } from '../src/ui/page.ts';
 import { git, MAIN, observed, PATTERN, PROMPT_CANARY, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
@@ -157,9 +159,7 @@ test('one call collects once and shows what the report says, without a network',
   assert.equal(await run(args, world.host), EXIT.passed);
   const observedLine = lastLine(world);
   assert.equal(observedLine.appended, 0);
-  const report: ObservationReport = JSON.parse(
-    readFileSync(join(project.store, observedLine.reportJson), 'utf8'),
-  );
+  const report: ObservationReport = JSON.parse(readFileSync(observedLine.reportJson, 'utf8'));
   const { outcomes } = dataOf(html).cost!;
   const usd = (nano: string | null) => (nano === null ? null : Number(nano) / 1e9);
   assert.deepEqual(
@@ -357,6 +357,29 @@ function pathOnly(t: TestContext, root: string) {
   return restore;
 }
 
+test('the observer prefers the installed Git to another search path entry', (t) => {
+  const usual =
+    process.platform === 'win32'
+      ? ['ucrt64\\bin', 'mingw64\\bin', 'cmd'].map((folder) =>
+          join('C:\\Program Files\\Git', folder, 'git.exe'),
+        )
+      : ['/usr/bin/git'];
+  const installed = usual.find((file) => existsSync(file));
+  if (!installed) return t.skip('no standard Git');
+  const world = makeWorld(t);
+  const folder = fresh(world, 'project');
+  const outside = join(world.root, 'outside');
+  symlinkSync(dirname(testGit), outside, 'junction');
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = outside;
+    assert.equal(observerProgram(folder, 'git'), installed);
+  } finally {
+    if (saved === undefined) delete process.env.PATH;
+    else process.env.PATH = saved;
+  }
+});
+
 test('observe and ui select Git outside the checkout from absolute PATH entries', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'project');
@@ -367,22 +390,22 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
   // The records of a store are read in one go, by a call of its own.
   store(folder, 'decisions', ['{}\n']);
   const tools = join(world.root, 'tools');
-  const alias = join(world.root, 'alias');
   symlinkSync(dirname(testGit), tools, 'junction');
-  symlinkSync(folder, alias, 'junction');
   const windows = process.platform === 'win32';
   const gitName = windows ? 'git.exe' : 'git';
   const ghName = windows ? 'gh.exe' : 'gh';
-  const marker = join(folder, 'started');
-  for (const file of [gitName, ghName]) {
-    const path = join(folder, file);
-    if (windows) copyFileSync(join(process.env.SystemRoot!, 'System32', 'where.exe'), path);
-    else writeFileSync(path, '#!/bin/sh\necho called > started\nexit 1\n', { mode: 0o755 });
-  }
+  const excluded = excludedPrograms(folder, [gitName, ghName]);
   pathOnly(t, world.root);
-  process.env.PATH = ['', '.', 'project', folder, alias].join(delimiter);
+  process.env.PATH = excluded.entries.join(delimiter);
   assert.equal(observerProgram(folder, 'git'), undefined);
   assert.equal(observerProgram(folder, 'gh'), undefined);
+  assert.equal(
+    await run(['observe', '--repository', folder, '--main', MAIN], world.host),
+    EXIT.refused,
+  );
+  assert.equal(lastLine(world).refusal, 'repository_unreadable');
+  assert.equal(await typed(t, world.host, folder), EXIT.passed);
+  assert.equal(dataOf(pageOf(world)).journal.code, 'repository_unreadable');
   const external = join(world.root, 'external');
   mkdirSync(external);
   const gh = join(external, ghName);
@@ -411,7 +434,7 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
     await run(['observe', '--repository', folder, '--main', MAIN], world.host),
     EXIT.passed,
   );
-  assert.equal(existsSync(marker), false);
+  excluded.untouched();
   const programs = children.map((child) => child.spawnfile);
   assert.ok(programs.includes(join(tools, gitName)));
   for (const program of programs) {
@@ -419,6 +442,65 @@ test('observe and ui select Git outside the checkout from absolute PATH entries'
     assert.notEqual(dirname(program), folder);
   }
 });
+
+test('only a Git that cannot list worktrees field by field is too old to read a project', () => {
+  const old = ['2.17.1', '2.34.1', '2.35.8', '1.9.5'];
+  assert.deepEqual(
+    old.map((version) => tooOldToRead(`git version ${version}\n`)),
+    old,
+  );
+  assert.equal(tooOldToRead('git version 2.35.2.windows.1\n'), '2.35.2.windows.1');
+  for (const version of ['2.36.0', '2.39.5', '2.50.1 (Apple Git-155)', '3.0.0'])
+    assert.equal(tooOldToRead(`git version ${version}\n`), null, version);
+  assert.equal(tooOldToRead('no version at all'), null);
+});
+
+// A script can stand in for Git on POSIX only.
+test(
+  'observe and ui name a Git that is too old, and no version when it is not the cause',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const world = makeWorld(t);
+    const folder = fresh(world, 'project');
+    writeFileSync(join(folder, 'temrax.config.json'), '{"schemaVersion":2}\n');
+    git(folder, null, 'add', '--all');
+    git(folder, '2030-01-01T00:00:00Z', 'commit', '-qm', 'Set up');
+    git(folder, null, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const tools = join(world.root, 'old-tools');
+    mkdirSync(tools);
+    const program = join(tools, 'git');
+    // As Git before 2.36: it does everything but "worktree list -z".
+    const standIn = (version: string) =>
+      writeFileSync(
+        program,
+        `#!/bin/sh\ncase " $* " in\n*" --version "*) echo "git version ${version}"; exit 0;;\n*" worktree list "*) exit 129;;\nesac\nexec "${testGit}" "$@"\n`,
+        { mode: 0o755 },
+      );
+    pathOnly(t, world.root);
+    process.env.PATH = tools;
+    const unread = 'Git could not read the project folder.';
+    const line = 'Git could not read the repository or its main line.';
+    const cure = ` Temrax needs Git 2.38 or newer; this is 2.34.1 (${program}).`;
+    const observe = async (...more: string[]) => {
+      const args = ['observe', '--repository', folder, '--main', MAIN, ...more];
+      assert.equal(await run(args, world.host), EXIT.refused);
+      const { refusal, message } = lastLine(world);
+      assert.equal(refusal, 'repository_unreadable');
+      return message;
+    };
+    const observations = join(world.root, 'observations');
+    mkdirSync(observations, { mode: 0o700 });
+    const root = ['--root', observations];
+    standIn('2.34.1');
+    assert.equal(await observe(), unread + cure);
+    assert.equal(await observe(...root), line + cure);
+    assert.equal(await typed(t, world.host, folder), EXIT.passed);
+    assert.equal(dataOf(pageOf(world)).journal.message, unread + cure);
+    standIn('2.50.1');
+    assert.equal(await observe(), unread);
+    assert.equal(await observe(...root), line);
+  },
+);
 
 test('what keeps Temrax from reading a project is named on its page, and a wrong option still refused', async (t) => {
   const world = makeWorld(t);
@@ -486,7 +568,7 @@ test('what keeps Temrax from reading a project is named on its page, and a wrong
   await show({}, 'root_inside_checkout');
 });
 
-test('without a browser the command names the file', async (t) => {
+test('the command names the file, with or without a browser', async (t) => {
   const world = makeWorld(t);
   const folder = fresh(world, 'fresh');
   for (const [args, browser, starts] of [
@@ -501,7 +583,9 @@ test('without a browser the command names the file', async (t) => {
     const { page, opened } = lastLine(world);
     assert.deepEqual([started, opened], [starts, starts === 1 && browser]);
     assert.ok(existsSync(page));
-    assert.equal(world.output.stderr.includes(page), !opened);
+    // A browser that was started may show nothing, so the user learns the place then too.
+    assert.ok(world.output.stderr.includes(page));
+    assert.equal(world.output.stderr.startsWith('Opened'), opened);
   }
 });
 
@@ -607,48 +691,83 @@ test('the page is private, replaced in one step and never shared by two projects
   assert.equal(await show(first, 5), page);
 });
 
-test('a browser is started only where the user can see it, and no shell reads the path', () => {
+test('a browser is started only where the user can see it, and no shell reads the path', (t) => {
+  const world = makeWorld(t);
   const awkward = "a b&c%PATH%#'d;e^$(x)";
   const posix = `/toy/${awkward}/x.html`;
   const windows = `D:\\toy\\${awkward}\\x.html`;
   const share = `\\\\wsl.localhost\\Toy${posix.replaceAll('/', '\\')}`;
   const system = { SystemRoot: 'C:\\Windows' };
-  const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy' };
-  const rundll = ['url.dll,FileProtocolHandler'];
-  const onWindows = 'C:\\Windows\\System32\\rundll32.exe';
-  for (const [platform, environment, file, program, words] of [
-    ['win32', system, windows, onWindows, rundll],
-    ['darwin', {}, posix, '/usr/bin/open', []],
-    ['linux', { DISPLAY: ':0' }, posix, 'xdg-open', []],
-    ['linux', { WAYLAND_DISPLAY: 'toy' }, posix, 'xdg-open', []],
-    ['linux', wsl, posix, 'rundll32.exe', rundll],
+  const tools = join(world.root, 'desktop');
+  const project = join(world.root, 'project');
+  const names = ['xdg-open', 'tasklist.exe', 'explorer.exe'];
+  const excluded = excludedPrograms(project, names);
+  mkdirSync(tools);
+  for (const name of names) writeFileSync(join(tools, name), '', { mode: 0o755 });
+  const PATH = [...excluded.entries, tools].join(delimiter);
+  const wsl = { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: '/run/toy', PATH };
+  for (const [platform, environment, file, program, expected] of [
+    ['win32', system, windows, 'C:\\Windows\\explorer.exe', windows],
+    ['darwin', {}, posix, '/usr/bin/open', posix],
+    ['linux', { DISPLAY: ':0', PATH }, posix, join(tools, 'xdg-open'), posix],
+    ['linux', { WAYLAND_DISPLAY: 'toy', PATH }, posix, join(tools, 'xdg-open'), posix],
+    ['linux', wsl, posix, join(tools, 'explorer.exe'), share],
   ] as const) {
     const start = (more = {}) =>
-      browserFor(file, platform, { ...environment, ...more }, (program, argument) => {
-        if (platform === 'darwin') return 'Aqua';
-        if (program.endsWith('tasklist.exe')) return '"tasklist.exe","4711","Console","1","9 K"';
-        assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', posix]]);
-        return share;
-      });
-    const [name, argument] = start()!;
-    const address = argument.at(-1)!;
-    assert.deepEqual([name, argument.slice(0, -1)], [program, words]);
-    if (words.length === 0) assert.equal(address, file);
-    else {
-      assert.match(address, /^file:\/\/[^\s"]+$/u);
-      const back = fileURLToPath(address, { windows: true });
-      assert.equal(back, platform === 'win32' ? windows : share);
-    }
+      browserFor(
+        file,
+        platform,
+        { ...environment, ...more },
+        (name, argument) => {
+          if (platform === 'darwin') return 'Aqua';
+          if (name.endsWith('tasklist.exe')) {
+            assert.equal(
+              name,
+              platform === 'win32'
+                ? 'C:\\Windows\\System32\\tasklist.exe'
+                : join(tools, 'tasklist.exe'),
+            );
+            return '"tasklist.exe","4711","Console","1","9 K"';
+          }
+          assert.deepEqual([name, argument], ['/usr/bin/wslpath', ['-w', posix]]);
+          return share;
+        },
+        project,
+      );
+    assert.deepEqual(start(), [program, [expected]]);
+    if (platform === 'linux') assert.equal(start({ PATH: excluded.entries.join(delimiter) }), null);
     // The screen of a remote shell is not the one the user looks at.
     assert.equal(start({ SSH_CONNECTION: 'toy' }), null, platform);
   }
   assert.equal(browserFor(posix, 'linux', {}), null);
+  excluded.untouched();
   // A service on Windows, and a job of macOS that nobody at the screen started.
   const services = '"tasklist.exe","4711","Services","0","9 K"';
   const inWsl = (answer: string) =>
-    browserFor(posix, 'linux', wsl, (name) => (name === 'tasklist.exe' ? answer : share));
+    browserFor(
+      posix,
+      'linux',
+      wsl,
+      (name) => (name.endsWith('tasklist.exe') ? answer : share),
+      project,
+    );
   assert.equal(inWsl(services), null);
   assert.ok(inWsl(services.replace('"Services","0"', '"Console","1"')));
+  const consoleSession = services.replace('"Services","0"', '"Console","1"');
+  const convert = (name: string) => (name.endsWith('tasklist.exe') ? consoleSession : share);
+  for (const name of ['tasklist.exe', 'explorer.exe']) {
+    const only = join(world.root, name);
+    mkdirSync(only);
+    writeFileSync(join(only, name), '', { mode: 0o755 });
+    assert.equal(
+      browserFor(posix, 'linux', { ...wsl, PATH: only, DISPLAY: ':0' }, convert, project),
+      null,
+    );
+  }
+  assert.equal(
+    browserFor(posix, 'linux', wsl, () => consoleSession, project),
+    null,
+  );
   for (const [platform, answer, starts, SESSIONNAME] of [
     ['win32', services, false],
     ['win32', services, false, 'Services'],
@@ -674,6 +793,77 @@ test('a browser is started only where the user can see it, and no shell reads th
   assert.equal(browserFor(posix, 'linux', { WSL_DISTRO_NAME: 'Toy', DISPLAY: ':0' }), null);
 });
 
+test('Explorer can hand off an existing page with exit code one, but a start error is a failure', async (t) => {
+  const { root } = makeWorld(t);
+  const page = join(root, 'test & page #1.html');
+  const project = join(root, 'checkout');
+  mkdirSync(project);
+  for (const file of ['tasklist.exe', 'explorer.exe', 'xdg-open'])
+    writeFileSync(join(root, file), '', { mode: 0o755 });
+  const desktop = (program: string) =>
+    program === '/usr/bin/wslpath'
+      ? 'D:\\test page.html'
+      : '"tasklist.exe","4711","Console","1","9 K"';
+  for (const [platform, environment] of [
+    ['win32', { SystemRoot: 'D:\\System Root', PATH: root }],
+    ['linux', { WSL_DISTRO_NAME: 'Toy', WSL_INTEROP: 'yes', PATH: root }],
+    ['linux', { DISPLAY: ':0', PATH: root }],
+  ] as const) {
+    const starts: unknown[] = [];
+    const open = (result: number | Error | 'throw') =>
+      showPage(page, platform, environment, project, desktop, (name, args, options) => {
+        starts.push([name, args, Boolean(options.shell)]);
+        if (result === 'throw') throw new Error('cannot start');
+        const child = new ChildProcess();
+        queueMicrotask(() => {
+          if (result instanceof Error) child.emit('error', result);
+          else child.emit('exit', result, null);
+        });
+        return child;
+      });
+    assert.equal(await open(1), false);
+    assert.deepEqual(starts, []);
+    writeFileSync(page, '');
+    if ('DISPLAY' in environment) {
+      assert.equal(await open(1), false);
+      assert.deepEqual(starts, [[join(root, 'xdg-open'), [page], false]]);
+      unlinkSync(page);
+      continue;
+    }
+    assert.equal(await open(1), true);
+    assert.equal(await open(0), true);
+    assert.equal(await open(3), false);
+    assert.equal(await open(new Error('missing opener')), false);
+    assert.equal(await open('throw'), false);
+    const expected =
+      platform === 'win32'
+        ? ['D:\\System Root\\explorer.exe', [page], false]
+        : [join(root, 'explorer.exe'), ['D:\\test page.html'], false];
+    assert.deepEqual(starts, Array(5).fill(expected));
+    unlinkSync(page);
+  }
+});
+
+test('where the page cannot open here, the user learns how to get it', () => {
+  const file = '/toy/a b/x.html';
+  const share = String.raw`\\wsl.localhost\Toy\toy\a b\x.html`;
+  const wsl = { WSL_DISTRO_NAME: 'Toy' };
+  const words = (environment = {}) =>
+    whereToOpen(file, environment, (program, argument) => {
+      assert.deepEqual([program, argument], ['/usr/bin/wslpath', ['-w', file]]);
+      return share;
+    });
+  assert.equal(words(), `Open this file in your browser: ${file}`);
+  assert.ok(words(wsl).startsWith(`${words()}\n`) && words(wsl).endsWith(share));
+  // Windows on the other end of a remote shell is not the one that holds the distribution.
+  for (const remote of [{ SSH_TTY: 'toy' }, { SSH_CONNECTION: 'toy', ...wsl }])
+    assert.match(words(remote), /remote shell. Copy the file/u);
+  const unknown = whereToOpen(file, wsl, () => {
+    throw new Error('no wslpath');
+  });
+  assert.equal(unknown, words());
+});
+
 test(
   'the command does not wait for the browser, and one that fails or is missing is no error',
   { skip: process.platform !== 'linux' },
@@ -686,15 +876,18 @@ test(
     for (const path of [home, programs]) mkdirSync(path);
     // Nothing else is on the search path, so no browser of this computer can start.
     symlinkSync(testGit, join(programs, 'git'));
+    const excluded = excludedPrograms(folder, ['xdg-open', 'xdg-mime']);
+    const program = (name: string, script: string) => {
+      writeFileSync(join(programs, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      chmodSync(join(programs, name), 0o755);
+    };
     const type = async (opener: string | null) => {
-      const program = join(programs, 'xdg-open');
-      rmSync(program, { force: true });
-      if (opener !== null) writeFileSync(program, `#!/bin/sh\n${opener}\n`, { mode: 0o755 });
-      if (opener !== null) chmodSync(program, 0o755);
+      rmSync(join(programs, 'xdg-open'), { force: true });
+      if (opener !== null) program('xdg-open', opener);
       const main = fileURLToPath(new URL('../src/main.ts', import.meta.url));
       const child = spawn(process.execPath, [main, 'ui'], {
         cwd: folder,
-        env: { HOME: home, DISPLAY: ':0', PATH: programs },
+        env: { HOME: home, DISPLAY: ':0', PATH: [...excluded.entries, programs].join(delimiter) },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       let output = '';
@@ -702,6 +895,7 @@ test(
       child.stderr.resume();
       const [exit] = await once(child, 'exit');
       assert.equal(exit, EXIT.passed);
+      excluded.untouched();
       return JSON.parse(output);
     };
     // A browser that stays open and talks. It ends when the test says so, and after a minute anyway.
@@ -714,10 +908,41 @@ echo "$n" >> '${record}'`;
       // The command ended first, and the path reached the browser as one word.
       assert.deepEqual(readFileSync(record, 'utf8').trimEnd().split('\n'), ['1', page]);
       assert.ok(page.startsWith(home) && existsSync(page));
+      assert.ok(!existsSync(join(home, 'snap')));
       assert.ok(!existsSync(join(folder, 'pwned')));
     } finally {
       writeFileSync(finish, '');
     }
-    for (const opener of ['exit 3', null]) assert.equal((await type(opener)).opened, false);
+    for (const opener of ['exit 1', 'exit 3', null])
+      assert.equal((await type(opener)).opened, false);
+
+    // A browser from a snap may not read hidden folders. It gets a copy where it may.
+    const readable = join(home, 'snap', 'toy-browser', 'common', 'temrax');
+    const seen = async (entry: string) => {
+      program('xdg-mime', `[ "$*" = 'query default text/html' ] && echo '${entry}'`);
+      rmSync(record, { force: true });
+      const { page, opened } = await type(`printf '%s' "$1" > '${record}'`);
+      return { page, opened, shown: existsSync(record) ? readFileSync(record, 'utf8') : null };
+    };
+    for (const entry of ['toy-browser.desktop', 'org.toy_browser.desktop', '']) {
+      const { page, shown } = await seen(entry);
+      assert.equal(shown, page, entry);
+    }
+    program('xdg-mime', 'exit 1');
+    const original = await type(`printf '%s' "$1" > '${record}'`);
+    assert.equal(readFileSync(record, 'utf8'), original.page);
+    assert.ok(!existsSync(join(home, 'snap')));
+    const { page, shown } = await seen('toy-browser_web.desktop');
+    assert.equal(shown, join(readable, basename(page)));
+    assert.equal(readFileSync(shown, 'utf8'), readFileSync(page, 'utf8'));
+    assert.deepEqual(othersWithRights([readable, shown]), []);
+    // What the snap put there instead of the folder is not followed.
+    const target = join(world.root, 'target');
+    mkdirSync(target);
+    rmSync(readable, { recursive: true });
+    symlinkSync(target, readable);
+    const refused = await seen('toy-browser_web.desktop');
+    assert.deepEqual([refused.opened, refused.shown], [false, null]);
+    assert.deepEqual(readdirSync(target), []);
   },
 );

@@ -1,87 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
-import { git } from './support/gate-world.ts';
-import { command, commandWorld, configuration, FAILED, PASSED } from './support/test-command.ts';
+import { command, commandWorld, configuration, FAILED } from './support/test-command.ts';
+import { backend, web, docs, commands, reason, fixture, files } from './support/command-paths.ts';
 
-const backend = command({
-  name: 'backend',
-  paths: ['backend/', 'shared/'],
-  args: ['tool.mjs', 'backend.json', '{reports}'],
+test('verify blocks an empty diff with no_change before selecting scoped commands', async (t) => {
+  const world = commandWorld(t, files, configuration(commands), {});
+  const { exit, line } = await world.verify();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+  assert.equal(line.outcome, 'blocked', JSON.stringify(line));
+  assert.equal(line.stage, 'plan', JSON.stringify(line));
+  assert.equal(line.reason, 'no_change', JSON.stringify(line));
+  assert.throws(() => readFileSync(join(world.root, 'starts'), 'utf8'));
 });
-const web = command({
-  name: 'web',
-  paths: ['shared/', 'web/'],
-  args: ['tool.mjs', 'web.json', '{reports}'],
-});
-const docs = command({
-  name: 'docs',
-  paths: ['docs/'],
-  args: ['tool.mjs', 'docs.json', '{reports}'],
-});
-const commands = [backend, web, docs];
-const all = ['backend', 'docs', 'web'];
-const reason = 'No changed path matched this command.';
-
-const fixture = (xml: string) =>
-  JSON.stringify({ write: { 'target/result.xml': xml }, witness: '../starts' });
-const files = {
-  'src/value.txt': 'changed\n', // Neutralize the helper's default edit.
-  'backend/a': 'old',
-  'backend/other': 'untouched',
-  'backend.json': fixture(PASSED),
-  'web.json': fixture(PASSED),
-  'docs.json': fixture(PASSED),
-};
-
-for (const [path, expected] of [
-  ['mixed', all],
-  ['rename', ['backend', 'web']],
-  ['rename-out', all],
-  ['temrax.config.json', all],
-  ['empty', all],
-] as const) {
-  test('verify runs the declared commands for ' + path, async (t) => {
-    const change: Record<string, string> =
-      path === 'temrax.config.json'
-        ? { [path]: JSON.stringify(configuration([web])) }
-        : path === 'mixed'
-          ? { 'web/a': 'new', README: 'unowned' }
-          : {};
-    const world = commandWorld(t, files, configuration(commands), change);
-    if (path.startsWith('rename')) {
-      if (path === 'rename') mkdirSync(join(world.repository, 'web'), { recursive: true });
-      git(world.repository, ['mv', 'backend/a', path === 'rename' ? 'web/a' : 'outside']);
-      git(world.repository, ['commit', '-qm', 'Rename out of backend']);
-    }
-    const { exit, line } = await world.verify();
-    assert.equal(exit, EXIT.passed, JSON.stringify(line));
-    const starts = readFileSync(join(world.root, 'starts'), 'utf8')
-      .trim()
-      .split('\n')
-      .map((row) => JSON.parse(row)[0])
-      .sort();
-    assert.deepEqual(
-      starts,
-      expected.map((name) => name + '.json'),
-    );
-    assert.deepEqual(line.commands.map((c: { name: string }) => c.name).sort(), expected);
-    assert.deepEqual(line.plan.groups.map((g: { group: string }) => g.group).sort(), expected);
-    const storedPlan = JSON.parse(
-      git(world.repository, ['show', `refs/temrax/approvals:${line.plan.basePlan}`]),
-    );
-    assert.equal(storedPlan.schemaVersion, 1);
-    assert.deepEqual(storedPlan.groups.map((g: { group: string }) => g.group).sort(), expected);
-    assert.deepEqual(
-      line.skippedCommands ?? [],
-      commands
-        .filter((c) => !expected.some((n) => n === c.name))
-        .map(({ name }) => ({ name, reason })),
-    );
-  });
-}
 
 test('unscoped projects omit skippedCommands and a command that fails to start is not listed as skipped', async (t) => {
   const unscoped = commandWorld(
@@ -111,10 +44,72 @@ test('unscoped projects omit skippedCommands and a command that fails to start i
 });
 
 test('a failing backend blocks shared changes but is not started for a web edit', async (t) => {
-  const run = (path: string) =>
-    commandWorld(t, { ...files, 'backend.json': fixture(FAILED) }, configuration(commands), {
-      [path]: 'new',
-    }).verify();
-  assert.equal((await run('shared/a')).line.reason, 'red_evidence');
-  assert.equal((await run('web/a')).exit, EXIT.passed);
+  const run = (path: string, overrides: Record<string, string> = {}) =>
+    commandWorld(
+      t,
+      { ...files, 'backend.json': fixture(FAILED), ...overrides },
+      configuration(commands),
+      { [path]: 'new' },
+    );
+  const shared = await run('shared/a').verify();
+  assert.equal(shared.line.reason, 'red_evidence');
+  const webOk = await run('web/a').verify();
+  assert.equal(webOk.exit, EXIT.passed);
+  // A red scoped run still names omitted commands and never starts them.
+  const redWorld = run('web/a', { 'web.json': fixture(FAILED) });
+  const webRed = await redWorld.verify();
+  assert.equal(webRed.exit, EXIT.domainBlocked, JSON.stringify(webRed.line));
+  assert.equal(webRed.line.outcome, 'failed', JSON.stringify(webRed.line));
+  assert.deepEqual(webRed.line.skippedCommands, [
+    { name: 'backend', reason },
+    { name: 'docs', reason },
+  ]);
+  const starts = readFileSync(join(redWorld.root, 'starts'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((row) => JSON.parse(row)[0]);
+  assert.ok(
+    starts.every((name) => name === 'web.json'),
+    JSON.stringify(starts),
+  );
+});
+
+test('a wrapper-only change runs all scoped commands, and wrapper plus code still refuses', async (t) => {
+  const win = process.platform === 'win32';
+  const scriptName = win ? 'mvnw.cmd' : 'mvnw';
+  const scriptText = win
+    ? `@"${process.execPath}" tool.mjs backend.json %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" tool.mjs backend.json "$@"\n`;
+  const wrappedBackend = command({
+    name: 'backend',
+    tool: './mvnw',
+    wrapper: ['mvnw', 'mvnw.cmd', '.mvn/wrapper/'],
+    paths: ['backend/'],
+    args: ['{reports}'],
+  });
+  const baseFiles = {
+    ...files,
+    [scriptName]: scriptText,
+    '.mvn/wrapper/maven-wrapper.properties': 'v=1\n',
+  };
+  // Wrapper-only change (even under wrapper folder) must keep ALL commands, not narrow to backend.
+  const wrapperOnly = commandWorld(t, baseFiles, configuration([wrappedBackend, web]), {
+    '.mvn/wrapper/maven-wrapper.properties': 'v=2\n',
+  });
+  const full = await wrapperOnly.verify();
+  assert.equal(full.exit, EXIT.passed, JSON.stringify(full.line));
+  assert.deepEqual(full.line.commands.map((c: { name: string }) => c.name).sort(), [
+    'backend',
+    'web',
+  ]);
+  assert.equal('skippedCommands' in full.line, false);
+
+  // Wrapper plus another file is still refused with wrapper_changed before starting any command.
+  const mixed = commandWorld(t, baseFiles, configuration([wrappedBackend, web]), {
+    '.mvn/wrapper/maven-wrapper.properties': 'v=2\n',
+    'web/a': 'new',
+  });
+  const refused = await mixed.verify();
+  assert.equal(refused.exit, EXIT.domainBlocked, JSON.stringify(refused.line));
+  assert.equal(refused.line.reason, 'wrapper_changed', JSON.stringify(refused.line));
 });

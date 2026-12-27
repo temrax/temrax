@@ -11,7 +11,16 @@ export function hostPath(host: Pick<Host, 'platform'>, value: string, name: stri
     (host.platform === 'win32' && path.parse(value).root.length < 2)
   )
     throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
-  return value;
+  return host.platform === 'darwin' ? withoutSystemLink(value) : value;
+}
+
+/**
+ * macOS itself links these three folders into `/private`. A project below `/tmp` is then a real
+ * folder under its real name, while a link that somebody made stays one.
+ */
+function withoutSystemLink(value: string): string {
+  const normal = posix.normalize(value);
+  return /^\/(?:etc|tmp|var)(?:\/|$)/u.test(normal) ? `/private${normal}` : value;
 }
 
 // How one option is written: `value` takes the next argument, `flag` takes none, `list` takes the
@@ -27,6 +36,27 @@ export interface ParsedOptions {
   values(name: string): readonly string[];
 }
 
+// The name of an option, and nothing that could hold a key: the argument itself is never repeated.
+const OPTION_NAME = /^--(?=[a-z-]{2,40}(?:=|$))[a-z]+(?:-[a-z]+)*(?==|$)/u;
+
+function unknownOption(argument: string, spec: OptionSpec): CliRefusal {
+  const [name] = OPTION_NAME.exec(argument) ?? [];
+  const known = Object.keys(spec).toSorted();
+  const cause =
+    name === undefined
+      ? 'unknown option'
+      : Object.hasOwn(spec, name)
+        ? spec[name] === 'flag'
+          ? `option ${name} takes no value`
+          : `option ${name} takes its value after a space, not behind "="`
+        : `unknown option ${name}`;
+  const accepted =
+    known.length === 0
+      ? 'This command takes no options.'
+      : `This command accepts ${known.join(', ')}.`;
+  return new CliRefusal('invalid_option', `${cause}. ${accepted}`);
+}
+
 // Parses `--name value` and `--name` against an allow-list. Every other argument refuses: no
 // positional argument, no `--name=value`, no repeated option other than a `list` option, no unknown
 // option. Nothing is passed on to another program unparsed.
@@ -38,11 +68,9 @@ export function parseOptions(argv: readonly string[], spec: OptionSpec): ParsedO
     const argument = argv[index]!;
     const kind = Object.hasOwn(spec, argument) ? spec[argument] : undefined;
     if (kind === undefined)
-      throw new CliRefusal(
-        'invalid_option',
-        // A fixed text: the argument itself may hold a key and is never repeated.
-        argument.startsWith('--') ? 'unknown option' : 'positional arguments are not accepted',
-      );
+      throw argument.startsWith('--')
+        ? unknownOption(argument, spec)
+        : new CliRefusal('invalid_option', 'positional arguments are not accepted');
     // Only a name of the allow-list is repeated in a message from here on.
     if (values.has(argument) || flags.has(argument))
       throw new CliRefusal('invalid_option', `option ${argument} is given twice`);

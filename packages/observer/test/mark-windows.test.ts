@@ -1,14 +1,15 @@
 // From when the work before a session's first mark counts for the change of that mark. Every name,
 // time and value is invented.
 import assert from 'node:assert/strict';
-import { chmodSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { parseObserverEvent } from '@temrax/schema/observer-event';
+import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
 import { readLandedLines, readMainLine, type LandedHead } from '../src/index.ts';
 import { commitTime } from '../src/local-git.ts';
 import { markWindows, readMarkedSessions, type PlacedMark } from '../src/mark-windows.ts';
 import { pseudonym } from '../src/digest.ts';
+import { squashMemory } from '../src/squash-memory.ts';
 import type { SessionPlace } from '../src/work-windows.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 import { usage } from './support/world.ts';
@@ -37,9 +38,13 @@ test('a session keeps its time before the branch only when nothing else is known
     ...{ session: stored, hook: HOOK, worktree, since: at(since) },
     ...(until ? { until: at(until) } : {}),
   });
-  const begins = async (visits: readonly SessionPlace[], marks: readonly PlacedMark[] = [mark]) => {
+  const begins = async (
+    visits: readonly SessionPlace[],
+    marks: readonly PlacedMark[] = [mark],
+    heads: readonly LandedHead[] = [],
+  ) => {
     const sessions = await readMarkedSessions(repo.repository, {
-      ...{ marks, merges, main: MAIN, roots: new Map([[HERE, branch]]) },
+      ...{ marks, merges, main: MAIN, heads, roots: new Map([[HERE, branch]]) },
     });
     const first = { ...usage(), occurredAt: at('09:00'), context: { session: stored } };
     const { lines, since } = markWindows(sessions, {
@@ -66,11 +71,100 @@ test('a session keeps its time before the branch only when nothing else is known
   assert.equal(await begins([until, hook(elsewhere, '09:30', '09:50')]), '10:00');
   assert.equal(await begins([until]), '10:00');
 
-  // It had left a mark for a change that main held by then.
-  assert.equal(await begins([file], [{ ...mark, head: old, at: at('10:15') }, mark]), '10:00');
+  // It had looked at a change that main held by then.
+  const earlier = [{ ...mark, head: old, at: at('10:15') }, mark];
+  const other = git(elsewhere, null, 'rev-parse', 'HEAD').trim();
+  const landed = { head: other, pullRequest: 1, landing: old };
+  assert.equal(await begins([file], earlier, [landed]), '10:00');
+  // Without a record of that landing the history of the folder says that it made no such commit.
+  assert.equal(await begins([file], earlier), '10:00');
+  // One that it made is work of its own.
+  assert.equal(await begins([file], [{ ...earlier[0]!, made: true }, mark]), '10:15');
 
   // Who names the pull request steers it, and that begins before the branch.
   assert.equal(await begins([], [{ ...mark, pullRequest: 2 }]), '09:00');
+});
+
+for (const history of ['written anew', 'by a new author', 'with a fast clock'] as const)
+  test(`an early number counts, since a branch can be ${history}`, async (t) => {
+    const repo = toy(t);
+    repo.write(at('08:00'), 'main.txt', 'main\n', 'TOY.1 Another change (#1)');
+    const old = git(repo.repository, null, 'rev-parse', 'main').trim();
+    const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
+    const clock = history === 'with a fast clock' ? '10:30' : '10:01';
+    repo.commitIn(branch, at(clock), 'one.txt', 'one\n', 'TOY.2 Work');
+    const first = git(branch, null, 'rev-parse', 'HEAD').trim();
+    // The architect names the change that it has just opened. Somebody else then builds it.
+    if (history === 'written anew') {
+      git(branch, at('10:20'), 'reset', '--quiet', '--soft', 'main');
+      repo.commitIn(branch, at('10:20'), 'two.txt', 'two\n', 'TOY.2 All of it');
+    }
+    if (history === 'by a new author')
+      git(
+        branch,
+        at('10:20'),
+        ...['commit', '--quiet', '--no-gpg-sign', '--amend', '--reset-author', '--no-edit'],
+      );
+    const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+    repo.squash('toy/branch', at('11:00'), 'TOY.2 The change (#2)');
+    const other = repo.worktree('other', 'toy/other', at('11:05'));
+    repo.commitIn(other, at('11:06'), 'other.txt', 'other\n', 'TOY.3 Work');
+    const next = git(other, null, 'rev-parse', 'HEAD').trim();
+    repo.squash('toy/other', at('12:00'), 'TOY.3 The next change (#3)');
+    const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+    const heads = [
+      { head, pullRequest: 2 },
+      { head: next, pullRequest: 3 },
+    ];
+    const aims = async (...notes: readonly (readonly [string, string, number])[]) => {
+      const marks = notes.map(([when, commit, pullRequest]) => ({
+        ...{ session: SESSION, worktree: null, head: commit, at: at(when), pullRequest },
+      }));
+      const input = { marks, merges, main: MAIN, heads, roots: new Map() };
+      const own = (await readMarkedSessions(repo.repository, input)).get(stored);
+      return own?.marks.map(({ aim }) => aim?.delivery ?? null);
+    };
+    // From the branch or from the main checkout, and also when the session then goes on to another change.
+    for (const from of [first, old]) {
+      assert.deepEqual(await aims(['10:05', from, 2]), ['TOY.2']);
+      const both = await aims(['10:05', from, 2], ['11:07', from === first ? next : from, 3]);
+      assert.deepEqual(both, ['TOY.2', 'TOY.3']);
+    }
+  });
+
+test('an early number that the session corrects on the same commit was a slip', async (t) => {
+  const repo = toy(t);
+  const branch = repo.worktree('branch', 'toy/branch', at('10:00'));
+  repo.commitIn(branch, at('10:01'), 'one.txt', 'one\n', 'TOY.3 Work');
+  const commit = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(branch, at('10:20'), 'two.txt', 'two\n', 'TOY.3 More');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/branch', at('10:30'), 'TOY.3 The change (#3)');
+  // Only an hour later somebody opens a change that gets the wrong number.
+  const other = repo.worktree('other', 'toy/other', at('11:20'));
+  repo.commitIn(other, at('11:20'), 'other.txt', 'other\n', 'TOY.5 Work');
+  const later = git(other, null, 'rev-parse', 'HEAD').trim();
+  git(repo.repository, null, 'merge', '--squash', '--quiet', 'toy/other');
+  // Somebody edits the squash, so only a record can name the head of it.
+  repo.write(at('11:30'), 'other.txt', 'other, edited\n', 'TOY.5 Another change (#5)');
+  const { merges } = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const known = [
+    { head, pullRequest: 3 },
+    { head: later, pullRequest: 5 },
+  ];
+  const aims = async (heads: readonly LandedHead[]) => {
+    const note = (when: string, pullRequest: number): PlacedMark => ({
+      ...{ session: SESSION, worktree: null, head: commit, at: at(when), pullRequest },
+    });
+    const marks = [note('10:05', 5), note('10:06', 3)];
+    const input = { marks, merges, main: MAIN, heads, roots: new Map() };
+    const own = (await readMarkedSessions(repo.repository, input)).get(stored);
+    return own?.marks.map(({ aim }) => aim?.delivery ?? null);
+  };
+  // The work before the slip stays without a change.
+  assert.deepEqual(await aims(known), [null, 'TOY.3']);
+  // Where the commits of the wrong change are not known, nothing speaks against its number.
+  assert.deepEqual(await aims([known[0]!]), ['TOY.5', 'TOY.3']);
 });
 
 test('a commit belongs to the landing that brought it first, or to none when that is not sure', async (t) => {
@@ -241,7 +335,7 @@ test('a file that came and went on the lower branch does not hide its landing', 
     marks: [{ session: SESSION, worktree: null, head: work, at: at('09:30') }],
   });
   const [mark] = sessions.get(stored)!.marks;
-  assert.deepEqual([mark!.aim, mark!.doubt], [null, 'TOY.2']);
+  assert.deepEqual([mark!.aim, mark!.doubts], [null, ['TOY.2']]);
 });
 
 test('a landing that leaves a file of a commit to the upper one casts no doubt on it', async (t) => {
@@ -321,20 +415,37 @@ test('a landing from before a commit was made says nothing about it', async (t) 
 
 test('a change says that work is left out only where the session did some', () => {
   const doubtful = (minute: string) => ({
-    ...{ at: at(minute), aim: null, doubt: 'TOY.2', role: 'author', next: 'author', runsOn: true },
+    ...{
+      at: at(minute),
+      aim: null,
+      doubts: ['TOY.2'],
+      role: 'author',
+      next: 'author',
+      runsOn: true,
+    },
     mark: { session: SESSION, worktree: null, head: 'd'.repeat(40), at: at(minute) },
   });
   const sessions = new Map([
     [stored, { id: SESSION, marks: ['10:00', '11:00', '12:00'].map(doubtful) }],
   ]);
-  const { doubts, settled } = markWindows(sessions, {
-    ...{ merges: [], visits: [], stream: 'operational', observedAt: at('13:00') },
-    events: ['09:00', '09:30', '11:30'].map((minute) =>
-      parseObserverEvent(
-        JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
-      ),
+  const work = ['09:00', '09:30', '11:30'].map((minute) =>
+    parseObserverEvent(
+      JSON.stringify({ ...usage(), occurredAt: at(minute), context: { session: stored } }),
     ),
-  });
+  );
+  const landing = {
+    delivery: 'TOY.2',
+    commit: 'e'.repeat(40),
+    tree: 'f'.repeat(40),
+    pullRequest: 2,
+  };
+  const landed = [{ ...landing, base: null, mergedAt: at('12:30') }];
+  const read = (events: readonly ObserverEvent[], marked = sessions, merges = landed) =>
+    markWindows(marked, {
+      ...{ merges, visits: [], stream: 'operational', observedAt: at('13:00') },
+      events: [...work, ...events],
+    });
+  const { doubts, settled } = read([]);
   // Nothing was done between ten and eleven.
   assert.deepEqual(
     doubts.map(({ context }) => context.delivery),
@@ -342,6 +453,25 @@ test('a change says that work is left out only where the session did some', () =
   );
   assert.equal(settled.size, 0);
   for (const gap of doubts) assert.deepEqual(parseObserverEvent(JSON.stringify(gap)), gap);
+
+  // The same doubt stays, and one that is gone or belongs to another change now retires.
+  assert.equal(read(doubts).settled.size, 0);
+  const seen = (names: string[]) =>
+    new Map([
+      [
+        stored,
+        {
+          id: SESSION,
+          marks: sessions.get(stored)!.marks.map((mark) => ({ ...mark, doubts: names })),
+        },
+      ],
+    ]);
+  const ids = new Set(doubts.map(({ eventId }) => eventId));
+  assert.deepEqual(read(doubts, seen([])).settled, ids);
+  // While nothing shows the landing, nothing is known about it.
+  assert.equal(read(doubts, seen([]), []).settled.size, 0);
+  const moved = read(doubts, seen(['TOY.3']));
+  assert.deepEqual([moved.settled, moved.doubts.length], [ids, 2]);
 });
 
 test('a recorded head with a damaged history costs only what it would have said', async (t) => {
@@ -382,4 +512,46 @@ test('a recorded head with a damaged history costs only what it would have said'
   rmSync(file);
   // The lower landing can hold the first commit, and its head cannot say so any more.
   assert.deepEqual(await aims(), [undefined, 'TOY.2']);
+});
+
+test('a squash is worked out once, and what is remembered in another form counts as nothing', async (t) => {
+  const repo = toy(t);
+  const branch = repo.worktree('branch', 'toy/branch', at('09:00'));
+  repo.commitIn(branch, at('09:00'), 'one.txt', 'one\n', 'TOY.1 Work');
+  const older = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.commitIn(branch, at('09:10'), 'two.txt', 'two\n', 'TOY.1 More');
+  const head = git(branch, null, 'rev-parse', 'HEAD').trim();
+  repo.write(at('09:20'), 'other.txt', 'other\n', 'TOY.3 Another change (#3)');
+  repo.squash('toy/branch', at('10:00'), 'TOY.1 The change (#1)');
+  const { merges, line } = await readMainLine(repo.repository, {
+    ...{ main: MAIN, idPattern: ID_PATTERN },
+  });
+  const folder = repo.repository;
+  const file = join(folder, 'squashes.json');
+  const doubts = async (named: string) => {
+    const sessions = await readMarkedSessions(repo.repository, {
+      ...{ merges, line, main: MAIN, roots: new Map(), squashes: squashMemory(folder) },
+      heads: [{ head: named, pullRequest: 1 }],
+      marks: [{ session: SESSION, worktree: null, head: older, at: at('09:05') }],
+    });
+    return sessions.get(stored)!.marks[0]!.doubts;
+  };
+  assert.deepEqual([await doubts(head), await doubts(older)], [[], ['TOY.1']]);
+  // One landing, one question: what nobody asked for any more is gone.
+  const kept = () => JSON.parse(readFileSync(file, 'utf8')).trees as Record<string, string>;
+  const [name] = Object.keys(kept());
+  assert.deepEqual(Object.keys(kept()), [`${merges.at(-1)!.base} ${older}`]);
+  // The next collection takes the answer from here, whatever it says.
+  const landed = merges.at(-1)!.tree;
+  writeFileSync(file, JSON.stringify({ schemaVersion: 1, trees: { [name!]: landed } }));
+  assert.deepEqual(await doubts(older), []);
+  for (const other of [
+    '{',
+    '{"schemaVersion":2,"trees":{}}',
+    `{"schemaVersion":1,"trees":{"${name}":"x"}}`,
+  ]) {
+    writeFileSync(file, other);
+    assert.deepEqual(await doubts(older), ['TOY.1']);
+    assert.deepEqual(Object.keys(kept()), [name]);
+  }
 });
