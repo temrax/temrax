@@ -575,7 +575,14 @@ export function isJudgedAffected(
   const refs = extractReferences(judgedPath, text, side);
   if (refs.fallback && planMoved) return true;
   for (const path of moved) {
-    if (matchesTarget(judgedPath, refs, path, inRole(path))) return true;
+    const folded = foldPath(path);
+    // Even outside the QA scope, changing a link on the way to a dependency changes its target.
+    if (
+      side.links.has(folded)
+        ? hitsSymlink(judgedPath, refs, folded, inRole(path))
+        : matchesTarget(judgedPath, refs, path, inRole(path))
+    )
+      return true;
   }
   // Point 6: any reference hitting or passing through a tracked symlink falls back to the base-path rule.
   if (planMoved && side.links.size > 0) {

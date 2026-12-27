@@ -14,6 +14,145 @@ const options = {
 const config = configOf(options);
 const original = (base: string) => received(roleResult({ base, head: base }));
 
+for (const [label, paths, stale] of [
+  ['unprotected', ['other.ts'], false],
+  ['other role', ['lib/body.ts'], true],
+  ['directory', ['LIB/'], true],
+  ['whole repository', 'repository', true],
+] as const) {
+  test('QA import boundary: ' + label, async (t) => {
+    const rules = {
+      ...options,
+      required: [
+        { role: 'review', paths: ['elsewhere/'] },
+        { role: 'second-review', paths },
+      ],
+    };
+    const repo = gateRepository(t, {
+      config: rules,
+      baseFiles: { 'lib/body.ts': 'export function value(){return 1;}' },
+      delivery: { 'src/a.ts': "import '../lib/body.ts';" },
+    });
+    const plan = original(repo.base);
+    for (const [file, value, expected] of [
+      ['lib/body.ts', 'export function value(){return 2;}', stale],
+      [
+        'temrax.config.json',
+        projectText({
+          ...rules,
+          required: [...rules.required, { role: 'qa', paths: ['unused.ts'] }],
+        }),
+        true,
+      ],
+    ] as const) {
+      const base = repo.commitOn(repo.base, { [file]: value });
+      const subject = { base, head: repo.head };
+      const now = resolveConfig({
+        project: file === 'temrax.config.json' ? value : projectText(rules),
+      });
+      const [entry] = await qaResults(repo.git, subject, now, plan.record.binding.request, [plan]);
+      assert.equal(entry?.validity.status, expected ? 'stale' : 'effective', file);
+      assert.equal(await qaBaseMoved(repo.git, subject, repo.base, now), expected, file);
+    }
+  });
+}
+
+test('QA distinguishes inherited and authored import changes after integration', async (t) => {
+  const rules = { ...options, required: [{ role: 'review', paths: ['src/a.ts'] }] };
+  const path = 'src/helper.ts';
+  const repo = gateRepository(t, {
+    config: rules,
+    baseFiles: { [path]: 'first' },
+    delivery: { 'src/a.ts': "import './helper.ts';" },
+  });
+  const plan = original(repo.base);
+  const base = repo.commitOn(repo.base, { [path]: 'upstream' });
+  const merged = repo.mergeOf(base, repo.head);
+  const authored = repo.commitOn(merged, { [path]: 'author' });
+  for (const [head, expected] of [
+    [merged, 'effective'],
+    [authored, 'stale'],
+  ] as const) {
+    const [entry] = await qaResults(
+      repo.git,
+      { base, head },
+      configOf(rules),
+      plan.record.binding.request,
+      [plan],
+    );
+    assert.equal(entry?.validity.status, expected);
+  }
+});
+
+test('unprotected imports leave the fallback scope intact even with repository QA', async (t) => {
+  for (const paths of [['src/'], 'repository'] as const) {
+    const rules = {
+      version: 8 as const,
+      required: [{ role: 'review', paths: ['src/a.ts'] }],
+      extra: { qa: { required: [{ role: 'qa', paths }] } },
+    };
+    const repo = gateRepository(t, {
+      config: rules,
+      baseFiles: { 'src/helper.ts': 'first' },
+      delivery: { 'src/a.ts': "import './helper.ts';" },
+    });
+    const plan = original(repo.base);
+    const computed = repo.commitOn(repo.head, { 'src/a.ts': 'require(target);' });
+    for (const [head, file, expected] of [
+      [repo.head, 'src/helper.ts', false],
+      [repo.head, 'src/neighbour.ts', false],
+      [computed, 'src/neighbour.ts', true],
+      [computed, 'docs/note.md', paths === 'repository'],
+    ] as const) {
+      const base = repo.commitOn(repo.base, { [file]: 'upstream' });
+      const now = configOf(rules);
+      const [entry] = await qaResults(repo.git, { base, head }, now, plan.record.binding.request, [
+        plan,
+      ]);
+      assert.equal(entry?.validity.status, expected ? 'stale' : 'effective', file);
+      assert.equal(await qaBaseMoved(repo.git, { base, head }, repo.base, now), expected, file);
+    }
+  }
+});
+
+test('adding or removing an unused QA path invalidates credit and preflight', async (t) => {
+  const wider = {
+    ...options,
+    extra: { qa: { required: [{ role: 'qa', paths: ['src/', 'unused/'] }] } },
+  };
+  for (const [before, after] of [
+    [options, wider],
+    [wider, options],
+  ] as const) {
+    const repo = gateRepository(t, { config: before, delivery: { 'src/a.ts': 'changed' } });
+    const plan = original(repo.base);
+    const base = repo.commitOn(repo.base, { 'temrax.config.json': projectText(after) });
+    const subject = { base, head: repo.head };
+    const now = configOf(after);
+    const [entry] = await qaResults(repo.git, subject, now, plan.record.binding.request, [plan]);
+    assert.equal(entry?.validity.status, 'stale');
+    assert.equal(await qaBaseMoved(repo.git, subject, repo.base, now), true);
+  }
+});
+
+test('QA still binds a direct import the author changes when its upstream version moves', async (t) => {
+  const rules = { ...options, required: [{ role: 'review', paths: ['src/'] }] };
+  const repo = gateRepository(t, {
+    config: rules,
+    baseFiles: { 'lib/body.ts': 'first' },
+    delivery: { 'src/a.ts': "import '../lib/body.ts';", 'lib/body.ts': 'author' },
+  });
+  const plan = original(repo.base);
+  const now = configOf(rules);
+  const subject = {
+    head: repo.head,
+    base: repo.commitOn(repo.base, { 'lib/body.ts': 'upstream' }),
+  };
+  const [entry] = await qaResults(repo.git, subject, now, plan.record.binding.request, [plan]);
+  assert.equal(entry?.validity.status, 'stale');
+  assert.equal(await qaBaseMoved(repo.git, subject, repo.base, now), true);
+});
+
 // The arrows in the fixture are A -> D -> T and A -> outside. U has no edges.
 // Expected answers are fixed here, independently of path and reference matching.
 test('one original QA plan follows the package and one reference hop across clean merges', async (t) => {

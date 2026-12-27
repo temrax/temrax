@@ -60,7 +60,11 @@ export function qaFacts(view: ReviewView, required: readonly RequiredReview[], e
   const protectedPath = (path: string) =>
     required.some(
       ({ paths }) =>
-        paths === 'repository' || paths.some((prefix) => enforcingCovers(prefix, path)),
+        paths === 'repository' ||
+        paths.some(
+          (prefix) =>
+            enforcingCovers(prefix, path) || (path.endsWith('/') && enforcingCovers(path, prefix)),
+        ),
     );
   const base = entries(view.files.base);
   const inputs: { path: string; base: { mode: string; id: string } | { withheld: string } }[] = [];

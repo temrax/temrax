@@ -4,7 +4,7 @@ import { readProfileStanding } from '@temrax/review';
 import type { RoleResult } from '@temrax/schema/governance';
 import { baseConfiguration, changedPaths, mergeBase, type GitRepository } from '@temrax/verify';
 import { qaInputs } from './qa-inputs.ts';
-import { coveredPaths } from './required.ts';
+import { coveredPaths, sameRequiredPaths } from './required.ts';
 import type { Received, GateValidity } from './types.ts';
 
 type Stored = Pick<Received<RoleResult>, 'digest' | 'record'>;
@@ -57,6 +57,7 @@ export async function qaBaseMoved(
   if (!moved.length) return false;
   if (coveredPaths([QA_CONCEPT_PATH], moved).length) return true;
   const bound = (await baseConfiguration(git, base)).config;
+  if (!sameRequiredPaths(bound, config)) return true;
   const draftChanged = await changedPaths(git, base, subject.head);
   for (const { role } of config.qa.required) {
     const rule = qaRule(config, role);
@@ -65,8 +66,8 @@ export async function qaBaseMoved(
       if (coveredPaths(rule.paths, moved).length) return true;
       continue;
     }
-    const affected = await qaInputs(git, base, subject.head, rule.paths);
-    if (await affected(moved, [base, subject.base])) return true;
+    const affected = await qaInputs(git, base, subject.head, rule.paths, config);
+    if (await affected(moved, base, subject.base)) return true;
   }
   return false;
 }
@@ -106,11 +107,13 @@ export async function qaResults(
     try {
       if (!changes.has(binding.base)) changes.set(binding.base, movement(binding.base));
       const { paths, bound } = await changes.get(binding.base)!;
+      if (!sameRequiredPaths(bound, config)) return stale;
       if (!isDeepStrictEqual(qaRule(bound, role), rule)) return stale;
       if (coveredPaths([QA_CONCEPT_PATH], paths).length) return stale;
-      if (!inputs.has(role)) inputs.set(role, qaInputs(git, current, subject.head, rule.paths));
+      if (!inputs.has(role))
+        inputs.set(role, qaInputs(git, current, subject.head, rule.paths, config));
       const affected = await inputs.get(role)!;
-      if (await affected(paths, [binding.base, subject.base])) return stale;
+      if (await affected(paths, binding.base, subject.base)) return stale;
       return { status: 'effective' };
     } catch {
       return { status: 'unknown' };

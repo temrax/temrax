@@ -1,14 +1,16 @@
 import type { EffectiveConfig } from '@temrax/core/config';
-import { reviewContent } from './review-content.ts';
+import { protectedImport, sameRequiredPaths } from './required.ts';
+import { isRiskReview, reviewContent } from './review-content.ts';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   compareContent,
   contentKey,
+  isLinkEntry,
   type ContentView,
   verdictValidity,
   type Validity,
 } from '@temrax/review';
-import type { RoleResult, Verdict } from '@temrax/schema/governance';
+import type { ReviewContentKey, RoleResult, Verdict } from '@temrax/schema/governance';
 import { failureOf, type ValidityFailure } from './validity-failure.ts';
 
 interface Pair {
@@ -59,6 +61,7 @@ export async function recordValidity(
   sources: {
     content?: {
       readonly config: EffectiveConfig;
+      configAt(base: string): Promise<EffectiveConfig>;
       readonly contract: ContractHead | null;
       readonly merge?: string;
       readonly authored?: readonly string[] | null;
@@ -127,10 +130,62 @@ export async function recordValidity(
         reviewContent(current.review, config, role, contract, context.authored),
         profile,
       );
-      return compareContent(role, original, key, {
+      // Keep the released view and stored key intact. Only v4 carries both import projections.
+      // A removed or renamed dependency may no longer resolve in the current view.
+      // Apply the same authored paths to both sets, including old targets and reversions.
+      const scoped = record.schemaVersion === 4 && !isRiskReview(config, role, contract);
+      const compared = new Set(context.authored ?? current.review.changes.map(({ path }) => path));
+      for (const unit of [...original.imports, ...key.imports])
+        if (unit.base !== unit.candidate || protectedImport(config, unit.path))
+          compared.add(unit.path);
+      if (scoped && base !== subject.base) {
+        const before = new Map(original.imports.map((unit) => [unit.path, unit.base]));
+        const after = new Map(key.imports.map((unit) => [unit.path, unit.base]));
+        let previous: ContentView | undefined;
+        for (const path of new Set([...before.keys(), ...after.keys()])) {
+          const prior = before.get(path) ?? null;
+          const incoming = after.get(path) ?? null;
+          if (prior === incoming || compared.has(path)) continue;
+          // A link on either side counts, including an added or removed target.
+          if (isLinkEntry(current.review, incoming) || isLinkEntry(current.review, prior)) {
+            compared.add(path);
+          } else if (prior !== null) {
+            // After integration the original mode may exist only in the recorded pair.
+            previous ??= (await sources.viewOf({ ...pair, base, head })).review;
+            if (!previous || previous.base !== base || previous.candidate !== head)
+              throw new Error('historical review unavailable');
+            if (isLinkEntry(previous, prior)) compared.add(path);
+          }
+        }
+      }
+      const comparable = (value: ReviewContentKey) =>
+        scoped
+          ? {
+              ...value,
+              imports: value.imports.filter((unit) => compared.has(unit.path)),
+            }
+          : value;
+      const comparison = compareContent(role, comparable(original), comparable(key), {
         headMoved: subject.head !== head,
         baseMoved: subject.base !== base,
       });
+      if (base === subject.base || sameRequiredPaths(await context.configAt(base), config))
+        return comparison;
+
+      // A changed required list needs a full round. Keep the actual changes (including
+      // imports and reversions), and never describe a new head as an unchanged refresh.
+      const paths = comparison.status === 'stale' ? comparison.delta.paths : [];
+      const reasons = comparison.status === 'stale' ? comparison.reasons : [];
+      return {
+        status: 'stale',
+        reasons: [
+          ...(subject.head === head ? [] : [{ code: 'head_changed' as const, paths }]),
+          ...reasons.filter((reason) => reason.code === 'view_changed'),
+          { code: 'base_moved_in_view', paths },
+        ],
+        delta: { role, paths },
+        requiredPathsChanged: true,
+      };
     }
     if (record.kind === 'verdict' && record.schemaVersion === 4)
       throw new Error('review content unavailable');
