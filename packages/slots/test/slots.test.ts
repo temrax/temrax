@@ -530,8 +530,8 @@ test('an earlier contender blocks while it lives and waits, not after its own de
 });
 
 test('a contender past its deadline is refused even when room appeared while it slept', async (t) => {
-  // The contender's deadline is long enough for it to reach its sleep on a slow host; nothing below
-  // races it. It sleeps in `delay(min(pollMs, deadline - now))`, so that its next state read is the
+  // Read the empty file backend once so it identifies its lock owner before the deadline starts.
+  // The contender sleeps in `delay(min(pollMs, deadline - now))`, so its next read is the
   // one after its wake. The test observes that sleep by the contender's own state reads (the read
   // after its queue notice is the last one before the sleep), makes room while it sleeps, holds the
   // read after its wake until the deadline has passed (a lower bound on the clock), and only then
@@ -540,6 +540,7 @@ test('a contender past its deadline is refused even when room appeared while it 
   const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe(), {
     lockWaitMs: 300,
   });
+  assert.equal(await file.read(), null);
   let queued = false;
   let asleep = false;
   let woke = false;
