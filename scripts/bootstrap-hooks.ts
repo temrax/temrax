@@ -84,7 +84,7 @@ class Git {
       (result.status === 4 || /could not lock|cannot lock|unable to lock/i.test(result.stderr))
     )
       throw new LockBusy(
-        'git config failed to write (exit 4). Check the config.lock or config.worktree.lock file',
+        `git config failed to write (exit ${result.status}). Check the config.lock or config.worktree.lock file`,
       );
     throw new BootstrapFailed('git ' + args[0] + ' failed (exit ' + result.status + ')');
   }
