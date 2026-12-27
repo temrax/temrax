@@ -37,8 +37,9 @@ What this setup does **not** promise:
 
 ## Before you start
 
-- A GitHub organization on **GitHub Team** or **GitHub Enterprise** (a personal account and an
-  organization on the Free plan cannot enforce organization rulesets).
+- A GitHub organization on **GitHub Team** or **GitHub Enterprise Cloud (on `github.com`)** (a
+  personal account, an organization on the Free plan, and non-`github.com` Enterprise hosts cannot
+  enforce this check in 1.1.0).
 - For step 5, a person who can change organization rulesets (an organization owner), for about a
   quarter of an hour; every other step can be done by anyone with write access to the repository.
 - **Temrax 1.1.0 or later** and the **GitHub CLI (`gh`)** signed in on the computer that runs
@@ -66,15 +67,17 @@ pull request (for example `git switch -c temrax-team-setup`).
    - `temrax.config.json`: adds `"teamCheck": "workflow-pr"` (or `"workflow-queue"` with `--queue`)
      on `schemaVersion: 10`, keeping `"operation": { "mode": "single-user" }`.
    - `.github/workflows/temrax.yml`: the fixed workflow template pinned to commit SHAs and the
-     running Temrax version, with one `# Project setup: this block is yours` section.
+     running Temrax version, with one `# Project setup: this block is yours` section (supporting
+     YAML block scalars, per-project `dotnet restore` notes for partial `.sln`/`.slnx` solutions,
+     and `pytest` in the Python setup block).
    - `.github/CODEOWNERS`: entries covering `.github/CODEOWNERS`, `.github/workflows/temrax.yml`,
-     `temrax.config.json` and any wrapper paths configured in `temrax.config.json`. Existing lines
-     stay intact; if the file's state is unclear, `init` prints the proposed lines without editing
-     it.
+     `temrax.config.json` and any wrapper paths configured in `temrax.config.json`. Existing literal,
+     root-anchored, owned lines stay intact; a `CODEOWNERS` file with any pattern, unanchored,
+     ownerless, or overlapping rule stays untouched and `init` prints the proposed lines.
 
    `init --team` makes read-only calls to GitHub to read the repository's owner, visibility, numeric
    ID and organization plan, writes `temrax-check.ruleset.json` and `temrax-main.ruleset.json`
-   outside the repository (under the Temrax folder in your home directory, printing both paths), and
+   outside the repository (under `~/.temrax/state/team-rulesets/<slug>/`, printing both paths), and
    changes nothing on GitHub. The organization owner in step 5 needs those two files. If GitHub
    cannot enforce the rule on this repository (for example a personal account or an organization on
    the Free plan), `init` says so in its first sentence and still writes the files so anyone can
@@ -115,25 +118,33 @@ pull request (for example `git switch -c temrax-team-setup`).
      leaves the bypass list empty.
    - **Repository ruleset (`temrax-main.ruleset.json`):** open **Repository Settings → Rules →
      Rulesets → New ruleset → Import a ruleset** and upload `temrax-main.ruleset.json`. It requires
-     pull requests with code-owner review on the four protected files (`required_approving_review_count: 0`,
+     pull requests with code-owner review on the protected files (`CODEOWNERS`, workflow, config,
+     and any wrapper paths; `required_approving_review_count: 0`,
      `dismiss_stale_reviews_on_push: true`), blocks force-pushes and branch deletion, and requires
      either the `temrax` GitHub Actions check with an up-to-date branch (`workflow-pr`) or the merge
-     queue requiring every entry to pass (`workflow-queue`). A team that wants a person's approval on
-     every pull request can raise the required approving review count in GitHub itself; `temrax doctor`
-     accepts that.
-   - Confirm that GitHub's active rules match the setup by running the command printed by `init --team`:
+     queue requiring every entry to pass (`workflow-queue`). A team that wants a person's approval
+     on every pull request can raise the required approving review count in GitHub itself;
+     `temrax doctor` accepts that.
+   - Confirm that GitHub's active rules match the setup by running the command printed by
+     `init --team`:
 
      ```sh
      temrax doctor --verify-repository <project folder> --vcs github --gh <file> --repository-name <owner/name>
      ```
 
-     When everything holds, `doctor` answers `"Every pull request is tested on the state that lands, and GitHub requires an up-to-date branch."` (`workflow-pr`) or `"Every group of the merge queue is tested before it lands."` (`workflow-queue`). `doctor` reads GitHub rulesets and does not read classic branch protection rules. Already-open pull requests need a new push or reopen to trigger the required workflow. With `workflow-queue`, a green pull-request check only admits the pull request; the test commands run in the merge group.
+     When everything holds, `doctor` answers
+     `"Every pull request is tested on the state that lands, and GitHub requires an up-to-date branch."`
+     (`workflow-pr`) or `"Every group of the merge queue is tested before it lands."`
+     (`workflow-queue`). `doctor` reads GitHub rulesets and does not read classic branch protection
+     rules. Already-open pull requests need a new push or reopen to trigger the required workflow.
+     With `workflow-queue`, a green pull-request check only admits the pull request; the test
+     commands run in the merge group.
 
 6. **Verify with one failing and one passing pull request.** Open a pull request that intentionally
    breaks a test and confirm that the check fails and GitHub blocks the merge. Fix the test, push
    again, and confirm that the check passes and merges without another person's approval (unless it
-   touches one of the four code-owned files). Only after that remove the duplicated test job from
-   your old CI workflow (keep linters and other checks that Temrax does not run).
+   touches one of the code-owned protected files). Only after that remove the duplicated test job
+   from your old CI workflow (keep linters and other checks that Temrax does not run).
 
 ## Where the workflow file lives
 
@@ -148,8 +159,8 @@ with `source_not_main` and `temrax doctor` to report `other_repository`).
 
 ## Optional `CODEOWNERS` additions
 
-Temrax's four `CODEOWNERS` entries protect the workflow file, `temrax.config.json`, wrapper
-scripts and `CODEOWNERS` itself, while test scripts and build settings referenced by a command
+Temrax's `CODEOWNERS` entries protect the workflow file, `temrax.config.json`, `CODEOWNERS` itself,
+and any configured wrapper scripts, while test scripts and build settings referenced by a command
 still come from the pull request (and are listed as a notice in the workflow summary without
 failing the run). As optional advice — not a requirement — you can also add `package.json` and tool
 settings files (such as `.mvn/maven.config`, `.mvn/jvm.config`, `gradle.properties`,
@@ -165,10 +176,10 @@ If your build needs credentials for a private package registry, pass them only t
 the `# Project setup: this block is yours` block (for example `npm ci`, `dotnet restore`, or a
 pre-fetch step writing Maven/Gradle configuration outside the checkout and exposing
 `MAVEN_USER_HOME` or `GRADLE_USER_HOME`). Any environment variable name that looks like a secret
-(`TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `AUTH`) is refused in `evidence.stack.environment` (see
-[project test commands](../design/test-commands.md)). Code in the pull request can read whatever
-its setup steps receive, as in any CI; GitHub withholds secrets from pull requests opened by forks
-and Dependabot.
+(such as `TOKEN`, `SECRET`, `PASSWORD`, `KEY`, `AUTH`, `CREDENTIAL`, `COOKIE` or `TEMRAX_*`; see
+[project test commands](../design/test-commands.md)) is refused in `evidence.stack.environment`.
+Code in the pull request can read whatever its setup steps receive, as in any CI; GitHub withholds
+secrets from pull requests opened by forks and Dependabot.
 
 ## Runner usage and cost on private repositories
 
@@ -192,14 +203,34 @@ private repositories require Enterprise Cloud.
 
 - **Changing `temrax.config.json`:** open a pull request with code-owner review. Temrax validates
   the new configuration and runs both the existing commands from `main` and the new commands from
-  the pull request; both must pass. To remove a folder together with its test command, remove the
-  command in a first pull request and delete the folder in the next.
+  the pull request; both must pass (only wrapper lists already on `main` authorize a standalone
+  wrapper edit; `wrapper_changed` stops a proposed wrapper list from self-authorizing changes). To
+  remove a folder together with its test command, remove the command in a first pull request and
+  delete the folder in the next.
 - **Changing `.github/workflows/temrax.yml` or the Temrax version:** because GitHub always executes
   the workflow file from `main` on pull requests, changes to the workflow do not run on the pull
   request itself. Before merging, trigger the workflow manually from GitHub's Actions tab
   (**Run workflow** on your branch, `workflow_dispatch`): Temrax runs the full check and marks the
-  summary `"Run by hand: this run does not count for any merge."` so you can verify the new workflow or Temrax version before it
-  lands. To roll back a broken Temrax version, revert the version line in a pull request.
+  summary `"Run by hand: this run does not count for any merge."` so you can verify the new
+  workflow or Temrax version before it lands. If fetched `main` already updated
+  `.github/workflows/temrax.yml` ahead of a stale pull request or stacked merge group (even if
+  later reverted), the check refuses with `workflow_changed_ahead`. To roll back a broken Temrax
+  version, revert the version line in a pull request.
+- **Step diagnostics and operational bounds in `temrax team check`:** in addition to project test
+  commands, built-in `node` and `python` adapters report failing test names and case counts under
+  `steps` in JSON and in the step summary (never exposing local private report paths). Commands run
+  with base-only environment variables, path-omitted commands appear under `skippedCommands`, log
+  groups cap at 1 MiB, and checkout checks that the event commit is a two-parent merge commit
+  `(base, head)` whose stacked earlier merge groups above `main`, if any, are single-parent
+  commits. Timed-out commands — whether silent or noisy — stay recorded with `remaining` counts for
+  skipped follow-up commands, pre-launch command refusals are reported as `no_results`, and
+  single-user changes in a repository without `teamCheck` on `main` return `not_set_up`.
+- **Checking live rulesets with `temrax doctor` (`T1.3 A`):** run
+  `temrax doctor --verify-repository <dir> --vcs github --gh <file> --repository-name <owner/name>`
+  to check `team.check` against `main` (reporting `enforced_pr`, `enforced_queue`, `prepared`,
+  `incomplete`, `mismatch`, `exception` including `merge_queue` ruleset exceptions, or
+  `unreadable`, and naming missing `temrax` up-to-date branch checks clearly). Automated
+  `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.1.0.
 - **Turning off a merge queue:** switch `teamCheck` from `"workflow-queue"` to `"workflow-pr"` and
   merge that change first; only then disable the merge queue on GitHub and switch the repository
   ruleset to require the named `temrax` check with an up-to-date branch.
@@ -211,7 +242,7 @@ private repositories require Enterprise Cloud.
   revert pull request, merges it, immediately removes the bypass, and runs `temrax doctor`. GitHub
   records the bypass in Rule Insights; Temrax has no separate emergency path.
 - **Returning to single-user mode:** delete the two rulesets (`temrax-check` and `temrax-main`) on
-  GitHub, reset Actions Access on a private repository back to `none` if desired, remove `teamCheck`
-  from `temrax.config.json`, delete `.github/workflows/temrax.yml`, and remove the four Temrax
-  entries from `.github/CODEOWNERS`. Single-user setup and local verification history remain intact;
-  see [remove Temrax](remove.md) if you want to remove Temrax altogether.
+  GitHub, reset Actions Access on a private repository back to `none` if desired, remove
+  `teamCheck` from `temrax.config.json`, delete `.github/workflows/temrax.yml`, and remove the
+  Temrax entries from `.github/CODEOWNERS`. Single-user setup and local verification history remain
+  intact; see [remove Temrax](remove.md) if you want to remove Temrax altogether.

@@ -1,20 +1,22 @@
-# Test Rust packages with Temrax
+# Rust
 
-The preset runs unit and integration tests with `cargo nextest` (one process per
-test). **Doctests are excluded** and named under `notRun` during `temrax init`
-because they write no report; run `cargo test --workspace --doc` separately for
-documentation examples. If a project is green with `cargo test` and red here
-because tests share process-wide state or temp names, add
-`"--test-threads", "1"` to the `args` of that package's command in
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus stable Cargo and `cargo-nextest` on `PATH` with dependencies cached (for example `cargo fetch --locked`).
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
+## Setup
+
+Temrax runs Rust unit and integration tests with
+[cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) (one process per test) and
+reads [nextest's JUnit report](https://nexte.st/docs/machine-readable/junit/).
+**Doctests are excluded** and listed under `notRun` in `temrax init`'s JSON output (tests setup left
+out) because they write no report; run `cargo test --workspace --doc` separately for documentation
+examples. If a project passes with `cargo test` and fails here because tests share process-wide
+state or temp names, add `"--test-threads", "1"` to the `args` of that package's command in
 `temrax.config.json`.
 
-Install [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/)
-alongside stable Cargo on PATH. Cargo's [JSON messages](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages)
-describe the build. Temrax reads individual test outcomes from
-[nextest's JUnit report](https://nexte.st/docs/machine-readable/junit/).
-
-Run `temrax init` at the checkout root. For each Rust workspace it
-configures, setup creates a missing `.config/nextest.toml` with these lines.
+For each Rust workspace it configures, `npx temrax init` creates a missing `.config/nextest.toml`
+with these lines:
 
 ```toml
 [profile.ci.junit]
@@ -38,13 +40,17 @@ A workspace with packages named `orders` and `tax` gets two commands.
 For example, the command for `orders` is
 
 ```sh
-cargo nextest run --frozen --profile ci --no-fail-fast --no-tests fail --ignore-default-filter -p orders
+cargo nextest run --frozen --profile ci --no-fail-fast --no-tests fail --ignore-default-filter --manifest-path orders/Cargo.toml
 ```
 
-Using `-p <name>` compiles and tests only that package so sibling workspace
+Using `--manifest-path <folder>/Cargo.toml` compiles and tests only that member
+without `-p <name>` ambiguity against crates.io namesakes, so sibling workspace
 members without tests or members that require nightly features never break the
-build, while Cargo still reuses shared dependencies in `target/`. Each package
-is checked on its own (`--no-tests fail`). A single-crate repository omits `-p`.
+build, while Cargo still reuses shared dependencies in `target/`. When a root
+package runs alongside a `[workspace].default-members` list pointing to other
+folders, setup uses `--workspace` (excluding any nightly-only siblings with
+`--exclude`) and `-E package(=<name>)` instead. Each package is checked on its
+own (`--no-tests fail`). A single-crate repository omits `--manifest-path`.
 Existing projects keep their configured commands.
 
 Each command needs a fresh `target/nextest/ci/junit.xml`. Temrax removes an old
@@ -68,9 +74,9 @@ See the [nextest test selection options](https://nexte.st/docs/running/).
 Use ordinary `[package]` tables with literal names, one workspace root, standard
 target and report directories, and packages in the checkout. Setup looks for
 test attributes such as `#[test]` and `#[tokio::test]` in tracked Rust files.
-It lists packages without detected tests in `notCovered`, as well as standalone
-manifests without tests that are not members of the workspace (such as
-`fuzz/Cargo.toml`).
+It lists packages without detected tests under `notCovered` in `temrax init`'s JSON output (folders
+with no runnable tests), as well as standalone manifests without tests that are not members of the
+workspace (such as `fuzz/Cargo.toml`).
 
 Folders under `exclude` and other projects outside the workspace stay out. If they
 hold tests, setup names them under `notRun` with the reason. It does the same for a
@@ -91,7 +97,7 @@ packages yourself. Repeat both options for each
 package you want to cover.
 
 ```sh
-temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail --ignore-default-filter --package orders" --test-reports "target/nextest/ci/junit.xml"
+npx temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail --ignore-default-filter --manifest-path orders/Cargo.toml" --test-reports "target/nextest/ci/junit.xml"
 ```
 
 Setup adds `CARGO_HOME`, `RUSTUP_HOME`, `APPDATA`, `INCLUDE`, `LIB` and

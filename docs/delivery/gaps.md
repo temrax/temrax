@@ -3,43 +3,161 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
+## Known limits of 1.1.0
+
+- **GitHub only (`#619`).** Temrax 1.1.0 works only with GitHub repositories (`github.com`, plus
+  single-user `*.ghe.com` and GitHub Enterprise Server 3.21 or newer via
+  `temrax init --github-host <hostname>`, storing `githubHost` in configuration version 10,
+  rechecking the default-branch tip's `githubHost`, refusing local/`file://`/`http://` origins
+  before API calls, stopping local and fetched `https://` queue checks, reconciling `--config-dir`
+  and checkout hosts in `doctor`, routing QA order reads to the confirmed host, and handling
+  unknown Enterprise Actions app IDs fail-closed — verified against recorded answers, not yet on a
+  real Enterprise server). The GitHub App, team mode, `teamCheck` (`team_check_host` enforced
+  across `init --team`, `team checkout`, and `doctor`), and the queue server check stay restricted
+  to `github.com` (`enterprise_unsupported` / `team_check_host`). Known limits for later: delivery
+  and QA sign-in advice omits `--hostname <host>` for custom hosts, and manual `workflow_dispatch`
+  runs on an Enterprise host without active `teamCheck` stay outside supported team checks. See
+  [GitHub Enterprise for one user](../design/vcs-github.md#github-enterprise-for-one-user).
+- **Git submodules.** Verification refuses repositories with Git submodules by name
+  (`unsupported_submodule`) in 1.1.0. Submodule support comes later (no date).
+- **Linked worktree inside an ignored folder.** Putting a Git worktree of the same repository inside
+  an ignored folder of the checkout (such as `.worktrees/`, `worktrees/`, or `.claude/worktrees/`)
+  causes Vitest and Jest to discover and run that worktree's tests — and `node --test` does the same
+  in an ignored folder without a leading dot. A commit with no tests of its own can then look green.
+  Put delivery worktrees beside the project folder (`git worktree add ../<name> -b <branch>`).
+- **macOS and Windows as measured.**
+  - **Linux:** in our pre-release first-verification trial across 137 lived-in open-source
+    repositories, 103 started a command (57 reached a build or test tool, 25 lacked a tool, 6 hit
+    an incompatible version, 17 passed outright).
+  - **macOS (Apple Silicon):** in our hosted macOS trial across 20 repositories, 11 started a
+    command compared with 15 on Linux (the 4-project gap was missing Go, PHP, and `uv` on the Mac
+    image; once installed, all 4 started). Hosted runs used administrator accounts with system
+    integrity protection off; a private Mac with a standard account and SIP on remains open.
+  - **Windows:** Windows 11 x64 upgrade and installation runs passed with Smart App Control on.
+    PowerShell may refuse `npx` until the execution policy allows scripts (use `npx.cmd`). Visual
+    Studio C++ builds can hang on `vctip.exe` without `vctip.exe -unstable:mark`. Windows arm64 is
+    unsupported.
+
 ## Review coverage
 
 A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
 A computed path or an unrecognized alias can leave even a protected dependency out of the key.
+Known limits for later (`#609`): a base-only edit to `review.second.tags` alone is not compared
+inside `sameRequiredPaths`, and round-grant records written before `review.required`/`qa.required`
+binding require a fresh grant after upgrading to 1.1.0.
 
 ## Supported projects
 
+- **Path-scoped test commands (`paths`).** Project test commands in `evidence.stack.commands[]`
+  may declare `paths` to narrow verification to matching changes (omitted commands appear under
+  `skippedCommands` and in the gate report; unmapped paths, config edits, or wrapper edits fall back
+  to running every command, while an empty diff stops with `no_change`). The project owns that list,
+  and a forgotten dependency can leave a failure unseen. Known limits for later (`#541`): a tracked
+  symlink ancestor in JavaScript or Python reference resolution falls back to the full QA scope, an
+  apostrophe inside a JavaScript import path or a `#` hash alias/comment can miss narrowing,
+  `-`/`_` normalization applies to relative reference names, `skippedCommands` is omitted when
+  verification stops early with `folder_missing` or `report_tracked`, and `tool_missing` is
+  reported ahead of `no_change`.
 - **Other languages and tools.** Any project can name its own
-  [test command](../design/test-commands.md) when that command writes JUnit XML, TRX or `jest-json`.
-  [SDK-style C# projects](../technologies/dotnet.md) have a preset for TRX,
-  including .NET Framework 4.6.2 through 4.8.1 with VSTest on Windows.
-  Classic .NET Framework projects need a rebuild and test wrapper.
-  The whole suite runs by default unless the project narrows test commands with declared paths. `temrax init` recognizes Java,
-  Kotlin, Go, Rust, C, C++, PHP and Ruby; presets without an automatic setup
-  refuse and ask for the command.
+  [test command](../design/test-commands.md) when that command writes JUnit XML, TRX, `jest-json`,
+  or `go-json`.
+  Automatic presets in `temrax init` cover [JavaScript and TypeScript](../technologies/javascript.md)
+  (npm, pnpm, Yarn, Bun; `node --test`, Vitest, Jest, Mocha, Playwright),
+  [Python](../technologies/python.md) (`uv`, Poetry, Hatch, Conda, pip/venv, `unittest` via `.config/temrax-unittest.py`),
+  [Java, Kotlin and Android](../technologies/java.md) (Maven and Gradle),
+  [SDK-style .NET projects (C#, F#, Visual Basic)](../technologies/dotnet.md) (TRX, including .NET
+  Framework 4.6.2 through 4.8.1 with VSTest on Windows; classic .NET Framework projects need a
+  rebuild and test wrapper), [Go](../technologies/go.md), [Rust](../technologies/rust.md),
+  [C and C++](../technologies/cpp.md), [PHP](../technologies/php.md),
+  [Ruby](../technologies/ruby.md) (Bundler + RSpec via `rspec-json` and Rails Minitest with `minitest-junit`),
+  [Scala](../technologies/scala.md) (sbt; Mill refuses with `--test-command`) and
+  [Swift](../technologies/swift.md) (Swift Package Manager; Xcode test targets appear under
+  `notRun`, the list of tests setup left out). [Dart and Flutter](../technologies/dart.md) and
+  [Elixir](../technologies/elixir.md) have no automatic setup preset: `temrax init` recognizes them
+  and lists their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
+  Verification runs every configured test command by default unless narrowed with `paths`; setup can still leave uncovered
+  folders under `notRun`, a failing command stops later commands, and a matching local run can be
+  reused.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
   [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
   (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
-  iOS, native, or browser targets) are named under `notRun` and require a device, emulator, or
-  matching host OS.
-- **GitHub Enterprise Server and `ghe.com`.** Temrax works with repositories on github.com. For
-  another server `init`, `qa`, `deliver` and `review` stop in the checkout and say so.
+  iOS, native, or browser targets) are named under `notRun` (tests setup left out) and require a
+  device, emulator, or matching host OS.
+- **Protected default branch without a merge queue.** Delivery has three exit-0 outcomes:
+  `merged` (direct fast-forward where default-branch rules and repository merge settings allow it:
+  `CREATION`, `DELETION`, and `NON_FAST_FORWARD` rules do not stop it, while squash-only
+  repositories land only single-commit branches directly), `enqueued` (submitted to a GitHub merge
+  queue where your own CI tests the combined merge group), and `verified` (on any other protected
+  default branch without a merge queue, or where repository merge settings require a hand-over).
+  With `verified`, `temrax deliver` runs the tests and gate without writing to GitHub and may print
+  a merge command in `next.merge` (`next.merge` can also be `null`). That command pins the pull
+  request head alone: check the current base and merge method before running it, because a squash,
+  merge commit, rebase, or later base can produce a different commit. Landing the initial setup
+  commit also needs a permitted path on a protected branch. Known limits for later (`V1.111`): the
+  printed `gh pr merge` command does not add `GH_HOST` / `--hostname` for custom hosts, classic
+  branch protection hidden from non-admins can still reject the hand-over merge on GitHub, more
+  than five required status checks are summarized in the hand-over message, and an intermediate
+  hand-edited `AGENTS.md` block from an unreleased version is not replaced automatically. On GitHub,
+  merge queues are available
+  for public organization repositories and private repositories on GitHub Enterprise Cloud; see
+  [Temrax with your merge queue](your-merge-queue.md).
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the
-  queue refuses the plan of such a project as `tool_missing`. [Team mode](github-team.md)
-  requires that check. The separate `teamCheck` workflow can run project commands with
-  `operation.mode` set to `single-user`.
-- **Output of a red test command.** Local delivery names the failed cases and the file with what the
-  command printed (it does not show the text itself, and Temrax never deletes that file). The
-  runner's step summary includes the end of the output.
-- Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
-- **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
-  Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
-  and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)
-  for other limits, including Bun settings that override the report path.
+  queue refuses the plan of such a project as `tool_missing` (required runner not supported by the
+  server check). Team mode (tested internally in [the two-developer merge-queue procedure](github-team.md))
+  requires that check, so it does not support project test commands yet. The separate `teamCheck`
+  workflow (`#614`, `temrax team checkout` and `temrax team check`) runs project commands on
+  `github.com` with `operation.mode` set to `single-user` (using base-only environment variables,
+  `skippedCommands`, 1 MiB log groups, two-parent merge commits on single-parent stacked merge
+  groups, and base-only standalone wrapper authorization).
+- **Output of a red test command.** Local delivery names the failed cases and the local file with
+  what the command printed (it does not inline the full text, and Temrax never deletes that file).
+  The `teamCheck` workflow step summary includes the end of the output (up to 8192 bytes before
+  escaping, inside a 1 MiB log group).
+- **External package-manager installations (`V1.179`).** Refining the general `node_modules` rule
+  below, package managers such as `pnpm` must live outside the checkout's (and its ancestors')
+  `node_modules`, npm global `lib/node_modules`, and `npx` cache; independent external tool
+  installations such as `pnpm/action-setup` (`setup-pnpm/node_modules/.bin`) are accepted (coding
+  client discovery in `init`/`agents` still skips every `node_modules` directory on `PATH`).
+- **JavaScript and TypeScript limits.** `temrax init` automatically configures Jest, Vitest, Mocha, Playwright,
+  `bun test` and `node --test` across npm, pnpm, Yarn Classic, Yarn Berry (`nodeLinker: node-modules`),
+  and Bun, including workspaces expanded from `turbo`, `lage`, `pnpm -r`, `npm --workspaces`, and
+  `npm-run-all`. Yarn Berry Plug'n'Play (`pnp`) and `nodeLinker: pnpm`, unhandled orchestrators
+  (`nx`, `yarn workspaces`), other runners (such as AVA, Karma or Cypress) and setups exceeding the
+  64-command limit stop with a copyable `--test-command` example. Package managers such as `pnpm`
+  must live outside `node_modules` on `PATH`. See
+  [JavaScript and TypeScript](../technologies/javascript.md) and
+  [real-world project trials](real-projects.md).
+- **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
+  covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
+  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.1.0;
+  `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
+  preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
+  `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
+  matching ruleset even when a second ruleset duplicates the rule, does not verify `CODEOWNERS`
+  contents or dismiss-stale-reviews, has no optionless short form, ignores foreign-repository
+  workflow rulesets, omits retry-after guidance on `rate_limited`, and treats foreign-origin status
+  check IDs as unmatched.
+- **Python coverage files in `addopts`.** Projects whose pytest configuration enables coverage by
+  default (for example `addopts = --cov=...` with `pytest-cov`) write `.coverage` into the checkout
+  unless `.gitignore` ignores it; redirecting `COVERAGE_FILE` outside the checkout is planned for
+  1.2.0.
+- **Python virtual environments inside the checkout.** Verification accepts an in-project Python
+  virtual environment (such as `.venv/` or `venv/`) under six terms: (1) regular non-symlink
+  folders with nothing tracked in Git HEAD or the index (`python_env_tracked`), (2) ignored by a
+  committed project `.gitignore` — not an uncommitted `.gitignore`, personal excludes, or a
+  self-hiding `.venv/.gitignore` alone (`python_env_unignored`), (3) a regular `pyvenv.cfg` whose
+  `home` resolves strictly outside the
+  checkout (`python_env_unsafe_home` / `python_env_invalid`), (4) a valid interpreter whose symlink
+  targets resolve outside the checkout (`python_env_invalid`), (5) activated via `VIRTUAL_ENV` or
+  the sole `pyvenv.cfg` folder from checkout root down to the command folder
+  (`python_env_ambiguous`), and (6) reported in `pythonEnvironment` in `verify run` and `deliver`
+  JSON output (including reused runs) and bound into the environment digest. A linked worktree
+  without its own virtual environment refuses with `missing_python`. External PEP 405 virtual
+  environments (`TEMRAX_PYTHON`, `VIRTUAL_ENV`, or `CONDA_PREFIX` outside the checkout) work
+  without `--copies`.
 
 ## Qualification
 
@@ -65,20 +183,26 @@ A computed path or an unrecognized alias can leave even a protected dependency o
   PowerShell may refuse `npx` until the script execution policy allows it.
   `npx.cmd` starts without a script. The installation runs used a PC whose policy
   already allowed scripts.
-- **Linux and WSL.** Native Linux lacks a live client review and an installation
-  run. Qualification of arm64 and containers remains open. WSL1 and WSL2 with
-  Windows interop enabled are unsupported. Disabling interop takes a root edit of
-  the distribution's settings and a restart from Windows. In one new
-  distribution, Ubuntu's first-start setup stopped responding with interop
-  disabled.
+- **Linux and WSL.** Live strict Codex reviews have been proven end-to-end on native Linux
+  (catching a planted major and approving the clean twin, using `V1.206` alongside `V1.63`'s probe
+  prompt); a native Linux desktop installation run remains open. Complete scripted deliveries were
+  merged on GitHub-hosted Linux arm64 and in
+  Ubuntu, Debian, Fedora and Alpine containers. Several Linux distributions ship an older
+  Node.js than the required 24.12 (install Node 24 from NodeSource or `nvm install 24` on
+  Ubuntu/Debian, `nvm install 24` on Fedora, or `apk add nodejs npm` on Alpine) and Ubuntu
+  22.04 ships Git 2.34 (install Git 2.38 or newer, for example from `ppa:git-core/ppa`).
+  WSL1 and WSL2 with Windows interop enabled are unsupported. Disabling interop takes a
+  root edit of the distribution's settings and a restart from Windows. In one new
+  distribution, Ubuntu's first-start setup stopped responding with interop disabled.
 - **Mac desktop.** The run on a private Mac with a standard account and system
   integrity protection on is still open, with first launch, quarantine and the
   process checks there. Nobody has observed whether macOS shows a background
   notice for supervised jobs. Version 1 does not wait for either; both are to be
   closed after it. A client app started from the Dock may not see the shell's
-  `PATH` and so not find `node` or `gh`. This is untested. The hosted delivery
-  used no agent, so a client's sandbox and approvals on macOS are unobserved.
-  The [hosted product
+  `PATH` (for example tools installed via `nvm`, `pyenv`, or Homebrew) and so not
+  find `node`, `gh`, or a project's build tools; when that happens, Temrax advises starting Temrax
+  with the same `PATH` as your shell. The hosted delivery used no agent,
+  so a client's sandbox and approvals on macOS are unobserved. The [hosted product
   run](https://github.com/temrax/temrax/actions/runs/50499293024) counts as the
   macOS 15 measurement. It used administrator accounts with system integrity
   protection disabled. The two kernel interfaces are undocumented. Supervision
@@ -98,7 +222,7 @@ A computed path or an unrecognized alias can leave even a protected dependency o
 
 ## Team and review
 
-- **Live app merge (claim 12).** Both observed GitHub merge groups failed the
+- **Live app merge.** Both observed GitHub merge groups failed the
   required gate. The exercise showed queue overlap and refusals. The app had no
   verified baseline. Fixing the test project changes the commit covered by the
   one-time approval. A listed person would have to confirm the new commit.
@@ -107,31 +231,39 @@ A computed path or an unrecognized alias can leave even a protected dependency o
 - **Administration.** The setup check can accept a required workflow fixed to
   a commit. Check its source and update policy. If someone rewinds the record
   store outside Temrax, a GitHub read failure can prevent detection of that rewind.
-- **Identity and configuration.** The author model declaration can use an
-  unrecognized alias in single-family mode. The core library accepts assignment
-  overrides that the CLI does not forward. Keep control of the host and its settings.
+- **Identity and configuration.** When a project opts into reviewing within one model family
+  (`single-family` mode), the author model declaration can still use an unrecognized alias. The core
+  library accepts assignment overrides that the CLI does not forward. Keep control of the host and
+  its settings.
 - **Team cost.** A team report does not yet show a QA run, or a stored review whose
   result is missing, as an open cost. The personal report does.
 - **QA plans.** The [gate](../design/gate.md) checks the order and relevant changes
   since the plan's base: a QA plan stays valid when the default branch moves files
   that the judged files do not refer to, falling back to the base-path rule when
   a judged file uses dynamic loaders, unknown bare JavaScript package names,
-  tracked symlinks, or unreadable text. It does not rebuild the plan under today's
-  provider release or reject omitted base files. Replan after restricting access.
-  Keep QA inputs within the permissions of every provider that could receive the
-  plan in a review. A file filter on the review checkout alone cannot protect text
-  in the prompt.
+  tracked symlinks, or unreadable text (and in team mode an unattested QA result stops with
+  `binding_mismatch`). It does not rebuild the plan under today's
+  provider release or reject omitted base files. Replan after restricting access. Keep QA inputs within the
+  permissions of every provider that could receive the plan in a review. A file
+  filter on the review checkout alone cannot protect text in the prompt.
 - **Owner display.** [Review labels](../design/review-command.md) support English
-  and German through `--locale`. The [comparison](../../packages/review/test/report.test.ts)
-  covers verdicts and severity labels. Stored codes stay English. There is no
-  project-wide language setting for all owner messages. REQ-CONFIG-007 remains partial.
+  and German through `--locale`. Stored codes and other CLI messages stay in English, and there is
+  no project-wide language setting yet.
 - **Turning review on.** Setup does not turn it on; [these
-  steps](../../packages/cli/README.md#turn-on-review) do. The one run on the
-  user path used a Windows host that already had its personal-host mark and a
-  qualified reviewer client. A first-time setup is untested.
+  steps](../../packages/cli/README.md#turn-on-review) do. Turning review on was
+  exercised in fresh-project trials on Windows with subscription clients;
+  first-time macOS and native Linux review setups remain open.
 - **Agents.** `temrax qa` takes only the first model of its agent, and that must be one of
   Anthropic. A further reviewer of another provider runs only when `review run --profile` names it,
   also when the first one is unavailable.
+- **Image checks (`#526`).** Enforced [image checks](../image-checks.md) (`--from-tests` and QA
+  `IMAGE` demands) apply only to single-user `temrax deliver` (not direct `temrax gate`, team
+  gates, or GitHub merge queues). Checking supports OpenAI only via the Responses API or native
+  Codex (no WSL, no other providers). Setting `attachments: true` applies to the whole OpenAI
+  provider release, and Temrax cannot redact pixels or image metadata. Limits: up to 8 static PNG,
+  JPEG, or WebP files at most 5 MiB each (`tall_picture` warning above 2048 px), 16 KiB per test
+  request, 256 requests per batch, and at most one repetition after a failing answer for identical
+  pictures and claims.
 
 ## Verification and local trust
 
@@ -143,17 +275,24 @@ A computed path or an unrecognized alias can leave even a protected dependency o
   executable before provenance checks. Launcher checks read recorded install
   integrity without rehashing the entire installed tool. Check the installation
   independently if it may have changed.
-- A tracked link records its target text. Changes beyond the checkout could
-  escape a reuse check. Shipped commands do not supply reuse grants.
+- A tracked symbolic link only records its target path in Git, so changes to a file outside the
+  checkout could escape a reuse check. Shipped commands do not supply reuse grants.
 - Copying excluded contents to an allowed path can expose those contents.
   Release matching folds ASCII case and does not normalize Unicode. Check each
   spelling before permitting transmission.
+- **Company-host and setup limits (for later):** Temrax's config-free Git calls ignore
+  `safe.directory`, so repositories on network drives or owned by another OS account are refused
+  even when plain `git` works; `TEMRAX_HELPER_STORE` under Windows AppLocker needs Full Control
+  (Modify-only fails ownership checks); `--test-environment NPM_TOKEN` stays refused for credential
+  safety (affecting Yarn 4 `npmAuthToken`); Prettier JSON-specific `overrides` can still differ
+  from generated JSON formatting; and Bun repositories with zero recognized test files refuse with
+  `stack_unknown` instead of emitting a generic Bun command.
 
 ## Routing and observations
 
 - Use strict confinement for isolation. A gate that rejects a non-strict verdict
   cannot retroactively prevent reads during that job.
-- A zero spending limit can block the Claude Code adapter on subscription. Budget warnings
+- Budget warnings
   allow paid attempts beyond the threshold. A truncated probe error can retain a
   path fragment locally. The Responses adapter follows redirects, so use a trusted
   provider endpoint.
@@ -184,11 +323,15 @@ A computed path or an unrecognized alias can leave even a protected dependency o
 - **An issue number at the end of a commit message.** "Rebase and merge" on GitHub keeps the messages. The
   observer takes a number in parentheses at the end for a pull request, so a commit "Fix the total (#7)" shows
   up as a change 7.
+- **A session that reads in a folder of an unnamed merge.** When somebody merged a change to main without a pull
+  request number in its subject, a later session that reads in that folder can lose part of its cost without a
+  partial-cost mark.
 - `temrax observe` and `temrax ui` read the full first-parent history of the
   main line without a time cut-off. On a very large repository (`microsoft/vscode`,
   ~89,600 first-parent commits and ~43,900 pull-request landings on Windows 11),
   the initial full collection took 153 s while subsequent `observe` and `ui`
-  runs took 32–33 s.
+  runs took 32–33 s. A verified change can still have an unknown, partial, or upper-bound cost or
+  duration when local records, session marks, model prices, or GitHub timings are missing.
 
 ## Process and capacity limits
 
@@ -196,13 +339,19 @@ A computed path or an unrecognized alias can leave even a protected dependency o
   write can race a helper hash check. A symlinked slot within the state folder
   can let a failed launch release a worktree lock before end confirmation.
   Linux and macOS process identities can look alike across hosts.
-- A writer outside a POSIX job can hold a pipe open past a deadline or abort.
-  The caller may wait with the slot occupied. A disappearing Linux process can
-  briefly make its record unreadable. On macOS, inspecting an interrupted
-  generation during recovery can retire a live service and leave its end unconfirmed.
+- An outside process writing to a Linux or macOS supervised job's pipe can hold it open past a
+  deadline or abort, leaving the caller waiting with the slot occupied. A disappearing Linux process
+  can briefly make its record unreadable. On macOS, inspecting an interrupted generation during
+  recovery can retire a live service and leave its end unconfirmed.
 - On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
   without a normal end receipt. A scanner holding a lock file can make slot
-  state temporarily unreadable.
+  state temporarily unreadable; helper publishing retries across antivirus locks up to 5 s within
+  the job deadline (known limits for later: `verify`/`deliver` reservation-held messages do not yet
+  repeat the antivirus-scanner sentence shown by `doctor`, `doctor` still prints generic
+  held-launcher advice on a held reservation, and macOS code-signature failures do not auto-retry
+  within one run). On Windows, if an older version of Temrax reports `occupied` during
+  a review, a QA run or `temrax route` after a newer version has run, update every installation of
+  Temrax on that computer.
 - A refused PostgreSQL container lease can leave a hold until recovery or
   operator release. An interruption during acquisition can leave a database
   and role behind. Check those resources before reusing the environment.
@@ -217,28 +366,61 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
   trees instead of rescanning all paths per project, lists all refusals largest-first, and
   follows or reports tracked `.claude/skills` links.
-- **Review and QA above ~32 MB of files:** `temrax review run` and `temrax qa` currently load both
-  full trees through a 32 MiB output cap and fail (`output_incomplete` or out-of-memory) on large
-  monorepos above roughly 32 MB of tracked files or 50,000 entries. Diff-scoped view loading is
-  planned separately.
-- **Submodules, Windows symlinks and Git LFS:** Verification currently refuses repositories with
-  Git submodules (`unsupported_submodule`), clean Windows checkouts whose tracked symlinks are
-  checked out as text files (`core.symlinks=false`), and repositories where Git for Windows wrote
-  `lfs.repositoryformatversion` into `.git/config`.
-- **More than 64 test commands and very long histories:** Automatic setup stops above 64 test
-  commands and asks for explicit `--test-command` / `--test-reports`. Unbounded history inspection
-  in `temrax observe` and `temrax ui` slows down on repositories with over 100,000 commits until
-  windowed history collection lands.
+- **More than 64 test commands:** Automatic setup stops above 64 test commands and asks for
+  explicit `--test-command` / `--test-reports`.
+- **Review and QA on large repositories:** `temrax review run`, `temrax qa`, and `temrax route`
+  stream Git tree metadata, fetch blobs selectively, and fill up to 50,000 entries and 64 MiB by
+  priority (changed files, direct imports across JavaScript/TypeScript, Python, Go, Java, Kotlin,
+  and Rust, C# fill-only context, and metadata-only `listing` entries for remaining paths). Known
+  limits for later: paths beyond the fill budget appear only as metadata in `listing` (not file
+  bodies); required items (changed files and mandatory entries) or omissions exceeding 50,000
+  entries or 64 MiB still refuse with `view_too_large`; Go module discovery caps at 200 `go.mod`
+  files; binary files with ASCII case collisions can still overflow budgets; excluded directories
+  deeper than 64 levels stop traversal; provider prompt limits still apply; and existing pending
+  pull requests in Go, Java, Kotlin, or Rust require one fresh approval once newly resolved direct
+  imports enter the content key.
+- **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
+  (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
+  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys
+  (`unsafe_git_configuration`). Clean Windows checkouts with tracked symlinks (`core.symlinks=false`
+  text stubs or plain relative Windows NTFS symlinks) and Git for Windows'
+  `lfs.repositoryformatversion` metadata key are accepted.
+- **Long paths and ignored folders (`V1.195`):** Long paths over 260 characters, empty untracked
+  folders, and parent folders containing only whole-ignored subfolders are accepted (with
+  `.git/info/grafts` ignored; an empty folder above declared outputs triggers a fresh rerun rather
+  than reuse). Known limits: ignored-folder walks cap at 100,000 entries per untracked folder (23
+  levels, 3,900-byte UTF-8 paths); untracked self-ignoring `.gitignore` files and `.git` inside
+  tracked folders stay unseen; partial clones (`--filter=blob:none`) with a changed
+  `temrax.config.json` refuse on missing base blobs; and minor fail-safe edge cases (case mismatch
+  under Windows `core.ignoreCase=true`, hidden sibling `.gitignore` in `tool-folders`, or deleting
+  only a report file inside a declared directory output) may skip an `init` `open` warning or
+  trigger a fresh rerun without producing a wrong green.
 
 ## Command line
 
+- Default branch names must use 1–255 ASCII letters, digits, `.`, `_`, `-`, and `/`. Any other
+  default branch name (for example `dévelop`) stops setup and delivery with `branch_unsupported`.
+  Known limits for later (`#502`): past retry-after deadlines from GitHub are not filtered against
+  the current clock before printing; when both `assignment_missing` and `verify_stale` occur
+  together, delivery prints only the QA prompt; proxy HTTP 407 and SSO HTTP 403 on a failed
+  closed-PR lookup fall back to the generic closed-lookup notice (rate limits keep their remedy);
+  and a missing `git` executable during `temrax init` is reported as a non-Git folder.
 - An unknown command reports `unknown_command` and points to `temrax --help`.
   The message does not name the word it did not recognize.
-- `init` and `deliver` look for GitHub CLI only in its default Windows folder
-  and, elsewhere, in `/usr/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
-  Another installation, such as one from MacPorts, is refused as `missing_gh`.
-- `temrax review status` needs the checkout, pull request number, repository name
-  and role. In a GitHub checkout it also needs `--vcs github` and the absolute
-  path of `gh`. Without `--profile` it does not check the reviewer's family.
-  Delivery does not need the command, because `temrax deliver` reads the required
-  reviews itself.
+- `init` and `deliver` target the repository's default branch on `github.com` and look for GitHub CLI only in trusted
+  installation locations: on Windows, `C:\Program Files\GitHub CLI\gh.exe` and Scoop in your
+  account; on Linux, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin/gh`, Linuxbrew
+  and Nix; on macOS, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/snap/bin/gh`. Another
+  installation, such as one from MacPorts, is refused as `missing_gh`.
+- Inside a pull request's checkout, `temrax review status` runs without options and checks family
+  eligibility for the detected authors automatically. When targeting another repository outside the
+  current checkout, it requires `--repository`, `--pull-request`, `--repository-name`, `--role`,
+  and (on GitHub) `--vcs github` and the absolute path of `gh`, and needs both `--authors` and
+  `--profile` to check family eligibility. Delivery does not need the command, because
+  `temrax deliver` reads the required reviews itself. Known limits (`V1.63` + `V1.86`): automatic
+  author detection from session marks misses work written without a mark (by hand, by a nested
+  client, on another computer, before branch creation, or cherry-picked — pass
+  `--author <family>[:<model>]`); `temrax keys set` checks only that the vendor accepts the key
+  (not available credit), and jobs still follow symlinks to `keys.env`; and under
+  `readConfinement: "non-strict"`, `temrax agents` reports Codex as `ready` without a qualification
+  probe.

@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Recovery
 
 **Stop the affected delivery.** On the pull request (PR), record the base and head commits,

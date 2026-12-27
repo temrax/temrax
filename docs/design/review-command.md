@@ -1,15 +1,14 @@
 # Design note: findings, rounds, results, the report and `temrax review`
 
-Scope: the review as a product on one seat. REQ-REVIEW-007 (the single-seat part), -008 (in part),
--009 (the part version 1 accepts in this milestone), -010, -013; REQ-CORE-005 for `review`;
-REQ-PROD-002 for `review`; REQ-CORE-012. It builds on the [review assignment](review-assignment.md)
+Scope: independent code review from the command line, covering findings, round budgets, stored
+verdicts and pull-request reports. It builds on the [review assignment](review-assignment.md)
 (who reviews), the [verdict record](verdict-record.md) (the verdict, its store and its validity) and
 the [governance records](governance-records.md) (the record schemas). Not here: the gate's required
 set and judgement, merging, the platform adapter, and the rendered review brief.
 
 ## Placement
 
-- `@temrax/review` (register row 7) holds pure functions and writes only through the store port of
+- `@temrax/review` holds pure functions and writes only through the store port of
   `@temrax/core/governance-store`: the outcome of a verdict, the round plan, `readProfileStanding`,
   `writeRoleResult` and `readRoleResults`, and the report text.
 - `@temrax/router` exports `findingLines(text)`; `countFindings` is derived from it and counts
@@ -34,8 +33,8 @@ The report lists the answer's finding lines by severity. Its labels come from a 
 English and German (the [glossary](../glossary.md) displays), chosen by `--locale` (`en` by default).
 The choice changes report labels. Stored verdicts, finding codes and domain states stay
 in English. [Report tests](../../packages/review/test/report.test.ts) exercise both displays.
-There is no project-wide owner language or configurable verdict pattern. REQ-CONFIG-007 and
-REQ-REVIEW-008 are partial. A project setting cannot redefine what counts as approval.
+There is no project-wide owner language or configurable verdict pattern. A project setting cannot
+redefine what counts as approval.
 
 ## Rounds and the delta review
 
@@ -213,7 +212,12 @@ sides, the order digest in `request` and the report digest in `diff`. The plan w
 the declared writer. The assignment number orders writes per pull request and QA role,
 independent of review rounds. Store the report under the result record's digest before
 adding the record. Only the record decides the gate. A refusal before binding writes
-nothing. A failed job after binding records `blocked` and can be retried.
+nothing. A failed job after binding records `blocked` and can be retried. If a QA plan
+returns an invalid state or raises an objection (`requestObjection`), `temrax qa` allows at most
+one automatic correction retry before stopping with `plan_refused` (exit 2), and redacts configured
+secret patterns before exposing any `unusableAnswer`. On `request_refused`, `temrax review run`
+names whether the offending diff header or secret pattern came from the prompt or from the pull
+request order.
 
 A finished plan can be included in later review requests, so `temrax qa` asks the router's
 rule for a request about the plan before recording it: a diff header or secret-like content,
@@ -235,8 +239,9 @@ of each required plan. Review, gate and delivery use the same
 [validity check](gate.md#the-judgement) on the original record. An unrelated
 protected change on the base keeps the plan `effective`. A changed order, role rule,
 profile, `.temrax/test-concept.md`, judged file or bound direct import on the base makes it
-`stale`. A change on main alone to an ordinary import outside the applicable scope
-keeps the plan valid when the pull request leaves that import unchanged. Unreadable history gives `unknown` and earns no credit. Status starts no job.
+`stale`. A change on main alone to an ordinary import outside the applicable scope keeps the plan
+valid when the pull request leaves that import unchanged. Unreadable history gives `unknown` and
+earns no credit. Status starts no job.
 Before calling the model, `temrax qa` checks whether the protected branch tip has already
 changed any of those QA inputs since the branch's merge base and refuses with
 `base_moved_in_view` (telling the author to merge the base branch first) instead of writing an
@@ -370,7 +375,7 @@ before their first commit, so a session of the other one counts here, too.
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
-enough (REQ-PROD-002).
+enough.
 
 `--probe-record` writes the probe record of the round's job with `route`'s own function, so both
 paths give one form: `schemaVersion` 1, the read confinement, the probes and the probes that threw.

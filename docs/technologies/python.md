@@ -1,8 +1,12 @@
-# Python (uv, Poetry, pytest, unittest)
+# Python (uv, Poetry, Hatch, Conda, pytest, unittest)
 
-Temrax supports Python repositories managed with **uv**, **Poetry**, **Hatch**, **Conda** or **pip / venv** running
-**pytest**, including `unittest.TestCase` suites executed through pytest. In a uv or Poetry environment
-without pytest it runs the project's own `python -m unittest` call.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Python with `pytest` installed in your `uv`, Poetry, Hatch, Conda, in-project `.venv/`, or external virtual environment.
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
+
+Temrax supports Python repositories managed with **uv**, **Poetry**, **Hatch**, **Conda**, or
+**pip / venv** running **pytest**, including `unittest.TestCase` suites executed through pytest. In
+a uv or Poetry environment without pytest it runs the project's own `python -m unittest` call.
 
 ## How `temrax init` configures Python projects
 
@@ -11,17 +15,17 @@ without pytest it runs the project's own `python -m unittest` call.
 | **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
 | **Poetry** (`poetry.lock`)                                                            | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
 | **Hatch** (`[tool.hatch.envs...]`)                                                    | `command` (`schemaVersion: 10`) | `hatch run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                  |
-| **Conda** (a direct Python dependency in `environment.yml` or `environment.yaml`)     | `command` (`schemaVersion: 10`) | `python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                            |
-| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -m pytest --rootdir=. --junitxml=<report>`)                                 |
-| **Mixed-language repository** (e.g. Node + Python)                                    | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` alongside the other commands                                           |
+| **Conda** (a direct Python dependency in `environment.yml` or `environment.yaml`)     | `command` (`schemaVersion: 10`) | `python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` (inside `CONDA_PREFIX`)    |
+| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -B -m pytest --rootdir=. --junitxml=<report>`)                              |
+| **Mixed-language or `tox.ini`/nested-ignore Python repository**                       | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` (with `-o cache_dir={reports}/pytest-cache`) alongside other commands  |
 
 On repeat setup, an existing Python adapter keeps running pytest at the repository root.
 Check the setup notes for commands left out of that configuration, including other languages
 such as Ruby. The `notCovered` list identifies their project folders.
 
-Both `uv` and `Poetry` run through the project test command adapter (`docs/design/test-commands.md`)
-with pytest's native JUnit XML output (`--junitxml={reports}/pytest.xml`). No extra reporter
-package is required.
+`uv`, Poetry, Hatch, Conda, and command-mode Python projects run through the
+[project test command adapter](../design/test-commands.md) with pytest's native JUnit XML output
+(`--junitxml={reports}/pytest.xml`). No extra reporter package is required.
 
 - `temrax init` refuses repositories that track competing package managers (`uv.lock` together with
   `poetry.lock`, or conflicting `[tool.uv]` and `[tool.poetry]` configuration) or bare unsupported
@@ -63,8 +67,9 @@ package is required.
   - When a `Makefile` `test` target, `tox.ini` default environment, `noxfile.py`, or CI workflow
     runs bare `pytest`, bare `pytest` stays unchanged. So it does when a workflow runs the unit
     and the integration tests of the project in one call.
-  - For a project in a folder, `temrax init` also reads the `Makefile` and the workflows in the root of the
-    repository. A call counts when it runs in that folder or names nothing but paths in it.
+  - For a project in a folder, `temrax init` also reads the `Makefile` and the workflows in the
+    root of the repository. A call counts when it runs in that folder or names nothing but paths in
+    it.
 
 ## Discovery limits
 
@@ -90,9 +95,11 @@ package is required.
 - Verification runs `uv run --offline --no-sync`: tests run against the environment **as it is
   currently installed**, with no network access and no lockfile changes. Whenever `pyproject.toml`
   or `uv.lock` changes, run `uv sync --frozen` before `temrax deliver`.
-- **In-project `.venv/`:** add `.venv/` to the repository's root `.gitignore`. Even though `uv`
-  creates `.venv/.gitignore` with `*` (which hides `.venv/` from `git status`), Temrax inspects the
-  root ignore rules and stops with `dirty_tree` if `.venv/` is not ignored by the repository itself.
+- **In-project `.venv/`:** `temrax init` adds `.venv/` (and declared tool caches such as
+  `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, and `.mypy_cache/`) to the repository's root
+  `.gitignore` automatically when missing. Even though `uv` creates `.venv/.gitignore` with `*`
+  (which hides `.venv/` from `git status`), Temrax inspects the project's committed ignore rules
+  and stops with `dirty_tree` if `.venv/` is not ignored by a committed `.gitignore`.
 - **External environment:** set `UV_PROJECT_ENVIRONMENT` to a directory outside the checkout and
   run `uv sync --frozen`. The preset forwards `UV_PROJECT_ENVIRONMENT`, `UV_PYTHON_INSTALL_DIR`,
   and `APPDATA` (for uv's managed Python installations on Windows).
@@ -111,34 +118,68 @@ package is required.
   installed** (Poetry's default external virtualenv cache, or `.venv/` if `virtualenvs.in-project`
   is enabled). Whenever `pyproject.toml` or `poetry.lock` changes, run `poetry install` before
   `temrax deliver`.
-- If `virtualenvs.in-project = true` is used (for example via `poetry.toml`), add `.venv/` to the
-  repository's root `.gitignore`.
+- If `virtualenvs.in-project = true` is used (for example via `poetry.toml`), keep `.venv/`
+  ignored in the repository's committed `.gitignore`.
 - The preset forwards `POETRY_VIRTUALENVS_PATH`, `POETRY_VIRTUALENVS_IN_PROJECT`, `VIRTUAL_ENV`,
   and `APPDATA` (for `%APPDATA%\pypoetry\config.toml` on Windows).
 
 ### Hatch and Conda
 
 For Hatch, include pytest in the default environment. In each new checkout run
-`hatch run python -B -m pytest --version` before verification. A build backend of
-`hatchling` alone leaves the plain Python setup in place.
+`hatch run python -B -m pytest --version` before verification. A build backend of `hatchling` alone
+leaves the plain Python setup in place.
 
-For Conda, activate the environment outside the checkout before starting Temrax.
-The environment file must declare Python directly under `dependencies`. Entries
-nested under an installer such as `pip` do not select Conda.
+For Conda, activate the environment outside the checkout before starting Temrax. The environment
+file must declare Python directly under `dependencies`. Entries nested under an installer such as
+`pip` do not select Conda.
 
-### Plain pip / venv
+### Plain pip / venv and in-project virtual environments
 
-- Plain projects that need no extra arguments or custom file patterns keep the `python` stack adapter (`schemaVersion: 7`). Activate a trusted external virtual environment (for example plain `python3 -m venv`,
-  `uv`, or `Poetry`, or set `TEMRAX_PYTHON` to its interpreter outside the checkout) and add
-  `__pycache__/` and `.pytest_cache/` to `.gitignore`.
+Plain projects that need no extra arguments or custom file patterns keep the `python` stack adapter
+(`schemaVersion: 7`). Add `__pycache__/` to `.gitignore`; built-in `runner-pytest` sets
+`PYTHONDONTWRITEBYTECODE=1` and redirects pytest's cache outside the checkout (`-o cache_dir=...`)
+so `.pytest_cache/` does not dirty the working tree.
+
+Verification (`verify run` and `deliver`) accepts either an **external virtual environment** or an
+**in-project virtual environment** (such as `.venv/` or `venv/`):
+
+- **External virtual environment:** create a regular PEP 405 environment outside the checkout
+  (`python3 -m venv`, `uv`, Poetry, or Conda — no `--copies` needed) and activate it
+  (`VIRTUAL_ENV` or `CONDA_PREFIX`), or point `TEMRAX_PYTHON` to its interpreter.
+- **In-project virtual environment (`.venv/`, `venv/`):** accepted under six terms (for both
+  `adapter: "python"` and `adapter: "command"` plain `python`/`python3` commands):
+  1. Regular non-symlink directories with nothing tracked in Git HEAD or the index
+     (`python_env_tracked`).
+  2. Ignored by a **committed** project `.gitignore` — not an uncommitted `.gitignore`, not
+     personal excludes, not `.git/info/exclude`, and not `.venv/.gitignore` alone
+     (`python_env_unignored`, advising you to add the folder to `.gitignore` and commit it).
+  3. Regular non-symlink `pyvenv.cfg` whose `home` resolves strictly outside the checkout
+     (`python_env_unsafe_home` / `python_env_invalid`).
+  4. Valid interpreter inside `bin/` or `Scripts/` whose symlinks resolve outside the checkout
+     (`python_env_invalid`).
+  5. Activated via `VIRTUAL_ENV`, or the sole `pyvenv.cfg` folder found from the checkout root
+     through the command's working directory (`python_env_ambiguous` when more than one exists).
+  6. Named visibly under `pythonEnvironment` in `verify run` and `deliver` JSON output (including
+     reused runs and `inventory_missing` refusals) and bound into the verification environment
+     profile digest. A linked Git worktree without its own virtual environment refuses with
+     `missing_python` instead of reaching back into another checkout's `.venv/`.
+     _(Note: `temrax init` may still print an older non-blocking advisory line suggesting an external
+     `venv --copies` environment when an in-project `.venv/` is detected; `verify run` and `deliver`
+     accept both PEP 405 external environments without `--copies` and committed-ignored in-project
+     environments meeting the six terms above.)_
 
 ## Caches and working-tree hygiene
 
-The pytest commands on the command adapter use `python -B` to prevent bytecode files and
-pass `-o cache_dir={reports}/pytest-cache`, redirecting
-`.pytest_cache/` and the JUnit XML report into the fresh per-run `{reports}` directory outside the
-checkout. That keeps pytest's `cache` fixture working while leaving no untracked files and no empty
-directories in the working tree.
+All paths pass `python -B` to avoid writing `__pycache__/` bytecode files (and `adapter: "python"`
+also sets `PYTHONDONTWRITEBYTECODE=1`). Both `adapter: "python"` (`runner-pytest`) and the `uv`,
+Poetry, Hatch, Conda, and command-mode `python` commands pass `-o cache_dir={reports}/pytest-cache`
+(or the runner's private report folder), redirecting `.pytest_cache/` and the JUnit XML report into
+the fresh per-run directory outside the checkout. That keeps pytest's `cache` fixture working while
+leaving no untracked files and no empty directories in the working tree. Built-in `runner-pytest`
+also normalizes ephemeral memory addresses inside complete Python object, function, cell, bound
+method, and generator representations during case matching (preserving literal comparisons and
+incomplete representations and naming the first unmatched test in `hint` on `foreign_case`) and
+handles pytest 9 `unittest.TestCase.subTest(...)` suites cleanly.
 
 ## `unittest`
 
@@ -146,22 +187,24 @@ Python's standard-library `unittest` (`python -m unittest discover`) writes only
 text to `stderr` and produces no machine-readable report file by itself.
 
 **uv and Poetry projects that declare no pytest** keep their own call. `temrax init` looks for
-`python -m unittest` in the workflows first, then in the `Makefile`, `justfile` and `tox.ini`, then in the
-commands of the README. It adds `.config/temrax-unittest.py` to the project, to be committed with the configuration, and sets up
+`python -m unittest` in the workflows first, then in the `Makefile`, `justfile` and `tox.ini`, then
+in the commands of the README. It adds `.config/temrax-unittest.py` to the project, to be committed
+with the configuration, and sets up
 `uv run --offline --no-sync python -B .config/temrax-unittest.py {reports}/unittest.xml` or
 `poetry run python -B .config/temrax-unittest.py {reports}/unittest.xml` with the arguments of that
 call. Unittest discovery can include names such as `tests.py` and `testMath.py` outside pytest's
-default patterns. The script needs nothing but Python. It lets `unittest` find and run the tests and writes one case for
-each of them:
+default patterns. The script needs nothing but Python. It lets `unittest` find and run the tests
+and writes one case for each of them:
 
-- A failing `subTest` fails its test. A class or a module that does not start is a failed case of its own.
+- A failing `subTest` fails its test. A class or a module that does not start is a failed case of
+  its own.
 - Skipped tests and expected failures count as skipped, an unexpected success as failed.
 - It uses no network and writes only the report, into the folder that Temrax makes for each run.
-- Setup never overwrites a file of that name: a foreign one stops it with `init_conflict`, and one that you changed
-  stays. When the script is gone, `temrax init` puts it back.
+- Setup never overwrites a file of that name: a foreign one stops it with `init_conflict`, and one
+  that you changed stays. When the script is gone, `temrax init` puts it back.
 - Tests that the call does not load are named under `notRun`, and so is a `-k` filter.
-- Without such a call, with several different ones, or with one that Temrax cannot read, setup is refused
-  and prints the line of the project.
+- Without such a call, with several different ones, or with one that Temrax cannot read, setup is
+  refused and prints the line of the project.
 
 In every other project two options work cleanly:
 
@@ -176,14 +219,15 @@ In every other project two options work cleanly:
 
 ## What the base decides vs what a pull request can change (`addopts`)
 
-In `uv` and `Poetry` projects running through `adapter: "command"`, Temrax reads `temrax.config.json`
-from the **base commit** only:
+In `uv`, Poetry, Hatch, Conda, and command-mode Python projects running through
+`adapter: "command"`, Temrax reads `temrax.config.json` from the **base commit** only:
 
-- **Decided by the base:** the test tool (`uv` or `poetry`), `--offline --no-sync`, `python -B`,
-  `-o cache_dir={reports}/pytest-cache`, the JUnit report destination `{reports}/pytest.xml`, and
-  the forwarded environment variable names. Because `{reports}/pytest-cache` is created fresh and
-  empty outside the checkout on every run, cache-based deselection flags such as `--lf` or `--ff`
-  in `addopts` find no prior failure cache and still run the full suite without dirtying the tree.
+- **Decided by the base:** the test tool (`uv`, `poetry`, `hatch`, or `python`), `--offline --no-sync`
+  (for `uv`), `python -B`, `-o cache_dir={reports}/pytest-cache`, the JUnit report destination
+  `{reports}/pytest.xml`, and the forwarded environment variable names. Because
+  `{reports}/pytest-cache` is created fresh and empty outside the checkout on every run,
+  cache-based deselection flags such as `--lf` or `--ff` in `addopts` find no prior failure cache
+  and still run the full suite without dirtying the tree.
 - **Configurable in the working tree (pull request):** pytest reads `pyproject.toml`, `pytest.ini`,
   `setup.cfg`, `tox.ini`, and `conftest.py` from the checked-out revision, including
   `[tool.pytest.ini_options] addopts`, `testpaths`, and `norecursedirs`.

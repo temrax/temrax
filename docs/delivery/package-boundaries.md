@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Workspace packages and npm entry points
 
 Each building block has one scoped package, including the independently installable `@temrax/router`. Versions advance together. The CLI uses `temrax` for installation and invocation. Packages remain private at 0.0.0. The schema's document version is independent.

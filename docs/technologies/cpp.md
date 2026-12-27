@@ -1,13 +1,8 @@
 # C and C++
 
-Temrax builds and tests C and C++ projects that use CMake and register their tests with CTest. By
-default it runs the whole suite on every change (projects can narrow commands with declared paths)
-and reads the JUnit report CTest writes. GoogleTest, Catch2
-and plain test programs work the same way.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus CMake 3.21 or newer with your C/C++ compiler and build tool on `PATH`.
 
-You need CMake 3.21 or newer. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older versions.
-Meson, Bazel, gyp and plain Makefiles have no setup yet. For those, name one command that builds and
-tests, and its reports. [Other builds](#other-builds) shows how.
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
 ## Check this first
 
@@ -18,8 +13,16 @@ tests, and its reports. [Other builds](#other-builds) shows how.
 
 ## Setup
 
-Run `temrax init` in the project folder. It writes `.cmake/temrax-ctest.cmake` and this command
-into `temrax.config.json`:
+Temrax builds and tests C and C++ projects that use CMake 3.21 or newer and register their tests
+with CTest, reading the JUnit XML report CTest writes. By default it runs the whole suite on every
+change (projects can narrow commands with declared paths). GoogleTest, Catch2 and plain test programs
+work the same way. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older CMake versions. Meson,
+Bazel, gyp and plain Makefiles have no automatic preset yet; [Other builds](#other-builds) shows how
+to configure them.
+
+In a CMake project, `npx temrax init` writes `.cmake/temrax-ctest.cmake` and this command into
+`temrax.config.json` (`{reports}` is a fresh temporary folder Temrax creates outside your checkout
+for each run):
 
 ```sh
 cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix Makefiles" \
@@ -27,11 +30,10 @@ cmake -P .cmake/temrax-ctest.cmake -- --build {reports}/build --generator "Unix 
 ```
 
 One command configures into `{reports}/build`, builds in parallel with `cmake --build --parallel`,
-and runs CTest. Keep `{reports}/build`: it is a new folder for each run, outside your checkout,
-and Temrax deletes it afterwards. If a build fails in a folder you use again, the old programs are
-still there, and CTest runs them and reports success. If an existing project still uses the earlier
-`ctest --build-and-test` command, remove `temrax.config.json` and run `temrax init` again to switch
-to the parallel build command.
+and runs CTest. Keep `{reports}/build`: Temrax deletes it after the run so a failed build cannot
+leave stale binaries behind for CTest to run. If an older `temrax.config.json` still uses
+`ctest --build-and-test`, delete `temrax.config.json` and run `npx temrax init` again to switch to
+the parallel build command.
 
 `temrax init` also reads the project:
 
@@ -48,19 +50,30 @@ to the parallel build command.
 - **Several test presets:** `temrax init` stops and prints one complete command line for each. Run the
   one that counts. The lines build with Ninja. To use another generator, change its name in
   `temrax.config.json`.
+- **Swift CMake projects and mixed builds:** A CMake project that declares `Swift` chooses Ninja
+  when no generator is specified. In a mixed repository that also has another test suite (such as
+  Swift Package Manager), `include(CTest)` alone without registered tests (and without
+  `TEST_INCLUDE_FILE(S)` or computed test hooks) leaves the other suite with a one-sentence note
+  instead of blocking on zero CTest cases; a CMake-only project keeps its refusal unchanged.
 - **An option such as `SHOP_BUILD_TESTS` that is off by default:** the command switches it on when no
   test is registered without it (including a parent switch enabled through `cmake_dependent_option`,
   such as `CATCH_DEVELOPMENT_BUILD` for `CATCH_BUILD_TESTING`). An option that skips tests, such as
   `JSON_FastTests`, stays off. When tests already run (for example `FMT_TEST` is on) and another
-  option is off (such as `FMT_CUDA_TEST`), setup configures the project and names the off option
-  under `notRun`. Options for GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`,
-  `BENCH`) count as additions, never as the main test switch. With several main switches, or when no
-  test runs without an unclear off option, `temrax init` stops, names them and prints the lines to
-  choose from.
-- **Conan without a preset:** `temrax init` prints a line that uses the toolchain file when
-  `conanfile.txt` is present or `conanfile.py` declares Conan dependencies. A `conanfile.py` that
-  only packages the project itself without declaring dependencies does not block plain CMake setup.
-  Run `conan install` before Temrax when Conan dependencies are required.
+  option is off (such as `FMT_CUDA_TEST`), setup configures the project and lists the off option
+  under `notRun` in `temrax init`'s JSON output (the list of tests setup left out). Options for
+  GPU, fuzzing, or benchmarks (`CUDA`, `HIP`, `SYCL`, `GPU`, `FUZZ`, `BENCH`) count as additions,
+  never as the main test switch. With several main switches, or when no test runs without an unclear
+  off option, `temrax init` stops, names them and prints the lines to choose from.
+- **vcpkg on Windows (`vcpkg.json`):** `temrax init` prints a note for Windows: if vcpkg cannot
+  find Visual Studio during verification, open a Developer Command Prompt beside `vcpkg.json`, run
+  `vcpkg install` there in each worktree and after changing dependencies, and set
+  `VCPKG_MANIFEST_INSTALL` to `"OFF"` and `VCPKG_INSTALLED_DIR` to `"${sourceDir}/vcpkg_installed"`
+  in the configure preset under `cacheVariables`.
+- **Conan without a preset:** `temrax init` prints `conan install . -s build_type=Release --build=missing`
+  and a CMake setup line that uses the Conan toolchain file (including any deciding `-D<OPT>=ON`
+  test switch) when `conanfile.txt` is present or `conanfile.py` declares Conan dependencies. A
+  `conanfile.py` that only packages the project itself without declaring dependencies does not
+  block plain CMake setup. Run `conan install` before Temrax when Conan dependencies are required.
 
 It never leaves out tests without a word. It stops and names the place if it finds:
 
@@ -70,17 +83,25 @@ It never leaves out tests without a word. It stops and names the place if it fin
   project at the root. The printed line gives each project its own command. With fewer tests they stop
   nothing, and `temrax init` names them under `notRun`.
 - tests in a Meson project
+- unconditional required external path variables in CMake (printed with a `--test-command` line to configure)
 
 A library of headers can have its only `CMakeLists.txt` in `test` or `tests`. Setup finds it there.
 
-Copies of other projects in `third_party`, `3rdparty`, `external`, `extern`, `vendor`, `deps` or
-`subprojects` do not count as your tests.
+Copies of other projects in `third_party`, `third-party`, `3rdparty`, `external`, `extern`,
+`vendor`, `deps`, `subprojects` or `node_modules` do not count as your tests.
 
 If you change the test preset later, change the filter in `temrax.config.json` too.
 
 ### Other builds
 
-For Meson commit a script such as `test.sh` that gets a new folder for each run:
+The `#!/bin/sh` wrapper examples below use POSIX shell syntax (Linux and macOS); on native Windows,
+commit a `.cmd` wrapper script (for Meson: `meson setup "%~1" && meson test -C "%~1"`) and replace
+`./test.sh` with `./test.cmd`.
+
+For Meson commit an executable script such as `test.sh` that gets a new folder for each run (when a
+local Meson build folder already exists in the checkout, `temrax init` adds its line to the root
+`.gitignore`; otherwise add and commit the rule yourself, since Meson hides the folder from Git
+with its own `.gitignore`, which Temrax does not count):
 
 ```sh
 #!/bin/sh
@@ -88,7 +109,7 @@ meson setup "$1" && meson test -C "$1"
 ```
 
 ```sh
-temrax init --test-command './test.sh {reports}/build' --test-reports '{reports}/build/meson-logs/testlog.junit.xml'
+npx temrax init --test-command "./test.sh {reports}/build" --test-reports "{reports}/build/meson-logs/testlog.junit.xml"
 ```
 
 Bazel keeps its reports behind the link `bazel-testlogs`, outside the checkout, so the script copies them:
@@ -103,7 +124,7 @@ exit $code
 ```
 
 ```sh
-temrax init --test-command './test.sh {reports}' --test-reports '{reports}/**/*.xml'
+npx temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/**/*.xml"
 ```
 
 ## What counts
@@ -132,8 +153,9 @@ Every run builds from the start.
 
 ## Environment
 
-The build and the tests receive the variables above except `MAKEFLAGS`, and `CC`, `CXX`,
-`CMAKE_BUILD_PARALLEL_LEVEL`, `CMAKE_PREFIX_PATH`, `CMAKE_TOOLCHAIN_FILE`, `CCACHE_DIR`,
+The build and the tests receive `CC`, `CXX`, `CMAKE_BUILD_PARALLEL_LEVEL`, `CMAKE_PREFIX_PATH`,
+`CMAKE_TOOLCHAIN_FILE`, `CMAKE_C_COMPILER_LAUNCHER`, `CMAKE_CXX_COMPILER_LAUNCHER`,
+`CTEST_PARALLEL_LEVEL`, `CPM_SOURCE_CACHE`, `CCACHE_DIR`, `GNUMAKEFLAGS` (CTest strips `MAKEFLAGS`),
 `VCPKG_ROOT`, `INCLUDE` and `LIB`. If your presets read others, add their names under `environment`
 in `temrax.config.json`.
 

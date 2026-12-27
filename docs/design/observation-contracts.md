@@ -63,7 +63,8 @@ column in Markdown. Its values are `equal`, `different` and `unknown`.
   Supply the repository name used by the project, for example `toy-org/toy-repo`. This is
   independent of the checkout path and requires no platform call. Without the option and its
   variable, the GitHub address of `origin` supplies the name. The address must be written as one of
-  `github.com` over HTTPS or SSH; every other one, and a second one, supplies none. A store that such
+  `github.com` (or, for single-user projects with `githubHost` confirmed on the default branch, that
+  confirmed Enterprise host) over HTTPS or SSH; every other one, and a second one, supplies none. A store that such
   a project does not have is then no gap.
 - With that name, `--queue-runs <folder>` looks for `queue-run.json` and its sibling
   `decision.json` below the folder. An accepted pair can bind a result at Q even though

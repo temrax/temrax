@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Claiming deliveries and setting team scope
 
 Each delivery has one pull request. In single-user mode the gate and verifier derive a

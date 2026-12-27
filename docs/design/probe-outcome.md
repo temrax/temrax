@@ -51,13 +51,14 @@ Every report of the Claude adapter carries two in-memory fields; neither is writ
 
 Each entry gains `profile` (the model profile the probe ran for), `outcome` (the class, or null for
 a pass and for no classifiable report) and `diagnostic` (or null for an adapter without one, or a
-value outside the closed lists). `schemaVersion` stays 1. A remembered qualification is an entry
-with a null outcome and a null diagnostic.
+value outside the closed lists). Later pins raised the job record to `schemaVersion` 2 (and 3 when
+review/QA timing is attached). A remembered qualification is an entry with a null outcome and a null
+diagnostic.
 
-The probe source changed, so `PROBE_CRITERIA_VERSION` is 2: a remembered qualification of version 1
-is probed once more after the next pin.
+`PROBE_CRITERIA_VERSION` was raised to 2 with this change (reaching 8 with `#653` + `V1.206`'s POSIX `cat -- <FILE>` probe trace support, and 9 once joined with `V1.63`): any remembered qualification
+from an older criteria version is probed once more.
 
-## `temrax doctor --probe-profiles --claude-billing api`
+## `temrax doctor --probe-profiles --claude-model <model> --claude-effort <effort> --claude-billing api`
 
 The probe-only path: the Claude probe runs once on API billing and nothing follows it, since
 `doctor` has no bound request. The key name comes from the configuration of `--config-dir`; the key

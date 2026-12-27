@@ -1,13 +1,17 @@
 # Scala
 
-Temrax runs the tests of Scala projects that build with sbt. sbt's built-in `JUnitXmlReportPlugin`
-writes standard JUnit XML reports for ScalaTest, MUnit, specs2, junit-interface and ZIO Test without
-installing anything extra.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus a JDK and `sbt` on `PATH` outside the checkout (or tracked `./sbt`).
+
+Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
 ## Setup
 
-Run `temrax init` in the project folder. It recognizes `build.sbt` and reads `sbt.version` from
-`project/build.properties` without starting sbt:
+Temrax runs the tests of Scala projects that build with sbt. sbt's built-in `JUnitXmlReportPlugin`
+writes standard JUnit XML reports for ScalaTest, MUnit, specs2 and junit-interface without
+installing anything extra.
+
+`npx temrax init` recognizes `build.sbt` and reads `sbt.version` from `project/build.properties`
+without starting sbt:
 
 - **sbt 1.x** (default): `sbt --batch --no-colors --supershell=false test`
 - **sbt 2.x** (`sbt.version=2.*`): `sbt --server --batch --no-colors --supershell=false testFull`
@@ -34,7 +38,17 @@ Why sbt 2.x uses `--server` and `testFull`:
 - A failed test or compile error is red. Zero executed tests or a missing module report is blocked,
   never green.
 - If a module has helper files under `src/test` and runs no tests on purpose, exclude it in
-  `temrax.config.json` by adding `"!<module>"` to `modules`.
+  `temrax.config.json` by adding `"!<module>"` to `modules` under
+  `evidence.stack.commands[].reports`:
+
+  ```json
+  "reports": [
+    {
+      "files": "{module}/target/test-reports/TEST-*.xml",
+      "modules": ["{module}/src/test/scala/**/*.scala", "!helpers"]
+    }
+  ]
+  ```
 
 ## Projects that need a choice or another command
 
@@ -50,7 +64,9 @@ Why sbt 2.x uses `--server` and `testFull`:
   pair for each suite, including unit tests. Use `--test-environment` for each variable you need.
 - **Mill (`build.mill`, `build.sc`):** not configured automatically; `temrax init` refuses with a
   ready `--test-command` / `--test-reports` example.
-- **Scala inside Maven or Gradle:** Maven (`pom.xml`) and Gradle (`build.gradle(.kts)`) are handled
+- **Scala inside Maven or Gradle:** When `build.sbt` stands alongside Maven (`pom.xml`) or Gradle
+  (`build.gradle(.kts)`, `settings.gradle(.kts)`) in the same folder, `temrax init` refuses and
+  prints a command line to choose between them. Standalone Maven and Gradle builds are handled
   by the [Java and Kotlin preset](java.md) as it works today, which matches `src/test/java`,
   `src/test/kotlin` and `src/test/groovy`. For pure Scala tests in Maven (`scalatest-maven-plugin`)
   or Gradle (`scala` plugin with `src/test/scala`), pass `--test-command` and `--test-reports`
@@ -63,7 +79,7 @@ Why sbt 2.x uses `--server` and `testFull`:
 - Tests receive `JAVA_HOME`, `COURSIER_CACHE` and `SBT_IVY_HOME`. Memory settings belong in
   `.jvmopts` or `.sbtopts`.
 - Ignore `target/` and `project/target/` in `.gitignore` so sbt's build folders do not trigger
-  `dirty_tree`.
+  `dirty_tree` (uncommitted or unignored files in the checkout).
 - On Linux and macOS, a tracked `./sbt` script must be executable (`git update-index --chmod=+x sbt`).
 - On Windows, official `sbt.bat` supports `--batch`, `--no-colors` and `--supershell=false`. Older
   Windows `sbt.bat` launchers do not accept `--server` (used only for sbt 2.x).

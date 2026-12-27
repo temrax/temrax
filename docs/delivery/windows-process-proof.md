@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Windows process supervision proof
 
 **Native helper needed: yes.** A detached Windows console group can start successfully, yet a tree kill can return success while an orphan still holds the job's output pipe. Recovering the identity of the root process after a supervisor restart does not recover ownership of that orphan.

@@ -1,3 +1,5 @@
+For maintainers of Temrax. You do not need this page to use it.
+
 # Verification evidence
 
 The verifier binds the change, environment and obligations before running them.
