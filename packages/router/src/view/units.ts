@@ -2,7 +2,6 @@
 // object ID nor a new field enters the manifest, checkout or prompt.
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
-import { MODES } from './git-objects.ts';
 import {
   buildPathIndex,
   directImportTargets,
@@ -27,10 +26,7 @@ interface RetainedSide {
   readonly goModules: readonly GoModuleRoot[];
   pathIndex?: PathIndex;
 }
-const retained = new WeakMap<
-  ReviewView,
-  Record<Side, RetainedSide> & { links: ReadonlySet<string> }
->();
+const retained = new WeakMap<ReviewView, Record<Side, RetainedSide>>();
 
 const MULTI_LANG_EXT = /\.(?:go|java|kt|kts|rs)$/u;
 
@@ -38,27 +34,20 @@ function retainedSide(entries: Index, manifests: Index): RetainedSide {
   return { entries, manifests, goModules: parseGoModules(manifests) };
 }
 
-// The existing digest binds the path, mode and object, even for withheld entries.
-export function isLinkEntry(view: ReviewView, digest: string | null): boolean {
-  const found = retained.get(view);
-  if (!found) throw new Error('Unknown review view');
-  return digest !== null && found.links.has(digest);
-}
-
 export function retainEntries(
   view: ReviewView,
   sides: Record<Side, ReadonlyMap<string, RetainedEntry>>,
 ) {
-  const links = new Set<string>();
   const index = (entries: ReadonlyMap<string, RetainedEntry>): RetainedSide => {
     const result = new Map<string, string>();
     const manifests = new Map<string, string>();
     for (const [path, entry] of entries) {
-      const digest = createHash('sha256')
-        .update(JSON.stringify([path, entry.mode, entry.id]))
-        .digest('hex');
-      result.set(path, digest);
-      if (entry.mode === MODES.link) links.add(digest);
+      result.set(
+        path,
+        createHash('sha256')
+          .update(JSON.stringify([path, entry.mode, entry.id]))
+          .digest('hex'),
+      );
       if (entry.state === 'released' && entry.text !== null) {
         if (
           /^packages\/[^/]+\/package\.json$/u.test(path) ||
@@ -70,7 +59,7 @@ export function retainEntries(
     }
     return retainedSide(result, manifests);
   };
-  retained.set(view, { base: index(sides.base), candidate: index(sides.candidate), links });
+  retained.set(view, { base: index(sides.base), candidate: index(sides.candidate) });
 }
 
 // Resolve literal Python imports against common source roots and package-relative

@@ -146,12 +146,8 @@ The latest write with the [current order](review-command.md#planning-qa) and a v
 decides, including after restoring a previous order. QA can start on an empty draft.
 Find the files the pull request changes from its current merge base and keep the ones
 covered by the QA role. Compare the plan's bound base with the protected branch tip.
-An upstream change to `.temrax/test-concept.md` or one of those files invalidates the plan.
-For references on either side of the change, compare paths covered by any required review
-role and paths the pull request itself changes. When only QA judges the referring file, also
-compare references in that QA role's scope, including test fixtures and `conftest.py`.
-A change on the base alone to an ordinary reference outside those paths keeps the plan.
-The fallback below still uses the entire QA scope. References
+An upstream change to `.temrax/test-concept.md`, to one of those files, or to a file
+referenced by one of them on either side of the change invalidates the plan. References
 ignore case and trailing dots and spaces per path segment. Name comparisons and relative
 references also ignore `_` and `-`. Relative paths, workspace packages, and full
 JavaScript, TypeScript, Vue, Svelte, or Python import paths/module names match both
@@ -169,7 +165,7 @@ invalid UTF-8 on either side), fall back to comparing every path under the role'
 required paths on the base. A QA plan stays valid when the default branch moves files
 that the judged files do not refer to.
 
-The required review and QA paths across all roles and the role's first assigned profile must still match the bound
+The role's required paths and first assigned profile must still match the bound
 configuration. The candidate cannot supply either setting. If the tip had a different
 QA rule from the common ancestor at planning time, integrate the tip before replanning.
 Changing the head alone leaves the plan current. If no binding matches, use `record_stale`.

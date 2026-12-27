@@ -124,7 +124,7 @@ export { workGitExecutable } from './work/tree.ts';
 export type { WorkStatus } from './work/files.ts';
 export { runCodexWork, runWork } from './work/route.ts';
 export type { WorkCommand } from './work/route.ts';
-export { isLinkEntry, viewUnits } from './view/units.ts';
+export { viewUnits } from './view/units.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';
 export {

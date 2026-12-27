@@ -1,9 +1,8 @@
 import { posix } from 'node:path';
-import type { EffectiveConfig } from '@temrax/core/config';
 import type { PathScope } from '@temrax/schema/verify';
 import { blobContents, changedPaths, trackedEntries, type GitRepository } from '@temrax/verify';
 import { foldPath, isJudgedAffected, type ReferenceSide } from './qa-references.ts';
-import { coveredPaths, protectedImport } from './required.ts';
+import { coveredPaths } from './required.ts';
 
 interface SideSources extends ReferenceSide {
   /** Judged paths present on this side whose content is non-regular, contains NUL, or is invalid UTF-8. */
@@ -98,30 +97,22 @@ async function sources(
 }
 
 /** QA may predate the first edit. Take the subject from the pull request now. */
-export async function qaInputs(
-  git: GitRepository,
-  base: string,
-  head: string,
-  paths: PathScope,
-  config: EffectiveConfig,
-) {
-  const authored = await changedPaths(git, base, head);
-  const judged = new Set(coveredPaths(paths, authored));
-  const changed = new Set(authored.map(foldPath));
+export async function qaInputs(git: GitRepository, base: string, head: string, paths: PathScope) {
+  const judged = new Set(coveredPaths(paths, await changedPaths(git, base, head)));
   const snapshots = new Map<string, Promise<SideSources>>();
   function snapshot(commit: string) {
-    // Historical endpoints supply manifest names and tracked links. Judge the current delivery on its two sides.
+    // Historical endpoints supply manifest names only. Judge the current delivery on its two sides.
     const files = commit === base || commit === head ? judged : new Set<string>();
     if (!snapshots.has(commit)) snapshots.set(commit, sources(git, commit, files));
     return snapshots.get(commit)!;
   }
-  return async (moved: readonly string[], bound: string, tip: string) => {
+  return async (moved: readonly string[], endpoints: readonly string[]) => {
     if (!judged.size || !moved.length) return false;
     if (coveredPaths([...judged], moved).length) return true;
     const inRole = (path: string) => coveredPaths(paths, [path]).length > 0;
     const planMoved = coveredPaths(paths, moved).length > 0;
     const snapshotsRead = await Promise.allSettled(
-      [base, head, ...new Set([bound, tip])].map(snapshot),
+      [base, head, ...new Set(endpoints)].map(snapshot),
     ).then((settled) => {
       const list: SideSources[] = [];
       for (const item of settled) {
@@ -131,39 +122,23 @@ export async function qaInputs(
       return list;
     });
     const workspaceRoots = new Map<string, Set<string>>();
-    // A link can survive only in the original plan after integration.
-    const links = new Set<string>();
-    for (const snap of snapshotsRead) {
-      for (const link of snap.links) links.add(link);
-      for (const [name, folders] of snap.workspaceRoots) {
+    for (const snapshot of snapshotsRead) {
+      for (const [name, folders] of snapshot.workspaceRoots) {
         const roots = workspaceRoots.get(name) ?? new Set<string>();
         for (const folder of folders) roots.add(folder);
         workspaceRoots.set(name, roots);
       }
     }
-    const contexts = snapshotsRead.slice(0, 2).map((side) => ({ ...side, workspaceRoots, links }));
-    const reviewed: string[] = [];
-    const qaOnly: string[] = [];
-    for (const path of moved) {
-      const folded = foldPath(path);
-      if (changed.has(folded) || links.has(folded) || protectedImport(config, path)) {
-        reviewed.push(path);
-        qaOnly.push(path);
-      } else if (inRole(path) || posix.basename(folded) === 'conftest.py') {
-        // The reference check distinguishes governing Python fixtures from siblings.
-        qaOnly.push(path);
-      }
-    }
+    const resolvedSides = snapshotsRead.slice(0, 2).map((side) => ({ ...side, workspaceRoots }));
     for (const path of judged) {
-      const relevant = protectedImport(config, path) ? reviewed : qaOnly;
-      for (const side of contexts) {
+      for (const side of resolvedSides) {
         if (side.unreadable.has(path)) {
           if (planMoved) return true;
           continue;
         }
         const text = side.files.get(path);
         if (text === undefined) continue;
-        if (isJudgedAffected(path, text, side, relevant, inRole, planMoved)) return true;
+        if (isJudgedAffected(path, text, side, moved, inRole, planMoved)) return true;
       }
     }
     return false;

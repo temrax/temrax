@@ -56,12 +56,7 @@ for (const [rules, candidate, movement, expected] of cases) {
       record,
       { base: moved, head: next },
       {
-        content: {
-          config: current,
-          configAt: async () => current,
-          contract: contractHead(),
-          merge,
-        },
+        content: { config: current, contract: contractHead(), merge },
         viewOf: (pair) => viewOf(pair, current),
         changes: async () => assert.fail('content comparison needs the real pair'),
       },

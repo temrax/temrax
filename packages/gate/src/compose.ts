@@ -313,12 +313,7 @@ async function receive<R extends Verdict | RoleResult>(
     const { record } = entry;
     const { binding } = record;
     const validity = await recordValidity(record, subject, {
-      content: {
-        config,
-        configAt: async (base) => (await readBase(git, base)).config,
-        contract: contract.head,
-        merge: subject.merge,
-      },
+      content: { config, contract: contract.head, merge: subject.merge },
       viewOf,
       changes: (from, to) => changedPaths(git, from, to),
     });

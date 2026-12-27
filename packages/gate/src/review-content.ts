@@ -4,11 +4,6 @@ import { reviewedFiles, type ContentView } from '@temrax/review';
 import type { ContractHead } from '@temrax/schema/verify';
 import { canonicalJson, enforcingCovers } from '@temrax/verify';
 
-export function isRiskReview(config: EffectiveConfig, role: string, contract: ContractHead) {
-  const { second } = reviewSettings(config);
-  return second.role === role && contract.risks.some((tag) => second.tags.includes(tag));
-}
-
 // The package label routes a contract to its store. Scope, obligations, revision and
 // authorization shape the order. Neither the PR title nor its evidence is an input.
 export function reviewContent(
@@ -20,15 +15,19 @@ export function reviewContent(
 ) {
   const { package: _label, ...order } = contract;
   const digest = createHash('sha256').update(canonicalJson(order)).digest('hex');
-  const paths = reviewSettings(config).required.find((entry) => entry.role === role)?.paths;
-  const all = !paths || paths === 'repository' || isRiskReview(config, role, contract);
+  const review = reviewSettings(config);
+  const paths = review.required.find((entry) => entry.role === role)?.paths;
+  const all =
+    !paths ||
+    paths === 'repository' ||
+    (review.second.role === role && contract.risks.some((tag) => review.second.tags.includes(tag)));
   const changes = view.changes.map((change) => change.path);
   const changed = new Set(authored);
   const selected = authored
     ? changes.filter(
         (path) =>
           changed.has(path) ||
-          (path.endsWith('/') && authored.some((item) => enforcingCovers(path, item))),
+          (path.endsWith('/') && authored.some((item) => item.startsWith(path))),
       )
     : changes;
   const judged = all
@@ -36,7 +35,7 @@ export function reviewContent(
     : selected.filter((path) =>
         paths.some(
           (prefix) =>
-            enforcingCovers(prefix, path) || (path.endsWith('/') && enforcingCovers(path, prefix)),
+            enforcingCovers(prefix, path) || (path.endsWith('/') && prefix.startsWith(path)),
         ),
       );
   return reviewedFiles(view, judged, selected, digest);

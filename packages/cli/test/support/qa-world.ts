@@ -24,46 +24,6 @@ export const major =
   'An obligation of the QA plan without a check that fails when the obligation breaks is a major finding.';
 export const deviation = 'A test that deviates from the QA plan is a finding.';
 
-export function withProtectedImport(t: TestContext, concept = false) {
-  return setup(
-    t,
-    concept,
-    2,
-    ['src/'],
-    undefined,
-    undefined,
-    false,
-    false,
-    undefined,
-    false,
-    undefined,
-    undefined,
-    undefined,
-    ['src/direct.ts'],
-  );
-}
-
-export function withDirectCaller(t: TestContext, scope: 'reviewed' | 'qa-only', concept = false) {
-  const reviewPaths = scope === 'reviewed' ? ['src/new.ts'] : [];
-  return setup(
-    t,
-    concept,
-    2,
-    ['src/'],
-    undefined,
-    undefined,
-    false,
-    false,
-    undefined,
-    false,
-    undefined,
-    undefined,
-    undefined,
-    reviewPaths,
-    true,
-  );
-}
-
 export async function setup(
   t: TestContext,
   concept = false,
@@ -80,8 +40,6 @@ export async function setup(
   /** Secret patterns of the project's own, as its configuration names them. */
   secretPatterns?: readonly string[],
   defaultBranch = 'main',
-  reviewPaths: readonly string[] = inventory ? ['src/'] : [],
-  productOnly = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -112,7 +70,7 @@ export async function setup(
     review: {
       ...template.review,
       rounds,
-      required: reviewPaths.length ? [{ role: 'code-review', paths: reviewPaths }] : [],
+      required: inventory ? [{ role: 'code-review', paths: ['src/'] }] : [],
     },
     mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
     evidence: { verify: { effectLevel: 'required' } },
@@ -131,18 +89,17 @@ export async function setup(
       ...(inventory ? { 'src/mode.ts': 'same', 'src/removed.ts': 'gone' } : {}),
       ...(concept ? { '.temrax/test-concept.md': 'CONCEPT-BASE' } : {}),
     },
-    delivery:
-      reviewer || productOnly
-        ? { 'src/new.ts': 'CAND-2' }
-        : {
-            'src/a.ts': 'CAND-1',
-            'src/new.ts': 'CAND-2',
-            '.temrax/test-concept.md': 'CAND-3',
-            'temrax.config.json': JSON.stringify({
-              ...config,
-              qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
-            }),
-          },
+    delivery: reviewer
+      ? { 'src/new.ts': 'CAND-2' }
+      : {
+          'src/a.ts': 'CAND-1',
+          'src/new.ts': 'CAND-2',
+          '.temrax/test-concept.md': 'CAND-3',
+          'temrax.config.json': JSON.stringify({
+            ...config,
+            qa: { required: [{ role: 'qa', paths: ['cand-4/'] }] },
+          }),
+        },
   });
   const { work, world } = w;
   const local = (...args: string[]) => git(work, args);
