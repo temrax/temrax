@@ -775,7 +775,7 @@ async function decide(
           host,
           target,
           pull,
-          { base, tree: merged.tree, moved },
+          { base, tree: merged.tree, moved, configuration },
           checkoutPull,
           git,
         );

@@ -31,19 +31,56 @@ async function example(
   change: Record<string, string> = { 'docs/guide.md': 'updated\n' },
   queue = false,
   testPath = 'src/view.test.mjs',
+  extra?: 'lint' | 'playwright' | 'node',
 ) {
+  const extraFiles: Record<string, string> = {};
+  const dependencies: Record<string, string> = { ...manifest.devDependencies };
+  const entries: Record<string, object> = { ...packages };
+  if (extra === 'lint' || extra === 'playwright') {
+    const lint = extra === 'lint';
+    const name = lint ? 'eslint' : '@playwright/test';
+    const version = lint ? '9.10.0' : '1.61.1';
+    dependencies[name] = version;
+    entries['node_modules/' + name] = {
+      version,
+      bin: lint ? { eslint: 'bin/eslint.js' } : { playwright: 'cli.js' },
+      resolved:
+        'https://registry.npmjs.org/' +
+        name +
+        '/-/' +
+        (lint ? 'eslint' : 'test') +
+        '-' +
+        version +
+        '.tgz',
+      integrity: 'sha512-' + Buffer.alloc(64, 8).toString('base64'),
+    };
+  }
+  if (extra === 'playwright') {
+    extraFiles['playwright.config.ts'] = "export default {testDir:'./browser'};\n";
+    extraFiles['browser/view.spec.ts'] = 'export {};\n';
+  }
+  if (extra === 'node') extraFiles['test/native.mjs'] = 'export {};\n';
+  const projectManifest = {
+    ...manifest,
+    scripts: extra === 'node' ? { test: 'node --test test/native.mjs' } : manifest.scripts,
+    devDependencies: dependencies,
+  };
   const fixture = await setup(t, 'pass', queue, {
     configText: JSON.stringify({
       schemaVersion: 7,
       operation: { mode: 'single-user' },
-      evidence: { verify: { effectLevel: 'required' } },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        ...(extra === 'lint' ? { stack: { adapter: 'node', checks: ['lint'] } } : {}),
+      },
       mergeGovernance: { gate: { effectLevel: 'required' } },
     }),
     files: {
       '.gitignore': '.temrax/\nnode_modules/\n',
       'ui/screen.ts': 'export const screen = 2;\n',
-      'package.json': JSON.stringify(manifest),
-      'package-lock.json': lock({ '': manifest, ...packages }),
+      ...extraFiles,
+      'package.json': JSON.stringify(projectManifest),
+      'package-lock.json': lock({ '': projectManifest, ...entries }),
       [testPath]: combined,
       'docs/guide.md': 'original\n',
       'docs/AGENTS.md': 'project rules\n',
@@ -59,7 +96,7 @@ async function example(
   git(work, ['push', '--quiet', bare, head + ':' + ref]);
   const modules = join(work, 'node_modules');
   mkdirSync(join(modules, 'vitest'), { recursive: true });
-  writeFileSync(join(modules, '.package-lock.json'), lock(packages));
+  writeFileSync(join(modules, '.package-lock.json'), lock(entries));
   writeFileSync(
     join(modules, 'vitest/package.json'),
     JSON.stringify({ name: 'vitest', ...vitest }),
@@ -165,6 +202,44 @@ test('a bound Vitest without a test candidate must not change the checkout', asy
   assert.deepEqual(pushes, []);
   assert.deepEqual(service.advances(), []);
 });
+
+for (const extra of ['lint', 'playwright', 'node'] as const) {
+  test('an unbound tool or additional Node suite stops before merge: ' + extra, async (t) => {
+    const { world, run, current, pushes, service } = await example(
+      t,
+      undefined,
+      false,
+      undefined,
+      extra,
+    );
+    const answer = await run().catch((error: unknown) => error);
+    assert.equal(current(), world.head);
+    assert.equal(git(world.work, ['status', '--porcelain']), '');
+    assert.deepEqual(pushes, []);
+    assert.deepEqual(service.advances(), []);
+    assert.ok(answer instanceof Error && 'code' in answer && answer.code === 'base_changed');
+
+    if (extra === 'lint') {
+      const folder = join(world.work, 'node_modules/eslint');
+      mkdirSync(join(folder, 'bin'), { recursive: true });
+      writeFileSync(
+        join(folder, 'package.json'),
+        JSON.stringify({
+          name: 'eslint',
+          version: '9.10.0',
+          bin: { eslint: 'bin/eslint.js' },
+        }),
+      );
+      writeFileSync(
+        join(folder, 'bin/eslint.js'),
+        "if (!process.argv.includes('--max-warnings')) process.exit(1);",
+      );
+      assert.equal(await run(), EXIT.passed, JSON.stringify(world.last()));
+      assert.deepEqual(pushes, [current()]);
+      assert.equal(world.last().outcome, 'merged');
+    }
+  });
+}
 
 test('a queue keeps the original PR head', async (t) => {
   const { world, run, current, pushes } = await example(t, undefined, true);
