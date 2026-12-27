@@ -210,18 +210,15 @@ export function releaseSet(workspace: readonly WorkspacePackage[]): WorkspacePac
 const EXACT_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const WORKSHOP_TERMS = /\b(?:REQ-[A-Z]+-\d+|Claim\s+\d+|Phase\s+P\d+|record\s+00\d+)\b/iu;
 const KEYWORD = /^[a-z0-9][a-z0-9-]*$/u;
+const MAX_DESCRIPTION_LENGTH = 200;
 
 function descriptionProblems(name: string, description: string | undefined): string[] {
   if (typeof description !== 'string' || description.length === 0)
-    return [`${name}: description must be a non-empty sentence`];
+    return [`${name}: description must be a non-empty string`];
   if (description !== description.trim() || /[\r\n]/u.test(description))
     return [`${name}: description must be a single trimmed line`];
-  if (
-    !description.endsWith('.') ||
-    !/[\p{L}\p{N}]/u.test(description.slice(0, -1)) ||
-    /[.!?]\s+\S/u.test(description)
-  )
-    return [`${name}: description must be one sentence ending with a period`];
+  if (description.length > MAX_DESCRIPTION_LENGTH)
+    return [`${name}: description must be at most ${MAX_DESCRIPTION_LENGTH} characters`];
   if (WORKSHOP_TERMS.test(description))
     return [`${name}: description must not name internal workshop terms`];
   return [];
@@ -236,8 +233,8 @@ function keywordsValid(keywords: readonly string[] | undefined): boolean {
   );
 }
 
-/** Extracts the plain-text opening sentence of a package README, skipping headings and taglines. */
-export function readmeFirstSentence(readme: string): string | null {
+/** Extracts the plain-text opening paragraph of a package README, skipping headings and taglines. */
+export function readmeOpeningParagraph(readme: string): string | null {
   const paragraphs = readme
     .replaceAll('\r\n', '\n')
     .split(/\n\s*\n/u)
@@ -251,14 +248,10 @@ export function readmeFirstSentence(readme: string): string | null {
     .replace(/`([^`]+)`/gu, '$1')
     .replace(/\*\*([^*]+)\*\*/gu, '$1')
     .trim();
-  const match = /^(.+?[.!?])(?:\s|$)/u.exec(plain);
-  if (match === null) return null;
-  const sentence = match[1]!.trim();
-  if (!sentence.endsWith('.') || !/[\p{L}\p{N}]/u.test(sentence.slice(0, -1))) return null;
-  return sentence;
+  return plain.length > 0 ? plain : null;
 }
 
-/** Checks that each shipped package has a README whose first sentence matches its description. */
+/** Checks that each shipped package has a README whose opening paragraph starts with its description. */
 export function checkReadmeDescriptions(set: readonly WorkspacePackage[]): string[] {
   const problems: string[] = [];
   for (const { directory, manifest } of set) {
@@ -267,10 +260,14 @@ export function checkReadmeDescriptions(set: readonly WorkspacePackage[]): strin
       problems.push(`${manifest.name}: missing README.md`);
       continue;
     }
-    const first = readmeFirstSentence(readFileSync(file, 'utf8'));
-    if (first === null) problems.push(`${manifest.name}: README.md has no opening sentence`);
-    else if (manifest.description !== first)
-      problems.push(`${manifest.name}: description must equal the first sentence of README.md`);
+    const opening = readmeOpeningParagraph(readFileSync(file, 'utf8'));
+    if (opening === null) problems.push(`${manifest.name}: README.md has no opening paragraph`);
+    else if (
+      typeof manifest.description !== 'string' ||
+      manifest.description.length === 0 ||
+      (opening !== manifest.description && !opening.startsWith(`${manifest.description} `))
+    )
+      problems.push(`${manifest.name}: description must match the opening of README.md`);
   }
   return problems;
 }

@@ -1071,6 +1071,8 @@ export async function scanUntracked(
             return;
           }
           items.push([leaf.relPath, digest]);
+          // Re-stat after reading so a file modified concurrently during hashing never caches a
+          // stale digest under its pre-read metadata.
           let afterRead: BigIntStats | null = null;
           try {
             afterRead = lstatSync(leaf.fullPath, { bigint: true });
@@ -1267,6 +1269,8 @@ export async function scanUntracked(
             return;
           }
           items.push([leaf.relPath, digest]);
+          // Re-stat after reading so a file modified concurrently during hashing never caches a
+          // stale digest under its pre-read metadata.
           let afterRead: BigIntStats | null = null;
           try {
             afterRead = await lstatFile(leaf.fullPath);

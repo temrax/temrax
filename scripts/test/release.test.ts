@@ -62,7 +62,7 @@ import {
   npmQualifies,
   parseArguments,
   parsePart,
-  readmeFirstSentence,
+  readmeOpeningParagraph,
   suitePartFiles,
   suiteParts,
   suitePartsProblem,
@@ -744,13 +744,10 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
   const cases: [Partial<Manifest>, RegExp][] = [
     [{ description: undefined }, /description/],
     [{ description: '' }, /description/],
-    [{ description: '.' }, /one sentence/],
-    [{ description: '...' }, /one sentence/],
-    [{ description: 'Missing period' }, /one sentence/],
-    [{ description: 'First sentence. Second sentence.' }, /one sentence/],
-    [{ description: 'Need help? Read this.' }, /one sentence/],
-    [{ description: 'Watch out! Read this.' }, /one sentence/],
+    [{ description: ' Leading space.' }, /single trimmed line/],
+    [{ description: 'Trailing space. ' }, /single trimmed line/],
     [{ description: 'Line one.\nLine two.' }, /single trimmed line/],
+    [{ description: 'a'.repeat(201) }, /at most 200 characters/],
     [{ description: 'Internal helper (REQ-CORE-001) for temrax.' }, /workshop/],
     [{ description: 'Shared kernel (Claim 5) for temrax.' }, /workshop/],
     [{ description: 'Windows helper (record 0017) for temrax.' }, /workshop/],
@@ -818,31 +815,27 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
   assert.ok(pinned.some((line) => line.includes('workspace:0.1.0')));
 });
 
-test('readmeFirstSentence and checkReadmeDescriptions match a package description to its README', (t) => {
+test('readmeOpeningParagraph and checkReadmeDescriptions match a package description to its README', (t) => {
   assert.equal(
-    readmeFirstSentence(
+    readmeOpeningParagraph(
       '**Agents build. Evidence decides.**\n\nTemrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.\n\nSecond paragraph.\n',
     ),
     'Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.',
   );
   assert.equal(
-    readmeFirstSentence(
+    readmeOpeningParagraph(
       '# @temrax/runner-node\n\nNode.js built-in test runner plugin (`node --test`) for [`temrax`](https://www.npmjs.com/package/temrax). **Install `temrax`, not this package directly.**\n',
     ),
-    'Node.js built-in test runner plugin (node --test) for temrax.',
+    'Node.js built-in test runner plugin (node --test) for temrax. Install temrax, not this package directly.',
   );
-  assert.equal(readmeFirstSentence('# Heading only\n\n**Tagline only**\n'), null);
-  assert.equal(readmeFirstSentence('# Question\n\nNeed help? Read this.\n'), null);
-  assert.equal(readmeFirstSentence('# Exclamation\n\nWatch out! Read this.\n'), null);
-  assert.equal(readmeFirstSentence('# Empty prose\n\n...\n'), null);
+  assert.equal(readmeOpeningParagraph('# Heading only\n\n**Tagline only**\n'), null);
 
   const rootDir = scratch(t);
   const okDir = join(rootDir, 'ok');
   const mismatchDir = join(rootDir, 'mismatch');
   const missingDir = join(rootDir, 'missing');
   const headingOnlyDir = join(rootDir, 'heading-only');
-  const questionDir = join(rootDir, 'question');
-  for (const dir of [okDir, mismatchDir, missingDir, headingOnlyDir, questionDir])
+  for (const dir of [okDir, mismatchDir, missingDir, headingOnlyDir])
     mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(okDir, 'README.md'),
@@ -850,10 +843,9 @@ test('readmeFirstSentence and checkReadmeDescriptions match a package descriptio
   );
   writeFileSync(
     join(mismatchDir, 'README.md'),
-    '# @temrax/mismatch\n\nDifferent first sentence for temrax.\n',
+    '# @temrax/mismatch\n\nDifferent opening text for temrax.\n',
   );
   writeFileSync(join(headingOnlyDir, 'README.md'), '# @temrax/heading-only\n');
-  writeFileSync(join(questionDir, 'README.md'), '# @temrax/question\n\nNeed help? Read this.\n');
 
   const okPkg: WorkspacePackage = {
     ...fixturePackage('ok', { description: 'Node.js helper for temrax.' }),
@@ -861,20 +853,12 @@ test('readmeFirstSentence and checkReadmeDescriptions match a package descriptio
   };
   assert.deepEqual(checkReadmeDescriptions([okPkg]), []);
 
-  const questionPkg: WorkspacePackage = {
-    ...fixturePackage('question', { description: 'Need help? Read this.' }),
-    directory: questionDir,
-  };
-  assert.deepEqual(checkReadmeDescriptions([questionPkg]), [
-    '@temrax/question: README.md has no opening sentence',
-  ]);
-
   const mismatchPkg: WorkspacePackage = {
     ...fixturePackage('mismatch', { description: 'Old description for temrax.' }),
     directory: mismatchDir,
   };
   assert.deepEqual(checkReadmeDescriptions([mismatchPkg]), [
-    '@temrax/mismatch: description must equal the first sentence of README.md',
+    '@temrax/mismatch: description must match the opening of README.md',
   ]);
 
   const missingPkg: WorkspacePackage = {
@@ -888,7 +872,7 @@ test('readmeFirstSentence and checkReadmeDescriptions match a package descriptio
     directory: headingOnlyDir,
   };
   assert.deepEqual(checkReadmeDescriptions([headingOnlyPkg]), [
-    '@temrax/heading-only: README.md has no opening sentence',
+    '@temrax/heading-only: README.md has no opening paragraph',
   ]);
   assert.deepEqual(checkReadmeDescriptions(releaseSet(readWorkspace(root))), []);
 });
