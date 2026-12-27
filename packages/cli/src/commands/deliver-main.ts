@@ -3,8 +3,15 @@ import { lstatSync } from 'node:fs';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
-import { readVitestSuites } from '@temrax/runner-vitest';
-import { bindLaunchers, launcherIdentity, projectLockfile, projectTools } from '@temrax/stack-node';
+import { readVitestSuites, vitestRunnerName } from '@temrax/runner-vitest';
+import {
+  bindLaunchers,
+  checkSteps,
+  launcherIdentity,
+  projectLockfile,
+  projectTools,
+  projectWorkspaces,
+} from '@temrax/stack-node';
 import { isBranchName, readPersonalTarget } from '@temrax/vcs-github';
 import {
   changedPaths,
@@ -25,6 +32,7 @@ import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import { readPull } from '../pull-vcs.ts';
 import { fetchCommit, FetchRefusal } from '../records-fetch.ts';
+import { languageRunners } from '../stacks.ts';
 import { checkedBase } from '../verify-plan.ts';
 
 type Project = Awaited<ReturnType<typeof project>>;
@@ -70,7 +78,7 @@ export function supportsRefresh(target: Project, pull: Pull, configuration: Base
   );
 }
 
-async function installed({ repo, head }: Project) {
+async function installed({ repo, head }: Project, { settings }: BaseConfiguration) {
   if (
     !(await fileBlob(repo, head, 'package-lock.json')) ||
     !(await fileBlob(repo, head, 'package.json'))
@@ -80,12 +88,24 @@ async function installed({ repo, head }: Project) {
   if (lock.outcome !== 'read' || !lock.lockfile.npmPaths || lock.lockfile.importers.size !== 1)
     return false;
   const tool = launcherIdentity(lock.lockfile, '.', projectTools.vitest);
-  if (
-    tool.outcome !== 'found' ||
-    bindLaunchers(repo.repository, [tool.tool])[0]?.outcome !== 'bound'
-  )
-    return false;
-  const reading = readVitestSuites(repo.repository);
+  if (tool.outcome !== 'found') return false;
+  const root = repo.repository;
+  // Use the same fixed checks as verification, including implicit TypeScript checks.
+  const checks = checkSteps({
+    root,
+    required: settings.stack.checks ?? [],
+    workspaces: projectWorkspaces(root),
+  });
+  if (checks.outcome !== 'found') return false;
+  const tools = [tool.tool, ...checks.steps.map((step) => step.command.tool)];
+  if (bindLaunchers(root, tools).some((binding) => binding.outcome !== 'bound')) return false;
+  // The automatic merge only supports a single Vitest suite.
+  for (const runner of languageRunners('node', root)) {
+    if (runner.runner === vitestRunnerName) continue;
+    const tests = runner.tests();
+    if (tests.outcome !== 'found' || tests.files.length > 0) return false;
+  }
+  const reading = readVitestSuites(root);
   return (
     reading.outcome === 'suites' &&
     reading.suites.length === 1 &&
@@ -99,7 +119,7 @@ export async function fetchMovedMain(target: Project, pull: Pull) {
   const { repo, head } = target;
   if (await resolveCommit(repo, pull.base)) return;
   const known = await checkedBase(repo, head).catch(() => null);
-  if (!known || !supportsRefresh(target, pull, known) || !(await installed(target))) return;
+  if (!known || !supportsRefresh(target, pull, known) || !(await installed(target, known))) return;
   try {
     await fetchCommit(repo, remote(target), pull.base);
   } catch (error) {
@@ -205,13 +225,18 @@ export async function mergeMain(
   host: Host,
   target: Project,
   pull: Pull,
-  change: { base: string; tree: string; moved: readonly string[] },
+  change: {
+    base: string;
+    tree: string;
+    moved: readonly string[];
+    configuration: BaseConfiguration;
+  },
   read: ReadPull,
   git: BranchGit,
 ): Promise<Refresh | null> {
   const { repo, head, branch } = target;
   const { base, moved, tree } = change;
-  if (!(await installed(target))) return null;
+  if (!(await installed(target, change.configuration))) return null;
   const previous = await resolveCommit(repo, 'refs/remotes/origin/main');
   if (!previous || !(await isAncestor(repo, previous, pull.base))) return null;
   const authored = await changedPaths(repo, base, head);
