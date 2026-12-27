@@ -108,7 +108,8 @@ test('row 12, row 13, row 14: exact 0/1/5/6/8 checks, overlapping checks, 1-comm
   ] as const) {
     at.remote.rules = rules;
     at.remote.merges = merges;
-    const line = await ruleInMemory(t, at);
+    // The forbidden flags are checked in the entire delivered JSON, including other messages.
+    const line = await realDelivery(at);
     assert.equal(line.exit, EXIT.passed);
     assert.ok(line.next && line.hint);
     assert.equal(line.outcome, 'verified');
