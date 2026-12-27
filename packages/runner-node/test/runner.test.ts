@@ -9,6 +9,7 @@ import { readJUnit } from '@temrax/schema/junit';
 import { stepDraftIsCanonical } from '@temrax/schema/verify';
 import {
   findNodeTestFiles,
+  NodeReportRefusal,
   nodeRunner,
   nodeTestCommand,
   readNodeTestScript,
@@ -247,6 +248,14 @@ test('evidence of a step the runner did not build refuses', (t) => {
   const runner = nodeRunner({ root });
   const foreign = { id: 'f'.repeat(64), ...step(['a.test.mjs'], { runner: 'vitest' }) };
   assert.throws(() => runner.evidence(new Uint8Array(), foreign, 0), { name: 'NodeReportRefusal' });
+  const own = { id: 'e'.repeat(64), ...step(['a.test.mjs']) };
+  assert.throws(
+    () => runner.evidence(new Uint8Array(), own, 0),
+    (error: unknown) => error instanceof NodeReportRefusal && error.code === 'unreadable_report',
+  );
+  const validXml = `<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="a" tests="1" failures="0" skipped="0"><testcase name="one" file="${join(root, 'a.test.mjs')}" time="0.001"/></testsuite></testsuites>`;
+  const parsed = runner.evidence(Buffer.from(validXml, 'utf8'), own, 0);
+  assert.equal(parsed.cases.passed, 1);
 });
 
 test('a test file Node would read as an option makes the suite unknown, never a command', (t) => {

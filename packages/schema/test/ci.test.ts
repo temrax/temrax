@@ -251,6 +251,16 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
   assert.equal(historyRunSchema.properties.kind.const, 'ci-history-run');
 });
 
+test('parseCiRecord enforces UTF-8 byte limits on multi-byte input', () => {
+  const limit = ciRecordLimits['ci-dispatch'];
+  const multibyte = '€'.repeat(Math.floor(limit / 2));
+  assert.ok(multibyte.length <= limit);
+  assert.ok(Buffer.byteLength(multibyte, 'utf8') > limit);
+  refused(multibyte, 'ci-dispatch', 'invalid_document', 'utf8 byte size');
+  const valid = JSON.stringify(dispatch());
+  assert.deepEqual(parseCiRecord(valid, 'ci-dispatch'), dispatch());
+});
+
 test('claim 8: identifiers of the bound target are read in their fixed forms', () => {
   const accepted: [string, string][] = [
     ['repository', 'a/b'],

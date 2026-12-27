@@ -74,6 +74,7 @@ test('template: a variable outside its fixed form refuses; none can add a key or
       JSON.stringify(change),
     );
   // Twins inside the forms render.
+  assert.ok(renderWorkflow({ ...variables, shards: 1 }).includes('      max-parallel: 1'));
   renderWorkflow({ ...variables, runner: 'self-hosted', shards: 32, node: '24' });
   renderWorkflow({
     ...variables,

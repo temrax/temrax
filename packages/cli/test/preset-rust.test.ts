@@ -8,6 +8,7 @@ import { makeRepository, type Files } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { commands, nextestNote } from '../src/presets/rust.ts';
+import { hasActiveNightlyFeature } from '../src/presets/rust-tests.ts';
 
 const profile = '[profile.ci.junit]\npath = "junit.xml"\n';
 const pkg = (name: string) => `[package]\nname = "${name}"\nversion = "0.1.0"\n`;
@@ -1185,4 +1186,19 @@ test('V1.175: outside-workspace Rust refusal distinguishes omitted workspace mem
   });
   assert.ok(typeof inWorkspace !== 'string', String(inWorkspace));
   assert.equal(inWorkspace.commands.length, 1);
+});
+
+test('hasActiveNightlyFeature evaluates cfg_attr(not(test), feature(...)) as inactive', () => {
+  assert.equal(
+    hasActiveNightlyFeature('#![cfg_attr(not(test), feature(unstable_api))]\n', () => false),
+    false,
+  );
+  assert.equal(
+    hasActiveNightlyFeature('#![cfg_attr(test, feature(test))]\n', () => false),
+    true,
+  );
+  assert.equal(
+    hasActiveNightlyFeature('#![cfg_attr(not(feature = "stable"), feature(raw))]\n', () => false),
+    true,
+  );
 });
