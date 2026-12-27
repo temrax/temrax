@@ -55,6 +55,15 @@ import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
+import type { OwnedPlaces } from './verify-plan.ts';
+import {
+  branchGit,
+  fetchMovedMain,
+  supportsRefresh,
+  localMergeHint,
+  mergeMain,
+  type Refresh,
+} from './commands/deliver-main.ts';
 
 // Never select a project executable through PATH, including a package manager's bin directory.
 export function installedProgram(paths: readonly string[]) {
@@ -634,11 +643,11 @@ export async function deliver(argv: readonly string[], host: Host) {
   return deliverProject(host, await project(host, process.cwd()));
 }
 
-export async function deliverProject(host: Host, target: Project) {
+export async function deliverProject(host: Host, target: Project, git = branchGit) {
   const delivered: { readonly pullRequest: number; readonly main: string }[] = [];
   // A caller with an already resolved project can enter here without the CLI dispatcher.
   const exit = await withFolderChecks(() =>
-    decide(host, target, (config, pullRequest, main) => {
+    decide(host, target, git, (config, pullRequest, main) => {
       if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
     }),
   );
@@ -659,10 +668,12 @@ export async function deliverProject(host: Host, target: Project) {
 async function decide(
   host: Host,
   target: Project,
+  git: typeof branchGit,
   configured: (config: EffectiveConfig, pullRequest: number, main: string) => void,
 ) {
-  const { repo, name, gh, head } = target;
+  const { repo, head } = target;
   const pull = await checkoutPull(host, target, 'deliver');
+  await fetchMovedMain(target, pull);
   let unusable: string | null = null;
   rememberDefaultBranch(host, repo.repository, `refs/remotes/origin/${pull.main}`);
   const configuration = await checkedBase(repo, pull.base).catch((error: unknown) => {
@@ -760,7 +771,35 @@ async function decide(
       merged,
       moved,
     );
-    if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (impact !== null) {
+      if (impact.reason !== 'test_impact' || !supportsRefresh(target, pull, configuration))
+        throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+      return ownCheckout(host, repo.repository, async (places) => {
+        const refresh = await mergeMain(
+          host,
+          target,
+          pull,
+          { base, tree: merged.tree, moved },
+          checkoutPull,
+          git,
+        );
+        if (!refresh) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+        configured(configuration.config, pull.number, pull.main);
+        const updated = { ...pull, head: refresh.head };
+        return verifyAndDeliver(
+          host,
+          { ...target, head: refresh.head },
+          {
+            pull: updated,
+            base: pull.base,
+            configuration,
+            python,
+            merged: await mergeCommit(repo, pull.base, refresh.head),
+            refresh: { ...refresh, places },
+          },
+        );
+      });
+    }
     if (pull.pullBase !== pull.base)
       throw new CliRefusal(
         'base_changed',
@@ -774,6 +813,29 @@ async function decide(
   }
   configured(configuration.config, pull.number, pull.main);
   showStartNotice();
+  return verifyAndDeliver(host, target, { pull, base, configuration, merged, python });
+}
+
+async function verifyAndDeliver(
+  host: Host,
+  target: Project,
+  {
+    pull,
+    base,
+    configuration,
+    merged,
+    python,
+    refresh,
+  }: {
+    pull: Awaited<ReturnType<typeof checkoutPull>>;
+    base: string;
+    configuration: BaseConfiguration;
+    merged: Awaited<ReturnType<typeof mergeCommit>>;
+    python: string | undefined;
+    refresh?: Refresh & { places: OwnedPlaces };
+  },
+) {
+  const { repo, name, gh, head } = target;
   // Verify against the branch point. Only the gate can accept the actual merge
   // after checking every path moved by the current base for test impact.
   let original: string | null = null;
@@ -781,7 +843,7 @@ async function decide(
   let line = '{}';
   const verification = await verifyMerge(
     host,
-    repo,
+    refresh ? { ...repo, places: refresh.places } : repo,
     base,
     repositoryHead(),
     python,
@@ -830,7 +892,7 @@ async function decide(
             : (reason ?? verification?.result.reason ?? 'verification_failed'),
         // JSON leaves out what verification did not say.
         detail,
-        hint,
+        hint: refresh ? [hint, localMergeHint].filter(Boolean).join(' ') : hint,
         failures,
         ...found,
       }),
@@ -922,7 +984,9 @@ async function decide(
       );
     },
   };
-  return gateVerified(answering, repo, name, gh, pull, green, {
+  await refresh?.publish();
+  const expected = refresh ? { ...pull, fixedBase: true } : pull;
+  return gateVerified(answering, repo, name, gh, expected, green, {
     binding: images.binding,
     recheck: async (freshPull, freshConfig, freshMerge, knownOrder) =>
       imageDelivery(
