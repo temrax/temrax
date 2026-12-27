@@ -59,6 +59,35 @@ export function attemptMemory(layout: StreamLayout) {
   };
 }
 
+export interface AttemptUpdate {
+  readonly seen: readonly Attempt[];
+  readonly open: readonly Attempt[];
+}
+
+/** Apply only this observation's changes while the collector holds the stream lock.
+ * Another collection may have added a refusal or removed a landing since we read the project. */
+export function updateAttempts(
+  layout: StreamLayout,
+  { seen, open }: AttemptUpdate,
+  landed: ReadonlySet<number>,
+) {
+  const memory = attemptMemory(layout);
+  const current = memory.read();
+  // Either reader can discover that a head landed. That ends all its attempts, even a later retry.
+  const change = ({ pullRequest, head }: Attempt) => `${pullRequest}:${head}`;
+  const before = new Set(seen.map(change));
+  const stored = new Set(current.map(change));
+  const waiting = new Set(open.map(change));
+  const retained = new Map<string, Attempt>();
+  for (const item of [...current, ...open]) {
+    const id = change(item);
+    if (landed.has(item.pullRequest)) continue;
+    if (before.has(id) && (!stored.has(id) || !waiting.has(id))) continue;
+    retained.set(`${id}:${item.at}`, item);
+  }
+  memory.keep([...retained.values()]);
+}
+
 /** The commits of a branch that did not land, with the pull request they are of. */
 export type OpenCommits = ReadonlyMap<string, CommitNode & { readonly pullRequest: number }>;
 

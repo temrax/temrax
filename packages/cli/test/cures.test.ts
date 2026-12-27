@@ -14,6 +14,29 @@ const command = (
   ...(output === undefined ? {} : { output }),
   ...extra,
 });
+
+test('only the exact macOS processor error gives the command a processor hint', () => {
+  const problem = 'The command did not start: spawn Unknown system error -86.';
+  const hint = (platform: NodeJS.Platform, text = problem, exit: number | null = null) =>
+    runCure(
+      'no_results',
+      [],
+      [{ ...command([], undefined, { problems: [text] }), name: 'go-1', exit }],
+      [],
+      [],
+      null,
+      null,
+      platform,
+    );
+  const advice = hint('darwin')!;
+  assert.match(advice, /go-1.*processor.*Mac.*Apple/u);
+  assert.doesNotMatch(advice, /temrax\.config\.json/u);
+  assert.equal(hint('linux'), cures.noReport);
+  assert.equal(hint('darwin', problem, 1), cures.noReport);
+  assert.equal(hint('darwin', problem.replace('-86', '-87')), cures.noReport);
+  assert.equal(hint('darwin', 'test output: ' + problem), cures.noReport);
+});
+
 const typecheck = { step: 'typecheck', failed: [] };
 const tests = { step: 'node', failed: ['adds'], details: '/state/evidence/ab/abcd' };
 

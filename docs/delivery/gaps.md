@@ -32,7 +32,8 @@ Read these limits alongside the [guarantees](guarantees.md). The
   - **macOS (Apple Silicon):** in our hosted macOS trial across 20 repositories, 11 started a
     command compared with 15 on Linux (the 4-project gap was missing Go, PHP, and `uv` on the Mac
     image; once installed, all 4 started). Hosted runs used administrator accounts with system
-    integrity protection off; a private Mac with a standard account and SIP on remains open.
+    integrity protection off. The [Mac desktop trial](#qualification) used a standard account
+    with protection on.
   - **Windows:** Windows 11 x64 upgrade and installation runs passed with Smart App Control on.
     PowerShell may refuse `npx` until the execution policy allows scripts (use `npx.cmd`). Visual
     Studio C++ builds can hang on `vctip.exe` without `vctip.exe -unstable:mark`. Windows arm64 is
@@ -164,8 +165,8 @@ binding require a fresh grant after upgrading to 1.1.0.
 - **Fresh installation.** The [installation
   runs](guarantees.md#installation-runs) cover two desktop apps on Windows 11
   and one command-line client on WSL2, on earlier releases, and one scripted
-  delivery on hosted macOS runners. The run on a private Mac with a standard
-  account is still open. The Windows runs used an existing account and measure
+  delivery on hosted macOS runners. The Mac desktop trial used a terminal without
+  a client app. The Windows runs used an existing account and measure
   an upgrade. No installation run used native Linux or a command-line client on
   Windows. Cost per verified delivery was not recorded. For other hosts, record
   the same measures and compare the delivered result with the original order.
@@ -206,21 +207,22 @@ binding require a fresh grant after upgrading to 1.1.0.
   WSL1 and WSL2 with Windows interop enabled are unsupported. Disabling interop takes a
   root edit of the distribution's settings and a restart from Windows. In one new
   distribution, Ubuntu's first-start setup stopped responding with interop disabled.
-- **Mac desktop.** The run on a private Mac with a standard account and system
-  integrity protection on is still open, with first launch, quarantine and the
-  process checks there. Nobody has observed whether macOS shows a background
-  notice for supervised jobs. Version 1 does not wait for either; both are to be
-  closed after it. A client app started from the Dock may not see the shell's
+- **Mac desktop.** We tested the 26 December preview on macOS 27.3.1 (Apple M4 Pro) with
+  a standard account and System Integrity Protection on. The test material carried the
+  download mark. macOS started the helper. `temrax doctor`, JavaScript with Vitest, Swift,
+  interruption, a seven-minute run and the upgrade from 1.0.0 passed. No job remained in
+  `launchd`. The trial used a terminal. Client sandbox restrictions, approvals and reviews
+  remain untested. Nobody watched for a background notice, so whether one appears is open.
+  A client app started from the Dock may not see the shell's
   `PATH` (for example tools installed via `nvm`, `pyenv`, or Homebrew) and so not
   find `node`, `gh`, or a project's build tools; when that happens, Temrax advises starting Temrax
-  with the same `PATH` as your shell. The hosted delivery used no agent,
-  so a client's sandbox and approvals on macOS are unobserved. The [hosted product
+  with the same `PATH` as your shell. The [hosted product
   run](https://github.com/temrax/temrax/actions/runs/50499293024) counts as the
   macOS 15 measurement. It used administrator accounts with system integrity
   protection disabled. The two kernel interfaces are undocumented. Supervision
   needs the user's desktop sign-in. Headless use and a remote shell without a
   desktop sign-in are refused.
-- **Managed Macs.** No run on a managed Mac exists. For the open private-Mac run,
+- **Managed Macs.** No run on a managed Mac exists. For a future managed run,
   record at the start device enrollment and configuration payload names only.
   If a profile controls Login Items, Gatekeeper or notifications, label the background-notice result **managed Mac only**.
   Keep the unmanaged desktop result open until measured separately. An unknown
