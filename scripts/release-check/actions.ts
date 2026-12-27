@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { patchAfter } from '../../packages/verify/src/version-diff.ts';
+import { checkWindows, fullRun, jobsPath } from '../ci/full-ci.ts';
 import { archiveLimit } from './artifact.ts';
 import {
   checkUpload,
@@ -216,6 +217,11 @@ export function checkLanding(read: Get, cut: Cut) {
       green(audit),
     'main audit missing or failed',
   );
+  const full = fullRun(
+    read('actions/workflows/ci.yml/runs?branch=main&head_sha=' + cut.sha + '&per_page=100'),
+    cut.sha,
+  );
+  checkWindows(full, read(jobsPath(full)));
 }
 
 interface Workflow {

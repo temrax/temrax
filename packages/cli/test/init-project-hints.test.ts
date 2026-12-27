@@ -130,9 +130,9 @@ test('EditorConfig matches the generated .yaml extension exactly', (t) => {
   }
 });
 
-test('Python setup requires copies and follows the interpreter override first', (t) => {
+test('Python setup suggests an ordinary venv and follows the interpreter override first', (t) => {
   const external = temporaryFolder(t);
-  const root = join(external, 'project');
+  const root = temporaryFolder(t);
   const local = join(root, 'custom-env');
   writeFileSync(join(external, 'python'), '', { mode: 0o755 });
   for (const platform of ['linux', 'win32'] as const) {
@@ -143,7 +143,7 @@ test('Python setup requires copies and follows the interpreter override first', 
         'python',
         [],
       );
-    assert.match(note(local) ?? '', /python3? -m venv --copies \.\.[/\\]venv/u);
+    assert.match(note(local) ?? '', /python3? -m venv \.\.[/\\]venv/u);
     assert.equal(note(local, join(external, 'python')), null);
     const override = note(external, join(local, 'python'));
     assert.match(override ?? '', /TEMRAX_PYTHON.*regular.*outside/u);

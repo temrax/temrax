@@ -50,7 +50,12 @@ import {
 import { compareReading, newReading, storedReading, type Reading } from './readings.ts';
 import { closuresAtMarks, instant, priorClosures, sessionVisits } from './visits.ts';
 import { readOutcomeWindows, type LandedLine } from './outcome-windows.ts';
-import { refusedWindows, type RefusedInput } from './refused.ts';
+import {
+  refusedWindows,
+  updateAttempts,
+  type AttemptUpdate,
+  type RefusedInput,
+} from './refused.ts';
 import { squashMemory, type SquashMemory } from './squash-memory.ts';
 import { readWorkWindows, type WorkWindowInput } from './work-windows.ts';
 import { validProcessEvent } from './process-events.ts';
@@ -88,6 +93,8 @@ export interface CollectResult {
 }
 
 export interface CollectOptions {
+  /** Open attempts on single-user projects, updated only on successful collection. */
+  readonly attempts?: AttemptUpdate;
   /** Absolute path of the repository root that holds the namespace. */
   readonly root: string;
   readonly settings: InboxSettings;
@@ -577,7 +584,7 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         removeEntry(path);
       }
       removeStaleTemporaries(inboxFolder, now);
-      return {
+      const result: CollectResult = {
         status: 'collected',
         ...(inbox.sessions ? { sessions: inbox.sessions } : {}),
         refusedLines: journalLines(null, inbox.ofRefused, now.toISOString(), freeText).lines,
@@ -590,6 +597,12 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
         torn,
         recovered,
       };
+      if (options.attempts) {
+        lease.guard();
+        const landed = new Set(options.placement?.merges.map((merge) => merge.pullRequest));
+        updateAttempts(layout, options.attempts, landed);
+      }
+      return result;
     }
     return { status: 'conflict', ...empty, invalidLines, torn, recovered };
   } catch (error) {

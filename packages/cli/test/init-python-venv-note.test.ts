@@ -1,6 +1,4 @@
-// V1.192 Step (A): `temrax init` immediately warns when a plain Python project has an active
-// `VIRTUAL_ENV` inside the checkout or an in-project `.venv/` / `venv/` without an external venv,
-// printing the two commands that work today without exposing host paths.
+// Warn only when a project environment needs attention. Keep machine paths out of the advice.
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -62,6 +60,41 @@ const PLAIN_PYTHON: Files = {
   'pyproject.toml': '[project]\nname = "demo"\nversion = "0.1.0"\n',
   'tests/test_demo.py': 'def test_ok():\n    assert True\n',
 };
+
+test('init accepts an ignored project environment and gives usable advice for an unignored one', async (t) => {
+  for (const [ignored, active] of [
+    [true, true],
+    [true, false],
+    [false, true],
+  ] as const) {
+    // Keep the ignore file clean when init adds the client settings.
+    const files = {
+      ...PLAIN_PYTHON,
+      '.gitignore': '**/.claude/settings.local.json\n' + (ignored ? '.venv/\n' : ''),
+    };
+    const project = setupProject(t, files, {
+      extraEnv(folder, root) {
+        const environment = join(folder, '.venv');
+        const windows = process.platform === 'win32';
+        const bin = join(environment, windows ? 'Scripts' : 'bin');
+        mkdirSync(bin, { recursive: true });
+        const home = join(root, 'interpreter');
+        mkdirSync(home);
+        writeFileSync(join(environment, 'pyvenv.cfg'), `home = ${home}\n`);
+        writeFileSync(join(bin, windows ? 'python.exe' : 'python'), '', { mode: 0o755 });
+        return active ? { VIRTUAL_ENV: environment } : {};
+      },
+    });
+    assert.equal((await project.init()).exit, EXIT.passed);
+    const shown = project.shown.join('\n');
+    assert.doesNotMatch(shown, /--copies/u);
+    if (ignored) assert.doesNotMatch(shown, /\.venv\/|outside this checkout| -m venv/u);
+    else {
+      assert.match(shown, /Commit "\.gitignore" first/u);
+      assert.match(shown, expectedTwoLines(project.platform));
+    }
+  }
+});
 
 const expectedTwoLines = (platform: NodeJS.Platform) =>
   platform === 'win32'

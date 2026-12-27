@@ -5,7 +5,7 @@ on:
   # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue of `main`: the full suite runs here once, on the commit that would land. A push
+  # The merge queue of `main`: the required checks run here once, on the commit that would land. A push
   # to `main` runs nothing here: main-audit.yml audits the history and the queue rules.
   merge_group:
     types: [checks_requested]
@@ -42,11 +42,10 @@ concurrency:
 # the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
-# contract. A pull request runs `static` and the tests near its change. A merge group runs the full
-# suite once: the required queue verifier takes Linux, format and types, this workflow takes the
-# secret scan and, where the change can alter their result, Windows and its proof. It takes Linux
-# and the rest too when the verifier does not run. The nightly run repeats Windows and adds the
-# lowest Node line; a manual run repeats both full suites and the Windows proof.
+# contract. The queue verifier takes the full Linux suite, format and types. This workflow checks
+# secrets and runs Windows with its proof where required. A mapped group with recent full evidence
+# may run the regression set plus affected tests. Without the verifier CI takes the full checks.
+# Scheduled and manual runs require both full suites and the Windows proof.
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
 # starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
 # failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See
@@ -60,7 +59,9 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
+      windows-group: ${{ steps.plan.outputs.windows-group }}
       contract: ${{ steps.plan.outputs.contract }}
       static: ${{ steps.plan.outputs.static }}
       secrets: ${{ steps.plan.outputs.secrets }}
@@ -320,7 +321,7 @@ jobs:
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The plan
   # balances the test files over the parts by their measured times (scripts/ci/test-parts.ts);
-  # each part first proves on its checkout that every package test file is in exactly one part (on a
+  # each part first proves on its checkout that each required file is in exactly one part (on a
   # pull request: that the selected files exist and none runs twice), then runs its files
   # TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
   # successful plan, which writes the parts; the matrix fallback only keeps the expression readable
@@ -339,6 +340,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Install the pinned pnpm with a checked digest
         # The Windows program of the pnpm release that package.json pins. pnpm/action-setup would
@@ -381,6 +383,7 @@ jobs:
         # processes create, as on a host where the user is no administrator.
         shell: pwsh
         env:
+          WINDOWS_GROUP: ${{ needs.plan.outputs.windows-group }}
           WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
         run: |
           Add-Type -TypeDefinition @'

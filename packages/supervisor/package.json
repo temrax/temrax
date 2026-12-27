@@ -31,7 +31,8 @@
   },
   "files": [
     "dist",
-    "check-storage.js"
+    "check-storage.js",
+    "check-storage.py"
   ],
   "scripts": {
     "prepack": "node ../../scripts/build-package.ts"

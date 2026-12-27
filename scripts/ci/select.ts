@@ -1,8 +1,7 @@
 // The tests a ready pull request runs: the changed ones and what reads the changed files directly.
 //
-// This selection is feedback, not the decision. The merge group runs the full suite on the content
-// that lands, so a test left out here still stops the change there. It therefore stays small and
-// needs no list of exceptions.
+// This selection gives pull request feedback. The merge group checks the full Linux suite
+// and independently selects the required Windows tests for the content that lands.
 //
 // A file reads another when it names it: a relative path (`../src/a.ts`, `../docs/glossary.md`), a
 // package import (`@temrax/core/config`, through the `exports` of that package), a path from the
@@ -301,4 +300,42 @@ export function affectsWindows(
 /** The selected tests that also run on Windows: package tests. */
 export function windowsTests(selection: Selection): string[] {
   return selection.windows ? selection.tests.filter((file) => PACKAGE_TEST.test(file)) : [];
+}
+
+// A group needs a mapping for each path. Follow test helpers and package exports to
+// a fixed point, independently of the shorter search used for pull requests.
+export function windowsReaders(
+  changes: readonly string[],
+  tree: RepositoryTree,
+): Set<string> | undefined {
+  const tracked = new Set(tree.files);
+  if (
+    changes.length === 0 ||
+    changes.some(
+      (file) =>
+        !tracked.has(file) ||
+        !(PACKAGE_TEST.test(file) || /^packages\/[^/]+\/src\/.+\.ts$/.test(file)) ||
+        WINDOWS_CODE.test(file) ||
+        /^packages\/(?:keeper-|supervisor\/)/.test(file),
+    )
+  )
+    return undefined;
+  const result = new Set(
+    WHOLE_TREE_TESTS.filter((file) => PACKAGE_TEST.test(file) && tracked.has(file)),
+  );
+  const readers = new Readers(tree);
+  for (const change of changes) {
+    let mapped = false;
+    const reached = new Set([change]);
+    for (const file of reached) {
+      if (PACKAGE_TEST.test(file)) {
+        mapped = true;
+        result.add(file);
+      } else if (!isRunnableTest(file)) {
+        for (const reader of readers.of(file)) reached.add(reader);
+      }
+    }
+    if (!mapped) return undefined;
+  }
+  return result;
 }
