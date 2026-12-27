@@ -157,6 +157,7 @@ export function bindJobRequest(
   read: JobView,
   request: {
     readonly operation: 'review' | 'role' | 'qa';
+    readonly imageCheck?: { readonly pictures: readonly Uint8Array[]; readonly count: number };
     readonly prompt: string;
     readonly required?: readonly string[];
     readonly systemLength?: number;
@@ -168,6 +169,7 @@ export function bindJobRequest(
   if ('cause' in read) return blocked(read.cause);
   try {
     const bound = bindRequest(read.view, {
+      ...(request.imageCheck ? { imageCheck: request.imageCheck } : {}),
       operation: request.operation,
       ...(request.systemLength === undefined ? {} : { systemLength: request.systemLength }),
       prompt: request.prompt,
@@ -525,6 +527,7 @@ export async function runBoundJob(
             {
               probe: {
                 adapters,
+                imageCheck: !!bound.bound?.imageCheck,
                 config,
                 checkoutRoot: places.checkouts,
                 folders,
@@ -539,6 +542,7 @@ export async function runBoundJob(
                   profile,
                   hostInstallationDigest,
                   controls,
+                  !!bound.bound?.imageCheck,
                 ),
             },
             (entry) =>

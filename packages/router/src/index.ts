@@ -135,6 +135,7 @@ export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release
 export {
   buildView,
   changedItems,
+  emptyView,
   isIntactView,
   VIEW_FORMAT,
   viewItems,
@@ -143,6 +144,8 @@ export {
 } from './view/view.ts';
 export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
 export { bindRequest, carriesRawDiff, requestObjection } from './view/request.ts';
+export { imagePrompt, readImageAnswer, type ImageDecision } from './view/image-answer.ts';
+export { MAX_PICTURE_BYTES, checkPictureCount, bindPictures } from './view/pictures.ts';
 export type {
   Attachment,
   BoundOmission,

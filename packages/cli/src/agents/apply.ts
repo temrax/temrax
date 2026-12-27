@@ -23,12 +23,14 @@ import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
 import { authorLabel, labelOf, providerOf, PROVIDERS, readComputer } from './computer.ts';
 import { changesOf, editJson } from './json-edit.ts';
+import { IMAGE_ROLE } from './hints.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentEntry, AgentMatrix, Author } from './matrix.ts';
 import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
 import {
   applyTemplate,
   exceedsSetups,
+  IMAGE_CHECKER,
   OWN_FILE,
   qaRoleOf,
   reviewRoleOf,
@@ -53,6 +55,7 @@ const APPLY_OPTIONS = {
   '--writers': 'value',
   '--reviewers': 'value',
   '--qa': 'value',
+  '--image': 'value',
   '--scope': 'value',
   '--pay': 'value',
   ...WRITE_OPTIONS,
@@ -147,6 +150,20 @@ export function unitOf(
   return { provider, family, model, effort };
 }
 
+/** `on` for the suggestion, `off` for none, or a model of OpenAI: only those check pictures. */
+function imageOf(
+  text: string | undefined,
+  config: EffectiveConfig,
+  payment: 'subscription' | 'api',
+): Unit | null | undefined {
+  if (text === undefined) return undefined;
+  if (text === 'off') return null;
+  const unit = text === 'on' ? IMAGE_CHECKER : unitOf('--image', text, config, payment);
+  if (unit.provider !== IMAGE_CHECKER.provider)
+    throw invalid('--image', 'on, off or a model of OpenAI, because only those check pictures');
+  return unit;
+}
+
 /** Paths as the gate compares them: from the project folder, a folder with a slash at its end. */
 function scopeOf(options: ParsedOptions, root: string): RequiredReview['paths'] | undefined {
   const takes = 'repository, or paths in the project separated by commas and without wildcards';
@@ -177,23 +194,26 @@ function choiceOf(
 ): Choice {
   requiredValue(options, '--setup');
   const setup = oneOf(options, '--setup', SETUPS, 'verify');
+  const image = options.value('--image');
+  const checksPictures = image !== undefined && image !== 'off';
   const foreign = {
-    verify: ['--writers', '--reviewers', '--qa', '--scope', '--pay'],
+    verify: [
+      ...['--writers', '--reviewers', '--qa', '--scope'],
+      // Without a review only an image check is paid for.
+      ...(checksPictures ? [] : ['--pay']),
+    ],
     review: ['--qa'],
     'review-and-qa': [],
   }[setup].find((name) => options.value(name) !== undefined);
   if (foreign) throw new CliRefusal('invalid_option', `--setup ${setup} takes no ${foreign}`);
   const isOn = reviewSettings(config).required.length > 0;
   const isOneFamily = reviewSettings(config).familyMode === 'single-family';
-  if (setup === 'verify') {
-    if (isOn && isOneFamily)
-      throw new CliRefusal(
-        'agents_unsupported',
-        'This project reviews within one family (review.familyMode). No setup covers that, so turn the review off by hand. Nothing was written.',
-      );
-    return { setup, writers: [] };
-  }
-  if (isOneFamily && !options.value('--reviewers'))
+  if (setup === 'verify' && isOn && isOneFamily)
+    throw new CliRefusal(
+      'agents_unsupported',
+      'This project reviews within one family (review.familyMode). No setup covers that, so turn the review off by hand. Nothing was written.',
+    );
+  if (setup !== 'verify' && isOneFamily && !options.value('--reviewers'))
     throw new CliRefusal(
       'agents_unsupported',
       'This project reviews within one family (review.familyMode). A setup would end that, so name reviewers of another family with --reviewers, or change the file by hand. Nothing was written.',
@@ -203,11 +223,17 @@ function choiceOf(
       ? undefined
       : oneOf(options, '--pay', ['subscription', 'api'], 'subscription');
   const payment = pay ?? (isOn && config.router.route === 'api-first' ? 'api' : 'subscription');
-  if (payment === 'api' && file.router?.maxBudgetUsd === 0)
+  const checker = imageOf(image, config, payment);
+  if (
+    payment === 'api' &&
+    file.router?.maxBudgetUsd === 0 &&
+    (setup !== 'verify' || checker !== undefined)
+  )
     throw new CliRefusal(
       'budget_exceeded',
       'The budget of a job is 0 USD. Set router.maxBudgetUsd to what one job over an API key may cost, for example 10. Nothing was written.',
     );
+  if (setup === 'verify') return { setup, writers: [], pay, image: checker };
   const given = options.value('--qa');
   const plan = given === undefined ? undefined : unitOf('--qa', given, config, payment);
   if (plan && plan.provider !== 'anthropic')
@@ -221,6 +247,7 @@ function choiceOf(
     qa: plan,
     scope: scopeOf(options, root),
     pay,
+    image: checker,
   };
 }
 
@@ -368,6 +395,8 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
     has(before, part) === has(after, part)
       ? []
       : [has(after, part) ? { check: false, text: on } : { check: true, text: off }];
+  const checksPictures = ({ matrix }: State) =>
+    matrix.agents.some(({ agent }) => agent === IMAGE_ROLE);
   const shareOf = ({ matrix }: State, provider: string) =>
     matrix.shares.find((share) => share.provider === provider);
   const providers = new Set(
@@ -393,9 +422,23 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       now.sides.some((side) => !old?.sides.includes(side));
     const without = now.withheld.length > 0 ? `, without ${now.withheld.join(', ')}` : '';
     const what = `${now.operations.join(', ')}, ${now.sides.join(' and ')}${without}`;
-    return more
-      ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
-      : [];
+    const pictures =
+      now.attachments === (old?.attachments ?? false)
+        ? []
+        : [
+            now.attachments
+              ? {
+                  check: true,
+                  text: `The pictures you check go to ${labelOf(provider)}. Temrax cannot hide anything in a picture. The release counts for every attachment to ${labelOf(provider)}, not for this agent alone.`,
+                }
+              : { check: false, text: `${labelOf(provider)} no longer receives pictures.` },
+          ];
+    return [
+      ...(more
+        ? [{ check: true, text: `${labelOf(provider)} may receive project data: ${what}.` }]
+        : []),
+      ...pictures,
+    ];
   });
   const [oldLimit, limit] = [before, after].map(({ matrix }) => matrix.limits.timeoutMs / 60_000);
   const [oldRounds, rounds] = [before, after].map(({ config }) => reviewSettings(config).rounds);
@@ -416,6 +459,16 @@ function noticesOf(before: State, after: State, unknown: readonly string[]): Not
       'The QA plan turns off.',
       `The QA plan turns on. Run temrax qa on ${Array.isArray(qa) ? `pull requests that change ${qa.join(', ')}` : 'each pull request'} before the work starts.`,
     ),
+    ...(checksPictures(before) === checksPictures(after)
+      ? []
+      : [
+          checksPictures(after)
+            ? {
+                check: false,
+                text: 'The image checker turns on. It looks at pictures only when you run temrax image check.',
+              }
+            : { check: false, text: 'The image checker turns off.' },
+        ]),
     ...scopeNotices(before, after, unknown),
     ...shares,
     ...(oldRounds === rounds || !has(after, 'review')

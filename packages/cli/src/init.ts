@@ -44,6 +44,7 @@ import { isInstalledStack, languageRunners } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
+import { sha256 } from './qa-order.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
 import { pythonInProjectVenvNote } from './python-init-note.ts';
 import { nonExecutableWrapperNotes } from './wrapper-mode-note.ts';
@@ -140,6 +141,16 @@ const earlier = previousProcedures.map(wordsOf);
 const known = [wordsOf(procedure), ...earlier];
 const editedAdvice = () =>
   `the Temrax section (${start} ... ${end}) was edited. Restore it from Git, or delete it from the start mark to the end mark, and run ${temraxCommand('init')} again`;
+const previousShip = new Map([
+  [
+    '.claude/skills/temrax-ship/SKILL.md',
+    'a06783f6e46fc34065a8130ca7d0ec4145c5ca7a896215fa6a085dc4b158b782',
+  ],
+  [
+    '.agents/skills/temrax-ship/SKILL.md',
+    '8fb2b7e13c82619874a7833d2b5c637dacfaf45cea48fbb5983202b6e12a0c56',
+  ],
+]);
 const json = (value: unknown, indent = '  ') => JSON.stringify(value, null, indent) + '\n';
 const nodeDefaultSettings = json(configuration);
 const pythonDefaultSettings = json({
@@ -301,6 +312,7 @@ function prepare(
     const nextLines = lines(content);
     const same =
       prevLines === nextLines ||
+      previousShip.get(name) === sha256(prevLines) ||
       (name.endsWith('.md') && stripLeadingLicenceHeader(prevLines) === nextLines) ||
       (name.endsWith('/agents/openai.yaml') &&
         normalizeYamlText(prevLines) === normalizeYamlText(nextLines));
@@ -1567,6 +1579,11 @@ export async function init(
   const clean = dirty !== null && dirty.files.size === 0 && dirty.dirs.size === 0;
   const hasOtherUncommitted = dirty !== null && !clean && changes.length > 0;
   const personalNote = clean ? personalIgnoreNote(host, root) : null;
+  const older = wanted
+    .filter(
+      (f) => f.previous !== undefined && previousShip.get(f.name) === sha256(lines(f.previous)),
+    )
+    .map((f) => f.name);
   for (const change of changes) {
     try {
       writeChange(change);
@@ -1651,6 +1668,7 @@ export async function init(
           }),
       ...(restrictions ? {} : { addByHand: { file: CLAUDE_SETTINGS, permissions: { deny } } }),
       ...(otherChangesNote ? { note: otherChangesNote } : {}),
+      ...(older.length ? { outdated: older } : {}),
     }),
   );
   if (full) return EXIT.passed;
@@ -1680,6 +1698,9 @@ export async function init(
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),
+    ...(older.length
+      ? ['An earlier SHIP instruction was preserved. Review it before replacing it.']
+      : []),
     ...presetNotes,
     ...(stack === COMMAND_STACK
       ? notCovered.map(

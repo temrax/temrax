@@ -83,6 +83,9 @@ import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
+import { collectImages } from './commands/image-reports.ts';
+import { imageStore } from './commands/image-state.ts';
+import { jobSecurity } from './job-run.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { placesOf } from './places.ts';
@@ -1290,6 +1293,11 @@ async function operateIn(
 
   /** Counting, approving or running, after planning and, for an aggregate run, its start. */
   async function afterStart(): Promise<ExitCode> {
+    const configured = commandsOf(planned.configuration.settings.stack);
+    const images =
+      configured.length && operation === 'run'
+        ? imageStore(placesOf(host.home).state, candidate.repository, planned.head)
+        : null;
     let layout: Awaited<ReturnType<typeof layoutOf>> | undefined;
     if (onOriginal && journal && request.fullSelection) {
       layout = await layoutOf(planned);
@@ -1307,7 +1315,7 @@ async function operateIn(
           boundLaunchers(candidate.repository, planned.basePlan, profile.tools),
         ),
       );
-      if (digest) {
+      if (digest && (!images || images.current(digest)?.base === planned.base)) {
         if (pythonEnvironment) host.write(JSON.stringify({ pythonEnvironment }));
         onOriginal(digest);
         return EXIT.passed;
@@ -1465,6 +1473,28 @@ async function operateIn(
         ...(check ? { knownFailing: check } : {}),
       },
     });
+    const cause = await causeView(verification, planned, places, bound.report, commands);
+    let imageChecks = 0;
+    if (images) {
+      images.invalidate();
+      try {
+        const batch = collectImages(
+          planned.reportRoot!,
+          verification.green ? configured : (cause.commands ?? []),
+          jobSecurity(planned.configuration.config, 'openai'),
+        );
+        if (verification.green) {
+          images.save(planned.base, verification.green, batch);
+          await images.prune(async (commit) =>
+            Boolean(await resolveCommit(candidate, `${commit}^{commit}`).catch(() => null)),
+          );
+        }
+        imageChecks = batch.requests.length;
+      } catch (error) {
+        // A red test remains the primary failure even when it left incomplete reports.
+        if (verification.green || !(error instanceof CliRefusal)) throw error;
+      }
+    }
     onVerification?.(verification);
     const retried = await retriedSteps(
       verification,
@@ -1497,7 +1527,8 @@ async function operateIn(
         outcome: verification.result.verdict,
         plan: view,
         ...runView(verification, planned),
-        ...(await causeView(verification, planned, places, bound.report, commands)),
+        imageChecks,
+        ...cause,
         ...(retried.length === 0 ? {} : { retried }),
         ...(refresh ? { refresh } : {}),
         ...(pythonEnvironment ? { pythonEnvironment } : {}),

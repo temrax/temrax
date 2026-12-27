@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { qa } from './qa.ts';
+import { image } from './commands/image.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
@@ -23,6 +24,7 @@ const COMMANDS = {
   deliver,
   qa,
   agents,
+  image,
   route,
   doctor,
   observe,
@@ -42,7 +44,9 @@ const HELP = {
     'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   agents:
-    'temrax agents [--all | --json] [--repository <dir>] [--git <file>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--scope repository|<paths>]\n    [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nTurn review on or off in temrax.config.json of the working folder and show what changes.\nThe commands it prints commit that file and what temrax init wrote. Another change in such a file is named and left to you.\n--qa names the one model that writes the QA plans. No other one runs, and only its vendor gets the release.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
+    'temrax agents [--all | --json] [--repository <dir>] [--git <file>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.\nThe commands it prints commit that file and what temrax init wrote. Another change in such a file is named and left to you.\n--qa names the one model that writes the QA plans. No other one runs, and only its vendor gets the release.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
+  image:
+    'temrax image check --image <file> [--image <file> ...] --expect <text|@file> [--before <file>] [--repository <dir>] [--base <commit>] [--route api-first|subscription-only] [--codex <file>] [--codex-home <dir>]\nCheck visual claims without a pull request.',
   route:
     'temrax route --repository <dir> --base <commit> --candidate <commit> --role <role> --prompt-file <file> --result <new file> [options]\nRun one router job. For --operation work use --worktree <dir> and --delivery <id> in place of --candidate.',
   doctor:
@@ -95,6 +99,7 @@ export const USAGE = [
   'Commands:',
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
+  '  image    check visual expectations on screenshots',
   '  deliver  verify and gate the ready GitHub pull request of this checkout',
   '  agents   show who reviews whom, with which model at which effort',
   '  route    run one router job standalone and write its result.json',

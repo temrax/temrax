@@ -26,6 +26,7 @@ Read these limits alongside the [guarantees](guarantees.md). The
   requires that check, so it does not support project test commands yet.
 - **Output of a red test command.** The answer names the failed cases and the file with what the
   command printed. It does not show the text itself, and Temrax never deletes that file.
+- Team gates and merge queues do not yet verify that [requested image checks](../image-checks.md) ran and passed.
 - **Jest, Yarn and Bun.** `temrax init` automatically configures Jest scripts with Yarn Classic or
   Yarn Berry using `nodeLinker: node-modules`, and `bun test` scripts with Bun. Yarn Plug'n'Play
   and `nodeLinker: pnpm` are unsupported. See the [JavaScript preset](../technologies/javascript.md)

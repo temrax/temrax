@@ -3,7 +3,7 @@
 import { reviewDefaults } from '@temrax/core/config';
 import type { ConfigLayer, FamilyPolicyEntry, WrittenBy } from '@temrax/core/config';
 import { authorId, isNumberedAuthor, providerOf, PROVIDERS } from './computer.ts';
-import { LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
+import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 
 export type ConfigFile = Omit<Extract<ConfigLayer, { schemaVersion: 10 }>, 'schemaVersion'> & {
@@ -30,6 +30,8 @@ export interface Choice {
   readonly qa?: Unit | undefined;
   readonly scope?: Paths | undefined;
   readonly pay?: 'subscription' | 'api' | undefined;
+  /** The model of `temrax image check`; `null` takes the role out. */
+  readonly image?: Unit | null | undefined;
 }
 
 export const OWN_FILE = 'temrax.config.json';
@@ -43,6 +45,7 @@ export const REVIEW_ROUNDS = 4;
 const SOL = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' };
 const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-5', effort: 'high' };
 const FABLE = { ...OPUS, model: 'claude-fable-5-2' };
+export const IMAGE_CHECKER: Unit = { ...SOL, model: 'gpt-6.1-terra', effort: 'max' };
 /** The profile that makes a writing family known. Temrax never calls it. */
 const AUTHORS: Readonly<Record<string, Unit>> = {
   claude: OPUS,
@@ -536,6 +539,64 @@ function startOf(
   };
 }
 
+/** The image checker beside any setup. Pictures count as attachments, which a release names apart. */
+function withImage(file: ConfigFile, { image, pay }: Choice, hadJobs: boolean): ConfigFile {
+  if (image === undefined) return file;
+  const writers = (file.models ?? [])
+    .filter(({ id }) => AUTHOR_IDS.has(id))
+    .map(({ family }) => family);
+  const next = withProfiles(
+    file,
+    new Map([[IMAGE_ROLE, image && { units: [image], job: 'image' }]]),
+    writers,
+  );
+  const familyPolicy = withRole<FamilyPolicyEntry>(
+    file.review?.familyPolicy,
+    IMAGE_ROLE,
+    image && { role: IMAGE_ROLE, policy: 'any' },
+  );
+  const old = new Set(profilesOf(file, IMAGE_ROLE).map(({ provider }) => provider));
+  const plans = (file.qa?.required ?? []).map(({ role }) => role);
+  const reads = new Set(
+    (next.router?.assignments ?? [])
+      .filter(({ role }) => !plans.includes(role) && !file.work?.roles?.includes(role))
+      .flatMap(({ role }) => allProfilesOf(next, role))
+      .map(({ provider }) => provider),
+  );
+  // What the role leaves behind: no pictures for its provider, and no review nobody asks for.
+  const releases = (file.security?.providerData ?? []).flatMap((release): Release[] => {
+    if (image !== null || !old.has(release.provider)) return [release];
+    const operations = reads.has(release.provider)
+      ? release.operations
+      : release.operations.filter((name) => name !== 'review');
+    return operations.length === 0 ? [] : [{ ...release, operations, attachments: false }];
+  });
+  const withheld = [
+    ...new Set((file.security?.providerData ?? []).flatMap(({ exclude = [] }) => exclude)),
+  ];
+  if (image !== null) {
+    const at = releases.findIndex(({ provider }) => provider === image.provider);
+    const present = releases[at];
+    const operations = present?.operations ?? [];
+    const release: Release = {
+      // The check reads its rules from the main branch and no change.
+      ...(present ?? {
+        provider: image.provider,
+        sides: ['base'],
+        ...(withheld.length > 0 ? { exclude: withheld } : {}),
+      }),
+      operations: operations.includes('review') ? operations : [...operations, 'review'],
+      attachments: true,
+    };
+    releases.splice(at < 0 ? releases.length : at, at < 0 ? 0 : 1, release);
+  }
+  return {
+    ...next,
+    ...(image === null ? {} : startOf(next, profilesOf(next, IMAGE_ROLE), pay, hadJobs)),
+    security: { ...file.security, providerData: releases.length > 0 ? releases : undefined },
+    review: { ...file.review, familyPolicy },
+  };
+}
 function withReview(file: ConfigFile, choice: Choice): ConfigFile {
   const roles = { review: reviewRoleOf(file), qa: qaRoleOf(file) };
   const plans = choice.setup === 'review-and-qa';
@@ -737,5 +798,8 @@ export function withReviewers(file: ConfigFile, rows: readonly Reviewers[]): Con
 }
 
 /** The file with the chosen setup. The same input gives the same answer. */
-export const applyTemplate = (file: ConfigFile, choice: Choice): ConfigFile =>
-  tidy(file, choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice));
+export function applyTemplate(file: ConfigFile, choice: Choice): ConfigFile {
+  const next = choice.setup === 'verify' ? withoutReview(file) : withReview(file, choice);
+  const hadJobs = (file.router?.assignments?.length ?? 0) > 0;
+  return tidy(file, withImage(next, choice, hadJobs));
+}

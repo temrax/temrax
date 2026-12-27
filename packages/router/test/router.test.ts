@@ -441,6 +441,7 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:timers',
     'node:timers/promises',
     'node:util',
+    'node:zlib', // pictures.ts checks each PNG chunk with crc32.
     '@temrax/core',
     '@temrax/pricing',
     '@temrax/schema',

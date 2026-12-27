@@ -195,6 +195,9 @@ First run \`temrax observe session --role implementer\`. It notes whose work thi
 a name. Without a local copy use \`npx temrax\`. If it answers \`not_marked\`, follow its hint once.
 Then go on, whatever it answers.
 
+Use \`temrax image check --image <file> --expect <claim>\` for a visible risk that assertions cannot cover.
+For a QA image demand, have the test record the exact claim and run \`temrax image check --from-tests\` after verification.
+
 If the order is a package from \`docs/plan/\`, read its entry, its milestone, "For every milestone",
 the decisions and the source sections it names. In the same pull request, tick \`delivered\` on that
 package's own line; change other lines of the plan only for a split. A package is delivered when
@@ -231,7 +234,12 @@ const previousDefine = define
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
-const previousShipOnMain = ship.replace(
+const previousShipBeforeImage = ship.replace(
+  '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
+  '',
+);
+
+const previousShipOnMain = previousShipBeforeImage.replace(
   'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
   'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
 );
@@ -259,7 +267,7 @@ const commands = [
     'temrax-ship',
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
-    [previousShipOnMain, previousShip],
+    [previousShipBeforeImage, previousShipOnMain, previousShip],
   ],
 ] as const;
 

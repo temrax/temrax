@@ -12,6 +12,7 @@ const ROLES = {
   helper: 'Helper',
   qa: 'QA engineer',
   review: 'Reviewer',
+  'image-checker': 'Image checker',
   architect: 'Architect',
   other: 'No role recorded',
 };
