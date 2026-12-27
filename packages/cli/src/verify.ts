@@ -1213,7 +1213,7 @@ async function profileOf(
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
-  checkout: Pick<VerifyRequest, 'repository' | 'git'>,
+  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places'>,
   base: string,
   contract: ContractHead,
   python?: string,
@@ -1240,6 +1240,7 @@ export async function verifyMerge(
     { ...host, write: (line) => onLine?.(line) },
     {
       ...request,
+      ...(checkout.places && { places: checkout.places }),
       contract,
       fullSelection: true,
       ...(teamCommit ? { teamCommit } : {}),
