@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import type { TestContext } from 'node:test';
 import { gitGovernanceStore } from '@temrax/verify';
+import teamProject from '../../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { run } from '../../src/cli.ts';
 import {
   defaultBranchAnswer,
@@ -83,6 +84,7 @@ export async function setup(
   reviewPaths: readonly string[] = inventory ? ['src/'] : [],
   productOnly = false,
   githubHost?: string,
+  team = false,
 ) {
   const template = reviewOnly('required');
   if (reviewer) {
@@ -92,6 +94,7 @@ export async function setup(
     ...template,
     schemaVersion: githubHost ? 10 : budget ? 9 : 8,
     ...(githubHost ? { githubHost } : {}),
+    ...(team ? { operation: teamProject.operation, delivery: teamProject.delivery } : {}),
     security: {
       ...(omissions ? { exclude: ['hidden.ts', 'private'] } : {}),
       ...(secretPatterns ? { secretPatterns } : {}),
@@ -116,7 +119,11 @@ export async function setup(
       rounds,
       required: reviewPaths.length ? [{ role: 'code-review', paths: reviewPaths }] : [],
     },
-    mergeGovernance: { ...template.mergeGovernance, gate: { effectLevel: 'required' } },
+    mergeGovernance: {
+      ...template.mergeGovernance,
+      ...(team ? teamProject.mergeGovernance : {}),
+      gate: { effectLevel: 'required' },
+    },
     evidence: { verify: { effectLevel: 'required' } },
     ...(paths ? { qa: { required: [{ role: 'qa', paths }] } } : {}),
   };
@@ -195,6 +202,11 @@ export async function setup(
           return { exit: 0, stdout: Buffer.from(JSON.stringify([row])) };
         if (args[3] === 'repos/' + NAME + '/pulls/7')
           return { exit: 0, stdout: Buffer.from(JSON.stringify(order)) };
+        if (team && args.some((arg) => arg.includes('viewer { login }')))
+          return {
+            exit: 0,
+            stdout: Buffer.from(JSON.stringify({ data: { viewer: { login: 'toy-owner' } } })),
+          };
         return service.runner.run(args, input, limit);
       },
     }),

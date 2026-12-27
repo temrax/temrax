@@ -171,3 +171,50 @@ test('the exact base, account and named case must agree before any omission', as
   assert.deepEqual(result.cases, { total: 3, passed: 2, failed: 1, skipped: 0 });
   assert.deepEqual(red.observations, [{ ...first, observation: 'expected' }]);
 });
+
+test('matchesCases refuses when one of two listed files is missing without per-case ids', () => {
+  const stepId = 'a'.repeat(64);
+  const twoFiles = {
+    id: stepId,
+    label: 'two',
+    class: 'test' as const,
+    testKind: 'node',
+    runner: 'node',
+    members: ['test/a.test.ts', 'test/b.test.ts'],
+    command: { tool: 'node', args: ['--test'], cwd: '.' },
+    inputs: 'repository' as const,
+    outputs: [],
+    resources: [],
+    needs: { window: false, capture: false },
+    fixed: false,
+    risks: [],
+    criteria: [],
+  };
+  const listed = [
+    { path: 'test/a.test.ts', testKind: 'node', cases: 1, failed: 0, detail: null },
+    { path: 'test/b.test.ts', testKind: 'node', cases: 1, failed: 0, detail: null },
+  ];
+  const selection = compareCases(
+    [twoFiles],
+    {
+      outcome: 'answered',
+      output: { steps: [{ step: stepId, outcome: 'listed', files: listed }] },
+    },
+    [],
+  );
+  assert.ok(selection);
+  const missingOne = {
+    cases: { total: 1, passed: 1, failed: 0, skipped: 0 },
+    files: [listed[0]!],
+    fingerprint: null,
+    images: [],
+  };
+  const complete = {
+    cases: { total: 2, passed: 2, failed: 0, skipped: 0 },
+    files: listed,
+    fingerprint: null,
+    images: [],
+  };
+  assert.equal(matchesCases(selection, stepId, missingOne), false);
+  assert.equal(matchesCases(selection, stepId, complete), true);
+});

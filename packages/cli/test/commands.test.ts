@@ -408,3 +408,59 @@ test('an unknown option is named with the options of its command', async (t) => 
     /^unknown option --client\. /u,
   );
 });
+
+test('verify approve and confirm refuse duplicate --exclude group names', async (t) => {
+  const world = makeWorld(t);
+  const base = 'b'.repeat(40);
+  for (const op of ['approve', 'confirm']) {
+    const exit = await run(
+      [
+        'verify',
+        op,
+        '--repository',
+        world.repository,
+        '--base',
+        base,
+        '--git',
+        gitPath(),
+        '--approver-profile',
+        'alice',
+        '--evidence',
+        'src/a.ts:1',
+        '--exclude',
+        'grp',
+        '--exclude',
+        'grp',
+      ],
+      world.host,
+    );
+    assert.equal(exit, EXIT.refused, op);
+    const out = lastLine(world.lines);
+    assert.equal(out.refusal, 'invalid_option', op);
+    assert.equal(out.message, 'option --exclude takes distinct group names', op);
+  }
+  // Distinct --exclude names pass option validation and move on to VCS checks.
+  const distinct = await run(
+    [
+      'verify',
+      'approve',
+      '--repository',
+      world.repository,
+      '--base',
+      base,
+      '--git',
+      gitPath(),
+      '--approver-profile',
+      'alice',
+      '--evidence',
+      'src/a.ts:1',
+      '--exclude',
+      'grp-a',
+      '--exclude',
+      'grp-b',
+    ],
+    world.host,
+  );
+  assert.equal(distinct, EXIT.refused);
+  assert.notEqual(lastLine(world.lines).message, 'option --exclude takes distinct group names');
+});

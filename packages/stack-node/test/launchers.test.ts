@@ -398,3 +398,12 @@ test('a bin string binds where it names the command after the package, as Pretti
   });
   assert.equal(bindLaunchers(installed, [tool])[0]!.outcome, 'bound');
 });
+
+test('readLockfile rejects a YAML list item inside importers and ignores one in an ignored section', () => {
+  assert.deepEqual(read("lockfileVersion: '9.0'\nimporters:\n  - a\n"), {
+    outcome: 'unknown',
+    gap: 'syntax',
+    line: 3,
+  });
+  assert.equal(gap("lockfileVersion: '9.0'\noverrides:\n  - a\nimporters: {}\n"), 'read');
+});
