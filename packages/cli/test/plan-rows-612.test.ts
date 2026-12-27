@@ -323,7 +323,7 @@ function approval(first: ReviewView, file: string, target?: string) {
         record,
         { base: view.base, head: view.candidate },
         {
-          content: { config, contract },
+          content: { config, contract, configAt: async () => config },
           viewOf: async () => ({ review: view, paths: [], sha256: view.sha256 }),
           changes: async () => assert.fail(),
         },

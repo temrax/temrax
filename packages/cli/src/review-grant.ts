@@ -1,5 +1,7 @@
 import {
   fromVersion5,
+  fromVersion8,
+  reviewSettings,
   mergeGovernanceSettings,
   operationSettings,
   type EffectiveConfig,
@@ -155,7 +157,11 @@ export async function budgetedPlan(
     budget,
     input.rounds,
     operationSettings(config).mode === 'team',
-    dependencies,
+    {
+      dependencies,
+      review: reviewSettings(config).required,
+      qa: fromVersion8(config) ? (config.qa?.required ?? []) : [],
+    },
   );
   const offered = await availableGrant(repo, config, permission);
   if (!offered) return { plan: ordinary };
