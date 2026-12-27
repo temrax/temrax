@@ -5,7 +5,7 @@
 // and the merge step's enqueue is answered by a recorded answer. Repositories, records and accounts
 // are invented.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { decisionRecord, renderGateReport } from '@temrax/gate';
@@ -16,13 +16,13 @@ import { localReportStore } from '@temrax/vcs-local';
 import { runMergeStep } from '../src/gate-merge.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import type { Host, Terminal } from '../src/host.ts';
+import type { Terminal } from '../src/host.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
+import { checkoutsLeft, DECISIONS, githubArgs, hostWith, onGitHub } from './support/gate-github.ts';
 import { APPROVER, gateWorld, git, NAME, PULL, type GateWorld } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 import {
   enqueueAnswer,
-  branchRules,
   landingAnswer,
   MISSING,
   ok,
@@ -30,42 +30,6 @@ import {
   pullAnswer,
   type Answer,
 } from '../../vcs-github/test/support/world.ts';
-
-const DECISIONS = 'refs/temrax/decisions';
-
-/** The world with `main` moved by another delivery's change, and GitHub answering for PR 7. */
-async function onGitHub(
-  t: Parameters<typeof gateWorld>[0],
-  options: Parameters<typeof gateWorld>[1] & { readonly mainFiles?: Record<string, string> } = {},
-) {
-  const world = await gateWorld(t, options);
-  const moved = world.commitOn(
-    world.base,
-    options.mainFiles ?? { 'docs/other.md': 'another delivery\n' },
-    'Another delivery',
-  );
-  git(world.bare, ['update-ref', 'refs/heads/main', moved]);
-  const github = platform({
-    read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
-  });
-  return { world, moved, github, host: hostWith(world, () => github.runner) };
-}
-
-function hostWith(world: GateWorld, runner: Host['github']): Host {
-  return { ...world.host, github: runner };
-}
-
-/** The gate's arguments on GitHub: no checkout, the adapter and a `gh` path the seam replaces. */
-function githubArgs(world: GateWorld, extra: readonly string[] = []): string[] {
-  const args = world.gateArgs();
-  args.splice(args.indexOf('--checkout'), 2);
-  return [...args, '--vcs', 'github', '--gh', join(world.world.root, 'gh-stand-in'), ...extra];
-}
-
-function checkoutsLeft(world: GateWorld): string[] {
-  const folder = join(placesOf(world.world.host.home).state, 'gate', 'checkouts');
-  return existsSync(folder) ? readdirSync(folder) : [];
-}
 
 test('with CI set to none an observing GitHub gate judges the merge commit and reports locally', async (t) => {
   const { world, moved, github, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
@@ -132,196 +96,6 @@ test('the gate judges the merge that holds what main has changed, whatever a gra
   assert.deepEqual([line.base, line.head, line.tree], [moved, world.head, merged]);
   assert.equal(git(world.bare, ['show', `${line.tree}:docs/other.md`]), 'another delivery');
 });
-
-test('a draft cannot start verification, and observing verification cannot authorize a merge', async (t) => {
-  const world = await gateWorld(t, {
-    config: {
-      required: [],
-      gateEffect: 'required',
-      extra: { evidence: { verify: { effectLevel: 'observing' } } },
-    },
-    files: VERIFIED_PROJECT,
-  });
-  const args = githubArgs(world);
-  args.splice(args.indexOf('--green'), 2);
-  args.splice(args.indexOf('--contract'), 2);
-  for (const isDraft of [true, false]) {
-    const github = platform({
-      read: () =>
-        ok(
-          pullAnswer({ isDraft, headRefOid: world.head, baseRef: { target: { oid: world.base } } }),
-        ),
-    });
-    const host = hostWith(world, () => github.runner);
-    const safe = isDraft
-      ? { ...host, execution: () => assert.fail('a draft cannot start tests') }
-      : host;
-    assert.equal(await world.run(args, safe), EXIT.domainBlocked, JSON.stringify(world.last()));
-    const answer = world.last();
-    if (isDraft) assert.equal(answer.merge.refused, 'not_ready');
-    else assert.equal(answer.verification, 'verify_observing');
-    assert.equal(github.enqueues().length, 0);
-    assert.deepEqual(checkoutsLeft(world), []);
-  }
-});
-
-for (const pass of [false, true]) {
-  test(`without --green the single-user gate tests the merged files and ${pass ? 'enqueues the head' : 'stops on red'}`, async (t) => {
-    const { world, moved } = await onGitHub(t, {
-      config: {
-        required: [],
-        gateEffect: 'required',
-        extra: { evidence: { verify: { effectLevel: 'required' } } },
-      },
-      mainFiles: { 'docs/other.md': pass ? 'ready' : 'broken' },
-      files: {
-        ...VERIFIED_PROJECT,
-        'test/a.test.mjs': [
-          "import test from 'node:test';",
-          "import assert from 'node:assert/strict';",
-          "import { readFileSync } from 'node:fs';",
-          "test('merged content', () => assert.equal(readFileSync('docs/other.md', 'utf8'), 'ready'));",
-        ].join('\n'),
-      },
-    });
-    const github = platform({
-      read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
-      enqueue: () => ok(enqueueAnswer()),
-    });
-    const args = githubArgs(world);
-    args.splice(args.indexOf('--contract'), 2);
-    args.splice(args.indexOf('--green'), 2);
-    const exit = await world.run(
-      args,
-      hostWith(world, () => github.runner),
-    );
-    const result = world.last();
-    assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(result));
-    assert.equal(result.command, 'gate');
-    assert.equal(result.outcome, pass ? 'enqueued' : 'blocked');
-    if (pass) {
-      assert.match(result.green, /^[a-f0-9]{64}$/u);
-      assert.equal(result.tree, git(world.bare, ['merge-tree', '--write-tree', moved, world.head]));
-    } else {
-      assert.equal(result.reason, 'verification_failed');
-      assert.equal(result.verification, 'red_evidence');
-      assert.equal(result.green, null);
-    }
-    assert.deepEqual(
-      github.enqueues().map((call) => call.variables.head),
-      pass ? [world.head] : [],
-    );
-    assert.deepEqual(checkoutsLeft(world), []);
-  });
-}
-
-test('while the gate runs, a note beside its checkout names a living process', async (t) => {
-  // The project's own test looks from inside the checkout: it is green only with the note there.
-  const { world, moved } = await onGitHub(t, {
-    config: {
-      required: [],
-      gateEffect: 'required',
-      extra: { evidence: { verify: { effectLevel: 'required' } } },
-    },
-    files: {
-      ...VERIFIED_PROJECT,
-      'test/a.test.mjs': [
-        "import test from 'node:test';",
-        "import assert from 'node:assert/strict';",
-        "import { readFileSync } from 'node:fs';",
-        "import { basename } from 'node:path';",
-        "test('the note of the checkout', () => {",
-        '  assert.match(basename(process.cwd()), /^merge-[A-Za-z0-9]{6}$/u);',
-        "  const note = JSON.parse(readFileSync(process.cwd() + '.maker', 'utf8'));",
-        '  assert.doesNotThrow(() => process.kill(note.pid, 0));',
-        "  assert.equal(typeof note.created, 'string');",
-        '});',
-      ].join('\n'),
-    },
-  });
-  const github = platform({
-    read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
-    enqueue: () => ok(enqueueAnswer()),
-  });
-  const args = githubArgs(world);
-  args.splice(args.indexOf('--contract'), 2);
-  args.splice(args.indexOf('--green'), 2);
-  const exit = await world.run(
-    args,
-    hostWith(world, () => github.runner),
-  );
-  assert.equal(exit, EXIT.passed, JSON.stringify(world.last()));
-  assert.equal(world.last().outcome, 'enqueued');
-  assert.deepEqual(checkoutsLeft(world), []);
-});
-
-for (const state of ['red', 'merged', 'unconfirmed', 'protected'] as const) {
-  test(`without a queue the single-user gate distinguishes ${state}`, async (t) => {
-    const pass = state !== 'red';
-    const world = await gateWorld(t, {
-      config: {
-        required: [],
-        gateEffect: 'required',
-        extra: { evidence: { verify: { effectLevel: 'required' } } },
-      },
-      files: {
-        ...VERIFIED_PROJECT,
-        'test/a.test.mjs':
-          "import test from 'node:test';\n" +
-          (pass ? "test('works', () => {});" : "test('fails', () => { throw Error('red'); });"),
-      },
-    });
-    const { base, head } = world;
-    const github = platform({
-      read: () =>
-        ok(
-          pullAnswer(
-            { headRefOid: head, baseRef: { target: { oid: base } } },
-            { mergeQueue: null },
-          ),
-        ),
-      landing: (n) => {
-        const answer = landingAnswer(base, head, n === 2, 'main', NAME);
-        if (state === 'protected')
-          Object.assign(answer.data.repository.defaultBranchRef, branchRules(['UPDATE']));
-        // GitHub can show the new tip before marking the PR merged.
-        if (n === 2 && state === 'unconfirmed') {
-          answer.data.repository.pullRequest.state = 'OPEN';
-          answer.data.repository.pullRequest.mergeCommit = null;
-        }
-        return ok(JSON.stringify(answer));
-      },
-      advance: () => ok(JSON.stringify({ data: { updateRefs: { clientMutationId: null } } })),
-    });
-    const args = githubArgs(world);
-    args.splice(args.indexOf('--green'), 2);
-    args.splice(args.indexOf('--contract'), 2);
-    const exit = await world.run(
-      args,
-      hostWith(world, () => github.runner),
-    );
-    const line = world.last();
-    if (state === 'unconfirmed') {
-      assert.equal(exit, EXIT.jobBlocked, JSON.stringify(line));
-      assert.equal(line.outcome, 'merge_refused');
-      assert.deepEqual(line.merge, { refused: 'update_unconfirmed' });
-    } else {
-      assert.equal(exit, pass ? EXIT.passed : EXIT.domainBlocked, JSON.stringify(line));
-      assert.equal(line.outcome, state === 'protected' ? 'verified' : pass ? 'merged' : 'blocked');
-    }
-    assert.equal(typeof line.next?.merge, state === 'protected' ? 'string' : 'undefined');
-    if (pass) {
-      assert.equal(line.tree, git(world.bare, ['rev-parse', head + '^{tree}']));
-      assert.match(line.green, /^[a-f0-9]{64}$/u);
-    } else assert.equal(line.verification, 'red_evidence');
-    assert.deepEqual(
-      github.advances().map(({ variables: { base, head } }) => [base, head]),
-      pass && state !== 'protected' ? [[base, head]] : [],
-    );
-    assert.deepEqual(github.enqueues(), []);
-    assert.deepEqual(checkoutsLeft(world), []);
-  });
-}
 
 test('a single user without a queue must include the current base before verification', async (t) => {
   const { world, moved } = await onGitHub(t);
