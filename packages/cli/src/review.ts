@@ -458,11 +458,14 @@ async function pullRecords(target: PullTarget) {
   return { all: records, records: records.filter(selected), history: history.filter(selected) };
 }
 
-async function pastRounds(
-  target: PullTarget,
+type ConfigAt = (base: string) => Promise<EffectiveConfig>;
+
+export async function pastRounds(
+  target: Pick<PullTarget, 'name' | 'number' | 'role' | 'operation' | 'contract'>,
   history: readonly StoredGovernanceRecord<Kind>[],
   config: EffectiveConfig,
   viewOf: ReturnType<typeof pairViews>,
+  configAt: ConfigAt,
 ) {
   const rows = [];
   const seen = new Map<string, { record: Recorded; content: ReviewContent } | null>();
@@ -488,16 +491,11 @@ async function pastRounds(
       content = reviewContent(previous.review, config, target.role, target.contract);
     }
     seen.set(key, { record, content });
-    // While the content is equal, only two causes open the next round: a changed reviewer profile,
-    // which is free, and a correction of another file, which costs a unit. The same profile in both
-    // rounds rules out the first cause.
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const reopened =
       record.schemaVersion === 4 &&
       !!last &&
-      isDeepStrictEqual(last.content, content) &&
-      (isDeepStrictEqual(last.record.profile.used, record.profile.used) ||
-        (await keepsProfile(target, base, last)));
+      (await reopenedByCorrection(configAt, viewOf, target.contract, last, record, content));
     rows.push({
       digest,
       repository: target.name,
@@ -513,16 +511,43 @@ async function pastRounds(
   return rows;
 }
 
-// Whether the base still configured the record's reviewer profile unchanged. An unreadable base
-// counts as yes, so that a doubt never lifts the round limit.
-async function keepsProfile(
-  target: PullTarget,
-  base: string,
+// A change to the judged files already costs a unit. Otherwise a correction costs one
+// only if the previous verdict still held when the next round opened.
+async function reopenedByCorrection(
+  configAt: ConfigAt,
+  viewOf: ReturnType<typeof pairViews>,
+  contract: PullTarget['contract'],
   { record, content }: { readonly record: Recorded; readonly content: ReviewContent },
+  next: Recorded,
+  current: ReviewContent,
 ): Promise<boolean> {
-  const config = await baseConfig(target, base, undefined).catch(() => null);
-  if (config === null) return true;
+  if (
+    !isDeepStrictEqual(content.judged, current.judged) ||
+    content.order !== current.order ||
+    content.rules !== current.rules
+  )
+    return false;
   const { used } = record.profile;
+  const { base } = next.binding;
+  const replay =
+    record.kind === 'verdict' && record.schemaVersion === 4 && record.binding.base !== base;
+  if (!replay) {
+    if (!isDeepStrictEqual(content.imports, current.imports)) return false;
+    if (isDeepStrictEqual(used, next.profile.used)) return true;
+  }
+  // Missing history must never lift the round limit.
+  const config = await configAt(base).catch(() => null);
+  if (!config) return true;
+  if (replay) {
+    const validity = await recordValidity(record, next.binding, {
+      content: { config, configAt, contract },
+      viewOf: (pair) => viewOf(pair, config),
+      changes: async () => {
+        throw new Error('a v4 verdict requires a content comparison');
+      },
+    });
+    return validity.status !== 'stale';
+  }
   const now = config.models.find((model) => model.id === used.id);
   return !!now && contentKey(content, now).profile === contentKey(content, used).profile;
 }
@@ -637,12 +662,14 @@ async function planReview(
   const settings = reviewSettings(config);
   const repository = git(target);
   const viewOf = pairViews(host, places, repository, { view: read.view, deadline });
+  const configAt = (base: string) => baseConfig(target, base, undefined);
   let validity =
     newest === null
       ? null
       : await recordValidity(newest.record, pull, {
           content: {
             config,
+            configAt,
             contract: target.contract,
             authored:
               pair.base === pull.base ? null : await changedPaths(repository, pair.base, pair.head),
@@ -727,7 +754,7 @@ async function planReview(
     judged,
     ...(corrected.length > 0 ? { corrected } : {}),
   };
-  const past = await pastRounds(target, history, config, viewOf);
+  const past = await pastRounds(target, history, config, viewOf, configAt);
   const next = await budgetedPlan(repository, config, input, work, past, { imports, rules });
   return { ...result, ...next };
 }
