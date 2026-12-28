@@ -355,7 +355,8 @@ export function parsePushOrigin(
   if (userInfo !== undefined && userInfo.includes(':'))
     return { kind: 'refused', reason: 'credentials_in_url' };
   if (!SCP_HOST.test(host)) return { kind: 'refused', reason: 'protocol_unsupported' };
-  const path = normalizePath(rawPath!);
+  const scpPath = rawPath!.startsWith('/') ? rawPath!.slice(1) : rawPath!;
+  const path = normalizePath(scpPath);
   if (!path) return { kind: 'refused', reason: 'protocol_unsupported' };
 
   return {
@@ -822,7 +823,7 @@ export async function pushConditionally(
       args: pushTransportArgs(
         room,
         origin.protocol,
-        ['ls-remote', '--', origin.url, `refs/heads/${update.target}`],
+        ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
         sshCommand,
       ),
       cwd: room,
@@ -830,7 +831,16 @@ export async function pushConditionally(
       timeoutMs: TRANSPORT_TIMEOUT_MS,
     });
     if (confirmResult.exit !== 0) return { outcome: 'unconfirmed' };
-    const tip = parseExactRefTip(confirmResult.stdout, update.target);
-    return tip === update.head ? { outcome: 'confirmed' } : { outcome: 'unconfirmed' };
+    // Read the default branch and the exact ref from the same advertisement.
+    const current = parseLsRemoteBranchState(confirmResult.stdout, update.target);
+    if (
+      !current ||
+      current === 'branch_unsupported' ||
+      current.target !== update.target ||
+      current.targetTip !== update.head ||
+      current.branchTip !== update.head
+    )
+      return { outcome: 'unconfirmed' };
+    return { outcome: 'confirmed' };
   });
 }

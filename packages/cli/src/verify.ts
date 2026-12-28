@@ -91,6 +91,7 @@ import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
+import { partReportArguments } from './queue-parts.ts';
 import { collectImages } from './commands/image-reports.ts';
 import { imageStore } from './commands/image-state.ts';
 import { jobSecurity } from './job-run.ts';
@@ -713,6 +714,13 @@ async function causeView(
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
   // tracked or staged changed, and keep stale_plan behavior unchanged.
   const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
+  if (reason === 'no_results' && run?.outcome === 'executed' && !verification.gitFailed) {
+    const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
+    if (blocked?.reason === 'other_worktree')
+      return { hint: cures.otherWorktree, ...red, ...answer };
+    if (blocked?.reason === 'worktrees_unreadable')
+      return { hint: cures.unknownWorktrees, ...red, ...answer };
+  }
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : // A command that leaves files behind makes its own plan stale.
@@ -737,6 +745,8 @@ async function causeView(
                 planned.reportRoot,
               )
             : null,
+          process.platform,
+          commands.firstFailed,
         );
   return {
     ...(cure === null
@@ -890,6 +900,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             await layoutOf(planned),
             journal,
             bound,
+            plan.parts.length > 1 ? partReportArguments : reportArguments,
           ),
         };
         if (plan.parts.length === 1) {
@@ -1770,6 +1781,7 @@ function verificationWork(
   layout: Awaited<ReturnType<typeof layoutOf>>,
   journal: string,
   bound: BoundLaunchers,
+  bindReports = reportArguments,
 ): Omit<VerificationInput, 'inventory'> {
   const candidate = planned.candidate;
   const stateRoot = placesOf(host.home).state;
@@ -1795,7 +1807,7 @@ function verificationWork(
       obligations: obligationsOf(planned),
       checkout: candidate,
       adapter: planned.adapter,
-      reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
+      reports: planned.reportRoot ? { root: planned.reportRoot, bind: bindReports } : undefined,
       slots: notedSlots(openSlots({ stateRoot, settings }), places, settings.slots.stateDir),
       tools: profile.tools,
       launchers: bound.launchers,

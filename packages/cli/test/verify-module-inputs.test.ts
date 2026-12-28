@@ -103,6 +103,41 @@ test('a step adding even an empty ignore file changes the verified tree', async 
   }
 });
 
+test('Gradle binary cleanup preserves a submodule and clears an ordinary folder', async (t) => {
+  for (const child of [false, true]) {
+    const w = verifyWorld(t);
+    const { folder } = prepare(w.repository, child);
+    const binary = join(folder, 'build/test-results/unit/binary');
+    mkdirSync(binary, { recursive: true });
+    const result = join(binary, 'results.bin');
+    writeFileSync(result, 'previous');
+    const report = join(w.root, 'gradle.json');
+    await runCommand(
+      {
+        name: 'checks',
+        cwd: '.',
+        file: null,
+        start: process.execPath,
+        args: ['--version'],
+        git: gitPath(),
+        format: 'junit-xml',
+        reports: [{ files: 'library/build/test-results/*/*.xml' }],
+      },
+      report,
+      w.repository,
+    );
+    const answer = JSON.parse(readFileSync(report, 'utf8'));
+    if (child) {
+      assert.match(answer.refusal, /submodule/u);
+      assert.equal(answer.process.command, null);
+      assert.equal(readFileSync(result, 'utf8'), 'previous');
+    } else {
+      assert.equal(answer.refusal, null);
+      assert.equal(existsSync(result), false);
+    }
+  }
+});
+
 test('managed report cleanup respects the module boundary from either working directory', async (t) => {
   for (const child of [false, true]) {
     const w = verifyWorld(t);
@@ -120,6 +155,7 @@ test('managed report cleanup respects the module boundary from either working di
           start: process.execPath,
           args: ['--version'],
           git: gitPath(),
+          format: 'junit-xml',
           reports: [{ files }],
         },
         report,

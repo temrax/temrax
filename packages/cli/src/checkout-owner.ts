@@ -35,6 +35,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { executionDefaults } from '@temrax/core/execution';
 import { fileSlotBackend, openSlots, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import {
+  helperRecordOf,
   hostSupervisor,
   identityProbe,
   jobProcesses,
@@ -424,6 +425,23 @@ export async function ownCheckout<T>(
     if (other !== undefined) throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other))));
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
+    // The first identity lookup is wrapped by the lock. The caller's own probe can throw directly.
+    const helper = host.platform === 'win32' ? helperRecordOf(error) : null;
+    if (helper?.outcome === 'policy_blocked')
+      throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
+    if (helper) {
+      const { cause } = helper;
+      // A port timeout in the storage reader has no system error code.
+      const timedOut =
+        cause.code === 'ETIMEDOUT' ||
+        (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
+      throw new CliRefusal(
+        helper.outcome,
+        timedOut
+          ? 'The Windows helper did not answer in time. Run the command again.'
+          : 'The Windows helper did not return a usable answer. Run the command again.',
+      );
+    }
     // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
     if (host.platform === 'darwin' && code === 'helper_start_failed')

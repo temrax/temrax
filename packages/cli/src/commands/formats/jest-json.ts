@@ -2,7 +2,7 @@
 // (compile errors, top-level throws, worker exits) where Jest writes `status: "failed"` with an
 // empty `assertionResults` list. Whatever could hide a failure refuses as `UnreadableReport`.
 // The base decides green and red, never this reader.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { reportFormat, UnreadableReport, type ReportCase } from './types.ts';
 
 const suiteStatuses = new Set(['passed', 'failed', 'skipped', 'focused']);
 const skippedStatuses = new Set(['pending', 'todo', 'skipped', 'disabled']);
@@ -20,9 +20,13 @@ function count(record: Record<string, unknown>, field: string, optional = false)
   return value;
 }
 
-function assertionCase(entry: unknown): {
+function assertionCase(
+  entry: unknown,
+  collectMessage: boolean,
+): {
   readonly testCase: ReportCase;
   readonly kind: 'passed' | 'failed' | 'pending' | 'todo';
+  readonly message: string | null;
 } {
   if (!isRecord(entry)) throw new UnreadableReport('assertion entry is not an object');
   const { title, ancestorTitles, status, invocations, retryReasons, failureMessages } = entry;
@@ -44,11 +48,22 @@ function assertionCase(entry: unknown): {
     throw new UnreadableReport('invalid assertion "failureMessages"');
 
   const id = [...(ancestorTitles as string[]), title].filter(Boolean).join(' > ') || '(no name)';
-  if (status === 'failed') return { testCase: { id, outcome: 'failed' }, kind: 'failed' };
+  if (status === 'failed') {
+    let message: string | null = null;
+    if (collectMessage && Array.isArray(failureMessages)) {
+      const text = failureMessages
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .join('\n')
+        .trim();
+      if (text.length > 0) message = text;
+    }
+    return { testCase: { id, outcome: 'failed' }, kind: 'failed', message };
+  }
   if (skippedStatuses.has(status))
     return {
       testCase: { id, outcome: 'skipped' },
       kind: status === 'todo' ? 'todo' : 'pending',
+      message: null,
     };
   if (status !== 'passed') throw new UnreadableReport(`unknown assertion status "${status}"`);
   if (invocations === 0) throw new UnreadableReport('passed assertion with zero invocations');
@@ -59,6 +74,7 @@ function assertionCase(entry: unknown): {
   return {
     testCase: flaky ? { id, outcome: 'passed', flaky: true } : { id, outcome: 'passed' },
     kind: 'passed',
+    message: null,
   };
 }
 
@@ -81,7 +97,7 @@ function snapshotFailed(value: unknown): boolean {
   return value['failure'] === true || unmatched > 0 || unchecked > 0;
 }
 
-export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
+export const jestJson = reportFormat((bytes, onFailure, sources) => {
   let text: string;
   try {
     text = utf8.decode(bytes);
@@ -136,10 +152,15 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
     if (suite['status'] === 'skipped') skippedSuiteCount += 1;
     else if (suite['status'] === 'passed' || suite['status'] === 'focused') passedSuiteCount += 1;
 
+    // Only the detailed read attaches file names. Worktree checks collect sources separately.
+    const file = onFailure ? suite['name'].trim() : '';
+    const first = cases.length;
     let suiteHasFailure = false;
     for (const assertion of suite['assertionResults']) {
-      const { testCase, kind } = assertionCase(assertion);
-      cases.push(testCase);
+      const { testCase, kind, message } = assertionCase(assertion, onFailure !== undefined);
+      const index = cases.length;
+      cases.push(file ? { ...testCase, file } : testCase);
+      if (message !== null) onFailure?.(index, message);
       assertions += 1;
       if (kind === 'passed') {
         passed += 1;
@@ -154,8 +175,15 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
       }
     }
     // Compile errors, top-level throws and worker exits fail the suite with zero assertion entries.
-    if (suite['status'] === 'failed' && !suiteHasFailure)
-      cases.push({ id: suiteLabel(suite['name']), outcome: 'failed' });
+    if (suite['status'] === 'failed' && !suiteHasFailure) {
+      const id = suiteLabel(suite['name']);
+      const index = cases.length;
+      cases.push({ id, outcome: 'failed', ...(file ? { file } : {}) });
+      if (onFailure && typeof suite['message'] === 'string' && suite['message'].trim().length > 0) {
+        onFailure(index, suite['message'].trim());
+      }
+    }
+    if (cases.length > first) sources?.add(suite['name']);
   }
 
   const runFailed =
@@ -191,4 +219,4 @@ export function jestJson(bytes: Uint8Array): readonly ReportCase[] {
   }
 
   return cases;
-}
+});

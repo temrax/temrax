@@ -18,7 +18,7 @@ export interface Refused extends Attempt {
 }
 
 interface MainLine {
-  readonly merges: readonly { readonly pullRequest: number }[];
+  readonly merges: readonly { readonly pullRequest: number | null }[];
   readonly trees: ReadonlySet<string>;
 }
 

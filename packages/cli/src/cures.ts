@@ -10,6 +10,7 @@ import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
+import { isMissingGradleReportProblem } from './commands/judge.ts';
 import type { RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
 
@@ -230,6 +231,10 @@ export const cures = {
     `Temrax cannot find a usable "${tool}" on its PATH. If it works in your shell, start Temrax with the same PATH. Otherwise, install it or add its folder to PATH.`,
   notListed:
     'Temrax could not list the tests: install the dependencies of the project, then run its test command in this checkout to see the error. Temrax also stops here when a test file changed a .gitignore that is not committed while its tests were listed.',
+  otherWorktree:
+    'The report counts a test from another worktree. Move that worktree beside the project or exclude it from the test command.',
+  unknownWorktrees:
+    'Temrax could not check the test paths against the worktrees. Check git worktree list and access to the files, then run verification again.',
   noReport:
     'A test command ended without a result that counts: "problems" says why, and "output" holds what it printed. Check that project dependencies are installed and built before assuming the setup is wrong. If the command or its "reports" are wrong, correct temrax.config.json on the default branch first, because Temrax checks a change with the configuration of its base.',
   noResult:
@@ -285,6 +290,17 @@ export const cures = {
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
+  interruptedCommand: (firstFailed: readonly string[], hasOutput: boolean) => {
+    const failedPart =
+      firstFailed.length === 0 ? '' : ` after ${someOf(firstFailed)} failed on the first attempt`;
+    const outputPart = hasOutput
+      ? '; the file under "output" holds what it printed.'
+      : ', and it printed nothing.';
+    return `The test command ended before its result could be read${failedPart}${outputPart}`.replaceAll(
+      /\p{Cc}/gu,
+      '?',
+    );
+  },
   deliveryStartNotice:
     'Delivering this change takes about a minute and prints its answer at the end.',
   redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
@@ -319,6 +335,8 @@ export const cures = {
     hasOutput
       ? 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again; the end of the file under "output" shows the cause.'
       : 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again.',
+  redMissingReports: `A test command ended with a non-zero exit code without naming a failed test, and "problems" reports missing or overwritten test reports. Check "problems" and the file under "output" for the cause. ${AGAIN}`,
+  silentMissingReports: `A test command ended with a non-zero exit code without naming a failed test, and "problems" reports missing or overwritten test reports. Check "problems" for the cause. ${AGAIN}`,
   silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
   rateLimited: (retryAfter?: string) => {
     const at = formatUtcMinute(retryAfter);
@@ -466,10 +484,25 @@ export function runCure(
   /** First reported test name that was not in the listing (`foreign_case`), when known. */
   foreignCase: string | null = null,
   platform: NodeJS.Platform = process.platform,
+  /** Failed tests from the first attempt of each command, kept before a retry overwrites reports. */
+  firstFailed: ReadonlyMap<string, readonly string[]> = new Map(),
 ): string | null {
   switch (reason) {
-    case 'interrupted':
-      return limitMs === null ? null : cures.timeUp(limitMs);
+    case 'interrupted': {
+      if (limitMs !== null) return cures.timeUp(limitMs);
+      if (commands === undefined) return null;
+      const stopped = commands.filter(({ exit }) => exit === null);
+      if (stopped.length === 0) return null;
+      const redFirst = stopped.flatMap(({ name }) =>
+        (firstFailed.get(name) ?? []).map((test) =>
+          stopped.length > 1 ? `${test} (${name})` : test,
+        ),
+      );
+      return cures.interruptedCommand(
+        redFirst,
+        stopped.some(({ output }) => output !== undefined),
+      );
+    }
     case 'inventory_missing':
     case 'runner_unqualified':
       if (uninstalled.length > 0) return cures.notInstalled(uninstalled);
@@ -502,6 +535,13 @@ export function runCure(
         return commands.some(({ failed, output }) => failed.length > 0 && output !== undefined)
           ? cures.redTestOfCommand
           : cures.redTestOfSilentCommand;
+      const missingReports = commands.filter(
+        ({ exit, problems }) => exit !== 0 && problems.some(isMissingGradleReportProblem),
+      );
+      if (missingReports.length > 0)
+        return missingReports.some(({ output }) => output !== undefined)
+          ? cures.redMissingReports
+          : cures.silentMissingReports;
       if (
         commands.some(({ exit, problems }) => exit !== 0 && problems.some(isMissingPhpDependencies))
       )
@@ -525,18 +565,21 @@ export function runCure(
         ({ exit, problems }) =>
           exit !== null &&
           exit !== 0 &&
-          problems.some((problem) => problem.startsWith('The build stopped before the tests ran')),
+          problems.length > 0 &&
+          /^The command ended with exit code \d+ before writing any test report\.$/u.test(
+            problems[0]!,
+          ),
       );
       if (stoppedCommands.length > 0) {
         const withTail = stoppedCommands.find(
-          ({ outputTail }) => outputTail !== undefined && outputTail.length > 0,
+          ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
         if (withTail !== undefined) {
           const where =
             withTail.output === undefined
               ? ''
               : 'The saved output stands in the file under "output". ';
-          return `The build stopped before the tests ran. Last lines of output:\n${withTail.outputTail!.join('\n')}\n${where}${AGAIN}`;
+          return `The build stopped before the tests ran. Last lines of output:\n${withTail.problems[1]!}\n${where}${AGAIN}`;
         }
         return stoppedCommands.some(({ output }) => output !== undefined)
           ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${AGAIN}`

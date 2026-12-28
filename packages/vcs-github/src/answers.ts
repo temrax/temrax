@@ -358,13 +358,14 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
 /** Re-read the actual branch and PR before and after the single conditional update.
  * On an indirect merge the first parent can belong to the PR. Read the original base directly.
  * `bound` is the default branch of this delivery. Absent, this answer names it. */
-export function landingRepository(
+export async function landingRepository(
   document: Json,
   request: MergeRequest,
   landed: string | null,
   needsMerge: boolean,
   bound: string | undefined,
   expectedRepository: string,
+  earlier: ((recorded: string) => Promise<boolean>) | null,
 ) {
   const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
@@ -406,7 +407,13 @@ export function landingRepository(
   const { tip, protection } = protectedBranch(repo, ref);
   // After the write a new rule leaves the landing unconfirmed.
   if (after && !protection.allowsUpdate) throw new AdapterRefusal('stale_base');
-  if (pull.baseRefOid !== request.base || tip !== (landed ?? request.base))
+  if (tip !== (landed ?? request.base)) throw new AdapterRefusal('stale_base');
+  // A fast-forward lands the verified head itself. A server merge still needs the
+  // exact preview, including its first parent, on the current base.
+  if (
+    pull.baseRefOid !== request.base &&
+    (!earlier || !(await earlier(text(pull, 'baseRefOid', objectId))))
+  )
     throw new AdapterRefusal('stale_base');
   if (pull.isDraft !== false) throw new AdapterRefusal('wrong_state');
   const id = text(repo, 'id', /^[A-Za-z0-9_=-]{1,100}$/u);

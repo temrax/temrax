@@ -71,7 +71,8 @@ function refuse(
 function indexMergesByPr(merges: readonly DeliveryMerge[]) {
   const byPr = new Map<number, DeliveryMerge | null>();
   for (const merge of merges)
-    byPr.set(merge.pullRequest, byPr.has(merge.pullRequest) ? null : merge);
+    if (merge.pullRequest !== null)
+      byPr.set(merge.pullRequest, byPr.has(merge.pullRequest) ? null : merge);
   return byPr;
 }
 
@@ -185,6 +186,8 @@ async function collectStore(
         );
         continue;
       }
+      // Direct deliveries are bound by commit in readMainLine, never by a PR telemetry event.
+      if (parsed.kind === 'gate-decision' && parsed.schemaVersion === 2) continue;
       const binding = parsed.kind === 'gate-decision' ? parsed.subject : parsed.binding;
       const landing = landingOf(bindings.mergesByPr, binding.pullRequest);
       const linesFor = (review: Verdict | RoleResult, delivery: string) => {
@@ -428,6 +431,7 @@ export async function collectRecords(
   if (input.recordRepository !== null) {
     const counts = collection.tally(gitMergeSource.adapter);
     for (const merge of merges) {
+      if (merge.pullRequest === null) continue;
       const record = bytesOf(
         JSON.stringify({
           ...merge,
@@ -451,7 +455,7 @@ export async function collectRecords(
   const landedHeads = merges.flatMap(({ commit, delivery, pullRequest }) => {
     const head = bindings.heads.get(commit);
     const own = head && head !== commit && bindings.landingsByHead.get(head) === commit;
-    return own ? [{ head, delivery, pullRequest, landing: commit }] : [];
+    return own && pullRequest !== null ? [{ head, delivery, pullRequest, landing: commit }] : [];
   });
   return {
     reviews: bindings.reviews,

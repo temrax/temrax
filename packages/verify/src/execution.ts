@@ -44,6 +44,7 @@ import {
 } from '@temrax/core/evidence';
 import { caseReportRefusal } from './case-comparison.ts';
 import { caseDiagnostics } from './case-observations.ts';
+import { worktreeCaseCheck } from './worktree-cases.ts';
 import {
   prepareFailureCheck,
   type CasePlan,
@@ -190,6 +191,8 @@ export type BlockReason =
   | 'output_unsafe'
   | 'no_results'
   | 'unmatched_case'
+  | 'other_worktree'
+  | 'worktrees_unreadable'
   | 'interrupted'
   | 'slot_refused'
   | 'tree_changed'
@@ -1521,6 +1524,8 @@ const blockedReasons: Readonly<
   window_required: 'window_missing',
   no_results: 'no_results',
   unmatched_case: 'no_results',
+  other_worktree: 'no_results',
+  worktrees_unreadable: 'no_results',
   interrupted: 'interrupted',
   slot_refused: 'interrupted',
   tree_changed: 'stale_plan',
@@ -1924,6 +1929,17 @@ async function runObligation(
   }
 }
 
+// Command steps have a synthetic suite member. Their runner checks the actual sources
+// while copying the reports, before that information is lost.
+function worktreeRefusal(checkout: GitRepository, step: StepBody, paths: readonly string[]) {
+  if (step.class !== 'test' || step.runner === 'command' || !paths.length) return null;
+  const check = worktreeCaseCheck(checkout);
+  if (check === 'unreadable') return 'worktrees_unreadable';
+  const match = check?.(checkout.repository, paths);
+  if (match === 'unreadable') return 'worktrees_unreadable';
+  return match ? 'other_worktree' : null;
+}
+
 async function reuseOrDispatch(
   context: RunContext,
   obligation: Obligation,
@@ -2271,7 +2287,14 @@ async function dispatchOnce(
     }
   }
   const refusal = caseReportRefusal(context.casePlan?.comparison, step, reportDigest, evidence);
-  if (refusal) evidence = null;
+  const foreign =
+    evidence &&
+    worktreeRefusal(
+      input.checkout,
+      step,
+      evidence.files.filter((file) => file.cases > 0).map((file) => file.path),
+    );
+  if (foreign || refusal) evidence = null;
   const cases = step.class === 'test' ? (evidence?.cases ?? null) : null;
   const outputs =
     step.outputs.length === 0 || (external && !safe())
@@ -2317,6 +2340,7 @@ async function dispatchOnce(
   const done = attemptOf(recordDigestValue);
   ran(passed && tree === 'intact');
   if (mismatch !== null) return { kind: 'blocked', attempt: done, reason: mismatch, stop: true };
+  if (foreign) return { kind: 'blocked', attempt: done, reason: foreign, stop: true };
   if (refusal && exit === 0) return { kind: 'blocked', attempt: done, reason: refusal, stop: true };
   if (passed) return { kind: 'passed', attempt: done, cases, evidence };
   // Red evidence: the command failed or its report names failed cases.
@@ -2371,7 +2395,9 @@ async function reuseOriginal(
     context.fresh.push({ step: step.id, reason });
     return null;
   };
-  if (step.resources.length > 0) return fresh('inputs_changed');
+  // Earlier receipts lack per-file counts. Run again if a member might belong to another tree.
+  if (step.resources.length > 0 || worktreeRefusal(input.checkout, step, step.members))
+    return fresh('inputs_changed');
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   if (!args || (external && !safe())) return fresh('outputs_changed');
   const check = openMoment(context);
@@ -2602,7 +2628,11 @@ export async function currentReceipts(
   const series = commandSeries(input);
   const commands: IndexedDispatch[] = [];
   for (const { step, report, qualification } of input.obligations) {
-    if (qualification.outcome !== 'qualified' || (step.class === 'test' && report === null))
+    if (
+      qualification.outcome !== 'qualified' ||
+      (step.class === 'test' && report === null) ||
+      worktreeRefusal(checkout, step, step.members)
+    )
       return false;
     const digest = originals.find((o) => o.step === step.id)?.record;
     const original = index.find(

@@ -17,10 +17,11 @@ import type { EntryReader } from './journal.ts';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import {
   branchTips,
-  commitsOffMain,
   GitReadFailure,
   isAncestor,
+  isDescendantInGraph,
   knownCommits,
+  mainGraphReader,
   offMainGraph,
   reflog,
   refsContaining,
@@ -335,6 +336,7 @@ export async function readWorkWindows(
     }
   }
   const history = new Map<string, readonly { stretch: Stretch; delivery: string | null }[]>();
+  const readMainGraph = mainGraphReader(repository, input.main);
   const lines: string[] = [];
   const placed = new Set<string>();
   const visited = new Set<string>();
@@ -377,9 +379,16 @@ export async function readWorkWindows(
               }
             }
           }
-          // `rev-list --not main` can stop early when main commit dates are out of order.
-          for (const commit of [...offMain]) {
-            if ((await isAncestor(repository, commit, input.main)) === true) offMain.delete(commit);
+          if (offMain.size > 0) {
+            // `rev-list --not main` can stop early when main commit dates are out of order.
+            const mainGraph = await readMainGraph();
+            for (const commit of [...offMain]) {
+              const onMain =
+                mainGraph !== null
+                  ? mainGraph.has(commit)
+                  : (await isAncestor(repository, commit, input.main)) === true;
+              if (onMain) offMain.delete(commit);
+            }
           }
         }
       }
@@ -443,6 +452,7 @@ export async function readCommitDeliveries(
   const result = new Map<string, string | null>();
   if (commits.length === 0) return result;
   const uniqueCommits = [...new Set(commits)];
+  const readMainGraph = mainGraphReader(repository, input.main);
   const known = await knownCommits(repository, uniqueCommits);
   const knownList = uniqueCommits.filter((commit) => known.has(commit));
   const commitOffMain = new Set<string>();
@@ -467,9 +477,16 @@ export async function readCommitDeliveries(
         }
       }
     }
-    // `rev-list --not main` can stop early when main commit dates are out of order.
-    for (const commit of [...commitOffMain]) {
-      if ((await isAncestor(repository, commit, input.main)) === true) commitOffMain.delete(commit);
+    if (commitOffMain.size > 0) {
+      // `rev-list --not main` can stop early when main commit dates are out of order.
+      const mainGraph = await readMainGraph();
+      for (const commit of [...commitOffMain]) {
+        const onMain =
+          mainGraph !== null
+            ? mainGraph.has(commit)
+            : (await isAncestor(repository, commit, input.main)) === true;
+        if (onMain) commitOffMain.delete(commit);
+      }
     }
     if (commitOffMain.size > 0 && byTree.size > 0) {
       const tips = await branchTips(repository);
@@ -535,7 +552,9 @@ export async function readCommitDeliveries(
       continue;
     }
     // Fallback when `main` could not be resolved as a batch ref.
-    const onMain = await isAncestor(repository, commit, input.main);
+    const mainGraph = await readMainGraph();
+    const onMain =
+      mainGraph !== null ? mainGraph.has(commit) : await isAncestor(repository, commit, input.main);
     if (onMain === true) {
       result.set(commit, null);
       continue;
@@ -553,14 +572,16 @@ export async function readCommitDeliveries(
       ),
     ];
     const deliveries = new Set<string>();
-    if (tips.length > 0)
-      for (const line of (await commitsOffMain(repository, tips, input.main)).split('\n')) {
-        const [head, tree] = line.split('\0');
-        const matched = tree === undefined ? undefined : byTree.get(tree);
-        if (matched === undefined || !isCommitId(head)) continue;
-        if (head !== commit && (await isAncestor(repository, commit, head)) !== true) continue;
+    if (tips.length > 0) {
+      const off = await offMainGraph(repository, tips, input.main);
+      const parents = new Map([...off].map(([id, node]) => [id, node.parents]));
+      for (const [head, node] of off) {
+        const matched = byTree.get(node.tree);
+        if (matched === undefined) continue;
+        if (!isDescendantInGraph(parents, commit, head)) continue;
         for (const delivery of matched) deliveries.add(delivery);
       }
+    }
     if (deliveries.size === 0 && decided.has(commit)) deliveries.add(decided.get(commit)!);
     result.set(commit, deliveries.size === 1 ? [...deliveries][0]! : null);
   }
