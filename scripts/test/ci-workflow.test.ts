@@ -1051,7 +1051,7 @@ test('ci.yml: the Windows jobs install the pinned pnpm from its release; version
 
 // ---- main-audit.yml --------------------------------------------------------------------------
 
-test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and drops no run', () => {
+test('main-audit.yml scans with the gitleaks pin of ci.yml, scopes incrementally or full, and drops no run', () => {
   for (const pin of ['GITLEAKS_VERSION', 'GITLEAKS_SHA256']) {
     const value = (text: string) => new RegExp(`\\n {2}${pin}: (\\S+)\\n`).exec(text)?.[1];
     assert.ok(value(AUDIT) !== undefined && value(AUDIT) === value(CI), pin);
@@ -1060,10 +1060,19 @@ test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and
   assert.doesNotMatch(AUDIT, /^ *concurrency:/m);
   assert.match(AUDIT, /fetch-depth: 0/);
   assert.match(AUDIT, /\n {6}- name: Verify the checked-out commit\n/);
-  // The hook tests run the scan step of both workflows against a real history.
   assert.match(
     AUDIT,
-    /run: PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history HEAD/,
+    /\n {6}- name: Determine audit scope\n {8}id: scope\n {8}env:\n {10}GITHUB_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node scripts\/ci\/main-audit-range\.ts\n/,
+  );
+  // Both scans use the same range output when set and fall back to the full history when empty.
+  assert.match(AUDIT, /--log-opts="\$AUDIT_RANGE" \./);
+  assert.match(
+    AUDIT,
+    /PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history "\$AUDIT_RANGE"/,
+  );
+  assert.match(
+    AUDIT,
+    /PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history HEAD/,
   );
 });
 
