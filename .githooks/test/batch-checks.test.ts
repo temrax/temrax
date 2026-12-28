@@ -14,7 +14,6 @@ import {
   checkStagedChanges,
   parseBatchedDiffEntries,
   parseCatFileBatch,
-  parseCommitMeta,
 } from '../lib/checks.ts';
 import { HookBlocked } from '../lib/process.ts';
 import type { SearchList } from '../lib/search-list.ts';
@@ -428,48 +427,67 @@ test('staged and committed 160000 gitlinks pass without blob reads while blocked
   assert.ok(historyBlocked.some((f) => f.list === 'private list'));
 });
 
-test('commit messages with embedded NUL bytes are scanned past NUL and malformed commit headers block', (t) => {
+test('commits with embedded NUL block fail-closed while ISO-8859-1 messages and ambiguous authors still refuse', (t) => {
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const treeResult = sandbox.git(['mktree'], { input: '' });
   assert.equal(treeResult.status, 0, treeResult.stderr);
   const tree = treeResult.stdout.trim();
-  const makeRawCommit = (message: string) => {
-    const raw = `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\n${message}`;
-    const written = sandbox.git(['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'], {
-      input: raw,
-    });
+  const writeRawCommit = (raw: Buffer | string) => {
+    const written = child.spawnSync(
+      'git',
+      ['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
+      {
+        cwd: sandbox.repository,
+        input: raw,
+        encoding: 'utf8',
+        windowsHide: true,
+      },
+    );
     assert.equal(written.status, 0, written.stderr);
     return written.stdout.trim();
   };
-  const cleanCommit = makeRawCommit('clean message\n');
-  const nulBlockedCommit = makeRawCommit(`clean prefix\0${CANARY}\n`);
+  const headerBase = `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n`;
+  // Valid twin passes.
+  const cleanCommit = writeRawCommit(`${headerBase}\nclean message\n`);
   assert.deepEqual(
     inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [cleanCommit])),
     [],
   );
-  const findings = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [nulBlockedCommit]));
-  assert.ok(findings.some((f) => f.list === 'private list' && f.place.startsWith('message of ')));
-
-  // Unit checks for parseCommitMeta: preserves text after NUL, handles gpgsig continuation lines,
-  // and blocks NUL in headers or missing/duplicate/malformed author or committer headers.
-  const withSig = parseCommitMeta(
-    Buffer.from(
-      `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n author fake <x@y> 1 +0000\n -----END PGP SIGNATURE-----\n\nhello\0world\n`,
-      'utf8',
-    ),
+  // Embedded NUL in commit message blocks fail-closed before git log could truncate at NUL.
+  const nulCommit = writeRawCommit(`${headerBase}\nclean prefix\0${CANARY}\n`);
+  assert.throws(
+    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [nulCommit])),
+    HookBlocked,
   );
-  assert.equal(withSig.message, 'hello\0world\n');
-  assert.deepEqual(withSig.emails, [
-    '1+temrax-test@users.noreply.github.com',
-    '1+temrax-test@users.noreply.github.com',
-  ]);
-  for (const bad of [
-    `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\0extra\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nok\n`,
-    `tree ${tree}\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nmissing author\n`,
-    `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\ndup author\n`,
-    `tree ${tree}\nauthor malformed-line\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nbad author\n`,
-  ]) {
-    assert.throws(() => parseCommitMeta(Buffer.from(bad, 'utf8')), HookBlocked);
-  }
+  // Ambiguous double-address author still refuses via Git's own %ae identity parsing.
+  const ambiguousAuthor = writeRawCommit(
+    `tree ${tree}\nauthor X <bad@example.invalid> <1+temrax-test@users.noreply.github.com> 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nmessage\n`,
+  );
+  const authorFindings = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [ambiguousAuthor]));
+  assert.ok(authorFindings.some((f) => f.rule === 'rule noreply-address'));
+  // Declared ISO-8859-1 commit encoding is recoded by git log so non-ASCII private words still match.
+  const latin1List: SearchList = {
+    rules: [
+      {
+        list: 'private list',
+        line: 1,
+        ruleClass: 'S0',
+        kind: 'private',
+        pattern: /müller/i,
+      },
+    ],
+    exceptions: new Set(),
+    privatePartActive: true,
+  };
+  const latin1Commit = writeRawCommit(
+    Buffer.concat([
+      Buffer.from(`${headerBase}encoding ISO-8859-1\n\n`, 'utf8'),
+      Buffer.from([0x6d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x0a]),
+    ]),
+  );
+  const latin1Findings = inSandbox(sandbox, () => checkHistory(latin1List, [latin1Commit]));
+  assert.ok(
+    latin1Findings.some((f) => f.list === 'private list' && f.place.startsWith('message of ')),
+  );
 });
