@@ -1948,3 +1948,160 @@ test('V1.148 runner roots and configuration exclusions: Jest, Vitest, Mocha, Bun
     [['JavaScript', 'test/runtime', 'test/runtime/two.test.js']],
   );
 });
+
+test('account ignores PHP traits, Towncrier changelog.d/*.feature, and helper-only JS/TS modules in __tests__/ and src/test/ while keeping real suites', () => {
+  // 1. PHP trait matching *Tests.php beside PHPUnit suffix="Test.php" (Laravel shape) vs real test class twin.
+  const phpTrait = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory suffix="Test.php">./tests</directory></testsuite></testsuites>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/Integration/Database/MySqlTest.php':
+      '<?php class MySqlTest { use EloquentTransactionWithAfterCommitTests; }\n',
+    'tests/Integration/Database/EloquentTransactionWithAfterCommitTests.php':
+      '<?php\nnamespace Illuminate\\Tests\\Integration\\Database;\ntrait EloquentTransactionWithAfterCommitTests {\n  public function testAfterCommit() {}\n}\n',
+  });
+  assert.deepEqual(phpTrait.notRun, []);
+
+  const phpRealClass = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory suffix="Test.php">./tests</directory></testsuite></testsuites>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/Integration/Database/MySqlTest.php': '<?php class MySqlTest {}\n',
+    'tests/Integration/Database/StandaloneChecksTests.php':
+      '<?php\nclass StandaloneChecksTests extends TestCase {\n  public function testStandalone() {}\n}\n',
+  });
+  assert.deepEqual(
+    phpRealClass.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['PHP', 'tests/Integration/Database', 'tests/Integration/Database/StandaloneChecksTests.php']],
+  );
+
+  // 2. Towncrier changelog.d/*.feature newsfragment (Synapse shape) vs real Gherkin .feature twin.
+  const towncrier = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'changelog.d/20602.feature': 'Add support for room version 12.\n',
+    'docs/notes.feature': 'Just a plain prose note without Gherkin syntax.\n',
+  });
+  assert.deepEqual(towncrier.notRun, []);
+  assert.deepEqual(standaloneSuiteTitles(['changelog.d/20602.feature']), []);
+
+  const realGherkin = pureAccount({
+    'go.mod': 'module example.com/app\ngo 1.24\n',
+    'app_test.go': goTest,
+    'features/sync.feature': 'Feature: Room sync\n  Scenario: Initial sync succeeds\n',
+  });
+  assert.deepEqual(
+    realGherkin.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['Gherkin', 'features', 'features/sync.feature']],
+  );
+
+  // 3. __tests__/ helper utilities (React Native shape) vs real uncovered __tests__/ suite twin.
+  const rnHelpers = accountForRepositoryTests({
+    paths: [
+      'package.json',
+      'jest.config.js',
+      'Libraries/Network/__tests__/WebSocket-test.js',
+      'Libraries/Network/__tests__/SocketTestUtils.js',
+      'Libraries/Network/__tests__/helpers.js',
+    ],
+    read: (p) => {
+      if (p === 'package.json')
+        return JSON.stringify({ scripts: { test: 'jest' }, devDependencies: { jest: '29.7.0' } });
+      if (p === 'jest.config.js')
+        return "module.exports = { testMatch: ['**/__tests__/**/*-test.js'] };\n";
+      if (p.endsWith('SocketTestUtils.js'))
+        return 'export function createMockSocket() { return { send() {} }; }\n';
+      if (p.endsWith('helpers.js')) return 'export const delay = (ms) => ms;\n';
+      return "test('connects', () => {});\n";
+    },
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'jest',
+            tool: 'npm',
+            args: ['run', 'test'],
+            format: 'jest-json',
+            reports: [{ files: '{reports}/jest.json' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(rnHelpers, []);
+
+  const rnRealUncovered = accountForRepositoryTests({
+    paths: [
+      'package.json',
+      'jest.config.js',
+      'Libraries/Network/__tests__/WebSocket-test.js',
+      'Libraries/Network/__tests__/ExtraSuite.js',
+    ],
+    read: (p) => {
+      if (p === 'package.json')
+        return JSON.stringify({ scripts: { test: 'jest' }, devDependencies: { jest: '29.7.0' } });
+      if (p === 'jest.config.js')
+        return "module.exports = { testMatch: ['**/__tests__/**/*-test.js'] };\n";
+      return "describe('extra', () => { it('runs', () => {}); });\n";
+    },
+    observed: [
+      {
+        folder: '.',
+        technology: 'JavaScript',
+        commands: [
+          {
+            name: 'jest',
+            tool: 'npm',
+            args: ['run', 'test'],
+            format: 'jest-json',
+            reports: [{ files: '{reports}/jest.json' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(
+    rnRealUncovered.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'Libraries/Network/__tests__', 'Libraries/Network/__tests__/ExtraSuite.js']],
+  );
+
+  // 4. Vitest src/test/ helper-only folder (Fusion / GPT_Vuln-analyzer shape) vs real test twin.
+  const vitestHelperOnly = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'vite.config.ts': 'export default { test: { include: ["src/**/*.{test,spec}.{ts,tsx}"] } };\n',
+    'src/lib/app.test.ts': 'import { test } from "vitest";\ntest("ok", () => {});\n',
+    'src/test/storage.ts': 'export function stubLocalStorage() { return {}; }\n',
+    'src/test/axe.ts': 'export async function runAxeCheck(node: unknown) { return node; }\n',
+  });
+  assert.deepEqual(vitestHelperOnly.notRun, []);
+
+  const vitestRealUnmatched = pureAccount({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'vite.config.ts': 'export default { test: { include: ["src/**/*.{test,spec}.{ts,tsx}"] } };\n',
+    'src/lib/app.test.ts': 'import { test } from "vitest";\ntest("ok", () => {});\n',
+    'src/test/integrationCheck.ts':
+      'import { describe, it } from "vitest";\ndescribe("integration", () => { it("works", () => {}); });\n',
+  });
+  assert.deepEqual(
+    vitestRealUnmatched.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'src/test', 'src/test/integrationCheck.ts']],
+  );
+});
