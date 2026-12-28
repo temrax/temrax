@@ -72,8 +72,10 @@ import {
   readSetupDay,
   type SetupDay,
   endAtLanding,
+  journalLandingClock,
   currentCostNames,
   commonGitFolder,
+  hostedOrigin,
   GitReadFailure,
   type CollectResult,
   type DecisionReader,
@@ -396,7 +398,11 @@ async function projectName(host: Host, repository: string) {
     if (!(error instanceof GitReadFailure)) throw error;
     throw unreadableProject(repository);
   }
-  return nameOf(host, main);
+  const origin = await hostedOrigin(repository);
+  if (!origin) return nameOf(host, main);
+  const { host: server, port, path } = origin;
+  const name = server + (port ? ':' + port : '') + '/' + path;
+  return { ...nameOf(host, main, name), name };
 }
 
 /** The main folder of a checkout where Git cannot tell it: a worktree has a file that names it. */
@@ -410,9 +416,10 @@ function mainFolder(checkout: string): string {
   }
 }
 
-function nameOf(host: Host, main: string) {
+function nameOf(host: Host, main: string, origin?: string) {
   const name = basename(main);
-  const key = sha256(Buffer.from(folderKey(host.platform, main) ?? main));
+  const location = folderKey(host.platform, main) ?? main;
+  const key = sha256(Buffer.from(origin ? JSON.stringify([origin, location]) : location));
   const folder = `${name.replace(/[^A-Za-z0-9._-]/gu, '-').slice(0, 40)}-${key.slice(0, 12)}`;
   return { name, folder };
 }
@@ -1866,7 +1873,12 @@ function viewOf(
   },
   leftOut = false,
 ): JournalView {
-  const { request, deliveries, predicate, observedAt } = project;
+  const { request, predicate, observedAt } = project;
+  const dateMerge = journalLandingClock(selected.lines, readEntry);
+  const deliveries = project.deliveries.map(({ delivery, merges }) => ({
+    delivery,
+    merges: merges.map(dateMerge),
+  }));
   const measurements = new Map<string, UsageMeasurement>();
   const costs = project.team
     ? { lines: selected.lines, unresolved: false }
@@ -1954,12 +1966,13 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = await observeBase(host, options, currentCheckout('observe'));
-  const { exit, line, sentence, view } = await collectProject(
-    host,
-    options,
-    await readProject(host, options, base),
-  );
-  host.write(JSON.stringify(line));
+  const project = await readProject(host, options, base);
+  const { exit, line, sentence, view } = await collectProject(host, options, project);
+  const origin =
+    project.request.githubHost === 'github.com' && project.request.github === null
+      ? await hostedOrigin(base.repository, options.value('--git'))
+      : null;
+  host.write(JSON.stringify(origin ? { ...line, origin } : line));
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));

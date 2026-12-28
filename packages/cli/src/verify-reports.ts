@@ -1,23 +1,30 @@
 import type { Obligation } from '@temrax/verify';
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { insideCheckout } from './observe-root.ts';
+import { isEmptyReadOnlyDirectory, macAdvice, type ClientHost } from './mac-advice.ts';
+import { checkoutOf } from './observe-root.ts';
 import { CliRefusal } from './outcome.ts';
 
 // The caller owns its checkout and with it every folder of this name (`checkout-owner.ts`). A single
 // invocation owns the reports from listing through evidence, including retries. What one that was ended hard
 // leaves here goes with the next verification.
-export function verificationReports() {
+export function verificationReports(
+  host: ClientHost = { platform: process.platform, environment: process.env },
+) {
   let folder: string | undefined;
   return {
     open(own: string) {
       if (folder) return folder;
       const parent = realpathSync.native(dirname(own));
-      if (insideCheckout(parent))
+      const checkout = checkoutOf(parent);
+      if (checkout !== null) {
+        if (host.platform === 'linux' && isEmptyReadOnlyDirectory(join(checkout, '.git')))
+          throw new CliRefusal('verify_refused', macAdvice(host, 'reports'));
         throw new CliRefusal(
           'verify_refused',
           'Verification reports need private state outside the checkout.',
         );
+      }
       return (folder = mkdtempSync(join(parent, `${basename(own)}-`)));
     },
     [Symbol.dispose]() {

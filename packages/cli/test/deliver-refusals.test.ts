@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { deliverProject, githubProgram, pythonProgram } from '../src/deliver.ts';
@@ -84,16 +84,36 @@ test('GitHub CLI is found at its usual places, and a missing one or a missing si
   // Called by its real name snap would start itself and not GitHub CLI.
   assert.equal(githubProgram(linux, at(snap)), '/snap/bin/gh');
   assert.equal(githubProgram(linux, at({ ...snap, ...brew })), brew['/usr/local/bin/gh']);
-  for (const [platform, places] of [
-    ['linux', '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh'],
-    ['win32', 'C:\\Program Files\\GitHub CLI\\gh.exe'],
+  const linuxbrew = posix.join('/home', 'linuxbrew', '.linuxbrew', 'bin', 'gh');
+  for (const [platform, root, home, places, expectedProbes] of [
+    [
+      'linux',
+      '/project',
+      () => '/account',
+      `/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh, ${linuxbrew}, /run/current-system/sw/bin/gh, /nix/var/nix/profiles/default/bin/gh`,
+      `/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh, ${linuxbrew}, /run/current-system/sw/bin/gh, /nix/var/nix/profiles/default/bin/gh`,
+    ],
+    [
+      'darwin',
+      '/project',
+      () => '/account',
+      '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh',
+      '/usr/bin/gh, /opt/homebrew/bin/gh, /usr/local/bin/gh, /snap/bin/gh',
+    ],
+    [
+      'win32',
+      'C:\\project',
+      () => 'C:\\account',
+      'C:\\Program Files\\GitHub CLI\\gh.exe, Scoop in your account',
+      'C:\\Program Files\\GitHub CLI\\gh.exe, C:\\account\\scoop\\apps\\gh\\current\\bin\\gh.exe',
+    ],
   ] as const) {
     asked.length = 0;
-    assert.throws(() => githubProgram({ platform }, at({})), {
+    assert.throws(() => githubProgram({ platform }, at({}), root, home, (file) => file), {
       code: 'missing_gh',
       message: `Install GitHub CLI and sign in with "gh auth login". Temrax looks for it only at ${places}.`,
     });
-    assert.equal(asked.join(', '), places);
+    assert.equal(asked.join(', '), expectedProbes);
   }
 
   const { target, row, hostFor } = await setup(t);
@@ -274,5 +294,29 @@ test('a linked external PEP 405 Python environment is accepted while checkout-li
       label,
     );
   }
+  assert.deepEqual(service.advances(), []);
+});
+
+test('deliver keeps a gate refusal with decision: null intact without throwing in gateCure', async (t) => {
+  const { world, service, target, row, remote, hostFor, onRead } = await setup(t, 'pass');
+  // Create a conflicting commit on main and advance the remote only when gateVerified reads
+  // the pull after verification passes, producing outcome "merge_refused" with decision: null.
+  git(world.work, ['switch', '--quiet', '--create', 'conflict-main', world.base]);
+  writeFileSync(join(world.work, 'src/a.ts'), 'export const a = 99;\n');
+  git(world.work, ['add', 'src/a.ts']);
+  git(world.work, ['commit', '--quiet', '--message', 'Conflicting change on main']);
+  const conflictBase = git(world.work, ['rev-parse', 'HEAD']).trim();
+  git(world.work, ['switch', '--quiet', '-']);
+  onRead(() => {
+    remote.tip = conflictBase;
+    row.base = conflictBase;
+  });
+  const exit = await deliverProject(hostFor([row]), target);
+  assert.equal(exit, EXIT.domainBlocked, world.world.lines.at(-1));
+  const answer = world.last();
+  assert.equal(answer.outcome, 'merge_refused', JSON.stringify(answer));
+  assert.equal(answer.decision, null, JSON.stringify(answer));
+  assert.equal(answer.merge?.refused, 'merge_conflict', JSON.stringify(answer));
+  assert.equal(answer.hint, undefined, JSON.stringify(answer));
   assert.deepEqual(service.advances(), []);
 });

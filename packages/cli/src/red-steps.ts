@@ -25,6 +25,24 @@ export interface VerifiedCases {
   readonly skipped: number;
 }
 
+/** Reads the bound tree digest from a stored green record for reuse candidate checks. */
+export async function greenBindingTree(
+  evidence: string,
+  greenDigest: string,
+): Promise<string | null> {
+  try {
+    const rawGreen = await localEvidenceStore(evidence).get(greenDigest);
+    if (rawGreen === null) return null;
+    const green = parseVerifyRecord(
+      new TextDecoder('utf-8', { fatal: true }).decode(rawGreen),
+      'green-record',
+    );
+    return green.binding.tree;
+  } catch {
+    return null;
+  }
+}
+
 /** Sums passed and skipped test cases from a stored green record for reuse messages. */
 export async function greenCaseCounts(
   evidence: string,

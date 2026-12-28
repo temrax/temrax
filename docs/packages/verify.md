@@ -596,11 +596,22 @@ taken:
   path: it is clean, but a step reads something else there than through the link;
 - every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
   output or report, a stale report of an obligation that has not run yet), each by path with the
-  SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's own
-  outputs and report and an empty folder that only leads to them. A link
-  among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
-  (`inputs_unbound`). So does a file whose name is no UTF-8, since two such names can read the same; that
-  its folder holds one is bound, so a result made there stands for no checkout without it.
+  SHA-256 of its bytes and a link by its target, and an empty folder by its path, except the step's
+  own outputs and report and an empty folder that only leads to them. On verified local POSIX
+  filesystems (Linux local block/memory allowlist excluding `overlayfs`, macOS `MNT_LOCAL` via
+  `df -l` excluding `/Volumes/`, both verified by a live sub-millisecond `ctime` probe on the same
+  device outside the checkout and guarded by a `250 ms` wall-vs-monotonic clock-drift check), an
+  in-memory per-run cache may reuse an ignored regular file's SHA-256 when all six `lstat` fields
+  `(dev, ino, mode, size, mtimeNs, ctimeNs)` match and both timestamps are strictly older than two
+  seconds before both the hashing scan and the current scan. Non-ignored files, symlinks,
+  `.gitignore`/`.gitattributes`, declared outputs and reports, cross-run `currentReceipts` checks,
+  Windows, and all unverified mounts always read every byte in full (bounded concurrently on Windows
+  and streaming above 4 MiB). Known POSIX boundary: an external process mutating an already-dirty
+  `MAP_SHARED` mapped page before kernel writeback can change bytes without updating `stat`
+  timestamps. A link among them that leads out of the checkout leaves the inputs unbound: the
+  obligation runs fresh (`inputs_unbound`). So does a file whose name is no UTF-8, since two such
+  names can read the same; that its folder holds one is bound, so a result made there stands for no
+  checkout without it.
 
 The inputs are bound right before and right after the command (execution record version 2). A change
 that is undone while the command runs is not seen: protection against a concurrent process of the

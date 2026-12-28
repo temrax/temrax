@@ -307,9 +307,13 @@ test('a live collector makes another one busy at once; a dead owner is retired',
     retired: join(observer.streamFolder(), 'retired-locks'),
   });
   assert.equal(held.status, 'acquired');
-  const started = performance.now();
-  assert.equal((await observer.collect()).status, 'busy');
-  assert.ok(performance.now() - started < 1000);
+  const timers = t.mock.method(globalThis, 'setTimeout');
+  try {
+    assert.equal((await observer.collect()).status, 'busy');
+    assert.equal(timers.mock.callCount(), 0);
+  } finally {
+    timers.mock.restore();
+  }
   if (held.status === 'acquired') held.lease.release();
   // A lock left by a process that is gone.
   const lock = join(observer.streamFolder(), 'collector.lock');

@@ -99,14 +99,15 @@ function idleLine(item, { work, absence, demanded, notYet, implementer }) {
   if (demanded.some((asked) => asked.name === name)) return line('unrecorded', 'demanded');
   // The project did not have the role yet, so nothing could run in it.
   if (notYet.includes(name)) return line('unused', null);
-  if (name === null && absence[role] === undefined) return line('unrecorded', role);
   if (name === null && role === 'implementer')
     return implementer === 'unused' ? line('unused', null) : line('unrecorded', role);
+  if (name === null && absence[role] === undefined) return line('unrecorded', role);
   // The key of a run is not always recorded. Then it may have been this role's.
   const keyless = ({ client, ...entry }) =>
     entry.role === role && entry.name === null && (role !== 'implementer' || client === 'router');
   if (work.some(keyless)) return line('unrecorded', 'keyless');
-  return absence[role] === 'unused' ? line('unused', null) : line('unrecorded', absence[role]);
+  const state = role === 'implementer' ? absence.worker : absence[role];
+  return state === 'unused' ? line('unused', null) : line('unrecorded', state ?? role);
 }
 /** Somebody merged it on GitHub by hand, and no session is known that wrote it. */
 const mergedByHand = ({ headless, implementer, evidence }) =>

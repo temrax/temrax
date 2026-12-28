@@ -942,10 +942,14 @@ test('flag-free init explains no repository, no origin, non-GitHub origin, detac
       'origin',
       `https://${remoteCredential}@gitlab.example/team/app.git`,
     ]);
-    assert.equal(await run(['init'], client), EXIT.refused);
-    assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_refused');
-    assert.match(JSON.parse(lines.at(-1)!).message, /not a GitHub repository/u);
-    assert.doesNotMatch(JSON.parse(lines.at(-1)!).message, /name-mark|word-mark|gitlab\.example/u);
+    assert.equal(await run(['init'], client), EXIT.passed);
+    assert.match(JSON.parse(lines.at(-1)!).note, /main.*not checked/iu);
+    assert.doesNotMatch(lines.at(-1)!, /name-mark|word-mark|gitlab\.example/u);
+    for (const name of JSON.parse(lines.at(-1)!).changed)
+      assert.doesNotMatch(
+        readFileSync(join(repo, name), 'utf8'),
+        /name-mark|word-mark|gitlab\.example/u,
+      );
 
     // 4. Detached HEAD with GitHub origin
     git(repo, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);

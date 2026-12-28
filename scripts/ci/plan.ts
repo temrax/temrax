@@ -28,6 +28,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import {
   OBLIGATIONS,
   WINDOWS_JOBS,
+  contractOutput,
   testGitleaksOutput,
   testMatrixOutput,
   windowsMatrixOutput,
@@ -362,7 +363,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
  */
 export function outputLines(contract: Contract): string[] {
   return [
-    `contract=${JSON.stringify(contract)}`,
+    `contract=${contractOutput(contract)}`,
     ...OBLIGATIONS.map((name) => `${name}=${contract.jobs[name]}`),
     `test-matrix=${testMatrixOutput(contract)}`,
     `test-gitleaks=${testGitleaksOutput(contract)}`,

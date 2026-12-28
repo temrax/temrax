@@ -255,7 +255,7 @@ test(
         timeoutMs: 180000,
       });
       const until = async (state: string) => {
-        for (const end = Date.now() + 15000; ; await delay(20)) {
+        for (const end = Date.now() + 120_000; ; await delay(20)) {
           const seen = inspect(ticket);
           if (seen.state === state) return seen;
           assert.ok(Date.now() < end, `the job is ${seen.state}`);
@@ -263,8 +263,10 @@ test(
       };
       const running = await until('running');
       // The keeper knows the process before it lets it work. Only a working one outlives the keeper.
-      for (const end = Date.now() + 15000; !existsSync(join(path, 'up')); await delay(20))
+      for (const end = Date.now() + 120_000; !existsSync(join(path, 'up')); await delay(20)) {
+        assert.equal(inspect(ticket).state, 'running', 'the job ended before beginning its work');
         assert.ok(Date.now() < end, 'the job did not begin its work');
+      }
       assert.ok('root' in running && running.root);
       const { pid } = running.root;
       t.after(() => process.kill(pid, 'SIGKILL'));

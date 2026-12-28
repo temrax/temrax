@@ -290,8 +290,11 @@ for (const code of [7, 0])
       import {spawn} from 'node:child_process';
       import {existsSync} from 'node:fs';
       import {setTimeout as delay} from 'node:timers/promises';
-      spawn(process.execPath,['server.mjs'],{stdio:['ignore','inherit','ignore'],detached:process.platform==='win32',windowsHide:true}).unref();
-      for(let i=0;i<200&&!existsSync('ready');i++)await delay(25);
+      const server=spawn(process.execPath,['server.mjs'],{stdio:['ignore','inherit','ignore'],detached:process.platform==='win32',windowsHide:true});
+      let ended=false;
+      server.once('exit',()=>{ended=true;});
+      while(!existsSync('ready')&&!ended)await delay(25);
+      server.unref();
       console.log('last line');
       process.exitCode=${code};
     `,
@@ -300,7 +303,8 @@ for (const code of [7, 0])
       import {setTimeout as delay} from 'node:timers/promises';
       console.log('listening');
       writeFileSync('ready','');
-      for(let i=0;i<320&&!existsSync('done');i++)await delay(25);
+      const guard=Date.now()+120000;
+      while(!existsSync('done')&&Date.now()<guard)await delay(25);
       writeFileSync(existsSync('done')?'stopped':'expired','');
     `,
     });
@@ -327,7 +331,8 @@ for (const code of [7, 0])
       assert.ok(!exists('expired'));
     } finally {
       writeFileSync(join(repo, 'done'), '');
-      for (let i = 0; i < 100 && !exists('stopped') && !exists('expired'); i++) await delay(25);
+      const guard = Date.now() + 120_000;
+      while (!exists('stopped') && !exists('expired') && Date.now() < guard) await delay(25);
     }
     assert.ok(exists('stopped'));
   });

@@ -427,11 +427,11 @@ test('a project on another server is told so by every command that works from a 
     return c.last();
   };
   c.commit({ 'package.json': '{"scripts":{"test":"node --test"}}' });
-  const commands = [['qa'], ['deliver'], ['review', 'run'], ['review', 'status']];
+  const githubCommands = [['qa'], ['review', 'run'], ['review', 'status']];
   const account = ['toy-user', 'toy-word'].join(':');
   const address = `https://${account}@git.example.invalid/example-org/example-repo.git`;
   c.local('remote', 'set-url', 'origin', address);
-  for (const argv of commands) {
+  for (const argv of githubCommands) {
     const { refusal, message } = await invoke(...argv);
     assert.equal(refusal, 'checkout_refused');
     assert.equal(
@@ -439,9 +439,15 @@ test('a project on another server is told so by every command that works from a 
       'Temrax works with repositories on github.com. This one is on git.example.invalid.',
     );
   }
+  const delivery = await invoke('deliver');
+  assert.equal(delivery.refusal, 'checkout_refused');
+  assert.match(delivery.message, /contains a password in its URL/u);
+  assert.doesNotMatch(delivery.message, /toy-user|toy-word|git\.example\.invalid/u);
+  // On a non-GitHub origin, init stays local (here refusing init_conflict on the existing custom
+  // review config rather than checkout_refused) with zero GitHub calls and zero credential leaks.
   const setup = await invoke('init');
-  assert.equal(setup.refusal, 'checkout_refused');
-  assert.match(setup.message, /not a GitHub repository/u);
+  assert.equal(setup.refusal, 'init_conflict');
+  assert.doesNotMatch(JSON.stringify(setup), /toy-user|toy-word|git\.example\.invalid/u);
   // Doctor looks at the folder it is started in, too.
   await run(
     [
@@ -453,9 +459,9 @@ test('a project on another server is told so by every command that works from a 
   const settings = c.last().checks.find(({ id }: { id: string }) => id === 'vcs.github.settings');
   assert.deepEqual([settings.status, settings.reason], ['blocked', 'host_unsupported']);
   assert.equal(c.github.calls, 0);
-  // Whatever is no other server keeps the specific non-GitHub origin refusal.
+  // Whatever is no other server keeps the specific non-GitHub origin refusal on GitHub-only commands.
   c.local('remote', 'set-url', 'origin', 'git@work:example-org/example-repo.git');
-  for (const argv of commands)
+  for (const argv of githubCommands)
     assert.match((await invoke(...argv)).message, /not a GitHub repository.*temrax verify run/u);
 });
 

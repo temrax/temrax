@@ -66,7 +66,7 @@ export interface MarkInput {
 
 type Merge = Pick<
   DeliveryMerge,
-  'delivery' | 'mergedAt' | 'commit' | 'base' | 'tree' | 'pullRequest' | 'decision'
+  'delivery' | 'mergedAt' | 'commit' | 'base' | 'tree' | 'pullRequest' | 'decision' | 'decisionAt'
 >;
 /** The merge a mark worked for, `null` for none known, 'past' when the session only looked at a landing. */
 type Aim = Merge | null | 'past';
@@ -1050,8 +1050,18 @@ export function markWindows(
       if (aim) window(aim.delivery, role, at);
       from = later(from, at);
       // The command that lands a change runs on after its mark, and so does the session.
-      if (aim && runsOn && (following === undefined || !before(following, aim.mergedAt)))
+      if (aim && runsOn && (following === undefined || !before(following, aim.mergedAt))) {
+        // An earlier collection closed this stretch at the gate. Keep that end and
+        // place only the remaining work in a new stretch up to the confirmed landing.
+        const { decisionAt } = aim;
+        if (
+          decisionAt &&
+          before(decisionAt, aim.mergedAt) &&
+          placed.get(`${name} ${decisionAt}`)?.has(aim.delivery)
+        )
+          window(aim.delivery, next, decisionAt);
         window(aim.delivery, next, aim.mergedAt);
+      }
     }
   }
   return { lines, since, doubts, settled };

@@ -576,7 +576,7 @@ function timeByRole(outcome) {
 }
 
 /** What happened when, from the records that hold a time. */
-function timelineOf({ landedAt, refusedAt, startToLandedSeconds, evidence }) {
+function timelineOf({ landedAt, estimatedLanding, refusedAt, startToLandedSeconds, evidence }) {
   const started =
     startToLandedSeconds === null ? null : Date.parse(landedAt) - startToLandedSeconds * 1000;
   const steps = [
@@ -588,7 +588,7 @@ function timelineOf({ landedAt, refusedAt, startToLandedSeconds, evidence }) {
     })),
     ...evidence.gate.map((item) => ({ at: item.at, name: ['Gate: ', code(item.decision)] })),
     { at: refusedAt, name: 'Refused', last: true },
-    { at: landedAt, name: 'Landed', last: true },
+    { at: landedAt, name: estimatedLanding ? 'Landed (gate estimate)' : 'Landed', last: true },
   ]
     .filter(({ at }) => at !== null)
     .map((step) => ({ ...step, at: new Date(step.at).getTime() }))

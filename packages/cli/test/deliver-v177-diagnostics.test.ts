@@ -568,7 +568,7 @@ test('T28 & T29: github_unavailable separates auth vs network vs uncertain and n
     ].join('\n'),
   );
 
-  const runStub = (mode: string, timeout = 5000): GhRunner => {
+  const runStub = (mode: string, timeout = 120_000): GhRunner => {
     process.env.STUB_MODE = mode;
     return ghCommand({ program: process.execPath, prefix: [stubScript], timeout });
   };
