@@ -533,7 +533,9 @@ export function runCure(
         );
         if (withTail !== undefined) {
           const where =
-            withTail.output === undefined ? '' : 'Full output stands in the file under "output". ';
+            withTail.output === undefined
+              ? ''
+              : 'The saved output stands in the file under "output". ';
           return `The build stopped before the tests ran. Last lines of output:\n${withTail.outputTail!.join('\n')}\n${where}${AGAIN}`;
         }
         return stoppedCommands.some(({ output }) => output !== undefined)

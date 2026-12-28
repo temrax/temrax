@@ -103,7 +103,7 @@ test('only a command that did not pass leaves its output, in one private file', 
   assert.match(build.line.hint, /^The build stopped before the tests ran\./u);
   assert.ok(build.line.hint.includes(PRINTED.trim()));
   assert.ok(build.line.hint.includes(COMPLAINT.trim()));
-  assert.match(build.line.hint, /Full output stands in the file under "output"\./u);
+  assert.match(build.line.hint, /The saved output stands in the file under "output"\./u);
   assert.deepEqual(
     [silent.exit, silent.line.reason],
     [EXIT.domainBlocked, 'no_results'],
