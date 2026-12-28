@@ -1076,7 +1076,7 @@ test('a failed P blocks G even on a single-user pin-only repair, and drops any p
   assert.deepEqual(validRepair.runs, []);
 });
 
-test('G records the audit of its base and decides the same whether it is green, red or unread', async () => {
+test('G records the audit of its base and decides the same whether it is green, red, missing or unread', async () => {
   const names = [
     'Scan the whole history for secrets',
     'Scan the whole history with the general search list',
@@ -1114,6 +1114,7 @@ test('G records the audit of its base and decides the same whether it is green, 
   const audits = [
     [audit('success'), 'green; run 900 attempt 1'],
     [audit('failure'), 'base_audit_failed; run 900 attempt 1'],
+    [() => ({ status: 200, text: '{"total_count":0,"workflow_runs":[]}' }), 'base_audit_missing'],
     [
       () => {
         throw new Error('GitHub does not answer');
