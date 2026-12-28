@@ -280,6 +280,8 @@ class GitHubAdapter implements Vcs {
     return {
       pull: pullOf(id, platform),
       capabilities: githubCapabilities(platform),
+      branch: platform.branch,
+      ...(platform.landedCommit ? { landedCommit: platform.landedCommit } : {}),
     };
   }
 
