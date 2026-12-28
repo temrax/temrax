@@ -2099,3 +2099,78 @@ test('V1.101: mixed-project extra scripts (pnpm run --ui, vitest-preview, playwr
     assert.match(String(cyRes.answer.message), /no preset for cypress/u, label);
   }
 });
+
+test('V1.293: refused hopped scripts name the caller chain (marked shape) while direct and clean hops stay unchanged', async (t) => {
+  // 1. markedjs/marked shape: "test" chains "npm run build:reset && ..." where "build:reset" runs rimraf.
+  const markedShape = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run build:reset && npm run build:docs && npm run test:unit',
+        'build:reset': 'rimraf ./lib ./public',
+        'build:docs': 'node bin/build.js',
+        'test:unit': 'node --test test/unit/*.test.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/unit/sum.test.js': "import 'node:test';\n",
+  });
+  const markedRes = await markedShape.init();
+  assert.equal(markedRes.exit, EXIT.refused, JSON.stringify(markedRes.answer));
+  assert.equal(markedRes.answer.refusal, 'stack_unsupported');
+  assert.ok(
+    String(markedRes.answer.message).includes(
+      'Script "test" in package.json calls "build:reset", which includes build or check step "rimraf ./lib ./public".',
+    ),
+    String(markedRes.answer.message),
+  );
+
+  // 2. Multi-hop chain: "test" -> "test:ci" -> "build:reset".
+  const multiHop = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:ci',
+        'test:ci': 'npm run build:reset',
+        'build:reset': 'rimraf ./lib',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const multiRes = await multiHop.init();
+  assert.equal(multiRes.exit, EXIT.refused, JSON.stringify(multiRes.answer));
+  assert.equal(multiRes.answer.refusal, 'stack_unsupported');
+  assert.ok(
+    String(multiRes.answer.message).includes(
+      'Script "test" in package.json calls "test:ci" -> "build:reset", which includes build or check step "rimraf ./lib".',
+    ),
+    String(multiRes.answer.message),
+  );
+
+  // 3. Direct unhopped refusal keeps exact wording without "calls".
+  const direct = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'rimraf ./lib' } }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const directRes = await direct.init();
+  assert.equal(directRes.exit, EXIT.refused, JSON.stringify(directRes.answer));
+  assert.ok(
+    String(directRes.answer.message).includes(
+      'Script "test" in package.json includes build or check step "rimraf ./lib".',
+    ),
+    String(directRes.answer.message),
+  );
+  assert.doesNotMatch(String(directRes.answer.message), /calls /u);
+
+  // 4. Valid counterpart: clean hop "test" -> "test:unit" succeeds.
+  const validHop = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit',
+        'test:unit': 'node --test "test/**/*.test.js"',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/sum.test.js': "import 'node:test';\n",
+  });
+  const validRes = await validHop.init();
+  assert.equal(validRes.exit, EXIT.passed, JSON.stringify(validRes.answer));
+});

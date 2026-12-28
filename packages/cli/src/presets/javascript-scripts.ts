@@ -1622,6 +1622,12 @@ function scriptMentionsRunner(
   return false;
 }
 
+function scriptClause(scope: string, key: string, callers: readonly string[], why: string): string {
+  if (callers.length === 0) return `Script "${key}" in ${manifestPath(scope)} ${why}`;
+  const chain = [...callers.slice(1), key].map((name) => `"${name}"`).join(' -> ');
+  return `Script "${callers[0]}" in ${manifestPath(scope)} calls ${chain}, which ${why}`;
+}
+
 function resolveSingleLink(
   ctx: ScriptContext,
   scope: string,
@@ -1635,8 +1641,9 @@ function resolveSingleLink(
   visited: ReadonlySet<string>,
   localVisited: ReadonlySet<string>,
   skippedChecks: string[],
+  callers: readonly string[] = [],
 ): PlannedTarget[] | string | null {
-  const fail = (why: string) => refuse(`Script "${key}" in ${manifestPath(scope)} ${why}`);
+  const fail = (why: string) => refuse(scriptClause(scope, key, callers, why));
   const prefixHop = followPrefixHop(text, ctx);
   if (prefixHop) {
     if (depth >= 2) return fail('nests script runners too deeply.');
@@ -1662,13 +1669,13 @@ function resolveSingleLink(
   if (parsed.kind === 'orchestrator') {
     if (parsed.tool === 'lerna') {
       return (
-        `Script "${key}" in ${manifestPath(scope)} uses "lerna", which Temrax does not expand. ` +
+        scriptClause(scope, key, callers, 'uses "lerna", which Temrax does not expand. ') +
         'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
       );
     }
     if (parsed.tool === 'rush') {
       return (
-        `Script "${key}" in ${manifestPath(scope)} uses "rush", which Temrax does not expand. ` +
+        scriptClause(scope, key, callers, 'uses "rush", which Temrax does not expand. ') +
         'Check the "projects" folders in rush.json and each package\'s test script (often Heft or Jest) for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
       );
     }
@@ -1696,6 +1703,7 @@ function resolveSingleLink(
     const unsupportedNotes: { name: string; runner: string }[] = [];
     const failures: string[] = [];
     let hasOwnLauncher = false;
+    const nextCallers = [...callers, key];
     for (const name of names) {
       const value = scripts[name];
       if (!value) continue;
@@ -1714,6 +1722,7 @@ function resolveSingleLink(
         true,
         0,
         visited,
+        nextCallers,
       );
       if (Array.isArray(sub) && sub.length > 0) {
         targets.push(...sub);
@@ -1727,7 +1736,7 @@ function resolveSingleLink(
         failures.push(
           typeof sub === 'string'
             ? sub
-            : refuse(`Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`),
+            : refuse(scriptClause(scope, name, nextCallers, 'is not a recognized test runner.')),
         );
       }
     }
@@ -1776,6 +1785,7 @@ function resolveSingleLink(
     }
     const targets: PlannedTarget[] = [];
     const nextPassthrough = [...expanded.extra, ...passthrough];
+    const nextCallers = [...callers, key];
     for (const name of expanded.keys) {
       const scriptValue = scripts[name];
       if (!scriptValue) continue;
@@ -1794,6 +1804,7 @@ function resolveSingleLink(
         true,
         0,
         visited,
+        nextCallers,
       );
       if (Array.isArray(sub) && sub.length > 0) {
         targets.push(...sub);
@@ -1801,7 +1812,7 @@ function resolveSingleLink(
       }
       return typeof sub === 'string'
         ? sub
-        : refuse(`Script "${name}" in ${manifestPath(scope)} is not a recognized test runner.`);
+        : refuse(scriptClause(scope, name, nextCallers, 'is not a recognized test runner.'));
     }
     return targets.length > 0
       ? targets
@@ -1845,9 +1856,10 @@ export function resolveScript(
   allowPrepLinks = true,
   hopDepth = 0,
   visited: ReadonlySet<string> = new Set(),
+  callers: readonly string[] = [],
 ): PlannedTarget[] | string | null {
   if (!isRealTestScript(value)) return [];
-  const fail = (why: string) => refuse(`Script "${key}" in ${manifestPath(scope)} ${why}`);
+  const fail = (why: string) => refuse(scriptClause(scope, key, callers, why));
   const visitKey = `${scope}\0${key}`;
   if (visited.has(visitKey)) return fail(`cycles back to "${key}".`);
   if (depth > 4) return fail('nests script runners too deeply.');
@@ -1908,6 +1920,7 @@ export function resolveScript(
       allowPrepLinks,
       hopDepth + 1,
       nextVisited,
+      [...callers, key],
     );
     if (Array.isArray(resolvedHop)) {
       if (wrappedHop) {
@@ -1937,10 +1950,12 @@ export function resolveScript(
       nextVisited,
       localVisited,
       skippedChecks,
+      callers,
     );
     return Array.isArray(single) ? finish(single, skippedChecks) : single;
   }
   const chainSkippedChecks: string[] = [];
+  const nextCallers = [...callers, key];
   const resolved = links.map((raw) => {
     const linkHop = followScriptHop(raw, key, scripts);
     const wrappedHop = linkHop ? null : followWrappedScriptHop(raw, key, scripts);
@@ -1957,6 +1972,7 @@ export function resolveScript(
         true,
         0,
         nextVisited,
+        nextCallers,
       );
     } else if (
       wrappedHop &&
@@ -1979,6 +1995,7 @@ export function resolveScript(
         nextVisited,
         localVisited,
         chainSkippedChecks,
+        callers,
       );
     }
     return { raw, linkHop, result };

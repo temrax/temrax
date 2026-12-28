@@ -1,12 +1,23 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
 import { execFileSync } from 'node:child_process';
-import { rmSync } from 'node:fs';
+import { realpathSync, rmSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
 import { disposableFolder } from '@temrax/supervisor/host';
+import { isBranchName } from '@temrax/vcs-github';
 import { pinnedGithubHost } from './github-site.ts';
-import { parsePushOrigin, resolveSshConfigHost } from './git-push.ts';
+import {
+  buildBatchSshCommand,
+  gitPushCommand,
+  parseExactRefTip,
+  parsePushOrigin,
+  pushTransportArgs,
+  pushTransportEnvironment,
+  readUserSshCommand,
+  resolveSshConfigHost,
+  type PushOrigin,
+} from './git-push.ts';
 import type { Host } from './host.ts';
 import { baseBranchMessage, runGit } from './init-advice.ts';
 import { parseOptions } from './options.ts';
@@ -21,26 +32,83 @@ const supportNeedsRemote =
 const supportNeedsCleanUrl =
   'You can use setup, verify run, observe and ui here. Single-user deliver requires removing the password from the origin address; reviews on the request, team mode and a merge queue are not available on this host.';
 
-function remoteMain(host: Host, remote: string): string | null {
-  const local = isAbsolute(remote);
-  if (!local && !/^https:\/\/[\w.-]+(?::\d+)?\/[\w./~-]+$/iu.test(remote)) return null;
+type RemoteTarget =
+  | { readonly kind: 'push'; readonly origin: PushOrigin }
+  | { readonly kind: 'local'; readonly path: string };
+
+function localBranch(host: Host, root: string): string | null {
+  const originHead = runGit(host, root, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+  const originMatch = originHead && /^refs\/remotes\/origin\/([^\r\n]+)\r?\n?$/u.exec(originHead);
+  if (originMatch?.[1] && isBranchName(originMatch[1])) return originMatch[1];
+  const head = runGit(host, root, ['symbolic-ref', '--quiet', 'HEAD']);
+  const headMatch = head && /^refs\/heads\/([^\r\n]+)\r?\n?$/u.exec(head);
+  if (headMatch?.[1] && isBranchName(headMatch[1])) return headMatch[1];
+  if (runGit(host, root, ['rev-parse', '--verify', 'refs/heads/main'])?.trim()) return 'main';
+  return null;
+}
+
+async function remoteBranchTip(
+  host: Host,
+  git: string,
+  branch: string,
+  target: RemoteTarget,
+): Promise<string | null> {
   let home: string | undefined;
   try {
-    home = disposableFolder('temrax-records-home', host.home);
-    const git = gitExecutable(host, parseOptions([], {}));
-    const answer = execFileSync(git, ['ls-remote', '--refs', '--', remote, 'refs/heads/main'], {
+    home = realpathSync.native(disposableFolder('temrax-records-home', host.home));
+    if (target.kind === 'local') {
+      const answer = execFileSync(
+        git,
+        [
+          '-c',
+          'core.fsmonitor=false',
+          '-c',
+          'protocol.allow=never',
+          '-c',
+          'protocol.file.allow=always',
+          'ls-remote',
+          '--refs',
+          '--',
+          target.path,
+          `refs/heads/${branch}`,
+        ],
+        {
+          cwd: home,
+          env: {
+            ...transportEnvironment(home),
+            GIT_ALLOW_PROTOCOL: 'file',
+            GIT_CEILING_DIRECTORIES: home,
+          },
+          timeout: 5000,
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'ignore'],
+          encoding: 'utf8',
+        },
+      );
+      return parseExactRefTip(answer, branch);
+    }
+    const runner = host.gitPush?.(git) ?? gitPushCommand(git);
+    const env: NodeJS.ProcessEnv = {
+      ...pushTransportEnvironment(host.environment, target.origin.protocol),
+      GIT_CEILING_DIRECTORIES: home,
+    };
+    const sshCommand =
+      target.origin.protocol === 'ssh'
+        ? buildBatchSshCommand(readUserSshCommand(git, home, env, host.environment))
+        : undefined;
+    const result = await runner.run({
+      args: pushTransportArgs(
+        home,
+        target.origin.protocol,
+        ['ls-remote', '--refs', '--', target.origin.url, `refs/heads/${branch}`],
+        sshCommand,
+      ),
       cwd: home,
-      env: {
-        ...transportEnvironment(home),
-        GIT_ALLOW_PROTOCOL: local ? 'file' : 'https',
-        GIT_CEILING_DIRECTORIES: home,
-      },
-      timeout: 5000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      encoding: 'utf8',
+      env,
+      timeoutMs: 5000,
     });
-    return /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\trefs\/heads\/main$/mu.exec(answer)?.[1] ?? null;
+    if (result.exit !== 0) return null;
+    return parseExactRefTip(result.stdout, branch);
   } catch {
     return null;
   } finally {
@@ -68,20 +136,24 @@ export async function otherSetup(host: Host, root: string, checkRemote = true) {
   if (!address) return null;
   const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
   if (parsed.kind === 'github') return null;
-  const project = hostedProject(address);
-  let remote: string | null = null;
-  if (address.startsWith('file://')) {
+  let target: RemoteTarget | null = null;
+  if (parsed.kind === 'push') {
+    target = { kind: 'push', origin: parsed.origin };
+  } else if (address.startsWith('file://')) {
     try {
-      remote = fileURLToPath(address);
+      const path = fileURLToPath(address);
+      if (isAbsolute(path)) target = { kind: 'local', path };
     } catch {
-      remote = null;
+      target = null;
     }
   } else if (isAbsolute(address)) {
-    remote = address;
-  } else if (project) {
-    remote = address;
-  } else if (!/^[a-z][a-z0-9+.-]*:\/\//iu.test(address) && !address.includes('::')) {
-    remote = resolve(root, address);
+    target = { kind: 'local', path: address };
+  } else if (
+    !hostedProject(address) &&
+    !/^[a-z][a-z0-9+.-]*:\/\//iu.test(address) &&
+    !address.includes('::')
+  ) {
+    target = { kind: 'local', path: resolve(root, address) };
   }
   const support =
     parsed.kind === 'push'
@@ -89,14 +161,23 @@ export async function otherSetup(host: Host, root: string, checkRemote = true) {
       : parsed.reason === 'credentials_in_url'
         ? supportNeedsCleanUrl
         : supportNeedsRemote;
-  const main =
-    checkRemote && remote !== null
-      ? runGit(host, root, ['rev-parse', '--verify', 'refs/heads/main'])?.trim()
+  const branch = localBranch(host, root);
+  const localTip =
+    checkRemote && branch !== null && target !== null
+      ? (runGit(host, root, ['rev-parse', '--verify', `refs/heads/${branch}`])?.trim() ?? null)
       : null;
-  const tip = main && remote !== null ? remoteMain(host, remote) : null;
-  if (tip && tip !== main) throw new CliRefusal('base_changed', baseBranchMessage('main'));
+  const tip =
+    localTip && branch !== null && target !== null
+      ? await remoteBranchTip(host, git, branch, target)
+      : null;
+  if (tip && branch !== null && tip !== localTip)
+    throw new CliRefusal('base_changed', baseBranchMessage(branch, branch));
+  const unchecked =
+    branch !== null
+      ? ` Local ${branch} was not checked against origin/${branch}.`
+      : ' The local checkout was not checked against origin.';
   return {
     checked: tip !== null,
-    note: tip ? support : support + ' Local main was not checked against origin/main.',
+    note: tip ? support : support + unchecked,
   };
 }
