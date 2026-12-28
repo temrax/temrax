@@ -53,8 +53,34 @@ test('an older opening base and a delayed PR head still land the tested merge on
   );
 });
 
+test('a neutral docs edit with an old opening base uses the verified branch update', async (t) => {
+  const { world, row, remote, tip, current, run, pushes, service } = await example(
+    t,
+    undefined,
+    false,
+    undefined,
+    'neutral-docs',
+  );
+  row.base = world.base;
+  remote.tip = tip;
+  assert.equal(await run(), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  assert.equal(git(world.work, ['show', '-s', '--format=%P', 'HEAD']), world.head + ' ' + tip);
+  assert.deepEqual(pushes, [current()]);
+  assert.deepEqual(
+    service.advances().map(({ variables }) => [variables.base, variables.head]),
+    [[tip, current()]],
+  );
+});
+
 test('a PR base from another line of history cannot start the update', async (t) => {
-  const { world, row, remote, tip, current, pushes, run, service } = await example(t);
+  const { world, row, remote, tip, current, pushes, run, service } = await example(
+    t,
+    undefined,
+    false,
+    undefined,
+    'neutral-docs',
+  );
   remote.tip = tip;
   row.base = world.commitOn(world.base, { 'docs/guide.md': 'another change\n' }, 'Other branch');
   git(world.work, ['checkout', '--quiet', row.branch]);

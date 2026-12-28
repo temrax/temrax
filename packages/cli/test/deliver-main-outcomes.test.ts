@@ -25,8 +25,22 @@ test('a second advance during verification prevents the push and landing', async
 
 for (const push of ['refuse', 'unconfirmed'] as const)
   test('no landing after a branch push with outcome ' + push, async (t) => {
-    const { world, current, ref, run, pushes, service } = await example(t);
-    await assert.rejects(run(push), { code: push === 'refuse' ? 'base_changed' : 'pull_refused' });
+    const { world, row, current, ref, run, pushes, service } = await example(t);
+    if (push === 'unconfirmed') {
+      // The first stale read consumes the entire confirmation budget.
+      const now = performance.now.bind(performance);
+      let elapsed = 0;
+      t.mock.method(performance, 'now', () => now() + elapsed);
+      Object.defineProperty(row, 'head', {
+        get() {
+          if (pushes.length) elapsed = 60_001;
+          return world.head;
+        },
+      });
+    }
+    await assert.rejects(run(push), {
+      code: push === 'refuse' ? 'base_changed' : 'update_unconfirmed',
+    });
     assert.deepEqual(pushes, [current()]);
     assert.equal(world.tip(ref), push === 'refuse' ? world.head : current());
     assert.deepEqual(service.advances(), []);

@@ -1282,15 +1282,16 @@ async function decide(
       merged,
       moved,
     );
-    if (impact !== null) {
-      if (impact.reason !== 'test_impact' || !supportsRefresh(target, pull, configuration))
-        throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    const older = pull.pullBase !== pull.base;
+    const update =
+      impact?.reason === 'test_impact' || (impact === null && older && moved.length > 0);
+    if (update && (await supportsRefresh(target, pull, configuration))) {
       return ownCheckout(host, repo.repository, async (places) => {
         const refresh = await mergeMain(
           host,
           target,
           pull,
-          { base, tree: merged.tree, moved, configuration },
+          { base, tree: merged.tree, moved },
           checkoutPull,
           git,
         );
@@ -1310,7 +1311,8 @@ async function decide(
         );
       });
     }
-    if (pull.pullBase !== pull.base)
+    if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (older)
       throw new CliRefusal(
         'base_changed',
         `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "temrax deliver" again.`,

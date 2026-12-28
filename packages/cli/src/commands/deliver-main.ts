@@ -61,7 +61,11 @@ export function branchGit(repo: GitRepository, args: string[]): string | null {
   return result.status === 0 ? result.stdout.replace(/\r?\n$/u, '') : null;
 }
 
-export function supportsRefresh(target: Project, pull: Pull, configuration: BaseConfiguration) {
+export async function supportsRefresh(
+  target: Project,
+  pull: Pull,
+  configuration: BaseConfiguration,
+) {
   const { config, settings } = configuration;
   const queue = queueGateStage(config);
   return (
@@ -73,7 +77,8 @@ export function supportsRefresh(target: Project, pull: Pull, configuration: Base
     operationSettings(config).mode === 'single-user' &&
     mergeGovernanceSettings(config).approvers.length === 0 &&
     queue.status === 'read' &&
-    queue.stage === 'absent'
+    queue.stage === 'absent' &&
+    installed(target, configuration)
   );
 }
 
@@ -116,7 +121,7 @@ export async function fetchMovedMain(target: Project, pull: Pull) {
   const { repo, head } = target;
   if (await resolveCommit(repo, pull.base)) return;
   const known = await checkedBase(repo, head).catch(() => null);
-  if (!known || !supportsRefresh(target, pull, known) || !(await installed(target, known))) return;
+  if (!known || !(await supportsRefresh(target, pull, known))) return;
   const fetched = await fetchGithubCommit(
     repo.repository,
     pull.base,
@@ -277,7 +282,6 @@ export async function mergeMain(
     base: string;
     tree: string;
     moved: readonly string[];
-    configuration: BaseConfiguration;
   },
   read: ReadPull,
   git: BranchGit,
@@ -285,10 +289,6 @@ export async function mergeMain(
   const { repo, head, branch } = target;
   const { base, moved, tree } = change;
   await checkBase(repo, pull.pullBase, pull.base);
-  if (!(await installed(target, change.configuration)))
-    stop(
-      'Automatic update requires one installed npm project with one Vitest suite and all required tools. Merge main manually before delivery.',
-    );
   const previous = await resolveCommit(repo, 'refs/remotes/origin/main');
   if (!previous || !(await isAncestor(repo, previous, pull.base)))
     stop(
