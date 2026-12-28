@@ -1,12 +1,15 @@
 // What a user does next when Temrax stops: one sentence for each stop a new project meets first.
 // `temrax init`, `temrax verify` and `temrax deliver` say the same (`docs/design/verify-command.md`,
 // "What a stopped run says"). A sentence decides nothing.
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { HandOver } from '@temrax/core/vcs';
 import { deriveRequired } from '@temrax/gate';
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
+import { type ClientHost, macAdvice } from './mac-advice.ts';
 import type { RedStep } from './red-steps.ts';
 
 const NAMED = 5;
@@ -457,10 +460,24 @@ export function runCure(
 }
 
 /** Names what lies beside the commit in an unclean checkout; `null` when only tracked files differ. */
-export async function untrackedCure(target: GitRepository, commit: string): Promise<string | null> {
+export async function untrackedCure(
+  target: GitRepository,
+  commit: string,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+): Promise<string | null> {
   try {
     const paths = await untrackedAdditions(target, commit);
-    return paths.length === 0 ? null : cures.untracked(paths);
+    if (paths.length === 0) return null;
+    if (
+      host.platform === 'linux' &&
+      paths.some((path) =>
+        lstatSync(join(target.repository, path.replace(/\/$/u, '')), {
+          throwIfNoEntry: false,
+        })?.isCharacterDevice(),
+      )
+    )
+      return macAdvice(host, 'untracked');
+    return cures.untracked(paths);
   } catch {
     // The checkout is refused already; only its names are lost.
     return null;

@@ -150,8 +150,10 @@ test('Enterprise init confirms the host once and only the default branch can cha
   await mismatch();
   await assert.rejects(githubSite(repo), /Expected a single origin/);
   local('config', '--unset', 'remote.origin.url', 'github.com');
-  assert.equal(await init(), EXIT.refused);
-  assert.ok(lines.at(-1)!.includes('--github-host ' + server));
+  await assert.rejects(
+    githubSite(repo, {}),
+    new RegExp(`--github-host ${server.replaceAll('.', '\\.')}`, 'u'),
+  );
   assert.equal(await init('--github-host', enterprise), EXIT.refused);
   assert.equal(
     JSON.parse(lines.at(-1)!).message,
