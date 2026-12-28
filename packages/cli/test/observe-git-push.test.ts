@@ -130,15 +130,17 @@ test('a newly selected default branch after the push leaves no local landing', a
     branchName: branch,
     branchTip: head,
     confirmOutcome() {
-      state.defaultBranch = 'stable';
-      return { exit: 0, stdout: head + '\trefs/heads/main\n', stderr: '' };
+      return {
+        exit: 0,
+        stdout: 'ref: refs/heads/stable\tHEAD\n' + head + '\tHEAD\n' + head + '\trefs/heads/main\n',
+        stderr: '',
+      };
     },
   };
   const remote = makeFakeRemote(state);
   const result = await invoke({ ...host, gitPush: () => remote.runner });
   assert.equal(state.targetTip, head);
-  assert.equal(result.answer.outcome, 'merged');
-  assert.match(result.answer.message, /could not record/u);
+  assert.equal(result.answer.refusal, 'update_unconfirmed');
   assert.equal(git(work, ['for-each-ref', 'refs/temrax/decisions']), '');
 });
 

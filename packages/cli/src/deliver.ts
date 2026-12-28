@@ -1132,9 +1132,6 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   // A confirmed update cannot be undone by a local recording failure. Never ask for a second push.
   let warning = '';
   try {
-    const after = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
-    if (after.target !== remote.target || after.targetTip !== head)
-      throw new Error('delivery target changed');
     await gitGovernanceStore(repo, 'gate-decision').add({
       schemaVersion: 2,
       kind: 'gate-decision',
