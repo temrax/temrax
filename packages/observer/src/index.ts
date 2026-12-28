@@ -81,6 +81,7 @@ export {
   type HostedProject,
   GitReadFailure,
   gitReadForms,
+  checkKnownCommits,
   knownCommits,
   originDefault,
   pullHeads,

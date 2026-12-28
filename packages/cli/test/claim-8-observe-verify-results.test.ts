@@ -19,6 +19,7 @@ import {
 import { join, sep } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
+import { objectStoreFingerprint, observe } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
 import { MAIN, observed, PATTERN } from './support/observed.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
@@ -252,6 +253,96 @@ test('V1.284 verify-result hints keep warm-vs-cold parity across topic fetches, 
   rmSync(alternatesFile, { force: true });
   rmSync(altDir, { recursive: true, force: true });
 
+  // 3c. Unexpected entries in pack/, info/, or 00..ff/ must fail closed (null fingerprint).
+  assert.notEqual(await objectStoreFingerprint(project.repository), null);
+  const badPack = join(project.repository, '.git', 'objects', 'pack', 'unexpected.tmp');
+  writeFileSync(badPack, 'x');
+  assert.equal(await objectStoreFingerprint(project.repository), null);
+  rmSync(badPack, { force: true });
+  const badInfo = join(project.repository, '.git', 'objects', 'info', 'unexpected.txt');
+  writeFileSync(badInfo, 'x');
+  assert.equal(await objectStoreFingerprint(project.repository), null);
+  rmSync(badInfo, { force: true });
+  const badLooseDir = join(project.repository, '.git', 'objects', 'aa');
+  mkdirSync(badLooseDir, { recursive: true });
+  const badLoose = join(badLooseDir, 'not-a-hex-object');
+  writeFileSync(badLoose, 'x');
+  assert.equal(await objectStoreFingerprint(project.repository), null);
+  rmSync(badLoose, { force: true });
+  assert.notEqual(await objectStoreFingerprint(project.repository), null);
+
+  // 3d. Failed batch + failed single known-commit read must never persist negative membership,
+  // both for a newly seen candidate and for a previously cached foreign candidate being rechecked.
+  const recoveryRepo = join(world.root, 'recovery-repo');
+  mkdirSync(recoveryRepo, { recursive: true });
+  runGit(recoveryRepo, ['init', '--quiet', '-b', 'main']);
+  writeFileSync(join(recoveryRepo, 'rec.txt'), 'rec\n');
+  runGit(recoveryRepo, ['add', 'rec.txt']);
+  runGit(recoveryRepo, ['commit', '--quiet', '-m', 'recovery commit']);
+  const recSha = runGit(recoveryRepo, ['rev-parse', 'HEAD']);
+  writeFileSync(join(recoveryRepo, 'fresh.txt'), 'fresh\n');
+  runGit(recoveryRepo, ['add', 'fresh.txt']);
+  runGit(recoveryRepo, ['commit', '--quiet', '-m', 'fresh recovery commit']);
+  const freshSha = runGit(recoveryRepo, ['rev-parse', 'HEAD']);
+  const recDir = join(results, 'run-recovery');
+  mkdirSync(recDir, { recursive: true });
+  writeFileSync(
+    join(recDir, 'verify-result.json'),
+    JSON.stringify({
+      ...JSON.parse(fixture),
+      run: 'e'.repeat(64),
+      candidate: recSha,
+      base: recSha,
+      tree: runGit(recoveryRepo, ['rev-parse', `${recSha}^{tree}`]),
+    }) + '\n',
+  );
+  // First cache recSha while genuinely absent from project.repository.
+  assert.equal(await run(baseArgv(), world.host), EXIT.passed);
+  // Fetch both recSha (cached foreign) and freshSha (newly seen) onto topic refs, then run one
+  // pass where batch + single commit checks fail.
+  runGit(project.repository, [
+    'fetch',
+    '--quiet',
+    recoveryRepo,
+    `${freshSha}:refs/heads/recovery-topic`,
+  ]);
+  const freshDir = join(results, 'run-recovery-fresh');
+  mkdirSync(freshDir, { recursive: true });
+  writeFileSync(
+    join(freshDir, 'verify-result.json'),
+    JSON.stringify({
+      ...JSON.parse(fixture),
+      run: 'f'.repeat(64),
+      candidate: freshSha,
+      base: recSha,
+      tree: runGit(recoveryRepo, ['rev-parse', `${freshSha}^{tree}`]),
+    }) + '\n',
+  );
+  const failAll = async (_repo: string, ids: readonly string[]) => ({
+    known: new Set<string>(),
+    unchecked: new Set(ids),
+  });
+  assert.equal(
+    await observe(baseArgv().slice(1), world.host, { checkCommits: failAll }),
+    EXIT.passed,
+  );
+  const afterFailedRecheck = JSON.parse(readFileSync(last(world).reportJson as string, 'utf8'));
+  assert.equal(
+    afterFailedRecheck.run.sources.find((s: { adapter: string }) => s.adapter === 'verify-result')
+      ?.read,
+    1,
+  );
+  // With ZERO object or ref changes, the next healthy pass MUST detect and read both recSha & freshSha.
+  assert.equal(await run(baseArgv(), world.host), EXIT.passed);
+  const afterRecovery = JSON.parse(readFileSync(last(world).reportJson as string, 'utf8'));
+  assert.equal(
+    afterRecovery.run.sources.find((s: { adapter: string }) => s.adapter === 'verify-result')?.read,
+    4,
+    'present topic candidates (fresh and cached-foreign) must not remain skipped after a failed batch+single check with no object or ref change',
+  );
+  rmSync(recDir, { recursive: true, force: true });
+  rmSync(freshDir, { recursive: true, force: true });
+
   // 4. Same-size replacement of settled verify-result.json retaining original mtime: ctimeNs
   // change must force a cold re-read and surface the conflicting event for the same eventId.
   const beforeStat = lstatSync(settledPath);
@@ -270,9 +361,9 @@ test('V1.284 verify-result hints keep warm-vs-cold parity across topic fetches, 
   writeFileSync(settledPath, settledText);
   assert.equal(await run(baseArgv(), world.host), EXIT.passed);
 
-  // 5. Codex 2 mandatory nested-evidence test: with --verify-evidence pointing to the same root,
-  // adding a nested proof under an existing shard leaves the top-level root unchanged; verify-result
-  // skipping is disabled on --verify-evidence so the nested proof is always picked up.
+  // 5. Nested-evidence test: with --verify-evidence pointing to the same root, adding a nested
+  // proof under an existing shard leaves the top-level root unchanged; verify-result skipping is
+  // disabled when --verify-evidence is supplied so the nested proof is always read fresh.
   const evidenceRoot = join(world.root, 'verify-evidence');
   const rawRun = 'a'.repeat(32);
   const runHash = createHash('sha256').update(rawRun).digest('hex');

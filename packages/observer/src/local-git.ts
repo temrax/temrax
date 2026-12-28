@@ -586,15 +586,16 @@ export async function isAncestor(
   }
 }
 
-/** Those of the commits that the repository holds. */
-export async function knownCommits(
+/** Those of the commits that the repository holds, plus any commits whose presence could not be confirmed. */
+export async function checkKnownCommits(
   repository: string,
   commits: readonly string[],
-): Promise<ReadonlySet<string>> {
+): Promise<{ readonly known: ReadonlySet<string>; readonly unchecked: ReadonlySet<string> }> {
   const unique = [...new Set(commits)];
   checked(unique.every((commit) => fullId.test(commit)));
   const known = new Set<string>();
-  if (unique.length === 0) return known;
+  const unchecked = new Set<string>();
+  if (unique.length === 0) return { known, unchecked };
   const args = ['rev-list', '--no-walk', '--ignore-missing', '--stdin', '--'];
   try {
     const out = await run(
@@ -614,10 +615,19 @@ export async function knownCommits(
         for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
       } catch (singleError) {
         if (!(singleError instanceof GitReadFailure)) throw singleError;
+        unchecked.add(id);
       }
     }
   }
-  return known;
+  return { known, unchecked };
+}
+
+/** Those of the commits that the repository holds. */
+export async function knownCommits(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlySet<string>> {
+  return (await checkKnownCommits(repository, commits)).known;
 }
 
 /** The heads of pull requests that somebody fetched from GitHub, by their number. */
@@ -889,8 +899,8 @@ export function recordAdditions(repository: string, git: string, tip: string) {
 /** Whether a local record store ref exists in `repository`. */
 export async function storeRefExists(repository: string, ref: string): Promise<boolean> {
   checked(storeRef.test(ref));
-  const out = await run(repository, 'branch-tips', ['for-each-ref', '--format=%(objectname)', ref]);
-  return out.trim().length > 0;
+  const out = await run(repository, 'branch-tips', ['for-each-ref', '--format=%(refname)', ref]);
+  return out.split('\n').some((line) => line === ref);
 }
 
 /** When each record of a local store was added, by its digest. */

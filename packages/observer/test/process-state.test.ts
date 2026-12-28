@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   changedGroups,
+  checkKnownCommits,
   checkProcessGroups,
   DECISION_STORE,
   GitReadFailure,
@@ -180,9 +184,14 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
     'TOY.1 land (#1)',
   );
 
-  // 1. Genuine absent decision store: 0 decisions, no timedOut or incomplete flags.
+  // 1. Genuine absent decision store: 0 decisions, no timedOut or incomplete flags — even if a
+  // nested child ref like refs/temrax/decisions/archive exists under the same prefix.
   const missing = await readDecisions(repo.repository, () => null);
   assert.deepEqual(missing, { decisions: [], refused: 0 });
+  git(repo.repository, null, 'update-ref', `${DECISION_STORE}/archive`, base);
+  const childOnly = await readDecisions(repo.repository, () => null);
+  assert.deepEqual(childOnly, { decisions: [], refused: 0 });
+  git(repo.repository, null, 'update-ref', '-d', `${DECISION_STORE}/archive`);
 
   // 2. Existing decision store that hits a 1 ms timeout: reported as timedOut & incomplete.
   git(repo.repository, null, 'update-ref', DECISION_STORE, base);
@@ -198,4 +207,16 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
   const expired = await readReportHistory(repo.repository, line, groups, 0);
   assert.equal(expired.incomplete, true);
   assert.equal(expired.timedOut, true);
+
+  // 4. checkKnownCommits distinguishes confirmed absence from failed batch + failed single reads.
+  const absentSha = 'f'.repeat(40);
+  const presentCheck = await checkKnownCommits(repo.repository, [base, absentSha]);
+  assert.equal(presentCheck.known.has(base), true);
+  assert.equal(presentCheck.known.has(absentSha), false);
+  assert.equal(presentCheck.unchecked.size, 0);
+  const notARepo = mkdtempSync(join(tmpdir(), 'temrax-not-a-repo-'));
+  t.after(() => rmSync(notARepo, { recursive: true, force: true }));
+  const failedCheck = await checkKnownCommits(notARepo, [base, absentSha]);
+  assert.equal(failedCheck.known.size, 0);
+  assert.deepEqual([...failedCheck.unchecked].sort(), [base, absentSha].sort());
 });

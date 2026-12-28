@@ -43,6 +43,7 @@ import {
   originDefault,
   readCollectionState,
   readCommitDeliveries,
+  checkKnownCommits,
   knownCommits,
   landedCommits,
   outcomeLevels,
@@ -1296,6 +1297,10 @@ interface FileIdentity {
 }
 
 const OBJECT_STORE_KEY = '\0object-store';
+const PACK_FILE =
+  /^(?:pack-[0-9a-f]{40}(?:[0-9a-f]{24})?\.(?:pack|idx|rev|bitmap|mtimes|keep)|multi-pack-index(?:\.(?:rev|bitmap))?)$/u;
+const COMMIT_GRAPH_FILE = /^(?:commit-graph-chain|graph-[0-9a-f]{40}(?:[0-9a-f]{24})?\.graph)$/u;
+const LOOSE_TAIL = /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/u;
 
 type VerifyResultHint =
   | { readonly identity: FileIdentity; readonly status: 'settled'; readonly events: number }
@@ -1304,7 +1309,7 @@ type VerifyResultHint =
 
 type VerifyResultMemory = Awaited<ReturnType<typeof sessionMemory<VerifyResultHint>>>;
 
-async function objectStoreFingerprint(repository: string): Promise<string | null> {
+export async function objectStoreFingerprint(repository: string): Promise<string | null> {
   try {
     const objectsDir = join(await commonGitFolder(repository), 'objects');
     const rootStat = lstatSync(objectsDir, { bigint: true });
@@ -1321,7 +1326,7 @@ async function objectStoreFingerprint(repository: string): Promise<string | null
           a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
         );
         for (const pe of packEntries) {
-          if (pe.isSymbolicLink() || !pe.isFile() || pe.name.endsWith('.promisor')) return null;
+          if (pe.isSymbolicLink() || !pe.isFile() || !PACK_FILE.test(pe.name)) return null;
           const id = fileIdentity(join(subDir, pe.name));
           if (!id) return null;
           hash.update(
@@ -1333,9 +1338,21 @@ async function objectStoreFingerprint(repository: string): Promise<string | null
           a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
         );
         for (const ie of infoEntries) {
-          if (ie.isSymbolicLink() || ie.name === 'alternates' || ie.name === 'http-alternates')
+          if (ie.isSymbolicLink()) return null;
+          if ((ie.name === 'packs' || ie.name === 'commit-graph') && ie.isFile()) {
+            hash.update(`info\0${ie.name}\n`);
+          } else if (ie.name === 'commit-graphs' && ie.isDirectory()) {
+            const graphs = readdirSync(join(subDir, ie.name), { withFileTypes: true }).sort(
+              (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+            );
+            for (const ge of graphs) {
+              if (ge.isSymbolicLink() || !ge.isFile() || !COMMIT_GRAPH_FILE.test(ge.name))
+                return null;
+              hash.update(`info-graph\0${ge.name}\n`);
+            }
+          } else {
             return null;
-          hash.update(`info\0${ie.name}\n`);
+          }
         }
       } else if (/^[0-9a-f]{2}$/u.test(entry.name)) {
         const dirStat = lstatSync(subDir, { bigint: true });
@@ -1345,7 +1362,7 @@ async function objectStoreFingerprint(repository: string): Promise<string | null
           a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
         );
         for (const le of loose) {
-          if (le.isSymbolicLink() || !le.isFile()) return null;
+          if (le.isSymbolicLink() || !le.isFile() || !LOOSE_TAIL.test(le.name)) return null;
           hash.update(`loose\0${entry.name}${le.name}\n`);
         }
       } else {
@@ -1359,17 +1376,21 @@ async function objectStoreFingerprint(repository: string): Promise<string | null
 }
 
 function fileIdentity(path: string): FileIdentity | null {
-  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  if (!stat || !stat.isFile() || stat.nlink !== 1n || stat.ino === 0n || stat.ctimeNs === 0n)
+  try {
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat || !stat.isFile() || stat.nlink !== 1n || stat.ino === 0n || stat.ctimeNs === 0n)
+      return null;
+    return {
+      dev: String(stat.dev),
+      ino: String(stat.ino),
+      size: String(stat.size),
+      mtimeNs: String(stat.mtimeNs),
+      ctimeNs: String(stat.ctimeNs),
+      birthtimeNs: String(stat.birthtimeNs),
+    };
+  } catch {
     return null;
-  return {
-    dev: String(stat.dev),
-    ino: String(stat.ino),
-    size: String(stat.size),
-    mtimeNs: String(stat.mtimeNs),
-    ctimeNs: String(stat.ctimeNs),
-    birthtimeNs: String(stat.birthtimeNs),
-  };
+  }
 }
 
 const sameIdentity = (left: FileIdentity, right: FileIdentity) =>
@@ -1395,6 +1416,7 @@ async function readResults(
   jobs: ReadonlyMap<string, string>,
   open: OpenCommits,
   verifyHints?: VerifyResultMemory,
+  checkCommits: typeof checkKnownCommits = checkKnownCommits,
 ): Promise<{ readonly awaiting: number; readonly known: number }> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
@@ -1479,23 +1501,26 @@ async function readResults(
       currentStore !== null &&
       priorStore?.status === 'store' &&
       priorStore.fingerprint === currentStore;
-    if (useHints && currentStore !== null)
-      verifyHints!.set(OBJECT_STORE_KEY, { status: 'store', fingerprint: currentStore });
     const toCheck = [
       ...records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
       ...(storeUnchanged ? [] : cachedForeign.map((item) => item.candidate)),
     ];
-    const known =
-      toCheck.length === 0 ? new Set<string>() : await knownCommits(request.repository, toCheck);
+    const { known, unchecked } =
+      toCheck.length === 0
+        ? { known: new Set<string>(), unchecked: new Set<string>() }
+        : await checkCommits(request.repository, toCheck);
+    if (useHints && currentStore !== null && unchecked.size === 0)
+      verifyHints!.set(OBJECT_STORE_KEY, { status: 'store', fingerprint: currentStore });
     const isKnownCandidate = (candidate: string) =>
       [known, commits.decided, commits.landed].some((held) => held.has(candidate));
     for (const item of cachedForeign) {
       if (!isKnownCandidate(item.candidate)) {
-        verifyHints!.set(item.path, {
-          identity: item.identity,
-          status: 'foreign',
-          candidate: item.candidate,
-        });
+        if (!unchecked.has(item.candidate))
+          verifyHints!.set(item.path, {
+            identity: item.identity,
+            status: 'foreign',
+            candidate: item.candidate,
+          });
         continue;
       }
       let record;
@@ -1528,7 +1553,7 @@ async function readResults(
             ? true
             : candidate !== null && isKnownCandidate(candidate));
       if (include) kept.push(item);
-      else if (useHints && identity && candidate !== null)
+      else if (useHints && identity && candidate !== null && !unchecked.has(candidate))
         verifyHints!.set(path, { identity, status: 'foreign', candidate });
     }
     records = kept;
@@ -2173,14 +2198,23 @@ export interface ObserveRun {
  * procedure package, and it writes nothing outside the namespace. Standard output holds one JSON line
  * for programs; the sentence for the person at the terminal goes to standard error.
  */
-export async function observe(argv: readonly string[], host: Host): Promise<ExitCode> {
+export async function observe(
+  argv: readonly string[],
+  host: Host,
+  optionsOverride?: { readonly checkCommits?: typeof checkKnownCommits },
+): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = await observeBase(host, options, currentCheckout('observe'));
   const project = await readProject(host, options, base);
-  const { exit, line, sentence, view } = await collectProject(host, options, project);
+  const { exit, line, sentence, view } = await collectProject(
+    host,
+    options,
+    project,
+    optionsOverride?.checkCommits,
+  );
   const origin =
     project.request.githubHost === 'github.com' && project.request.github === null
       ? await hostedOrigin(base.repository, options.value('--git'))
@@ -2336,6 +2370,7 @@ async function collectProject(
   host: Host,
   options: ParsedOptions,
   project: Project,
+  checkCommits: typeof checkKnownCommits = checkKnownCommits,
 ): Promise<ObserveRun> {
   const { ci, config, settings, assignmentRoles, allowRequestedLine, predicate } = project;
   const { request, observedAt, merges, worktrees, deliveries, team } = project;
@@ -2564,6 +2599,7 @@ async function collectProject(
       jobs,
       openOnes,
       verifyHints,
+      checkCommits,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
     verifyKnown += skipped;
