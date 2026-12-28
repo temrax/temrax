@@ -39,7 +39,7 @@ import { recheck } from './recheck.ts';
 import { planBinding } from './binding.ts';
 import { planScaffold } from './plan.ts';
 import { indexJournals } from './reuse.ts';
-import { countCases } from './growth.ts';
+import { countCases, inventorySteps } from './growth.ts';
 import { resolveCommit, treeOf } from './git.ts';
 import { JournalRefusal } from './journal.ts';
 import { baseConfiguration } from './provenance.ts';
@@ -267,7 +267,12 @@ export async function runVerificationPart(
     return { outcome: 'refused', reason: 'plan_mismatch' };
   const count = countCases(admit.basePlan, input.inventory);
   if (count.outcome !== 'counted') return { outcome: 'refused', reason: 'case_count_failed' };
-  if (count.notListable.length !== plan.parts.length)
+  // A part can carry several Node commands. The join still expects every test to be unlisted.
+  const unlisted = new Set(count.notListable);
+  if (
+    unlisted.size !== inventorySteps(admit.basePlan).length ||
+    plan.parts.some((entry) => !entry.obligations.some((id) => unlisted.has(id)))
+  )
     return { outcome: 'refused', reason: 'plan_mismatch' };
   try {
     const admission = await admitPlan({ ...admit, inventory: count.inventory });
