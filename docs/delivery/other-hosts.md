@@ -40,7 +40,8 @@ agent skill files locally, and prints an honest summary note:
 When `origin` is a readable credential-free HTTPS address, an absolute local path, or a `file://`
 URL, plain `npx temrax init` compares local `refs/heads/main` against the remote and stops with
 `base_changed` before writing if they differ. For SSH origins, credential-bearing URLs, or explicit
-`npx temrax init --repository <dir>`, setup stays local and notes that `main` was not checked.
+`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that `main`
+was not checked.
 
 Commit the generated setup files on the default branch and push them:
 
@@ -66,14 +67,16 @@ git commit -m "Describe the change"
 git push -u origin feat/my-change
 ```
 
-If you want to run verification locally before delivering, pass the checkout folder and the full
-base commit SHA:
+If you want to run verification locally before delivering, pass the checkout's full absolute path
+in quotes and the full base commit SHA:
 
 ```sh
-npx temrax verify run --repository . --base <full-base-sha>
+npx temrax verify run --repository "<absolute-path-to-repo>" --base <full-base-sha>
 ```
 
-On bash or zsh you can pass `$(git rev-parse origin/main)` for `<full-base-sha>`. When stdin or
+`--repository` requires a fully qualified path (a relative path such as `.` is refused). On bash or
+zsh you can pass `"$PWD"` and `$(git rev-parse origin/main)`; in PowerShell, `"$((Get-Location).Path)"`
+and `(git rev-parse origin/main)`. When stdin or
 stderr is not an interactive terminal, `verify run` and `deliver` write a status line to stderr on
 start (`Verifying the change. This can take as long as the tests.` or
 `Delivering the change. This can take as long as the tests.`) and repeat every 55 seconds while the
@@ -137,10 +140,11 @@ gh auth login --hostname ghe.example.com
 npx temrax init --github-host ghe.example.com
 ```
 
-For offline local setup without contacting the host, run:
+For offline local setup without contacting the host, pass the checkout's full absolute path in
+quotes:
 
 ```sh
-npx temrax init --repository . --github-host ghe.example.com
+npx temrax init --repository "<absolute-path-to-repo>" --github-host ghe.example.com
 ```
 
 Temrax writes `"schemaVersion": 10` and `"githubHost": "ghe.example.com"` into
