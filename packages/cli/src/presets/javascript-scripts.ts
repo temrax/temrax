@@ -2015,6 +2015,19 @@ export function resolveScript(
       .slice(0, -1)
       .every((entry) => isPrepOrCheckLink(entry.raw, key, scripts, 0, localVisited))
   ) {
+    // An inner package manager can consume the outer script's reporter flags.
+    if (last.linkHop && lastTarget.scriptKey) {
+      if (lastTarget.args?.includes('--')) {
+        return fail(`cannot forward report options after "--" in "${lastTarget.scriptKey}".`);
+      }
+      const prefix = resolved.slice(0, -1);
+      if (prefix.every((entry) => isPureCheckLink(entry.raw, key, scripts, 0, localVisited))) {
+        return finish(
+          [lastTarget],
+          prefix.map((entry) => entry.linkHop?.key ?? entry.raw),
+        );
+      }
+    }
     return finish([{ ...lastTarget, scriptKey: key, wrapped: true }]);
   }
   // Pure check/lint/spelling links before an unwrapped positional `node --test <globs>` command:
