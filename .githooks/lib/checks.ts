@@ -283,7 +283,7 @@ interface BatchedObject {
   readonly body: Buffer;
 }
 
-/** Parses `git cat-file --batch` stdout for the requested OIDs in exact order, fail-closed. */
+/** Parses `git cat-file --batch` stdout for the requested blob OIDs in exact order, fail-closed. */
 export function parseCatFileBatch(
   unique: readonly string[],
   stdout: Buffer,
@@ -294,7 +294,7 @@ export function parseCatFileBatch(
     const headerEnd = stdout.indexOf(0x0a, offset);
     if (headerEnd === -1) throw new HookBlocked('unexpected git cat-file --batch output');
     const match = CAT_FILE_HEADER.exec(stdout.subarray(offset, headerEnd).toString('utf8'));
-    if (!match || match[1] !== expectedOid) {
+    if (!match || match[1] !== expectedOid || match[2] !== 'blob') {
       throw new HookBlocked('unexpected git cat-file --batch output');
     }
     const size = Number(match[3]);
@@ -343,7 +343,7 @@ function areStoreEntries(entries: readonly string[]): boolean {
   const blobs = catFileBatch(parsed.map((item) => item.oid));
   return parsed.every((item) => {
     const blob = blobs.get(item.oid);
-    if (!blob || blob.type !== 'blob') return false;
+    if (!blob) throw new HookBlocked('unexpected git cat-file --batch output');
     return createHash('sha256').update(blob.body).digest('hex') === item.digest;
   });
 }

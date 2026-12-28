@@ -148,6 +148,8 @@ test('parseCatFileBatch rejects malformed, missing, truncated, and trailing outp
     `${oid} blob \n\n`,
     `${oid} blob -1\n\n`,
     `${oid} blob 01\na\n`,
+    `${oid} tree 0\n\n`,
+    `${oid} commit 0\n\n`,
     `${oid} missing\n`,
     `${oid} blob 5\nhello`,
     `${oid} blob 5\nhello\nextra`,
