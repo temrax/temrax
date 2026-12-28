@@ -689,5 +689,82 @@ test('V1.281b: record push opens only newly added blobs and rejects overwrites, 
     );
     assert.deepEqual(freshRef.value, []);
     assert.equal(freshRef.openedOids, 2);
+
+    // Malformed oldTip (extra non-store entry) or duplicate-name oldTip trusts zero pairs and
+    // forces all carried blobs to be re-verified; duplicate names in a pushed tree are refused.
+    const rawTree = (items: readonly (readonly [string, string])[]) => {
+      const raw = Buffer.concat(
+        items.map(([name, oid]) =>
+          Buffer.concat([
+            Buffer.from(`100644 ${name}`, 'utf8'),
+            Buffer.from([0]),
+            Buffer.from(oid, 'hex'),
+          ]),
+        ),
+      );
+      const res = child.spawnSync(
+        'git',
+        ['hash-object', '-t', 'tree', '-w', '--literally', '--stdin'],
+        {
+          cwd: sandbox.repository,
+          env: sandbox.env,
+          input: raw,
+          encoding: 'utf8',
+          windowsHide: true,
+        },
+      );
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    const malformedOldTree = output(
+      sandbox,
+      ['mktree'],
+      sortEntries([`100644 blob ${r1Blob}\t${digest(r1)}`, `100644 blob ${r2Blob}\tnote.txt`]),
+    );
+    const malformedOldTip = storeCommit(sandbox, malformedOldTree, [], 'temrax verdict');
+    const cleanOverMalformed = storeCommit(
+      sandbox,
+      storeTree(sandbox, [r1, r2]),
+      [malformedOldTip],
+      'temrax verdict',
+    );
+    const overMalformed = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${cleanOverMalformed} refs/temrax/verdicts ${malformedOldTip}\n`,
+      ),
+    );
+    assert.deepEqual(overMalformed.value, []);
+    assert.equal(overMalformed.openedOids, 2);
+
+    const dupTree = rawTree([
+      [digest(r1), r1Blob],
+      [digest(r1), r2Blob],
+    ]);
+    const dupOldTip = storeCommit(sandbox, dupTree, [], 'temrax verdict');
+    const cleanOverDup = storeCommit(
+      sandbox,
+      storeTree(sandbox, [r1, r2]),
+      [dupOldTip],
+      'temrax verdict',
+    );
+    const overDup = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${cleanOverDup} refs/temrax/verdicts ${dupOldTip}\n`,
+      ),
+    );
+    assert.deepEqual(overDup.value, []);
+    assert.equal(overDup.openedOids, 2);
+
+    const dupPushed = storeCommit(sandbox, dupTree, [oldTip], 'temrax verdict');
+    const dupPushedFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${dupPushed} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(dupPushedFindings.some((f) => f.rule === 'rule record-commit-form'));
   });
 });
