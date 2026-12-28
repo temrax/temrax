@@ -171,6 +171,44 @@ async function onlyOrigin(repository: string, git?: string): Promise<string | nu
   return address && others.join('') === '' ? address : null;
 }
 
+/** A display name and a comparison key, without the login or any transport options. */
+export interface HostedProject {
+  readonly host: string;
+  readonly port: string | null;
+  readonly path: string;
+}
+
+/** Git's scp notation and network URLs. Do not turn local paths into project names. */
+export function hostedProject(address: string): HostedProject | null {
+  const scp = /^(?:[^@/:\s]+@)?([\w.-]+|\[[\da-f:]+\]):(?!\/\/)(.+)$/iu.exec(address);
+  const url =
+    /^(?:https?|ssh|git):\/\/(?:[^/@\s]+@)?([\w.-]+|\[[\da-f:]+\])(?::(\d{1,5}))?\/(.+)$/iu.exec(
+      address,
+    );
+  if (!url && (!scp || isAbsolute(address))) return null;
+  const host = (url?.[1] ?? scp![1]!).toLowerCase();
+  const port = url?.[2] ?? null;
+  const path = (url?.[3] ?? scp![2]!).replace(/\/$/u, '').replace(/\.git$/u, '');
+  if (
+    !path ||
+    path
+      .split('/')
+      .some((part) => !/^[\p{L}\p{N}_.~-]+$/u.test(part) || part === '.' || part === '..')
+  )
+    return null;
+  return { host, port, path };
+}
+
+/** Hosted non-GitHub project including optional port and case-sensitive nested path. */
+export async function hostedOrigin(
+  repository: string,
+  git?: string,
+): Promise<HostedProject | null> {
+  const address = await onlyOrigin(repository, git);
+  const project = address && hostedProject(address);
+  return project && (project.host !== GITHUB || project.port !== null) ? project : null;
+}
+
 const HOST = /^(?=.{4,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
 // A name from the SSH settings can have a dot too, such as `github.com-work` for a second account.
 const ALIAS = /^github\.(?:com.*|[^.]+)$|\.(?!xn--)[a-z0-9-]*[0-9-][a-z0-9-]*$/u;

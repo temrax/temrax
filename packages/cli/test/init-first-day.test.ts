@@ -148,7 +148,7 @@ test('the section stays ours whatever a formatter did to its blank lines', async
 });
 
 test('a formatted section of an earlier version is renewed between the lines of the project', async (t) => {
-  assert.equal(previousProcedures.length, 7);
+  assert.equal(previousProcedures.length, 8);
   for (const [index, earlier] of previousProcedures.entries()) {
     const p = repository(t);
     assert.equal(await p.init(), EXIT.passed);
@@ -282,29 +282,23 @@ test('V1.119: setup outside a Git repository, conflict callers, non-GitHub origi
     /review, back up, or remove it, then run temrax init again/u,
   );
 
-  // A two-segment origin can be Enterprise. A subgroup path cannot.
+  // 6. Non-GitHub origin sets up locally with an honest note about supported commands (V1.196).
   const gitlab = repository(t);
   writeFileSync(gitlab.path('package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
   writeFileSync(gitlab.path('package-lock.json'), '{"lockfileVersion":3,"packages":{}}\n');
   gitlab.commit('Node project');
   git(gitlab.dir, ['remote', 'add', 'origin', 'https://gitlab.example/team/app.git']);
   await inFolder(gitlab.dir, async () => {
-    assert.equal(await run(['init'], gitlab.client), EXIT.refused);
-    assert.equal(gitlab.answer().refusal, 'github_host_confirmation');
-    assert.equal(
-      gitlab.answer().message,
-      'Found gitlab.example on origin. If you trust it, run temrax init --github-host gitlab.example.',
-    );
-    assert.equal(existsSync(gitlab.path('temrax.config.json')), false);
+    assert.equal(await run(['init'], gitlab.client), EXIT.passed);
+    assert.match(gitlab.answer().note, /setup.*verify run.*observe.*ui/iu);
     git(gitlab.dir, [
       'remote',
       'set-url',
       'origin',
       'https://gitlab.example/team/subgroup/app.git',
     ]);
-    assert.equal(await run(['init'], gitlab.client), EXIT.refused);
-    assert.equal(gitlab.answer().refusal, 'checkout_refused');
-    assert.match(gitlab.answer().message, /not a GitHub repository.*temrax verify run/u);
+    assert.equal(await run(['init'], gitlab.client), EXIT.passed);
+    assert.match(gitlab.answer().note, /setup.*verify run.*observe.*ui/iu);
   });
 
   // READING-602 Should 2 / FD-6: existing 1.0.0 standard node config stays untouched and prints

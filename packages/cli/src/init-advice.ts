@@ -50,7 +50,7 @@ const withCli = (text: string) => text.replaceAll('temrax ', `${temraxInvocation
 export const generalCommandHint = (): string => withCli(GENERAL_COMMAND_HINT);
 
 export const notARepositoryAdvice = (): string =>
-  `This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "${temraxCommand('init')}" in its root folder.`;
+  `This folder is not a Git repository. Clone your repository first (or run "git init" and add an "origin" remote), then run "${temraxCommand('init')}" in its root folder.`;
 
 export const subfolderAdvice = (): string =>
   `Run "${temraxCommand('init')}" from the root folder of your Git repository, not a subfolder.`;
@@ -103,7 +103,7 @@ export function runGit(host: Host, root: string, args: readonly string[]): strin
 }
 
 export const NOT_A_REPOSITORY_ADVICE =
-  'This folder is not a Git repository. Clone your GitHub repository first (or run "git init" and add a GitHub "origin" remote), then run "temrax init" in its root folder.';
+  'This folder is not a Git repository. Clone your repository first (or run "git init" and add an "origin" remote), then run "temrax init" in its root folder.';
 
 export const SUBFOLDER_ADVICE =
   'Run "temrax init" from the root folder of your Git repository, not a subfolder.';
@@ -138,10 +138,10 @@ export function diagnoseCheckoutRefusal(host: Host, root: string, fallback: stri
     return `Make the first commit on "main" and publish that branch to GitHub through the "origin" remote before running "${temraxCommand('init')}".`;
   const remote = runGit(host, root, ['remote', 'get-url', 'origin']);
   if (remote === null || remote.trim() === '')
-    return `This repository has no "origin" remote. Connect it to GitHub with "git remote add origin https://<host>/<owner>/<repo>.git" and push the default branch, then run "${temraxCommand('init')}".`;
+    return `This repository has no "origin" remote. Connect it with "git remote add origin <repository-url>" and push the default branch, then run "${temraxCommand('init')}".`;
   // Never echo a remote that may contain credentials.
   if (!parseGithubOrigin(remote.trim()))
-    return `The "origin" remote is not a GitHub repository. Use a single HTTPS, SSH or scp-style origin for your GitHub host, or run "${temraxCommand('verify run')}" locally.`;
+    return `Check the address of the "origin" remote or run "${temraxCommand('init')} --repository <absolute-path>" for local setup.`;
   if (runGit(host, root, ['symbolic-ref', '--short', 'HEAD']) === null)
     return baseBranchMessage(null, 'main', { host, root });
   return fallback;
@@ -155,7 +155,7 @@ export function baseBranchMessage(
   const main = typeof mainOrCheckout === 'string' ? mainOrCheckout : 'main';
   const checkout = typeof mainOrCheckout === 'object' ? mainOrCheckout : maybeCheckout;
   if (branch === main)
-    return `Branch "${main}" does not match the current ${main} branch on GitHub. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
+    return `Branch "${main}" does not match the current ${main} branch on origin. Run "git fetch origin", then "git rev-list --left-right --count ${main}...origin/${main}" (ahead, behind). If only behind, run "git pull --ff-only origin ${main}". If only ahead, publish your commits. If both counts are positive, the branches have diverged. Reconcile them before retrying setup.`;
   if (checkout) {
     const list = runGit(checkout.host, checkout.root, ['worktree', 'list', '--porcelain', '-z']);
     if (!list?.startsWith('worktree ') || !list.endsWith('\0\0'))
