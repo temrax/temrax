@@ -39,7 +39,7 @@ What this setup does **not** promise:
 
 - A GitHub organization on **GitHub Team** or **GitHub Enterprise Cloud (on `github.com`)** (a
   personal account, an organization on the Free plan, and non-`github.com` Enterprise hosts cannot
-  enforce this check in 1.1.0).
+  enforce this check in 1.2.0).
 - For step 5, a person who can change organization rulesets (an organization owner), for about a
   quarter of an hour; every other step can be done by anyone with write access to the repository.
 - **Temrax 1.1.0 or later** and the **GitHub CLI (`gh`)** signed in on the computer that runs
@@ -230,7 +230,7 @@ private repositories require Enterprise Cloud.
   to check `team.check` against `main` (reporting `enforced_pr`, `enforced_queue`, `prepared`,
   `incomplete`, `mismatch`, `exception` including `merge_queue` ruleset exceptions, or
   `unreadable`, and naming missing `temrax` up-to-date branch checks clearly). Automated
-  `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.1.0.
+  `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.2.0.
 - **Turning off a merge queue:** switch `teamCheck` from `"workflow-queue"` to `"workflow-pr"` and
   merge that change first; only then disable the merge queue on GitHub and switch the repository
   ruleset to require the named `temrax` check with an up-to-date branch.

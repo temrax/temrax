@@ -1,19 +1,18 @@
 # What Temrax needs and what it does
 
-Temrax tests a code change on the developer's computer, can have an AI model review it, and then
-merges it on GitHub. It is made for work with AI coding agents such as Claude Code, Codex and
-Antigravity. This page is for the person who approves Temrax in a company. It describes version
-1.1.0: first the ordinary mode for one user, then the modes that may do more.
+Temrax tests code changes on the developer’s computer. It can arrange a review and deliver
+a change through a GitHub pull request or directly to another supported Git server. This guide
+helps people who approve Temrax for company use assess version 1.2.0. It covers single-user
+mode first, then the modes with additional permissions.
 
 ## In short
 
 - Temrax is a command line. It starts only when someone calls it, with the rights of that person.
-  One process outlives a command: after `temrax deliver` it collects the cost figures of that
-  delivery and ends by itself.
+  After delivery on GitHub a short-lived background process can collect the cost figures.
 - It installs no service and no autostart, needs no administrator rights, opens no network port
   itself and sends nothing to us: there is no Temrax server, no telemetry and no update check.
-- It talks to GitHub through `git` and `gh` and runs the tests of the project. `temrax deliver`
-  changes the main branch on GitHub, with the developer's own `gh` sign-in.
+- It runs the project tests. On GitHub it uses `git` and `gh`. On other supported Git hosts,
+  a single user can deliver through Git with permission to advance the default branch.
 - To count tokens it reads the local session files of Claude Code, Codex and Antigravity. They hold
   whole conversations; Temrax keeps only figures and a few short text fields, and sends nothing.
 - A review by an AI model is off until the project releases files for a provider. The model then
@@ -57,13 +56,14 @@ Antigravity. This page is for the person who approves Temrax in a company. It de
 ## What it needs
 
 - Node.js 24.12 or later (24.x or 26.x) with npm, Git 2.38 or later (2.41 on Windows; also found in
-  the Windows account folder under `AppData\Local\Programs\Git` or `scoop\apps\git\current`), and
-  GitHub CLI (`gh`) in their standard locations, with `gh` signed in. No administrator rights and no
-  compiler.
+  the Windows account folder under `AppData\Local\Programs\Git` or `scoop\apps\git\current`).
+  GitHub delivery also needs GitHub CLI (`gh`) in its standard location with `gh` signed in.
 - On Windows, open a normal terminal before cloning the project and running Temrax so that new
   folders belong to your account.
-- A repository on `github.com` (or, for single-user delivery, a confirmed `*.ghe.com` or GitHub
-  Enterprise Server 3.21+ host via `temrax init --github-host <hostname>`).
+- For GitHub, a repository on `github.com` or, for one user, a confirmed `*.ghe.com` or GitHub
+  Enterprise Server 3.21+ host via `temrax init --github-host <hostname>`.
+- For [direct delivery on other Git hosts](other-hosts.md), one HTTPS or SSH `origin` with
+  non-interactive Git authentication. This path needs no `gh` or pull request.
 - Windows 11 x64, Linux x64 or arm64, WSL2 with Windows interop disabled, or macOS with a logged-in
   desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
   and [Known gaps](gaps.md) what was not.
@@ -135,6 +135,7 @@ command), an installer, or anything with raised rights.
 <!-- prettier-ignore -->
 | Address | Who connects | When |
 | --- | --- | --- |
+| The configured Git server for direct delivery | `git` | `init` when checking the HTTPS origin, `deliver` when reading the remote, pushing and confirming the default branch |
 | `api.github.com`, `github.com` | `gh` and `git`; with a GitHub App, Temrax itself | `init`, `deliver`, `qa`, `review`, `gate`, `doctor`, `observe --fetch`, the run after `deliver`; in team mode `ui` as well |
 | `api.openai.com` | Temrax itself, asking the provider not to store the request (`store: false`) | Only with a review or a role job over the OpenAI API, or `temrax keys set openai` (unless `--no-check`) to check the model list |
 | `generativelanguage.googleapis.com` | Temrax itself, with the same request not to store | Only with a review over the Google API, or `temrax keys set google` (unless `--no-check`) to check the model list |
@@ -142,7 +143,7 @@ command), an installer, or anything with raised rights.
 | The addresses of Claude Code, Codex and Antigravity | The client | Only with a review or QA through this client on its subscription, and Temrax uses a personal subscription only on a computer that somebody marked with `temrax host mark-personal`. Their makers name the addresses |
 | The npm registry or your mirror | `npm` | When you install, and with `npx` |
 
-Nothing else, and a gateway of your own is not supported yet. `temrax ui` writes one file that the
+A custom provider gateway is not supported yet. `temrax ui` writes one file that the
 browser opens, and the content policy of the page forbids every request. Temrax itself opens no
 network port: on macOS the keeper uses a local socket in a folder that only the user can read, and
 with a resource that needs Docker it is Docker that publishes a database on `127.0.0.1`.
@@ -159,12 +160,16 @@ does not get the proxy and certificate variables today.
 
 ## What leaves the computer
 
-- **To GitHub.** With the sign-in of `gh`, `temrax deliver` moves the main branch forward to the
-  verified commit, never by force; with a merge queue it puts the pull request into the queue
-  instead. These are its only two writing calls. It reads the repository, its main branch, the
+- **To another supported Git host.** After you push the working branch, `temrax deliver` asks
+  Git to fast-forward the default branch from the checked base to the verified commit and
+  checks the resulting tip. This path uses the Git remote without a platform API.
+- **To GitHub.** With the sign-in of `gh`, `temrax deliver` can advance the default branch to the
+  verified commit or put the pull request into a merge queue. For eligible independent edits on
+  GitHub.com it can also merge an updated `main` locally and push the verified result to the
+  pull request branch. It reads the repository, its main branch, the
   rules and rulesets, the open pull requests of this branch with their title and text (for QA), and
   the runs and jobs of Actions (for times). It creates no pull request, writes no comment, sets no
-  status, creates no tag and changes no setting; the agent pushes the branch and opens the pull
+  status, creates no tag and changes no setting; the agent makes the initial push and opens the pull
   request with `git` and `gh`. The rights this takes, read from the code and not tried one by one:
   read on the repository, on pull requests and on Actions; write on the contents.
 - **In queue and team mode** the caller also pushes five stores of records, exactly the tips that
@@ -223,9 +228,10 @@ of the system, or the data of a browser.
 | Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
 | Sent | Nothing |
 
-After `temrax deliver`, one `node` process does this in the background: it fetches the landed state
-(`git fetch`, 35 seconds at most), asks GitHub for the times of this one pull request, reads the
-figures and ends. `"observation": { "collectAfterDelivery": false }` turns off only this run. No
+Direct Git delivery starts no background collector. After GitHub delivery, a background `node`
+process can fetch the landed state
+(`git fetch`, 35 seconds at most), ask GitHub for the times of this pull request, read the
+figures and exit. `"observation": { "collectAfterDelivery": false }` turns off only this run. No
 setting stops the reading altogether: `temrax observe` and `temrax ui` read these files when
 somebody calls them, and `verify run`, `review run`, `qa` and `deliver` note which session called
 them.
