@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { deliverProject, project } from '../../src/deliver.ts';
 import { setup } from './delivery.ts';
@@ -30,7 +30,7 @@ export async function example(
   change: Record<string, string> = { 'docs/guide.md': 'updated\n' },
   queue = false,
   testPath = 'src/view.test.mjs',
-  extra?: 'lint' | 'playwright' | 'node',
+  extra?: 'lint' | 'playwright' | 'node' | 'neutral-docs',
 ) {
   const extraFiles: Record<string, string> = {};
   const dependencies: Record<string, string> = { ...manifest.devDependencies };
@@ -105,6 +105,26 @@ export async function example(
   const github = baseHost.github!(gitPath());
   const host: typeof baseHost = {
     ...baseHost,
+    execution: (slot) => {
+      const execute = baseHost.execution(slot);
+      if (extra !== 'neutral-docs' || basename(slot) !== 'adapter') return execute;
+      return async (request) => {
+        const result = await execute(request);
+        const { operation, input } = JSON.parse(request.input);
+        if (
+          operation !== 'affected' ||
+          input.changed.length !== 1 ||
+          input.changed[0] !== 'docs/guide.md'
+        )
+          return result;
+        const reply = JSON.parse(result.stdout);
+        assert.equal(reply.outcome, 'answered');
+        return {
+          ...result,
+          stdout: JSON.stringify({ ...reply, output: { tests: [], groups: [], unknown: [] } }),
+        };
+      };
+    },
     github: () => ({
       run: async (args, input, limit) => {
         if (!args.some((arg) => arg.includes('viewerPermission')))
@@ -115,7 +135,11 @@ export async function example(
           squashMergeAllowed: true,
           mergeCommitAllowed: true,
           rebaseMergeAllowed: true,
-          defaultBranchRef: { name: 'main', target: { oid: row.base }, ...branchRules() },
+          defaultBranchRef: {
+            name: 'main',
+            target: { oid: fixture.remote.tip ?? row.base },
+            ...branchRules(),
+          },
         };
         return { exit: 0, stdout: Buffer.from(JSON.stringify({ data: { repository } })) };
       },
