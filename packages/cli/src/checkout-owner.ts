@@ -35,6 +35,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { executionDefaults } from '@temrax/core/execution';
 import { fileSlotBackend, openSlots, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import {
+  helperRecordOf,
   hostSupervisor,
   identityProbe,
   jobProcesses,
@@ -424,7 +425,17 @@ export async function ownCheckout<T>(
     if (other !== undefined) throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other))));
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
-    // A refusal of the record, or what the system says when its folder is none or is not ours.
+    // The lock wraps a helper failure in a slot refusal. The owner's own probe throws it directly.
+    const helper = host.platform === 'win32' ? helperRecordOf(error) : null;
+    if (helper?.outcome === 'policy_blocked')
+      throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
+    if (helper)
+      throw new CliRefusal(
+        helper.outcome,
+        helper.cause.code === 'ETIMEDOUT'
+          ? 'The Windows helper did not answer in time. Run the command again.'
+          : 'The Windows helper did not return a usable answer. Run the command again.',
+      );
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
     if (host.platform === 'darwin' && code === 'helper_start_failed')
       throw new CliRefusal(code, macAdvice(host, 'helper'));
@@ -435,9 +446,15 @@ export async function ownCheckout<T>(
         code,
         'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
       );
+    const owners = join(jobRoot, 'owners');
+    const unreadable =
+      error instanceof SlotRefusal
+        ? code === 'state_unreadable'
+        : error instanceof Error && 'path' in error && error.path === owners;
+    const reason = `Temrax cannot read which verifications are running (${code}).`;
     throw new CliRefusal(
       code,
-      `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
+      unreadable ? `${reason} When none is, move this folder away: ${owners}` : reason,
     );
   }
 

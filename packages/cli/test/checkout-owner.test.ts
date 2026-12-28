@@ -2,7 +2,7 @@
 // job without a confirmed end blocks its own checkout and no other, a living owner refuses a second
 // one, and an ended one leaves nothing. Processes, folders and job records are real; no network.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import childProcess, { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -21,12 +21,14 @@ import {
   watch,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { basename, dirname, join, relative } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { executionDefaults, slotStateLocation } from '@temrax/core/execution';
 import { slotJobRoot, type Slots } from '@temrax/slots';
+import { provisionCurrentHelper } from '@temrax/supervisor/host';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
@@ -56,6 +58,63 @@ function world(t: TestContext) {
   return { host, root, home, lines, checkout, jobRoot, folders, own, leave };
 }
 const busy = { name: 'CliRefusal', code: 'checkout_busy' };
+
+// Delay one real keeper answer, or supply the failure Node reports when the start times out.
+// The lock and the owner each ask for the caller's identity.
+for (const scenario of ['slow start', 'lock timeout', 'owner timeout', 'invalid answer']) {
+  test(
+    'Windows checkout helper: ' + scenario,
+    { skip: process.platform !== 'win32' },
+    async (t) => {
+      const { own, checkout } = world(t);
+      const repository = checkout('project');
+      const helper = provisionCurrentHelper();
+      const original = childProcess.spawnSync;
+      let births = 0;
+      childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) => {
+        if (
+          file !== helper.path ||
+          args?.[4] !== 'birth' ||
+          ++births !== (scenario === 'owner timeout' ? 2 : 1)
+        )
+          return original(file, args ?? [], options ?? {});
+        if (scenario === 'slow start') {
+          const delayStart =
+            'import runpy,sys,time;time.sleep(6);sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name="__main__")';
+          return original(file, [...args.slice(0, 3), '-c', delayStart, ...args.slice(3)], options);
+        }
+        if (scenario === 'invalid answer')
+          return { status: 0, stdout: 'unknown', stderr: '', signal: null };
+        return {
+          status: null,
+          signal: 'SIGTERM',
+          error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }),
+        };
+      }) as typeof original;
+      syncBuiltinESMExports();
+      try {
+        if (scenario === 'slow start') {
+          assert.equal(await own(repository, () => 'verified'), 'verified');
+          assert.ok(births > 0);
+        } else {
+          await assert.rejects(
+            own(repository, () => assert.fail('unexpected verification')),
+            {
+              code: 'helper_start_failed',
+              message:
+                scenario === 'invalid answer'
+                  ? 'The Windows helper did not return a usable answer. Run the command again.'
+                  : 'The Windows helper did not answer in time. Run the command again.',
+            },
+          );
+        }
+      } finally {
+        childProcess.spawnSync = original;
+        syncBuiltinESMExports();
+      }
+    },
+  );
+}
 
 test(
   'a Windows ARM Node process cannot acquire a verification identity',
