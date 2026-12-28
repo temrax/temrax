@@ -128,12 +128,14 @@ test('a partial session still counts its known writers against stored verdicts',
       },
     ],
   ];
+  const c = reviewCheckout(t);
+  const claude = c.session('claude-code', MODEL);
+  const stored = await c.review(claude, 'run', '--author', 'claude');
+  assert.equal(stored.exit, EXIT.passed);
+  const calls = c.api.calls;
   for (const [label, makePartial] of cases) {
-    const c = reviewCheckout(t);
-    const claude = c.session('claude-code', MODEL);
-    const stored = await c.review(claude, 'run', '--author', 'claude');
-    assert.equal(stored.exit, EXIT.passed, label);
-    const calls = c.api.calls;
+    c.resetSessions();
+    write(recordPath(c.world.home, claude), recordOf('claude-code', [MODEL]));
     await c.mark(makePartial(c));
     for (const subcommand of ['status', 'run']) {
       const answer = await c.review(claude, subcommand);
@@ -147,46 +149,50 @@ test('a partial session still counts its known writers against stored verdicts',
   }
 
   // Control: a partial session of another family does not falsely reject a valid stored verdict.
-  const control = reviewCheckout(t);
-  const claude = control.session('claude-code', MODEL, undefined);
-  const stored = await control.review(claude, 'run', '--author', 'claude');
-  assert.equal(stored.exit, EXIT.passed);
-  const status = await control.review(claude, 'status');
+  c.resetSessions();
+  const partialClaude = c.session('claude-code', MODEL, undefined);
+  await c.mark(partialClaude);
+  const status = await c.review(partialClaude, 'status');
   assert.deepEqual([status.exit, status.line.plan.status], [EXIT.passed, 'current']);
-  const runAgain = await control.review(claude, 'run');
+  const runAgain = await c.review(partialClaude, 'run');
   assert.deepEqual([runAgain.exit, runAgain.line.status], [EXIT.passed, 'current']);
+  assert.equal(c.api.calls, calls);
 });
 
 test('an unreadable session-marks or router-results folder refuses instead of hiding writers', async (t) => {
+  const w = world(t);
+  const places = placesOf(w.world.home);
+  const reset = () => {
+    w.resetSessions();
+    write(recordPath(w.world.home, w.claude), recordOf('claude-code', [MODEL]));
+  };
+
   // 1) session-marks replaced by a regular file (not a directory).
-  const marksBlocked = world(t);
-  const marksPath = placesOf(marksBlocked.world.home).sessionMarks;
-  write(marksPath, 'not a folder');
-  assert.deepEqual(await marksBlocked.ask(marksBlocked.claude), asks('claude'));
+  write(places.sessionMarks, 'not a folder');
+  assert.deepEqual(await w.ask(w.claude), asks('claude'));
 
   // 2) router-results replaced by a regular file.
-  const resultsFile = world(t);
-  write(placesOf(resultsFile.world.home).routerResults, 'not a folder');
-  assert.deepEqual(await resultsFile.ask(resultsFile.claude), asks('claude'));
+  reset();
+  write(places.routerResults, 'not a folder');
+  assert.deepEqual(await w.ask(w.claude), asks('claude'));
 
   // 3) symlink inside router-results yields kind === 'refused' in entriesBelow.
-  const resultsLink = world(t);
-  const resultsRoot = placesOf(resultsLink.world.home).routerResults;
-  const external = join(resultsLink.world.root, 'external-worker');
-  mkdirSync(resultsRoot, { recursive: true });
+  reset();
+  const external = join(w.world.root, 'external-worker');
+  mkdirSync(places.routerResults, { recursive: true });
   mkdirSync(external, { recursive: true });
   let linked = false;
   try {
-    symlinkSync(external, join(resultsRoot, 'linked-job'), 'junction');
+    symlinkSync(external, join(places.routerResults, 'linked-job'), 'junction');
     linked = true;
   } catch {
     // Skip only the symlink subcase if link creation is unavailable.
   }
-  if (linked) assert.deepEqual(await resultsLink.ask(resultsLink.claude), asks('claude'));
+  if (linked) assert.deepEqual(await w.ask(w.claude), asks('claude'));
 
   // Valid control: absent or real readable folders discover the caller cleanly.
-  const clean = world(t);
-  assert.deepEqual(await clean.ask(clean.claude), wrote('claude'));
+  reset();
+  assert.deepEqual(await w.ask(w.claude), wrote('claude'));
 });
 
 test('an unnamed advisor iteration in a Claude Code transcript marks the session incomplete', async (t) => {
@@ -277,13 +283,12 @@ test('a surviving Codex helper without its parent rollout still counts against s
   assert.equal(c.api.calls, calls);
 
   // Control: a surviving Codex helper of another family does not reject the stored gpt verdict.
-  const other = reviewCheckout(t);
-  const otherClaude = other.session('claude-code', MODEL);
-  assert.equal((await other.review(otherClaude, 'run', '--author', 'claude')).exit, EXIT.passed);
-  const otherParent = other.session('codex');
-  const otherHelper = other.session('codex');
+  c.resetSessions();
+  write(recordPath(home, claude), recordOf('claude-code', [MODEL]));
+  const otherParent = c.session('codex');
+  const otherHelper = c.session('codex');
   write(
-    recordPath(other.world.home, otherHelper),
+    recordPath(home, otherHelper),
     JSON.stringify({
       type: 'session_meta',
       payload: { source: { subagent: { thread_spawn: { parent_thread_id: otherParent.id } } } },
@@ -291,49 +296,49 @@ test('a surviving Codex helper without its parent rollout still counts against s
       '\n' +
       answersOf('codex', [MODEL]),
   );
-  await other.mark(otherParent);
-  assert.equal((await other.review(otherClaude, 'status')).line.plan.status, 'current');
-  assert.equal((await other.review(otherClaude, 'run')).line.status, 'current');
+  await c.mark(otherParent);
+  assert.equal((await c.review(claude, 'status')).line.plan.status, 'current');
+  assert.equal((await c.review(claude, 'run')).line.status, 'current');
+  assert.equal(c.api.calls, calls);
 });
 
 test('a previously marked session or helper with an invalid unterminated final line refuses with authors_unknown', async (t) => {
+  const c = reviewCheckout(t);
+  const { home } = c.world;
+
   // Refusal 1: previously marked session interrupted mid-record is never treated as complete.
-  const prior = reviewCheckout(t);
-  const writer = prior.session('claude-code', MODEL);
-  appendFileSync(
-    recordPath(prior.world.home, writer),
-    '{"type":"assistant","message":{"model":"gpt-',
-  );
-  await prior.mark(writer);
-  const caller = prior.session('claude-code', MODEL);
-  const refusedPrior = await prior.review(caller);
+  const writer = c.session('claude-code', MODEL);
+  appendFileSync(recordPath(home, writer), '{"type":"assistant","message":{"model":"gpt-');
+  await c.mark(writer);
+  const caller = c.session('claude-code', MODEL);
+  const refusedPrior = await c.review(caller);
   assert.deepEqual(
     [refusedPrior.exit, refusedPrior.line.refusal],
     [EXIT.refused, 'authors_unknown'],
     JSON.stringify(refusedPrior.line),
   );
-  assert.equal(prior.api.calls, 0);
+  assert.equal(c.api.calls, 0);
 
   // Refusal 2: helper subagent of the live caller with an invalid unterminated tail is refused too.
-  const helperCase = reviewCheckout(t);
-  const withHelper = helperCase.session('claude-code', MODEL);
+  c.resetSessions();
+  const withHelper = c.session('claude-code', MODEL);
   write(
-    recordPath(helperCase.world.home, withHelper, 'agent-tail'),
+    recordPath(home, withHelper, 'agent-tail'),
     answersOf('claude-code', [MODEL]) + '{"type":"assistant","message":{"model":"gpt-',
   );
-  const refusedHelper = await helperCase.review(withHelper);
+  const refusedHelper = await c.review(withHelper);
   assert.deepEqual(
     [refusedHelper.exit, refusedHelper.line.refusal],
     [EXIT.refused, 'authors_unknown'],
     JSON.stringify(refusedHelper.line),
   );
-  assert.equal(helperCase.api.calls, 0);
+  assert.equal(c.api.calls, 0);
 
   // Valid twin: the live caller's own parent transcript still flushing its last line proceeds.
-  const live = reviewCheckout(t);
-  const liveWriter = live.session('claude-code', MODEL);
-  appendFileSync(recordPath(live.world.home, liveWriter), '{"type":"assist');
-  const passed = await live.review(liveWriter);
+  c.resetSessions();
+  const liveWriter = c.session('claude-code', MODEL);
+  appendFileSync(recordPath(home, liveWriter), '{"type":"assist');
+  const passed = await c.review(liveWriter);
   assert.equal(passed.exit, EXIT.passed, JSON.stringify(passed.line));
-  assert.equal(live.api.requests, 1);
+  assert.equal(c.api.requests, 1);
 });

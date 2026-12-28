@@ -119,8 +119,12 @@ export interface Platform {
   validity(record: Verdict): Promise<ReturnType<typeof verdictValidity>>;
 }
 
-export function onPlatform(t: TestContext, config: object = CONFIG): Platform {
-  const world = makeWorld(t, { config });
+export function onPlatform(
+  t: TestContext,
+  config: object = CONFIG,
+  existingWorld?: World,
+): Platform {
+  const world = existingWorld ?? makeWorld(t, { config });
   const api = {
     requests: 0,
     calls: 0,
