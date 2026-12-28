@@ -400,3 +400,40 @@ test('explicit setup with --repository stays local with honest host notice on tw
     assert.deepEqual(afterPlain.result.changed, []);
   }
 });
+
+test('short SSH absolute path shares init, project identity, observe and ui with ssh://', async (t) => {
+  const { repo, origin, invoke, shown } = checkout(t);
+  origin('git@gitbox.local:/srv/git/team/cart.git');
+  const setup = await invoke('init');
+  assert.equal(setup.exit, EXIT.passed, JSON.stringify(setup.result));
+  assert.equal(setup.result.hostChecked, false);
+  for (const text of [setup.result.note, shown.join('\n')]) {
+    assert.match(text, /setup.*verify run.*observe.*ui.*deliver/iu);
+    assert.doesNotMatch(text, /Single-user deliver requires an HTTPS or SSH origin/u);
+  }
+  commitAll(repo, {});
+  git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+
+  const scpIdentity = await projectIdentity(process.platform, repo);
+  const scpObserve = await invoke('observe');
+  assert.equal(scpObserve.exit, EXIT.passed);
+  assert.deepEqual(scpObserve.result.origin, {
+    host: 'gitbox.local',
+    port: null,
+    path: 'srv/git/team/cart',
+  });
+  const scpUi = await invoke('ui', '--no-open');
+  assert.equal(scpUi.exit, EXIT.passed);
+  assert.ok(readFileSync(scpUi.result.page, 'utf8').includes('gitbox.local/srv/git/team/cart'));
+
+  origin('ssh://git@gitbox.local/srv/git/team/cart.git');
+  const urlIdentity = await projectIdentity(process.platform, repo);
+  assert.deepEqual(urlIdentity, scpIdentity);
+  assert.ok(namesProject(JSON.stringify(scpIdentity), urlIdentity));
+  const urlObserve = await invoke('observe');
+  assert.equal(urlObserve.exit, EXIT.passed);
+  assert.deepEqual(urlObserve.result.origin, scpObserve.result.origin);
+  const urlUi = await invoke('ui', '--no-open');
+  assert.equal(urlUi.exit, EXIT.passed);
+  assert.equal(urlUi.result.page, scpUi.result.page);
+});

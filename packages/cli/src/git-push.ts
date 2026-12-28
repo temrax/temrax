@@ -355,7 +355,8 @@ export function parsePushOrigin(
   if (userInfo !== undefined && userInfo.includes(':'))
     return { kind: 'refused', reason: 'credentials_in_url' };
   if (!SCP_HOST.test(host)) return { kind: 'refused', reason: 'protocol_unsupported' };
-  const path = normalizePath(rawPath!);
+  const scpPath = rawPath!.startsWith('/') ? rawPath!.slice(1) : rawPath!;
+  const path = normalizePath(scpPath);
   if (!path) return { kind: 'refused', reason: 'protocol_unsupported' };
 
   return {
