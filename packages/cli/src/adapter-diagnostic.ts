@@ -1,5 +1,10 @@
 import type { StackFailure } from '@temrax/core/evidence';
-import { HelperFailure, JobFolderFailure, type HelperFailureRecord } from '@temrax/supervisor/host';
+import {
+  HelperFailure,
+  UnconfirmedEnd,
+  type HelperFailureRecord,
+} from '@temrax/supervisor/execution';
+import { JobFolderFailure } from '@temrax/supervisor/host';
 
 export function ownershipDenied(helper: HelperFailureRecord | null): boolean {
   const cause = helper?.cause;
@@ -13,7 +18,7 @@ export function ownershipDenied(helper: HelperFailureRecord | null): boolean {
 }
 
 export function folderAdvice(folder: string): string {
-  return `Check the owner and write permissions of the Windows job folder ${folder}. Run Temrax as the user who owns it.`;
+  return `Check the owner and write permissions of the Windows job folder ${folder}. Use a regular terminal and a private job folder owned by your account.`;
 }
 
 /** Only typed failures and known codes can supply advice. Never quote an adapter's output. */
@@ -22,6 +27,12 @@ export function invalidDescription(reason: StackFailure, failure: unknown) {
     return {
       cause: reason,
       hint: 'The installed adapter sent an invalid description. Check the Temrax installation and retry.',
+    };
+  if (failure instanceof UnconfirmedEnd)
+    return {
+      cause: 'end_unconfirmed',
+      ...(failure.helper && { helper: failure.helper.outcome }),
+      hint: 'Temrax could not confirm that the adapter job ended. Check that its processes have stopped before retrying. Keep the job folder intact.',
     };
   if (!(failure instanceof HelperFailure))
     return {

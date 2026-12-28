@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { stackRequestDigest } from '@temrax/schema/stack-protocol';
-import { HelperFailure } from '@temrax/supervisor/host';
+import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -44,7 +44,14 @@ test(
   },
 );
 
-for (const cause of ['transport_failed', 'invalid_json', 'unavailable', 'timeout']) {
+for (const cause of [
+  'transport_failed',
+  'invalid_json',
+  'unavailable',
+  'timeout',
+  'unconfirmed',
+  'unconfirmed-helper',
+]) {
   test(
     'describe explains ' + cause + ' without blaming a changed path or leaking command output',
     async (t) => {
@@ -53,8 +60,9 @@ for (const cause of ['transport_failed', 'invalid_json', 'unavailable', 'timeout
         if (basename(slot) !== 'adapter') return world.host.execution(slot);
         return async (cmd) => {
           if (cause === 'transport_failed') throw new Error('private fixture text');
-          if (cause === 'timeout')
-            throw new HelperFailure({
+          if (cause === 'unconfirmed') throw new UnconfirmedEnd();
+          if (cause === 'timeout' || cause === 'unconfirmed-helper') {
+            const timeout = new HelperFailure({
               outcome: 'helper_start_failed',
               evidence: 'no_record',
               policy: null,
@@ -68,6 +76,9 @@ for (const cause of ['transport_failed', 'invalid_json', 'unavailable', 'timeout
                 detail: 'private fixture text',
               },
             });
+            if (cause === 'unconfirmed-helper') throw new UnconfirmedEnd(timeout.record);
+            throw timeout;
+          }
           const stdout =
             cause === 'unavailable'
               ? JSON.stringify({
@@ -96,7 +107,15 @@ for (const cause of ['transport_failed', 'invalid_json', 'unavailable', 'timeout
       );
       const answer = world.line();
       assert.equal(answer.reason, 'adapter_refused');
-      assert.equal(answer.detail.cause, cause === 'timeout' ? 'helper_start_failed' : cause);
+      if (cause === 'unconfirmed' || cause === 'unconfirmed-helper') {
+        assert.equal(answer.detail.cause, 'end_unconfirmed');
+        assert.equal(
+          answer.detail.helper,
+          cause === 'unconfirmed-helper' ? 'helper_start_failed' : undefined,
+        );
+        assert.match(answer.detail.hint, /could not confirm/i);
+        assert.doesNotMatch(answer.detail.hint, /try again|run the command again/i);
+      } else assert.equal(answer.detail.cause, cause === 'timeout' ? 'helper_start_failed' : cause);
       assert.ok(answer.detail.hint?.length);
       if (cause === 'timeout') {
         assert.match(answer.detail.hint, /time/i);
