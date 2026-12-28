@@ -28,6 +28,7 @@ const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-f
 const RAW_DIFF_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([ACMRTUX][0-9]{0,3})$/;
 const CAT_FILE_HEADER = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) ([a-z]+) (0|[1-9][0-9]*)$/;
+const ALLOWED_COMMIT_ENCODING = /^(?:utf-?8|iso-?8859-?1|latin1)$/i;
 export const DIFF_TREE_SENTINEL = '//TEMRAX-DIFF-TREE-END//';
 interface TreeEntry {
   readonly path: string;
@@ -145,20 +146,56 @@ interface CommitMeta {
   readonly emails: readonly [string, string];
 }
 
-/** Reads commit metadata via `git log` after verifying raw commits via `cat-file --batch` contain no NUL bytes. */
+/** Rejects NUL bytes and recoding headers that could introduce NUL truncation in `git log`. */
+function assertSafeCommitObject(raw: Buffer): void {
+  if (raw.includes(0x00)) throw new HookBlocked('commit object contains NUL byte');
+  const split = raw.indexOf('\n\n');
+  const headerText = (split === -1 ? raw : raw.subarray(0, split)).toString('utf8');
+  let sawEncoding = false;
+  let prevWasEncoding = false;
+  for (const line of headerText.split('\n')) {
+    if (prevWasEncoding && line.startsWith(' ')) {
+      throw new HookBlocked('unsupported commit encoding');
+    }
+    prevWasEncoding = false;
+    if (!/^encoding(?:\s|$)/i.test(line)) continue;
+    if (
+      sawEncoding ||
+      !line.startsWith('encoding ') ||
+      !ALLOWED_COMMIT_ENCODING.test(line.slice('encoding '.length))
+    ) {
+      throw new HookBlocked('unsupported commit encoding');
+    }
+    sawEncoding = true;
+    prevWasEncoding = true;
+  }
+}
+
+/** Reads commit metadata via `git log` in UTF-8 after verifying raw commits are NUL-safe. */
 function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitMeta> {
   const rawCommits = catFileBatch(commits);
   const unique: string[] = [];
   for (const [oid, entry] of rawCommits) {
     if (entry.type !== 'commit') throw new HookBlocked('unexpected git cat-file --batch output');
-    if (entry.body.includes(0x00)) throw new HookBlocked('commit object contains NUL byte');
+    assertSafeCommitObject(entry.body);
     unique.push(oid);
   }
   const meta = new Map<string, CommitMeta>();
   if (unique.length === 0) return meta;
   const result = runProcess(
     'git',
-    ['log', '--no-walk=unsorted', '--stdin', '-z', '--format=%H%n%ae%n%ce%n%B'],
+    [
+      '-c',
+      'i18n.logOutputEncoding=UTF-8',
+      '-c',
+      'i18n.commitEncoding=UTF-8',
+      'log',
+      '--no-walk=unsorted',
+      '--stdin',
+      '-z',
+      '--encoding=UTF-8',
+      '--format=%H%n%ae%n%ce%n%B',
+    ],
     `${unique.join('\n')}\n`,
   );
   if (result.status !== 0) throw new HookBlocked(`git log failed (exit ${result.status})`);

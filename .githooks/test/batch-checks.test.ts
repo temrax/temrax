@@ -466,7 +466,8 @@ test('commits with embedded NUL block fail-closed while ISO-8859-1 messages and 
   );
   const authorFindings = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [ambiguousAuthor]));
   assert.ok(authorFindings.some((f) => f.rule === 'rule noreply-address'));
-  // Declared ISO-8859-1 commit encoding is recoded by git log so non-ASCII private words still match.
+  // Declared ISO-8859-1 commit encoding is recoded to UTF-8 even under non-UTF-8 i18n.logOutputEncoding.
+  assert.equal(sandbox.git(['config', 'i18n.logOutputEncoding', 'ISO-8859-1']).status, 0);
   const latin1List: SearchList = {
     rules: [
       {
@@ -489,5 +490,30 @@ test('commits with embedded NUL block fail-closed while ISO-8859-1 messages and 
   const latin1Findings = inSandbox(sandbox, () => checkHistory(latin1List, [latin1Commit]));
   assert.ok(
     latin1Findings.some((f) => f.list === 'private list' && f.place.startsWith('message of ')),
+  );
+  // Unsupported or duplicate commit encodings (e.g. UTF-7 that can decode to NUL) fail closed,
+  // and repo i18n.commitEncoding=UTF-7 cannot trigger UTF-7 recoding on headerless commits.
+  assert.equal(sandbox.git(['config', 'i18n.commitEncoding', 'UTF-7']).status, 0);
+  const headerlessPlusAaaCommit = writeRawCommit(`${headerBase}\nclean prefix+AAA-${CANARY}\n`);
+  const headerlessFindings = inSandbox(sandbox, () =>
+    checkHistory(SEARCH_LIST, [headerlessPlusAaaCommit]),
+  );
+  assert.ok(headerlessFindings.some((f) => f.place.startsWith('message of ')));
+  const utf7Commit = writeRawCommit(`${headerBase}encoding UTF-7\n\nclean prefix+AAA-${CANARY}\n`);
+  assert.throws(
+    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [utf7Commit])),
+    HookBlocked,
+  );
+  const dupEncodingCommit = writeRawCommit(
+    `${headerBase}encoding UTF-8\nencoding UTF-8\n\nclean\n`,
+  );
+  assert.throws(
+    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [dupEncodingCommit])),
+    HookBlocked,
+  );
+  const upperEncodingCommit = writeRawCommit(`${headerBase}ENCODING ISO-8859-1\n\nclean\n`);
+  assert.throws(
+    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [upperEncodingCommit])),
+    HookBlocked,
   );
 });
