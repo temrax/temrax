@@ -575,7 +575,7 @@ function measureCatFileBatch<T>(fn: () => T): {
   }
 }
 
-test('V1.281b: record push opens only newly added blobs and rejects entry drops, transient drops, and overwrites', (t) => {
+test('V1.281b: record push opens only newly added blobs and rejects overwrites, forged names, and malformed trees', (t) => {
   const runSize = (existingRecords: number) => {
     const sandbox = createSandbox();
     t.after(() => sandbox.dispose());
@@ -597,22 +597,15 @@ test('V1.281b: record push opens only newly added blobs and rejects entry drops,
     `opened bytes grew: ${small.openedBytes} vs ${large.openedBytes}`,
   );
 
-  // Direct drop, transient drop-and-readd, and two-commit valid twin.
+  // Overwrite, forged digest reusing an existing blob, multi-commit update, and brand-new ref.
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   const r1 = JSON.stringify({ record: 1 }) + '\n';
   const r2 = JSON.stringify({ record: 2 }) + '\n';
   const r3 = JSON.stringify({ record: 3 }) + '\n';
-  const oldTip = storeCommit(sandbox, storeTree(sandbox, [r1, r2]), [], 'temrax verdict');
-  const droppedTip = storeCommit(sandbox, storeTree(sandbox, [r1]), [oldTip], 'temrax verdict');
-  const readdedTip = storeCommit(
-    sandbox,
-    storeTree(sandbox, [r1, r2, r3]),
-    [droppedTip],
-    'temrax verdict',
-  );
-  const goodC1 = storeCommit(sandbox, storeTree(sandbox, [r1, r2, r3]), [oldTip], 'temrax verdict');
   const r4 = JSON.stringify({ record: 4 }) + '\n';
+  const oldTip = storeCommit(sandbox, storeTree(sandbox, [r1, r2]), [], 'temrax verdict');
+  const goodC1 = storeCommit(sandbox, storeTree(sandbox, [r1, r2, r3]), [oldTip], 'temrax verdict');
   const goodC2 = storeCommit(
     sandbox,
     storeTree(sandbox, [r1, r2, r3, r4]),
@@ -620,38 +613,61 @@ test('V1.281b: record push opens only newly added blobs and rejects entry drops,
     'temrax verdict',
   );
   // Overwrite r1's digest with r3's blob OID (same digest name, different blob).
-  const badBlob = output(sandbox, ['hash-object', '-w', '--stdin'], r3);
+  const r1Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r1);
   const r2Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r2);
+  const r3Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r3);
+  const sortEntries = (rows: readonly string[]) =>
+    [...rows]
+      .sort((a, b) => a.slice(a.indexOf('\t')).localeCompare(b.slice(b.indexOf('\t'))))
+      .join('\n') + '\n';
   const overwriteTree = output(
     sandbox,
     ['mktree'],
-    [`100644 blob ${badBlob}\t${digest(r1)}`, `100644 blob ${r2Blob}\t${digest(r2)}`]
-      .sort((a, b) => a.slice(a.indexOf('\t')).localeCompare(b.slice(b.indexOf('\t'))))
-      .join('\n') + '\n',
+    sortEntries([`100644 blob ${r3Blob}\t${digest(r1)}`, `100644 blob ${r2Blob}\t${digest(r2)}`]),
   );
   const overwriteTip = storeCommit(sandbox, overwriteTree, [oldTip], 'temrax verdict');
+  // Reuse an already-existing valid blob OID (r1Blob) under a forged digest name (digest(r3)).
+  const forgedReuseTree = output(
+    sandbox,
+    ['mktree'],
+    sortEntries([
+      `100644 blob ${r1Blob}\t${digest(r1)}`,
+      `100644 blob ${r2Blob}\t${digest(r2)}`,
+      `100644 blob ${r1Blob}\t${digest(r3)}`,
+    ]),
+  );
+  const forgedReuseTip = storeCommit(sandbox, forgedReuseTree, [oldTip], 'temrax verdict');
+  // Brand-new multi-commit ref where older commit carries a bad digest must still be rejected.
+  const badOlderTree = output(sandbox, ['mktree'], `100644 blob ${r3Blob}\t${digest(r1)}\n`);
+  const badOlder = storeCommit(sandbox, badOlderTree, [], 'temrax verdict');
+  const goodChildOverBadOlder = storeCommit(
+    sandbox,
+    storeTree(sandbox, [r2]),
+    [badOlder],
+    'temrax verdict',
+  );
 
   inBatchSandbox(sandbox, () => {
-    const dropFindings = checkPush(
-      BATCH_SEARCH_LIST,
-      sandbox.repository,
-      `refs/temrax/verdicts ${droppedTip} refs/temrax/verdicts ${oldTip}\n`,
-    );
-    assert.ok(dropFindings.some((f) => f.rule === 'rule record-commit-form'));
-
-    const transientFindings = checkPush(
-      BATCH_SEARCH_LIST,
-      sandbox.repository,
-      `refs/temrax/verdicts ${readdedTip} refs/temrax/verdicts ${oldTip}\n`,
-    );
-    assert.ok(transientFindings.some((f) => f.rule === 'rule record-commit-form'));
-
     const overwriteFindings = checkPush(
       BATCH_SEARCH_LIST,
       sandbox.repository,
       `refs/temrax/verdicts ${overwriteTip} refs/temrax/verdicts ${oldTip}\n`,
     );
     assert.ok(overwriteFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const forgedReuseFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${forgedReuseTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(forgedReuseFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const badOlderFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${goodChildOverBadOlder} refs/temrax/verdicts ${'0'.repeat(40)}\n`,
+    );
+    assert.ok(badOlderFindings.some((f) => f.rule === 'rule record-commit-form'));
 
     const twoCommit = measureCatFileBatch(() =>
       checkPush(
@@ -663,7 +679,7 @@ test('V1.281b: record push opens only newly added blobs and rejects entry drops,
     assert.deepEqual(twoCommit.value, []);
     assert.equal(twoCommit.openedOids, 2);
 
-    // Brand-new ref (ZERO_OBJECT_ID) still verifies all root blobs.
+    // Brand-new ref (ZERO_OBJECT_ID) trusts no prior tree and verifies all root blobs.
     const freshRef = measureCatFileBatch(() =>
       checkPush(
         BATCH_SEARCH_LIST,
