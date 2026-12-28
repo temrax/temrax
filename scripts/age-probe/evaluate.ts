@@ -138,7 +138,7 @@ export function formatMarkdown(report: AgeProbeReport): string {
         `${entry.small.starts} → ${entry.large.starts} (${formatRatio(rawRatio(entry.small.starts, entry.large.starts))}) | ` +
         `${formatBytes(entry.small.bytes)} → ${formatBytes(entry.large.bytes)} (${formatRatio(rawRatio(entry.small.bytes, entry.large.bytes))}) | ` +
         `${entry.small.decodedEntries} → ${entry.large.decodedEntries} (${formatRatio(rawRatio(entry.small.decodedEntries, entry.large.decodedEntries))}) | ` +
-        `${entry.small.peakRssMB} → ${entry.large.peakRssMB} | ` +
+        `${roundForDisplay(entry.small.peakRssMB, 1)} → ${roundForDisplay(entry.large.peakRssMB, 1)} | ` +
         `${Math.round(entry.small.wallMs)} → ${Math.round(entry.large.wallMs)} |`,
     );
   }
@@ -151,7 +151,7 @@ export function formatMarkdown(report: AgeProbeReport): string {
       const reasons = item.metrics.map((check) =>
         check.metric === 'wallMsPer1000'
           ? `wallMsPer1000=${check.large} ms (limit <= ${check.limit} ms)`
-          : `${check.metric}: ${check.small} -> ${check.large} (${formatRatio(check.ratio)}, limit <= ${check.limit.toFixed(2)}x)`,
+          : `${check.metric}: ${check.metric === 'peakRssMB' ? roundForDisplay(check.small, 1) : check.small} -> ${check.metric === 'peakRssMB' ? roundForDisplay(check.large, 1) : check.large} (${formatRatio(check.ratio)}, limit <= ${check.limit.toFixed(2)}x)`,
       );
       lines.push(`- **${item.axis}**: ${reasons.join('; ')}`);
     }

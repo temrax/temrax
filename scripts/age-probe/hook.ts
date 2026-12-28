@@ -235,7 +235,7 @@ const controller: ProbeController = {
       decodedEntries: jsonParses + fsTextReads,
       jsonParses,
       fsTextReads,
-      peakRssMB: Math.round((process.resourceUsage().maxRSS / 1024) * 10) / 10,
+      peakRssMB: process.resourceUsage().maxRSS / 1024,
       wallMs,
     };
     const outPath = process.env.TEMRAX_AGE_PROBE_OUT;

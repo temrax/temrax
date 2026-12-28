@@ -169,6 +169,27 @@ test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s pe
     ).passed,
     false,
   );
+  // Unrounded RSS twins: 102400 -> 122880 KiB (+20.0%) passes; +1 4 KiB page (122884 KiB) fails.
+  assert.equal(
+    evaluateAxis(
+      'decisions',
+      50,
+      5000,
+      sampleMeasurement({ peakRssMB: 102400 / 1024 }),
+      sampleMeasurement({ peakRssMB: 122880 / 1024 }),
+    ).passed,
+    true,
+  );
+  assert.equal(
+    evaluateAxis(
+      'decisions',
+      50,
+      5000,
+      sampleMeasurement({ peakRssMB: 102400 / 1024 }),
+      sampleMeasurement({ peakRssMB: 122884 / 1024 }),
+    ).passed,
+    false,
+  );
 
   // 0 -> 1 growth is infinite and fails red.
   const redZero = evaluateAxis(
