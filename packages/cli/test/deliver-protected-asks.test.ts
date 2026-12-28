@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
-import { deliver } from './support/deliver-protected.ts';
+import { realDelivery, ruleInMemory } from './support/protected-rows.ts';
 import { setup } from './support/delivery.ts';
 import { branchRules, classicRule, pullParameters } from '../../vcs-github/test/support/world.ts';
 
@@ -25,7 +25,7 @@ test('the hand-over names what the branch asks, and a rule without a word by its
     },
   });
   const plain = (type: string) => ({ type, parameters: null });
-  for (const [rules, asked] of [
+  const validRules = [
     [
       ruleset(plain('DELETION'), pull(1, true), checks('build', 'docs / links'), checks('build')),
       'a pull request, enough approvals by others than its author, an approval by a code owner where a changed file has one, the passed checks "build", "docs / links"',
@@ -60,23 +60,26 @@ test('the hand-over names what the branch asks, and a rule without a word by its
       'what only an administrator of the repository can read',
     ],
     [{ ...branchRules(), rules: { totalCount: 2, nodes: [] } }, 'more rules than GitHub listed'],
-  ] as const) {
+  ] as const;
+  for (const [index, [rules, asked]] of validRules.entries()) {
     at.remote.rules = rules;
-    assert.equal(await deliver(at), EXIT.passed);
-    const { hint, outcome } = at.world.last();
+    const line = index === 0 ? await realDelivery(at) : await ruleInMemory(t, at);
+    assert.equal(line.exit, EXIT.passed);
+    const { hint, outcome } = line;
     assert.equal(outcome, 'verified');
     assert.ok(hint.includes(` They ask at least for: ${asked}. First check`), hint);
   }
   // Only a list of the form that GitHub documents is read.
-  for (const parameters of [
+  for (const [index, parameters] of [
     { requiredStatusChecks: [{ context: 7 }] },
     { requiredStatusChecks: ['build'] },
     { requiredStatusChecks: null },
     { requiredStatusChecks: [], extra: 1 },
-  ]) {
+  ].entries()) {
     at.remote.rules = ruleset({ type: 'REQUIRED_STATUS_CHECKS', parameters });
-    assert.equal(await deliver(at), EXIT.jobBlocked);
-    assert.equal(at.world.last().merge.refused, 'invalid_record');
+    const line = index === 0 ? await realDelivery(at) : await ruleInMemory(t, at);
+    assert.equal(line.exit, EXIT.jobBlocked);
+    assert.equal(line.merge?.refused, 'invalid_record');
   }
   for (const [count, byOwner] of [
     ['1', false],
@@ -85,12 +88,14 @@ test('the hand-over names what the branch asks, and a rule without a word by its
     [1, 'true'],
   ]) {
     at.remote.rules = ruleset(pull(count as number, byOwner as boolean));
-    assert.equal(await deliver(at), EXIT.jobBlocked);
-    assert.equal(at.world.last().merge.refused, 'invalid_record');
+    const line = await ruleInMemory(t, at);
+    assert.equal(line.exit, EXIT.jobBlocked);
+    assert.equal(line.merge?.refused, 'invalid_record');
   }
   // Also where the option that the count belongs to is off.
   at.remote.rules = branchRules([], { ...classicRule(), requiredApprovingReviewCount: '1' });
-  assert.equal(await deliver(at), EXIT.jobBlocked);
-  assert.equal(at.world.last().merge.refused, 'invalid_record');
+  const classic = await ruleInMemory(t, at);
+  assert.equal(classic.exit, EXIT.jobBlocked);
+  assert.equal(classic.merge?.refused, 'invalid_record');
   assert.deepEqual(at.service.advances(), []);
 });

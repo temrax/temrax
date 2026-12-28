@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
@@ -177,6 +177,7 @@ jobs:
         shell: bash
         env:
           TEST_PLAN: ${{ needs.plan.outputs.contract }}
+          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
         run: |
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
@@ -217,7 +218,7 @@ jobs:
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
@@ -348,7 +349,11 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          foreach ($delay in 0, 5, 10, 20, 20) {
+            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+            if ($LASTEXITCODE -eq 0) { break }
+          }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
@@ -440,7 +445,11 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          foreach ($delay in 0, 5, 10, 20, 20) {
+            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+            if ($LASTEXITCODE -eq 0) { break }
+          }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
@@ -510,5 +519,28 @@ jobs:
           node-version: 26.13.1
       - name: Hold the run to the obligations of its event
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          # Separate the partitions so even a full plan fits Linux's per-string limit.
+          CI_RESULTS: ${{ toJSON(needs.*.result) }}
+          CI_RESULT_PLAN: ${{ needs.plan.result }}
+          CI_RESULT_STATIC: ${{ needs.static.result }}
+          CI_RESULT_SECRETS: ${{ needs.secrets.result }}
+          CI_RESULT_TEST_PART: ${{ needs.test-part.result }}
+          CI_RESULT_RESOURCES_DOCKER: ${{ needs.resources-docker.result }}
+          CI_RESULT_SYNTHETIC_SUITE: ${{ needs.synthetic-suite.result }}
+          CI_RESULT_WINDOWS_TEST_PART: ${{ needs.windows-test-part.result }}
+          CI_RESULT_WINDOWS_PROOF: ${{ needs.windows-proof.result }}
+          CI_OUT_CONTRACT: ${{ needs.plan.outputs.contract }}
+          CI_OUT_STATIC: ${{ needs.plan.outputs.static }}
+          CI_OUT_SECRETS: ${{ needs.plan.outputs.secrets }}
+          CI_OUT_TEST_PART: ${{ needs.plan.outputs.test-part }}
+          CI_OUT_RESOURCES_DOCKER: ${{ needs.plan.outputs.resources-docker }}
+          CI_OUT_SYNTHETIC_SUITE: ${{ needs.plan.outputs.synthetic-suite }}
+          CI_OUT_WINDOWS_TEST_PART: ${{ needs.plan.outputs.windows-test-part }}
+          CI_OUT_WINDOWS_PROOF: ${{ needs.plan.outputs.windows-proof }}
+          CI_OUT_TEST_MATRIX: ${{ needs.plan.outputs.test-matrix }}
+          CI_OUT_TEST_GITLEAKS: ${{ needs.plan.outputs.test-gitleaks }}
+          CI_OUT_WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
+          CI_OUT_WINDOWS_MATRIX: ${{ needs.plan.outputs.windows-matrix }}
+          CI_OUT_TYPECHECK: ${{ needs.plan.outputs.typecheck }}
+          CI_OUT_VERSION_ONLY: ${{ needs.plan.outputs.version-only }}
         run: node scripts/ci/gate.ts

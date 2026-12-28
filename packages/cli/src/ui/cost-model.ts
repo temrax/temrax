@@ -52,6 +52,8 @@ export interface MatrixRole {
 
 /** The roles whose runs leave a record of their own. */
 export type Recorded = 'implementer' | 'qa' | 'review' | 'other';
+/** The roles whose runs leave a stored governance record of their own. */
+export type StoredRole = 'qa' | 'review' | 'other';
 /**
  * What it means that no record of a role names a change. It was not used, or nothing says so: no
  * store was read, one of its records was not readable, the change has not landed, or the first
@@ -59,8 +61,8 @@ export type Recorded = 'implementer' | 'qa' | 'review' | 'other';
  */
 export type Absence = 'unused' | 'unread' | 'damaged' | 'open' | 'earlier';
 
-/** The roles that only a session can name. */
-export type SessionRole = 'architect' | 'advisor' | 'helper';
+/** The roles that only a session or positive plan proof can mark unused. */
+export type SessionRole = 'architect' | 'implementer' | 'advisor' | 'helper';
 
 export type Payment = 'api' | 'subscription';
 
@@ -128,12 +130,17 @@ export interface Outcome {
   readonly reasons: readonly string[];
   /** When it landed, or `null` for work that is still open. */
   readonly landedAt: string | null;
+  readonly estimatedLanding?: true;
   /** When its last delivery was refused, for a change that is in this state. */
   readonly refusedAt: string | null;
   readonly lastUsageAt: string | null;
   readonly cost: Amount;
   readonly work: readonly Work[];
-  readonly absence: Readonly<Record<Recorded, Absence> & Partial<Record<SessionRole, 'unused'>>>;
+  readonly absence: Readonly<
+    Record<StoredRole, Absence> & { readonly worker?: Absence } & Partial<
+        Record<SessionRole, 'unused'>
+      >
+  >;
   /**
    * Whether the store already held a verdict when it landed. Before that a review can have run and
    * left nothing, so the ones that are known may not be all.
@@ -483,7 +490,11 @@ function dutiesOf(config: EffectiveConfig, jobs: ReadonlyMap<string, Job>) {
   return { dutyOf, keys: [...new Set(names)].map((name) => ({ role: dutyOf(name), name })) };
 }
 type Duties = ReturnType<typeof dutiesOf>;
-const RAN_BY_TEMRAX = ['implementer', 'qa', 'review'] as const;
+const RAN_BY_TEMRAX = [
+  { role: 'implementer', key: 'worker' },
+  { role: 'qa', key: 'qa' },
+  { role: 'review', key: 'review' },
+] as const;
 /**
  * What the project's own configuration rules out for a change: the keys and the kinds of roles that
  * stood in it at none of the landings. `null` when it is not known for each of them.
@@ -497,7 +508,9 @@ function ruledOut(
   if (then.length === 0 || then.includes(undefined)) return null;
   const had = then.flatMap((config) => dutiesOf(config!, new Map()).keys);
   return {
-    kinds: RAN_BY_TEMRAX.filter((role) => !had.some((key) => key.role === role)),
+    kinds: RAN_BY_TEMRAX.filter(({ role }) => !had.some((key) => key.role === role)).map(
+      ({ key }) => key,
+    ),
     keys: duties.keys
       .map(({ name }) => name)
       .filter((name) => !had.some((key) => key.name === name)),
@@ -694,12 +707,15 @@ function absenceOf(
     ),
     doubt: runs === null ? 'unread' : runs.unread.has(store) ? 'damaged' : null,
   }));
-  const workers = { role: 'implementer', moments: routed, doubt: null };
-  const kinds = [...recorded, workers].map(({ moments, ...kind }) => ({
+  const hasWorkers = routed.length > 0 || keys.some((key) => key.role === 'implementer');
+  const workers = hasWorkers ? [{ role: 'worker' as const, moments: routed, doubt: null }] : [];
+  const kinds = [...recorded, ...workers].map(({ moments, ...kind }) => ({
     ...kind,
     known: moments.length > 0,
     since: moments.length > 0 ? firstMoment(moments) : -Infinity,
-    never: moments.length === 0 && !keys.some((key) => key.role === kind.role),
+    never:
+      moments.length === 0 &&
+      !keys.some((key) => key.role === (kind.role === 'worker' ? 'implementer' : kind.role)),
   }));
   return (landed: number | null) => {
     const absence = kinds.map(({ role, doubt, since, never }) => {
@@ -924,6 +940,7 @@ export function costModel(
       ? (landings.get(delivery) ?? [])
       : [],
   );
+  const hasWorkers = routed.length > 0 || duties.keys.some((key) => key.role === 'implementer');
   const recordsAt = absenceOf(view.runs, landings, routed, duties);
   const decisionTimes = new Map(view.decisions.map((item) => [item.digest, item.decidedAt]));
   const decisionsByHeadVerify = new Map<string, JournalView['decisions'][number]>();
@@ -975,6 +992,7 @@ export function costModel(
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
       reasons: [...(refusal?.reasons ?? reasons)],
       landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      ...(landed.some((merge) => merge.estimated) ? { estimatedLanding: true as const } : {}),
       refusedAt: refusal?.at ?? null,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,
@@ -982,7 +1000,12 @@ export function costModel(
       absence: {
         ...absence,
         ...ruledOutBySessions(usages, read),
-        ...Object.fromEntries((out?.kinds ?? []).map((role) => [role, 'unused'])),
+        ...(implementer === 'unused' && { implementer: 'unused' as const }),
+        ...Object.fromEntries(
+          (out?.kinds ?? [])
+            .filter((role) => role !== 'worker' || hasWorkers)
+            .map((role) => [role, 'unused']),
+        ),
       },
       reviewsKept,
       notYet: out?.keys ?? [],

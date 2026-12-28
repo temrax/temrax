@@ -30,12 +30,12 @@ test('terminating a real verify step ends the child before capacity returns', as
   writeFileSync(latch, '');
   const running = world.verify('run', '--approval', approval);
   try {
-    await until(async () => existsSync(pid) && readFileSync(pid, 'utf8').length > 0);
+    await until(async () => existsSync(pid) && readFileSync(pid, 'utf8').length > 0, running);
     const child = Number(readFileSync(pid, 'utf8'));
     assert.ok(Number.isSafeInteger(child) && child > 0);
     assert.equal((await slots.status()).holds.length, 1);
     listeners.send('SIGTERM');
-    await until(async () => !(await slots.status()).holds.length);
+    await until(async () => !(await slots.status()).holds.length, running);
     assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
     assert.notEqual(await running, EXIT.passed);
     assert.equal(world.line().green, null);

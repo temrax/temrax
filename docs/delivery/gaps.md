@@ -192,6 +192,22 @@ binding require a fresh grant after upgrading to 1.1.0.
   let you review that request. In [Claude Code](https://code.claude.com/docs/en/sandbox-setup),
   `sandbox.excludedCommands` can name a specific command. An exclusion applies
   again on a match. The trial did not test either client's interactive approval process.
+- **Client sandboxes on Linux.** On Ubuntu 24.04 (`ubicloud-standard-4`, with unprivileged
+  user namespaces enabled for Bubblewrap), Temrax 1.1.0 could not finish `init`, `doctor`,
+  either of two `verify` runs or `deliver` inside the default Codex workspace sandbox or the
+  Claude Code sandbox runtime. Both blocked writes under `~/.temrax`, and Codex also blocked
+  writing Git objects. Allowing writes to `~/.temrax` and `.git` cleared `doctor` only:
+  Claude Code's Bubblewrap runtime mounted `/dev/null` placeholders inside the checkout
+  (leaving `verify` and `deliver` with an unclean tree), and Codex's Bubblewrap runtime
+  mounted read-only empty `tmpfs` folders over `.git`, `.agents`, `.codex` and `.aws` inside
+  each writable root (blocking `.agents` during `init` and placing an empty `.git` inside
+  `~/.temrax`). The same five commands in a plain Linux shell passed, including rejection of
+  the failing test. With the updated CLI, the blocked commands report the sandbox restriction
+  without advising moving `owners` away, while a readable damaged verification record keeps its
+  own advice. Ask for permission to run just the affected `temrax` command outside the sandbox
+  (or add a specific command entry to `sandbox.excludedCommands` in Claude Code) rather than
+  disabling the sandbox globally. The trial did not test either client's interactive approval
+  process.
 - **Windows.** Application control can deny the runtime. An installation check
   cannot establish behavior under every policy. Windows arm64 is unsupported.
   An x64 runtime under emulation may still start without a refusal. On a fresh PC,
@@ -424,11 +440,18 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   and a missing `git` executable during `temrax init` is reported as a non-Git folder.
 - An unknown command reports `unknown_command` and points to `temrax --help`.
   The message does not name the word it did not recognize.
-- `init` and `deliver` target the repository's default branch on `github.com` and look for GitHub CLI only in trusted
-  installation locations: on Windows, `C:\Program Files\GitHub CLI\gh.exe` and Scoop in your
-  account; on Linux, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin/gh`, Linuxbrew
-  and Nix; on macOS, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/snap/bin/gh`. Another
-  installation, such as one from MacPorts, is refused as `missing_gh`.
+- `init`, `qa` and `deliver` target the repository's default branch on GitHub (`github.com` or a
+  confirmed `githubHost`) and look for GitHub CLI only in trusted installation locations: on
+  Windows, `C:\Program Files\GitHub CLI\gh.exe` and the system account's Scoop installation; on
+  Linux, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin/gh`, Linuxbrew's standard
+  prefix, NixOS (`/run/current-system/sw/bin`), and the default Nix profile
+  (`/nix/var/nix/profiles/default/bin`); on macOS, `/usr/bin`, `/opt/homebrew/bin`,
+  `/usr/local/bin`, and `/snap/bin/gh`. Another installation, such as MacPorts or a per-user Nix
+  profile, is refused as `missing_gh`. Single-user setup, local verification, observation, UI, and
+  conditional fast-forward delivery on other HTTPS/SSH Git hosts (GitLab, Bitbucket, Gitea, and
+  self-hosted servers) run without `gh`, without checking host merge/pull requests, approvals, CI
+  checks, or merge queues; team mode, required reviews, required QA, approvers, and merge queues
+  stay on GitHub.
 - Inside a pull request's checkout, `temrax review status` runs without options and checks family
   eligibility for the detected authors automatically. When targeting another repository outside the
   current checkout, it requires `--repository`, `--pull-request`, `--repository-name`, `--role`,

@@ -6,12 +6,13 @@
 // do work must show that work as run, a red case must reach a red `ci-gate`, and a failed plan must
 // start nothing but the gate.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { globSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { versionDiff } from '../../packages/verify/src/version-diff.ts';
-import { OBLIGATIONS, judge } from '../ci/gate.ts';
+import { OBLIGATIONS, judge, needsFromEnvironment } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
 import { TEST_CONCURRENCY } from '../ci/test-parts.ts';
@@ -185,9 +186,9 @@ test('ci.yml: the type check and gitleaks steps run on the plan outputs, every o
     for (const [step, condition] of Object.entries(expected))
       assert.equal(steps.get(step), condition, `${job}: ${step}`);
   }
-  // Nothing else in ci.yml reads the two outputs, and no other step of the two jobs is new.
-  assert.equal(CI.split('needs.plan.outputs.typecheck').length - 1, 1);
-  assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 1);
+  // Each flag controls its step and is checked again by the gate.
+  assert.equal(CI.split('needs.plan.outputs.typecheck').length - 1, 2);
+  assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 2);
   assert.deepEqual(
     [...stepsOf(JOBS.get('static')!).keys()],
     [
@@ -221,11 +222,122 @@ test('ci.yml: triggers, concurrency and the plan outputs; no push, no mode, no t
     outputs.map((match) => match[1]),
     PLAN_OUTPUTS,
   );
-  assert.ok(
-    JOBS.get('ci-gate')!.block.includes(
-      '          NEEDS: ${{ toJSON(needs) }}\n        run: node scripts/ci/gate.ts\n',
-    ),
-  );
+  const gate = JOBS.get('ci-gate')!.block;
+  assert.ok(gate.includes('          CI_RESULTS: ${{ toJSON(needs.*.result) }}\n'));
+  assert.ok(gate.includes('        run: node scripts/ci/gate.ts\n'));
+  assert.ok(!gate.includes('toJSON(needs)'));
+  const binding = (name: string) => name.toUpperCase().replaceAll('-', '_');
+  for (const name of EXPECTED['ci-gate']!.needs)
+    assert.ok(
+      gate.includes(
+        '          CI_RESULT_' + binding(name) + ': ${{ needs.' + name + '.result }}\n',
+      ),
+    );
+  for (const name of PLAN_OUTPUTS.filter(
+    (key) => key !== 'windows-group' && key !== 'linux-runner',
+  ))
+    assert.ok(
+      gate.includes(
+        '          CI_OUT_' + binding(name) + ': ${{ needs.plan.outputs.' + name + ' }}\n',
+      ),
+    );
+});
+
+type Needs = Record<string, { result: string | undefined; outputs: Record<string, string> }>;
+
+// Read the actual workflow bindings. GitHub supplies an empty string for an absent output.
+function gateEnvironment(needs: Needs): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  const gate = JOBS.get('ci-gate')!.block;
+  for (const [, key, expression] of gate.matchAll(/^ {10}(CI_[A-Z_]+): \$\{\{ (.+) \}\}$/gm)) {
+    assert.ok(key && expression);
+    if (expression === 'toJSON(needs.*.result)') {
+      env[key] = JSON.stringify(Object.values(needs).map((job) => job.result));
+    } else {
+      const [, job, field, output] =
+        /^needs\.([a-z-]+)\.(result|outputs)(?:\.([a-z-]+))?$/.exec(expression) ?? [];
+      assert.ok(job && field, expression);
+      env[key] = (output ? needs[job]?.outputs[output] : needs[job]?.result) ?? '';
+    }
+  }
+  return env;
+}
+
+test('the full CI plan fits the Linux environment with room for twice the suite', async (t) => {
+  const files = globSync(
+    [
+      'packages/*/test/**/*.test.ts',
+      'scripts/test/**/*.test.ts',
+      '.githooks/test/**/*.test.ts',
+      'test/*.test.mjs',
+    ],
+    { cwd: ROOT },
+  ).map((f) => f.replaceAll('\\', '/'));
+  const windows = files.filter((file) => file.startsWith('packages/'));
+  assert.ok(windows.length > 0 && files.length > windows.length);
+  for (const eventName of ['workflow_dispatch', 'schedule'] as const) {
+    const contract = await plan(
+      { sha: SHA, eventName, event: {}, ref: 'refs/heads/main', repositoryId: 1101 },
+      {
+        ...sourcesFor({ eventName }),
+        tree: () => ({ files, read: (file) => readFileSync(path.join(ROOT, file), 'utf8') }),
+      },
+    );
+    const outputs = Object.fromEntries(
+      outputLines(contract).map((line) => [
+        line.slice(0, line.indexOf('=')),
+        line.slice(line.indexOf('=') + 1),
+      ]),
+    );
+    const needs = {
+      plan: { result: 'success', outputs },
+      ...Object.fromEntries(
+        OBLIGATIONS.map((name) => [
+          name,
+          { result: contract.jobs[name] ? 'success' : 'skipped', outputs: {} },
+        ]),
+      ),
+    };
+    assert.deepEqual(contract.linuxParts?.flat().sort(), [...files].sort());
+    assert.deepEqual(contract.windowsParts?.flat().sort(), [...windows].sort());
+    const env = gateEnvironment(needs);
+    const sizes = Object.entries(env).map(
+      ([name, value]) => [name, Buffer.byteLength(name + '=' + value) + 1] as const,
+    );
+    t.diagnostic(eventName + ' ' + JSON.stringify(Object.fromEntries(sizes)));
+    for (const [name, bytes] of sizes) assert.ok(bytes * 2 < 131072, name + ' ' + bytes + ' bytes');
+    const passed = (input: NodeJS.ProcessEnv) =>
+      judge(needsFromEnvironment(input), eventName, SHA).passed;
+    assert.ok(passed(env));
+    if (process.platform === 'linux') {
+      // Exercise the same per-string limit that applies before the workflow shell can start.
+      const run = spawnSync(process.execPath, ['scripts/ci/gate.ts'], {
+        cwd: ROOT,
+        env: { ...env, GITHUB_EVENT_NAME: eventName, GITHUB_SHA: SHA },
+        encoding: 'utf8',
+      });
+      assert.equal(run.status, 0, run.error?.message ?? run.stderr);
+      assert.match(run.stdout, /^ci-gate: green/);
+    }
+    for (const key of Object.keys(env)) {
+      const incomplete = { ...env };
+      delete incomplete[key];
+      assert.equal(passed(incomplete), false, key);
+      assert.equal(passed({ ...env, [key]: 'unreadable' }), false, key);
+    }
+    assert.equal(
+      // A valid partition in a different order must not match the original digest.
+      passed({
+        ...env,
+        CI_OUT_WINDOWS_PARTS: JSON.stringify([...contract.windowsParts!].reverse()),
+      }),
+      false,
+    );
+    assert.equal(
+      passed(gateEnvironment({ ...needs, extra: { result: 'success', outputs: {} } })),
+      false,
+    );
+  }
 });
 
 // ---- A small evaluator of the `if` expressions used in ci.yml ------------------------------
@@ -501,7 +613,8 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
       }
     }
     if (name === 'ci-gate') {
-      results[name] = judge(JSON.stringify(needs), scenario.eventName, SHA).passed
+      results[name] = judge(needsFromEnvironment(gateEnvironment(needs)), scenario.eventName, SHA)
+        .passed
         ? 'success'
         : 'failure';
       continue;
@@ -834,6 +947,7 @@ test('ci.yml: the plan reads the whole history, and test-part runs the matrix of
     ),
   );
   assert.ok(part.includes('          TEST_PLAN: ${{ needs.plan.outputs.contract }}\n'));
+  assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
   assert.ok(
     part.includes('test "$(node -p \'require("./package.json").scripts.test\')" = "$expected"'),
   );

@@ -14,15 +14,18 @@ import {
   checkedRecord,
   readCanonicalRecord,
   recordDigest,
+  sha256,
 } from './canonical.ts';
 import {
   addToStore,
-  checkStoreChain,
   checkStoreHistory,
   checkStoreRef,
-  readStoreBlob,
+  forEachStoreBlob,
+  readStoreBlobs,
   readStoreEntries,
+  readStoreSnapshot,
   readStoreTip,
+  recordsPerRead,
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
@@ -165,17 +168,20 @@ async function readRevisions(
   entries: ReadonlyMap<string, string>,
 ): Promise<ContractRevision[]> {
   const revisions: ContractRevision[] = [];
-  for (const [digest, blob] of entries) {
-    const bytes = await readStoreBlob(store, digest, blob);
-    let head: ContractHead;
-    try {
-      head = readCanonicalRecord(decodeText(bytes), 'contract-head');
-    } catch (error) {
-      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-      throw error;
+  const digests = [...entries.keys()];
+  for (let from = 0; from < digests.length; from += recordsPerRead) {
+    const part = digests.slice(from, from + recordsPerRead);
+    for (const [digest, bytes] of await readStoreBlobs(store, part, entries)) {
+      let head: ContractHead;
+      try {
+        head = readCanonicalRecord(decodeText(bytes), 'contract-head');
+      } catch (error) {
+        if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+        throw error;
+      }
+      if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
+      revisions.push({ head, digest });
     }
-    if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
-    revisions.push({ head, digest });
   }
   return revisions;
 }
@@ -207,28 +213,20 @@ export interface PublishedContracts {
   readonly revisions: readonly ContractRevision[];
 }
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 /**
  * One stored entry read exactly: bytes that hash to the digest it is named by, exact UTF-8, a head
  * the contract head reader takes, of version 2, whose canonical text the bytes are. Anything else
  * is `record_unreadable` with the digest and, where the reader refused, the reader's code.
  */
-async function publishedRevision(
-  store: ContractStore,
-  digest: string,
-  blob: string,
-): Promise<ContractRevision> {
+function publishedRevision(digest: string, bytes: Buffer): ContractRevision {
   const unreadable = (code: string | null = null) =>
     new PublishedStoreRefusal('record_unreadable', digest, code);
-  let bytes: Buffer;
-  try {
-    bytes = await readStoreBlob(store, digest, blob);
-  } catch (error) {
-    if (error instanceof VerifyRefusal && error.code === 'forged_record') throw unreadable();
-    throw error;
-  }
+  if (sha256(bytes) !== digest) throw unreadable();
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    text = utf8Decoder.decode(bytes);
   } catch {
     throw unreadable();
   }
@@ -251,15 +249,13 @@ async function publishedRevision(
  */
 export async function readPublishedContracts(store: ContractStore): Promise<PublishedContracts> {
   try {
-    await checkStoreRef(store, broken);
-    const tip = await readStoreTip(store, broken);
+    const { tip, entries } = await readStoreSnapshot(store, contractStoreMessage, broken);
     if (tip === null) return { tip, revisions: [] };
-    const entries = await readStoreEntries(store, tip, broken);
-    await checkStoreChain(store, tip, contractStoreMessage, broken);
-    await checkStoreHistory(store, tip, entries, broken);
+    const sorted = [...entries.keys()].sort();
     const revisions: ContractRevision[] = [];
-    for (const [digest, blob] of [...entries].sort(([left], [right]) => (left < right ? -1 : 1)))
-      revisions.push(await publishedRevision(store, digest, blob));
+    await forEachStoreBlob(store, sorted, entries, (digest, bytes) => {
+      revisions.push(publishedRevision(digest, bytes));
+    });
     return { tip, revisions };
   } catch (error) {
     if (!(error instanceof VerifyRefusal)) throw error;

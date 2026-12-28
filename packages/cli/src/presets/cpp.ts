@@ -536,8 +536,13 @@ function chooseBuild(
 
 const nothingToTest: PresetAnswer = { commands: [], environment: [] };
 
+interface CppProject extends PresetProject {
+  /** A Bazel preset beside this project reports its own test targets. */
+  readonly bazelOwns?: (path: string) => boolean;
+}
+
 /** The command of a folder with a `CMakeLists.txt`. `paths` are the files of the project itself. */
-function cmakeProject(project: PresetProject, paths: readonly string[]): PresetAnswer {
+function cmakeProject(project: CppProject, paths: readonly string[]): PresetAnswer {
   const code = paths.filter((path) => testCode.test(path));
   const own: readonly CMakeFile[] = paths
     .filter((path) => cmakeFile.test(path))
@@ -618,13 +623,15 @@ const bazelTest = /^[ \t]*\w*cc_test\s*\(/mu;
 /** Every native Node.js module has a `binding.gyp`. Its tests are written in JavaScript. */
 const gypRoot = /^(?!binding\.gyp$)[^/]+\.gyp$/u;
 
-function otherBuild({ read }: PresetProject, paths: readonly string[]): OtherBuild | null {
-  const holds = (files: RegExp, test: RegExp) =>
-    paths.find((path) => files.test(path) && test.test(read(path) ?? ''));
+function otherBuild({ read, bazelOwns }: CppProject, paths: readonly string[]): OtherBuild | null {
+  const holds = (files: RegExp, test: RegExp, included?: (path: string) => boolean) =>
+    paths.find(
+      (path) => files.test(path) && (!included || included(path)) && test.test(read(path) ?? ''),
+    );
   const meson = paths.includes('meson.build') ? holds(mesonFile, mesonTest) : undefined;
   if (meson !== undefined) return { file: meson, tool: 'Meson', advice: MESON_ADVICE };
   const bazel = paths.some((path) => bazelRoot.test(path))
-    ? holds(bazelFile, bazelTest)
+    ? holds(bazelFile, bazelTest, bazelOwns)
     : undefined;
   if (bazel !== undefined) return { file: bazel, tool: 'Bazel', advice: BAZEL_ADVICE };
   const code = paths.find((path) => testCode.test(path));
@@ -636,8 +643,9 @@ const refusalOf = ({ file, tool, advice }: OtherBuild) =>
   `Found tests in ${file}. The project builds them with ${tool}, and Temrax sets up CMake projects with CTest only. ${advice}`;
 
 /** A folder with a build file that registers no test with CTest. */
-function withoutCTest(project: PresetProject, paths: readonly string[]): PresetAnswer {
+function withoutCTest(project: CppProject, paths: readonly string[]): PresetAnswer {
   const other = otherBuild(project, paths);
+  if (other?.tool === 'Bazel' && project.bazelOwns) return nothingToTest;
   if (other !== null) return refusalOf(other);
   const code = paths.find((path) => testCode.test(path));
   if (code === undefined) return nothingToTest;
@@ -704,7 +712,7 @@ function rootWithoutCMake(project: PresetProject, paths: readonly string[]): Pre
   };
 }
 
-export function commands(project: PresetProject): PresetAnswer {
+export function commands(project: CppProject): PresetAnswer {
   const paths = project.paths.filter((path) => !copiedProject.test(path));
   if (paths.includes('CMakeLists.txt')) return cmakeProject(project, paths);
   return paths.includes('meson.build')

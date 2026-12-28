@@ -7,6 +7,7 @@ import { printedPath } from '../src/printed-path.ts';
 import { accountHome } from './support/account-home.ts';
 import { decided, deliver, pullRule, typed } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
+import { ruleInMemory } from './support/protected-rows.ts';
 import { git } from './support/gate-world.ts';
 import { branchRules, classicRule } from '../../vcs-github/test/support/world.ts';
 
@@ -26,8 +27,9 @@ test('a change that does not pass is stopped as before, whatever the rules are',
   assert.equal(await deliver(at), EXIT.passed);
   assert.equal(at.world.last().outcome, 'verified');
   at.remote.rules = { ...branchRules(), rules: { totalCount: 2, nodes: [] } };
-  assert.equal(await deliver(at), EXIT.passed);
-  assert.equal(at.world.last().outcome, 'verified');
+  const partial = await ruleInMemory(t, at);
+  assert.equal(partial.exit, EXIT.passed);
+  assert.equal(partial.outcome, 'verified');
   at.remote.rules = { ...branchRules(), rules: { totalCount: 1 } };
   assert.equal(await deliver(at), EXIT.jobBlocked);
   assert.equal(at.world.last().merge.refused, 'invalid_record');

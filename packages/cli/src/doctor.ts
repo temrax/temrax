@@ -64,7 +64,7 @@ import type { Host } from './host.ts';
 import { otherOrigin } from '@temrax/observer';
 import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
-import { type ClientHost, deniedAccess, macAdvice } from './mac-advice.ts';
+import { type ClientHost, deniedAccess, isSandboxPlatform, macAdvice } from './mac-advice.ts';
 import { CliRefusal } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import {
@@ -312,6 +312,24 @@ export function helperDiagnosis(
   return { elevation, steps: failures.map((failure) => helperStep(failure, host)) };
 }
 
+export function workFolderStep(host: ClientHost, error: unknown, root: string): string {
+  if (isSandboxPlatform(host.platform) && deniedAccess(error)) return macAdvice(host, 'write');
+  if (error instanceof HelperFailure) return helperStep(error.record, host);
+  if (
+    host.platform === 'win32' &&
+    process.arch === 'arm64' &&
+    error instanceof Error &&
+    error.message === 'unsupported-windows-slot'
+  )
+    return 'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.';
+  if (
+    error instanceof Error &&
+    ['redirected-work-folder', 'redirected-slot'].includes(error.message)
+  )
+    return `Check ${root} for a redirected folder or parent.`;
+  return `Check ownership and write access by other accounts on ${root} and its parent.`;
+}
+
 // The build steps of the helper whose failure the helper store records.
 const provisioningSteps = new Set(['compile', 'verify']);
 const storeName = () => {
@@ -357,14 +375,14 @@ export async function checkLauncher(host: Host, steps: string[] = []) {
     return passed;
   } catch (error) {
     if (work) work.retained = error instanceof UnconfirmedEnd;
-    if (host.platform === 'darwin') {
-      if (deniedAccess(error)) throw new CliRefusal('launcher_failed', macAdvice(host, 'write'));
-      if (
-        error instanceof HelperFailure &&
-        error.record.cause.detail === 'macos-coalition-unavailable'
-      )
-        throw new CliRefusal('launcher_failed', macAdvice(host, 'helper'));
-    }
+    if (isSandboxPlatform(host.platform) && deniedAccess(error))
+      throw new CliRefusal('launcher_failed', macAdvice(host, 'write'));
+    if (
+      host.platform === 'darwin' &&
+      error instanceof HelperFailure &&
+      error.record.cause.detail === 'macos-coalition-unavailable'
+    )
+      throw new CliRefusal('launcher_failed', macAdvice(host, 'helper'));
     if (work && host.platform === 'win32' && error instanceof HelperFailure)
       explainNewSlot(steps, work.slot('launcher'), error.record, processElevation());
     return false;
@@ -759,24 +777,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     checks.push(failedCheck('native.helper', error, 'work_folder_unavailable'));
     checks.push(check('native.launcher', 'not_run', 'work_folder_unavailable'));
     const root = join(places.state, 'tmp');
-    if (host.platform === 'darwin' && deniedAccess(error)) steps.push(macAdvice(host, 'write'));
-    else if (error instanceof HelperFailure) steps.push(helperStep(error.record, host));
-    else if (
-      host.platform === 'win32' &&
-      process.arch === 'arm64' &&
-      error instanceof Error &&
-      error.message === 'unsupported-windows-slot'
-    )
-      steps.push(
-        'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
-      );
-    else if (
-      error instanceof Error &&
-      ['redirected-work-folder', 'redirected-slot'].includes(error.message)
-    )
-      steps.push(`Check ${root} for a redirected folder or parent.`);
-    else
-      steps.push(`Check ownership and write access by other accounts on ${root} and its parent.`);
+    steps.push(workFolderStep(host, error, root));
     return finish(
       await doctorOutcome(checks, configurations),
       { launchers: [], clients: [] },

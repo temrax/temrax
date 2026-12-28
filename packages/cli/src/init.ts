@@ -33,6 +33,14 @@ import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
+import {
+  type ClientHost,
+  clientAdvice,
+  deniedAccess,
+  hasReadOnlyEmptyParent,
+  macAdvice,
+  partialSetupSandboxAdvice,
+} from './mac-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
@@ -44,6 +52,7 @@ import { withDenied } from './claude-settings.ts';
 import { isEarlierSkill, skillFilesFor } from './skills.ts';
 import { isInstalledStack, languageRunners } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
+import { otherSetup } from './init-origin.ts';
 import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
 import { sha256 } from './qa-order.ts';
@@ -285,24 +294,34 @@ function readInstruction(file: string, name: string): string {
   return bytes.toString('utf8');
 }
 
-function checkDestination(root: string, name: string) {
+export function checkDestination(
+  root: string,
+  name: string,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+) {
   // A link or a file in place of a folder would lead the new file somewhere else.
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
     if (!folder) break;
-    if (!folder.isDirectory())
+    if (!folder.isDirectory()) {
+      if (host.platform === 'linux' && folder.isCharacterDevice())
+        throw new CliRefusal('init_conflict', macAdvice(host, 'setup'));
       conflict(
         name.slice(0, at),
         `remove or rename that file or link so Temrax can create the folder, then run ${temraxCommand('init')} again`,
       );
+    }
   }
   const file = join(root, name);
   const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1))
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) {
+    if (host.platform === 'linux' && stat.isCharacterDevice())
+      throw new CliRefusal('init_conflict', macAdvice(host, 'setup'));
     conflict(
       name,
       `replace it with a regular file or remove it, then run ${temraxCommand('init')} again`,
     );
+  }
   const previous = !stat
     ? undefined
     : name === 'AGENTS.md' || name === 'CLAUDE.md' || name === GEMINI_FILE
@@ -1424,9 +1443,24 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
 }
 
 /** A file system error as a refusal with its code and the file; anything else as it is. */
-function unwritten(name: string, error: unknown): unknown {
+export function unwritten(
+  name: string,
+  error: unknown,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+  root?: string,
+): unknown {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   if (error instanceof CliRefusal || typeof code !== 'string') return error;
+  if (host.platform === 'linux') {
+    if (
+      (clientAdvice(host) !== null && deniedAccess(error)) ||
+      code === 'EROFS' ||
+      ((code === 'ENOENT' || deniedAccess(error)) &&
+        root !== undefined &&
+        hasReadOnlyEmptyParent(root, name))
+    )
+      return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
+  }
   return new CliRefusal(
     'init_unwritten',
     `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run ${temraxCommand('init')} again.`,
@@ -1520,7 +1554,9 @@ export async function init(
   const clients = installedClients(host);
   let knownRepoName: string | undefined;
   let knownGh: string | undefined;
-  if (arg === undefined) {
+  const other =
+    !team && confirm === undefined ? await otherSetup(host, root, arg === undefined) : null;
+  if (arg === undefined && !other) {
     if (stack === 'unknown') throw unknownProject(files.paths);
     let checkout;
     try {
@@ -1557,7 +1593,10 @@ export async function init(
         'launcher_failed',
         [...steps, `Run ${temraxCommand('doctor')} to diagnose host supervision.`].join('\n'),
       );
-  } else if (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false })) {
+  } else if (
+    !other &&
+    (confirm !== undefined || lstatSync(join(root, '.git'), { throwIfNoEntry: false }))
+  ) {
     githubHost = (
       await githubSite({ repository: root, git: gitExecutable(host, options) }, initHost)
     ).host;
@@ -1696,7 +1735,7 @@ export async function init(
     try {
       writeChange(change);
     } catch (error) {
-      throw unwritten(change.name, error);
+      throw unwritten(change.name, error, host, root);
     }
   }
   const teamRulesets = team && teamRepo ? writeTeamRulesets(host, root, teamRepo, team.mode) : null;
@@ -1737,6 +1776,7 @@ export async function init(
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
       'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
     : personalNote;
+  const setupNote = [other?.note, otherChangesNote].filter(Boolean).join(' ');
   const licenceGateNote =
     style.hasLicenceOrFormatPlugin && created.length > 0
       ? `This project configures a licence or format check and has no root Markdown licence header to copy; check these new files before running verification: ${created.join(', ')}.`
@@ -1769,7 +1809,7 @@ export async function init(
       ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
       ...(hint === null && !coverageNote ? {} : { hint: hint ?? coverageNote?.hint }),
       clients,
-      hostChecked: arg === undefined,
+      hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
       changed,
       ...(coverageNote
@@ -1803,7 +1843,7 @@ export async function init(
       ...(codeownersPlan?.kind === 'write' && codeownersPlan.appended.length > 0
         ? { codeownersAppended: codeownersPlan.appended }
         : {}),
-      ...(otherChangesNote ? { note: otherChangesNote } : {}),
+      ...(setupNote ? { note: setupNote } : {}),
       ...(older.length ? { outdated: older } : {}),
     }),
   );
@@ -1889,14 +1929,20 @@ export async function init(
     ...(submodules.length > 0 ? [submoduleNote(submodules)] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
-    ...(otherChangesNote ? [otherChangesNote] : []),
+    ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
-    ...(changed.includes(agents.name)
+    ...(!other && changed.includes(agents.name)
       ? [
           `The section in ${agents.name} holds for every agent that works in this repository, also for a colleague's: there too a delivery request merges without another question.`,
         ]
       : []),
-    ...(alreadyListed ? [] : [next]),
+    ...(alreadyListed
+      ? []
+      : [
+          other && !changes.length && !coverageNote && !pendingChecks && !hint
+            ? 'Already set up.'
+            : next,
+        ]),
   ];
   host.terminal?.()?.show(notes.join('\n'));
   return EXIT.passed;

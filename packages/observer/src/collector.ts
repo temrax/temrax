@@ -37,6 +37,7 @@ import {
   streamLayout,
   type StreamLayout,
 } from './layout.ts';
+import { landingClock } from './landing-times.ts';
 import { acquireLock, LockLost } from './lock.ts';
 import { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 import {
@@ -376,10 +377,11 @@ async function readInbox(
   // Only admitted markers participate. Compute the intersections against this exact
   // journal tip, so a replay and a compare-and-swap retry see the same evidence.
   if (options.placement) {
-    const placement = options.placement;
     const stored = journal.entries
       .map((entry) => entry.event)
       .filter((event) => event.stream === stream);
+    const dateMerge = landingClock([...stored, ...read.events]);
+    const placement = { ...options.placement, merges: options.placement.merges.map(dateMerge) };
     if (placement.primary) {
       const all = [...stored, ...read.events];
       const byId = new Map(all.map((event) => [event.eventId, event]));
