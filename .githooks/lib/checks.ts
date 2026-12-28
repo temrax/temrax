@@ -276,13 +276,76 @@ function checkTagChain(searchList: SearchList, tagId: string): Finding[] {
 const STORE_SIGNATURE =
   /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/;
 const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/;
+const CAT_FILE_HEADER = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) ([a-z]+) (0|[1-9][0-9]*)$/;
 
-/** A tree entry of a record store: a regular blob named by the SHA-256 of its own bytes. */
-function isStoreEntry(entry: string): boolean {
-  const match = STORE_ENTRY.exec(entry);
-  if (!match) return false;
-  const digest = createHash('sha256').update(gitBytes(['cat-file', 'blob', match[1]!]));
-  return digest.digest('hex') === match[2];
+interface BatchedObject {
+  readonly type: string;
+  readonly body: Buffer;
+}
+
+/** Parses `git cat-file --batch` stdout for the requested OIDs in exact order, fail-closed. */
+export function parseCatFileBatch(
+  unique: readonly string[],
+  stdout: Buffer,
+): ReadonlyMap<string, BatchedObject> {
+  const objects = new Map<string, BatchedObject>();
+  let offset = 0;
+  for (const expectedOid of unique) {
+    const headerEnd = stdout.indexOf(0x0a, offset);
+    if (headerEnd === -1) throw new HookBlocked('unexpected git cat-file --batch output');
+    const match = CAT_FILE_HEADER.exec(stdout.subarray(offset, headerEnd).toString('utf8'));
+    if (!match || match[1] !== expectedOid) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    const size = Number(match[3]);
+    if (!Number.isSafeInteger(size)) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    const bodyStart = headerEnd + 1;
+    const bodyEnd = bodyStart + size;
+    if (bodyEnd >= stdout.length || stdout[bodyEnd] !== 0x0a) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    objects.set(expectedOid, { type: match[2]!, body: stdout.subarray(bodyStart, bodyEnd) });
+    offset = bodyEnd + 1;
+  }
+  if (offset !== stdout.length) throw new HookBlocked('unexpected git cat-file --batch output');
+  return objects;
+}
+
+/** Reads multiple Git objects in one `git cat-file --batch` call; blocks on any missing/bad object. */
+function catFileBatch(oids: readonly string[]): ReadonlyMap<string, BatchedObject> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const oid of oids) {
+    if (!OBJECT_ID.test(oid)) throw new HookBlocked('object id not in its form');
+    if (!seen.has(oid)) {
+      seen.add(oid);
+      unique.push(oid);
+    }
+  }
+  if (unique.length === 0) return new Map();
+  const result = runProcess('git', ['cat-file', '--batch'], `${unique.join('\n')}\n`);
+  if (result.status !== 0) {
+    throw new HookBlocked(`git cat-file --batch failed (exit ${result.status})`);
+  }
+  return parseCatFileBatch(unique, result.stdout);
+}
+
+/** Verifies every entry of a record-store tree in one batched `git cat-file --batch` call. */
+function areStoreEntries(entries: readonly string[]): boolean {
+  const parsed: { readonly oid: string; readonly digest: string }[] = [];
+  for (const entry of entries) {
+    const match = STORE_ENTRY.exec(entry);
+    if (!match) return false;
+    parsed.push({ oid: match[1]!, digest: match[2]! });
+  }
+  const blobs = catFileBatch(parsed.map((item) => item.oid));
+  return parsed.every((item) => {
+    const blob = blobs.get(item.oid);
+    if (!blob || blob.type !== 'blob') return false;
+    return createHash('sha256').update(blob.body).digest('hex') === item.digest;
+  });
 }
 
 /**
@@ -315,7 +378,7 @@ class RecordCommitCheck implements CommitCheck {
       people.length === 2 &&
       named(people[0], 'author', STORE_SIGNATURE) &&
       named(people[1], 'committer', STORE_SIGNATURE) &&
-      tree.every(isStoreEntry);
+      areStoreEntries(tree);
     if (inForm) return [];
     return [
       {
