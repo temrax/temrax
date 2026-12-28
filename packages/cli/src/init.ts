@@ -74,7 +74,7 @@ import {
   hintForTechnology,
   ignoredFiles,
   ignoredNote,
-  submoduleNote,
+  submoduleAdvice,
   submodulesOf,
   isBelowRepositoryRoot,
   isOutsideRepository,
@@ -1870,6 +1870,8 @@ export async function init(
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');
   // toolNotes already names the ignore file and each rule added to it.
   const otherExtensions = extended.filter((name) => name !== GITIGNORE);
+  const terminal = host.terminal?.();
+  const submoduleAdviceNote = terminal ? await submoduleAdvice(host, root, submodules) : null;
   const notes = [
     ...teamNotes,
     ...(hint === null
@@ -1926,7 +1928,7 @@ export async function init(
       : [
           `Temrax left ${CLAUDE_SETTINGS} as it is, because it cannot read a list in permissions.deny there. Add these entries to that list: ${deny.map((entry) => JSON.stringify(entry)).join(', ')}.`,
         ]),
-    ...(submodules.length > 0 ? [submoduleNote(submodules)] : []),
+    ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
     ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
     ...(setupNote ? [setupNote] : []),
@@ -1944,6 +1946,6 @@ export async function init(
             : next,
         ]),
   ];
-  host.terminal?.()?.show(notes.join('\n'));
+  terminal?.show(notes.join('\n'));
   return EXIT.passed;
 }

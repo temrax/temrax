@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
-import { parseGithubOrigin } from '@temrax/verify';
+import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -272,6 +272,41 @@ export function submodulesOf(host: Host, root: string): readonly string[] {
     .map((entry) => entry.slice(entry.indexOf('\t') + 1));
 }
 
-/** Setup writes its files also in such a project, but no verification starts there. */
+/** The exact submodule initialization command that verification names when a module is missing. */
+export const SUBMODULE_INIT_COMMAND = 'git submodule update --init --recursive --checkout';
+
+/** Advice shown when a registered submodule is not initialized so `verify run` would stop. */
 export const submoduleNote = (submodules: readonly string[]): string =>
-  `Temrax cannot verify a project with a Git submodule yet, and this one has ${submodules.join(', ')}. The first "${temraxCommand('verify run')}" will stop with "unsupported_submodule".`;
+  `Git ${submodules.length === 1 ? 'submodule' : 'submodules'} ${submodules.join(', ')} ${submodules.length === 1 ? 'is' : 'are'} not initialized, so "${temraxCommand('verify run')}" will stop until ${submodules.length === 1 ? 'it is' : 'they are'} checked out. After checking the module sources, run "${SUBMODULE_INIT_COMMAND}" outside verification.`;
+
+/**
+ * Returns terminal advice only when verification would stop on a submodule; returns `null` when
+ * there are no submodules or every registered submodule is initialized and clean.
+ */
+export async function submoduleAdvice(
+  host: Host,
+  root: string,
+  submodules: readonly string[],
+): Promise<string | null> {
+  if (submodules.length === 0) return null;
+  const uninitialized = submodules.filter((sub) => {
+    try {
+      lstatSync(join(root, ...sub.split('/'), '.git'));
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (uninitialized.length > 0) return submoduleNote(uninitialized);
+  const head = runGit(host, root, ['rev-parse', '--verify', 'HEAD^{commit}'])?.trim() ?? null;
+  if (!head) return null;
+  try {
+    const git = gitExecutable(host, parseOptions([], {}));
+    const { issue } = await checkSubmodules({ repository: root, git }, head);
+    if (!issue) return null;
+    if (issue.hint.includes(SUBMODULE_INIT_COMMAND)) return submoduleNote(issue.submodules);
+    return `"${temraxCommand('verify run')}" will stop: ${issue.hint}`;
+  } catch {
+    return `"${temraxCommand('verify run')}" will stop: Local submodule data could not be read. After checking the module sources, run "${SUBMODULE_INIT_COMMAND}" outside verification.`;
+  }
+}
