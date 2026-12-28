@@ -45,13 +45,14 @@ export interface Measurement {
   readonly wallMs: number;
 }
 
-export type GrowthMetric = 'starts' | 'bytes' | 'decodedEntries' | 'peakRssMB';
+export type GrowthMetric = 'starts' | 'bytes' | 'decodedEntries' | 'peakRssMB' | 'wallMs';
 
 export const GROWTH_METRICS: readonly GrowthMetric[] = [
   'starts',
   'bytes',
   'decodedEntries',
   'peakRssMB',
+  'wallMs',
 ];
 
 export interface MetricCheck {

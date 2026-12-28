@@ -148,11 +148,16 @@ export function formatMarkdown(report: AgeProbeReport): string {
   } else {
     lines.push('## Failing axes (red list)', '');
     for (const item of report.failing) {
-      const reasons = item.metrics.map((check) =>
-        check.metric === 'wallMsPer1000'
-          ? `wallMsPer1000=${check.large} ms (limit <= ${check.limit} ms)`
-          : `${check.metric}: ${check.metric === 'peakRssMB' ? roundForDisplay(check.small, 1) : check.small} -> ${check.metric === 'peakRssMB' ? roundForDisplay(check.large, 1) : check.large} (${formatRatio(check.ratio)}, limit <= ${check.limit.toFixed(2)}x)`,
-      );
+      const reasons = item.metrics.map((check) => {
+        if (check.metric === 'wallMsPer1000') {
+          return `wallMsPer1000=${check.large} ms (limit <= ${check.limit} ms)`;
+        }
+        const fmt = (value: number) =>
+          check.metric === 'peakRssMB' || check.metric === 'wallMs'
+            ? roundForDisplay(value, 1)
+            : value;
+        return `${check.metric}: ${fmt(check.small)} -> ${fmt(check.large)} (${formatRatio(check.ratio)}, limit <= ${check.limit.toFixed(2)}x)`;
+      });
       lines.push(`- **${item.axis}**: ${reasons.join('; ')}`);
     }
   }

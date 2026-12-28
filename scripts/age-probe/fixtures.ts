@@ -11,6 +11,8 @@ import {
   parseGovernanceRecord,
 } from '../../packages/schema/src/governance.ts';
 import type { DirectGateDecision, Verdict } from '../../packages/schema/src/governance.ts';
+import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
+import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { canonicalJson } from '../../packages/verify/src/canonical.ts';
 import { run } from '../../packages/cli/src/cli.ts';
 import { processHost } from '../../packages/cli/src/host.ts';
@@ -326,43 +328,51 @@ export async function buildRunsFixture(
   const parsed = JSON.parse(lines.at(-1)!) as { resultFile: string; green: string };
 
   const places = verifyPlaces(placesOf(home).state);
-  const seedResult = JSON.parse(readFileSync(parsed.resultFile, 'utf8')) as Record<string, unknown>;
-  const seedRunId = String(seedResult.run);
+  const seedResult = parseVerifyResult(readFileSync(parsed.resultFile, 'utf8'));
+  const seedRunId = seedResult.run;
   const seedGreenFile = join(places.evidence, parsed.green.slice(0, 2), parsed.green);
-  const seedGreen = JSON.parse(readFileSync(seedGreenFile, 'utf8')) as {
-    run: string;
-    binding: Record<string, unknown>;
-    [key: string]: unknown;
-  };
+  const seedGreen = parseVerifyRecord(readFileSync(seedGreenFile, 'utf8'), 'green-record');
 
   for (let i = 1; i < count; i += 1) {
-    const runId = hex(`prior-run-${i}`);
+    const journalRunId = hex(`prior-run-${i}`).slice(0, 32);
+    const resultRunId = hex(journalRunId);
+    const priorCandidate = hex(`prior-head-${i}`, 40);
+    const priorTree = hex(`prior-tree-${i}`, 40);
+    const startedMs = 1700000000000 + i * 2000;
     const priorResult = {
       ...seedResult,
-      run: runId,
-      head: hex(`prior-head-${i}`, 40),
-      recordedAt: new Date(1700000000000 + i * 1000).toISOString(),
+      run: resultRunId,
+      candidate: priorCandidate,
+      tree: priorTree,
+      timing: {
+        startedAt: new Date(startedMs).toISOString(),
+        endedAt: new Date(startedMs + 500).toISOString(),
+      },
     };
-    const resultFolder = join(places.results, runId);
+    const priorResultText = canonicalJson(priorResult);
+    if (i === 1 || i === count - 1) parseVerifyResult(priorResultText);
+    const resultFolder = join(places.results, resultRunId);
     mkdirSync(resultFolder, { recursive: true });
-    writeFileSync(join(resultFolder, 'verify-result.json'), canonicalJson(priorResult));
+    writeFileSync(join(resultFolder, 'verify-result.json'), priorResultText);
 
     const priorGreen = {
       ...seedGreen,
-      run: runId,
+      run: journalRunId,
       binding: {
         ...seedGreen.binding,
-        head: hex(`prior-head-${i}`, 40),
-        tree: hex(`prior-tree-${i}`, 40),
+        head: priorCandidate,
+        tree: priorTree,
       },
     };
-    const greenBytes = Buffer.from(canonicalJson(priorGreen), 'utf8');
+    const priorGreenText = canonicalJson(priorGreen);
+    if (i === 1 || i === count - 1) parseVerifyRecord(priorGreenText, 'green-record');
+    const greenBytes = Buffer.from(priorGreenText, 'utf8');
     const greenDigest = createHash('sha256').update(greenBytes).digest('hex');
     const evidenceBucket = join(places.evidence, greenDigest.slice(0, 2));
     mkdirSync(evidenceBucket, { recursive: true });
     writeFileSync(join(evidenceBucket, greenDigest), greenBytes);
 
-    const journalFolder = join(places.journal, runId);
+    const journalFolder = join(places.journal, journalRunId);
     mkdirSync(journalFolder, { recursive: true });
     writeFileSync(join(journalFolder, 'green'), `${greenDigest}\n`);
   }

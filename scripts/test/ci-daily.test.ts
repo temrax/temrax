@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
+import { placesOf } from '../../packages/cli/src/places.ts';
+import { verifyPlaces } from '../../packages/cli/src/verify-plan.ts';
 import { parseProbeArgs, runAgeProbe } from '../age-probe.ts';
 import { buildReport, evaluateAxis, formatMarkdown } from '../age-probe/evaluate.ts';
+import { buildRunsFixture, resolveGitExecutable } from '../age-probe/fixtures.ts';
 import type { Measurement } from '../age-probe/types.ts';
 import { report } from '../ci/daily-issue.ts';
 import { recentFullRun } from '../ci/full-ci.ts';
@@ -190,6 +195,29 @@ test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s pe
     ).passed,
     false,
   );
+  // Unrounded wallMs twins on growth-cap axes: 250 -> 300 (+20.0%) passes; 250 -> 300.5 (+20.2%) fails.
+  assert.equal(
+    evaluateAxis(
+      'commits',
+      50,
+      5000,
+      sampleMeasurement({ wallMs: 250 }),
+      sampleMeasurement({ wallMs: 300 }),
+    ).passed,
+    true,
+  );
+  const redWall = evaluateAxis(
+    'commits',
+    50,
+    5000,
+    sampleMeasurement({ wallMs: 250 }),
+    sampleMeasurement({ wallMs: 300.5 }),
+  );
+  assert.equal(redWall.passed, false);
+  assert.deepEqual(
+    redWall.checks.filter((c) => !c.passed).map((c) => c.metric),
+    ['wallMs'],
+  );
 
   // 0 -> 1 growth is infinite and fails red.
   const redZero = evaluateAxis(
@@ -293,4 +321,23 @@ test('age probe measures real isolated child-process starts, bytes, and decoded 
   }
   assert.equal(result.passed, false);
   assert.ok(result.failing.some((item) => item.axis === 'decisions'));
+});
+
+test('runs fixture generates schema-valid VerifyResult artifacts for every replicated run', async (t) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-age-runs-valid-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const meta = await buildRunsFixture(scratch, resolveGitExecutable(), 4);
+  const places = verifyPlaces(placesOf(meta.home!).state);
+  const runFolders = readdirSync(places.results);
+  assert.equal(runFolders.length, 4);
+  const candidates = new Set<string>();
+  for (const runId of runFolders) {
+    const parsed = parseVerifyResult(
+      readFileSync(join(places.results, runId, 'verify-result.json'), 'utf8'),
+    );
+    assert.equal(parsed.run, runId);
+    assert.equal(parsed.verdict, 'passed');
+    candidates.add(parsed.candidate);
+  }
+  assert.equal(candidates.size, 4);
 });
