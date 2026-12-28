@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
@@ -517,11 +517,21 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
       stdout: '',
       stderr: '',
     };
-    const seenArgs: (readonly string[])[] = [];
+    const seen: {
+      readonly args: readonly string[];
+      readonly cwd: string;
+      readonly ceiling: string | undefined;
+      readonly physical: string;
+    }[] = [];
     const { repo, invoke, shown } = makeBranchRepo('8.9', {
       gitPush: () => ({
         async run(invocation) {
-          seenArgs.push(invocation.args);
+          seen.push({
+            args: invocation.args,
+            cwd: invocation.cwd,
+            ceiling: invocation.env.GIT_CEILING_DIRECTORIES,
+            physical: realpathSync.native(invocation.cwd),
+          });
           return response;
         },
       }),
@@ -538,9 +548,12 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
     assert.equal(stale.result.refusal, 'base_changed');
     assert.match(stale.result.message, /Branch "8\.9".*origin\/8\.9/u);
     assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
-    assert.equal(seenArgs.length, 1);
-    assert.ok(seenArgs[0]!.includes('refs/heads/8.9'));
-    assert.ok(seenArgs[0]!.some((arg) => arg.includes('BatchMode=yes')));
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]!.args.includes('refs/heads/8.9'));
+    assert.ok(seen[0]!.args.some((arg) => arg.includes('BatchMode=yes')));
+    assert.equal(basename(seen[0]!.cwd), 'room.git');
+    assert.equal(seen[0]!.ceiling, seen[0]!.physical);
+    assert.equal(existsSync(resolve(seen[0]!.cwd, '..')), false);
 
     // Matching SSH tip succeeds with hostChecked: true and no "not checked" sentence.
     response = { exit: 0, stdout: `${tip89}\trefs/heads/8.9\n`, stderr: '' };
@@ -561,11 +574,11 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
     assert.ok(offline.result.note.includes('Local 8.9 was not checked against origin/8.9.'));
 
     // Explicit --repository skips remote check completely and still names 8.9.
-    const callsBefore = seenArgs.length;
+    const callsBefore = seen.length;
     const explicit = await invoke('init', '--repository', repo);
     assert.equal(explicit.exit, EXIT.passed, JSON.stringify(explicit.result));
     assert.equal(explicit.result.hostChecked, false);
-    assert.equal(seenArgs.length, callsBefore);
+    assert.equal(seen.length, callsBefore);
     assert.ok(explicit.result.note.includes('Local 8.9 was not checked against origin/8.9.'));
   }
 

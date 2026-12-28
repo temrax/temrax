@@ -1,7 +1,7 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
 import { execFileSync } from 'node:child_process';
-import { realpathSync, rmSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
+import { mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
 import { disposableFolder } from '@temrax/supervisor/host';
@@ -87,23 +87,25 @@ async function remoteBranchTip(
       );
       return parseExactRefTip(answer, branch);
     }
+    const room = join(home, 'room.git');
+    mkdirSync(room, { recursive: true });
     const runner = host.gitPush?.(git) ?? gitPushCommand(git);
     const env: NodeJS.ProcessEnv = {
       ...pushTransportEnvironment(host.environment, target.origin.protocol),
-      GIT_CEILING_DIRECTORIES: home,
+      GIT_CEILING_DIRECTORIES: room,
     };
     const sshCommand =
       target.origin.protocol === 'ssh'
-        ? buildBatchSshCommand(readUserSshCommand(git, home, env, host.environment))
+        ? buildBatchSshCommand(readUserSshCommand(git, room, env, host.environment))
         : undefined;
     const result = await runner.run({
       args: pushTransportArgs(
-        home,
+        room,
         target.origin.protocol,
         ['ls-remote', '--refs', '--', target.origin.url, `refs/heads/${branch}`],
         sshCommand,
       ),
-      cwd: home,
+      cwd: room,
       env,
       timeoutMs: 5000,
     });
