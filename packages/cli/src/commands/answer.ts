@@ -104,12 +104,18 @@ function keep(folder: string, name: string, bytes: Uint8Array): string {
 }
 
 /** Last non-empty output lines, bounded and cleaned for terminal and JSON display. */
-function tailLines(printed: Buffer): readonly string[] {
+export function tailLines(printed: Buffer): readonly string[] {
   const slice = printed.length > TAIL_READ_BYTES ? printed.subarray(-TAIL_READ_BYTES) : printed;
   let start = 0;
-  if (printed.length > TAIL_READ_BYTES && printed[printed.length - TAIL_READ_BYTES - 1] !== 10) {
-    const split = slice.indexOf(10);
-    if (split >= 0) start = split + 1;
+  if (printed.length > TAIL_READ_BYTES) {
+    const prev = printed[printed.length - TAIL_READ_BYTES - 1];
+    if (prev !== 10 && prev !== 13) {
+      const nl = slice.indexOf(10);
+      const cr = slice.indexOf(13);
+      const split = nl < 0 ? cr : cr < 0 ? nl : Math.min(nl, cr);
+      if (split < 0) return [];
+      start = split + 1;
+    }
   }
   const cleaned = stripVTControlCharacters(slice.toString('utf8', start))
     .replaceAll('\r\n', '\n')

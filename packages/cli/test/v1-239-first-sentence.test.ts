@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
+import { tailLines } from '../src/commands/answer.ts';
 import { cures } from '../src/cures.ts';
 import { deliver, project } from '../src/deliver.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -238,6 +239,44 @@ test('V1.239 (1): build-stop tail sanitizes control chars, redacts secrets, boun
   ).verify();
   assert.equal(missingTool.line.reason, 'red_evidence');
   assert.equal(missingTool.line.hint, cures.missingCommandTool(true));
+
+  // Overlong (> 8192 byte) single line with an authenticated URL and no trailing newline:
+  // the cut fragment must be discarded so the password never leaks into outputTail or hint.
+  const urlPassword = ['super', 'secret', 'pass', '9876'].join('-');
+  const overlongUrlLine = `https://alice:${'p'.repeat(1000)}${urlPassword}@example.invalid/${'a'.repeat(7500)}`;
+  const overlong = await commandWorld(t, plan({ exit: 1, print: overlongUrlLine }), own).verify();
+  assert.equal(overlong.exit, EXIT.domainBlocked);
+  assert.equal(overlong.line.reason, 'red_evidence');
+  assert.equal(overlong.line.commands[0].outputTail, undefined);
+  assert.ok(!JSON.stringify(overlong.line).includes(urlPassword));
+  assert.match(
+    overlong.line.hint,
+    /^The build stopped before the tests ran\. The end of the file under "output" shows what it printed\./u,
+  );
+});
+
+test('V1.239 (1): tailLines discards incomplete overlong fragments so split authenticated URLs cannot leak passwords', () => {
+  const secretPass = ['split', 'url', 'secret', '4321'].join('-');
+  // Scheme/user sit before the 8192-byte cut while the password sits inside the retained tail.
+  const noNewline = Buffer.from(
+    `https://alice:${'p'.repeat(1000)}${secretPass}@example.invalid/${'z'.repeat(7500)}`,
+    'utf8',
+  );
+  assert.ok(noNewline.length > 8192);
+  assert.deepEqual(tailLines(noNewline), []);
+
+  // Same overlong line followed by a real short line: incomplete fragment is dropped, complete line kept.
+  const followedByShort = Buffer.concat([noNewline, Buffer.from('\n[ERROR] clean tail\n', 'utf8')]);
+  const kept = tailLines(followedByShort);
+  assert.deepEqual(kept, ['[ERROR] clean tail']);
+  assert.ok(!kept.join('\n').includes(secretPass));
+
+  // Valid counterpart: a complete authenticated URL within the 8192-byte window is redacted to [withheld].
+  const completeUrl = Buffer.from(
+    `https://alice:${secretPass}@example.invalid/repo.git\n[ERROR] done\n`,
+    'utf8',
+  );
+  assert.deepEqual(tailLines(completeUrl), ['[withheld]', '[ERROR] done']);
 });
 
 test('V1.239 (2): Kotlin reversed <sourceSet>/src layout says Temrax could not match this source layout, each folder once', async (t) => {
