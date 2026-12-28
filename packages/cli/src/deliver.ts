@@ -31,6 +31,8 @@ import {
   baseChangeImpact,
   checkProvenance,
   gitEnvironment,
+  gitGovernanceStore,
+  treeOf,
   githubCheckout,
   gitSettings,
   isAncestor,
@@ -1093,6 +1095,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (verifiedCandidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
 
+  const tree = await treeOf(repo, head);
   const push = await pushConditionally(host, repo, origin, {
     target: remote.target,
     base: remote.targetTip,
@@ -1126,13 +1129,40 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
     );
 
   const verifiedCases = collectVerifiedCases(originalCases, verification);
-  const message = deliveryGitHostMergedMessage({
-    cases: verifiedCases,
-    head,
-    base: remote.targetTip,
-    target: remote.target,
-    host: origin.displayHost,
-  });
+  // A confirmed update cannot be undone by a local recording failure. Never ask for a second push.
+  let warning = '';
+  try {
+    const after = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
+    if (after.target !== remote.target || after.targetTip !== head)
+      throw new Error('delivery target changed');
+    await gitGovernanceStore(repo, 'gate-decision').add({
+      schemaVersion: 2,
+      kind: 'gate-decision',
+      decision: 'merge',
+      effectLevel: 'required',
+      subject: {
+        host: origin.host,
+        port: origin.port,
+        path: origin.path,
+        target: remote.target,
+        base: remote.targetTip,
+        head,
+        tree,
+      },
+      inputs: { verify: green },
+    });
+  } catch {
+    warning =
+      ' The push succeeded, but Temrax could not record it for local observation. Do not push again.';
+  }
+  const message =
+    deliveryGitHostMergedMessage({
+      cases: verifiedCases,
+      head,
+      base: remote.targetTip,
+      target: remote.target,
+      host: origin.displayHost,
+    }) + warning;
   host.write(
     JSON.stringify({
       message,
