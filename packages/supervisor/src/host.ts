@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { darwinBuilder, darwinIdentity, prepareDarwin, validBirth } from './darwin/provision.ts';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
-import { keeperArguments, provision, windowsBuilder } from './windows/provision.ts';
+import { FIRST_START_MS, keeperArguments, provision, windowsBuilder } from './windows/provision.ts';
 import { posixBuilder, prepare as preparePosix } from './posix/compiler.ts';
 import {
   failedBuildFolder,
@@ -96,7 +96,7 @@ function helperCall(helper: string, args: readonly string[]) {
   const since = Date.now();
   const result = spawnSync(helper, keeperArguments(helper, args), {
     windowsHide: true,
-    timeout: 5000,
+    timeout: FIRST_START_MS,
     encoding: 'utf8',
   });
   return {
