@@ -14,7 +14,7 @@ a uv or Poetry environment without pytest it runs the project's own `python -m u
 | ------------------------------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
 | **Poetry** (`poetry.lock`)                                                            | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
-| **Hatch** (`[tool.hatch.envs...]`)                                                    | `command` (`schemaVersion: 10`) | `hatch run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                  |
+| **Hatch** (`[tool.hatch.envs.default]` with `pytest`)                                 | `command` (`schemaVersion: 10`) | `hatch run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                  |
 | **Conda** (a direct Python dependency in `environment.yml` or `environment.yaml`)     | `command` (`schemaVersion: 10`) | `python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` (inside `CONDA_PREFIX`)    |
 | **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -B -m pytest --rootdir=. --junitxml=<report>`)                              |
 | **Mixed-language or `tox.ini`/nested-ignore Python repository**                       | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` (with `-o cache_dir={reports}/pytest-cache`) alongside other commands  |
@@ -125,9 +125,10 @@ such as Ruby. The `notCovered` list identifies their project folders.
 
 ### Hatch and Conda
 
-For Hatch, include pytest in the default environment. In each new checkout run
-`hatch run python -B -m pytest --version` before verification. A build backend of `hatchling` alone
-leaves the plain Python setup in place.
+Hatch is selected when `[tool.hatch.envs.default]` declares `pytest` (directly, through enabled
+features, or in default scripts). In each new checkout run
+`hatch run python -B -m pytest --version` before verification. A build backend of `hatchling` or
+non-default Hatch environments without `pytest` in `default` leave the plain Python setup in place.
 
 For Conda, activate the environment outside the checkout before starting Temrax. The environment
 file must declare Python directly under `dependencies`. Entries nested under an installer such as

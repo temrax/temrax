@@ -147,7 +147,10 @@ test('Conda needs a direct Python dependency', () => {
 });
 
 test('Hatch passes -B to Python and explains how to prepare pytest', () => {
-  const files = { 'pyproject.toml': '[tool.hatch.envs.default]', 'test_sum.py': simple };
+  const files = {
+    'pyproject.toml': '[tool.hatch.envs.default]\ndependencies = ["pytest"]\n',
+    'test_sum.py': simple,
+  };
   const answer = select(files);
   assert.ok(typeof answer !== 'string');
   const [command] = answer.commands;

@@ -996,9 +996,9 @@ test('V1.192: Django manage.py with standard tests.py refuses accurately and pyt
   assert.match(djangoPytest.shown.join('\n'), /external Python virtual environment/u);
 });
 
-test('V1.192: official Hatch projects run pytest without bytecode while plain hatchling stays standard python', async (t) => {
-  // Official `hatch new` pyproject.toml (`[tool.hatch.envs.types]`, no pytest declared).
-  const hatchNew = project(t, {
+test('V1.192: Hatch projects declaring pytest in the default env run via hatch while markitdown/types-only Hatch envs stay standard python', async (t) => {
+  // Valid Hatch project: `[tool.hatch.envs.default]` declares pytest.
+  const hatchDefaultPytest = project(t, {
     'pyproject.toml': [
       '[build-system]',
       'requires = ["hatchling"]',
@@ -1006,17 +1006,17 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
       '[project]',
       'name = "hatch-demo"',
       'version = "0.1.0"',
-      '[tool.hatch.envs.types]',
-      'extra-dependencies = ["mypy>=1.0.0"]',
+      '[tool.hatch.envs.default]',
+      'dependencies = ["pytest>=8.0"]',
     ].join('\n'),
     'src/hatch_demo/greet.py': 'def greet(name: str) -> str:\n    return f"Hello, {name}!"\n',
     'tests/test_greet.py':
       'from hatch_demo.greet import greet\ndef test_greet():\n    assert greet("world") == "Hello, world!"\n',
   });
-  const hatchRes = await hatchNew.init();
+  const hatchRes = await hatchDefaultPytest.init();
   assert.equal(hatchRes.exit, EXIT.passed, JSON.stringify(hatchRes.answer));
   assert.equal(hatchRes.answer.stack, 'command');
-  assert.deepEqual(hatchNew.stack(), {
+  assert.deepEqual(hatchDefaultPytest.stack(), {
     adapter: 'command',
     commands: [
       {
@@ -1046,6 +1046,66 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
     ],
   });
 
+  // Also valid: default env enables a feature from [project.optional-dependencies] containing pytest.
+  const hatchFeaturePytest = project(t, {
+    'pyproject.toml': [
+      '[project]',
+      'name = "hatch-feat"',
+      'version = "0.1.0"',
+      '[project.optional-dependencies]',
+      'dev = ["pytest>=8.0"]',
+      '[tool.hatch.envs.default]',
+      'features = ["dev"]',
+    ].join('\n'),
+    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+  });
+  const featRes = await hatchFeaturePytest.init();
+  assert.equal(featRes.exit, EXIT.passed, JSON.stringify(featRes.answer));
+  assert.equal(hatchFeaturePytest.stack().commands![0]!.tool, 'hatch');
+
+  // Markitdown regression twins: `[tool.hatch.envs.types]` only (mypy) OR `[tool.hatch.envs.default]`
+  // without pytest beside `[tool.hatch.envs.hatch-test]` must NOT switch to broken `hatch run python -B -m pytest`.
+  for (const [label, pyproject] of [
+    [
+      'types-only Hatch env (markitdown-mcp shape)',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "markitdown-mcp"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.types]',
+        'extra-dependencies = ["mypy>=1.0.0"]',
+      ].join('\n'),
+    ],
+    [
+      'default env without pytest beside hatch-test (markitdown shape)',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "markitdown"',
+        'version = "0.1.0"',
+        '[project.optional-dependencies]',
+        'all = ["beautifulsoup4"]',
+        '[tool.hatch.envs.default]',
+        'features = ["all"]',
+        '[tool.hatch.envs.hatch-test]',
+        'extra-dependencies = ["pytest", "pyyaml"]',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const pipTwin = project(t, {
+      'pyproject.toml': pyproject,
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const res = await pipTwin.init();
+    assert.equal(res.exit, EXIT.passed, `${label}: ${JSON.stringify(res.answer)}`);
+    assert.equal(pipTwin.read(), PYTHON_BEFORE, label);
+  }
+
   // Control: a plain pip project using hatchling only as build-backend (no [tool.hatch.envs])
   // must stay byte-for-byte on the standard python adapter.
   const hatchlingOnly = project(t, {
@@ -1070,8 +1130,8 @@ test('V1.192: official Hatch projects run pytest without bytecode while plain ha
       'name = "uv-migrated"',
       '[dependency-groups]',
       'dev = ["pytest==9.2.0"]',
-      '[tool.hatch.envs.types]',
-      'extra-dependencies = ["mypy>=1.0.0"]',
+      '[tool.hatch.envs.default]',
+      'dependencies = ["pytest==9.2.0"]',
     ].join('\n'),
     'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
     'tests/test_ok.py': 'def test_ok():\n    assert True\n',

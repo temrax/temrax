@@ -248,11 +248,42 @@ function classifyManager(
   // Poetry is selected only when poetry.lock is tracked — never from poetry-core build-backend
   // or [tool.poetry] metadata without a lockfile.
   if (hasPoetryLock) return { outcome: 'found', manager: 'poetry' };
-  // Hatch CLI is selected only when `[tool.hatch.envs...]` is declared (as `hatch new` emits),
-  // never merely because a plain pip project uses `hatchling` as its build backend.
-  if (pyproject !== null && hatchEnvSectionPattern.test(pyproject))
+  // Hatch CLI is selected only when `[tool.hatch.envs.default]` declares pytest (directly, via
+  // enabled optional-dependency features, or in default scripts), never merely from hatchling or
+  // non-default Hatch environments such as `[tool.hatch.envs.types]` or `[tool.hatch.envs.hatch-test]`.
+  if (pyproject !== null && hatchDefaultHasPytest(pyproject))
     return { outcome: 'found', manager: 'hatch' };
   return { outcome: 'found', manager: 'pip' };
+}
+
+function hatchDefaultHasPytest(pyproject: string): boolean {
+  if (!hatchEnvSectionPattern.test(pyproject)) return false;
+  const defaultScripts = extractTomlSection(pyproject, ['tool.hatch.envs.default.scripts']);
+  if (defaultScripts !== null) {
+    for (const value of defaultScripts.values()) {
+      if (pytestMentionPattern.test(value)) return true;
+    }
+  }
+  const defaultEnv = extractTomlSection(pyproject, ['tool.hatch.envs.default']);
+  if (defaultEnv === null) return false;
+  for (const key of ['dependencies', 'extra-dependencies'] as const) {
+    const val = defaultEnv.get(key);
+    if (val !== undefined && pytestMentionPattern.test(val)) return true;
+  }
+  const rawFeatures = defaultEnv.get('features');
+  if (rawFeatures !== undefined) {
+    const features = parseListOption(rawFeatures, true);
+    if (features.length > 0) {
+      const optDeps = extractTomlSection(pyproject, ['project.optional-dependencies']);
+      if (optDeps !== null) {
+        for (const feature of features) {
+          const val = optDeps.get(feature.toLowerCase());
+          if (val !== undefined && pytestMentionPattern.test(val)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function stripTomlComment(line: string): string {
