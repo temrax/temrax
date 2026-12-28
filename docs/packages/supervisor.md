@@ -39,6 +39,11 @@ completion blocks a new request. A restarted client calls `recover(jobDirectory)
 The POSIX default deadline is one hour; positive integer milliseconds up to 2147483647 are
 accepted. This optional field is specific to the POSIX command.
 
+When you omit the request ID, `start` checks the sequence of generation directories and reads
+the latest request, as does `recover`. A gap blocks recovery and new starts. Damage to an older
+request after its job ended no longer blocks a fresh start. Supplying an ID still checks the
+whole history for replay and conflicts. On POSIX, `doctor` checks the full history on a copy.
+
 On Linux a detached helper keeps the process tree and output reader across client restarts. Completion
 requires no remaining descendants and pipe EOF. A helper crash without a receipt remains
 `unconfirmed`, even after reboot; there is no automatic Linux `crash-cleanup` result. Root

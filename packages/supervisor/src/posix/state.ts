@@ -1,6 +1,7 @@
 import { commandDigest, validateIO } from '../io.ts';
 import type { CommandIO } from '../io.ts';
 import { randomUUID } from 'node:crypto';
+import { generations, type StartRequest } from '../generations.ts';
 import {
   linkSync,
   unlinkSync,
@@ -156,10 +157,8 @@ export function requestAt(folder: string): Request {
     throw new Error('record-unreadable');
   return request;
 }
-export function history(slot: string): Ticket[] {
-  const names = readdirSync(slot).filter((name) => name.startsWith('generation-'));
-  return names.map((_, index) => {
-    const generation = index + 1;
+export function history(slot: string, read: 'latest' | 'all' = 'all'): Ticket[] {
+  return generations(slot, read).map((generation) => {
     const folder = directory({ slot, generation });
     if (!lstatSync(folder).isDirectory()) throw new Error('record-unreadable');
     return { slot, generation, token: requestAt(folder).token };
@@ -309,9 +308,10 @@ export function cancel(ticket: Ticket): State {
   }
   return state;
 }
-export function recover(slot: string): Ticket | undefined {
+/** A diagnostic snapshot also checks requests whose generations have already ended. */
+export function recover(slot: string, read: 'latest' | 'all' = 'latest'): Ticket | undefined {
   requirePlatform();
-  return history(canonicalPath(resolve(slot))).at(-1);
+  return history(canonicalPath(resolve(slot)), read).at(-1);
 }
 export function validateCommand(command: Command): number {
   validateIO(command);
@@ -358,21 +358,21 @@ export function replayed(
 export function reserve(
   slot: string,
   command: Command,
-  requestId: string,
+  start: StartRequest,
   timeout: number,
   artifact: HelperArtifact,
 ): { ticket: Ticket; launch: boolean } {
-  if (!uuid.test(requestId)) throw new Error('invalid-request-id');
+  if (!uuid.test(start.id)) throw new Error('invalid-request-id');
   const fingerprint = commandDigest(command, [
     command.executable,
     command.cwd,
     command.args,
     timeout,
   ]);
-  const prior = history(slot);
-  for (const ticket of prior) {
+  const prior = history(slot, start.read);
+  for (const ticket of start.read === 'all' ? prior : []) {
     const request = requestAt(directory(ticket));
-    if (request.id === requestId) {
+    if (request.id === start.id) {
       if (request.command !== fingerprint) throw new Error('request-conflict');
       return { ticket, launch: false };
     }
@@ -386,7 +386,7 @@ export function reserve(
   mkdirSync(staged, { mode: 0o700 });
   writeFileSync(
     join(staged, 'request'),
-    JSON.stringify({ id: requestId, token: ticket.token, command: fingerprint, parent }),
+    JSON.stringify({ id: start.id, token: ticket.token, command: fingerprint, parent }),
     { flag: 'wx', flush: true, mode: 0o600 },
   );
   // The generation records the keeper version it starts with.
@@ -397,7 +397,7 @@ export function reserve(
   } catch (error) {
     releaseArtifact(artifact, ticket.token);
     if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    return reserve(slot, command, requestId, timeout, artifact);
+    return reserve(slot, command, start, timeout, artifact);
   }
   return { ticket, launch: true };
 }
