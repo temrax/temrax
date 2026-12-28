@@ -601,7 +601,9 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
       };
       if (options.attempts) {
         lease.guard();
-        const landed = new Set(options.placement?.merges.map((merge) => merge.pullRequest));
+        const landed = new Set(
+          options.placement?.merges.flatMap((merge) => merge.pullRequest ?? []),
+        );
         updateAttempts(layout, options.attempts, landed);
       }
       return result;

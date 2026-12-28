@@ -367,7 +367,7 @@ export async function typed(
  * user asked for each answer 20 seconds before.
  */
 export function sessionElsewhere(
-  world: World,
+  world: Pick<World, 'root' | 'home'>,
   answers: Readonly<Record<string, number>>,
   session = SESSION_CANARY,
   folder = join(world.root, 'elsewhere'),

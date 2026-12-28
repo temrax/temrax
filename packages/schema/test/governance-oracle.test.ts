@@ -430,7 +430,7 @@ for (const kind of kinds) {
       bad,
     );
   }
-  const v2OldShape: Outcome = kind === 'gate-decision' ? 'unsupported_version' : bad;
+  const v2OldShape: Outcome = bad;
   if (kind !== 'gate-decision') {
     const field = kind === 'acceptance' ? 'approver' : 'team';
     const changes: Changes =
@@ -1604,6 +1604,38 @@ for (const decision of decisions)
           );
         }
 
+const direct = {
+  schemaVersion: 2,
+  kind: 'gate-decision',
+  decision: 'merge',
+  effectLevel: 'required',
+  subject: {
+    host: 'forge.example',
+    port: '2222',
+    path: 'team/example',
+    target: 'main',
+    base: 'a'.repeat(40),
+    head: 'b'.repeat(40),
+    tree: 'c'.repeat(40),
+  },
+  inputs: { verify: 'd'.repeat(64) },
+};
+for (const [label, changed, expected] of [
+  ['direct', {}, ok],
+  ['default port', { port: null }, ok],
+  ['out of range port', { port: '65536' }, bad],
+  ['path traversal', { path: '../example' }, bad],
+  ['embedded login', { host: 'user@forge.example' }, bad],
+  ['pull number', { pullRequest: 1 }, bad],
+  ['no advance', { head: direct.subject.base }, bad],
+  ['mixed ids', { tree: 'e'.repeat(64) }, bad],
+] as const)
+  add(
+    'gate-decision: ' + label,
+    'gate-decision',
+    JSON.stringify({ ...direct, subject: { ...direct.subject, ...changed } }),
+    expected,
+  );
 add('gate-decision: observing example', 'gate-decision', JSON.stringify(gateObserving), ok);
 add('gate-decision: blocked example', 'gate-decision', JSON.stringify(gateBlocked), ok);
 
