@@ -546,26 +546,30 @@ export function hasPytestFilePatterns(text: string): boolean {
   return Boolean(extractIniSection(text, ['tool:pytest'])?.get('python_files')?.trim());
 }
 
+const pytestCandidates: readonly {
+  readonly file: string;
+  readonly isToml: boolean;
+  readonly sections: readonly string[];
+}[] = [
+  { file: 'pytest.toml', isToml: true, sections: ['pytest'] },
+  { file: '.pytest.toml', isToml: true, sections: ['pytest'] },
+  { file: 'pytest.ini', isToml: false, sections: ['pytest'] },
+  { file: '.pytest.ini', isToml: false, sections: ['pytest'] },
+  { file: 'pyproject.toml', isToml: true, sections: ['tool.pytest.ini_options', 'tool.pytest'] },
+  { file: 'tox.ini', isToml: false, sections: ['pytest'] },
+  { file: 'setup.cfg', isToml: false, sections: ['tool:pytest'] },
+];
+
+export function isPytestConfig(path: string): boolean {
+  return pytestCandidates.some(({ file }) => file === path);
+}
+
 function parsePytestConfig(
   tracked: ReadonlySet<string>,
   read: PresetProject['read'],
   cwd = '.',
 ): PytestConfig {
-  const candidates: readonly {
-    readonly file: string;
-    readonly isToml: boolean;
-    readonly sections: readonly string[];
-  }[] = [
-    { file: 'pytest.toml', isToml: true, sections: ['pytest'] },
-    { file: '.pytest.toml', isToml: true, sections: ['pytest'] },
-    { file: 'pytest.ini', isToml: false, sections: ['pytest'] },
-    { file: '.pytest.ini', isToml: false, sections: ['pytest'] },
-    { file: 'pyproject.toml', isToml: true, sections: ['tool.pytest.ini_options', 'tool.pytest'] },
-    { file: 'tox.ini', isToml: false, sections: ['pytest'] },
-    { file: 'setup.cfg', isToml: false, sections: ['tool:pytest'] },
-  ];
-
-  for (const { file, isToml, sections } of candidates) {
+  for (const { file, isToml, sections } of pytestCandidates) {
     const path = posix.join(cwd, file);
     if (!tracked.has(path)) continue;
     const text = read(path);
@@ -853,6 +857,33 @@ function compilePytestSelection(config: PytestConfig) {
     explicitlySelected: matcher.matches,
     suitePaths: matcher.suitePaths,
   };
+}
+
+/** Use exactly the marker selection setup can name. Other selectors remain unsupported. */
+export function pytestMarkerFilter(
+  file: string,
+  text: string,
+  paths: readonly string[],
+): string | undefined {
+  const config = parsePytestConfig(new Set([file]), () => text);
+  const [filter] = config.addoptsFilters;
+  if (
+    !filter ||
+    config.addoptsFilters.length !== 1 ||
+    !/^-m "not [A-Za-z_][A-Za-z0-9_]*"$/u.test(filter)
+  )
+    return undefined;
+  const selection = compilePytestSelection(config);
+  return paths.some(
+    (path) =>
+      !ignoredPath.test(path) &&
+      path.endsWith('.py') &&
+      !['conftest.py', '__init__.py'].includes(posix.basename(path)) &&
+      selection.matchesPythonFile(path) &&
+      selection.includesPath(path),
+  )
+    ? filter
+    : undefined;
 }
 
 export function pytestPathFilter(
