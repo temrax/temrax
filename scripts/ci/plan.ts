@@ -370,7 +370,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           ...(explicit.ignored === undefined
             ? []
             : [
-                `CI_FULL_WINDOWS_PARTS=${JSON.stringify(explicit.ignored)} was not used (expected an integer from 1 to ${MAX_MERGE_GROUP_WINDOWS_PARTS}); using the ordinary plan`,
+                `CI_FULL_WINDOWS_PARTS=${formatIgnoredValue(explicit.ignored)} was not used (expected an integer from 1 to ${MAX_MERGE_GROUP_WINDOWS_PARTS}); using the ordinary plan`,
               ]),
         ],
       };
@@ -378,6 +378,14 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
     default:
       throw new PlanRefused(`the event ${input.eventName || '(none)'} is not planned`);
   }
+}
+
+const MAX_IGNORED_DISPLAY = 64;
+
+function formatIgnoredValue(value: string): string {
+  const shown =
+    value.length > MAX_IGNORED_DISPLAY ? `${value.slice(0, MAX_IGNORED_DISPLAY)}...` : value;
+  return JSON.stringify(shown);
 }
 
 /**

@@ -1223,6 +1223,39 @@ test('fullWindowsParts applies only to full-suite merge_group; pull requests sta
     }
   }
 
+  // Oversized invalid CI_FULL_WINDOWS_PARTS (e.g. 32,768 quotes) stays bounded in reasons and
+  // keeps CI_OUT_CONTRACT well below Linux's 131,072-byte per-string environment limit.
+  const hugeBad = '"'.repeat(32_768);
+  const hugeFallback = await plan(
+    { sha: SHA, eventName: 'merge_group', event: groupEvent, fullWindowsParts: hugeBad },
+    bigSources(),
+  );
+  assert.deepEqual({ ...hugeFallback, reasons: defGroup.reasons }, defGroup);
+  const hugeNote = hugeFallback.reasons.at(-1)!;
+  assert.ok(hugeNote.includes('was not used') && hugeNote.includes('...'), hugeNote);
+  assert.ok(hugeNote.length < 300, `note length ${hugeNote.length}`);
+  const hugeOut = Object.fromEntries(
+    outputLines(hugeFallback).map((line) => {
+      const i = line.indexOf('=');
+      return [line.slice(0, i), line.slice(i + 1)];
+    }),
+  );
+  const hugeNeeds = {
+    plan: { result: 'success', outputs: hugeOut },
+    ...Object.fromEntries(
+      OBLIGATIONS.map((name) => [
+        name,
+        { result: hugeFallback.jobs[name] ? 'success' : 'skipped', outputs: {} },
+      ]),
+    ),
+  };
+  const hugeEnv = gateEnvironment(hugeNeeds);
+  for (const [name, value] of Object.entries(hugeEnv)) {
+    const bytes = Buffer.byteLength(name + '=' + value) + 1;
+    assert.ok(bytes * 2 < 131072, `${name} ${bytes} bytes`);
+  }
+  assert.equal(judge(needsFromEnvironment(hugeEnv), 'merge_group', SHA).passed, true);
+
   // Gate keeps the simple boundary by event: > 36 Windows parts are refused on pull_request,
   // schedule and workflow_dispatch, accepted up to MAX_MERGE_GROUP_WINDOWS_PARTS on merge_group,
   // and refused above MAX_MERGE_GROUP_WINDOWS_PARTS even on merge_group.
