@@ -36,11 +36,19 @@ export function nodeTestCommand(members: readonly string[], report: string): Ste
   };
 }
 
+// Keep small parts portable at their original limit. Larger parts can use more lanes on the worker.
+const MAX_PART_CONCURRENCY = 5;
+
+function partConcurrency(members: readonly string[]): string {
+  const ceiling = Math.min(MAX_PART_CONCURRENCY, Math.max(TEST_CONCURRENCY, members.length));
+  return '--test-concurrency=' + ceiling;
+}
+
 function partCommand(members: readonly string[], report: string): StepCommand {
   const command = nodeTestCommand(members, report);
   return {
     ...command,
-    args: ['--test', '--test-concurrency=' + TEST_CONCURRENCY, ...command.args.slice(1)],
+    args: ['--test', partConcurrency(members), ...command.args.slice(1)],
   };
 }
 
@@ -90,7 +98,7 @@ export function isNodeTestStep(step: StepDraft): boolean {
   const report = step.outputs[0]!;
   const expected =
     /^\.temrax\/reports\/node-part-[1-8]\.xml$/u.test(report) &&
-    step.command.args[1] === '--test-concurrency=' + TEST_CONCURRENCY
+    step.command.args[1] === partConcurrency(step.members)
       ? partCommand(step.members, report)
       : nodeTestCommand(step.members, report);
   return (

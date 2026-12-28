@@ -91,6 +91,7 @@ import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
 import { reportArguments, verificationReports } from './verify-reports.ts';
+import { partReportArguments } from './queue-parts.ts';
 import { collectImages } from './commands/image-reports.ts';
 import { imageStore } from './commands/image-state.ts';
 import { jobSecurity } from './job-run.ts';
@@ -890,6 +891,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
             await layoutOf(planned),
             journal,
             bound,
+            plan.parts.length > 1 ? partReportArguments : reportArguments,
           ),
         };
         if (plan.parts.length === 1) {
@@ -1770,6 +1772,7 @@ function verificationWork(
   layout: Awaited<ReturnType<typeof layoutOf>>,
   journal: string,
   bound: BoundLaunchers,
+  bindReports = reportArguments,
 ): Omit<VerificationInput, 'inventory'> {
   const candidate = planned.candidate;
   const stateRoot = placesOf(host.home).state;
@@ -1795,7 +1798,7 @@ function verificationWork(
       obligations: obligationsOf(planned),
       checkout: candidate,
       adapter: planned.adapter,
-      reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
+      reports: planned.reportRoot ? { root: planned.reportRoot, bind: bindReports } : undefined,
       slots: notedSlots(openSlots({ stateRoot, settings }), places, settings.slots.stateDir),
       tools: profile.tools,
       launchers: bound.launchers,
