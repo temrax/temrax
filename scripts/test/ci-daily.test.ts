@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseProbeArgs, runAgeProbe } from '../age-probe.ts';
+import { buildReport, evaluateAxis, formatMarkdown } from '../age-probe/evaluate.ts';
+import type { Measurement } from '../age-probe/types.ts';
 import { report } from '../ci/daily-issue.ts';
 import { recentFullRun } from '../ci/full-ci.ts';
 
@@ -104,4 +110,134 @@ test('only a recent full result can enable mapped groups, a later cancelled run 
     }, now),
     false,
   );
+});
+
+const sampleMeasurement = (overrides: Partial<Measurement> = {}): Measurement => ({
+  starts: 10,
+  byCommand: {},
+  bytes: 1000,
+  childStdoutBytes: 800,
+  fsReadBytes: 200,
+  decodedEntries: 50,
+  jsonParses: 50,
+  fsTextReads: 0,
+  peakRssMB: 100,
+  wallMs: 200,
+  ...overrides,
+});
+
+test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s per 1,000 rule to verdicts-read', () => {
+  const base = sampleMeasurement();
+  // Exact 1.20x passes on growth-cap axes.
+  const atLimit = sampleMeasurement({
+    starts: 12,
+    bytes: 1200,
+    decodedEntries: 60,
+    peakRssMB: 120,
+    wallMs: 240,
+  });
+  const okDecisions = evaluateAxis('decisions', 50, 5000, base, atLimit);
+  assert.equal(okDecisions.passed, true);
+
+  // 1.21x on any single work metric fails red and appears in the failing list.
+  const overBytes = sampleMeasurement({ bytes: 1210 });
+  const redJobs = evaluateAxis('jobs', 50, 5000, base, overBytes);
+  assert.equal(redJobs.passed, false);
+  assert.deepEqual(
+    redJobs.checks.filter((c) => !c.passed).map((c) => c.metric),
+    ['bytes'],
+  );
+
+  // 0 -> 1 growth is infinite and fails red.
+  const redZero = evaluateAxis(
+    'runs',
+    50,
+    5000,
+    sampleMeasurement({ decodedEntries: 0 }),
+    sampleMeasurement({ decodedEntries: 1 }),
+  );
+  assert.equal(redZero.passed, false);
+
+  // Full verdict read uses the <= 500 ms per 1,000 entries exception exclusively.
+  const fastVerdicts = evaluateAxis(
+    'verdicts-read',
+    50,
+    5000,
+    base,
+    sampleMeasurement({ bytes: 100_000_000, decodedEntries: 5000, wallMs: 2500 }),
+  );
+  assert.equal(fastVerdicts.passed, true);
+  const slowVerdicts = evaluateAxis(
+    'verdicts-read',
+    50,
+    5000,
+    base,
+    sampleMeasurement({ wallMs: 2501 }),
+  );
+  assert.equal(slowVerdicts.passed, false);
+
+  const summary = buildReport(50, 5000, [okDecisions, redJobs, slowVerdicts]);
+  assert.equal(summary.passed, false);
+  assert.deepEqual(
+    summary.failing.map((item) => item.axis),
+    ['jobs', 'verdicts-read'],
+  );
+  const md = formatMarkdown(summary);
+  assert.match(md, /Status: \*\*RED\*\* \(2 of 3 axes over target\)/u);
+  assert.match(md, /## Failing axes \(red list\)/u);
+  assert.match(md, /- \*\*jobs\*\*: bytes:/u);
+  assert.match(md, /- \*\*verdicts-read\*\*: wallMsPer1000=500\.2 ms/u);
+});
+
+test('age probe CLI parser accepts valid options and refuses invalid flags or scales', () => {
+  const parsed = parseProbeArgs([
+    '--scales',
+    '10,200',
+    '--axes',
+    'verdicts-read,decisions',
+    '--verdict-paths',
+    '16',
+  ]);
+  assert.equal(parsed.smallScale, 10);
+  assert.equal(parsed.largeScale, 200);
+  assert.deepEqual(parsed.axes, ['verdicts-read', 'decisions']);
+  assert.equal(parsed.verdictPathCount, 16);
+  assert.throws(() => parseProbeArgs(['--scales', '0,10']), /Invalid --scales/u);
+  assert.throws(() => parseProbeArgs(['--axes', 'unknown']), /Invalid --axes/u);
+  assert.throws(() => parseProbeArgs(['--bogus']), /Unknown option/u);
+});
+
+test('nightly age-probe workflow pins all actions, uses read-only permissions, and stays separate from ci-gate', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const workflow = readFileSync(join(root, '.github/workflows/age-probe.yml'), 'utf8');
+  assert.match(workflow, /schedule:\n\s+- cron:/u);
+  assert.match(workflow, /workflow_dispatch:/u);
+  assert.match(workflow, /permissions:\n\s+contents: read/u);
+  assert.doesNotMatch(workflow, /write|secrets\.|ci-gate/u);
+  const uses = [...workflow.matchAll(/uses:\s+([^\s#]+)/gu)].map((match) => match[1]!);
+  assert.ok(uses.length >= 4);
+  for (const ref of uses) assert.match(ref, /@[0-9a-f]{40}$/u, `unpinned action ${ref}`);
+  assert.match(
+    workflow,
+    /node scripts\/age-probe\.ts --scales "\$SCALES" --out "\$RUNNER_TEMP\/age-probe"/u,
+  );
+});
+
+test('age probe measures real isolated child-process starts, bytes, and decoded entries across store axes', async () => {
+  const result = await runAgeProbe({
+    smallScale: 2,
+    largeScale: 6,
+    axes: ['verdicts-read', 'verdicts-history', 'decisions'],
+    outDir: null,
+    verdictPathCount: 4,
+  });
+  assert.equal(result.axes.length, 3);
+  for (const axis of result.axes) {
+    assert.ok(axis.small.starts > 0, `${axis.axis} small starts`);
+    assert.ok(axis.large.bytes > axis.small.bytes, `${axis.axis} bytes grow`);
+    assert.ok(axis.large.decodedEntries > axis.small.decodedEntries, `${axis.axis} decoded grow`);
+    assert.ok(axis.large.peakRssMB > 0, `${axis.axis} peakRssMB`);
+  }
+  assert.equal(result.passed, false);
+  assert.ok(result.failing.some((item) => item.axis === 'decisions'));
 });
