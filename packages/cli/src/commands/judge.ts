@@ -5,9 +5,17 @@
 import { createHash } from 'node:crypto';
 import type { ReportPlace } from '@temrax/schema/config';
 import { commandReportFolder as reportFolder } from '@temrax/verify';
-import type { ReportCase, ReportReader } from './formats/types.ts';
-import { UnreadableReport } from './formats/types.ts';
+import { readReport } from './formats/index.ts';
+import type { ReportReader } from './formats/types.ts';
 import { MODULE, moduleOf } from './patterns.ts';
+
+/** Display-only callback receiving each failed occurrence's 0-based index in `failed`, name, bounded message and optional source. */
+export type JudgedFailureSink = (
+  failedIndex: number,
+  id: string,
+  message: string,
+  file?: string,
+) => void;
 
 export interface ExpectedReports {
   readonly files: string;
@@ -28,7 +36,7 @@ export interface ReportIndex {
   readonly schemaVersion: 1;
   readonly kind: 'command-reports';
   readonly command: string;
-  /** Why the command did not start; `null` when it did. */
+  /** Why the runner could not start the command or accept its reports. */
   readonly refusal: string | null;
   /** Files that lie at an expected place and could not be copied. */
   readonly problems: readonly string[];
@@ -55,6 +63,10 @@ export interface Judgement {
 }
 
 export const STDOUT_REPORT = '(standard output)';
+
+/** Whether a problem sentence reports missing or overwritten Gradle XML reports. */
+export const isMissingGradleReportProblem = (problem: string) =>
+  /^Gradle (?:task |ran )/u.test(problem);
 
 export { commandIndex as indexPath, commandReportFolder as reportFolder } from '@temrax/verify';
 export const copyPath = (name: string, index: number) => `${reportFolder(name)}/copies/${index}`;
@@ -104,16 +116,37 @@ export function expectedReports(place: ReportPlace, modules: readonly string[]):
   return { files: place.files, optional: place.optional ?? false, modules };
 }
 
+/** Whether the command exited non-zero without writing any report bytes (e.g. compile failure). */
+export function endedWithoutReport(index: ReportIndex): boolean {
+  return (
+    index.exit !== null &&
+    index.exit !== 0 &&
+    (index.reports.length === 0 ||
+      (index.expected === 'stdout' && index.reports.every((entry) => entry.size === 0)))
+  );
+}
+
 /** Judges the reports of one command; `read` gives the bytes of the copy with that number. */
 export function judgeReports(
   index: ReportIndex,
   reader: ReportReader,
   read: (index: number) => Uint8Array | null,
+  onFailure?: JudgedFailureSink,
+  onFailedReport?: (reportIndex: number, bytes: Uint8Array) => void,
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
   const problems = [...index.problems];
-  const cases: ReportCase[] = [];
+  if (endedWithoutReport(index)) {
+    problems.unshift(
+      `The command ended with exit code ${index.exit} before writing any test report.`,
+    );
+    return { passed: 0, failed: [], skipped: 0, flaky: [], problems };
+  }
+  const failed: string[] = [];
+  const flaky: string[] = [];
+  let passed = 0;
+  let skipped = 0;
   const counts = index.reports.map(({ path, size, sha256 }, number) => {
     const bytes = read(number);
     if (
@@ -124,15 +157,24 @@ export function judgeReports(
       problems.push(`The copy of the report "${path}" changed after the command.`);
       return 0;
     }
-    try {
-      const own = reader(bytes);
-      cases.push(...own);
-      return own.length;
-    } catch (error) {
-      if (!(error instanceof UnreadableReport)) throw error;
-      problems.push(`The report "${path}" is unreadable: ${error.message}.`);
+    const reading = readReport(reader, bytes, onFailure !== undefined);
+    if (reading.outcome === 'unreadable') {
+      problems.push(`The report "${path}" is unreadable: ${reading.problem}.`);
       return 0;
     }
+    const before = failed.length;
+    for (const entry of reading.cases) {
+      if (entry.outcome === 'failed') {
+        if (entry.message !== undefined)
+          onFailure?.(failed.length, entry.id, entry.message, entry.file);
+        failed.push(entry.id);
+      } else if (entry.outcome === 'passed') {
+        passed++;
+        if (entry.flaky) flaky.push(entry.id);
+      } else skipped++;
+    }
+    if (failed.length > before) onFailedReport?.(number, bytes);
+    return reading.cases.length;
   });
   if (index.expected === 'stdout') {
     if (index.reports.length === 0) problems.push('The command wrote no report.');
@@ -152,9 +194,6 @@ export function judgeReports(
               : `The command ended with exit code ${index.exit} before the module "${module}" had a report with a test at "${where}".`,
           );
     }
-  const failed = cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id);
-  const passed = cases.filter((entry) => entry.outcome === 'passed').length;
-  const skipped = cases.length - failed.length - passed;
   if (failed.length === 0 && passed === 0 && problems.length === 0)
     problems.push(
       skipped === 0 ? 'The reports name no test.' : `No test ran: ${skipped} skipped, 0 passed.`,
@@ -163,7 +202,7 @@ export function judgeReports(
     passed,
     failed,
     skipped,
-    flaky: cases.filter((entry) => entry.flaky && entry.outcome === 'passed').map(({ id }) => id),
+    flaky,
     problems,
   };
 }

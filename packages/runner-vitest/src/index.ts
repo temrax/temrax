@@ -24,7 +24,7 @@ import type {
 } from '@temrax/core/evidence';
 import { findPackageBin, readProjectManifest, scriptsName } from '@temrax/core/project-files';
 import { readDeclarations } from '@temrax/core/workspaces';
-import { JUnitRefusal, readJUnit } from '@temrax/schema/junit';
+import { JUnitRefusal, nativeOutcome, readJUnit } from '@temrax/schema/junit';
 import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
 
@@ -390,17 +390,13 @@ export function readVitestEvidence(input: {
       throw new VitestReportRefusal('unreadable_report');
     const file = inRoot(named);
     if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
-    if (testcase.outcome === 'skipped_failure') throw new VitestReportRefusal('unreadable_report');
+    const ending = nativeOutcome('vitest', testcase);
+    if (ending === null) throw new VitestReportRefusal('unreadable_report');
     const key = identity(file, testcase.name);
     add(reported, key);
     const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0 };
     tally.cases += 1;
-    const ending: Ending =
-      testcase.outcome === 'failed' || testcase.outcome === 'errored'
-        ? 'failed'
-        : testcase.outcome === 'skipped'
-          ? 'skipped'
-          : 'passed';
+
     if (ending === 'failed') tally.failed += 1;
     if (ending === 'skipped') tally.skipped += 1;
     if (ending === 'passed') add(passed, key);
