@@ -19,6 +19,7 @@ import {
   checkedOutCommit,
   commonGitFolder,
   githubOrigin,
+  hostedProject,
   otherOrigin,
   blobsAt,
   gitReadForms,
@@ -326,6 +327,40 @@ test('of the origin only the name on GitHub is kept, never a credential or anoth
   git(root, 'config', '--replace-all', 'remote.origin.url', `https://one.example/${name}`);
   git(root, 'config', '--add', 'remote.origin.url', `https://two.example/${name}`);
   assert.equal(await otherOrigin(root), null);
+});
+
+test('hostedProject treats short SSH absolute paths like ssh:// and refuses ambiguous or unsafe forms', () => {
+  const expected = { host: 'gitbox.local', port: null, path: 'srv/git/project' };
+  assert.deepEqual(hostedProject('git@gitbox.local:/srv/git/project.git'), expected);
+  assert.deepEqual(hostedProject('ssh://git@gitbox.local/srv/git/project.git'), expected);
+  assert.deepEqual(hostedProject('gitbox.local:/srv/git/project.git'), expected);
+  assert.deepEqual(hostedProject('git@gitbox.local:/srv/git/project/'), expected);
+
+  for (const refused of [
+    'git@gitbox.local://srv/git/project.git',
+    'git@gitbox.local:/srv//git/project.git',
+    'git@gitbox.local:/',
+    'git@gitbox.local:/.git',
+    'git@gitbox.local:/srv/git/my project.git',
+    'git@gitbox.local:/srv/git/../secret.git',
+    'git@gitbox.local:/srv/./project.git',
+    'git@gitbox.local:/-evil/project.git',
+    'git@gitbox.local:/srv/-evil/project.git',
+    'ssh://git@gitbox.local/-evil/project.git',
+    '-oProxyCommand=evil:/srv/git/project.git',
+    '-user@gitbox.local:/srv/git/project.git',
+    'git@-gitbox.local:/srv/git/project.git',
+    'git@..:/srv/git/project.git',
+    'git@.:/srv/git/project.git',
+    'C:/srv/git/project.git',
+    'c:/srv/git/project.git',
+    'C:\\srv\\git\\project.git',
+    'C:srv/git/project.git',
+    'git@C:/srv/git/project.git',
+    '/srv/git/project.git',
+  ]) {
+    assert.equal(hostedProject(refused), null, refused);
+  }
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {

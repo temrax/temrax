@@ -180,20 +180,35 @@ export interface HostedProject {
 
 /** Git's scp notation and network URLs. Do not turn local paths into project names. */
 export function hostedProject(address: string): HostedProject | null {
+  if (!address || address.startsWith('-') || /[\x00-\x1f\x7f\s\\]/u.test(address)) return null;
   const scp = /^(?:[^@/:\s]+@)?([\w.-]+|\[[\da-f:]+\]):(?!\/\/)(.+)$/iu.exec(address);
   const url =
     /^(?:https?|ssh|git):\/\/(?:[^/@\s]+@)?([\w.-]+|\[[\da-f:]+\])(?::(\d{1,5}))?\/(.+)$/iu.exec(
       address,
     );
-  if (!url && (!scp || isAbsolute(address))) return null;
+  if (!url && (!scp || isAbsolute(address) || /^[a-z]:/iu.test(address))) return null;
   const host = (url?.[1] ?? scp![1]!).toLowerCase();
+  if (
+    !host ||
+    host.startsWith('-') ||
+    (!url && !host.startsWith('[') && !/^[a-z0-9][a-z0-9._-]{0,251}[a-z0-9]$/iu.test(host))
+  )
+    return null;
   const port = url?.[2] ?? null;
-  const path = (url?.[3] ?? scp![2]!).replace(/\/$/u, '').replace(/\.git$/u, '');
+  const rawPath = url ? url[3]! : scp![2]!.startsWith('/') ? scp![2]!.slice(1) : scp![2]!;
+  if (rawPath.startsWith('/') || rawPath.includes('//')) return null;
+  const path = rawPath.replace(/\/$/u, '').replace(/\.git$/u, '');
   if (
     !path ||
     path
       .split('/')
-      .some((part) => !/^[\p{L}\p{N}_.~-]+$/u.test(part) || part === '.' || part === '..')
+      .some(
+        (part) =>
+          !/^[\p{L}\p{N}_.~-]+$/u.test(part) ||
+          part === '.' ||
+          part === '..' ||
+          part.startsWith('-'),
+      )
   )
     return null;
   return { host, port, path };
