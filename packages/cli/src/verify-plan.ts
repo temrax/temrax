@@ -3,7 +3,7 @@
 // gives for the planned groups and the case inventory with the listings run through the
 // supervisor. Every rule is `@temrax/verify`'s; this module only wires the trusted parts.
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { ConfigRefusal, mergeGovernanceSettings } from '@temrax/core/config';
 import {
   identifyStep,
@@ -464,13 +464,20 @@ async function knownPytestMarker(
   base: string,
   changed: readonly string[],
 ): Promise<string | undefined> {
-  // A checkout can treat names that differ in case or trailing dots and spaces as one file.
-  // Count those aliases, but only trust the exact spelling that setup recognizes.
-  const folded = (path: string) => path.replace(/[. ]+$/u, '').toLowerCase();
-  const configPath = (path: string) => isPytestConfig(folded(path));
-  if (changed.some((path) => configPath(path) || /(?:^|\/)conftest\.py$/u.test(folded(path))))
+  // Some filesystems ignore Unicode format characters or trailing dots and spaces.
+  // Only opt into deselection for ordinary root filenames and changed basenames.
+  const ordinary = (path: string) =>
+    /^[\x20-\x7e]+$/u.test(posix.basename(path)) && !/[. ]$/u.test(path);
+  const configPath = (path: string) => isPytestConfig(path.toLowerCase());
+  if (
+    changed.some(
+      (path) =>
+        !ordinary(path) || configPath(path) || /^conftest\.py$/iu.test(posix.basename(path)),
+    )
+  )
     return undefined;
   const paths = await treePaths(repository, base);
+  if (paths.some((path) => !path.includes('/') && !ordinary(path))) return undefined;
   const configs = paths.filter(configPath);
   const [file] = configs;
   if (!file || configs.length !== 1 || !isPytestConfig(file)) return undefined;

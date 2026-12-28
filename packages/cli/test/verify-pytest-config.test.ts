@@ -23,8 +23,12 @@ for (const [path, onBase] of [
   ['Pytest.ini', false],
   ['tests/Conftest.py', false],
   ['Pytest.ini', true],
+  ['pytest\u200c.ini', false],
+  ['tests/conf\u200ctest.py', false],
+  ['pytest\u200c.ini', true],
 ] as const) {
-  test(`${path} on the ${onBase ? 'base' : 'candidate'} blocks the selected count`, async (t) => {
+  const label = path.replace('\u200c', '<U+200C>');
+  test(`${label} on the ${onBase ? 'base' : 'candidate'} blocks the selected count`, async (t) => {
     const { root, host, lines } = makeHost(t);
     const repo = join(root, 'project');
     mkdirSync(repo);
