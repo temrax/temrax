@@ -140,6 +140,60 @@ export const USAGE = [
 /** What Windows answers while another program holds a file or folder. */
 const HELD_CODES: readonly string[] = ['EPERM', 'EBUSY', 'EACCES'];
 
+const PROGRESS_INTERVAL_MS = 55_000;
+
+// Only the outer command owns progress, including while delivery invokes verification.
+function progress(host: Host, name: string, rest: readonly string[]): (() => void) | undefined {
+  const lines =
+    name === 'deliver'
+      ? {
+          start: 'Delivering the change. This can take as long as the tests.\n',
+          still: 'Still delivering the change.\n',
+        }
+      : name === 'verify' && rest[0] === 'run' && !(rest.length === 2 && isHelpFlag(rest[1]))
+        ? {
+            start: 'Verifying the change. This can take as long as the tests.\n',
+            still: 'Still verifying the change.\n',
+          }
+        : null;
+  if (lines === null || host.terminal?.()) return undefined;
+  let broken = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const stop = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    unsubscribe?.();
+    unsubscribe = undefined;
+  };
+  unsubscribe = host.onStderrError?.(() => {
+    broken = true;
+    stop();
+  });
+  const say = (line: string) => {
+    if (broken) return false;
+    try {
+      host.output('stderr', Buffer.from(line));
+      return !broken;
+    } catch {
+      // Progress is advisory; a broken stderr sink stops reporting without failing the command.
+      broken = true;
+      return false;
+    }
+  };
+  if (!say(lines.start)) {
+    stop();
+    return undefined;
+  }
+  timer = setInterval(() => {
+    if (!say(lines.still)) stop();
+  }, PROGRESS_INTERVAL_MS);
+  timer.unref();
+  return stop;
+}
+
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
   host.write(
     JSON.stringify({ command, exit: EXIT.refused, refusal: error.code, message: error.message }),
@@ -202,8 +256,13 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(version);
       return EXIT.passed;
     }
-    if (showsWork(argv)) await markCaller(host, argv);
-    return await withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
+    const stop = progress(host, name, rest);
+    try {
+      if (showsWork(argv)) await markCaller(host, argv);
+      return await withFolderChecks(() => COMMANDS[name as CommandName](rest, host));
+    } finally {
+      stop?.();
+    }
   } catch (error) {
     if (error instanceof CliRefusal) return refusal(host, error, name);
     // Of what the system said only a code of this closed list is named, never a path or a message.

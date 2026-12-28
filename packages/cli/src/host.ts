@@ -1,4 +1,4 @@
-import type { Readable } from 'node:stream';
+import type { Readable, Writable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { extname } from 'node:path';
@@ -8,6 +8,7 @@ import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
+import type { GitPushRunner } from './git-push.ts';
 import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
 import { showPage } from './ui/browser.ts';
@@ -51,6 +52,9 @@ export interface Host {
   readonly write: (line: string) => void;
   // Passes on the output of a command `slot run` started; standard output stays the one line.
   readonly output: (channel: 'stdout' | 'stderr', bytes: Uint8Array) => void;
+  // Notifies a caller when the underlying stderr stream fails asynchronously (for example EPIPE
+  // after a caller closes the pipe) and returns an unsubscribe function.
+  readonly onStderrError?: (listener: () => void) => () => void;
   // The supervised execution of a native slot.
   readonly execution: (slot: string) => Execution;
   // The supervised execution of a Linux slot in a WSL distribution.
@@ -81,6 +85,9 @@ export interface Host {
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
   // with recorded answers.
   readonly github?: (gh: string) => GitHubRunner;
+  // Isolated Git transport for non-GitHub single-user delivery: runs the validated `git` binary
+  // when absent; tests supply recorded answers or local bare repositories.
+  readonly gitPush?: (git: string) => GitPushRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
   readonly showPage?: (file: string, repository: string) => Promise<boolean>;
@@ -165,7 +172,84 @@ export const startAlone =
   };
 const MAIN = fileURLToPath(new URL(`./main${extname(import.meta.url)}`, import.meta.url));
 
+export interface StderrSink {
+  readonly write: (bytes: Uint8Array) => boolean;
+  readonly onBroken: (listener: () => void) => () => void;
+}
+
+interface StreamGuardState {
+  broken: boolean;
+  readonly listeners: Set<() => void>;
+}
+
+const streamGuards = new WeakMap<Writable, StreamGuardState>();
+
+function markStreamBroken(state: StreamGuardState): void {
+  if (state.broken) return;
+  state.broken = true;
+  const callbacks = [...state.listeners];
+  state.listeners.clear();
+  for (const listener of callbacks) {
+    try {
+      listener();
+    } catch {
+      // Never let a listener failure escape a stream error handler.
+    }
+  }
+}
+
+function guardState(stream: Writable): StreamGuardState {
+  let state = streamGuards.get(stream);
+  if (state !== undefined) return state;
+  state = {
+    broken: stream.destroyed || stream.writableEnded || !stream.writable,
+    listeners: new Set(),
+  };
+  streamGuards.set(stream, state);
+  const onFailure = () => markStreamBroken(state!);
+  stream.on('error', onFailure);
+  stream.on('close', onFailure);
+  return state;
+}
+
+/**
+ * Guards a writable stderr stream so synchronous write failures and asynchronous stream errors
+ * (such as EPIPE on a closed pipe) never crash the CLI before final stdout output and cleanup.
+ */
+export function guardedStderr(stream: Writable): StderrSink {
+  const state = guardState(stream);
+  return {
+    write(bytes) {
+      if (state.broken || stream.destroyed || stream.writableEnded || !stream.writable) {
+        markStreamBroken(state);
+        return false;
+      }
+      try {
+        stream.write(bytes, (error) => {
+          if (error) markStreamBroken(state);
+        });
+        return !state.broken;
+      } catch {
+        markStreamBroken(state);
+        return false;
+      }
+    },
+    onBroken(listener) {
+      if (state.broken || stream.destroyed || stream.writableEnded || !stream.writable) {
+        markStreamBroken(state);
+        listener();
+        return () => undefined;
+      }
+      state.listeners.add(listener);
+      return () => {
+        state.listeners.delete(listener);
+      };
+    },
+  };
+}
+
 export function processHost(): Host {
+  const stderr = guardedStderr(process.stderr);
   return {
     platform: process.platform,
     environment: process.env,
@@ -173,7 +257,10 @@ export function processHost(): Host {
     node: process.execPath,
     transport: (url, init) => fetch(url, init),
     write: (line) => process.stdout.write(`${line}\n`),
-    output: (_channel, bytes) => process.stderr.write(bytes),
+    output: (_channel, bytes) => {
+      stderr.write(bytes);
+    },
+    onStderrError: (listener) => stderr.onBroken(listener),
     execution: (slot) => nativeExecution(slot),
     wslExecution: (options) => wslExecution(options),
     wslShell: runWslShell,
