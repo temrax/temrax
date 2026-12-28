@@ -14,6 +14,7 @@ import type { DirectGateDecision, Verdict } from '../../packages/schema/src/gove
 import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
 import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { canonicalJson } from '../../packages/verify/src/canonical.ts';
+import { readGreenPointer } from '../../packages/verify/src/index.ts';
 import { run } from '../../packages/cli/src/cli.ts';
 import { processHost } from '../../packages/cli/src/host.ts';
 import { readView } from '../../packages/cli/src/job-run.ts';
@@ -333,6 +334,22 @@ export async function buildRunsFixture(
   const seedGreenFile = join(places.evidence, parsed.green.slice(0, 2), parsed.green);
   const seedGreen = parseVerifyRecord(readFileSync(seedGreenFile, 'utf8'), 'green-record');
 
+  // Locate the exact journal store directory that holds the seed run (`journal/<store>/<run>/green`).
+  let journalStoreDir = places.journal;
+  if (!existsSync(join(places.journal, seedGreen.run, 'green'))) {
+    const storeDirs = readdirSync(places.journal, { withFileTypes: true }).filter(
+      (entry) =>
+        entry.isDirectory() && existsSync(join(places.journal, entry.name, seedGreen.run, 'green')),
+    );
+    if (storeDirs.length !== 1) {
+      throw new Error(`Expected one journal store directory for seed run ${seedGreen.run}`);
+    }
+    journalStoreDir = join(places.journal, storeDirs[0]!.name);
+  }
+  if (readGreenPointer(journalStoreDir, seedGreen.run) !== parsed.green) {
+    throw new Error('Seed green pointer unreadable through production reader');
+  }
+
   for (let i = 1; i < count; i += 1) {
     const journalRunId = hex(`prior-run-${i}`).slice(0, 32);
     const resultRunId = hex(journalRunId);
@@ -372,9 +389,14 @@ export async function buildRunsFixture(
     mkdirSync(evidenceBucket, { recursive: true });
     writeFileSync(join(evidenceBucket, greenDigest), greenBytes);
 
-    const journalFolder = join(places.journal, journalRunId);
+    const journalFolder = join(journalStoreDir, journalRunId);
     mkdirSync(journalFolder, { recursive: true });
-    writeFileSync(join(journalFolder, 'green'), `${greenDigest}\n`);
+    writeFileSync(join(journalFolder, 'green'), `${canonicalJson({ green: greenDigest })}\n`);
+    if (i === 1 || i === count - 1) {
+      if (readGreenPointer(journalStoreDir, journalRunId) !== greenDigest) {
+        throw new Error(`Replicated green pointer unreadable for ${journalRunId}`);
+      }
+    }
   }
 
   // Keep the real seed run intact so deliveryGreen / observe scan all N runs.
@@ -387,7 +409,7 @@ export async function buildRunsFixture(
   mkdirSync(obsRoot, { recursive: true });
   mkdirSync(emptyClaude, { recursive: true });
   mkdirSync(emptyCodex, { recursive: true });
-  return { work, home, base, head, obsRoot, emptyClaude, emptyCodex };
+  return { work, home, base, head, obsRoot, emptyClaude, emptyCodex, journalStoreDir };
 }
 
 /** Axis 4 (`jobs`): N retired supervisor generation folders in shared `places.gitJobDirectory`. */

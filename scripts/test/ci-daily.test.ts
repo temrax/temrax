@@ -7,6 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { parseVerifyResult } from '../../packages/schema/src/verify-result.ts';
 import { placesOf } from '../../packages/cli/src/places.ts';
 import { verifyPlaces } from '../../packages/cli/src/verify-plan.ts';
+import {
+  localEvidenceStore,
+  readGreenPointer,
+  readGreenRecord,
+} from '../../packages/verify/src/index.ts';
 import { parseProbeArgs, runAgeProbe } from '../age-probe.ts';
 import { buildReport, evaluateAxis, formatMarkdown } from '../age-probe/evaluate.ts';
 import { buildRunsFixture, resolveGitExecutable } from '../age-probe/fixtures.ts';
@@ -323,7 +328,7 @@ test('age probe measures real isolated child-process starts, bytes, and decoded 
   assert.ok(result.failing.some((item) => item.axis === 'decisions'));
 });
 
-test('runs fixture generates schema-valid VerifyResult artifacts for every replicated run', async (t) => {
+test('runs fixture generates schema-valid VerifyResult and discoverable green pointers for every replicated run', async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'temrax-age-runs-valid-'));
   t.after(() => rmSync(scratch, { recursive: true, force: true }));
   const meta = await buildRunsFixture(scratch, resolveGitExecutable(), 4);
@@ -340,4 +345,18 @@ test('runs fixture generates schema-valid VerifyResult artifacts for every repli
     candidates.add(parsed.candidate);
   }
   assert.equal(candidates.size, 4);
+
+  const journalRuns = readdirSync(meta.journalStoreDir!);
+  assert.equal(journalRuns.length, 4);
+  const evidence = localEvidenceStore(places.evidence);
+  const greenRuns = new Set<string>();
+  for (const journalRunId of journalRuns) {
+    const digest = readGreenPointer(meta.journalStoreDir!, journalRunId);
+    assert.ok(digest, `expected discoverable green pointer for ${journalRunId}`);
+    const record = await readGreenRecord(evidence, digest);
+    assert.ok(record, `expected readable green record for ${journalRunId}`);
+    assert.equal(record.run, journalRunId);
+    greenRuns.add(record.run);
+  }
+  assert.equal(greenRuns.size, 4);
 });
