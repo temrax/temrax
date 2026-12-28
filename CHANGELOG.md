@@ -10,6 +10,73 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.3.0
+
+- On GitLab, Bitbucket and other supported Git servers, 1.2.0 could deliver a change
+  yet show no delivery or cost. In the same clone, run `git fetch origin` and
+  `temrax observe`. In `temrax ui` the commit identifies the change and the cost
+  includes work from matching sessions.
+- On GitHub.com, 1.2.0 could stop when `main` advanced after you opened a pull
+  request and GitHub still showed its old base. For eligible independent edits,
+  `temrax deliver` can now fetch the update, test the combined change and deliver
+  it in one run. This needs a clean single-user checkout, one installed npm
+  project with a single Vitest suite and an unprotected main branch without
+  required approvers or a merge queue.
+- On your own Git server, 1.2.0 rejected short SSH addresses with an absolute
+  path. You can now deliver to an address such as `git@host:/srv/git/project.git`.
+
+### Packages
+
+All 25 published packages move together on 2026-12-28. To update from 1.2.0, install
+`temrax@1.3.0` in the same place. Keep your configuration and existing local records.
+
+### Guarantees
+
+**Delivery and verification (mechanics)**
+
+- Temrax records a direct Git delivery locally after the server confirms the
+  verified commit on the default branch. The decision names the host, port,
+  project, branch, base, head, tree and verification result.
+- In a clone with a known `origin/HEAD`, you can run `temrax verify plan` and
+  `temrax verify run` without options. If the base cannot be resolved, set
+  `origin/HEAD` or pass `--repository` and `--base`.
+- Verification and direct delivery for one user can use initialized, clean
+  submodules when their pinned commits stay unchanged. Temrax reads their
+  objects locally. Pushing the change still needs a connection to the server.
+- For configured test commands, the JSON answer can show the first lines of a
+  reported failure alongside the test name in `commands[].reasons`. The built-in
+  Vitest and pytest runners still list failed tests without those message lines.
+- Observation reads commit ancestry in batches. Preparing a review reads fewer
+  earlier records when they are unrelated to the change.
+
+**Measured on Windows**
+
+In one run per version on one computer, matching costs to 900 branch commits
+took 0.71 seconds, down from 52.2 seconds in 1.2.0. The preliminary gate and
+review status together took 23.5 seconds, down from 56.4 seconds on a project
+with many earlier review rounds.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+Direct delivery requires permission to update the default branch. It does not
+check server CI, pull requests or approvals. Teams, required review or QA,
+approvers and merge queues still need GitHub.
+Cost estimates use list prices and the session data available on this computer.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery requires Git 2.38 or later, or 2.41
+when line endings differ between the checkout and the commit. Other Git servers
+use HTTPS or SSH.
+
+### Gaps
+
+- Direct deliveries made with 1.2.0 cannot be recovered from verification alone
+  because the same result can precede a manual push.
+- A missing local decision leaves a confirmed push out of the cost history.
+
 ## 1.2.0
 
 You can now use Temrax on your own Git server. If you work alone on GitLab, Bitbucket,
