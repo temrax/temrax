@@ -43,15 +43,16 @@ for (const mode of ['timeout', 'quiet']) {
         execution: { slots: { runtimeLimitMs: 60000, cancelWaitMs: 1000 } },
         teamCheck: 'workflow-pr',
       });
-      // The child records its start after flushing any diagnostic. The deadline only bounds a stuck test.
+      // The child records its start after flushing any diagnostic.
       const calls = join(f.repository, 'target', 'calls');
       const listeners = capture();
-      const [result] = await Promise.all([
-        f.check(),
-        until(async () => existsSync(calls) && readFileSync(calls, 'utf8').endsWith('\n')).then(
-          () => listeners.send('SIGTERM'),
-        ),
-      ]);
+      const running = f.check();
+      await until(
+        async () => existsSync(calls) && readFileSync(calls, 'utf8').endsWith('\n'),
+        running,
+      );
+      listeners.send('SIGTERM');
+      const result = await running;
       assert.equal(result.reason, 'interrupted', JSON.stringify(result));
       assert.deepEqual(f.calls(), [mode + ' false']);
       assert.equal(result.commands.length, 1);

@@ -27,12 +27,19 @@ export function capture() {
   };
 }
 
-export async function until(ready: () => Promise<boolean>) {
-  const end = Date.now() + 60000;
-  while (!(await ready())) {
-    assert.ok(Date.now() < end, 'verification did not reach the expected state');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+export async function until(ready: () => Promise<boolean>, running: Promise<unknown>) {
+  let ended = false;
+  const finish = () => {
+    ended = true;
+  };
+  void running.then(finish, finish);
+  while (!ended) {
+    if (await ready()) return;
+    if (!ended) await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  // A hold may have been released while the last status read was in flight.
+  await running;
+  assert.ok(await ready(), 'verification did not reach the expected state');
 }
 
 export function pool(world: StateWorld, stateDir: string) {

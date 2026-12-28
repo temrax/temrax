@@ -7,6 +7,34 @@ import { withVerificationSlots } from '../src/verify-slots.ts';
 import { capture, pool, until } from './support/verify-interrupt.ts';
 import { APPROVE, config, stateWorld } from './support/verify-state-dir.ts';
 
+test('a finished verification without the expected state fails before the next turn', async () => {
+  let late = false;
+  setImmediate(() => {
+    late = true;
+  });
+  await assert.rejects(
+    until(async () => late, Promise.resolve(EXIT.failed)),
+    /verification did not reach the expected state/u,
+  );
+  assert.equal(late, false);
+});
+
+test('a running verification can reach the expected state after a long wait', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  const running = Promise.withResolvers<void>();
+  let ready = false;
+  try {
+    await until(async () => {
+      if (ready) return true;
+      t.mock.timers.tick(61000);
+      ready = true;
+      return false;
+    }, running.promise);
+  } finally {
+    running.resolve();
+  }
+});
+
 test('interrupting a verify wait removes only the contender', async (t) => {
   const world = stateWorld(t, config({ stateDir: 'example-verify' }));
   const slots = pool(world, 'example-verify');
@@ -15,8 +43,9 @@ test('interrupting a verify wait removes only the contender', async (t) => {
   const listeners = capture();
   const running = world.verify('run', '--approval', world.line().approval);
   try {
-    await until(async () =>
-      (await slots.status()).waiting.some((entry) => entry.label === 'verify'),
+    await until(
+      async () => (await slots.status()).waiting.some((entry) => entry.label === 'verify'),
+      running,
     );
     listeners.send('SIGINT');
     assert.notEqual(await running, EXIT.passed);
