@@ -2,7 +2,12 @@
 // `summary.errors_outside_of_examples_count` so syntax and load errors that occur outside examples
 // always produce a failed case even when earlier examples passed. Contradicting summary counts
 // refuse as `UnreadableReport`. The base decides green and red, never this reader.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import {
+  reportFormat,
+  UnreadableReport,
+  type FailureMessageSink,
+  type ReportCase,
+} from './types.ts';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
@@ -21,7 +26,7 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
-function exampleCase(entry: unknown): ReportCase {
+function exampleCase(entry: unknown, index: number, onFailure?: FailureMessageSink): ReportCase {
   if (!isRecord(entry)) throw new UnreadableReport('example entry is not an object');
   const {
     status,
@@ -37,7 +42,11 @@ function exampleCase(entry: unknown): ReportCase {
     nonEmptyString(description) ??
     nonEmptyString(id) ??
     '(no name)';
-  if (status === 'failed') return { id: label, outcome: 'failed' };
+  if (status === 'failed') {
+    if (isRecord(exception) && typeof exception.message === 'string')
+      onFailure?.(index, exception.message);
+    return { id: label, outcome: 'failed' };
+  }
   if (status === 'pending') return { id: label, outcome: 'skipped' };
   if (status !== 'passed') throw new UnreadableReport(`unknown example status "${status}"`);
   if (exception !== undefined && exception !== null)
@@ -47,7 +56,7 @@ function exampleCase(entry: unknown): ReportCase {
   return { id: label, outcome: 'passed' };
 }
 
-export function rspecJson(bytes: Uint8Array): readonly ReportCase[] {
+export const rspecJson = reportFormat((bytes, onFailure) => {
   let text: string;
   try {
     text = utf8.decode(bytes);
@@ -75,7 +84,7 @@ export function rspecJson(bytes: Uint8Array): readonly ReportCase[] {
   let failed = 0;
   let skipped = 0;
   for (const entry of examples) {
-    const parsed = exampleCase(entry);
+    const parsed = exampleCase(entry, cases.length, onFailure);
     cases.push(parsed);
     if (parsed.outcome === 'failed') failed += 1;
     else if (parsed.outcome === 'skipped') skipped += 1;
@@ -88,4 +97,4 @@ export function rspecJson(bytes: Uint8Array): readonly ReportCase[] {
   if (outsideErrors > 0) cases.push({ id: '(errors outside of examples)', outcome: 'failed' });
 
   return cases;
-}
+});

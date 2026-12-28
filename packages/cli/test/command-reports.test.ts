@@ -18,7 +18,7 @@ import test from 'node:test';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { plantLink } from '../../core/test/support/link-target.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
-import { copyPath, indexPath, reportFolder } from '../src/commands/judge.ts';
+import { copyPath, indexPath, readIndex, reportFolder } from '../src/commands/judge.ts';
 import { moduleOf } from '../src/commands/patterns.ts';
 import { searchFiles } from '../src/commands/report-files.ts';
 import { git } from './support/gate-world.ts';
@@ -443,6 +443,129 @@ test('the JUnit reading takes the forms of other tools and hides no failure', ()
     [suite(one, ' errors="1"'), 'refused'],
     [suite(`${one}${one}`, ' skipped="1"'), 'ps'],
     [suite(one, ' tests="many"'), 'refused'],
+    // pytest 9 unittest.TestCase.subTest increments suite tests above testcase count; allow only
+    // a single pytest suite whose other counters agree exactly, and still refuse wrong totals.
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="333">${one}${one}</testsuite>` +
+        '</testsuites>',
+      'pp',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="custom_suite" errors="0" failures="0" skipped="1" tests="113">${one}<testcase name="b"><skipped/></testcase></testsuite>` +
+        '</testsuites>',
+      'ps',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites>' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'p',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?>' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>`,
+      'p',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        '<testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5"><testcase name="a"><failure message="subtest boom"/></testcase></testsuite>' +
+        '</testsuites>',
+      'f',
+    ],
+    // Refusal twins for pytest 9 subtests: wrong counters, non-pytest suites, missing/extra suites.
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites>' +
+        `<testsuite name="jest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="other">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        '<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5"></testsuite>' +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        '<testsuite name="pytest" errors="0" failures="0" skipped="1" tests="5"><testcase name="a"><skipped/></testcase></testsuite>' +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="1" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="1" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="1" tests="5">${one}${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" disabled="1" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="1">${one}${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="0">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests" tests="5">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        `<testsuite name="other" errors="0" failures="0" skipped="0" tests="1">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}<testsuite name="inner">${one}</testsuite></testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
+    [
+      '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+        `${one}<testsuite name="pytest" errors="0" failures="0" skipped="0" tests="5">${one}</testsuite>` +
+        '</testsuites>',
+      'refused',
+    ],
     // Whatever could hide a result.
     [suite(`<group>${one}</group>`), 'refused'],
     [suite(`<group><inner><failure/></inner></group>${one}`), 'refused'],
@@ -514,3 +637,505 @@ for (const kind of ['missing', 'populated'] as const) {
     assert.deepEqual(result.evidence, ONE);
   });
 }
+
+test('Gradle binary results without matching XML reports block on any exit code and clean stale binaries safely', async (t) => {
+  const gradleReports = [
+    { files: '{module}/build/test-results/test/TEST-*.xml' },
+    { files: '{module}/build/test-results/*/TEST-*.xml', optional: true },
+  ];
+  const gradleCmd = command({ reports: gradleReports });
+  const gitignore = { '.gitignore': 'build/\ntarget/\n.temrax/\n' };
+  const readProblems = (reportsDir: string, name = 'tests') => {
+    const bytes = readFileSync(join(reportsDir, ...indexPath(name).split('/')));
+    return readIndex(bytes, name)?.problems ?? [];
+  };
+
+  // Two Gradle tasks wrote binary results while XML reports exist in only one folder (RxJava collision).
+  for (const exit of [0, 1]) {
+    const collided = await runOnce(t, gradleCmd, {
+      ...gitignore,
+      ...plan({
+        exit,
+        write: {
+          'build/test-results/test/binary/results-generic.bin': 'bin',
+          'build/test-results/testNG/binary/results-generic.bin': 'bin',
+          'build/test-results/test/TEST-Tck.xml': PASSED,
+        },
+      }),
+    });
+    assert.equal(collided.exit, exit);
+    assert.equal(collided.evidence, 'tool_failed');
+    assert.deepEqual(readProblems(collided.reports), [
+      "Gradle ran 2 test tasks (test, testNG) with binary test results, but XML reports were found in only 1 folder (test); XML reports may be disabled, moved, or overwriting another task's folder.",
+    ]);
+  }
+
+  // Single task with junitXml.required = false (binary written, zero XMLs) blocks on any exit code.
+  for (const exit of [0, 1]) {
+    const disabled = await runOnce(t, gradleCmd, {
+      ...gitignore,
+      ...plan({
+        exit,
+        write: { 'build/test-results/test/binary/results-generic.bin': 'bin' },
+      }),
+    });
+    assert.equal(disabled.exit, exit);
+    assert.equal(disabled.evidence, 'tool_failed');
+    assert.deepEqual(readProblems(disabled.reports), [
+      'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+    ]);
+  }
+
+  // Isolated redirected task (e.g. split testNG alone): 1 binary folder (testNG) and 1 XML folder (test) passes.
+  const isolatedRedirected = await runOnce(
+    t,
+    command({ reports: [{ files: '{module}/build/test-results/test/TEST-*.xml' }] }),
+    {
+      ...gitignore,
+      ...plan({
+        write: {
+          'build/test-results/testNG/binary/results-generic.bin': 'bin',
+          'build/test-results/test/TEST-Tck.xml': PASSED,
+        },
+      }),
+    },
+    (repository) => {
+      // Stale untracked binary and XML left from an earlier task run must be removed before the command starts.
+      mkdirSync(join(repository, 'build/test-results/test/binary'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/test/binary/results-generic.bin'), 'old');
+      writeFileSync(join(repository, 'build/test-results/test/TEST-Old.xml'), PASSED);
+    },
+  );
+  assert.deepEqual(isolatedRedirected.evidence, ONE);
+  assert.deepEqual(readProblems(isolatedRedirected.reports), []);
+
+  // Two tasks writing separate XML folders pass with combined counts.
+  const separate = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results-generic.bin': 'bin',
+        'build/test-results/test/TEST-Unit.xml': PASSED,
+        'build/test-results/testNG/binary/results-generic.bin': 'bin',
+        'build/test-results/testNG/TEST-Tck.xml': PASSED,
+      },
+    }),
+  });
+  assert.deepEqual(separate.evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+  assert.deepEqual(readProblems(separate.reports), []);
+
+  // Multi-module isolation: a clean sibling module does not mask a colliding module.
+  const multi = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'core/build/test-results/test/binary/results-generic.bin': 'bin',
+        'core/build/test-results/test/TEST-Core.xml': PASSED,
+        'extra/build/test-results/test/binary/results-generic.bin': 'bin',
+        'extra/build/test-results/testNG/binary/results-generic.bin': 'bin',
+        'extra/build/test-results/test/TEST-Extra.xml': PASSED,
+      },
+    }),
+  });
+  assert.equal(multi.evidence, 'tool_failed');
+  assert.deepEqual(readProblems(multi.reports), [
+    'Gradle ran 2 test tasks (test, testNG) in "extra" with binary test results, but XML reports were found in only 1 folder (test); XML reports may be disabled, moved, or overwriting another task\'s folder.',
+  ]);
+
+  // A tracked file inside build/test-results/*/binary/ stops the command and is never deleted.
+  const trackedBin = await runOnce(t, gradleCmd, {
+    'build/test-results/test/binary/keep.bin': 'keep',
+    ...plan({ write: { 'build/test-results/test/TEST-Unit.xml': PASSED } }),
+  });
+  assert.equal(trackedBin.evidence, 'tool_failed');
+  assert.equal(
+    readFileSync(join(trackedBin.repository, 'build/test-results/test/binary/keep.bin'), 'utf8'),
+    'keep',
+  );
+  assert.equal(git(trackedBin.repository, ['status', '--porcelain']), '');
+
+  // A symlinked binary directory outside the checkout is never followed or deleted.
+  const outside = makeHost(t).root;
+  const keepOutside = join(outside, 'outside.bin');
+  writeFileSync(keepOutside, 'outside');
+  const linked = await runOnce(
+    t,
+    gradleCmd,
+    {
+      ...gitignore,
+      ...plan({
+        write: {
+          'build/test-results/test/binary/results-generic.bin': 'bin',
+          'build/test-results/test/TEST-Unit.xml': PASSED,
+        },
+      }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/linked'), { recursive: true });
+      try {
+        symlinkSync(
+          outside,
+          join(repository, 'build/test-results/linked/binary'),
+          process.platform === 'win32' ? 'junction' : 'dir',
+        );
+      } catch {
+        // Without symlink permission on Windows, skip the link creation only.
+      }
+    },
+  );
+  assert.deepEqual(linked.evidence, ONE);
+  assert.equal(existsSync(keepOutside), true);
+
+  // Non-Gradle report patterns ignore unrelated build/test-results/*/binary directories.
+  const nonGradle = await runOnce(
+    t,
+    command({ reports: [{ files: 'target/*.xml' }] }),
+    {
+      ...gitignore,
+      ...plan({ write: { 'target/a.xml': PASSED } }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/other/binary'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/other/binary/results.bin'), 'untouched');
+    },
+  );
+  assert.deepEqual(nonGradle.evidence, ONE);
+  assert.equal(
+    existsSync(join(nonGradle.repository, 'build/test-results/other/binary/results.bin')),
+    true,
+  );
+});
+
+test('V1.159 trial QA G1-G8: folder counts, pattern shapes, binary XML exclusion, per-module surplus, links, tracked and unreadable binaries', async (t) => {
+  const gradleReports = [
+    { files: '{module}/build/test-results/test/TEST-*.xml' },
+    { files: '{module}/build/test-results/*/TEST-*.xml', optional: true },
+  ];
+  const gradleCmd = command({ reports: gradleReports });
+  const gitignore = { '.gitignore': 'build/\ntarget/\n.temrax/\n' };
+  const readIdx = (reportsDir: string, name = 'tests') =>
+    readIndex(readFileSync(join(reportsDir, ...indexPath(name).split('/'))), name);
+
+  // G1: Two XML files in one surviving folder + multiple binary files still blocks; disabled 2nd task blocks; nested binary/sub passes.
+  const multiXmlCollision = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results.bin': 'a',
+        'build/test-results/test/binary/output.bin': 'b',
+        'build/test-results/testNG/binary/results.bin': 'c',
+        'build/test-results/test/TEST-A.xml': PASSED,
+        'build/test-results/test/TEST-B.xml': PASSED,
+      },
+    }),
+  });
+  assert.equal(multiXmlCollision.evidence, 'tool_failed');
+  assert.match(
+    readIdx(multiXmlCollision.reports)!.problems[0]!,
+    /^Gradle ran 2 test tasks \(test, testNG\) with binary test results, but XML reports were found in only 1 folder \(test\)/u,
+  );
+  const disabledSecond = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results.bin': 'a',
+        'build/test-results/test/TEST-A.xml': PASSED,
+        'build/test-results/integrationTest/binary/results.bin': 'b',
+      },
+    }),
+  });
+  assert.equal(disabledSecond.evidence, 'tool_failed');
+  assert.match(
+    readIdx(disabledSecond.reports)!.problems[0]!,
+    /^Gradle ran 2 test tasks \(integrationTest, test\) with binary test results, but XML reports were found in only 1 folder \(test\)/u,
+  );
+  const nestedBinSeparate = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results.bin': 'a',
+        'build/test-results/test/binary/sub/nested.bin': 'b',
+        'build/test-results/test/TEST-A.xml': PASSED,
+        'build/test-results/testNG/binary/results.bin': 'c',
+        'build/test-results/testNG/TEST-B.xml': PASSED,
+      },
+    }),
+  });
+  assert.deepEqual(nestedBinSeparate.evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+  assert.deepEqual(readIdx(nestedBinSeparate.reports)!.problems, []);
+
+  // G2: Root, globstar (**/) and fixed submodule (app/) Gradle patterns detect tasks outside the configured XML folder.
+  for (const [pattern, prefix] of [
+    ['build/test-results/test/TEST-*.xml', ''],
+    ['**/build/test-results/test/TEST-*.xml', ''],
+    ['app/build/test-results/test/TEST-*.xml', 'app/'],
+  ] as const) {
+    const res = await runOnce(
+      t,
+      command({ reports: [{ files: pattern }] }),
+      {
+        ...gitignore,
+        ...plan({
+          write: {
+            [`${prefix}build/test-results/test/binary/results.bin`]: 'a',
+            [`${prefix}build/test-results/test/TEST-A.xml`]: PASSED,
+            [`${prefix}build/test-results/testNG/binary/results.bin`]: 'b',
+            [`${prefix}build/test-results/testNG/TEST-B.xml`]: PASSED,
+          },
+        }),
+      },
+      prefix === 'app/'
+        ? (repository) => {
+            mkdirSync(join(repository, 'other/build/test-results/test/binary'), {
+              recursive: true,
+            });
+            writeFileSync(
+              join(repository, 'other/build/test-results/test/binary/results.bin'),
+              'keep',
+            );
+          }
+        : undefined,
+    );
+    assert.equal(res.evidence, 'tool_failed', pattern);
+    assert.match(readIdx(res.reports)!.problems[0]!, /Gradle ran 2 test tasks \(test, testNG\)/u);
+    if (prefix === 'app/') {
+      assert.match(readIdx(res.reports)!.problems[0]!, /in "app"/u);
+      assert.equal(
+        existsSync(join(res.repository, 'other/build/test-results/test/binary/results.bin')),
+        true,
+      );
+    }
+  }
+
+  // G3: Recursive build/test-results/**/*.xml ignores XML files placed inside binary/.
+  const recursiveCmd = command({ reports: [{ files: '{module}/build/test-results/**/*.xml' }] });
+  const xmlInsideBinary = await runOnce(t, recursiveCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results.bin': 'a',
+        'build/test-results/test/TEST-A.xml': PASSED,
+        'build/test-results/testNG/binary/results.bin': 'b',
+        'build/test-results/testNG/binary/internal.xml': PASSED,
+      },
+    }),
+  });
+  assert.equal(xmlInsideBinary.evidence, 'tool_failed');
+  assert.match(
+    readIdx(xmlInsideBinary.reports)!.problems[0]!,
+    /Gradle ran 2 test tasks \(test, testNG\).*only 1 folder \(test\)/u,
+  );
+  const xmlOutsideBinary = await runOnce(t, recursiveCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'build/test-results/test/binary/results.bin': 'a',
+        'build/test-results/test/TEST-A.xml': PASSED,
+        'build/test-results/testNG/binary/results.bin': 'b',
+        'build/test-results/testNG/TEST-B.xml': PASSED,
+      },
+    }),
+  });
+  assert.deepEqual(xmlOutsideBinary.evidence, { total: 2, passed: 2, failed: 0, skipped: 0 });
+  assert.deepEqual(readIdx(xmlOutsideBinary.reports)!.problems, []);
+
+  // G4: Cross-module surplus XML in sibling `lib` cannot mask defective nested `services/billing` or zero-XML `worker`.
+  const surplusMasked = await runOnce(t, gradleCmd, {
+    ...gitignore,
+    ...plan({
+      write: {
+        'lib/build/test-results/test/binary/results.bin': 'a',
+        'lib/build/test-results/test/TEST-Lib.xml': PASSED,
+        'lib/build/test-results/extra/TEST-Extra.xml': PASSED,
+        'services/billing/build/test-results/test/binary/results.bin': 'b',
+        'services/billing/build/test-results/testNG/binary/results.bin': 'c',
+        'services/billing/build/test-results/test/TEST-Bill.xml': PASSED,
+        'worker/build/test-results/test/binary/results.bin': 'd',
+      },
+    }),
+  });
+  assert.equal(surplusMasked.evidence, 'tool_failed');
+  const multiProblems = readIdx(surplusMasked.reports)!.problems;
+  assert.equal(multiProblems.length, 2, JSON.stringify(multiProblems));
+  assert.match(multiProblems[0]!, /in "services\/billing".*only 1 folder \(test\)/u);
+  assert.match(
+    multiProblems[1]!,
+    /Gradle task "test" in "worker" wrote binary test results, but no XML/u,
+  );
+  assert.ok(!multiProblems.some((p) => p.includes('"lib"')));
+
+  // G5: Nested stale binary cleanup keeps build/notes.txt, empty run emits no staleTask problem, {reports} ignores checkout binary/.
+  const staleCleaned = await runOnce(
+    t,
+    gradleCmd,
+    {
+      ...gitignore,
+      ...plan({
+        write: {
+          'build/test-results/test/binary/results.bin': 'a',
+          'build/test-results/test/TEST-A.xml': PASSED,
+        },
+      }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/staleTask/binary/sub'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/staleTask/binary/results.bin'), 'old');
+      writeFileSync(join(repository, 'build/test-results/staleTask/binary/sub/nested.bin'), 'old');
+      writeFileSync(join(repository, 'build/test-results/staleTask/TEST-Old.xml'), PASSED);
+      writeFileSync(join(repository, 'build/notes.txt'), 'keep');
+    },
+  );
+  assert.deepEqual(staleCleaned.evidence, ONE);
+  assert.equal(
+    existsSync(join(staleCleaned.repository, 'build/test-results/staleTask/binary/sub/nested.bin')),
+    false,
+  );
+  assert.equal(readFileSync(join(staleCleaned.repository, 'build/notes.txt'), 'utf8'), 'keep');
+  const emptyAfterStale = await runOnce(
+    t,
+    gradleCmd,
+    { ...gitignore, ...plan({}) },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/staleTask/binary'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/staleTask/binary/results.bin'), 'old');
+    },
+  );
+  assert.equal(emptyAfterStale.evidence, 'tool_failed');
+  assert.ok(!readIdx(emptyAfterStale.reports)!.problems.some((p) => p.includes('staleTask')));
+  const reportsDirOnly = await runOnce(
+    t,
+    command({ reports: [{ files: '{reports}/build/test-results/test/TEST-*.xml' }] }),
+    {
+      ...gitignore,
+      ...plan({ write: { '{reports}/build/test-results/test/TEST-A.xml': PASSED } }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/test/binary'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/test/binary/results.bin'), 'keep');
+    },
+  );
+  assert.deepEqual(reportsDirOnly.evidence, ONE);
+  assert.equal(
+    existsSync(join(reportsDirOnly.repository, 'build/test-results/test/binary/results.bin')),
+    true,
+  );
+
+  // G6: Tracked binary file refuses before starting command (witness absent, sibling untracked XML untouched).
+  const witness = join(makeHost(t).root, 'tracked-witness');
+  const tracked = await runOnce(
+    t,
+    gradleCmd,
+    {
+      'build/test-results/test/binary/keep.bin': 'keep',
+      ...plan({ write: { 'build/test-results/test/TEST-Unit.xml': PASSED }, witness }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results/old'), { recursive: true });
+      writeFileSync(join(repository, 'build/test-results/old/TEST-Old.xml'), PASSED);
+    },
+  );
+  assert.equal(tracked.evidence, 'tool_failed');
+  assert.equal(existsSync(witness), false);
+  assert.equal(readIdx(tracked.reports)!.exit, null);
+  assert.match(readIdx(tracked.reports)!.refusal!, /keep\.bin/u);
+  assert.equal(existsSync(join(tracked.repository, 'build/test-results/old/TEST-Old.xml')), true);
+
+  // G7: Parent task junction and POSIX file symlink inside binary/ are never followed, deleted, or counted.
+  const outsideParent = makeHost(t).root;
+  mkdirSync(join(outsideParent, 'binary/sub'), { recursive: true });
+  writeFileSync(join(outsideParent, 'binary/results.bin'), 'outside');
+  writeFileSync(join(outsideParent, 'binary/sub/keep.bin'), 'outside');
+  const linkedParent = await runOnce(
+    t,
+    gradleCmd,
+    {
+      ...gitignore,
+      ...plan({
+        write: {
+          'build/test-results/test/binary/results.bin': 'a',
+          'build/test-results/test/TEST-A.xml': PASSED,
+        },
+      }),
+    },
+    (repository) => {
+      mkdirSync(join(repository, 'build/test-results'), { recursive: true });
+      symlinkSync(
+        outsideParent,
+        join(repository, 'build/test-results/linked'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      if (process.platform !== 'win32') {
+        mkdirSync(join(repository, 'build/test-results/filelink/binary'), { recursive: true });
+        symlinkSync(
+          join(outsideParent, 'binary/results.bin'),
+          join(repository, 'build/test-results/filelink/binary/results.bin'),
+        );
+      }
+    },
+  );
+  assert.deepEqual(linkedParent.evidence, ONE);
+  assert.deepEqual(readIdx(linkedParent.reports)!.problems, []);
+  assert.equal(existsSync(join(outsideParent, 'binary/results.bin')), true);
+  assert.equal(existsSync(join(outsideParent, 'binary/sub/keep.bin')), true);
+
+  // G8: Unreadable binary paths refuse pre-run (witness absent), record post-run problem once across overlapping patterns, and pass on retry.
+  const preWitness = join(makeHost(t).root, 'pre-unreadable-witness');
+  const preUnread = await unlisted(
+    () =>
+      runOnce(
+        t,
+        gradleCmd,
+        {
+          ...gitignore,
+          ...plan({ write: { 'build/test-results/test/TEST-A.xml': PASSED }, witness: preWitness }),
+        },
+        (repository) => {
+          mkdirSync(join(repository, 'build/test-results/oldTask/binary/locked'), {
+            recursive: true,
+          });
+        },
+      ),
+    Infinity,
+  );
+  assert.equal(preUnread.evidence, 'tool_failed');
+  assert.equal(existsSync(preWitness), false);
+  assert.equal(readIdx(preUnread.reports)!.exit, null);
+  assert.match(readIdx(preUnread.reports)!.refusal!, /oldTask\/binary\/locked/u);
+
+  for (const cmd of [gradleCmd, recursiveCmd]) {
+    const postUnread = await unlisted(
+      () =>
+        runOnce(t, cmd, {
+          ...gitignore,
+          ...plan({
+            write: {
+              'build/test-results/test/TEST-A.xml': PASSED,
+              'build/test-results/test/binary/locked/results.bin': 'a',
+            },
+          }),
+        }),
+      Infinity,
+    );
+    assert.equal(postUnread.evidence, 'tool_failed');
+    const unreadProblems = readIdx(postUnread.reports)!.problems.filter((p) =>
+      p.includes('build/test-results/test/binary/locked'),
+    );
+    assert.equal(unreadProblems.length, 1, JSON.stringify(readIdx(postUnread.reports)!.problems));
+  }
+
+  const retryPass = await unlisted(
+    () =>
+      runOnce(t, gradleCmd, {
+        ...gitignore,
+        ...plan({
+          write: {
+            'build/test-results/test/TEST-A.xml': PASSED,
+            'build/test-results/test/binary/locked/results.bin': 'a',
+          },
+        }),
+      }),
+    1,
+  );
+  assert.deepEqual(retryPass.evidence, ONE);
+  assert.deepEqual(readIdx(retryPass.reports)!.problems, []);
+});

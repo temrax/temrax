@@ -3,17 +3,50 @@
 export interface ReportCase {
   /** For people only. Names may repeat, so nothing is matched by them. */
   readonly id: string;
+  /** Source declared by the reporter, distinct from the copied report's path. */
+  readonly file?: string;
   readonly outcome: 'passed' | 'failed' | 'skipped';
   /** The project's own tool ran the case again before it passed. */
   readonly flaky?: boolean;
 }
 
+/**
+ * Optional display-only sink receiving a failed case's raw failure message together with its
+ * zero-based index in the returned `cases` array. Readers invoke it only for accepted reports.
+ */
+export type FailureMessageSink = (caseIndex: number, message: string) => void;
+
 /** Reads one report from its exact bytes and throws `UnreadableReport` when it cannot. */
-export type ReportReader = (bytes: Uint8Array) => readonly ReportCase[];
+export type ReportReader = (
+  bytes: Uint8Array,
+  onFailure?: FailureMessageSink,
+  sources?: Set<string>,
+) => readonly ReportCase[];
 
 export class UnreadableReport extends Error {
   constructor(why: string) {
     super(why);
     this.name = 'UnreadableReport';
   }
+}
+
+/** Position in cases identifies the occurrence, even for equal names. */
+export interface ReadCase extends ReportCase {
+  readonly message?: string;
+}
+
+export type ReportReading =
+  | { readonly outcome: 'read'; readonly cases: readonly ReadCase[] }
+  | { readonly outcome: 'unreadable'; readonly problem: string };
+
+/** Delay publication until the whole report, including its summary, has been accepted. */
+export function reportFormat(decode: ReportReader): ReportReader {
+  return (bytes, receive, sources) => {
+    if (!receive) return decode(bytes, undefined, sources);
+    const pending = new Map<number, string>();
+    const cases = decode(bytes, (index, message) => pending.set(index, message), sources);
+    for (const [index, message] of pending)
+      if (cases[index]?.outcome === 'failed') receive(index, message);
+    return cases;
+  };
 }

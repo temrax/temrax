@@ -155,7 +155,7 @@ export async function runOnce(
   mkdirSync(dirname(index), { recursive: true });
   const { name, cwd = '.', args = [] } = own;
   const exit = await runCommand(
-    { name, cwd, args, ...program, reports: own.reports, git: gitPath() },
+    { name, cwd, args, ...program, format: own.format, reports: own.reports, git: gitPath() },
     index,
     repository,
   );
