@@ -601,6 +601,20 @@ test('concurrent store check keeps deterministic sorted-ref refusal and safe aft
     afterChoice: written,
   });
   assert.equal(checked.status, 'checked');
+  // Replacing the contract ref with a symbolic ref pointing to the exact same tip must still refuse
+  // (afterChoice reuse must require a direct ref and never mask readStoreTip's symref refusal).
+  const contractsTip = repository.run('rev-parse', contracts);
+  repository.run('update-ref', 'refs/heads/contracts-alias', contractsTip);
+  repository.run('symbolic-ref', contracts, 'refs/heads/contracts-alias');
+  refusedWith(
+    await checkPublishedRecords(repository.git, configOf(), repositoryName, {
+      afterChoice: written,
+    }),
+    'store_refused',
+    contracts,
+  );
+  repository.run('update-ref', '--no-deref', '-d', contracts);
+  repository.run('update-ref', contracts, contractsTip);
   // Break contracts after writeContractChoice: afterChoice must NOT mask the moved/broken ref.
   plantInStoreForm(repository, contracts, 'temrax verdict', [canonicalText(contractHead())]);
   refusedWith(

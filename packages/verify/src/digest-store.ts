@@ -661,23 +661,12 @@ export async function forEachStoreBlob(
 ): Promise<void> {
   if (digests.length === 0) return;
   let sizes = entryBlobSizes.get(entries);
-  if (!sizes && (digests.length > recordsPerRead || byteLimit < maxBytesPerRead)) {
+  if (!sizes) {
     const oids = [...new Set(digests.map((digest) => entries.get(digest)!))];
     const headers = await objectHeaders(store, oids);
     const learned = new Map<string, number>();
     for (const [oid, info] of headers) if (info.type === 'blob') learned.set(oid, info.size);
     sizes = learned;
-  }
-  if (!sizes) {
-    for (let from = 0; from < digests.length; from += recordsPerRead) {
-      const part = digests.slice(from, from + recordsPerRead);
-      const contents = await blobContents(
-        store,
-        part.map((digest) => entries.get(digest)!),
-      );
-      for (const digest of part) visit(digest, contents.get(entries.get(digest)!)!);
-    }
-    return;
   }
   let index = 0;
   while (index < digests.length) {

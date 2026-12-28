@@ -255,7 +255,12 @@ export async function checkPublishedRecords(
     const refs = publishedRefs(config);
     const names = refs.map((entry) => entry.ref);
     const before = await tipLines(git, names);
-    const beforeMap = new Map(before.map((line) => [line.split('\0')[0]!, line.split('\0')[1]!]));
+    const beforeDirectTips = new Map(
+      before
+        .map((line) => line.split('\0'))
+        .filter((parts) => parts.length === 3 && parts[2] === '')
+        .map((parts) => [parts[0]!, parts[1]!]),
+    );
     const cachedContracts =
       options?.afterChoice?.status === 'written'
         ? writtenChoiceContracts.get(options.afterChoice)
@@ -271,7 +276,8 @@ export async function checkPublishedRecords(
             cachedContracts !== undefined &&
             cachedContracts.repository === git.repository &&
             cachedContracts.ref === ref &&
-            (beforeMap.get(ref) ?? null) === cachedContracts.tip
+            cachedContracts.tip !== null &&
+            beforeDirectTips.get(ref) === cachedContracts.tip
               ? cachedContracts
               : undefined;
           return checkContractStore(git, ref, approvers, reusable);

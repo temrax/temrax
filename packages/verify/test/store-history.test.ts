@@ -1050,6 +1050,25 @@ test('byte-budgeted store reads handle 64/65 trees, 500/501 commits, and a singl
   assert.equal(got.get(smallDigest), smallContent.length);
   assert.equal(blobCatCalls(defaultStarts).length, 1, '8 MiB + small fit in 1 default batch');
 
+  // An uncached entries map with <= 30 digests still sizes blobs via cat-file --batch-check at the
+  // default byte limit so large uncached blobs are byte-packed rather than count-batched.
+  const uncachedGot = new Map<string, number>();
+  const { starts: uncachedDefaultStarts } = await countGitStarts(testGit, () =>
+    forEachStoreBlob(store, [smallDigest, bigDigest], entries, (digest, bytes) =>
+      uncachedGot.set(digest, bytes.length),
+    ),
+  );
+  assert.equal(uncachedGot.get(bigDigest), eightMiB);
+  assert.equal(uncachedGot.get(smallDigest), smallContent.length);
+  assert.equal(
+    uncachedDefaultStarts.filter(
+      (start) => start.args[0] === 'cat-file' && start.args[1]?.startsWith('--batch-check='),
+    ).length,
+    1,
+    'uncached entries map with <= 30 digests must discover sizes via cat-file --batch-check',
+  );
+  assert.equal(blobCatCalls(uncachedDefaultStarts).length, 1);
+
   // Even with a tight byte limit smaller than 8 MiB, the 8 MiB blob still reads alone in its own batch.
   const tightGot = new Map<string, number>();
   const { starts: tightStarts } = await countGitStarts(testGit, () =>
