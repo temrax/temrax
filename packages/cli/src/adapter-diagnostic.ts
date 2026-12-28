@@ -1,0 +1,54 @@
+import type { StackFailure } from '@temrax/core/evidence';
+import { HelperFailure, JobFolderFailure, type HelperFailureRecord } from '@temrax/supervisor/host';
+
+export function ownershipDenied(helper: HelperFailureRecord | null): boolean {
+  const cause = helper?.cause;
+  return (
+    cause?.call === 'owner-check' &&
+    cause.status === 1 &&
+    cause.code === null &&
+    cause.errno === null &&
+    cause.signal === null
+  );
+}
+
+export function folderAdvice(folder: string): string {
+  return `Check the owner and write permissions of the Windows job folder ${folder}. Run Temrax as the user who owns it.`;
+}
+
+/** Only typed failures and known codes can supply advice. Never quote an adapter's output. */
+export function invalidDescription(reason: StackFailure, failure: unknown) {
+  if (reason !== 'transport_failed')
+    return {
+      cause: reason,
+      hint: 'The installed adapter sent an invalid description. Check the Temrax installation and retry.',
+    };
+  if (!(failure instanceof HelperFailure))
+    return {
+      cause: reason,
+      hint: 'Temrax could not get the adapter description. Run temrax doctor and check the adapter before retrying.',
+    };
+  const { outcome, cause } = failure.record;
+  if (outcome === 'policy_blocked')
+    return {
+      cause: outcome,
+      hint: 'Application control blocked the helper. Ask your administrator to check the policy for Temrax.',
+    };
+  if (
+    cause.code === 'ETIMEDOUT' ||
+    (cause.call === 'storage-reader' && cause.detail === 'storage check timed out')
+  )
+    return { cause: outcome, hint: 'The helper did not answer in time. Run the command again.' };
+  if (failure instanceof JobFolderFailure) {
+    if (ownershipDenied(failure.record))
+      return { cause: 'owner-check', hint: folderAdvice(failure.folder) };
+    return {
+      cause: outcome,
+      hint: `Temrax could not prepare the job folder ${failure.folder}. Check that your account can create private folders there and retry.`,
+    };
+  }
+  return {
+    cause: outcome,
+    hint: 'The helper failed while planning verification. Run temrax doctor and check the helper before retrying.',
+  };
+}

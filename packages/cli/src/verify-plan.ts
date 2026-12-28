@@ -11,6 +11,7 @@ import {
   type Qualification,
   type StackAdapter,
   type StackResult,
+  type StackTransport,
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type { BasePlan, ContractHead } from '@temrax/schema/verify';
@@ -48,6 +49,7 @@ import {
   type Obligation,
   type ToolCommand,
 } from '@temrax/verify';
+import { invalidDescription } from './adapter-diagnostic.ts';
 import { commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import { isGitFailure } from './git-version.ts';
@@ -275,30 +277,75 @@ export function installedAdapter(
   candidate: GitRepository,
   configuration: BaseConfiguration,
   tree: string,
-  input: {
-    readonly profile: Pick<Profile, 'environment'>;
-    readonly pytestMarker?: string;
-    readonly commands?: CommandSelection;
-    readonly places: OwnedPlaces;
-    readonly reportRoot?: string;
-  },
+  input: InstalledOptions,
 ): StackAdapter {
+  return stackAdapter(installedTransport(host, candidate, configuration, input), tree);
+}
+
+interface InstalledOptions {
+  readonly profile: Pick<Profile, 'environment'>;
+  readonly pytestMarker?: string;
+  readonly commands?: CommandSelection;
+  readonly places: OwnedPlaces;
+  readonly reportRoot?: string;
+}
+
+function installedTransport(
+  host: Host,
+  candidate: GitRepository,
+  configuration: BaseConfiguration,
+  input: InstalledOptions,
+): StackTransport {
   const adapter = configuration.settings.stack.adapter;
   if (!isInstalledStack(adapter)) throw new PlanStopped('adapter_unknown');
-  return stackAdapter(
-    supervisedStackTransport({
-      execution: host.execution(join(input.places.jobs, 'adapter')),
-      node: host.node,
-      adapter,
-      pytestMarker: input.pytestMarker !== undefined,
-      checks: [...(configuration.settings.stack.checks ?? [])],
-      commands: input.commands?.run ?? commandsOf(configuration.settings.stack),
-      cwd: candidate.repository,
-      environment: input.profile.environment,
-      reportRoot: input.reportRoot,
-    }),
-    tree,
-  );
+  return supervisedStackTransport({
+    execution: host.execution(join(input.places.jobs, 'adapter')),
+    node: host.node,
+    adapter,
+    pytestMarker: input.pytestMarker !== undefined,
+    checks: [...(configuration.settings.stack.checks ?? [])],
+    commands: input.commands?.run ?? commandsOf(configuration.settings.stack),
+    cwd: candidate.repository,
+    environment: input.profile.environment,
+    reportRoot: input.reportRoot,
+  });
+}
+
+/** Keep the cause local to this description. Other calls keep the normal stack protocol. */
+function planAdapter(
+  transport: StackTransport,
+  tree: string,
+  root: string,
+  configuration: BaseConfiguration,
+): StackAdapter {
+  return {
+    ...stackAdapter(transport, tree),
+    async describe() {
+      let failure: unknown;
+      const description = await stackAdapter(
+        {
+          async exchange(request) {
+            try {
+              return await transport.exchange(request);
+            } catch (error) {
+              failure = error;
+              throw error;
+            }
+          },
+        },
+        tree,
+      ).describe();
+      if (description.outcome === 'answered') return description;
+      if (description.outcome === 'invalid')
+        throw new PlanStopped('adapter_refused', invalidDescription(description.reason, failure));
+      throw new PlanStopped('adapter_refused', {
+        cause: description.reason,
+        hint: 'The adapter refused to describe this project. Check the configured tests and tools on the base commit.',
+        ...checkCause(root, configuration),
+        ...suiteCause(root, configuration),
+      });
+    },
+  };
 }
 
 /**
@@ -540,11 +587,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
       ? await knownPytestMarker(candidate, base, changed)
       : undefined;
   const marker = pytestMarker === undefined ? {} : { pytestMarker };
-  const installed = installedAdapter(host, reader, configuration, tree, {
+  const transport = installedTransport(host, reader, configuration, {
     ...input,
     commands,
     ...marker,
   });
+  const installed = planAdapter(transport, tree, reader.repository, configuration);
   const adapter = release ? releaseAdapter(installed) : installed;
   const planning = release
     ? adapter
