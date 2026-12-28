@@ -128,8 +128,9 @@ and writes one line into its summary. This control observes. Its line enters no 
 and G neither waits for the audit nor asks again.
 
 The audit is green when exactly one run of that workflow for B, by a push to main of this
-repository, succeeded in its newest attempt, and its job `main-audit` and the three audit
-steps succeeded with it. Otherwise the line names the reason.
+repository, succeeded in its newest attempt, and its job `main-audit` and all four audit
+steps (or the legacy three-step set for runs prior to incremental scope selection) succeeded
+with it. Otherwise the line names the reason.
 
 | Reason                  | Meaning                                                         |
 | ----------------------- | --------------------------------------------------------------- |
