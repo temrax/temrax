@@ -26,6 +26,7 @@ import { CliRefusal } from './outcome.ts';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const ORIGIN_PREFIX = 'refs/remotes/origin/';
+const HEADS_PREFIX = 'refs/heads/';
 const ORIGIN_HEAD = 'refs/remotes/origin/HEAD';
 const ORIGIN_MAIN = 'refs/remotes/origin/main';
 const LOCAL_MAIN = 'refs/heads/main';
@@ -94,19 +95,21 @@ function commitOf(
   return null;
 }
 
-/** Reads origin/HEAD, origin/* and refs/heads/main in one snapshot (plus symbolic-ref if origin/HEAD is absent/dangling). */
+/** Reads origin/HEAD, origin/* and refs/heads/* in one snapshot (plus symbolic-ref if origin/HEAD is absent/dangling). */
 async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
   const answer = await gitPlumbing(repo, [
     'for-each-ref',
     '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)',
     '--',
     ORIGIN_PREFIX,
-    LOCAL_MAIN,
+    HEADS_PREFIX,
   ]);
   if (answer.code !== 0) throw new VerifyRefusal('git_failed');
   let originHead: SiteRefs['originHead'] = null;
   let originMain: string | null = null;
   let localMain: string | null = null;
+  let originMainCaseVariant = false;
+  let localMainCaseVariant = false;
   const originBranches: { readonly name: string; readonly commit: string }[] = [];
   for (const raw of decodeGitText(answer.stdout).split(/\r?\n/u)) {
     if (!raw) continue;
@@ -116,8 +119,11 @@ async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
       originHead = { commit, target: symref };
     } else if (refName === LOCAL_MAIN) {
       localMain = commit;
+    } else if (refName?.startsWith(HEADS_PREFIX)) {
+      if (refName.toLowerCase() === LOCAL_MAIN) localMainCaseVariant = true;
     } else if (refName?.startsWith(ORIGIN_PREFIX)) {
       if (refName === ORIGIN_MAIN) originMain = commit;
+      else if (refName.toLowerCase() === ORIGIN_MAIN) originMainCaseVariant = true;
       const name = refName.slice(ORIGIN_PREFIX.length);
       if (name && commit !== null) originBranches.push({ name, commit });
     }
@@ -128,6 +134,12 @@ async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
     if (symbolic.code === 0)
       originHead = { commit: null, target: decodeGitText(symbolic.stdout).trim() };
     else if (symbolic.code !== 1) throw new VerifyRefusal('git_failed');
+    // Only when a case variant of `main` exists (e.g. `Main`), ask Git itself so loose refs on
+    // case-insensitive filesystems match `resolveCommit` without folding packed refs or Linux.
+    if (originMain === null && originMainCaseVariant)
+      originMain = await resolveCommit(repo, ORIGIN_MAIN).catch(() => null);
+    if (originMain === null && localMain === null && localMainCaseVariant)
+      localMain = await resolveCommit(repo, LOCAL_MAIN).catch(() => null);
   }
   return { originHead, originMain, localMain, originBranches };
 }

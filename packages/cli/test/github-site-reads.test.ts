@@ -6,6 +6,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { resolveCommit } from '@temrax/verify';
 import { githubSite, pinnedGithubHost, publicHost, teamHostMessage } from '../src/github-site.ts';
 import { git } from './support/gate-world.ts';
 import { gitPath, makeHost } from './support/world.ts';
@@ -270,4 +271,65 @@ test('V1.249: githubSite preserves all refusals and edge cases (another main, br
   sym.local('update-index', '--add', '--cacheinfo', `120000,${targetBlob},temrax.config.json`);
   sym.local('commit', '-qm', 'symlink config');
   assert.equal((await githubSite(sym.repo)).host, publicHost);
+});
+
+test('V1.249: case-variant Main and origin/Main preserve exact Git resolution across loose, packed and symbolic refs', async (t) => {
+  const enterprise = 'ghe.case.test';
+
+  // 1) Initial branch Main (loose ref), no origin/HEAD or fetched refs.
+  const localMain = fixtureRepo(t, 'Main');
+  const mainCommit = localMain.commitConfig(
+    JSON.stringify({ schemaVersion: 10, githubHost: enterprise }, null, 2) + '\n',
+  );
+  localMain.local('remote', 'add', 'origin', `https://${enterprise}/team/app.git`);
+  const looseResolvesMain = (await resolveCommit(localMain.repo, 'refs/heads/main')) === mainCommit;
+  if (looseResolvesMain) {
+    assert.deepEqual(await githubSite(localMain.repo), {
+      host: enterprise,
+      name: 'team/app',
+      hostBranch: 'main',
+    });
+    assert.equal(await pinnedGithubHost(localMain.repo), enterprise);
+  } else {
+    await assert.rejects(githubSite(localMain.repo), { code: 'github_host_mismatch' });
+    assert.equal(await pinnedGithubHost(localMain.repo), null);
+  }
+
+  // After packing refs, Git's packed-refs lookup is case-sensitive on every platform: never fold.
+  localMain.local('pack-refs', '--all');
+  assert.equal(await resolveCommit(localMain.repo, 'refs/heads/main'), null);
+  await assert.rejects(githubSite(localMain.repo), { code: 'github_host_mismatch' });
+  assert.equal(await pinnedGithubHost(localMain.repo), null);
+
+  // 2) Only fetched loose refs/remotes/origin/Main (no origin/HEAD): follows Git resolution of
+  //    origin/main (loose on case-insensitive FS -> 'main'; packed or case-sensitive FS -> 'Main').
+  const remoteMain = fixtureRepo(t, 'Main');
+  const remoteCommit = remoteMain.commitConfig(
+    JSON.stringify({ schemaVersion: 10, githubHost: enterprise }, null, 2) + '\n',
+  );
+  remoteMain.local('remote', 'add', 'origin', `https://${enterprise}/team/app.git`);
+  remoteMain.local('update-ref', 'refs/remotes/origin/Main', remoteCommit);
+  const looseResolvesOriginMain =
+    (await resolveCommit(remoteMain.repo, 'refs/remotes/origin/main')) === remoteCommit;
+  assert.deepEqual(await githubSite(remoteMain.repo), {
+    host: enterprise,
+    name: 'team/app',
+    hostBranch: looseResolvesOriginMain ? 'main' : 'Main',
+  });
+  assert.equal(await pinnedGithubHost(remoteMain.repo), enterprise);
+
+  remoteMain.local('pack-refs', '--all');
+  assert.deepEqual(await githubSite(remoteMain.repo), {
+    host: enterprise,
+    name: 'team/app',
+    hostBranch: 'Main',
+  });
+
+  // 3) Valid symbolic origin/HEAD -> origin/Main always reports 'Main'.
+  remoteMain.local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/Main');
+  assert.deepEqual(await githubSite(remoteMain.repo), {
+    host: enterprise,
+    name: 'team/app',
+    hostBranch: 'Main',
+  });
 });
