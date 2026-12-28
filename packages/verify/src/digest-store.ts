@@ -51,16 +51,15 @@ export function isDigestName(digest: string): boolean {
 }
 
 // `check-ref-format` reads nothing but the name: a store's ref, once found well formed, is not
-// checked again for the same repository, Git executable and ref.
-const wellFormed = new Set<string>();
+// checked again for the same store with the same repository, Git executable and ref.
+const wellFormed = new WeakMap<DigestStore, string>();
 
 export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
   const checked = [store.repository, store.git, store.ref].join('\0');
-  if (!wellFormed.has(checked)) {
+  if (wellFormed.get(store) !== checked) {
     const answer = await runGit(store, ['check-ref-format', store.ref]);
     if (answer.code !== 0) throw new VerifyRefusal(broken);
-    if (wellFormed.size >= 512) wellFormed.clear();
-    wellFormed.add(checked);
+    wellFormed.set(store, checked);
   }
   if (!store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
 }
