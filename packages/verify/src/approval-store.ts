@@ -16,18 +16,19 @@ import {
   checkedRecord,
   readCanonicalRecord,
   recordDigest,
+  sha256,
 } from './canonical.ts';
 import {
   addToStore,
-  checkStoreChain,
-  checkStoreHistory,
   checkStoreRef,
+  forEachStoreBlob,
   isDigestName,
-  readStoreBlob,
   readStoreBlobs,
   readStoreEntries,
   readStoreOrigin,
+  readStoreSnapshot,
   readStoreTip,
+  recordsPerRead,
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
@@ -114,9 +115,6 @@ export async function approvalStoreOrigin(store: ApprovalStore): Promise<string 
   return tip === null ? null : readStoreOrigin(store, tip, broken);
 }
 
-// One call of Git answers at most 256 MiB, and no record is larger than 8 MiB.
-const recordsPerRead = 30;
-
 /**
  * Reads stored records of one kind by their digests, all from one tip of the store. The store does
  * not hold a digest that the answer leaves out. A blob whose bytes do not hash to its name, or that
@@ -180,24 +178,16 @@ export interface PublishedApprovals {
   readonly records: readonly PublishedApprovalRecord[];
 }
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
 /** One stored entry read exactly: bytes under their digest, exact UTF-8, a canonical record of a kind the store holds. */
-async function publishedRecord(
-  store: ApprovalStore,
-  digest: string,
-  blob: string,
-): Promise<PublishedApprovalRecord> {
+function publishedRecord(digest: string, bytes: Buffer): PublishedApprovalRecord {
   const unreadable = (code: string | null = null) =>
     new PublishedStoreRefusal('record_unreadable', digest, code);
-  let bytes: Buffer;
-  try {
-    bytes = await readStoreBlob(store, digest, blob);
-  } catch (error) {
-    if (error instanceof VerifyRefusal && error.code === 'forged_record') throw unreadable();
-    throw error;
-  }
+  if (sha256(bytes) !== digest) throw unreadable();
   let text: string;
   try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    text = utf8Decoder.decode(bytes);
   } catch {
     throw unreadable();
   }
@@ -232,15 +222,13 @@ async function publishedRecord(
  */
 export async function readPublishedApprovals(store: ApprovalStore): Promise<PublishedApprovals> {
   try {
-    await checkStoreRef(store, broken);
-    const tip = await readStoreTip(store, broken);
+    const { tip, entries } = await readStoreSnapshot(store, approvalStoreMessage, broken);
     if (tip === null) return { tip, records: [] };
-    const entries = await readStoreEntries(store, tip, broken);
-    await checkStoreChain(store, tip, approvalStoreMessage, broken);
-    await checkStoreHistory(store, tip, entries, broken);
+    const sorted = [...entries.keys()].sort();
     const records: PublishedApprovalRecord[] = [];
-    for (const [digest, blob] of [...entries].sort(([left], [right]) => (left < right ? -1 : 1)))
-      records.push(await publishedRecord(store, digest, blob));
+    await forEachStoreBlob(store, sorted, entries, (digest, bytes) => {
+      records.push(publishedRecord(digest, bytes));
+    });
     return { tip, records };
   } catch (error) {
     if (!(error instanceof VerifyRefusal)) throw error;

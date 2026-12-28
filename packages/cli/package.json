@@ -4,6 +4,18 @@
   "description": "Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "cli",
+    "code-review",
+    "verification",
+    "ai-agents",
+    "merge-gate"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",
