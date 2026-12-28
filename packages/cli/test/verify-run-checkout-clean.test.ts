@@ -71,7 +71,7 @@ test('two first runs keep a new Node project clean and foreign files still block
   assert.equal(await verify(), EXIT.domainBlocked);
   assert.equal(
     w.line().hint,
-    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run temrax verify run again.',
+    'The working tree or index has uncommitted changes: "package.json". Run "git status", commit or discard your changes, and run the same command again.',
   );
   writeFileSync(manifest, committed);
   assert.equal(await verify(), EXIT.passed, JSON.stringify(w.line()));

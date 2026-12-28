@@ -102,6 +102,7 @@ import {
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import {
+  greenBindingTree,
   greenCaseCounts,
   redSteps,
   retriedSteps,
@@ -621,10 +622,10 @@ function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
 function dirtyTreeHint(status: DirtyTreeStatus): string {
   const paths = [...status.trackedOrStaged, ...status.untracked];
   if (paths.length === 0)
-    return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run temrax verify run again.';
+    return 'The working tree or index has uncommitted changes. Run "git status", commit or discard your changes, and run the same command again.';
   const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
   const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
-  return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run temrax verify run again.`;
+  return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
 }
 
 function runView(
@@ -1228,7 +1229,7 @@ export async function verifyMerge(
   base: string,
   contract: ContractHead,
   python?: string,
-  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null, candidate: string) => void,
   onLine?: (line: string) => void,
   teamCommit?: string,
   allowedEnvironment?: readonly string[],
@@ -1275,7 +1276,7 @@ async function verifyOperation(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null, candidate: string) => void,
 ): Promise<ExitCode> {
   // Refuse before preparing any local run state. A base that cannot be read is refused below.
   if (request.operation === 'aggregate') {
@@ -1317,7 +1318,7 @@ async function operateIn(
   request: VerifyRequest,
   merge: PredictedMerge | null,
   onVerification?: (answer: Verification) => void,
-  onOriginal?: (digest: string, cases: VerifiedCases | null) => void,
+  onOriginal?: (digest: string, cases: VerifiedCases | null, candidate: string) => void,
 ): Promise<ExitCode> {
   const operation = request.operation;
   let profile: Profile = { environment, tools: request.tools };
@@ -1452,12 +1453,16 @@ async function operateIn(
           boundLaunchers(candidate.repository, planned.basePlan, profile.tools),
         ),
       );
-      if (digest && (!images || images.current(digest)?.base === planned.base)) {
+      if (
+        digest &&
+        (await greenBindingTree(places.evidence, digest)) === planned.tree &&
+        (!images || images.current(digest)?.base === planned.base)
+      ) {
         if (pythonEnvironment || skipped.length)
           host.write(
             JSON.stringify({ ...(pythonEnvironment ? { pythonEnvironment } : {}), ...omissions }),
           );
-        onOriginal(digest, await greenCaseCounts(places.evidence, digest));
+        onOriginal(digest, await greenCaseCounts(places.evidence, digest), planned.head);
         return EXIT.passed;
       }
     }

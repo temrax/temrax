@@ -127,7 +127,7 @@ test('verify accepts a real CRLF clone and records the precise reason for a late
       assert.match(refused.hint, /Line endings.*git ls-files --eol/u);
     else {
       assert.match(refused.hint, /"test\/a\.test\.mjs"/u);
-      assert.match(refused.hint, /git status.*temrax verify run/u);
+      assert.match(refused.hint, /git status.*run the same command again/u);
     }
   }
   assert.equal(

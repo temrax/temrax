@@ -36,14 +36,21 @@ test('a second verification of one checkout stops at once and leaves the first o
     assert.equal(Date.parse(latest!) - Date.parse(since!), 3_600_000);
     assert.ok(Date.parse(since!) <= Date.now());
   }
-  assert.equal(p.output.stderr, '');
+  const progress = 'Verifying the change. This can take as long as the tests.\n';
+  const still = 'Still verifying the change.\n';
+  assert.equal(p.output.stderr.replaceAll(still, ''), progress.repeat(3));
   // The job of a merge queue asks for the checkout before it reads its plan.
   const lines: string[] = [];
   const queue = ['verify', 'queue-run', '--repository', folder, '--git', gitPath()];
   const folders = ['--plan', p.home, '--out', p.home, '--attempt', '1'];
   const host = { ...p.host, execution, write: (line: string) => void lines.push(line) };
   assert.equal(await run([...queue, ...folders], host), EXIT.refused);
-  assert.equal(JSON.parse(lines.at(-1)!).refusal, 'checkout_busy');
+  const queueAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(queueAnswer.refusal, 'checkout_busy');
+  assert.match(
+    queueAnswer.message,
+    /^Another Temrax verification is running in this checkout\. Start again when it has ended\. Its tests run since \S+ and end by themselves at \S+ at the latest\. To end them now: temrax slot cancel --acquisition [0-9a-f]{32}$/u,
+  );
   p.letGo();
   const own = told(await first);
   assert.equal(own.outcome, 'passed');

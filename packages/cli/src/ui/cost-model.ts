@@ -130,6 +130,7 @@ export interface Outcome {
   readonly reasons: readonly string[];
   /** When it landed, or `null` for work that is still open. */
   readonly landedAt: string | null;
+  readonly estimatedLanding?: true;
   /** When its last delivery was refused, for a change that is in this state. */
   readonly refusedAt: string | null;
   readonly lastUsageAt: string | null;
@@ -991,6 +992,7 @@ export function costModel(
         landed.length > 0 && landed.every(({ commit, decision }) => decision?.head === commit),
       reasons: [...(refusal?.reasons ?? reasons)],
       landedAt: latest(landed.map((merge) => merge.mergedAt)),
+      ...(landed.some((merge) => merge.estimated) ? { estimatedLanding: true as const } : {}),
       refusedAt: refusal?.at ?? null,
       lastUsageAt: latest(usages.map((usage) => usage.event.occurredAt)),
       cost,

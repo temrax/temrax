@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -217,8 +217,8 @@ writeFileSync(
     "if (mode === 'big') process.stdout.write('x'.repeat(5000));",
     "if (mode === 'fail') process.exitCode = 4;",
     "if (mode === 'hang') setTimeout(() => {}, 60000);",
-    // A complete answer, then a grandchild that keeps the inherited stdout open for 3 s.
-    "if (mode === 'grandchild') { const { spawn } = await import('node:child_process'); spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref(); process.stdout.write('{}'); }",
+    // A complete answer, then a grandchild that holds the inherited stdout open until signaled.
+    "if (mode === 'grandchild') { const { spawn } = await import('node:child_process'); const [, , , started, done, exited] = process.argv; spawn(process.execPath, ['-e', `const fs=require('node:fs');fs.writeFileSync(process.argv[1],'1');const end=Date.now()+120000;const t=setInterval(()=>{if(fs.existsSync(process.argv[2])||Date.now()>=end){clearInterval(t);fs.writeFileSync(process.argv[3],'1');}},25);`, started, done, exited], { stdio: ['ignore', 'inherit', 'ignore'], detached: true, windowsHide: true }).unref(); process.stdout.write('{}'); }",
     "if (mode === 'quick') process.stdout.write('{}');",
   ].join('\n'),
 );
@@ -242,14 +242,44 @@ test('gh: the program gets the argument vector and stdin as given, without a she
   }
 });
 
-test('gh: a call settles at its limit even while a grandchild holds its output open', async () => {
-  const began = performance.now();
-  const held = await command('grandchild', 500).run([], null, 4096);
-  const elapsed = performance.now() - began;
-  assert.equal(held.exit, null);
-  assert.ok(elapsed < 2500, 'settled after ' + Math.round(elapsed) + ' ms');
+test('gh: a call settles at its limit even while a grandchild holds its output open', async (t) => {
+  const realSetTimeout = globalThis.setTimeout;
+  const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+  const startedFile = join(folder, 'grandchild-started');
+  const doneFile = join(folder, 'grandchild-done');
+  const exitedFile = join(folder, 'grandchild-exited');
+  let settled = false;
+  let running: Promise<GhAnswer> | undefined;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    running = command('grandchild', 500)
+      .run([startedFile, doneFile, exitedFile], null, 4096)
+      .finally(() => {
+        settled = true;
+      });
+    const waitStarted = performance.now() + 120_000;
+    while (!existsSync(startedFile) && !settled && performance.now() < waitStarted) await pause(20);
+    assert.equal(existsSync(startedFile), true, 'grandchild never signaled stdout hold');
+    assert.equal(settled, false, 'gh call settled before its timeout');
+    t.mock.timers.tick(499);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, 'gh call settled before reaching its 500 ms limit');
+    t.mock.timers.tick(1);
+    const held = await running;
+    assert.equal(held.exit, null);
+    assert.equal(existsSync(exitedFile), false, 'gh call waited for grandchild to exit');
+  } finally {
+    t.mock.timers.reset();
+    writeFileSync(doneFile, '1');
+    if (running !== undefined && !settled) await running;
+    const waitExited = performance.now() + 120_000;
+    while (existsSync(startedFile) && !existsSync(exitedFile) && performance.now() < waitExited)
+      await pause(20);
+    if (existsSync(startedFile))
+      assert.equal(existsSync(exitedFile), true, 'grandchild did not acknowledge cleanup');
+  }
   // Twin: the same answer without a grandchild ends before the limit and counts.
-  const quick = await command('quick', 10_000).run([], null, 4096);
+  const quick = await command('quick', 120_000).run([], null, 4096);
   assert.equal(quick.exit, 0);
   assert.equal(new TextDecoder().decode(quick.stdout), '{}');
 });

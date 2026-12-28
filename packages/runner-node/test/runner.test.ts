@@ -9,11 +9,14 @@ import { readJUnit } from '@temrax/schema/junit';
 import { stepDraftIsCanonical } from '@temrax/schema/verify';
 import {
   findNodeTestFiles,
+  FIXED_PART_MS,
   NodeReportRefusal,
   nodeRunner,
   nodeTestCommand,
+  nodeTestParts,
   readNodeTestScript,
 } from '@temrax/runner-node';
+import { TEST_CONCURRENCY } from '../src/parts.ts';
 import { removeTree } from './support/cleanup.ts';
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
@@ -282,4 +285,69 @@ test('a test file Node would read as an option makes the suite unknown, never a 
     files: ['test/--x.test.mjs'],
     definite: true,
   });
+});
+
+test('nodeTestParts budgets fixed overhead on part 1 without leaving part 1 empty or changing concurrency', () => {
+  assert.equal(TEST_CONCURRENCY, 3);
+  assert.equal(FIXED_PART_MS, 31_000);
+
+  // Independent lane simulator (concurrency 3, sorted by name).
+  const partEnd = (files: readonly string[], weights: Readonly<Record<string, number>>) => {
+    const lanes = [0, 0, 0];
+    for (const file of [...files].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))) {
+      let best = 0;
+      for (let i = 1; i < 3; i++) if (lanes[i]! < lanes[best]!) best = i;
+      lanes[best]! += weights[file]!;
+    }
+    return Math.max(...lanes);
+  };
+
+  // 120 equal 10 s files: unbudgeted gives 50 s test per part (part 1 ends at 81 s with 31 s fixed).
+  // Budgeting 31 s on part 1 trims part 1 to 20 s (51 s total) and caps parts 2..8 at 60 s -> max 60 s.
+  const files = Array.from(
+    { length: 120 },
+    (_, i) => `test/f${String(i).padStart(3, '0')}.test.mjs`,
+  );
+  const times = Object.fromEntries(files.map((file) => [file, 10_000]));
+  const raw = JSON.stringify(times);
+
+  const plain = nodeTestParts(files, raw);
+  const budgeted = nodeTestParts(files, raw, FIXED_PART_MS);
+  assert.equal(budgeted.lists.length, 8);
+  assert.deepEqual(budgeted.lists.flat().sort(), files);
+  assert.ok(budgeted.lists.every((list) => list.length > 0));
+  assert.deepEqual(nodeTestParts([...files].reverse(), raw, FIXED_PART_MS), budgeted);
+
+  const plainPart1Total = partEnd(plain.lists[0]!, times) + FIXED_PART_MS;
+  const budgetedEnds = budgeted.lists.map(
+    (list, at) => partEnd(list, times) + (at === 0 ? FIXED_PART_MS : 0),
+  );
+  assert.equal(plainPart1Total, 81_000);
+  assert.equal(Math.max(...budgetedEnds), 60_000, `got ${JSON.stringify(budgetedEnds)}`);
+  assert.equal(budgeted.slowestMs, 60_000);
+  assert.ok(partEnd(budgeted.lists[0]!, times) < partEnd(budgeted.lists[1]!, times));
+
+  // Small-suite edge case: 6 x 25 s + 1 x 1 s with 31 s fixed on part 1.
+  // Part 1 must never be dropped empty (which would shift a 25 s bucket onto part 1 -> 56 s).
+  const smallFiles = ['a', 'b', 'c', 'd', 'e', 'f', 'tiny'];
+  const smallTimes = {
+    a: 25_000,
+    b: 25_000,
+    c: 25_000,
+    d: 25_000,
+    e: 25_000,
+    f: 25_000,
+    tiny: 1_000,
+  };
+  const small = nodeTestParts(smallFiles, JSON.stringify(smallTimes), FIXED_PART_MS);
+  assert.deepEqual(small.lists.flat().sort(), [...smallFiles].sort());
+  assert.ok(small.lists.every((list) => list.length > 0));
+  assert.deepEqual(small.lists[0], ['tiny']);
+  assert.equal(small.slowestMs, 32_000);
+
+  // Refusal / non-positive offsets keep exact 0-offset parity, and unreadable weights stay single-part.
+  for (const invalid of [0, -5_000, Number.NaN, Number.POSITIVE_INFINITY])
+    assert.deepEqual(nodeTestParts(files, raw, invalid), plain);
+  for (const bad of [undefined, '{', '{}'])
+    assert.deepEqual(nodeTestParts(files, bad, FIXED_PART_MS), { lists: [files], slowestMs: null });
 });

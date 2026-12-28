@@ -3,7 +3,7 @@
 //
 //   node scripts/ci/gate.ts
 //
-// Environment: NEEDS (the job's `needs` context as JSON), GITHUB_EVENT_NAME and GITHUB_SHA (set by
+// Environment: CI_RESULTS, CI_RESULT_* and CI_OUT_* from needs, GITHUB_EVENT_NAME and GITHUB_SHA (set by
 // GitHub Actions), GITHUB_STEP_SUMMARY (optional).
 //
 // Each event gives the check its meaning (obligationsOf below).
@@ -26,6 +26,7 @@
 // Threat model: the external boundary is the `needs` context and the plan contract inside it; both
 // are read exactly, and any deviation is red. The workflow and this script come from the commit
 // under test, as every workflow of a pull request does; changes to them are reviewed.
+import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 
 import { MAX_PARTS, isSuiteFile, type Platform } from './test-parts.ts';
@@ -182,6 +183,35 @@ export function testMatrixOutput(contract: Contract): string {
   return JSON.stringify({ line: NODE_LINES[contract.event], ...partsMatrix(contract.linuxParts) });
 }
 
+// Send each partition once. The Windows job and the gate receive the same independent
+// windows-parts output. Bind its exact bytes to the planner's contract before reading it.
+export function contractOutput(contract: Contract): string {
+  return JSON.stringify({
+    ...contract,
+    windowsParts: windowsDigest(windowsPartsOutput(contract)),
+  });
+}
+
+function windowsDigest(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+export function readPlanOutput(text: string, windows: unknown): Contract | string {
+  try {
+    const wire: unknown = JSON.parse(text);
+    if (
+      !isRecord(wire) ||
+      typeof windows !== 'string' ||
+      wire.windowsParts !== windowsDigest(windows)
+    )
+      return 'the job output windows-parts disagrees with the plan contract';
+    wire.windowsParts = windows === '' ? null : JSON.parse(windows);
+    return readContract(JSON.stringify(wire));
+  } catch {
+    return 'the plan contract or its Windows parts are not JSON';
+  }
+}
+
 /** Reads a contract exactly; returns the reason when it is not one. */
 export function readContract(text: string): Contract | string {
   let value: unknown;
@@ -326,7 +356,7 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   const outputs = plan.outputs;
   if (!isRecord(outputs) || typeof outputs.contract !== 'string')
     return red(['the planner left no contract']);
-  const contract = readContract(outputs.contract);
+  const contract = readPlanOutput(outputs.contract, outputs['windows-parts'] ?? '');
   if (typeof contract === 'string') return red([contract]);
   if (contract.event !== eventName)
     return red([`the plan is for the event ${contract.event}, the run is ${eventName}`]);
@@ -370,8 +400,9 @@ function summaryLines(verdict: GateVerdict, needsText: string): string[] {
   ];
   for (const problem of verdict.problems) lines.push(`- ${problem}`);
   try {
-    const needs = JSON.parse(needsText) as Record<string, { outputs?: { contract?: string } }>;
-    const contract = readContract(needs.plan?.outputs?.contract ?? '');
+    const needs = JSON.parse(needsText) as Record<string, { outputs?: Record<string, string> }>;
+    const outputs = needs.plan?.outputs;
+    const contract = readPlanOutput(outputs?.contract ?? '', outputs?.['windows-parts'] ?? '');
     if (typeof contract !== 'string')
       for (const reason of contract.reasons) lines.push(`  plan: ${reason}`);
   } catch {
@@ -380,8 +411,48 @@ function summaryLines(verdict: GateVerdict, needsText: string): string[] {
   return lines;
 }
 
+// Keep the full list of results as well as named results. Selecting only known jobs would
+// hide an extra dependency. GitHub's object filter has no defined order.
+export function needsFromEnvironment(env: NodeJS.ProcessEnv): string {
+  const jobs = ['plan', ...OBLIGATIONS];
+  const outputs = [
+    'contract',
+    ...OBLIGATIONS,
+    'test-matrix',
+    'test-gitleaks',
+    'windows-parts',
+    'windows-matrix',
+    'typecheck',
+    'version-only',
+  ];
+  const get = (prefix: string, key: string) => env[prefix + key.toUpperCase().replaceAll('-', '_')];
+  const results = jobs.map((name) => get('CI_RESULT_', name));
+  const values = outputs.map((name) => get('CI_OUT_', name));
+  if (results.includes(undefined) || values.includes(undefined)) return '';
+  try {
+    const all: unknown = JSON.parse(env.CI_RESULTS ?? '');
+    if (
+      !Array.isArray(all) ||
+      !all.every((result) => typeof result === 'string') ||
+      JSON.stringify(all.sort()) !== JSON.stringify([...results].sort())
+    )
+      return '';
+  } catch {
+    return '';
+  }
+  const plan = Object.fromEntries(outputs.map((key, i) => [key, values[i]]));
+  return JSON.stringify(
+    Object.fromEntries(
+      jobs.map((job, i) => [
+        job,
+        { result: results[i], ...(job === 'plan' ? { outputs: plan } : {}) },
+      ]),
+    ),
+  );
+}
+
 function main(): void {
-  const needsText = process.env.NEEDS ?? '';
+  const needsText = needsFromEnvironment(process.env);
   const verdict = judge(
     needsText,
     process.env.GITHUB_EVENT_NAME ?? '',

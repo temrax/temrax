@@ -72,6 +72,7 @@ import {
   readSetupDay,
   type SetupDay,
   endAtLanding,
+  journalLandingClock,
   currentCostNames,
   commonGitFolder,
   hostedOrigin,
@@ -1872,7 +1873,12 @@ function viewOf(
   },
   leftOut = false,
 ): JournalView {
-  const { request, deliveries, predicate, observedAt } = project;
+  const { request, predicate, observedAt } = project;
+  const dateMerge = journalLandingClock(selected.lines, readEntry);
+  const deliveries = project.deliveries.map(({ delivery, merges }) => ({
+    delivery,
+    merges: merges.map(dateMerge),
+  }));
   const measurements = new Map<string, UsageMeasurement>();
   const costs = project.team
     ? { lines: selected.lines, unresolved: false }

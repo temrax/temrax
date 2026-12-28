@@ -41,6 +41,10 @@ export interface DeliveryMerge {
    * its merge, so there it is the time the decision was stored.
    */
   readonly mergedAt: string;
+  /** A fast-forward for which only the local gate decision is known. */
+  readonly estimated?: true;
+  /** The local end an earlier collection may have used before GitHub dated this landing. */
+  readonly decisionAt?: string;
   readonly pullRequest: number;
   /** Absent: no decision shows that everything required was green at this commit. */
   readonly decision?: LandingDecision;

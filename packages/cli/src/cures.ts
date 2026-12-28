@@ -11,6 +11,7 @@ import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
 import type { RedStep } from './red-steps.ts';
+import { shellWord } from './shell-word.ts';
 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
@@ -23,6 +24,15 @@ const OWN_LIST =
   'Your own ignore list and .git/info/exclude do not count, because they are not part of the commit.';
 const isMissingPytestProblem = (problem: string) =>
   /\bNo module named\s+(?:'pytest'|"pytest"|pytest)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])/u.test(problem);
+
+function formatPassedTests(
+  cases: { readonly passed: number; readonly skipped: number } | null,
+): string {
+  if (cases === null || cases.passed <= 0) return 'Tests passed';
+  if (cases.skipped > 0)
+    return `${cases.passed} ${cases.passed === 1 ? 'test' : 'tests'} passed (${cases.skipped} skipped)`;
+  return cases.passed === 1 ? '1 test passed' : `All ${cases.passed} tests passed`;
+}
 
 /** One-sentence summary placed first in a merged delivery answer. */
 export function deliveryMergedMessage({
@@ -37,15 +47,73 @@ export function deliveryMergedMessage({
   readonly branch: string;
 }): string {
   const shortHead = head.slice(0, 7);
-  let tests = 'Tests passed';
-  if (cases !== null && cases.passed > 0) {
-    if (cases.skipped > 0) {
-      tests = `${cases.passed} ${cases.passed === 1 ? 'test' : 'tests'} passed (${cases.skipped} skipped)`;
-    } else {
-      tests = cases.passed === 1 ? '1 test passed' : `All ${cases.passed} tests passed`;
-    }
-  }
-  return `${tests} on commit ${shortHead}. Pull request #${pullRequest} is merged into ${branch}.`;
+  return `${formatPassedTests(cases)} on commit ${shortHead}. Pull request #${pullRequest} is merged into ${branch}.`;
+}
+
+const GITLAB_HOST = /(?:^|[.-])gitlab(?:$|[.-])/u;
+const PULL_REQUEST_HOST = /(?:^|[.-])(?:bitbucket|gitea|forgejo)(?:$|[.-])/u;
+
+function requestTermForHost(
+  host: string,
+): 'merge request' | 'pull request' | 'merge or pull request' {
+  const stripped = (
+    host.startsWith('[') ? host.slice(0, host.indexOf(']') + 1) : host.replace(/:\d+$/u, '')
+  )
+    .toLowerCase()
+    .replace(/\.$/u, '');
+  const isGitLab = GITLAB_HOST.test(stripped);
+  const isPullRequestHost =
+    stripped === 'codeberg.org' ||
+    stripped === 'dev.azure.com' ||
+    stripped.endsWith('.visualstudio.com') ||
+    PULL_REQUEST_HOST.test(stripped);
+  if (isGitLab && !isPullRequestHost) return 'merge request';
+  if (isPullRequestHost && !isGitLab) return 'pull request';
+  return 'merge or pull request';
+}
+
+/** Honest summary placed first in a non-GitHub conditional push delivery answer. */
+export function deliveryGitHostMergedMessage({
+  cases,
+  head,
+  base,
+  target,
+  host,
+}: {
+  readonly cases: { readonly passed: number; readonly skipped: number } | null;
+  readonly head: string;
+  readonly base: string;
+  readonly target: string;
+  readonly host: string;
+}): string {
+  const shortHead = head.slice(0, 7);
+  const shortBase = base.slice(0, 7);
+  const term = requestTermForHost(host);
+  return `${formatPassedTests(cases)} on commit ${shortHead}. Pushed ${shortHead} to ${target} on ${host} from exact base ${shortBase}. Temrax did not check a merge/pull request, approvals, CI checks, or a merge queue. Check that your ${term} is closed.`;
+}
+
+/** Refusal when the host blocks direct pushes to its default branch after local tests passed. */
+export function branchProtectedMessage(target: string, host: string, head: string): string {
+  const term = requestTermForHost(host);
+  return `The server ${host} refused the push to ${target} because the branch is protected or declined by a server rule. Nothing was merged. Local verification passed on commit ${head.slice(0, 7)}; merge your ${term} on ${host} instead.`;
+}
+
+/** Refusal when the current commit is not yet pushed to the user's remote branch. */
+export function pushBranchFirstMessage(branch: string): string {
+  const word = shellWord(branch);
+  return word !== null
+    ? `Push your branch first: git push -u origin ${word}. Then run "${temraxCommand('deliver')}" again.`
+    : `Push your branch first to origin so your Git hooks and server rules run, then run "${temraxCommand('deliver')}" again.`;
+}
+
+/** Two-step refusal when the remote default branch moved (no rebase, no automatic retry). */
+export function targetBranchMovedMessage(target: string, host: string): string {
+  const remoteRef = shellWord(`origin/${target}`);
+  const step1 =
+    remoteRef !== null
+      ? `1. Bring ${target} into your branch: run "git fetch origin", "git merge ${remoteRef}", and push your branch.`
+      : `1. Bring ${target} from origin into your branch by fetching origin, merging it, and pushing your branch.`;
+  return `The default branch ${target} moved on ${host}. ${step1} 2. Run "${temraxCommand('deliver')}" again.`;
 }
 
 function someOf(paths: readonly string[]): string {
