@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -228,37 +229,37 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
   assert.equal(loaded.decisions[0]?.decidedAt, '2026-01-01T01:03:00.000Z');
   assert.equal(loaded.raw?.length, 1);
 
-  // 2b. Non-timeout failure on existing store: incomplete is true, timedOut is NOT set.
-  const nonTimeout = await readDecisions(repo.repository, reader, {
-    git: join(scratch, 'missing-git-binary'),
-  });
+  // 2b. Non-timeout failure on existing store: targeted record-additions child exits 128;
+  // storeRefExists still runs real Git -> incomplete is true, timedOut is NOT set.
+  const realExecFile = childProcess.execFile;
+  const interceptLog = (script: string) =>
+    t.mock.method(childProcess, 'execFile', ((
+      ...call: Parameters<typeof childProcess.execFile>
+    ) => {
+      const [program, args, opts, cb] = call;
+      if (Array.isArray(args) && args.includes('log'))
+        return realExecFile(process.execPath, ['-e', script], opts as never, cb as never);
+      return realExecFile(program, args as never, opts as never, cb as never);
+    }) as typeof childProcess.execFile);
+  const failMock = interceptLog('process.exit(128)');
+  let nonTimeout;
+  try {
+    nonTimeout = await readDecisions(repo.repository, reader);
+  } finally {
+    failMock.mock.restore();
+  }
   assert.equal(nonTimeout.incomplete, true);
   assert.equal(nonTimeout.timedOut, undefined);
 
-  // 2c. Deterministic timeout at the Git boundary: both timedOut and incomplete are true.
-  let waitingGit: string;
-  let waitBudgetMs: number;
-  if (process.platform === 'win32') {
-    waitingGit = join(
-      process.env.SystemRoot ?? 'C:\\Windows',
-      'System32',
-      'WindowsPowerShell',
-      'v1.0',
-      'powershell.exe',
-    );
-    waitBudgetMs = 10;
-  } else {
-    const binDir = mkdtempSync(join(tmpdir(), 'temrax-slow-git-'));
-    t.after(() => rmSync(binDir, { recursive: true, force: true }));
-    waitingGit = join(binDir, 'slow-git');
-    writeFileSync(waitingGit, '#!/bin/sh\nexec sleep 10\n', 'utf8');
-    chmodSync(waitingGit, 0o755);
-    waitBudgetMs = 50;
+  // 2c. Deterministic timeout at the Git boundary (both POSIX and Windows): real sleeping child
+  // (10 s) killed by execFile's real 50 ms SIGKILL timeout -> both timedOut and incomplete are true.
+  const hangMock = interceptLog('setTimeout(() => {}, 10_000)');
+  let timedOut;
+  try {
+    timedOut = await readDecisions(repo.repository, reader, { timeoutMs: 50 });
+  } finally {
+    hangMock.mock.restore();
   }
-  const timedOut = await readDecisions(repo.repository, () => null, {
-    timeoutMs: waitBudgetMs,
-    git: waitingGit,
-  });
   assert.equal(timedOut.timedOut, true);
   assert.equal(timedOut.incomplete, true);
 

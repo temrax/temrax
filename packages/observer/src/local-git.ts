@@ -2,7 +2,7 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object of the repository, the index or a working tree,
 // and nothing talks to a remote.
-import { execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, parse } from 'node:path';
@@ -103,7 +103,7 @@ function runBuffer(
   return new Promise<Buffer>((resolve, reject) => {
     const program = git ?? observerProgram(folder, 'git');
     if (!program) throw new GitReadFailure(form, null);
-    const child = execFile(
+    const child = childProcess.execFile(
       program,
       [
         // No project hooks, file watcher or signature helper during a read.
@@ -904,9 +904,9 @@ export async function storeRefExists(repository: string, ref: string): Promise<b
 }
 
 /** When each record of a local store was added, by its digest. */
-export function recordTimes(repository: string, ref: string, timeoutMs = 10000, git?: string) {
+export function recordTimes(repository: string, ref: string, timeoutMs = 10000) {
   checked(storeRef.test(ref));
-  return additions(repository, ref, git, timeoutMs);
+  return additions(repository, ref, undefined, timeoutMs);
 }
 
 // Digest names cannot contain a line break.

@@ -136,7 +136,7 @@ export async function* storedRecords(repository: string, ref: string) {
 export async function readDecisions(
   repository: string,
   read: DecisionReader,
-  options?: { readonly timeoutMs?: number; readonly git?: string },
+  options?: { readonly timeoutMs?: number },
 ): Promise<StoredDecisions> {
   if (typeof read !== 'function') throw new TypeError('read must be a decision reader');
   const decisions: StoredDecision[] = [];
@@ -144,7 +144,7 @@ export async function readDecisions(
   const raw: { readonly digest: string; readonly text: string | null }[] = [];
   let refused = 0;
   try {
-    const times = await recordTimes(repository, DECISION_STORE, options?.timeoutMs, options?.git);
+    const times = await recordTimes(repository, DECISION_STORE, options?.timeoutMs);
     for await (const entry of storedRecords(repository, DECISION_STORE)) {
       raw.push(entry);
       const { digest, text } = entry;
