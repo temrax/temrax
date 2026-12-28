@@ -25,6 +25,9 @@ Start here if you use Temrax in your own repository:
 - [Required workflow check on GitHub](team.md) — server-side `github.com` workflow verification
   with `temrax init --team`, `temrax team checkout`, `temrax team check`, and `temrax doctor`
   (`team.check`).
+- [Using Temrax on other Git hosts and GitHub Enterprise](other-hosts.md) — single-user setup,
+  verification, observation, UI, and delivery on GitLab, Bitbucket, Gitea, self-hosted Git, and
+  GitHub Enterprise.
 
 ## For maintainers
 

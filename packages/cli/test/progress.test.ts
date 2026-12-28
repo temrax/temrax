@@ -1,23 +1,24 @@
-// Outer non-terminal progress for `deliver` and `verify run` (V1.118): emission, lifecycle, and error handling.
+// Outer non-terminal progress for `deliver` and `verify run` (V1.118): emission, lifecycle, and exit paths.
+// Error-sink, async EPIPE, and subprocess stderr tests live in progress-errors.test.ts.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Writable } from 'node:stream';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run, USAGE } from '../src/cli.ts';
-import { cures, passedOnSecond } from '../src/cures.ts';
-import { guardedStderr, processHost, type Host, type Terminal } from '../src/host.ts';
+import { cures } from '../src/cures.ts';
+import { processHost, type Host, type Terminal } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
-import { setup } from './support/delivery.ts';
 import { cloneAt, planWithoutApproval } from './support/gate-queue-plan.ts';
 import {
+  createDeliverRepo,
+  createVerifyRepo,
   D,
   D_STILL,
   deferred,
   hideAllGh,
+  inProcessAdapterHost,
   PERIOD_MS,
   recordingTerminal,
   trackProgressTimers,
@@ -25,28 +26,30 @@ import {
   V_STILL,
   withoutTerminal,
 } from './support/progress.ts';
-import {
-  command,
-  commandWorld,
-  configuration,
-  FAILED,
-  PASSED,
-  type ToolPlan,
-} from './support/test-command.ts';
 import { typedIn } from './support/typed-in.ts';
-import { APPROVE, verifyWorld } from './support/verify.ts';
-import { gitPath, makeHost, makeWorld } from './support/world.ts';
+import { APPROVE } from './support/verify.ts';
+import { gitPath, makeHost } from './support/world.ts';
+
+const sharedVerify = createVerifyRepo();
+const sharedVerifySecond = createVerifyRepo();
+const sharedVerifyRequired = createVerifyRepo({
+  schemaVersion: 4,
+  evidence: { verify: { effectLevel: 'required' } },
+});
+const sharedDeliver = createDeliverRepo('pass');
+const sharedDeliverRed = createDeliverRepo('red');
+after(() => {
+  sharedVerify.dispose();
+  sharedVerifySecond.dispose();
+  sharedVerifyRequired.dispose();
+  sharedDeliver.dispose();
+  sharedDeliverRed.dispose();
+});
 
 test('P1 & P2: non-terminal verify run emits V immediately and V+ every 55 s on virtual time', async (t) => {
   for (const terminalMode of ['absent', 'null'] as const) {
     await t.test(`terminal ${terminalMode}`, async (st) => {
-      const world = verifyWorld(st);
-      assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.passed);
-      assert.equal(
-        await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
-        EXIT.passed,
-      );
-      const approval = world.line().approval as string;
+      const world = sharedVerify.session(st);
       assert.equal(world.output.stderr, '');
 
       const timers = trackProgressTimers(st);
@@ -57,7 +60,7 @@ test('P1 & P2: non-terminal verify run emits V immediately and V+ every 55 s on 
           ? withoutTerminal(world.host)
           : { ...world.host, terminal: () => null };
       const initialLines = world.lines.length;
-      const pending = run(['verify', 'run', ...world.shared(), '--approval', approval], {
+      const pending = run(['verify', 'run', ...world.shared()], {
         ...baseHost,
         execution(slot) {
           const execute = world.host.execution(slot);
@@ -108,7 +111,7 @@ test('P1 & P2: non-terminal verify run emits V immediately and V+ every 55 s on 
 test('P1, P2 & P3: non-terminal deliver owns one timer across nested verification and gate', async (t) => {
   for (const terminalMode of ['absent', 'null'] as const) {
     await t.test(`terminal ${terminalMode}`, async (st) => {
-      const { world, service, row, hostFor } = await setup(st);
+      const { world, service, row, hostFor } = sharedDeliver.session(st);
       typedIn(st, world.work);
       const timers = trackProgressTimers(st);
       const pullGate = deferred(st);
@@ -202,7 +205,7 @@ test('P1, P2 & P3: non-terminal deliver owns one timer across nested verificatio
 
 test('P4: interactive terminal suppresses progress and processHost follows stdin && stderr TTY only', async (t) => {
   // Interactive deliver and verify run emit zero progress lines, zero terminal writes and zero progress timers.
-  const { world: dWorld, row, hostFor } = await setup(t);
+  const { world: dWorld, row, hostFor } = sharedDeliver.session(t);
   typedIn(t, dWorld.work);
   const timers = trackProgressTimers(t);
   const dTerm = recordingTerminal();
@@ -230,17 +233,11 @@ test('P4: interactive terminal suppresses progress and processHost follows stdin
   assert.deepEqual(dTerm.asked, []);
   assert.equal(timers.created(), 0);
 
-  const vWorld = verifyWorld(t);
-  assert.equal(await run(['verify', 'plan', ...vWorld.shared()], vWorld.host), EXIT.passed);
-  assert.equal(
-    await run(['verify', 'approve', ...vWorld.shared(), ...APPROVE], vWorld.host),
-    EXIT.passed,
-  );
-  const approval = vWorld.line().approval as string;
+  const vWorld = sharedVerify.session(t);
   const vTerm = recordingTerminal();
   const vEntered = deferred(t);
   const vGate = deferred(t);
-  const vPending = run(['verify', 'run', ...vWorld.shared(), '--approval', approval], {
+  const vPending = run(['verify', 'run', ...vWorld.shared()], {
     ...vWorld.host,
     terminal: () => vTerm.terminal,
     execution(slot) {
@@ -309,21 +306,15 @@ test('P5: terminal state is checked fresh per call and concurrent runs keep inde
   assert.equal(await run(['verify', 'run', '--bogus'], host), EXIT.refused);
   assert.equal(world.output.stderr, V.repeat(2));
 
-  // Two independent concurrent non-terminal calls staggered by 20 s.
-  const worldA = verifyWorld(t);
-  const worldB = verifyWorld(t);
-  for (const w of [worldA, worldB]) {
-    assert.equal(await run(['verify', 'plan', ...w.shared()], w.host), EXIT.passed);
-    assert.equal(await run(['verify', 'approve', ...w.shared(), ...APPROVE], w.host), EXIT.passed);
-  }
-  const approvalA = worldA.line().approval as string;
-  const approvalB = worldB.line().approval as string;
+  // Two independent concurrent non-terminal calls staggered by 20 s (distinct checkouts avoid slot contention).
+  const worldA = sharedVerify.session(t);
+  const worldB = sharedVerifySecond.session(t);
   const enteredA = deferred(t);
   const gateA = deferred(t);
   const enteredB = deferred(t);
   const gateB = deferred(t);
 
-  const runA = run(['verify', 'run', ...worldA.shared(), '--approval', approvalA], {
+  const runA = run(['verify', 'run', ...worldA.shared()], {
     ...worldA.host,
     execution(slot) {
       const execute = worldA.host.execution(slot);
@@ -338,7 +329,7 @@ test('P5: terminal state is checked fresh per call and concurrent runs keep inde
   assert.equal(worldA.output.stderr, V);
 
   t.mock.timers.tick(20_000);
-  const runB = run(['verify', 'run', ...worldB.shared(), '--approval', approvalB], {
+  const runB = run(['verify', 'run', ...worldB.shared()], {
     ...worldB.host,
     execution(slot) {
       const execute = worldB.host.execution(slot);
@@ -374,7 +365,7 @@ test('P5: terminal state is checked fresh per call and concurrent runs keep inde
 
 test('P6: help, nested help, version, other commands and all non-run verify operations stay quiet', async (t) => {
   const timers = trackProgressTimers(t);
-  const world = verifyWorld(t);
+  const world = sharedVerify.session(t);
   const manifest = fileURLToPath(import.meta.resolve('../package.json'));
   const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
 
@@ -531,7 +522,7 @@ test('P6: help, nested help, version, other commands and all non-run verify oper
           '--git',
           gitPath(),
         ],
-        qWorld.host,
+        inProcessAdapterHost(qWorld.host),
       ),
       EXIT.passed,
       JSON.stringify(qWorld.line()),
@@ -569,7 +560,7 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
 
   // 1. deliver blocked (red verification, after a tick).
   {
-    const { world, service, row, hostFor } = await setup(t, 'red');
+    const { world, service, row, hostFor } = sharedDeliverRed.session(t);
     accountHome(t, world.host.home);
     typedIn(t, world.work);
     let collections = 0;
@@ -606,7 +597,7 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
 
   // 2. deliver refused (invalid_option, plus missing_gh before service interaction).
   {
-    const w = makeWorld(t);
+    const w = makeHost(t);
     const beforeLines = w.lines.length;
     assert.equal(await run(['deliver', '--bad-flag'], w.host), EXIT.refused);
     assert.equal(w.lines.length, beforeLines + 1);
@@ -617,7 +608,7 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
     assert.equal(w.output.stderr, D);
   }
   {
-    const { world, service, row, hostFor } = await setup(t);
+    const { world, service, row, hostFor } = sharedDeliver.session(t);
     hideAllGh(t, world.work);
     const beforeLines = world.world.lines.length;
     assert.equal(await run(['deliver'], hostFor([row])), EXIT.refused);
@@ -632,7 +623,7 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
 
   // 3. deliver unexpected Error thrown after a tick, and permitted counterpart with option removed.
   {
-    const { world, row, hostFor } = await setup(t);
+    const { world, row, hostFor } = sharedDeliver.session(t);
     typedIn(t, world.work);
     const baseHost = hostFor([row]);
     const beforeLines = world.world.lines.length;
@@ -664,10 +655,7 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
 
   // 4. verify run blocked, invalid_option refusal, unexpected Error, and passing counterpart.
   {
-    const world = verifyWorld(t, {
-      schemaVersion: 4,
-      evidence: { verify: { effectLevel: 'required' } },
-    });
+    const world = sharedVerifyRequired.session(t);
     const beforeBlocked = world.lines.length;
     assert.equal(
       await run(['verify', 'run', ...world.shared(), '--approval', 'e'.repeat(64)], world.host),
@@ -706,336 +694,4 @@ test('P7: deliver and verify run clear timers with one stdout JSON line on every
     t.mock.timers.tick(110_000);
     assert.equal(world.output.stderr, afterFail);
   }
-});
-
-test('P8a: a throwing stderr progress sink stops verify run reporting without breaking output', async (t) => {
-  const timers = trackProgressTimers(t);
-
-  // 1 & 2. verify run: initial progress write throws, then first repeat write throws.
-  for (const failOnWrite of [1, 2] as const) {
-    const world = verifyWorld(t);
-    assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.passed);
-    assert.equal(
-      await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
-      EXIT.passed,
-    );
-    const approval = world.line().approval as string;
-    let attempts = 0;
-    const entered = deferred(t);
-    const gate = deferred(t);
-    const beforeLines = world.lines.length;
-    const pending = run(['verify', 'run', ...world.shared(), '--approval', approval], {
-      ...world.host,
-      output(channel, bytes) {
-        attempts++;
-        if (attempts === failOnWrite) throw new Error('EPIPE');
-        world.host.output(channel, bytes);
-      },
-      execution(slot) {
-        const execute = world.host.execution(slot);
-        return async (request) => {
-          entered.resolve();
-          await gate.promise;
-          return execute(request);
-        };
-      },
-    });
-    await entered.promise;
-    if (failOnWrite === 1) {
-      assert.equal(attempts, 1);
-      assert.equal(timers.active(), 0);
-      assert.equal(world.output.stderr, '');
-    } else {
-      assert.equal(attempts, 1);
-      assert.equal(timers.active(), 1);
-      assert.equal(world.output.stderr, V);
-      t.mock.timers.tick(PERIOD_MS);
-      assert.equal(attempts, 2);
-      assert.equal(timers.active(), 0);
-    }
-    t.mock.timers.tick(110_000);
-    assert.equal(attempts, failOnWrite);
-    gate.resolve();
-    assert.equal(await pending, EXIT.passed);
-    assert.equal(world.lines.length, beforeLines + 1);
-    assert.equal(world.line().outcome, 'passed');
-  }
-});
-
-test('P8b: a throwing stderr progress sink stops deliver reporting and keeps retry notices', async (t) => {
-  const timers = trackProgressTimers(t);
-
-  // 3 & 4. deliver: initial progress write throws, then first repeat write throws.
-  for (const failOnWrite of [1, 2] as const) {
-    const { world, row, hostFor } = await setup(t);
-    typedIn(t, world.work);
-    const baseHost = hostFor([row]);
-    let writes = 0;
-    const entered = deferred(t);
-    const gate = deferred(t);
-    const beforeLines = world.world.lines.length;
-    const pending = run(['deliver'], {
-      ...baseHost,
-      output(channel, bytes) {
-        writes++;
-        if (writes === failOnWrite) throw new Error('EPIPE');
-        baseHost.output(channel, bytes);
-      },
-      execution(slot) {
-        const execute = baseHost.execution(slot);
-        return async (request) => {
-          entered.resolve();
-          await gate.promise;
-          return execute(request);
-        };
-      },
-    });
-    await entered.promise;
-    if (failOnWrite === 1) {
-      assert.equal(writes, 1);
-      assert.equal(timers.active(), 0);
-      assert.equal(world.world.output.stderr, '');
-    } else {
-      assert.equal(writes, 1);
-      assert.equal(timers.active(), 1);
-      assert.equal(world.world.output.stderr, D);
-      t.mock.timers.tick(PERIOD_MS);
-      assert.equal(writes, 2);
-      assert.equal(timers.active(), 0);
-    }
-    t.mock.timers.tick(110_000);
-    assert.equal(writes, failOnWrite);
-    gate.resolve();
-    assert.equal(await pending, EXIT.passed);
-    assert.equal(world.world.lines.length, beforeLines + 1);
-    assert.equal(world.last().outcome, 'merged');
-  }
-
-  // 5. Ordinary retry notice remains independently deliverable after a failed initial progress write.
-  {
-    const until = join(makeHost(t).root, 'once');
-    const green: ToolPlan = { write: { 'target/a.xml': PASSED } };
-    const plan = {
-      'plan.json': JSON.stringify({
-        ...green,
-        first: { write: { 'target/a.xml': FAILED }, exit: 1, until },
-      }),
-    };
-    const world = commandWorld(t, plan, configuration([command()]));
-    let failedInitial = false;
-    const baseOutput = world.host.output;
-    const { exit, line } = await world.verify(
-      {},
-      {
-        output(channel, bytes) {
-          if (!failedInitial) {
-            failedInitial = true;
-            throw new Error('EPIPE');
-          }
-          baseOutput(channel, bytes);
-        },
-      },
-    );
-    assert.equal(exit, EXIT.passed, JSON.stringify(line));
-    assert.equal(world.output.stderr, `${passedOnSecond(line.retried)}\n`);
-  }
-});
-
-test('P8c: asynchronous stderr EPIPE on guardedStderr stops progress timer and preserves JSON output', async (t) => {
-  const timers = trackProgressTimers(t);
-
-  const makeAsyncEpipeSink = (failOnWrite: 1 | 2) => {
-    let writes = 0;
-    const received: string[] = [];
-    const stream = new Writable({
-      write(chunk, _encoding, callback) {
-        writes += 1;
-        if (writes === failOnWrite) {
-          const error = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
-          queueMicrotask(() => callback(error));
-          return;
-        }
-        received.push(Buffer.from(chunk).toString('utf8'));
-        callback();
-      },
-    });
-    const sink = guardedStderr(stream);
-    // Repeated guardedStderr calls reuse a single stream error/close guard without leaking listeners.
-    guardedStderr(stream);
-    assert.equal(stream.listenerCount('error'), 1);
-    assert.equal(stream.listenerCount('close'), 1);
-    return {
-      sink,
-      received: () => received.join(''),
-      writes: () => writes,
-    };
-  };
-
-  // 1 & 2. verify run with async EPIPE on write 1 and write 2.
-  for (const failOnWrite of [1, 2] as const) {
-    const world = verifyWorld(t);
-    assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.passed);
-    assert.equal(
-      await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
-      EXIT.passed,
-    );
-    const approval = world.line().approval as string;
-    const { sink, received, writes } = makeAsyncEpipeSink(failOnWrite);
-    const entered = deferred(t);
-    const gate = deferred(t);
-    const beforeLines = world.lines.length;
-    const pending = run(['verify', 'run', ...world.shared(), '--approval', approval], {
-      ...world.host,
-      output: (_channel, bytes) => {
-        sink.write(bytes);
-      },
-      onStderrError: (listener) => sink.onBroken(listener),
-      execution(slot) {
-        const execute = world.host.execution(slot);
-        return async (request) => {
-          entered.resolve();
-          await gate.promise;
-          return execute(request);
-        };
-      },
-    });
-    await entered.promise;
-    await Promise.resolve();
-    if (failOnWrite === 1) {
-      assert.equal(writes(), 1);
-      assert.equal(timers.active(), 0);
-      assert.equal(received(), '');
-    } else {
-      assert.equal(writes(), 1);
-      assert.equal(timers.active(), 1);
-      assert.equal(received(), V);
-      t.mock.timers.tick(PERIOD_MS);
-      await Promise.resolve();
-      assert.equal(writes(), 2);
-      assert.equal(timers.active(), 0);
-    }
-    t.mock.timers.tick(110_000);
-    assert.equal(writes(), failOnWrite);
-    gate.resolve();
-    assert.equal(await pending, EXIT.passed);
-    assert.equal(world.lines.length, beforeLines + 1);
-    assert.equal(world.line().outcome, 'passed');
-  }
-
-  // 3 & 4. deliver with async EPIPE on write 1 and write 2.
-  for (const failOnWrite of [1, 2] as const) {
-    const { world, row, hostFor } = await setup(t);
-    typedIn(t, world.work);
-    const baseHost = hostFor([row]);
-    const { sink, received, writes } = makeAsyncEpipeSink(failOnWrite);
-    const entered = deferred(t);
-    const gate = deferred(t);
-    const beforeLines = world.world.lines.length;
-    const pending = run(['deliver'], {
-      ...baseHost,
-      output: (_channel, bytes) => {
-        sink.write(bytes);
-      },
-      onStderrError: (listener) => sink.onBroken(listener),
-      execution(slot) {
-        const execute = baseHost.execution(slot);
-        return async (request) => {
-          entered.resolve();
-          await gate.promise;
-          return execute(request);
-        };
-      },
-    });
-    await entered.promise;
-    await Promise.resolve();
-    if (failOnWrite === 1) {
-      assert.equal(writes(), 1);
-      assert.equal(timers.active(), 0);
-      assert.equal(received(), '');
-    } else {
-      assert.equal(writes(), 1);
-      assert.equal(timers.active(), 1);
-      assert.equal(received(), D);
-      t.mock.timers.tick(PERIOD_MS);
-      await Promise.resolve();
-      assert.equal(writes(), 2);
-      assert.equal(timers.active(), 0);
-    }
-    t.mock.timers.tick(110_000);
-    assert.equal(writes(), failOnWrite);
-    gate.resolve();
-    assert.equal(await pending, EXIT.passed);
-    assert.equal(world.world.lines.length, beforeLines + 1);
-    assert.equal(world.last().outcome, 'merged');
-  }
-});
-
-test('P8d: real CLI subprocess survives a closed stderr pipe and still reports on open stderr', async (t) => {
-  const mainPath = fileURLToPath(import.meta.resolve('../src/main.ts'));
-  const sandbox = makeHost(t).root;
-  const runSubprocess = (args: readonly string[], cwd: string, closeStderr: boolean) =>
-    new Promise<{
-      readonly code: number | null;
-      readonly stdout: string;
-      readonly stderr: string;
-    }>((resolve, reject) => {
-      const child = spawn(process.execPath, [mainPath, ...args], {
-        cwd,
-        env: { ...process.env, HOME: sandbox, USERPROFILE: sandbox },
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
-        stdout += chunk;
-      });
-      if (closeStderr) {
-        child.stderr.destroy();
-      } else {
-        child.stderr.setEncoding('utf8');
-        child.stderr.on('data', (chunk: string) => {
-          stderr += chunk;
-        });
-      }
-      child.on('error', reject);
-      child.on('close', (code) => resolve({ code, stdout, stderr }));
-    });
-
-  // Closed stderr (async EPIPE): both verify run and deliver finish cleanly with one JSON line.
-  const verifyClosed = await runSubprocess(
-    ['verify', 'run', '--repository', sandbox, '--base', '0'.repeat(40)],
-    sandbox,
-    true,
-  );
-  assert.equal(verifyClosed.code, EXIT.refused, verifyClosed.stdout);
-  const verifyLines = verifyClosed.stdout.trim().split(/\r?\n/u);
-  assert.equal(verifyLines.length, 1);
-  const verifyJson = JSON.parse(verifyLines[0]!);
-  assert.equal(verifyJson.command, 'verify');
-  assert.equal(verifyJson.exit, EXIT.refused);
-
-  const deliverClosed = await runSubprocess(['deliver'], sandbox, true);
-  assert.equal(deliverClosed.code, EXIT.refused, deliverClosed.stdout);
-  const deliverLines = deliverClosed.stdout.trim().split(/\r?\n/u);
-  assert.equal(deliverLines.length, 1);
-  const deliverJson = JSON.parse(deliverLines[0]!);
-  assert.equal(deliverJson.command, 'deliver');
-  assert.equal(deliverJson.exit, EXIT.refused);
-
-  // Valid twin (open stderr): both commands emit their start progress line on stderr and JSON on stdout.
-  const verifyOpen = await runSubprocess(
-    ['verify', 'run', '--repository', sandbox, '--base', '0'.repeat(40)],
-    sandbox,
-    false,
-  );
-  assert.equal(verifyOpen.code, EXIT.refused, verifyOpen.stdout);
-  assert.equal(verifyOpen.stderr, V);
-  assert.equal(JSON.parse(verifyOpen.stdout.trim()).command, 'verify');
-
-  const deliverOpen = await runSubprocess(['deliver'], sandbox, false);
-  assert.equal(deliverOpen.code, EXIT.refused, deliverOpen.stdout);
-  assert.equal(deliverOpen.stderr, D);
-  assert.equal(JSON.parse(deliverOpen.stdout.trim()).command, 'deliver');
 });
