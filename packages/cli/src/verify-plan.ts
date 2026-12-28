@@ -3,7 +3,7 @@
 // gives for the planned groups and the case inventory with the listings run through the
 // supervisor. Every rule is `@temrax/verify`'s; this module only wires the trusted parts.
 import { lstatSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { ConfigRefusal, mergeGovernanceSettings } from '@temrax/core/config';
 import {
   identifyStep,
@@ -23,7 +23,9 @@ import {
 } from '@temrax/stack-node';
 import {
   baseConfiguration,
+  blobBytes,
   canonicalJson,
+  fileBlob,
   commandTool,
   readCommandChange,
   type CommandSelection,
@@ -51,6 +53,7 @@ import { cures } from './cures.ts';
 import { isGitFailure } from './git-version.ts';
 import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
+import { isPytestConfig, pytestMarkerFilter } from './presets/python.ts';
 import { isInstalledStack, languageRunners, supervisedStackTransport } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { listingArguments } from './verify-reports.ts';
@@ -216,6 +219,7 @@ type StackStepEntry = Extract<
 >['output']['steps'][number];
 
 export interface PlannedChange {
+  readonly pytestMarker?: string;
   readonly commands: CommandSelection;
   readonly reportRoot?: string;
   readonly candidate: GitRepository;
@@ -272,6 +276,7 @@ export function installedAdapter(
   tree: string,
   input: {
     readonly profile: Pick<Profile, 'environment'>;
+    readonly pytestMarker?: string;
     readonly commands?: CommandSelection;
     readonly places: OwnedPlaces;
     readonly reportRoot?: string;
@@ -284,6 +289,7 @@ export function installedAdapter(
       execution: host.execution(join(input.places.jobs, 'adapter')),
       node: host.node,
       adapter,
+      pytestMarker: input.pytestMarker !== undefined,
       checks: [...(configuration.settings.stack.checks ?? [])],
       commands: input.commands?.run ?? commandsOf(configuration.settings.stack),
       cwd: candidate.repository,
@@ -452,6 +458,35 @@ function planningAdapter(
   };
 }
 
+/** A candidate cannot enable deselection by adding or replacing its pytest settings. */
+async function knownPytestMarker(
+  repository: GitRepository,
+  base: string,
+  changed: readonly string[],
+): Promise<string | undefined> {
+  // Some filesystems ignore Unicode format characters or trailing dots and spaces.
+  // Only opt into deselection for ordinary root filenames and changed basenames.
+  const ordinary = (path: string) =>
+    /^[\x20-\x7e]+$/u.test(posix.basename(path)) && !/[. ]$/u.test(path);
+  const configPath = (path: string) => isPytestConfig(path.toLowerCase());
+  if (
+    changed.some(
+      (path) =>
+        !ordinary(path) || configPath(path) || /^conftest\.py$/iu.test(posix.basename(path)),
+    )
+  )
+    return undefined;
+  const paths = await treePaths(repository, base);
+  if (paths.some((path) => !path.includes('/') && !ordinary(path))) return undefined;
+  const configs = paths.filter(configPath);
+  const [file] = configs;
+  if (!file || configs.length !== 1 || !isPytestConfig(file)) return undefined;
+  const blob = await fileBlob(repository, base, file);
+  if (!blob) return undefined;
+  const text = (await blobBytes(repository, blob)).toString('utf8');
+  return pytestMarkerFilter(file, text, paths);
+}
+
 /**
  * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
  * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
@@ -503,7 +538,16 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     usesRepositoryHead(configuration.config, recordDigest(input.contract)) &&
     changed.includes('packages/cli/package.json') &&
     (await versionChange(candidate, base, head));
-  const installed = installedAdapter(host, reader, configuration, tree, { ...input, commands });
+  const pytestMarker =
+    settings.stack.adapter === 'python'
+      ? await knownPytestMarker(candidate, base, changed)
+      : undefined;
+  const marker = pytestMarker === undefined ? {} : { pytestMarker };
+  const installed = installedAdapter(host, reader, configuration, tree, {
+    ...input,
+    commands,
+    ...marker,
+  });
   const adapter = release ? releaseAdapter(installed) : installed;
   const planning = release
     ? adapter
@@ -543,6 +587,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
     : planned.basePlan;
   const facts = await stepFacts(planning, basePlan, planned.selection);
   return {
+    ...marker,
     commands,
     candidate,
     head,

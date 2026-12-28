@@ -677,6 +677,12 @@ function runView(
   };
 }
 
+function inventoryHint(planned: PlannedChange): string {
+  return planned.pytestMarker
+    ? `Setup found the pytest marker filter ${planned.pytestMarker}. Check the selected cases with python -m pytest --collect-only. ${cures.notListed}`
+    : cures.notListed;
+}
+
 /** What a run without a green result adds to its answer: where the cause stands and what to do. */
 async function causeView(
   verification: Verification,
@@ -729,7 +735,12 @@ async function causeView(
             : null,
         );
   return {
-    ...(cure === null ? {} : { hint: cure }),
+    ...(cure === null
+      ? {}
+      : {
+          hint:
+            reason === 'inventory_missing' && planned.pytestMarker ? inventoryHint(planned) : cure,
+        }),
     ...red,
     ...answer,
   };
@@ -1481,7 +1492,7 @@ async function operateIn(
             outcome: 'blocked',
             stage: 'inventory',
             reason: 'inventory_missing',
-            hint: cures.notListed,
+            hint: inventoryHint(planned),
             plan: view,
             steps: count.steps,
             ...(pythonEnvironment ? { pythonEnvironment } : {}),

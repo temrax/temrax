@@ -95,18 +95,24 @@ export function composeStack(
   root: string,
   checks?: readonly CheckKind[],
   reportRoot?: string,
+  pytestMarker?: boolean,
 ): PythonStack;
 export function composeStack(
   name: LanguageStack,
   root: string,
   checks: readonly CheckKind[] = [],
   reportRoot?: string,
+  pytestMarker = false,
 ): NodeStack | PythonStack {
   switch (name) {
     case 'node':
       return nodeStack({ root, reportRoot, runners: nodeRunners(root), checks });
     case 'python':
-      return pythonStack({ root, reportRoot, runners: [pytestRunner({ root })] });
+      return pythonStack({
+        root,
+        reportRoot,
+        runners: [pytestRunner({ root, marker: pytestMarker })],
+      });
   }
 }
 
@@ -118,12 +124,13 @@ export function serveStack(
   checks: readonly CheckKind[] = [],
   reportRoot?: string,
   commands: readonly AdapterCommand[] = [],
+  pytestMarker = false,
 ): string {
   switch (name) {
     case 'node':
       return serveStackRequest(text, composeStack(name, root, checks, reportRoot));
     case 'python':
-      return servePythonRequest(text, composeStack(name, root, checks, reportRoot));
+      return servePythonRequest(text, composeStack(name, root, checks, reportRoot, pytestMarker));
     case 'command':
       // The same exchange as for Python; only the answers differ.
       return servePythonRequest(text, commandStack(commands, reportRoot));
@@ -131,6 +138,7 @@ export function serveStack(
 }
 
 const checksPrefix = '--checks=';
+const markerArgument = '--pytest-marker';
 
 /**
  * The argument that names required check kinds: the kinds sorted, each once, joined by commas;
@@ -169,12 +177,13 @@ function readCommands(argument: string | undefined): readonly AdapterCommand[] |
 /**
  * The adapter and the required check kinds an adapter program was started with, or `null` for any
  * argument vector outside the fixed form: `<adapter>`, `node` and one `--checks=` argument exactly
- * as `checksArgument` writes it, or `command` and its one `--commands=` argument.
+ * as `checksArgument` writes it, Python with the fixed marker switch, or `command` with `--commands=`.
  */
 export function readAdapterArguments(args: readonly string[]): {
   readonly adapter: InstalledStack;
   readonly checks: readonly CheckKind[];
   readonly commands?: readonly AdapterCommand[];
+  readonly pytestMarker?: boolean;
 } | null {
   const [name, extra, ...rest] = args;
   if (!isInstalledStack(name) || rest.length > 0) return null;
@@ -183,6 +192,8 @@ export function readAdapterArguments(args: readonly string[]): {
     return commands === null ? null : { adapter: name, checks: [], commands };
   }
   if (extra === undefined) return { adapter: name, checks: [] };
+  if (name === 'python' && extra === markerArgument)
+    return { adapter: name, checks: [], pytestMarker: true };
   if (name !== 'node' || !extra.startsWith(checksPrefix)) return null;
   const checks = extra.slice(checksPrefix.length).split(',');
   if (
@@ -212,6 +223,8 @@ export interface StackTransportOptions {
    * configuration, claim 11); none by default. Never a value from the candidate or a request.
    */
   readonly checks?: readonly CheckKind[];
+  /** Only for a marker filter known to setup and unchanged from the base. */
+  readonly pytestMarker?: boolean;
   /** The test commands of the base's configuration; only for the adapter `command`. */
   readonly commands?: readonly AdapterCommand[];
   /** Absolute path of the bound tree's checkout, the adapter's working folder. */
@@ -230,7 +243,9 @@ export function supervisedStackTransport(options: StackTransportOptions): StackT
   const required =
     options.adapter === 'command'
       ? commandsArgument(options.commands ?? [])
-      : checksArgument(options.checks ?? []);
+      : options.adapter === 'python' && options.pytestMarker && !options.checks?.length
+        ? markerArgument
+        : checksArgument(options.checks ?? []);
   const args = [stackAdapterProgram(), options.adapter, ...(required === null ? [] : [required])];
   return {
     async exchange(request: string): Promise<string> {
