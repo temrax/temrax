@@ -1,5 +1,5 @@
-// One ready change with a current approval. Only the branch rules and merge settings vary.
-// Keep the real GitHub reader, merge step and command output. No process runs for a table row.
+// Use the real GitHub reader and merge step with a current approval.
+// Fixed rules-table facts need no processes. Commit-shape cases use the real repository.
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -16,7 +16,7 @@ import {
 } from '../../../vcs-github/test/support/world.ts';
 import { handOver, mergeSummary } from '../../src/gate.ts';
 import { runMergeStep } from '../../src/gate-merge.ts';
-import { NAME, PULL } from './gate-world.ts';
+import { git, NAME, PULL } from './gate-world.ts';
 import { deliver, type World } from './deliver-protected.ts';
 
 const base = 'a'.repeat(40);
@@ -24,7 +24,13 @@ const head = 'b'.repeat(40);
 const tree = 'c'.repeat(40);
 const local = { repository: resolve('one-commit'), git: resolve('fixture-git') };
 
-function currentApproval() {
+interface Commits {
+  base: string;
+  head: string;
+  tree: string;
+}
+
+function currentApproval({ base, head, tree }: Commits) {
   const judgement: Judgement = {
     open: true,
     required: { assignments: [], acceptances: [] },
@@ -96,6 +102,34 @@ async function withMemoryGit<T>(t: TestContext, run: () => Promise<T>) {
   }
 }
 
+function approvedStep(vcs: ReturnType<typeof adapter>, commits: Commits) {
+  const { base, head } = commits;
+  return runMergeStep({
+    pull: { version: 1, id: PULL, base, head, state: 'ready' },
+    vcs: { report: vcs.report.bind(vcs), merge: vcs.fastForward! },
+    tips: async () => [],
+    judge: async () => currentApproval(commits),
+  });
+}
+
+// Use the fixture's actual Git history and its own service so that updates remain observable.
+export async function landWithGit(at: World) {
+  const { base, head } = at.row;
+  const tree = git(at.world.work, ['rev-parse', head + '^{tree}']);
+  const vcs = adapter(at.service.runner, at.target.repo, undefined, {
+    repository: NAME,
+    target: at.remote.main,
+  });
+  const step = await approvedStep(vcs, { base, head, tree });
+  assert.deepEqual(at.service.enqueues(), []);
+  assert.ok(step.outcome === 'merged' || step.outcome === 'verified');
+  return {
+    exit: step.exit,
+    outcome: step.outcome,
+    ...(step.outcome === 'verified' ? handOver(NAME, step.merge, null, process.platform) : {}),
+  };
+}
+
 export async function ruleInMemory(t: TestContext, at: World) {
   const target = at.remote.main;
   const answer = landingAnswer(base, head, false, target, NAME);
@@ -117,14 +151,7 @@ export async function ruleInMemory(t: TestContext, at: World) {
     landing: () => ok(JSON.stringify(answer)),
   });
   const vcs = adapter(github.runner, local, undefined, { repository: NAME, target });
-  const step = await withMemoryGit(t, () =>
-    runMergeStep({
-      pull: { version: 1, id: PULL, base, head, state: 'ready' },
-      vcs: { report: vcs.report.bind(vcs), merge: vcs.fastForward! },
-      tips: async () => [],
-      judge: async () => currentApproval(),
-    }),
-  );
+  const step = await withMemoryGit(t, () => approvedStep(vcs, { base, head, tree }));
   assert.deepEqual(github.advances(), []);
   assert.deepEqual(github.enqueues(), []);
   assert.ok(step.outcome === 'verified' || step.outcome === 'merge_refused');
