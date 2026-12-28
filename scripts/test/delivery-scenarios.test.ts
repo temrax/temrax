@@ -253,6 +253,28 @@ for (const at of ['crash_before', 'crash_after'] as const)
     assert.ok(!on.world.log.some((line) => line.startsWith('enqueue')));
   });
 
+test('a record of the same attempt on the same base, but for another head, is not ours', () => {
+  const pull = pilotPull(713);
+  const on = stage([pull], [handoffOf(pull, 'worker-3')]);
+  on.world.fault = { effect: 'publish_records', at: 'crash_before' };
+  assert.throws(() => settle(on), SimulatedCrash);
+  const foreign = { attempt: '713-1', pullRequest: 713, head: padded('beef0001') };
+  const tip = on.world.effects.tipFor({ ...foreign, base: PILOT_BASE });
+  on.world.records.set('713-1', tip);
+  deliver(on);
+  assert.deepEqual(decisionsOf(on), [RECORDS_CHANGED, GIVEN_BACK]);
+});
+
+test('an observer that starts again is heard, whatever the one before it had numbered', () => {
+  const pull = pilotPull(713);
+  const { journal, world, storage, target } = stage([pull], [handoffOf(pull, 'worker-3')]);
+  observe(journal, world.observer, world.now);
+  const isSubmit = ({ kind }: { kind: string }) => kind === 'submit';
+  assert.ok(observe(journal, world.observer, world.now).some(isSubmit));
+  const later = simulate(target, PILOT_BASE, [{ ...pull, review: 'red' }]);
+  assert.ok(!observe(openJournal(storage), later.observer, later.now).some(isSubmit));
+});
+
 test('records published on one base enter nothing on the next one', () => {
   const on = publishedThen(({ world, target }) => {
     const base = padded('c0ffee01');

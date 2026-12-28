@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { auditEvidence, auditRuns } from '../delivery-controller/github.ts';
+import { auditEvidence, auditRuns, observeGitHub } from '../delivery-controller/github.ts';
 import { run } from '../delivery-controller/main.ts';
-import { handoffOf, padded, pilotPull } from '../delivery-controller/pilot.ts';
+import { handoffOf, padded, PILOT_TARGET, pilotPull } from '../delivery-controller/pilot.ts';
+import { stage } from '../delivery-controller/scenarios.ts';
 import {
   AUDIT,
   auditRun,
@@ -129,6 +130,35 @@ test('a known end does not stand in for a run that is running again', (t) => {
     assert.match(watchOnce(t, {}, ...worlds).at(-1)!, /audit_pending 97ce7fea/u);
 });
 
+test('a run that ended otherwise than it is known to have stays ambiguous without its job', (t) => {
+  const tip = padded('c0ffee01');
+  const failed = { conclusion: 'failure' };
+  // Its job answer is about another attempt, so nobody can read it.
+  const audit = [auditRun(TIP, failed), { ...AUDIT, attempt: 9 }] as const;
+  const later = [auditRun(tip, { id: 301 }), AUDIT] as const;
+  const landed = [
+    { tip, audits: [later, audit] },
+    { tip, audits: [later] },
+  ] as const;
+  assert.match(watchOnce(t, {}, ...landed).at(-1)!, /audit #714 at 97ce7fea: audit_ambiguous/u);
+  assert.match(watchOnce(t, {}, { audits: [audit] }, {})[1]!, /hold: audit_ambiguous 97ce7fea/u);
+  const gate = { gateRun: failed, gateJobs: gateJobs({ ...GATE, attempt: 9 }) };
+  assert.match(watchOnce(t, {}, gate, {})[1]!, /queue_gate_ambiguous \(repository owner\)/u);
+});
+
+test('two handoffs of one head are read once, and every reading has an ID of its own', () => {
+  const pull = pilotPull(713);
+  const handoffs = ['713-1', '713-2'].map((attempt) => handoffOf(pull, 'worker-3', { attempt }));
+  const pulls = new Map([[713, { head: HEAD, landed: null }]]);
+  const reader = recordedReader({ tip: TIP, pulls, gateJobs: gateJobs(GATE) });
+  const asked: string[] = [];
+  const get = (path: string) => (asked.push(path), reader.get(path));
+  const known = stage([], handoffs).journal.state.targets[0];
+  const { id } = observeGitHub({ ...reader, get }, PILOT_TARGET, known, 2);
+  assert.deepEqual(asked, [...new Set(asked)]);
+  assert.notEqual(observeGitHub(reader, PILOT_TARGET, known, 2).id, id);
+});
+
 test('an entry of the live queue that no intent explains stops the target', (t) => {
   assert.match(
     watchOnce(t, { groups: [[900, padded('beef0001')]] })[1]!,
@@ -150,6 +180,10 @@ const AUDITS: readonly [name: string, result: string, run: object | null, ...job
   ['the job is of another commit', 'unreadable', {}, { ...AUDIT, commit: padded('c0ffee01') }],
   ['the job is of another run', 'unreadable', {}, { ...AUDIT, run: 299 }],
   ['the run names no attempt', 'unreadable', { run_attempt: null }, AUDIT],
+  ['the run does not say what started it', 'unreadable', { event: null }, AUDIT],
+  ['the run names no workflow', 'unreadable', { path: null }, AUDIT],
+  ['the run names no branch', 'unreadable', { head_branch: null }, AUDIT],
+  ['the run names no commit', 'unreadable', { head_sha: 'x' }, AUDIT],
   ['its job was skipped', 'skipped', {}, { ...AUDIT, conclusion: 'skipped' }],
   ['its job still runs', 'pending', {}, { ...AUDIT, status: 'in_progress', conclusion: null }],
   ['the run has no such job', 'missing', {}, { ...AUDIT, name: 'other' }],

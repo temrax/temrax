@@ -170,6 +170,13 @@ export const ROWS: readonly (readonly [reasons: string, ...steps: Step[]])[] = [
   ['ci_superseded machine', checks({ ci: red }), good],
   ['ci_superseded machine', checks({ ci: evidence('ci', HEAD, 'unreadable', 3) }), good],
   ['ci_ambiguous repository_owner', {}, checks({ ci: evidence('ci', HEAD, 'red') })],
+  // One reading may say several things about one head: the place in it decides nothing.
+  ['ci_red package_owner', { evidence: [red, ...Object.values(CHECKS)] }],
+  ['ci_red package_owner', { evidence: [...Object.values(CHECKS), red] }],
+  [
+    'ci_ambiguous repository_owner',
+    { evidence: [...Object.values(CHECKS), evidence('ci', HEAD, 'red')] },
+  ],
   // Evidence without a run behind it can take an answer away, never turn a red run green.
   ['ci_superseded machine', checks({ ci: red }), ciWithoutRun('green')],
   ['ci_unreadable machine', {}, ciWithoutRun('unreadable')],

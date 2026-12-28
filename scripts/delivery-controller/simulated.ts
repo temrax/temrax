@@ -1,5 +1,7 @@
 // A world in memory with a queue, an audit and a writer that can fail at every point. It carries out
 // whatever it is told and judges nothing, so that a wrong decision shows in its log.
+import { randomUUID } from 'node:crypto';
+
 import type { Observer } from './controller.ts';
 import type { Storage } from './journal.ts';
 import { AnswerLost, type EffectIntent, type Effects } from './effects.ts';
@@ -86,7 +88,6 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
   const log: string[] = [];
   let tip = base;
   let queue: number[] = [];
-  let reads = 0;
 
   function setAudit(commit: string, result: Result): void {
     audits.set(commit, { attempt: (audits.get(commit)?.attempt ?? 0) + 1, result });
@@ -116,7 +117,8 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
     unreadable: false,
     setAudit,
     effects: {
-      tipFor: ({ attempt, base }) => `record of ${attempt} on ${base}`,
+      tipFor: ({ attempt, pullRequest, head, base }) =>
+        JSON.stringify([attempt, pullRequest, head, base]),
       publishRecords: (intent, tip) =>
         carryOut('publish_records', intent, () => records.set(intent.attempt, tip)),
       enqueue: (intent) =>
@@ -163,7 +165,6 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
         const about = { pullRequest, subject, run: null, attempt: 1 };
         answers.push({ ...about, fact: 'preliminary', result: pull.preliminary ?? 'green' });
       }
-      reads += 1;
       const groupOf = (n: number) =>
         pulls.find(({ pullRequest }) => pullRequest === n)?.group ?? `entry-${n}`;
       const evidence = [...answers];
@@ -177,7 +178,7 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
         evidence.push({ fact: 'audit', pullRequest: null, subject, run: 1, ...audit });
       return {
         type: 'reading',
-        id: `reading-${reads}`,
+        id: `reading-${randomUUID()}`,
         target,
         basedOn,
         tip,

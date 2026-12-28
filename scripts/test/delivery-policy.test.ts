@@ -54,6 +54,15 @@ test('an answer that could not be read is forgotten once the same run is read ag
   assert.ok(isSubmitted(on));
 });
 
+test('another reading under a known ID leaves no permission in force, the same one does', () => {
+  const on = play();
+  const first = begin(on);
+  for (const reading of [first, first]) on.journal.record(reading);
+  assert.ok(isSubmitted(on));
+  on.journal.record({ ...begin(on, checks({ review: null })), id: first.id });
+  assert.ok(!isSubmitted(on));
+});
+
 const LOOKED: OwnBody = { type: 'reconciled', by: 'owner', note: 'looked' };
 const WHO = { session: 'architect-1', role: 'architect', by: 'owner' };
 /** Everything that can happen between two readings, as far as it leaves the package submittable. */
@@ -159,6 +168,12 @@ const LATER: readonly [name: string, expected: string, ...steps: Step[]][] = [
     'foreign_landing, delivery',
     ...[open, again, merged, isNotOurs, {}],
   ],
+  [
+    'a person has accepted a record that is named like the landing',
+    'foreign_landing, delivery',
+    ...[{ records: [{ attempt: 'landing-10', tip: 'x' }] }, LOOKED, {}],
+    ...[open, again, merged, isNotOurs, {}],
+  ],
   ['nobody knows whether it was ours', 'enqueue_unknown, delivery', open, isUnknown, merged],
   [
     'a person has looked, and it was ours',
@@ -189,6 +204,15 @@ for (const [name, expected, ...steps] of LATER)
     );
     assert.equal(found.filter((kind) => kind !== 'wait').join(', '), expected);
   });
+
+test('a landing moves to the attempt whose entry the read-back confirms', () => {
+  const delivered = (on: ReturnType<typeof play>) =>
+    decisionsOf(on).flatMap((decision) => (decision.kind === 'delivery' ? decision.attempt : []));
+  const on = play({}, open, isUnknown, again, merged);
+  assert.deepEqual(delivered(on), ['10-2']);
+  go(on, LOOKED, isOurs, {});
+  assert.deepEqual(delivered(on), ['10-1']);
+});
 
 test('an old reading that arrives again after a landing does not bring its tip back', () => {
   const on = play({}, ...entered, queued);

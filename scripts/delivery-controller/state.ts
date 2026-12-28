@@ -1,4 +1,6 @@
 // The state of every target, folded from its events. Pure: no clock, no random number, no I/O.
+import { createHash } from 'node:crypto';
+
 import {
   ControllerRefusal,
   EFFECT_TRIES,
@@ -48,9 +50,12 @@ export interface AttemptState {
 /** The newest run and attempt ever seen. `end`: how it ended, whatever is read after it. */
 export type KnownEvidence = Evidence & { readonly end: Result | null };
 
+/** With its kind, so that an accepted record never covers a landing of the same name. */
+type Stranger = `${'record' | 'entry' | 'landing' | 'pull request'} ${string}`;
+
 export interface TargetState {
   readonly target: Target;
-  /** The ID of every event that counted. */
+  /** The ID of every event that counted; behind that of a reading the digest of its content. */
   readonly seen: string[];
   /** Whether the world was read after the last thing that happened. */
   fresh: boolean;
@@ -62,9 +67,9 @@ export interface TargetState {
   pulls: readonly Pull[];
   evidence: readonly KnownEvidence[];
   stop: { readonly reason: string; readonly detail: string } | null;
-  /** Entries, landings and records of a foreign writer, and those a person has reconciled. */
-  readonly strangers: string[];
-  readonly accepted: string[];
+  /** What a foreign writer did, and what of it a person has reconciled. */
+  readonly strangers: Stranger[];
+  readonly accepted: Stranger[];
   readonly steering: Steering;
 }
 
@@ -85,15 +90,22 @@ export function reduce(
 /** An event that changes nothing does not count: it is not seen, and a journal does not store it. */
 function apply(state: State, event: ControllerEvent): void {
   const target = targetIn(state, event.target);
-  if (target.seen.includes(event.id)) return;
+  const key = event.type === 'reading' ? `${event.id} ${digestOf(event)}` : event.id;
+  if (target.seen.includes(key)) return;
+  const isReused = target.seen.some((known) => known.split(' ')[0] === event.id);
   const before = JSON.stringify(target);
   if (event.type !== 'reading') act(target, event);
-  else if (event.basedOn === target.seen.length) takeOver(target, event);
-  // Nothing of an outdated reading counts, but it may have seen what this state does not know.
+  else if (!isReused && event.basedOn === target.seen.length) takeOver(target, event);
+  // Nothing of an outdated reading, or of one under the ID of another, counts, but it may have
+  // seen what this state does not know.
   else target.fresh = false;
   if (JSON.stringify(target) === before) return;
   if (event.type !== 'reading') target.fresh = false;
-  target.seen.push(event.id);
+  target.seen.push(key);
+}
+
+function digestOf(reading: Reading): string {
+  return createHash('sha256').update(JSON.stringify(reading)).digest('hex');
 }
 
 function act(target: TargetState, event: OwnBody): void {
@@ -159,7 +171,7 @@ function takeOver(target: TargetState, reading: Reading): void {
         status !== 'returned' &&
         ['open', 'present'].includes(effects.enqueue.outcome),
     );
-    if (!entered) meetStranger(target, entry, 'foreign_queue_entry', `#${pullRequest}`);
+    if (!entered) meetStranger(target, `entry ${entry}`, 'foreign_queue_entry', `#${pullRequest}`);
     else if (!entered.groups.includes(entry)) entered.groups.push(entry);
   }
   for (const pull of pulls) judgePull(target, pull);
@@ -213,14 +225,14 @@ function answerEffect(
     // What was seen while the entry was open was somebody else's.
     const { pullRequest } = attempt.handoff;
     for (const entry of attempt.groups.splice(0))
-      meetStranger(target, entry, 'foreign_queue_entry', `#${pullRequest}`);
+      meetStranger(target, `entry ${entry}`, 'foreign_queue_entry', `#${pullRequest}`);
     const pull = target.pulls.find((other) => other.pullRequest === pullRequest);
     if (pull) judgePull(target, pull);
   }
   if (effect.tries >= EFFECT_TRIES) target.stop ??= { reason: `${name}_not_taken`, detail: id };
 }
 
-function meetStranger(target: TargetState, id: string, reason: string, detail: string): void {
+function meetStranger(target: TargetState, id: Stranger, reason: string, detail: string): void {
   if (target.accepted.includes(id)) return;
   if (!target.strangers.includes(id)) target.strangers.push(id);
   target.stop ??= { reason, detail };
@@ -245,7 +257,8 @@ function compareRecord(
 function observeRecords(target: TargetState, records: Reading['records']): void {
   for (const { attempt: id } of records) {
     const known = target.attempts.find(({ handoff }) => handoff.attempt === id);
-    if (!known?.effects.publish_records.tries) meetStranger(target, id, 'foreign_record', id);
+    if (!known?.effects.publish_records.tries)
+      meetStranger(target, `record ${id}`, 'foreign_record', id);
   }
   for (const attempt of target.attempts) {
     const { publish_records: published, enqueue } = attempt.effects;
@@ -272,10 +285,10 @@ function judgePull(target: TargetState, pull: Pull): void {
     else land(ofPull, pull, ours);
     // One that we never tried to enter may land by itself.
     if (wrong || (!ours && ofPull.some(({ effects }) => effects.enqueue.tries > 0)))
-      meetStranger(target, `landing-${pullRequest}`, 'foreign_landing', `#${pullRequest}`);
+      meetStranger(target, `landing ${pullRequest}`, 'foreign_landing', `#${pullRequest}`);
   } else if (pull.queued) {
     if (ours?.handoff.head !== pull.head)
-      meetStranger(target, `pull-${pullRequest}`, 'foreign_queue_entry', `#${pullRequest}`);
+      meetStranger(target, `pull request ${pullRequest}`, 'foreign_queue_entry', `#${pullRequest}`);
   } else if (ours?.status === 'active')
     // State and queue entry were read at one moment after the entry was confirmed.
     Object.assign(ours, { status: 'returned', returnedFor: pull.dropReason ?? 'queue_dropped' });
@@ -288,30 +301,41 @@ function wrongLanding({ handoff, groups }: AttemptState, { head, landed }: Pull)
   return isOurs ? null : 'landed_with_another_commit';
 }
 
-/** One landing belongs to one attempt, so that a later handoff cannot count it again. */
+/**
+ * One landing belongs to one attempt, so that a later handoff cannot count it again. It moves when
+ * the entry of another attempt is confirmed after it was given to this one.
+ */
 function land(ofPull: readonly AttemptState[], pull: Pull, ours: AttemptState | undefined): void {
-  const landing =
-    ours ??
-    ofPull.find(({ status }) => status === 'landed') ??
-    ofPull.findLast(({ status }) => status === 'active');
-  if (landing?.handoff.head === pull.head)
-    Object.assign(landing, { status: 'landed', landed: landing.landed ?? pull.landed });
+  const holder = ofPull.find((attempt) => attempt.status === 'landed' && attempt !== ours);
+  const landing = ours ?? holder ?? ofPull.findLast(({ status }) => status === 'active');
+  if (landing?.handoff.head !== pull.head) return;
+  const landed = landing.landed ?? holder?.landed ?? pull.landed;
+  if (holder) Object.assign(holder, { status: 'active', landed: null });
+  Object.assign(landing, { status: 'landed', landed });
 }
 
 const FINAL: readonly Result[] = ['green', 'red', 'skipped', 'ambiguous'];
 
-/** What is said now, against what was known. Of what is no longer said only its run is kept. */
+/**
+ * What is said now, against what was known: one answer for each fact, pull request and subject. Of
+ * what is no longer said only its run is kept.
+ */
 function weigh(known: readonly KnownEvidence[], said: readonly Evidence[]): KnownEvidence[] {
-  const isSame = (one: Evidence) => (other: Evidence) =>
-    one.fact === other.fact &&
-    one.pullRequest === other.pullRequest &&
-    one.subject === other.subject;
-  return [
-    ...said.map((evidence) => against(known.find(isSame(evidence)), evidence)),
-    ...known
-      .filter((old) => old.run !== null && !said.some(isSame(old)))
-      .map((old) => ({ ...old, result: 'missing' as const })),
-  ];
+  const about = (one: Evidence) => JSON.stringify([one.fact, one.pullRequest, one.subject]);
+  const before = new Map(known.map((old) => [about(old), old]));
+  const now = new Map<string, KnownEvidence>();
+  // The older run first and the one without a run last, so that the place in a reading decides
+  // nothing; of one attempt the green answer first, because any other one takes it away.
+  const rank = ({ run, attempt, result }: Evidence) =>
+    [run ?? Number.MAX_SAFE_INTEGER, attempt, result === 'green' ? 0 : 1] as const;
+  const inOrder = said.toSorted((a, b) => {
+    const [left, right] = [rank(a), rank(b)];
+    return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
+  });
+  for (const one of inOrder)
+    now.set(about(one), against(now.get(about(one)) ?? before.get(about(one)), one));
+  const unsaid = known.filter((old) => old.run !== null && !now.has(about(old)));
+  return [...now.values(), ...unsaid.map((old) => ({ ...old, result: 'missing' as const }))];
 }
 
 /** An older attempt never outweighs a newer one, and one attempt has one end. */

@@ -48,7 +48,7 @@ target.
 
 ## When no session is there
 
-The controller never waits for one. No command changes anything for good: each has an end time
+The controller never waits for one. Only `withdraw` is for good: every other command has an end time
 within the granted hours, and after it the normal order applies again. After a `reassign` the package
 is free. `anyone` stands for its owner until somebody hands it over and becomes the owner. A new owner
 who has handed over by then stays the owner, and a valid attempt stays valid.

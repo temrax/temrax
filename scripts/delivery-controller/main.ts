@@ -104,11 +104,16 @@ function replay(args: readonly string[], say: Say): number {
   return missed ? 1 : 0;
 }
 
-function handoff(args: readonly string[], say: Say): number {
+function handoff(args: readonly string[], say: Say, now: string): number {
   const { state, file } = optionsOf(args, ['state', 'file']);
   const folder = stateFolder(state);
   const received = readHandoff(readFileSync(resolve(file), 'utf8'));
-  say(withJournal(folder, received.target, say, (journal) => handOver(journal, received)));
+  const store = (journal: Journal) => {
+    // A reassignment that is over must not refuse anybody only because nobody has written since.
+    endDueCommands(journal, now);
+    return handOver(journal, received);
+  };
+  say(withJournal(folder, received.target, say, store));
   return 0;
 }
 

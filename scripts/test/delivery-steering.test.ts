@@ -358,13 +358,14 @@ test('the command line stores, refuses, asks and shows', (t) => {
   const pulls = new Map([[713, { head: pull.head, landed: null }]]);
   const limits = JSON.stringify(LIMITS);
   const reader = recordedReader({ tip: PILOT_BASE, pulls, gateJobs: '{}', limits });
+  let now = NOW;
   const call = (...args: string[]): string => {
     const lines: string[] = [];
     const code = run(
       args,
       (line) => lines.push(line),
       () => reader,
-      NOW,
+      now,
     );
     return `${code} ${lines.join('\n')}`;
   };
@@ -410,6 +411,14 @@ test('the command line stores, refuses, asks and shows', (t) => {
   assert.match(call('status', ...state), /revision 3\n.*\ncommand one: hold by architect-1 until/u);
   call('revoke', ...who);
   assert.match(call('status', ...state), /revision 5\n {2}hold/u);
+
+  call('authorise', ...who, '--role', 'architect');
+  const given9 = commandOf({ ...REASSIGN, pullRequest: 713, from: 'worker-3' }, 'three', 6);
+  assert.match(send('command', { ...given9, target: PILOT_TARGET }), /accepted/u);
+  const offer = handoffOf(pull, 'worker-7', { attempt: '713-7' });
+  assert.match(send('handoff', offer), /^2 refused \(owner_changed\)/u);
+  now = END;
+  assert.match(send('handoff', offer), /^0 handoff 713-7/u, 'nothing else recorded the end');
 });
 
 test('limits that leave no place in preparation are no limits', () => {
