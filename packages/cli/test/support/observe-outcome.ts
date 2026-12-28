@@ -26,7 +26,6 @@ import { placesOf } from '../../src/places.ts';
 import { markCaller } from '../../src/session-mark.ts';
 import { git, SESSION_CANARY } from './observed.ts';
 import { dataOf } from './page.ts';
-import { store } from './timing-pull.ts';
 import { makeHost, MODEL, type World } from './world.ts';
 
 export const PULL = 3;
@@ -66,8 +65,16 @@ const gitEpoch = (at: string) => `${Math.floor(Date.parse(at) / 1000)} +0000`;
 const utf8Bytes = (text: string) => Buffer.byteLength(text, 'utf8');
 
 function fastImport(repository: string, script: string): void {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  );
   execFileSync(testGit, ['fast-import', '--quiet', '--force'], {
     cwd: repository,
+    env: {
+      ...env,
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_CONFIG_NOSYSTEM: '1',
+    },
     input: script,
     encoding: 'utf8',
     windowsHide: true,
@@ -239,7 +246,7 @@ function projectTemplate(gate: Gate, resetMain: boolean): ProjectTemplate {
   const head = commit(worktree, '2030-01-02T03:00:10Z', 'total.txt', 'Fix the total');
   const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
   const subject = { repository: 'toy-org/toy-repo', pullRequest: PULL, base, head, tree };
-  store(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
+  storeFast(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
   if (resetMain) {
     git(repository, null, 'worktree', 'remove', '-f', worktree);

@@ -881,8 +881,20 @@ function delivering(t: TestContext) {
 }
 
 test('a refused delivery is a row with its reason and its cost until the change lands', async (t) => {
-  const { at, main, session, says, change, mark, squash, decided, tested, rows, lastReport } =
-    delivering(t);
+  const {
+    at,
+    main,
+    session,
+    says,
+    change,
+    mark,
+    squash,
+    decided,
+    tested,
+    rows,
+    report,
+    lastReport,
+  } = delivering(t);
   // The same session landed another change first.
   const first = change('first', at('10:00'), main());
   await mark(first, '10:01', session(1));
@@ -914,6 +926,9 @@ test('a refused delivery is a row with its reason and its cost until the change 
   decided(13, second, '10:11');
   assert.deepEqual(await rows(), landed);
   squash(second, at('10:12'), 13);
+  assert.deepEqual(costsOf(await report()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
+  });
   assert.deepEqual(
     (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
     [
@@ -921,9 +936,6 @@ test('a refused delivery is a row with its reason and its cost until the change 
       [13, 'verified'],
     ],
   );
-  assert.deepEqual(costsOf(lastReport()), {
-    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
-  });
 });
 
 for (const [how, reason] of [
