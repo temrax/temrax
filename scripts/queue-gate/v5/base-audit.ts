@@ -1,0 +1,129 @@
+// The push audit of the commit a merge group is built on. This control observes: G writes what it
+// finds into its summary, and no decision reads it (`docs/design/queue-gate.md`, "The audit of the
+// base"). It asks GitHub two questions about that one commit, so its cost does not grow with the
+// history.
+
+import { isRecord, parseExactJson } from './json.ts';
+
+const AUDIT_PATH = '.github/workflows/main-audit.yml';
+const AUDIT_JOB = 'main-audit';
+/** The steps that make the audit, named as in the workflow. Both change together. */
+const AUDIT_STEPS: readonly string[] = [
+  'Scan the whole history for secrets',
+  'Scan the whole history with the general search list',
+  'Prove the merge queue is the only path into main',
+];
+const PAGE = 100;
+
+export type BaseAuditReason =
+  | 'base_audit_missing'
+  | 'base_audit_pending'
+  | 'base_audit_failed'
+  | 'base_audit_job'
+  | 'base_audit_steps'
+  | 'base_audit_unreadable';
+
+export interface BaseAudit {
+  /** Null when the audit of the base is green. */
+  readonly reason: BaseAuditReason | null;
+  /** The newest attempt of the one audit run, when there is one. */
+  readonly run: { readonly id: number; readonly attempt: number } | null;
+}
+
+type RepositoryApi = (path: string) => Promise<{ readonly status: number; readonly text: string }>;
+type Fields = Record<string, unknown>;
+
+/** A complete list as GitHub answers it. Anything else throws and leaves the audit unread. */
+async function listOf(api: RepositoryApi, question: string, key: string): Promise<Fields[]> {
+  const answer = await api(`${question}per_page=${PAGE}`);
+  const body = answer.status === 200 ? parseExactJson(answer.text) : undefined;
+  const list = isRecord(body) ? body[key] : undefined;
+  if (!isRecord(body) || !Array.isArray(list) || !list.every(isRecord))
+    throw new Error(`GitHub answers no list of ${key}`);
+  if (body.total_count !== list.length) throw new Error(`the list of ${key} is not complete`);
+  return list;
+}
+
+function isAuditOf(run: Fields, base: string, repositoryId: string): boolean {
+  const isOwn = (repository: unknown) =>
+    isRecord(repository) && String(repository.id) === repositoryId;
+  return (
+    run.path === AUDIT_PATH &&
+    run.event === 'push' &&
+    run.head_branch === 'main' &&
+    run.head_sha === base &&
+    isOwn(run.repository) &&
+    isOwn(run.head_repository)
+  );
+}
+
+function numberOf(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1)
+    throw new Error('the audit run has no number');
+  return value;
+}
+
+const succeeded = (entry: Fields) => entry.status === 'completed' && entry.conclusion === 'success';
+
+function jobReason(
+  jobs: readonly Fields[],
+  base: string,
+  run: NonNullable<BaseAudit['run']>,
+): BaseAuditReason | null {
+  const [job, ...others] = jobs.filter((entry) => entry.name === AUDIT_JOB);
+  if (
+    job === undefined ||
+    others.length > 0 ||
+    job.head_sha !== base ||
+    job.run_id !== run.id ||
+    job.run_attempt !== run.attempt
+  )
+    return 'base_audit_job';
+  if (job.status !== 'completed') return 'base_audit_pending';
+  if (!succeeded(job)) return 'base_audit_job';
+  const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : [];
+  const allDone = AUDIT_STEPS.every((name) => {
+    const named = steps.filter((step) => step.name === name);
+    return named.length === 1 && named.every(succeeded);
+  });
+  return allDone ? null : 'base_audit_steps';
+}
+
+async function readAudit(
+  base: string,
+  repositoryId: string,
+  api: RepositoryApi,
+): Promise<BaseAudit> {
+  const runs = await listOf(api, `/actions/runs?head_sha=${base}&event=push&`, 'workflow_runs');
+  const [audit, ...others] = runs.filter((entry) => isAuditOf(entry, base, repositoryId));
+  if (audit === undefined) return { reason: 'base_audit_missing', run: null };
+  if (others.length > 0) throw new Error('more than one run audits the base');
+  if (typeof audit.status !== 'string') throw new Error('the audit run has no state');
+  // GitHub lists a run with its newest attempt.
+  const run = { id: numberOf(audit.id), attempt: numberOf(audit.run_attempt) };
+  if (audit.status !== 'completed') return { reason: 'base_audit_pending', run };
+  if (!succeeded(audit)) return { reason: 'base_audit_failed', run };
+  const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
+  return { reason: jobReason(jobs, base, run), run };
+}
+
+/**
+ * The verdict on the push audit of `base`, asked once and without waiting. A failed question is a
+ * verdict of its own: an observing control must not end the run that it watches.
+ */
+export async function baseAudit(
+  base: string,
+  repositoryId: string,
+  api: RepositoryApi,
+): Promise<BaseAudit> {
+  try {
+    return await readAudit(base, repositoryId, api);
+  } catch {
+    return { reason: 'base_audit_unreadable', run: null };
+  }
+}
+
+export function baseAuditLine({ reason, run }: BaseAudit): string {
+  const judged = run === null ? '' : `; run ${run.id} attempt ${run.attempt}`;
+  return `- base audit (observing, blocks nothing): ${reason ?? 'green'}${judged}`;
+}

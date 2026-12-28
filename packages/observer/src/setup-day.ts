@@ -59,16 +59,12 @@ export async function readSetupDay(
     ]);
     const tips = [line.at(-1)!.commit, ...known];
     let begun = setUpAt;
-    // Parts keep the command line below the system's limit.
-    for (let start = 0; start < tips.length; start += 400) {
-      const part = tips.slice(start, start + 400);
-      const commits = await commitsOffMain(repository, part, line[index - 1]!.commit);
-      for (const commit of commits.split('\n')) {
-        if (commit === '') continue;
-        const written = Number(commit.split('\0')[3]) * 1000;
-        // Not a number is no proof of a later time.
-        if (!(written >= begun)) begun = Number.isFinite(written) ? written : -Infinity;
-      }
+    const commits = await commitsOffMain(repository, tips, line[index - 1]!.commit);
+    for (const commit of commits.split('\n')) {
+      if (commit === '') continue;
+      const written = Number(commit.split('\0')[3]) * 1000;
+      // Not a number is no proof of a later time.
+      if (!(written >= begun)) begun = Number.isFinite(written) ? written : -Infinity;
     }
     if (begun - DAY_MS < 0) return null;
     return {
