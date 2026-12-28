@@ -464,12 +464,16 @@ async function knownPytestMarker(
   base: string,
   changed: readonly string[],
 ): Promise<string | undefined> {
-  if (changed.some((path) => isPytestConfig(path) || /(?:^|\/)conftest\.py$/u.test(path)))
+  // A checkout can treat names that differ in case or trailing dots and spaces as one file.
+  // Count those aliases, but only trust the exact spelling that setup recognizes.
+  const folded = (path: string) => path.replace(/[. ]+$/u, '').toLowerCase();
+  const configPath = (path: string) => isPytestConfig(folded(path));
+  if (changed.some((path) => configPath(path) || /(?:^|\/)conftest\.py$/u.test(folded(path))))
     return undefined;
   const paths = await treePaths(repository, base);
-  const configs = paths.filter(isPytestConfig);
+  const configs = paths.filter(configPath);
   const [file] = configs;
-  if (!file || configs.length !== 1) return undefined;
+  if (!file || configs.length !== 1 || !isPytestConfig(file)) return undefined;
   const blob = await fileBlob(repository, base, file);
   if (!blob) return undefined;
   const text = (await blobBytes(repository, blob)).toString('utf8');
