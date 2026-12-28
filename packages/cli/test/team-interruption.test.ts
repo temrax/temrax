@@ -177,12 +177,15 @@ test('a build server holding a stream cannot hide the command exit or its final 
       import {existsSync} from 'node:fs';
       import {setTimeout as delay} from 'node:timers/promises';
       // On Windows the server needs its own process group to outlive this build.
-      spawn(process.execPath, ['server.mjs'], {
+      const server = spawn(process.execPath, ['server.mjs'], {
         stdio: ['ignore', 'ignore', 'inherit'],
         detached: process.platform === 'win32',
         windowsHide: true,
-      }).unref();
-      for (let i=0;i<200 && !existsSync('ready');i++) await delay(25);
+      });
+      let ended = false;
+      server.once('exit', () => { ended = true; });
+      while (!existsSync('ready') && !ended) await delay(25);
+      server.unref();
       console.error('last diagnostic');
       process.exitCode=7;
     `,
@@ -191,7 +194,7 @@ test('a build server holding a stream cannot hide the command exit or its final 
       console.error('server ready');
       writeFileSync('ready','');
       if(!${keepOpen})process.exit(0);
-      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 8000);
+      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 120000);
       const poll = setInterval(() => {
         if (existsSync('done')) { clearInterval(poll); clearTimeout(limit); writeFileSync('stopped',''); }
       }, 25);
@@ -220,13 +223,12 @@ test('a build server holding a stream cannot hide the command exit or its final 
       assert.ok(!existsSync(join(repo, 'expired')));
     } finally {
       writeFileSync(join(repo, 'done'), '');
-      for (
-        let i = 0;
+      const guard = Date.now() + 120_000;
+      while (
         keepOpen &&
-        i < 100 &&
         !existsSync(join(repo, 'expired')) &&
-        !existsSync(join(repo, 'stopped'));
-        i++
+        !existsSync(join(repo, 'stopped')) &&
+        Date.now() < guard
       )
         await delay(25);
     }

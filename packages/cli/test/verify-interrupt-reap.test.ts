@@ -8,7 +8,7 @@ import { APPROVE, SHARED, config, stateWorld } from './support/verify-state-dir.
 test('verify reaps only an ended holder before taking its own slot', async (t) => {
   const world = stateWorld(t, {
     ...config({ stateDir: 'example-verify' }),
-    execution: { slots: { ...SHARED, acquisitionDeadlineMs: 3000 } },
+    execution: { slots: { ...SHARED } },
   });
   const folder = join(world.state, 'execution', 'example-verify');
   mkdirSync(folder, { recursive: true });

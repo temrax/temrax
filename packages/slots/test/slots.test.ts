@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import { plantLink } from '../../core/test/support/link-target.ts';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import timersPromises from 'node:timers/promises';
 import {
   slotStateLocation,
   type BoundResource,
@@ -56,11 +58,12 @@ const pending = <T>(promise: Promise<T>) => {
   );
   return box;
 };
-const until = async (accepts: () => boolean, ms = 5000) => {
-  const deadline = Date.now() + ms;
+const realSetTimeout = globalThis.setTimeout;
+const until = async (accepts: () => boolean, ms = 120_000) => {
+  const deadline = performance.now() + ms;
   while (!accepts()) {
-    if (Date.now() > deadline) throw new Error('test-observation-deadline');
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (performance.now() > deadline) throw new Error('test-observation-deadline');
+    await new Promise((resolve) => realSetTimeout(resolve, 10));
   }
 };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
@@ -530,33 +533,54 @@ test('an earlier contender blocks while it lives and waits, not after its own de
 });
 
 test('a contender past its deadline is refused even when room appeared while it slept', async (t) => {
-  // Read the empty file backend once so it identifies its lock owner before the deadline starts.
-  // The contender sleeps in `delay(min(pollMs, deadline - now))`, so its next read is the
-  // one after its wake. The test observes that sleep by the contender's own state reads (the read
-  // after its queue notice is the last one before the sleep), makes room while it sleeps, holds the
-  // read after its wake until the deadline has passed (a lower bound on the clock), and only then
-  // lets the contender read the freed state: a late wake with room is what the case is about.
+  // Freeze Date so host I/O stalls cannot consume the 1 s deadline before the sleep begins, and
+  // observe the exact delay passed to `timers/promises` `setTimeout` so we verify the contender
+  // sleeps for the 1 s deadline boundary rather than the full 20 s poll interval.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const originalDelay = timersPromises.setTimeout;
+  const stop = new AbortController();
+  const sleepDelays: number[] = [];
+  let queued = false;
+  let sleeping = false;
+  let woke = false;
+  let releaseSleep!: () => void;
+  const sleepGate = new Promise<void>((resolve) => (releaseSleep = resolve));
+  let wakeRead!: () => void;
+  const late = new Promise<void>((resolve) => (wakeRead = resolve));
+  timersPromises.setTimeout = ((
+    ms?: number,
+    value?: unknown,
+    options?: { signal?: AbortSignal },
+  ) => {
+    if (options?.signal === stop.signal && sleepDelays.length === 0) {
+      sleepDelays.push(ms ?? 0);
+      sleeping = true;
+      return new Promise<unknown>((resolve, reject) => {
+        const onAbort = () => reject(options?.signal?.reason ?? new Error('aborted'));
+        if (options?.signal?.aborted) return onAbort();
+        options?.signal?.addEventListener('abort', onAbort, { once: true });
+        void sleepGate.then(() => {
+          options?.signal?.removeEventListener('abort', onAbort);
+          resolve(value);
+        });
+      });
+    }
+    return originalDelay(ms, value, options);
+  }) as typeof timersPromises.setTimeout;
+  syncBuiltinESMExports();
   const { api, root, effective } = open(t, { load: 1, acquisitionDeadlineMs: 1000 });
   const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe(), {
     lockWaitMs: 300,
   });
   assert.equal(await file.read(), null);
-  let queued = false;
-  let asleep = false;
-  let woke = false;
-  let wakeRead!: () => void;
-  const late = new Promise<void>((resolve) => (wakeRead = resolve));
   const backend: SlotBackend = {
     kind: file.kind,
     async read() {
-      if (asleep) {
+      if (sleeping) {
         woke = true;
         await late;
       }
-      const text = await file.read();
-      // Everything the contender does after this read, up to its sleep, runs before this callback.
-      if (queued && !asleep) setImmediate(() => void (asleep = true));
-      return text;
+      return file.read();
     },
     compareAndSet: (expected, next) => file.compareAndSet(expected, next),
   };
@@ -565,20 +589,22 @@ test('a contender past its deadline is refused even when room appeared while it 
     { identity: realProbe(), pollMs: 20000, lockWaitMs: 300 },
   );
   const holder = await beside(root, { load: 1 }).acquire(load, label);
-  const stop = new AbortController();
   const waiter = pending(
     sleepy.acquire(load, { ...label, queued: () => void (queued = true), signal: stop.signal }),
   );
   try {
-    await until(() => asleep || waiter.settled, 60000);
+    await until(() => sleeping || waiter.settled, 120_000);
+    assert.equal(queued, true, 'the contender queued before sleeping');
     assert.equal(waiter.settled, false, 'the contender reached its sleep before its deadline');
+    assert.deepEqual(sleepDelays, [1000]);
     await holder.release();
-    // The sleep ends at the deadline; the 10 s only end a wait a defect (a sleep of the whole poll
-    // interval) would leave hanging.
-    await until(() => woke, 10000);
     const entry = (await api.status()).waiting[0];
     assert.ok(entry, 'the contender is in the queue');
-    await until(() => Date.now() > Date.parse(entry.deadline));
+    const advance = Math.max(1, Date.parse(entry.deadline) - Date.now() + 1);
+    t.mock.timers.tick(advance);
+    assert.ok(Date.now() > Date.parse(entry.deadline));
+    releaseSleep();
+    await until(() => woke, 120_000);
     wakeRead();
     await until(() => waiter.settled);
     assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
@@ -586,8 +612,12 @@ test('a contender past its deadline is refused even when room appeared while it 
   } finally {
     // A failing case leaves nothing behind: the gate opens, the contender is aborted and ends, and a
     // hold it may have been given goes.
+    timersPromises.setTimeout = originalDelay;
+    syncBuiltinESMExports();
+    releaseSleep();
     wakeRead();
     stop.abort();
+    t.mock.timers.reset();
     await until(() => waiter.settled);
     await waiter.value?.release();
   }

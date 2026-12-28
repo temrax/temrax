@@ -116,7 +116,7 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
     assert.equal(dirty.reason, 'dirty_tree', `count=${count}`);
     assert.match(dirty.hint, mustMatch, `count=${count}`);
     assert.doesNotMatch(dirty.hint, mustNotMatch, `count=${count}`);
-    assert.match(dirty.hint, /git status.*temrax verify run/u, `count=${count}`);
+    assert.match(dirty.hint, /git status.*run the same command again/u, `count=${count}`);
   };
   await checkDirtyCount(1, /"a file\.txt"/u, /and \d+ more|"b\.txt"/u);
   await checkDirtyCount(3, /"a file\.txt", "b\.txt", "c\.txt"/u, /and \d+ more|"d\.txt"/u);
@@ -161,7 +161,7 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   rmSync(hookWitness, { force: true });
 
   // Staged additions (A ) and staged renames (R ) with zero untracked files MUST use dirtyTreeHint
-  // (3-path cap, "and 1 more", git status, temrax verify run), NEVER untrackedCure (.gitignore).
+  // (3-path cap, "and 1 more", git status, run the same command again), NEVER untrackedCure (.gitignore).
   for (const name of tracked) {
     writeFileSync(join(w.repository, name), 'initial\n');
   }
@@ -177,7 +177,7 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   assert.equal(stagedAdd.reason, 'dirty_tree');
   assert.match(stagedAdd.hint, /"s1\.txt", "s2\.txt", "s3\.txt" and 1 more/u);
   assert.doesNotMatch(stagedAdd.hint, /"s4\.txt"|neither committed nor ignored|\.gitignore/u);
-  assert.match(stagedAdd.hint, /git status.*temrax verify run/u);
+  assert.match(stagedAdd.hint, /git status.*run the same command again/u);
   execFileSync(gitPath(), ['-C', w.repository, 'reset', '-q', '--', ...stagedNew]);
   for (const name of stagedNew) rmSync(join(w.repository, name));
 
@@ -192,7 +192,7 @@ test('V1.119 items 3 and 4: verify run explains non-SHA --base and names up to t
   assert.equal(stagedRename.reason, 'dirty_tree');
   assert.match(stagedRename.hint, /"e-renamed\.txt"/u);
   assert.doesNotMatch(stagedRename.hint, /neither committed nor ignored|\.gitignore/u);
-  assert.match(stagedRename.hint, /git status.*temrax verify run/u);
+  assert.match(stagedRename.hint, /git status.*run the same command again/u);
   execFileSync(gitPath(), ['-C', w.repository, 'mv', 'e-renamed.txt', 'e.txt']);
 
   // Untracked file under poisoned user config still reports via untrackedCure (5-path cap preserved).

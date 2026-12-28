@@ -387,6 +387,9 @@ test('V1.239 (2): reversed KMP detection handles convention plugins, root layout
 });
 
 test('V1.239 (3): deliver with a local bare origin says this target is not supported in this version and nothing was changed', async (t) => {
+  // Restore cwd before makeHost's removeAll(root) hook runs (node:test runs t.after hooks FIFO).
+  const savedCwd = process.cwd();
+  t.after(() => process.chdir(savedCwd));
   const { root, host, lines } = makeHost(t);
   const bare = join(root, 'secret-upstream-bare.git');
   const work = join(root, 'checkout');
@@ -411,14 +414,12 @@ test('V1.239 (3): deliver with a local bare origin says this target is not suppo
   git(work, ['config', 'user.name', 'Test User']);
   git(work, ['config', 'user.email', 'test@example.invalid']);
 
-  const savedCwd = process.cwd();
-  t.after(() => process.chdir(savedCwd));
   process.chdir(work);
 
   const initExit = await run(['init'], host);
   assert.equal(initExit, EXIT.passed, lines.at(-1));
   const initAnswer = JSON.parse(lines.at(-1)!);
-  assert.match(initAnswer.note, /deliver is not available yet/u);
+  assert.match(initAnswer.note, /Single-user deliver requires an HTTPS or SSH origin/u);
 
   git(work, ['add', '.']);
   git(work, ['commit', '--quiet', '--message', 'Setup temrax']);
@@ -490,11 +491,38 @@ test('V1.239 (3): deliver with a local bare origin says this target is not suppo
   });
   process.chdir(work);
 
-  // Counterpart twin: remote SCP-style non-GitHub origin keeps the non-GitHub refusal (not local-origin wording).
+  // Counterpart twin: remote SCP-style non-GitHub origin takes the git-host delivery branch (not local-origin refusal).
   git(work, ['remote', 'set-url', 'origin', 'git@acme-host:org/repo.git']);
-  const scpExit = await run(['deliver'], host);
+  let remoteQueries = 0;
+  const scpHost = {
+    ...host,
+    gitPush: () => ({
+      run: async ({ args }: { readonly args: readonly string[] }) => {
+        remoteQueries += 1;
+        if (args.includes('ls-remote') && args.includes('--symref')) {
+          return {
+            exit: 0,
+            stdout: `ref: refs/heads/main\tHEAD\n${bareMainBefore}\tHEAD\n`,
+            stderr: '',
+          };
+        }
+        if (args.includes('ls-remote')) {
+          return {
+            exit: 0,
+            stdout: `${bareMainBefore}\trefs/heads/main\n`,
+            stderr: '',
+          };
+        }
+        assert.fail(`unexpected gitPush args: ${args.join(' ')}`);
+      },
+    }),
+  };
+  const scpExit = await run(['deliver'], scpHost);
   assert.equal(scpExit, EXIT.refused);
   const scpAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(scpAnswer.refusal, 'branch_unpushed');
+  assert.ok(remoteQueries > 0);
+  assert.match(scpAnswer.message, /git push -u origin topic/u);
   assert.doesNotMatch(scpAnswer.message, /not supported in this version/u);
   assert.ok(!scpAnswer.message.includes('acme-host'));
   await assert.rejects(project(host, work, gitPath()), {

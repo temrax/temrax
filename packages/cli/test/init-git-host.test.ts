@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { namesProject, projectIdentity } from '../src/project-identity.ts';
@@ -177,7 +178,10 @@ test('explicit init on a clean feature branch without config preserves Enterpris
   assert.equal(exit, EXIT.passed, JSON.stringify(result));
   assert.equal(result.githubHost, enterprise, JSON.stringify(result));
   assert.equal(result.note, undefined, JSON.stringify(result));
-  assert.doesNotMatch(shown.join('\n'), /deliver is not available yet/iu);
+  assert.doesNotMatch(
+    shown.join('\n'),
+    /deliver is not available yet|single-user deliver here|not available on this host/iu,
+  );
   const written = JSON.parse(readFileSync(join(repo, 'temrax.config.json'), 'utf8'));
   assert.equal(written.githubHost, enterprise);
 });
@@ -241,7 +245,158 @@ test('explicit init recovers fetched Enterprise origin/trunk pin even beside unp
   assert.equal(exit, EXIT.passed, JSON.stringify(result));
   assert.equal(result.githubHost, enterprise, JSON.stringify(result));
   assert.equal(result.note, undefined, JSON.stringify(result));
-  assert.doesNotMatch(shown.join('\n'), /deliver is not available yet/iu);
+  assert.doesNotMatch(
+    shown.join('\n'),
+    /deliver is not available yet|single-user deliver here|not available on this host/iu,
+  );
   const written = JSON.parse(readFileSync(join(repo, 'temrax.config.json'), 'utf8'));
   assert.equal(written.githubHost, enterprise);
+});
+
+test('plain setup on another host names single-user deliver and states that reviews on the request, team mode and a merge queue are unavailable', async (t) => {
+  const { origin, invoke, shown } = checkout(t);
+  origin('https://gitlab.example/team/app.git');
+  const { exit, result } = await invoke('init');
+  assert.equal(exit, EXIT.passed, JSON.stringify(result));
+  for (const text of [result.note, shown.join('\n')]) {
+    assert.match(text, /single-user deliver/u);
+    assert.match(text, /reviews on the request/iu);
+    assert.match(text, /team mode/iu);
+    assert.match(text, /merge queue/iu);
+    assert.doesNotMatch(text, /deliver is not available/iu);
+  }
+});
+
+test('configured GitHub Enterprise repository stays on the GitHub Enterprise path rather than otherSetup', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const repo = join(root, 'ghe-cart');
+  mkdirSync(repo);
+  git(repo, ['init', '--quiet', '--initial-branch', 'main']);
+  commitAll(repo, {
+    'package.json': '{"scripts":{"test":"node --test"}}',
+    'cart.test.js': "import 'node:test';\n",
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 10,
+      githubHost: 'ghe.corp.example',
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  });
+  git(repo, ['config', 'remote.origin.url', 'https://ghe.corp.example/team/app.git']);
+  let githubCalls = 0;
+  const gheHost = {
+    ...host,
+    github: () => ({
+      async run() {
+        githubCalls += 1;
+        return { exit: 4, stdout: new Uint8Array() };
+      },
+    }),
+  };
+  const before = process.cwd();
+  try {
+    process.chdir(repo);
+    const exit = await run(['init'], gheHost);
+    const result = JSON.parse(lines.at(-1)!);
+    assert.equal(exit, EXIT.refused);
+    assert.ok(result.refusal === 'github_unavailable' || result.refusal === 'missing_gh');
+    assert.ok(result.refusal === 'missing_gh' || githubCalls > 0);
+    assert.notEqual(result.note?.includes('Reviews on the request'), true);
+  } finally {
+    process.chdir(before);
+  }
+});
+
+test('local path, relative path, and file URL origins say deliver needs HTTPS or SSH, matching deliver refusal', async (t) => {
+  const { repo, root, origin, invoke, shown } = checkout(t);
+  const upstream = join(root, 'local-upstream.git');
+  git(root, ['clone', '--bare', '--quiet', repo, upstream]);
+  for (const localOrigin of [upstream, pathToFileURL(upstream).href, '../local-upstream.git']) {
+    // Explicit fresh and repeat setup stay local with honest notice and zero GitHub merge wording.
+    for (const attempt of [0, 1]) {
+      const fresh = checkout(t);
+      const sibling = join(fresh.root, 'local-upstream.git');
+      git(fresh.root, ['clone', '--bare', '--quiet', fresh.repo, sibling]);
+      const addr =
+        localOrigin === upstream
+          ? sibling
+          : localOrigin.startsWith('file://')
+            ? pathToFileURL(sibling).href
+            : '../local-upstream.git';
+      fresh.origin(addr);
+      if (attempt === 1)
+        assert.equal((await fresh.invoke('init', '--repository', fresh.repo)).exit, EXIT.passed);
+      fresh.shown.length = 0;
+      const exp = await fresh.invoke('init', '--repository', fresh.repo);
+      assert.equal(
+        exp.exit,
+        EXIT.passed,
+        `${addr} explicit ${attempt}: ${JSON.stringify(exp.result)}`,
+      );
+      assert.equal(exp.result.hostChecked, false);
+      for (const text of [exp.result.note, fresh.shown.join('\n')]) {
+        assert.match(text, /Single-user deliver requires an HTTPS or SSH origin/u);
+        assert.match(text, /reviews on the request/iu);
+        assert.match(text, /team mode/iu);
+        assert.match(text, /merge queue/iu);
+        assert.doesNotMatch(
+          text,
+          /and single-user deliver here|merges without another question|ask it to deliver a change/u,
+        );
+      }
+    }
+    // Plain setup checks local main and gives the matching notice; deliver refuses HTTPS/SSH only.
+    shown.length = 0;
+    origin(localOrigin);
+    const { exit, result } = await invoke('init');
+    assert.equal(exit, EXIT.passed, `${localOrigin}: ${JSON.stringify(result)}`);
+    assert.equal(result.hostChecked, true);
+    for (const text of [result.note, shown.join('\n')]) {
+      assert.match(text, /Single-user deliver requires an HTTPS or SSH origin/u);
+      assert.match(text, /reviews on the request/iu);
+      assert.match(text, /team mode/iu);
+      assert.match(text, /merge queue/iu);
+      assert.doesNotMatch(
+        text,
+        /and single-user deliver here|merges without another question|ask it to deliver a change/u,
+      );
+    }
+    const delivered = await invoke('deliver');
+    assert.equal(delivered.exit, EXIT.refused);
+    assert.equal(delivered.result.refusal, 'checkout_refused');
+    assert.match(delivered.result.message, /HTTPS or SSH only/u);
+  }
+});
+
+test('explicit setup with --repository stays local with honest host notice on two- and three-segment SSH origins', async (t) => {
+  for (const remote of [
+    'git@forge.example:group/cart.git',
+    'git@forge.example:group/sub/cart.git',
+  ]) {
+    const { repo, origin, invoke, shown } = checkout(t);
+    origin(remote);
+    // Fresh explicit setup, then repeated explicit setup: both exit 0 with honest notice and no GitHub-only wording.
+    for (const attempt of [0, 1]) {
+      shown.length = 0;
+      const { exit, result } = await invoke('init', '--repository', repo);
+      assert.equal(exit, EXIT.passed, `${remote} attempt ${attempt}: ${JSON.stringify(result)}`);
+      assert.equal(result.hostChecked, false);
+      if (attempt === 1) assert.deepEqual(result.changed, []);
+      for (const text of [result.note, shown.join('\n')]) {
+        assert.match(text, /single-user deliver/u);
+        assert.match(text, /reviews on the request/iu);
+        assert.match(text, /team mode/iu);
+        assert.match(text, /merge queue/iu);
+        assert.doesNotMatch(text, /merges without another question|ask it to deliver a change/u);
+      }
+    }
+    // Plain setup followed by explicit repeat also stays green on a two-component SSH origin.
+    shown.length = 0;
+    const plain = await invoke('init');
+    assert.equal(plain.exit, EXIT.passed, JSON.stringify(plain.result));
+    const afterPlain = await invoke('init', '--repository', repo);
+    assert.equal(afterPlain.exit, EXIT.passed, JSON.stringify(afterPlain.result));
+    assert.deepEqual(afterPlain.result.changed, []);
+  }
 });
