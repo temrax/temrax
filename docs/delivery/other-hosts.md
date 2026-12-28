@@ -39,12 +39,9 @@ agent skill files locally, and prints an honest summary note:
 
 When `origin` is a readable credential-free HTTPS address, an absolute local path, or a `file://`
 URL, plain `npx temrax init` compares local `refs/heads/main` against the remote and stops with
-`base_changed` before writing if they differ. For HTTPS origins, `init` uses the same isolated user
-and system Git environment as `deliver` without reading checkout config, running repository hooks,
-or prompting interactively; if the check cannot read the remote, setup stays local and prints how to
-inspect the failure with `git ls-remote origin refs/heads/main`. For SSH origins,
-credential-bearing URLs, or explicit `npx temrax init --repository "<absolute-path-to-repo>"`, setup
-stays local and notes that `main` was not checked.
+`base_changed` before writing if they differ. For SSH origins, credential-bearing URLs, or explicit
+`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that `main`
+was not checked.
 
 Commit the generated setup files on the default branch and push them:
 

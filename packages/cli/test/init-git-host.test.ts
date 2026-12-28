@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:https';
-import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -14,7 +12,7 @@ import { git } from './support/gate-world.ts';
 import { commitAll } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
-function checkout(t: TestContext, extraEnv: Readonly<Record<string, string>> = {}) {
+function checkout(t: TestContext) {
   const { root, host, lines } = makeHost(t);
   const repo = join(root, 'cart');
   mkdirSync(repo);
@@ -27,7 +25,6 @@ function checkout(t: TestContext, extraEnv: Readonly<Record<string, string>> = {
   const shown: string[] = [];
   const client = {
     ...host,
-    environment: { ...host.environment, ...extraEnv },
     terminal: () => ({ show: (line: string) => shown.push(line), ask: async () => '' }),
     github: () => assert.fail('local setup needs no platform API'),
   };
@@ -439,166 +436,4 @@ test('short SSH absolute path shares init, project identity, observe and ui with
   const urlUi = await invoke('ui', '--no-open');
   assert.equal(urlUi.exit, EXIT.passed);
   assert.equal(urlUi.result.page, scpUi.result.page);
-});
-
-// Minimal DER/PEM self-signed X.509 v3 CA certificate for 127.0.0.1 using pure node:crypto.
-function ephemeralLoopbackCert(): { readonly key: string; readonly cert: string } {
-  const derLen = (n: number): Buffer =>
-    n < 128
-      ? Buffer.from([n])
-      : n < 256
-        ? Buffer.from([0x81, n])
-        : Buffer.from([0x82, (n >> 8) & 0xff, n & 0xff]);
-  const tlv = (tag: number, ...parts: readonly Buffer[]): Buffer => {
-    const body = Buffer.concat(parts);
-    return Buffer.concat([Buffer.from([tag]), derLen(body.length), body]);
-  };
-  const seq = (...parts: readonly Buffer[]) => tlv(0x30, ...parts);
-  const oid = (bytes: readonly number[]) => tlv(0x06, Buffer.from(bytes));
-  const bitString = (bytes: Buffer) => tlv(0x03, Buffer.from([0x00]), bytes);
-  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  const spki = publicKey.export({ type: 'spki', format: 'der' }) as Buffer;
-  const ecdsaSha256 = seq(oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
-  const name = seq(
-    tlv(0x31, seq(oid([0x55, 0x04, 0x03]), tlv(0x0c, Buffer.from('127.0.0.1', 'ascii')))),
-  );
-  const validity = seq(
-    tlv(0x17, Buffer.from('250101000000Z', 'ascii')),
-    tlv(0x17, Buffer.from('350101000000Z', 'ascii')),
-  );
-  const basicConstraints = seq(
-    oid([0x55, 0x1d, 0x13]),
-    tlv(0x01, Buffer.from([0xff])),
-    tlv(0x04, seq(tlv(0x01, Buffer.from([0xff])))),
-  );
-  const keyUsage = seq(
-    oid([0x55, 0x1d, 0x0f]),
-    tlv(0x01, Buffer.from([0xff])),
-    tlv(0x04, tlv(0x03, Buffer.from([0x02, 0x84]))),
-  );
-  const san = seq(oid([0x55, 0x1d, 0x11]), tlv(0x04, seq(tlv(0x87, Buffer.from([127, 0, 0, 1])))));
-  const tbs = seq(
-    tlv(0xa0, tlv(0x02, Buffer.from([0x02]))),
-    tlv(0x02, Buffer.from([0x01, 0x02, 0x03, 0x04])),
-    ecdsaSha256,
-    name,
-    validity,
-    name,
-    spki,
-    tlv(0xa3, seq(basicConstraints, keyUsage, san)),
-  );
-  const sig = sign('sha256', tbs, privateKey);
-  const der = seq(tbs, ecdsaSha256, bitString(sig));
-  const b64 = der.toString('base64').replace(/.{1,64}/gu, '$&\n');
-  return {
-    key: privateKey.export({ type: 'pkcs8', format: 'pem' }) as string,
-    cert: `-----BEGIN CERTIFICATE-----\n${b64}-----END CERTIFICATE-----\n`,
-  };
-}
-
-function pktLine(line: string): string {
-  const bytes = Buffer.byteLength(line, 'utf8') + 4;
-  return bytes.toString(16).padStart(4, '0') + line;
-}
-
-test('plain setup on an HTTPS server with a custom CA honors Git certificate settings or explains why main was not checked', async (t) => {
-  const { key, cert } = ephemeralLoopbackCert();
-  let advertisedTip = 'a'.repeat(40);
-  let requireAuth = false;
-  const server = createServer({ key, cert }, (req, res) => {
-    if (requireAuth) {
-      res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="git"' });
-      res.end();
-      return;
-    }
-    if (req.url === '/team/cart.git/info/refs?service=git-upload-pack') {
-      const body =
-        pktLine('# service=git-upload-pack\n') +
-        '0000' +
-        pktLine(`${advertisedTip} refs/heads/main\0symref=HEAD:refs/heads/main\n`) +
-        '0000';
-      res.writeHead(200, { 'Content-Type': 'application/x-git-upload-pack-advertisement' });
-      res.end(body);
-      return;
-    }
-    res.writeHead(404);
-    res.end();
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const { port } = server.address() as AddressInfo;
-  const remoteUrl = `https://127.0.0.1:${port}/team/cart.git`;
-
-  const winSslBackend = process.platform === 'win32' ? '\tsslBackend = openssl\n' : '';
-
-  // 1. User global Git certificate settings (http.sslCAInfo): stale main refuses base_changed, matching main passes with hostChecked: true.
-  {
-    const { repo, root, origin, invoke } = checkout(t);
-    const caPath = join(root, 'custom-ca.pem');
-    writeFileSync(caPath, cert, 'utf8');
-    const gitconfig = join(root, 'home', '.gitconfig');
-    const caGitPath = caPath.replaceAll('\\', '/');
-    writeFileSync(gitconfig, `[http]\n${winSslBackend}\tsslCAInfo = ${caGitPath}\n`, 'utf8');
-    origin(remoteUrl);
-    const localMain = git(repo, ['rev-parse', 'HEAD']);
-    advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
-
-    const stale = await invoke('init');
-    assert.equal(stale.exit, EXIT.refused, JSON.stringify(stale.result));
-    assert.equal(stale.result.refusal, 'base_changed');
-    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
-
-    advertisedTip = localMain;
-    const fresh = await invoke('init');
-    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
-    assert.equal(fresh.result.hostChecked, true);
-    assert.doesNotMatch(fresh.result.note, /not checked/iu);
-  }
-
-  // 2. Untrusted custom CA (no global CA configured) says how to inspect the failure,
-  //    and checkout-only .git/config settings (http.sslCAInfo, http.sslVerify=false, credential.helper) are not read or executed.
-  {
-    const { repo, root, origin, invoke, shown } = checkout(t);
-    const caPath = join(root, 'checkout-only-ca.pem');
-    writeFileSync(caPath, cert, 'utf8');
-    const witness = join(root, 'helper-ran');
-    git(repo, ['config', 'http.sslCAInfo', caPath]);
-    git(repo, ['config', 'http.sslVerify', 'false']);
-    git(repo, ['config', 'credential.helper', `!echo ran > "${witness.replaceAll('\\', '/')}"`]);
-    origin(remoteUrl);
-    advertisedTip = git(repo, ['rev-parse', 'HEAD']);
-    const untrusted = await invoke('init');
-    assert.equal(untrusted.exit, EXIT.passed, JSON.stringify(untrusted.result));
-    assert.equal(untrusted.result.hostChecked, false);
-    assert.equal(existsSync(witness), false, 'repo-local credential.helper must never run');
-    for (const text of [untrusted.result.note, shown.join('\n')]) {
-      assert.match(
-        text,
-        /Local main was not checked against origin\/main\. To see why, run "git ls-remote origin refs\/heads\/main"\./u,
-      );
-    }
-  }
-
-  // 3. Auth-required HTTPS server prints the same honest inspection hint without guessing stderr text.
-  {
-    const { root, origin, invoke, shown } = checkout(t);
-    const caPath = join(root, 'auth-ca.pem');
-    writeFileSync(caPath, cert, 'utf8');
-    writeFileSync(
-      join(root, 'home', '.gitconfig'),
-      `[http]\n${winSslBackend}\tsslCAInfo = ${caPath.replaceAll('\\', '/')}\n`,
-      'utf8',
-    );
-    origin(remoteUrl);
-    requireAuth = true;
-    const auth = await invoke('init');
-    assert.equal(auth.exit, EXIT.passed, JSON.stringify(auth.result));
-    assert.equal(auth.result.hostChecked, false);
-    for (const text of [auth.result.note, shown.join('\n')]) {
-      assert.match(
-        text,
-        /Local main was not checked against origin\/main\. To see why, run "git ls-remote origin refs\/heads\/main"\./u,
-      );
-    }
-  }
 });

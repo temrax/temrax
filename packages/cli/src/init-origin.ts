@@ -1,12 +1,12 @@
 // A plain setup outside GitHub needs no platform client. A failed read is never a fresh tip.
-import { execFile } from 'node:child_process';
-import { rm } from 'node:fs/promises';
-import { isAbsolute, join, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostedProject } from '@temrax/observer';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { pinnedGithubHost } from './github-site.ts';
-import { parsePushOrigin, pushTransportEnvironment, resolveSshConfigHost } from './git-push.ts';
+import { parsePushOrigin, resolveSshConfigHost } from './git-push.ts';
 import type { Host } from './host.ts';
 import { baseBranchMessage, runGit } from './init-advice.ts';
 import { parseOptions } from './options.ts';
@@ -14,97 +14,37 @@ import { CliRefusal } from './outcome.ts';
 import { transportEnvironment } from './records-fetch.ts';
 import { gitExecutable } from './settings.ts';
 
-const noHooksPath = join(fileURLToPath(import.meta.url), 'no-hooks');
-
 const supportDeliver =
   'You can use setup, verify run, observe, ui and single-user deliver here. Reviews on the request, team mode and a merge queue are not available on this host.';
 const supportNeedsRemote =
   'You can use setup, verify run, observe and ui here. Single-user deliver requires an HTTPS or SSH origin; reviews on the request, team mode and a merge queue are not available on this host.';
 const supportNeedsCleanUrl =
   'You can use setup, verify run, observe and ui here. Single-user deliver requires removing the password from the origin address; reviews on the request, team mode and a merge queue are not available on this host.';
-const uncheckedDefault = 'Local main was not checked against origin/main.';
-const uncheckedInspect =
-  'Local main was not checked against origin/main. To see why, run "git ls-remote origin refs/heads/main".';
 
-const hasEnv = (env: NodeJS.ProcessEnv, upperName: string): boolean =>
-  Object.keys(env).some((key) => key.toUpperCase() === upperName);
-
-function runLsRemote(
-  git: string,
-  args: readonly string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): Promise<{ readonly ok: boolean; readonly stdout: string }> {
-  return new Promise((done) => {
-    execFile(
-      git,
-      args,
-      { cwd, env, timeout: 5000, windowsHide: true, encoding: 'utf8' },
-      (error, stdout) => {
-        done({ ok: !error, stdout });
-      },
-    );
-  });
-}
-
-async function remoteMain(
-  host: Host,
-  remote: string,
-  isHttpsPush: boolean,
-): Promise<{ readonly tip: string | null; readonly failed: boolean }> {
+function remoteMain(host: Host, remote: string): string | null {
   const local = isAbsolute(remote);
-  if (!local && !isHttpsPush) return { tip: null, failed: false };
+  if (!local && !/^https:\/\/[\w.-]+(?::\d+)?\/[\w./~-]+$/iu.test(remote)) return null;
   let home: string | undefined;
   try {
     home = disposableFolder('temrax-records-home', host.home);
     const git = gitExecutable(host, parseOptions([], {}));
-    const args = local
-      ? ['ls-remote', '--refs', '--', remote, 'refs/heads/main']
-      : [
-          '-c',
-          `core.hooksPath=${noHooksPath}`,
-          '-c',
-          'core.fsmonitor=false',
-          '-c',
-          'core.askPass=',
-          '-c',
-          'protocol.allow=never',
-          '-c',
-          'protocol.https.allow=always',
-          '-c',
-          'credential.interactive=never',
-          'ls-remote',
-          '--refs',
-          '--',
-          remote,
-          'refs/heads/main',
-        ];
-    const baseEnv: NodeJS.ProcessEnv = local
-      ? {
-          ...transportEnvironment(home),
-          GIT_ALLOW_PROTOCOL: 'file',
-          GIT_CEILING_DIRECTORIES: home,
-        }
-      : (() => {
-          const pushEnv = pushTransportEnvironment(host.environment, 'https');
-          return {
-            ...pushEnv,
-            ...(hasEnv(pushEnv, 'HOME') ? {} : { HOME: host.home }),
-            ...(hasEnv(pushEnv, 'USERPROFILE') ? {} : { USERPROFILE: host.home }),
-            GIT_CEILING_DIRECTORIES: home,
-          };
-        })();
-    const result = await runLsRemote(git, args, home, baseEnv);
-    if (!result.ok) return { tip: null, failed: !local };
-    const tip =
-      /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\trefs\/heads\/main$/mu.exec(result.stdout)?.[1] ?? null;
-    return { tip, failed: false };
+    const answer = execFileSync(git, ['ls-remote', '--refs', '--', remote, 'refs/heads/main'], {
+      cwd: home,
+      env: {
+        ...transportEnvironment(home),
+        GIT_ALLOW_PROTOCOL: local ? 'file' : 'https',
+        GIT_CEILING_DIRECTORIES: home,
+      },
+      timeout: 5000,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      encoding: 'utf8',
+    });
+    return /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\trefs\/heads\/main$/mu.exec(answer)?.[1] ?? null;
   } catch {
-    return { tip: null, failed: !local };
+    return null;
   } finally {
-    if (home) {
-      await rm(home, { recursive: true, force: true }).catch(() => undefined);
-    }
+    if (home) rmSync(home, { recursive: true, force: true });
   }
 }
 
@@ -153,15 +93,10 @@ export async function otherSetup(host: Host, root: string, checkRemote = true) {
     checkRemote && remote !== null
       ? runGit(host, root, ['rev-parse', '--verify', 'refs/heads/main'])?.trim()
       : null;
-  const isHttpsPush = parsed.kind === 'push' && parsed.origin.protocol === 'https';
-  const check =
-    main && remote !== null
-      ? await remoteMain(host, remote, isHttpsPush)
-      : { tip: null, failed: false };
-  if (check.tip && check.tip !== main)
-    throw new CliRefusal('base_changed', baseBranchMessage('main'));
+  const tip = main && remote !== null ? remoteMain(host, remote) : null;
+  if (tip && tip !== main) throw new CliRefusal('base_changed', baseBranchMessage('main'));
   return {
-    checked: check.tip !== null,
-    note: check.tip ? support : `${support} ${check.failed ? uncheckedInspect : uncheckedDefault}`,
+    checked: tip !== null,
+    note: tip ? support : support + ' Local main was not checked against origin/main.',
   };
 }
