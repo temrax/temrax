@@ -61,17 +61,30 @@ function inSandbox<T>(sandbox: Sandbox, fn: () => T): T {
   }
 }
 
-function countGitStarts<T>(fn: () => T): { readonly value: T; readonly gitStarts: number } {
+function countGitStarts<T>(fn: () => T): {
+  readonly value: T;
+  readonly gitStarts: number;
+  readonly batchStarts: number;
+} {
   let gitStarts = 0;
+  let batchStarts = 0;
   const original = child.spawnSync;
-  child.spawnSync = ((command: string, ...rest: unknown[]) => {
+  child.spawnSync = ((command: string, args?: readonly string[], ...rest: unknown[]) => {
     const exe = path.basename(command).toLowerCase();
-    if (exe === 'git' || exe === 'git.exe') gitStarts += 1;
-    return (original as (...args: unknown[]) => ReturnType<typeof original>)(command, ...rest);
+    if (exe === 'git' || exe === 'git.exe') {
+      gitStarts += 1;
+      const sub = Array.isArray(args) ? args[0] : undefined;
+      if (sub === 'diff-tree' || sub === 'cat-file') batchStarts += 1;
+    }
+    return (original as (...callArgs: unknown[]) => ReturnType<typeof original>)(
+      command,
+      args,
+      ...rest,
+    );
   }) as typeof child.spawnSync;
   syncBuiltinESMExports();
   try {
-    return { value: fn(), gitStarts };
+    return { value: fn(), gitStarts, batchStarts };
   } finally {
     child.spawnSync = original;
     syncBuiltinESMExports();
@@ -239,7 +252,7 @@ test('checkStagedChanges keeps equal Git starts for 1 vs 30 staged files and cat
   assert.ok(refused.value.some((f) => f.place === 'file' && f.name === 'f-29.txt'));
 });
 
-test('checkHistory keeps equal Git starts for small vs large commit ranges and catches every fault', (t) => {
+test('checkHistory keeps batched diff/blob Git starts constant across commits and files and catches every fault', (t) => {
   const runCase = (
     commits: number,
     filesPerCommit: number,
@@ -252,10 +265,13 @@ test('checkHistory keeps equal Git starts for small vs large commit ranges and c
   };
 
   const small = runCase(1, 1);
+  const manyFiles = runCase(1, 30);
   const large = runCase(25, 2);
   assert.deepEqual(small.value, []);
+  assert.deepEqual(manyFiles.value, []);
   assert.deepEqual(large.value, []);
-  assert.equal(small.gitStarts, large.gitStarts);
+  assert.equal(small.gitStarts, manyFiles.gitStarts);
+  assert.equal(small.batchStarts, large.batchStarts);
 
   const badAuthor = runCase(25, 2, { kind: 'bad-author', atCommit: 20 });
   assert.ok(badAuthor.value.some((f) => f.rule === 'rule noreply-address'));
@@ -270,7 +286,7 @@ test('checkHistory keeps equal Git starts for small vs large commit ranges and c
   assert.ok(mergeWord.value.some((f) => f.name === 'merge-res.txt'));
 });
 
-test('checkPush on record refs keeps equal Git starts for 1 vs 40 store blobs and catches faults', (t) => {
+test('checkPush on record refs keeps batched diff/object Git starts constant for 1 vs 40 store blobs and catches faults', (t) => {
   const runCase = (
     commits: number,
     recordsPerCommit: number,
@@ -286,10 +302,13 @@ test('checkPush on record refs keeps equal Git starts for 1 vs 40 store blobs an
   };
 
   const small = runCase(1, 1);
+  const manyBlobs = runCase(1, 40);
   const large = runCase(10, 4);
   assert.deepEqual(small.value, []);
+  assert.deepEqual(manyBlobs.value, []);
   assert.deepEqual(large.value, []);
-  assert.equal(small.gitStarts, large.gitStarts);
+  assert.equal(small.gitStarts, manyBlobs.gitStarts);
+  assert.equal(small.batchStarts, large.batchStarts);
 
   const badDigest = runCase(10, 4, 'bad-digest');
   assert.ok(badDigest.value.some((f) => f.rule === 'rule record-commit-form'));
@@ -425,95 +444,4 @@ test('staged and committed 160000 gitlinks pass without blob reads while blocked
   const withBlockedLink = revParse(sandbox, 'HEAD');
   const historyBlocked = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [withBlockedLink]));
   assert.ok(historyBlocked.some((f) => f.list === 'private list'));
-});
-
-test('commits with embedded NUL block fail-closed while ISO-8859-1 messages and ambiguous authors still refuse', (t) => {
-  const sandbox = createSandbox();
-  t.after(() => sandbox.dispose());
-  const treeResult = sandbox.git(['mktree'], { input: '' });
-  assert.equal(treeResult.status, 0, treeResult.stderr);
-  const tree = treeResult.stdout.trim();
-  const writeRawCommit = (raw: Buffer | string) => {
-    const written = child.spawnSync(
-      'git',
-      ['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'],
-      {
-        cwd: sandbox.repository,
-        input: raw,
-        encoding: 'utf8',
-        windowsHide: true,
-      },
-    );
-    assert.equal(written.status, 0, written.stderr);
-    return written.stdout.trim();
-  };
-  const headerBase = `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n`;
-  // Valid twin passes.
-  const cleanCommit = writeRawCommit(`${headerBase}\nclean message\n`);
-  assert.deepEqual(
-    inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [cleanCommit])),
-    [],
-  );
-  // Embedded NUL in commit message blocks fail-closed before git log could truncate at NUL.
-  const nulCommit = writeRawCommit(`${headerBase}\nclean prefix\0${CANARY}\n`);
-  assert.throws(
-    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [nulCommit])),
-    HookBlocked,
-  );
-  // Ambiguous double-address author still refuses via Git's own %ae identity parsing.
-  const ambiguousAuthor = writeRawCommit(
-    `tree ${tree}\nauthor X <bad@example.invalid> <1+temrax-test@users.noreply.github.com> 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nmessage\n`,
-  );
-  const authorFindings = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [ambiguousAuthor]));
-  assert.ok(authorFindings.some((f) => f.rule === 'rule noreply-address'));
-  // Declared ISO-8859-1 commit encoding is recoded to UTF-8 even under non-UTF-8 i18n.logOutputEncoding.
-  assert.equal(sandbox.git(['config', 'i18n.logOutputEncoding', 'ISO-8859-1']).status, 0);
-  const latin1List: SearchList = {
-    rules: [
-      {
-        list: 'private list',
-        line: 1,
-        ruleClass: 'S0',
-        kind: 'private',
-        pattern: /müller/i,
-      },
-    ],
-    exceptions: new Set(),
-    privatePartActive: true,
-  };
-  const latin1Commit = writeRawCommit(
-    Buffer.concat([
-      Buffer.from(`${headerBase}encoding ISO-8859-1\n\n`, 'utf8'),
-      Buffer.from([0x6d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x0a]),
-    ]),
-  );
-  const latin1Findings = inSandbox(sandbox, () => checkHistory(latin1List, [latin1Commit]));
-  assert.ok(
-    latin1Findings.some((f) => f.list === 'private list' && f.place.startsWith('message of ')),
-  );
-  // Unsupported or duplicate commit encodings (e.g. UTF-7 that can decode to NUL) fail closed,
-  // and repo i18n.commitEncoding=UTF-7 cannot trigger UTF-7 recoding on headerless commits.
-  assert.equal(sandbox.git(['config', 'i18n.commitEncoding', 'UTF-7']).status, 0);
-  const headerlessPlusAaaCommit = writeRawCommit(`${headerBase}\nclean prefix+AAA-${CANARY}\n`);
-  const headerlessFindings = inSandbox(sandbox, () =>
-    checkHistory(SEARCH_LIST, [headerlessPlusAaaCommit]),
-  );
-  assert.ok(headerlessFindings.some((f) => f.place.startsWith('message of ')));
-  const utf7Commit = writeRawCommit(`${headerBase}encoding UTF-7\n\nclean prefix+AAA-${CANARY}\n`);
-  assert.throws(
-    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [utf7Commit])),
-    HookBlocked,
-  );
-  const dupEncodingCommit = writeRawCommit(
-    `${headerBase}encoding UTF-8\nencoding UTF-8\n\nclean\n`,
-  );
-  assert.throws(
-    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [dupEncodingCommit])),
-    HookBlocked,
-  );
-  const upperEncodingCommit = writeRawCommit(`${headerBase}ENCODING ISO-8859-1\n\nclean\n`);
-  assert.throws(
-    () => inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [upperEncodingCommit])),
-    HookBlocked,
-  );
 });

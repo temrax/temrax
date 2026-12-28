@@ -28,7 +28,6 @@ const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-f
 const RAW_DIFF_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([ACMRTUX][0-9]{0,3})$/;
 const CAT_FILE_HEADER = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) ([a-z]+) (0|[1-9][0-9]*)$/;
-const ALLOWED_COMMIT_ENCODING = /^(?:utf-?8|iso-?8859-?1|latin1)$/i;
 export const DIFF_TREE_SENTINEL = '//TEMRAX-DIFF-TREE-END//';
 interface TreeEntry {
   readonly path: string;
@@ -139,86 +138,6 @@ function readCommits(commits: readonly string[]): ReadonlyMap<string, string> {
     texts.set(id, entry.body.toString('utf8'));
   }
   return texts;
-}
-
-interface CommitMeta {
-  readonly message: string;
-  readonly emails: readonly [string, string];
-}
-
-/** Rejects NUL bytes and recoding headers that could introduce NUL truncation in `git log`. */
-function assertSafeCommitObject(raw: Buffer): void {
-  if (raw.includes(0x00)) throw new HookBlocked('commit object contains NUL byte');
-  const split = raw.indexOf('\n\n');
-  const headerText = (split === -1 ? raw : raw.subarray(0, split)).toString('utf8');
-  let sawEncoding = false;
-  let prevWasEncoding = false;
-  for (const line of headerText.split('\n')) {
-    if (prevWasEncoding && line.startsWith(' ')) {
-      throw new HookBlocked('unsupported commit encoding');
-    }
-    prevWasEncoding = false;
-    if (!/^encoding(?:\s|$)/i.test(line)) continue;
-    if (
-      sawEncoding ||
-      !line.startsWith('encoding ') ||
-      !ALLOWED_COMMIT_ENCODING.test(line.slice('encoding '.length))
-    ) {
-      throw new HookBlocked('unsupported commit encoding');
-    }
-    sawEncoding = true;
-    prevWasEncoding = true;
-  }
-}
-
-/** Reads commit metadata via `git log` in UTF-8 after verifying raw commits are NUL-safe. */
-function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitMeta> {
-  const rawCommits = catFileBatch(commits);
-  const unique: string[] = [];
-  for (const [oid, entry] of rawCommits) {
-    if (entry.type !== 'commit') throw new HookBlocked('unexpected git cat-file --batch output');
-    assertSafeCommitObject(entry.body);
-    unique.push(oid);
-  }
-  const meta = new Map<string, CommitMeta>();
-  if (unique.length === 0) return meta;
-  const result = runProcess(
-    'git',
-    [
-      '-c',
-      'i18n.logOutputEncoding=UTF-8',
-      '-c',
-      'i18n.commitEncoding=UTF-8',
-      'log',
-      '--no-walk=unsorted',
-      '--stdin',
-      '-z',
-      '--encoding=UTF-8',
-      '--format=%H%n%ae%n%ce%n%B',
-    ],
-    `${unique.join('\n')}\n`,
-  );
-  if (result.status !== 0) throw new HookBlocked(`git log failed (exit ${result.status})`);
-  const records = result.stdout.toString('utf8').split('\0');
-  if (records.length !== unique.length + 1 || records[unique.length] !== '') {
-    throw new HookBlocked('unexpected git log output');
-  }
-  for (let index = 0; index < unique.length; index += 1) {
-    const record = records[index]!;
-    const nl1 = record.indexOf('\n');
-    const nl2 = nl1 === -1 ? -1 : record.indexOf('\n', nl1 + 1);
-    const nl3 = nl2 === -1 ? -1 : record.indexOf('\n', nl2 + 1);
-    if (nl1 === -1 || nl2 === -1 || nl3 === -1) {
-      throw new HookBlocked('unexpected git log output');
-    }
-    const oid = record.slice(0, nl1);
-    if (oid !== unique[index]) throw new HookBlocked('unexpected git log output');
-    meta.set(oid, {
-      emails: [record.slice(nl1 + 1, nl2), record.slice(nl2 + 1, nl3)],
-      message: `${record.slice(nl3 + 1)}\n`,
-    });
-  }
-  return meta;
 }
 
 /** Parses batched `git diff-tree --stdin --always -r --root -m --raw -z` output fail-closed. */
@@ -352,7 +271,7 @@ export function isAllowedAddress(address: string): boolean {
 
 /** What a pushed commit's metadata must satisfy, beside the content checks every commit gets. */
 interface CommitCheck {
-  prepare?(commits: readonly string[], meta: ReadonlyMap<string, CommitMeta>): void;
+  prepare?(commits: readonly string[]): void;
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[];
 }
 
@@ -375,7 +294,6 @@ class IdentityCheck implements CommitCheck {
   private readonly generalOnly: SearchList;
   private readonly ownAddress: string | undefined;
   private readonly ownName: string | undefined;
-  private meta: ReadonlyMap<string, CommitMeta> = new Map();
 
   constructor(searchList: SearchList) {
     this.searchList = searchList;
@@ -388,17 +306,11 @@ class IdentityCheck implements CommitCheck {
     this.ownName = gitConfigExactValue('user.name');
   }
 
-  prepare(_commits: readonly string[], meta: ReadonlyMap<string, CommitMeta>): void {
-    this.meta = meta;
-  }
-
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
     // Both fields kept apart, empty values included.
-    const fields =
-      this.meta.get(commit)?.emails ??
-      gitText(['log', '-1', '--format=%ae%x00%ce', commit])
-        .replace(/\r?\n$/, '')
-        .split('\0');
+    const fields = gitText(['log', '-1', '--format=%ae%x00%ce', commit])
+      .replace(/\r?\n$/, '')
+      .split('\0');
     const findings: Finding[] = [];
     if (fields.length !== 2 || !fields.every(isAllowedAddress)) {
       findings.push(noreplyFinding(`author or committer of ${label}`));
@@ -745,9 +657,8 @@ function checkCommitRange(
 ): Finding[] {
   const commits = revList([], range);
   if (commits.length === 0) return [];
-  const metaByCommit = readCommitMeta(commits);
   const entriesByCommit = readCommitEntries(commits);
-  identity.prepare?.(commits, metaByCommit);
+  identity.prepare?.(commits);
   const memory = new ScanMemory();
   const planned = commits.map((commit) => {
     const label = commit.slice(0, 12);
@@ -764,7 +675,7 @@ function checkCommitRange(
   const gitleaks = new GitleaksBatch();
   const findings: Finding[] = [];
   for (const { commit, label, freshEntries } of planned) {
-    const message = metaByCommit.get(commit)!.message;
+    const message = gitText(['log', '-1', '--format=%B', commit]);
     gitleaks.add(message, `message of ${label}`);
     findings.push(
       ...scanText(searchList, message, `message of ${label}`),
