@@ -187,7 +187,7 @@
             "VERSION": "${{ matrix.tools.gitleaks.version }}",
             "DIGEST": "${{ matrix.tools.gitleaks.digest }}"
           },
-          "run": "archive=\"gitleaks_${VERSION}_linux_x64.tar.gz\"\ncurl --fail --silent --show-error --location --output \"$RUNNER_TEMP/$archive\" \"https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${archive}\"\necho \"$DIGEST  $RUNNER_TEMP/$archive\" | sha256sum --check --strict\nmkdir -p \"$HOME/.temrax/suite/bin\"\ntar --extract --gzip --file \"$RUNNER_TEMP/$archive\" --directory \"$HOME/.temrax/suite/bin\" gitleaks\necho \"tool=gitleaks@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
+          "run": "archive=\"gitleaks_${VERSION}_linux_x64.tar.gz\"\ncurl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output \"$RUNNER_TEMP/$archive\" \"https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/${archive}\"\necho \"$DIGEST  $RUNNER_TEMP/$archive\" | sha256sum --check --strict\nmkdir -p \"$HOME/.temrax/suite/bin\"\ntar --extract --gzip --file \"$RUNNER_TEMP/$archive\" --directory \"$HOME/.temrax/suite/bin\" gitleaks\necho \"tool=gitleaks@$VERSION:$DIGEST\" >> \"$GITHUB_OUTPUT\""
         },
         {
           "id": "postgres",
