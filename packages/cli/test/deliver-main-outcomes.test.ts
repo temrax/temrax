@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EXIT } from '../src/outcome.ts';
 import { example } from './support/deliver-main.ts';
+import { git } from './support/gate-world.ts';
 
 test('a failing combined tree stays local', async (t) => {
   const { world, run, current, pushes, service } = await example(t, { 'docs/guide.md': 'wrong\n' });
@@ -64,4 +65,41 @@ test('after a confirmed push and a refused landing, a second call needs no branc
   assert.equal(current(), merged);
   assert.deepEqual(pushes, [merged]);
   assert.equal(service.advances().length, 1);
+});
+
+test('a neutral docs edit with an old opening base uses the verified branch update', async (t) => {
+  const { world, row, remote, tip, current, run, pushes, service } = await example(
+    t,
+    undefined,
+    false,
+    undefined,
+    'neutral-docs',
+  );
+  row.base = world.base;
+  remote.tip = tip;
+  assert.equal(await run(), EXIT.passed);
+  assert.equal(world.last().outcome, 'merged');
+  assert.equal(git(world.work, ['show', '-s', '--format=%P', 'HEAD']), world.head + ' ' + tip);
+  assert.deepEqual(pushes, [current()]);
+  assert.deepEqual(
+    service.advances().map(({ variables }) => [variables.base, variables.head]),
+    [[tip, current()]],
+  );
+});
+
+test('a PR base from another line of history cannot start the update', async (t) => {
+  const { world, row, remote, tip, current, pushes, run, service } = await example(
+    t,
+    undefined,
+    false,
+    undefined,
+    'neutral-docs',
+  );
+  remote.tip = tip;
+  row.base = world.commitOn(world.base, { 'docs/guide.md': 'another change\n' }, 'Other branch');
+  git(world.work, ['checkout', '--quiet', row.branch]);
+  await assert.rejects(run(), { code: 'base_changed', message: /not a known ancestor/u });
+  assert.equal(current(), world.head);
+  assert.deepEqual(pushes, []);
+  assert.deepEqual(service.advances(), []);
 });
