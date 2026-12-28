@@ -180,7 +180,7 @@ export async function buildVerdictFixture(
       await send('\n');
     }
   });
-  return { repo };
+  return { repo, count: String(count) };
 }
 
 /** Axis 2 (`decisions`): N canonical direct-delivery gate-decision v2 records. */
@@ -222,7 +222,7 @@ export async function buildDecisionFixture(
       await send('\n');
     }
   });
-  return { repo };
+  return { repo, count: String(count) };
 }
 
 function writeSampleNodeProject(work: string): void {

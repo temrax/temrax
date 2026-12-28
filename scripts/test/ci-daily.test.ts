@@ -148,6 +148,28 @@ test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s pe
     ['bytes'],
   );
 
+  // Unrounded boundary twins: 250 -> 300 (+20.0%) passes, 250 -> 301 (+20.4%) fails even though 1.204 rounds to 1.20.
+  assert.equal(
+    evaluateAxis(
+      'decisions',
+      50,
+      5000,
+      sampleMeasurement({ bytes: 250 }),
+      sampleMeasurement({ bytes: 300 }),
+    ).passed,
+    true,
+  );
+  assert.equal(
+    evaluateAxis(
+      'decisions',
+      50,
+      5000,
+      sampleMeasurement({ bytes: 250 }),
+      sampleMeasurement({ bytes: 301 }),
+    ).passed,
+    false,
+  );
+
   // 0 -> 1 growth is infinite and fails red.
   const redZero = evaluateAxis(
     'runs',
@@ -158,7 +180,7 @@ test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s pe
   );
   assert.equal(redZero.passed, false);
 
-  // Full verdict read uses the <= 500 ms per 1,000 entries exception exclusively.
+  // Full verdict read uses the <= 500 ms per 1,000 entries exception exclusively (unrounded: 2500 passes, 2500.2 fails).
   const fastVerdicts = evaluateAxis(
     'verdicts-read',
     50,
@@ -167,6 +189,10 @@ test('age probe enforces <= 20% growth on work metrics and isolates the 0.5 s pe
     sampleMeasurement({ bytes: 100_000_000, decodedEntries: 5000, wallMs: 2500 }),
   );
   assert.equal(fastVerdicts.passed, true);
+  assert.equal(
+    evaluateAxis('verdicts-read', 50, 5000, base, sampleMeasurement({ wallMs: 2500.2 })).passed,
+    false,
+  );
   const slowVerdicts = evaluateAxis(
     'verdicts-read',
     50,
@@ -235,7 +261,13 @@ test('age probe measures real isolated child-process starts, bytes, and decoded 
   for (const axis of result.axes) {
     assert.ok(axis.small.starts > 0, `${axis.axis} small starts`);
     assert.ok(axis.large.bytes > axis.small.bytes, `${axis.axis} bytes grow`);
-    assert.ok(axis.large.decodedEntries > axis.small.decodedEntries, `${axis.axis} decoded grow`);
+    if (axis.axis === 'verdicts-history') {
+      // History check stays isolated from full N-verdict JSON blob decoding.
+      assert.equal(axis.small.decodedEntries, 0);
+      assert.equal(axis.large.decodedEntries, 0);
+    } else {
+      assert.ok(axis.large.decodedEntries > axis.small.decodedEntries, `${axis.axis} decoded grow`);
+    }
     assert.ok(axis.large.peakRssMB > 0, `${axis.axis} peakRssMB`);
   }
   assert.equal(result.passed, false);

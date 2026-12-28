@@ -217,7 +217,7 @@ const controller: ProbeController = {
   },
   markEnd() {
     active = false;
-    const wallMs = Math.round(performance.now() - t0);
+    const wallMs = performance.now() - t0;
     const sorted: Record<string, CommandStats> = {};
     for (const [key, value] of [...byCommand.entries()].sort((a, b) => b[1].count - a[1].count)) {
       sorted[key] = {

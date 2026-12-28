@@ -10,9 +10,26 @@ import {
   type MetricCheck,
 } from './types.ts';
 
-function ratioOf(small: number, large: number): number {
+function rawRatio(small: number, large: number): number {
   if (small === 0) return large === 0 ? 1 : Number.POSITIVE_INFINITY;
-  return Math.round((large / small) * 100) / 100;
+  return large / small;
+}
+
+function roundForDisplay(value: number, places = 2): number {
+  if (!Number.isFinite(value)) return value;
+  const factor = 10 ** places;
+  return Math.round(value * factor) / factor;
+}
+
+function withinGrowthCap(small: number, large: number, maxGrowthRatio: number): boolean {
+  if (small === 0) return large === 0;
+  // Compare exact scaled products for finite limits to avoid rounding 250 -> 301 down to 1.20.
+  const scale = 1000;
+  const scaledLimit = Math.round(maxGrowthRatio * scale);
+  if (Math.abs(scaledLimit / scale - maxGrowthRatio) < 1e-12) {
+    return large * scale <= small * scaledLimit;
+  }
+  return large <= small * maxGrowthRatio;
 }
 
 export function evaluateAxis(
@@ -25,30 +42,31 @@ export function evaluateAxis(
   const rule = AXIS_RULES[axis];
   const checks: MetricCheck[] = [];
   if (rule.kind === 'per-thousand-ms') {
-    const msPerThousand =
-      largeScale === 0 ? 0 : Math.round((large.wallMs / (largeScale / 1000)) * 10) / 10;
-    const smallPerThousand =
-      smallScale === 0 ? 0 : Math.round((small.wallMs / (smallScale / 1000)) * 10) / 10;
+    const rawLargePer1k = largeScale === 0 ? 0 : (large.wallMs * 1000) / largeScale;
+    const rawSmallPer1k = smallScale === 0 ? 0 : (small.wallMs * 1000) / smallScale;
+    // Compare unrounded quantities: 2500.2 ms / 5000 fails <= 500 ms / 1k; 2500 ms passes.
+    const passed =
+      largeScale === 0 ? true : large.wallMs * 1000 <= rule.maxMsPerThousand * largeScale;
     checks.push({
       metric: 'wallMsPer1000',
-      small: smallPerThousand,
-      large: msPerThousand,
+      small: roundForDisplay(rawSmallPer1k, 1),
+      large: roundForDisplay(rawLargePer1k, 1),
       ratio: null,
       limit: rule.maxMsPerThousand,
-      passed: msPerThousand <= rule.maxMsPerThousand,
+      passed,
     });
   } else {
     for (const metric of GROWTH_METRICS) {
       const smallValue = small[metric];
       const largeValue = large[metric];
-      const ratio = ratioOf(smallValue, largeValue);
+      const exactRatio = rawRatio(smallValue, largeValue);
       checks.push({
         metric,
         small: smallValue,
         large: largeValue,
-        ratio,
+        ratio: roundForDisplay(exactRatio, 2),
         limit: rule.maxGrowthRatio,
-        passed: ratio <= rule.maxGrowthRatio,
+        passed: withinGrowthCap(smallValue, largeValue, rule.maxGrowthRatio),
       });
     }
   }
@@ -117,11 +135,11 @@ export function formatMarkdown(report: AgeProbeReport): string {
         : `<= ${Math.round((entry.rule.maxGrowthRatio - 1) * 100)}% growth`;
     lines.push(
       `| \`${entry.axis}\` | ${entry.passed ? 'PASS' : 'FAIL'} | ${ruleText} | ` +
-        `${entry.small.starts} → ${entry.large.starts} (${formatRatio(ratioOf(entry.small.starts, entry.large.starts))}) | ` +
-        `${formatBytes(entry.small.bytes)} → ${formatBytes(entry.large.bytes)} (${formatRatio(ratioOf(entry.small.bytes, entry.large.bytes))}) | ` +
-        `${entry.small.decodedEntries} → ${entry.large.decodedEntries} (${formatRatio(ratioOf(entry.small.decodedEntries, entry.large.decodedEntries))}) | ` +
+        `${entry.small.starts} → ${entry.large.starts} (${formatRatio(rawRatio(entry.small.starts, entry.large.starts))}) | ` +
+        `${formatBytes(entry.small.bytes)} → ${formatBytes(entry.large.bytes)} (${formatRatio(rawRatio(entry.small.bytes, entry.large.bytes))}) | ` +
+        `${entry.small.decodedEntries} → ${entry.large.decodedEntries} (${formatRatio(rawRatio(entry.small.decodedEntries, entry.large.decodedEntries))}) | ` +
         `${entry.small.peakRssMB} → ${entry.large.peakRssMB} | ` +
-        `${entry.small.wallMs} → ${entry.large.wallMs} |`,
+        `${Math.round(entry.small.wallMs)} → ${Math.round(entry.large.wallMs)} |`,
     );
   }
   lines.push('');

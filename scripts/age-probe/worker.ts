@@ -4,11 +4,10 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { DirectGateDecision } from '../../packages/schema/src/governance.ts';
-import {
-  gitGovernanceStore,
-  readPublishedGovernanceStore,
-} from '../../packages/verify/src/index.ts';
+import { governanceRefs, type DirectGateDecision } from '../../packages/schema/src/governance.ts';
+import { readStoreSnapshot } from '../../packages/verify/src/digest-store.ts';
+import { storeMessage } from '../../packages/verify/src/governance-store.ts';
+import { gitGovernanceStore } from '../../packages/verify/src/index.ts';
 import { run } from '../../packages/cli/src/cli.ts';
 import { readView } from '../../packages/cli/src/job-run.ts';
 import { placesOf } from '../../packages/cli/src/places.ts';
@@ -29,21 +28,34 @@ async function main(): Promise<void> {
 
   switch (axis) {
     case 'verdicts-read': {
+      const expectedCount = Number(meta.count);
       const store = gitGovernanceStore({ repository: meta.repo!, git }, 'verdict');
       controller.markBegin();
       const records = await store.list();
       controller.markEnd();
-      if (records.length === 0) throw new Error('Expected non-empty verdict store');
+      if (records.length !== expectedCount) {
+        throw new Error(`Expected ${expectedCount} verdicts, got ${records.length}`);
+      }
       return;
     }
     case 'verdicts-history': {
+      // Current full-history baseline (`readStoreSnapshot` without reading all N record blobs,
+      // keeping complete record reading isolated on `verdicts-read` and in real judgement).
+      // Once V1.281 lands, this axis targets confirmed-tip + 1 new entry under the <= 20% cap.
+      const expectedCount = Number(meta.count);
+      const store = { repository: meta.repo!, git, ref: governanceRefs.verdict };
       controller.markBegin();
-      const published = await readPublishedGovernanceStore(
-        { repository: meta.repo!, git },
-        'verdict',
+      const snapshot = await readStoreSnapshot(
+        store,
+        storeMessage('verdict'),
+        'governance_store_broken',
       );
       controller.markEnd();
-      if (published.records.length === 0) throw new Error('Expected non-empty published verdicts');
+      if (snapshot.tip === null || snapshot.entries.size !== expectedCount) {
+        throw new Error(
+          `Expected ${expectedCount} verdict snapshot entries, got ${snapshot.entries.size}`,
+        );
+      }
       return;
     }
     case 'decisions': {
