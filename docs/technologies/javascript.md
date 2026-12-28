@@ -152,7 +152,8 @@ precedence) support:
   `notRun`—never skipped silently. Interactive, watch, or debugger scripts (`--watch`, `--ui`,
   `--headed`, `--debug`, `--inspect`, `--inspect-brk`, `mocha inspect`, `cypress open`), `:local`
   variants, check/build scripts (`test-dts`, `test:lint`), separate Vitest scripts selecting
-  browser/E2E projects or chaining a build (`test-e2e`), unhandled secondary test scripts, and
+  browser/E2E projects or chaining a build (`test-e2e`), separate Playwright suites without a
+  `webServer` in their configuration, unhandled secondary test scripts, and
   declared runners that no planned script starts are named under `notRun` rather than emitted as
   commands or blocking a working main suite. Standalone config files without a script or
   dependency (such as an unreferenced `vitest.e2e.config.ts`) and unconventional script names
