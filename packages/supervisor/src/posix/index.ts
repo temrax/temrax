@@ -1,6 +1,6 @@
 import { connectIO, firstErrorBytes, runEnvironment } from '../io.ts';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { startRequest } from '../generations.ts';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -39,11 +39,7 @@ export type { Command, State, Ticket } from './state.ts';
  * reserved nothing: a caller that reuses an ID concurrently must not infer the request's state from
  * it.
  */
-export async function start(
-  slot: string,
-  command: Command,
-  requestId = randomUUID(),
-): Promise<Ticket> {
+export async function start(slot: string, command: Command, requestId?: string): Promise<Ticket> {
   requirePlatform();
   if (!isPathText(slot) || slot.includes('\0')) throw new Error('invalid-path');
   const timeout = validateCommand(command);
@@ -52,11 +48,14 @@ export async function start(
   // An earlier start of this request answers with its ticket before any keeper version is
   // provisioned: a provisioning refusal (a helper failure, proving the job never started) can
   // only come from a request that has no reservation.
-  const earlier = replayed(slot, command, requestId, timeout);
-  if (earlier !== undefined) return earlier;
+  const request = startRequest(requestId);
+  if (request.read === 'all') {
+    const earlier = replayed(slot, command, request.id, timeout);
+    if (earlier !== undefined) return earlier;
+  }
   const desktop = process.platform === 'darwin' ? prepareDarwin() : undefined;
   const artifact = desktop?.artifact ?? prepare();
-  const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
+  const { ticket, launch } = reserve(slot, command, request, timeout, artifact);
   if (!launch) return ticket;
   try {
     if (desktop) return await launchDesktop(desktop, ticket, command, timeout);

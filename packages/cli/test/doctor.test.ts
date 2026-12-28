@@ -515,6 +515,35 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
 });
 
 test(
+  'doctor still reports an unreadable earlier request after a later job ended',
+  { skip: !linux },
+  async (t) => {
+    const world = makeWorld(t);
+    const places = placesOf(world.home);
+    createPrivateFolder(places.state, process.platform, process.env);
+    const runJob = nativeExecution(places.nativeJobDirectory);
+    for (let step = 0; step < 2; step++) {
+      const ended = await runJob({
+        executable: process.execPath,
+        cwd: world.root,
+        args: ['-e', ''],
+        env: {},
+        input: '',
+        deadline: Date.now() + 60_000,
+      });
+      assert.equal(ended.confirmedEnd, true);
+    }
+    const request = join(places.nativeJobDirectory, 'generation-1', 'request');
+    writeFileSync(request, '{}');
+    await run(['doctor'], world.host);
+    const jobs = find(report(world), 'jobs.native');
+    assert.equal(jobs?.status, 'blocked');
+    assert.equal(jobs?.detail.reason, 'record-unreadable');
+    assert.equal(readFileSync(request, 'utf8'), '{}');
+  },
+);
+
+test(
   'doctor inspects a copy: a launch failure only the copy would record stays undecided',
   { skip: !linux },
   async (t) => {
