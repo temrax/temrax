@@ -92,6 +92,8 @@ export interface PytestRunner extends RunnerPlugin {
 }
 
 export interface PytestRunnerOptions {
+  /** Setup identified a marker expression in the unchanged base configuration. */
+  readonly marker?: boolean;
   /** Absolute path of the checkout the adapter answers for (its working folder). */
   readonly root: string;
 }
@@ -107,7 +109,7 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
     listing: pytestListing,
     inventory(listing: Uint8Array, step: StepBody, exact?: boolean): readonly InventoryFile[] {
       if (!isPytestStep(step)) throw new PytestRefusal('foreign_step');
-      const read = readPytestListing(listing, step.members);
+      const read = readPytestListing(listing, step.members, options.marker);
       if (read.outcome === 'refused') throw new PytestRefusal(read.reason);
       const exactIds = exact && !membersCollide(step.members) ? listedCaseIds(read.cases) : null;
       return [...read.files].map(([path, cases]) => ({
@@ -137,6 +139,7 @@ export function pytestRunner(options: PytestRunnerOptions): PytestRunner {
     read(input: RunnerReport): RunnerEvidence {
       if (!isPytestStep(input.step)) throw new PytestRefusal('foreign_step');
       const read = readPytestEvidence({
+        marker: options.marker ?? false,
         exact: input.exact ?? false,
         members: input.step.members,
         report: input.report,

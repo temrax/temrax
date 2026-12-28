@@ -50,6 +50,7 @@ export type PytestEvidence =
     };
 
 export interface PytestReport {
+  readonly marker?: boolean;
   readonly exact?: boolean;
   /** The step's members: repository-relative POSIX paths of its candidate test files. */
   readonly members: readonly string[];
@@ -246,7 +247,7 @@ function refused(reason: PytestEvidenceRefusal, firstForeign?: string): PytestEv
 export function readPytestEvidence(input: PytestReport): PytestEvidence {
   if (input.listing === null) return refused('missing_listing');
   if (membersCollide(input.members)) return refused('ambiguous_case');
-  const listing = readPytestListing(input.listing, input.members);
+  const listing = readPytestListing(input.listing, input.members, input.marker);
   if (listing.outcome === 'refused') return refused('unreadable_listing');
   let report: JUnitReport;
   try {
@@ -255,7 +256,11 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     if (error instanceof JUnitRefusal) return refused('unreadable_report');
     throw error;
   }
-  if (!countsAgree(report)) return refused('inconsistent_report');
+  if (
+    !countsAgree(report) ||
+    (listing.deselected && report.suiteCounts[0]?.tests !== listing.cases.length)
+  )
+    return refused('inconsistent_report');
   const separator = input.separator ?? sep;
   // Where pytest names a case's file (family xunit1), it must be the member the case belongs to;
   // pytest writes it with the platform's separator, a file entry's with `/`.
