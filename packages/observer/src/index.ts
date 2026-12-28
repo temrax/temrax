@@ -2,6 +2,7 @@ export { instant as observationInstant } from './event-content.ts';
 export { ARCHITECT_SOURCE, activityGap, deliveryActivity } from './architect-events.ts';
 export { teamFacts, refusal as teamRefusal, gap as teamGap } from './team-facts.ts';
 export { writeTeamReport } from './team-report.ts';
+export { journalLandingClock } from './landing-times.ts';
 export type { UsageMeasurement } from './analysis.ts';
 export { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 export {
@@ -75,6 +76,9 @@ export {
   blobsAt,
   commonGitFolder,
   githubOrigin,
+  hostedOrigin,
+  hostedProject,
+  type HostedProject,
   GitReadFailure,
   gitReadForms,
   knownCommits,

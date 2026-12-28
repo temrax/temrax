@@ -1,7 +1,7 @@
 // The trusted installation supplies both the split and the suite tool policy.
 import { accessSync, constants, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
-import { nodeRunner, nodePartStep, nodeTestParts } from '@temrax/runner-node';
+import { FIXED_PART_MS, nodeRunner, nodePartStep, nodeTestParts } from '@temrax/runner-node';
 import type { CiPartTool, CiVerifyPart, CiVerifyPlan } from '@temrax/schema/ci';
 import type { BasePlan } from '@temrax/schema/verify';
 import {
@@ -74,7 +74,8 @@ export async function scheduleParts(
   basePlan: BasePlan,
   obligations: readonly string[],
 ) {
-  const files = partMembers(basePlan.steps.filter((step) => obligations.includes(step.id)));
+  const selected = basePlan.steps.filter((step) => obligations.includes(step.id));
+  const files = partMembers(selected);
   let text: string | undefined;
   try {
     const blob = await fileBlob(target, basePlan.base, 'scripts/ci/linux-times.json');
@@ -82,7 +83,8 @@ export async function scheduleParts(
   } catch (error) {
     if (!(error instanceof VerifyRefusal)) throw error;
   }
-  const { lists, slowestMs } = nodeTestParts(files, text);
+  const fixedMs = selected.some((step) => step.fixed) ? FIXED_PART_MS : 0;
+  const { lists, slowestMs } = nodeTestParts(files, text, fixedMs);
   const schedule = executionParts(basePlan, obligations, lists, partRules);
   if (schedule) return { ...schedule, slowestMs };
   const whole = executionParts(basePlan, obligations, [files], partRules);

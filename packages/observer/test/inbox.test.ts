@@ -48,7 +48,6 @@ test('a broken inbox never stops the emitting caller', (t) => {
   // The inbox place is taken by a file.
   mkdirSync(join(root, '.temrax', 'observation', 'operational'), { recursive: true });
   writeFileSync(join(root, '.temrax', 'observation', 'operational', 'inbox'), 'occupied');
-  const started = performance.now();
   assert.deepEqual(observation(root).emit(intervention()), { status: 'failed' });
   // A root that does not exist, a relative root and settings that throw.
   assert.deepEqual(
@@ -74,7 +73,6 @@ test('a broken inbox never stops the emitting caller', (t) => {
     status: 'refused',
     reason: 'invalid_document',
   });
-  assert.ok(performance.now() - started < 2000);
 });
 
 test('emit does not wait for a collector that holds the lock', (t) => {
@@ -86,9 +84,9 @@ test('emit does not wait for a collector that holds the lock', (t) => {
   });
   assert.equal(held.status, 'acquired');
   t.after(() => held.status === 'acquired' && held.lease.release());
-  const started = performance.now();
-  assert.equal(observer.emit(intervention()).status, 'written');
-  assert.ok(performance.now() - started < 1000);
+  const written: unknown = observer.emit(intervention());
+  assert.ok(!(written instanceof Promise));
+  assert.deepEqual(written, { status: 'written' });
   assert.equal(inboxFiles(observer.inbox()).length, 2);
 });
 

@@ -9,6 +9,7 @@ import fs, {
   realpathSync,
   writeFileSync,
 } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import test from 'node:test';
@@ -108,6 +109,7 @@ test(
 
 test('a file that disappears while Temrax looks blocks nothing, and one it cannot read does', async (t) => {
   const real = fs.lstatSync;
+  const realAsync = fsPromises.lstat;
   const ended = async (code: 'ENOENT' | 'EACCES', exit = 0) => {
     const write = { 'target/a.xml': PASSED, 'target/cache/entry.txt': 'of a daemon' };
     const world = commandWorld(t, plan({ write, exit }), own);
@@ -116,13 +118,19 @@ test('a file that disappears while Temrax looks blocks nothing, and one it canno
       if (path !== entry) return real(path, ...rest);
       throw Object.assign(new Error('as the system says it'), { code });
     };
+    const lstat = async (path: string, ...rest: []) => {
+      if (path !== entry) return realAsync(path, ...rest);
+      throw Object.assign(new Error('as the system says it'), { code });
+    };
     Object.assign(fs, { lstatSync });
+    Object.assign(fsPromises, { lstat });
     syncBuiltinESMExports();
     try {
       const { line } = await world.verify();
       return [line.outcome, line.reason, line.hint];
     } finally {
       Object.assign(fs, { lstatSync: real });
+      Object.assign(fsPromises, { lstat: realAsync });
       syncBuiltinESMExports();
     }
   };

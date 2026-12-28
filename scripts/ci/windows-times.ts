@@ -1,6 +1,7 @@
 // Refresh one platform's weights from saved job logs. The original Windows command still works.
 //
 //   node scripts/ci/windows-times.ts [--platform linux|windows] <log> ...
+//   node scripts/ci/windows-times.ts --check [--platform linux|windows]
 //
 // Every part prints one line per test file (scripts/ci/test-file-times-reporter.ts), measured from
 // the test runner's own events that name the file: `TEMRAX_FILE_TIME {"file":…,"ms":…}`. A saved
@@ -13,7 +14,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { MARKER } from './test-file-times-reporter.ts';
-import { TIMES_FILE, isSuiteFile } from './test-parts.ts';
+import { TIMES_FILE, isSuiteFile, readTimes } from './test-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 /** The measurements a file should rest on; fewer are named in the output. */
@@ -80,6 +81,16 @@ export function medianTimes(
   );
 }
 
+/** Suite files missing a positive weight in `times`, sorted by path. */
+export function missingWeights(
+  suite: readonly string[],
+  times: Readonly<Record<string, number>> | undefined,
+): string[] {
+  return suite
+    .filter((file) => !times || !Object.hasOwn(times, file) || !(times[file]! > 0))
+    .sort();
+}
+
 /** The weights of the suite's files, sorted by path; throws naming every file without a weight. */
 export function weightsFor(
   suite: readonly string[],
@@ -97,16 +108,36 @@ export function weightsFor(
 
 function main(): void {
   const names = process.argv.slice(2);
+  let check = false;
   let platform = 'windows';
-  if (names[0] === '--platform') {
-    names.shift();
-    platform = names.shift() ?? '';
+  while (names[0] === '--check' || names[0] === '--platform') {
+    const flag = names.shift();
+    if (flag === '--check') check = true;
+    else platform = names.shift() ?? '';
   }
-  if ((platform !== 'linux' && platform !== 'windows') || names.length === 0)
-    throw new Error('usage: node scripts/ci/windows-times.ts [--platform linux|windows] <log> ...');
+  if (
+    (platform !== 'linux' && platform !== 'windows') ||
+    (check ? names.length > 0 : names.length === 0)
+  )
+    throw new Error(
+      'usage: node scripts/ci/windows-times.ts [--check] [--platform linux|windows] [<log> ...]',
+    );
   const suite = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
     .split('\0')
     .filter((file) => isSuiteFile(platform, file));
+  if (check) {
+    const times = readTimes(readFileSync(path.join(ROOT, TIMES_FILE[platform]), 'utf8'));
+    const missing = missingWeights(suite, times);
+    if (missing.length > 0) {
+      process.stderr.write(
+        `${missing.length} ${platform} test file(s) without a weight in ${TIMES_FILE[platform]}:\n${missing.join('\n')}\n`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(`all ${suite.length} ${platform} test files have weights\n`);
+    return;
+  }
   const measured = medianTimes(names.map((file) => readFileSync(file, 'utf8')));
   const times = weightsFor(suite, measured);
   writeFileSync(path.join(ROOT, TIMES_FILE[platform]), `${JSON.stringify(times, null, 2)}\n`);

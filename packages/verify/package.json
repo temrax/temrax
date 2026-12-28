@@ -1,8 +1,17 @@
 {
   "name": "@temrax/verify",
   "version": "1.1.0",
+  "description": "Verification planning, execution, reuse and record stores for temrax.",
   "type": "module",
   "license": "Apache-2.0",
+  "homepage": "https://github.com/temrax/temrax#readme",
+  "bugs": {
+    "url": "https://github.com/temrax/temrax/issues"
+  },
+  "keywords": [
+    "temrax",
+    "verification"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/temrax/temrax.git",
@@ -12,7 +21,8 @@
     "node": ">=24.12.0"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./digest-store": "./src/digest-store.ts"
   },
   "files": [
     "dist"
@@ -26,6 +36,10 @@
       ".": {
         "types": "./dist/src/index.d.ts",
         "default": "./dist/src/index.js"
+      },
+      "./digest-store": {
+        "types": "./dist/src/digest-store.d.ts",
+        "default": "./dist/src/digest-store.js"
       }
     }
   },

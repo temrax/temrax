@@ -2,6 +2,7 @@
 // the supervisor or the gate to decide the expected answer.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
@@ -41,7 +42,14 @@ import { checkout, partCommand, type PartChange } from './support/queue-part-job
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { partSteps } from '../src/verify-queue-run.ts';
-import { assignment, partRules, suiteEnvironment, checkPartTools } from '../src/queue-parts.ts';
+import {
+  assignment,
+  partRules,
+  scheduleParts,
+  suiteEnvironment,
+  checkPartTools,
+} from '../src/queue-parts.ts';
+import { gitPath } from './support/world.ts';
 
 const at = '2026-12-11T12:00:00.000Z';
 const head = 'a'.repeat(40);
@@ -691,4 +699,63 @@ test('V checks its matrix entry and installed tools against the bound profile', 
   assert.equal(env['TEMRAX_DOCKER_EVIDENCE'], '1');
   assert.throws(() => checkPartTools(part, env));
   checkPartTools(plan.parts[1]!, env);
+});
+
+test('scheduleParts budgets fixed steps onto part 1 only when fixed obligations are present', async (t) => {
+  const root = temporaryFolder(t, 'schedule-fixed');
+  const git = (...args: string[]) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+      { cwd: root, encoding: 'utf8' },
+    ).trim();
+  git('init', '-q', '-b', 'main');
+  const files = Array.from(
+    { length: 120 },
+    (_, i) => `test/f${String(i).padStart(3, '0')}.test.mjs`,
+  );
+  mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+  writeFileSync(
+    join(root, 'scripts/ci/linux-times.json'),
+    JSON.stringify(Object.fromEntries(files.map((file) => [file, 10_000]))),
+  );
+  git('add', '.');
+  git('commit', '-q', '-m', 'base');
+  const base = git('rev-parse', 'HEAD');
+
+  const bigNode = testStep('a', {
+    runner: 'node',
+    testKind: 'node',
+    members: files,
+    outputs: [output],
+    command: nodeTestCommand(files, output),
+  });
+  const plan = basePlan({
+    ...common,
+    base,
+    groups: [{ group: 'suite', steps: [...fixed, bigNode] }],
+  });
+  const testOnlyId = plan.steps.find((step) => step.class === 'test')!.id;
+  const allIds = plan.steps.map((step) => step.id);
+  const target = { repository: root, git: gitPath() };
+
+  const withFixed = await scheduleParts(target, plan, allIds);
+  const withoutFixed = await scheduleParts(target, plan, [testOnlyId]);
+
+  const part1CountWith = withFixed.execution.steps.find((s) => s.label === 'node-part-1')!.members
+    .length;
+  const part2CountWith = withFixed.execution.steps.find((s) => s.label === 'node-part-2')!.members
+    .length;
+  const part1CountWithout = withoutFixed.execution.steps.find((s) => s.label === 'node-part-1')!
+    .members.length;
+  const part2CountWithout = withoutFixed.execution.steps.find((s) => s.label === 'node-part-2')!
+    .members.length;
+
+  assert.ok(
+    part1CountWith < part2CountWith,
+    `with fixed: p1=${part1CountWith}, p2=${part2CountWith}`,
+  );
+  assert.equal(withFixed.slowestMs, 60_000);
+  assert.equal(part1CountWithout, part2CountWithout);
+  assert.equal(withoutFixed.slowestMs, 50_000);
 });
