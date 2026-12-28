@@ -1574,7 +1574,18 @@ function readJobRecords(
 // what a decision to merge counted. The gate counts a verdict only for a review the base requires.
 const readDecision: DecisionReader = (text) => {
   try {
-    const { subject, decision, inputs, reasons } = parseGovernanceRecord(text, 'gate-decision');
+    const record = parseGovernanceRecord(text, 'gate-decision');
+    if (record.schemaVersion === 2) {
+      const { host, port, path, target, base, head, tree } = record.subject;
+      return {
+        pullRequest: null,
+        head,
+        project: { host, port, path },
+        target,
+        merge: { base, tree, verify: record.inputs.verify, reviewed: false },
+      };
+    }
+    const { subject, decision, inputs, reasons } = record;
     const { pullRequest, head, base, tree } = subject;
     const merge =
       decision === 'merge' && inputs.verify !== null
@@ -1713,7 +1724,7 @@ async function readProject(
   );
   createOwnRoot(host, request);
   const observedAt = new Date().toISOString();
-  const { decisions } = await readDecisions(request.repository, readDecision);
+  const { decisions, direct } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
   try {
@@ -1721,6 +1732,7 @@ async function readProject(
       request.repository,
       { main: request.main, idPattern: request.deliveryPattern },
       decisions,
+      direct,
     );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
@@ -1837,9 +1849,9 @@ function unfetchedOf({ decisions, merges, request }: Project): number {
 function headlessOf({ merges, heads }: Project): ReadonlySet<number> {
   const known = new Set(heads.map(({ pullRequest }) => pullRequest));
   return new Set(
-    merges.merges
-      .filter(({ decision, pullRequest }) => !decision && !known.has(pullRequest))
-      .map(({ pullRequest }) => pullRequest),
+    merges.merges.flatMap(({ decision, pullRequest }) =>
+      !decision && pullRequest !== null && !known.has(pullRequest) ? [pullRequest] : [],
+    ),
   );
 }
 

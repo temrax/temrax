@@ -164,10 +164,11 @@ export async function collectGitHub(
 ) {
   const merge =
     source.pullRequest === null
-      ? merges.at(-1)
+      ? merges.findLast((entry) => entry.pullRequest !== null)
       : merges.find((entry) => entry.pullRequest === source.pullRequest);
   const adapter = githubPullSource.adapter;
-  if (!merge) return { adapter, lines: [], read: 0, refused: 1, pull: null };
+  if (!merge || merge.pullRequest === null)
+    return { adapter, lines: [], read: 0, refused: 1, pull: null };
   const { pullRequest, commit, delivery } = merge;
   const target = {
     repository: source.repository,

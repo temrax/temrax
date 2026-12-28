@@ -206,7 +206,7 @@ export function makeFakeRemote(state: {
 
       const subcommand = invocation.args[cIndex + 2];
       if (subcommand === 'ls-remote') {
-        if (invocation.args.includes('--symref')) {
+        if (invocation.args.includes('--symref') && invocation.args.at(-1) !== 'HEAD') {
           if (state.lsRemoteOutcome) return state.lsRemoteOutcome(invocation);
           const lines = [
             `ref: refs/heads/${state.defaultBranch}\tHEAD`,
@@ -217,6 +217,19 @@ export function makeFakeRemote(state: {
         }
         confirmInvocations.push(invocation);
         if (state.confirmOutcome) return state.confirmOutcome(invocation);
+        if (invocation.args.includes('--symref')) {
+          const ref = 'refs/heads/' + state.defaultBranch;
+          return {
+            exit: 0,
+            stdout:
+              [
+                'ref: ' + ref + '\tHEAD',
+                state.targetTip + '\tHEAD',
+                ...(invocation.args.includes(ref) ? [state.targetTip + '\t' + ref] : []),
+              ].join('\n') + '\n',
+            stderr: '',
+          };
+        }
         return {
           exit: 0,
           stdout: `${state.targetTip}\trefs/heads/${state.defaultBranch}\n`,

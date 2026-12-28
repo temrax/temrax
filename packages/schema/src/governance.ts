@@ -10,6 +10,7 @@ import roleResultV2 from '../review-role-result-v2.schema.json' with { type: 'js
 import roleResultV1 from '../review-role-result-v1.schema.json' with { type: 'json' };
 import acceptanceV2 from '../gate-acceptance-v2.schema.json' with { type: 'json' };
 import acceptanceV1 from '../gate-acceptance-v1.schema.json' with { type: 'json' };
+import gateDecisionV2 from '../gate-decision-v2.schema.json' with { type: 'json' };
 import gateDecisionV1 from '../gate-decision-v1.schema.json' with { type: 'json' };
 import { refsCollide } from './config.ts';
 import { contractChoiceV1, recordTipsV1 } from './published-schemas.ts';
@@ -19,6 +20,7 @@ import {
   GovernanceRecordRefusal,
   type Acceptance,
   type ContractChoice,
+  type DirectGateDecision,
   type GateDecision,
   type GovernanceRecord,
   type GovernanceRecordKind,
@@ -61,7 +63,13 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
       [2, compileResultSchema(acceptanceV2)],
     ]),
   ],
-  ['gate-decision', new Map([[1, compileResultSchema(gateDecisionV1)]])],
+  [
+    'gate-decision',
+    new Map([
+      [1, compileResultSchema(gateDecisionV1)],
+      [2, compileResultSchema(gateDecisionV2)],
+    ]),
+  ],
   ['contract-choice', new Map([[1, compileResultSchema(contractChoiceV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
@@ -193,10 +201,17 @@ function checkAcceptance(acceptance: Acceptance): void {
   invalidUnless(isUtcTimestamp(acceptance.acceptedAt));
 }
 
-function checkDecision(decision: GateDecision): void {
-  const { subject, inputs, required } = decision;
+function checkDecision(decision: GateDecision | DirectGateDecision): void {
+  const { subject } = decision;
   invalidUnless(subject.base.length === subject.head.length);
   invalidUnless(subject.base.length === subject.tree.length);
+  if (decision.schemaVersion === 2) {
+    const { base, head, port, path } = decision.subject;
+    invalidUnless(base !== head && (port === null || Number(port) <= 65535));
+    invalidUnless(path.split('/').every((part) => part !== '.' && part !== '..'));
+    return;
+  }
+  const { inputs, required } = decision;
   for (const list of [inputs.verdicts, inputs.results, inputs.acceptances])
     invalidUnless(sortedUnique(list));
   invalidUnless(sortedUnique(required.assignments.map((assignment) => assignment.role)));

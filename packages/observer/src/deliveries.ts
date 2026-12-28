@@ -1,7 +1,14 @@
 // Deliveries as Git records them: a merge on the main line that a stored merge decision or its
 // subject names, with the delivery that its pull request number or the subject's first word names.
-import type { StoredDecision } from './decision-commits.ts';
-import { firstParentLog, GitReadFailure, mainLog, refName } from './local-git.ts';
+import type { StoredDecision, StoredDirectDecision } from './decision-commits.ts';
+import {
+  firstParentLog,
+  GitReadFailure,
+  hostedOrigin,
+  isDescendantInGraph,
+  mainLog,
+  refName,
+} from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
@@ -45,7 +52,8 @@ export interface DeliveryMerge {
   readonly estimated?: true;
   /** The local end an earlier collection may have used before GitHub dated this landing. */
   readonly decisionAt?: string;
-  readonly pullRequest: number;
+  /** A confirmed direct Git update is named only by its commit. */
+  readonly pullRequest: number | null;
   /** Absent: no decision shows that everything required was green at this commit. */
   readonly decision?: LandingDecision;
 }
@@ -156,7 +164,7 @@ function lineCommits(log: string): readonly LineCommit[] {
   return commits;
 }
 
-type MergeDecision = StoredDecision & {
+type MergeDecision = (StoredDecision | StoredDirectDecision) & {
   readonly merge: NonNullable<StoredDecision['merge']>;
   readonly decidedAt: string;
 };
@@ -171,7 +179,10 @@ function mergeDecisions(decisions: readonly StoredDecision[]) {
   const byHead = new Map<string, MergeDecision>();
   const byTree = new Map<string, MergeDecision>();
   const merges = decisions
-    .filter((item): item is MergeDecision => item.merge !== null && item.decidedAt !== null)
+    .filter(
+      (item): item is StoredDecision & MergeDecision =>
+        item.merge !== null && item.decidedAt !== null,
+    )
     .sort((a, b) => Date.parse(a.decidedAt) - Date.parse(b.decidedAt));
   for (const decision of merges) {
     byHead.set(decision.head, decision);
@@ -188,13 +199,42 @@ function mergeDecisions(decisions: readonly StoredDecision[]) {
 async function landedLine(
   repository: string,
   main: string,
-  byHead: ReadonlyMap<string, MergeDecision>,
+  byHead: Map<string, MergeDecision>,
+  direct: readonly StoredDirectDecision[],
 ): Promise<readonly LineCommit[]> {
   const commits = lineCommits(await firstParentLog(repository, main));
   let held = new Map(commits.map((item) => [item.commit, item]));
+  // A direct decision is proof only at the named project and branch, and only for
+  // the actual head. Never use a tree match, a rebased copy or a PR number for it.
+  const origin = direct.length ? await hostedOrigin(repository) : null;
+  const matches = direct.filter(
+    ({ project, target }) =>
+      origin &&
+      origin.host === project.host &&
+      origin.port === project.port &&
+      origin.path === project.path &&
+      (main === 'refs/remotes/origin/' + target || main === 'refs/heads/' + target),
+  );
   const baseOf = ({ commit, parents }: LineCommit) => byHead.get(commit)?.merge.base ?? parents[0];
-  if (commits.some((item) => byHead.has(item.commit) && !held.has(baseOf(item)!)))
+  if (
+    matches.some(({ merge }) => !held.has(merge.base)) ||
+    commits.some((item) => byHead.has(item.commit) && !held.has(baseOf(item)!))
+  )
     held = new Map(lineCommits(await mainLog(repository, main)).map((item) => [item.commit, item]));
+  if (matches.length) {
+    const graph = new Map([...held].map(([id, item]) => [id, item.parents]));
+    for (const decision of matches) {
+      const { head, merge, decidedAt } = decision;
+      if (
+        decidedAt !== null &&
+        held.get(head)?.tree === merge.tree &&
+        held.has(merge.base) &&
+        merge.base !== head &&
+        isDescendantInGraph(graph, merge.base, head)
+      )
+        byHead.set(head, { ...decision, decidedAt });
+    }
+  }
   const line: LineCommit[] = [];
   const seen = new Set<string>();
   for (let item = commits.at(-1); item !== undefined && !seen.has(item.commit);) {
@@ -283,6 +323,7 @@ export async function readMainLine(
   repository: string,
   settings: DeliverySettings,
   decisions: readonly StoredDecision[] = [],
+  direct: readonly StoredDirectDecision[] = [],
 ) {
   if (
     typeof settings !== 'object' ||
@@ -294,7 +335,7 @@ export async function readMainLine(
   const matcher = settings.idPattern === null ? null : idMatcher(settings.idPattern);
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
-  const commits = await landedLine(repository, settings.main, byHead);
+  const commits = await landedLine(repository, settings.main, byHead, direct);
   const { rebased, parts } = await rebasedHeads(repository, commits, decided);
   const pulls = decidedPulls(decisions);
   const merges: DeliveryMerge[] = [];
@@ -322,7 +363,7 @@ export async function readMainLine(
     const known = certain ?? titled ?? undefined;
     const named = known !== undefined && (matcher !== null || merged?.pullRequest !== known);
     const decision = own ?? (named ? undefined : merged);
-    const pullRequest = known ?? decision?.pullRequest;
+    const pullRequest = own?.pullRequest === null ? null : (known ?? decision?.pullRequest);
     const base = line.at(-1)?.commit ?? parents[0] ?? null;
     // The marks go by this time, too: the pull request's own commit is written before its landing.
     const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
@@ -337,8 +378,9 @@ export async function readMainLine(
     if (pullRequest === undefined) continue;
     // The head itself on main can be a merge of main into the branch, and its second parent is main then.
     const head = own?.head ?? (parents.length === 2 ? parents[1] : decision?.head);
-    if (head !== undefined && head !== commit) heads.push({ head, pullRequest, landing: commit });
-    const delivery = nameOf(subject, pullRequest, matcher);
+    if (pullRequest !== null && head !== undefined && head !== commit)
+      heads.push({ head, pullRequest, landing: commit });
+    const delivery = pullRequest === null ? commit : nameOf(subject, pullRequest, matcher);
     if (delivery === null) unregistered += 1;
     else
       merges.push({
@@ -424,9 +466,17 @@ export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
     COMMIT.test(tree) &&
     Number.isFinite(time) &&
     new Date(time).toISOString().slice(0, 10) === mergedAt.slice(0, 10) &&
-    Number.isSafeInteger(pullRequest) &&
-    (pullRequest as number) > 0 &&
-    (decision === undefined || isLandingDecision(decision))
+    (pullRequest === null
+      ? delivery === commit &&
+        isLandingDecision(decision) &&
+        decision.head === commit &&
+        decision.headOnMain &&
+        decision.verify !== null &&
+        decision.level === 'tests' &&
+        decision.base === (value as DeliveryMerge).base
+      : Number.isSafeInteger(pullRequest) &&
+        (pullRequest as number) > 0 &&
+        (decision === undefined || isLandingDecision(decision)))
   );
 }
 

@@ -154,6 +154,24 @@ export interface BlockReason {
   /** The digest of the record the reason is about. */
   readonly record: string | null;
 }
+/** A verified fast-forward confirmed on the remote default branch. No pull request exists. */
+export interface DirectGateDecision {
+  readonly schemaVersion: 2;
+  readonly kind: 'gate-decision';
+  readonly decision: 'merge';
+  readonly effectLevel: 'required';
+  readonly subject: {
+    readonly host: string;
+    readonly port: string | null;
+    readonly path: string;
+    readonly target: string;
+    readonly base: string;
+    readonly head: string;
+    readonly tree: string;
+  };
+  readonly inputs: { readonly verify: string };
+}
+
 /**
  * One gate decision (REQ-GATE-001, -008, -016, -019). It holds no time, so a replay of the same
  * inputs gives the same record and digest.
@@ -215,7 +233,7 @@ export interface GovernanceRecords {
   readonly verdict: Verdict;
   readonly 'role-result': RoleResult;
   readonly acceptance: Acceptance;
-  readonly 'gate-decision': GateDecision;
+  readonly 'gate-decision': GateDecision | DirectGateDecision;
   readonly 'contract-choice': ContractChoice;
 }
 /** The tip a run read of each published store, by ref; sorted by ref, one object ID length. */

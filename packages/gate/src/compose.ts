@@ -536,7 +536,9 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
   // Nothing is cut or widened: a decision the reader refuses is not written.
   let decision: GateDecision;
   try {
-    decision = parseGovernanceRecord(canonicalGovernanceText(built), 'gate-decision');
+    const parsed = parseGovernanceRecord(canonicalGovernanceText(built), 'gate-decision');
+    if (parsed.schemaVersion !== 1) throw new GovernanceRecordRefusal('invalid_document');
+    decision = parsed;
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal)
       throw new Refused('decision_unrecordable', { refusal: error.code });

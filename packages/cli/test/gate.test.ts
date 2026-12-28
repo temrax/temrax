@@ -233,6 +233,7 @@ test('the decision record names the subject, the contract and the reasons the li
   const line = world.last();
   const text = git(world.bare, ['cat-file', 'blob', `${DECISIONS}:${line.decision.digest}`]);
   const record = parseGovernanceRecord(text, 'gate-decision');
+  assert.equal(record.schemaVersion, 1);
   assert.equal(record.subject.head, world.head);
   assert.equal(record.subject.base, world.base);
   assert.equal(record.inputs.contract, world.contract);
