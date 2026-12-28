@@ -193,8 +193,49 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
   assert.deepEqual(childOnly, { decisions: [], refused: 0 });
   git(repo.repository, null, 'update-ref', '-d', `${DECISION_STORE}/archive`);
 
-  // 2. Existing decision store whose Git read hangs past the time limit: reported as timedOut & incomplete.
-  git(repo.repository, null, 'update-ref', DECISION_STORE, base);
+  // 2. Existing decision store: real successful read, non-timeout failure, and deterministic timeout.
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-decision-store-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const payload = JSON.stringify({ head: base, pullRequest: 1 });
+  const digest = createHash('sha256').update(payload, 'utf8').digest('hex');
+  const payloadFile = join(scratch, digest);
+  writeFileSync(payloadFile, payload, 'utf8');
+  const blobId = git(repo.repository, null, 'hash-object', '-w', payloadFile).trim();
+  git(repo.repository, null, 'read-tree', '--empty');
+  git(repo.repository, null, 'update-index', '--add', '--cacheinfo', `100644,${blobId},${digest}`);
+  const storeTree = git(repo.repository, null, 'write-tree').trim();
+  git(repo.repository, null, 'read-tree', 'HEAD');
+  const storeCommit = git(
+    repo.repository,
+    '2026-01-01T01:03:00Z',
+    'commit-tree',
+    storeTree,
+    '-m',
+    'record decision',
+  ).trim();
+  git(repo.repository, null, 'update-ref', DECISION_STORE, storeCommit);
+
+  // 2a. Valid twin: real decision store reads cleanly with 0 gaps and populates raw entries.
+  const reader = (text: string) => {
+    const parsed = JSON.parse(text) as { head: string; pullRequest: number };
+    return { head: parsed.head, pullRequest: parsed.pullRequest, merge: null };
+  };
+  const loaded = await readDecisions(repo.repository, reader);
+  assert.equal(loaded.timedOut, undefined);
+  assert.equal(loaded.incomplete, undefined);
+  assert.equal(loaded.decisions.length, 1);
+  assert.equal(loaded.decisions[0]?.digest, digest);
+  assert.equal(loaded.decisions[0]?.decidedAt, '2026-01-01T01:03:00.000Z');
+  assert.equal(loaded.raw?.length, 1);
+
+  // 2b. Non-timeout failure on existing store: incomplete is true, timedOut is NOT set.
+  const nonTimeout = await readDecisions(repo.repository, reader, {
+    git: join(scratch, 'missing-git-binary'),
+  });
+  assert.equal(nonTimeout.incomplete, true);
+  assert.equal(nonTimeout.timedOut, undefined);
+
+  // 2c. Deterministic timeout at the Git boundary: both timedOut and incomplete are true.
   let waitingGit: string;
   let waitBudgetMs: number;
   if (process.platform === 'win32') {
