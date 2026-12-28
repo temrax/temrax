@@ -254,7 +254,12 @@ const COLUMNS = [
       const at = item.landedAt ?? item.refusedAt;
       return at === null ? null : Date.parse(at);
     },
-    cell: (item) => (item.landedAt === null ? missingWord('not landed') : utc(item.landedAt)),
+    cell: (item) =>
+      item.landedAt === null
+        ? missingWord('not landed')
+        : item.estimatedLanding
+          ? [utc(item.landedAt), ' (gate estimate)']
+          : utc(item.landedAt),
   },
 ];
 
