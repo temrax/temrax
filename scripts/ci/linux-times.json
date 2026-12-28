@@ -3,7 +3,7 @@
   ".githooks/test/hooks.test.ts": 88210,
   ".githooks/test/noreply-address.test.ts": 231,
   ".githooks/test/post-commit.test.ts": 2875,
-  ".githooks/test/push-many-refs.test.ts": 18565,
+  ".githooks/test/push-many-refs.test.ts": 18681,
   ".githooks/test/record-refs-gegenprobe.test.ts": 119372,
   ".githooks/test/record-refs.test.ts": 142948,
   ".githooks/test/search-list.test.ts": 262,
