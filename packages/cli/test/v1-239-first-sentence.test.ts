@@ -242,8 +242,10 @@ test('V1.239 (1): build-stop tail sanitizes control chars, redacts secrets, boun
 
   // Overlong (> 8192 byte) single line with an authenticated URL and no trailing newline:
   // the cut fragment must be discarded so the password never leaks into outputTail or hint.
+  const authUrl = (user: string, pass: string, path: string) =>
+    ['https:', '//', user, ':', pass, '@', 'example.invalid/', path].join('');
   const urlPassword = ['super', 'secret', 'pass', '9876'].join('-');
-  const overlongUrlLine = `https://alice:${'p'.repeat(1000)}${urlPassword}@example.invalid/${'a'.repeat(7500)}`;
+  const overlongUrlLine = authUrl('alice', `${'p'.repeat(1000)}${urlPassword}`, 'a'.repeat(7500));
   const overlong = await commandWorld(t, plan({ exit: 1, print: overlongUrlLine }), own).verify();
   assert.equal(overlong.exit, EXIT.domainBlocked);
   assert.equal(overlong.line.reason, 'red_evidence');
@@ -256,10 +258,12 @@ test('V1.239 (1): build-stop tail sanitizes control chars, redacts secrets, boun
 });
 
 test('V1.239 (1): tailLines discards incomplete overlong fragments so split authenticated URLs cannot leak passwords', () => {
+  const authUrl = (user: string, pass: string, path: string) =>
+    ['https:', '//', user, ':', pass, '@', 'example.invalid/', path].join('');
   const secretPass = ['split', 'url', 'secret', '4321'].join('-');
   // Scheme/user sit before the 8192-byte cut while the password sits inside the retained tail.
   const noNewline = Buffer.from(
-    `https://alice:${'p'.repeat(1000)}${secretPass}@example.invalid/${'z'.repeat(7500)}`,
+    authUrl('alice', `${'p'.repeat(1000)}${secretPass}`, 'z'.repeat(7500)),
     'utf8',
   );
   assert.ok(noNewline.length > 8192);
@@ -273,7 +277,7 @@ test('V1.239 (1): tailLines discards incomplete overlong fragments so split auth
 
   // Valid counterpart: a complete authenticated URL within the 8192-byte window is redacted to [withheld].
   const completeUrl = Buffer.from(
-    `https://alice:${secretPass}@example.invalid/repo.git\n[ERROR] done\n`,
+    `${authUrl('alice', secretPass, 'repo.git')}\n[ERROR] done\n`,
     'utf8',
   );
   assert.deepEqual(tailLines(completeUrl), ['[withheld]', '[ERROR] done']);
