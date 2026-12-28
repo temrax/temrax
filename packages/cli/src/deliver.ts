@@ -638,9 +638,45 @@ export async function baseImpactBeforeVerify(
   }
 }
 
+const LOCAL_ORIGIN_REFUSAL =
+  'This delivery target is not supported in this version: Temrax delivers over HTTPS or SSH only. Nothing was changed. Change the "origin" remote to an https:// or SSH address, or run "temrax verify run" locally.';
+
+/** True for local filesystem paths and `file://` URLs; false for HTTPS, SSH, SCP-style, or other remote schemes. */
+function isLocalOriginUrl(url: string): boolean {
+  if (/^file:\/\//iu.test(url)) return true;
+  if (url.startsWith('/') || url.startsWith('\\\\') || /^\.\.?(?:\/|\\)/u.test(url)) return true;
+  if (/^[A-Za-z]:[\\/]/u.test(url)) return true;
+  return !/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(url) && !/^[^/\\]+:/u.test(url);
+}
+
+async function refuseLocalOrigin(host: Host, root: string): Promise<void> {
+  const git = gitExecutable(host, parseOptions([], {}));
+  const repo = { repository: root, git };
+  const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
+  if (top === null) return;
+  try {
+    if (realpathSync.native(top.trim()) !== realpathSync.native(root)) return;
+    checkProvenance(root, [
+      { role: 'verifier', location: verifierLocation },
+      { role: 'git', location: git },
+    ]);
+    if ((await untrustedConfigurationKeys(repo)).length > 0) return;
+  } catch {
+    return;
+  }
+  const urls = (readCheckedGit(repo, ['config', '--local', '--get-all', 'remote.origin.url']) ?? '')
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (urls.length === 1 && isLocalOriginUrl(urls[0]!))
+    throw new CliRefusal('checkout_refused', LOCAL_ORIGIN_REFUSAL);
+}
+
 export async function deliver(argv: readonly string[], host: Host) {
   parseOptions(argv, {});
-  return deliverProject(host, await project(host, process.cwd()));
+  const root = process.cwd();
+  await refuseLocalOrigin(host, root);
+  return deliverProject(host, await project(host, root));
 }
 
 export async function deliverProject(host: Host, target: Project, git = branchGit) {

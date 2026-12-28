@@ -12,7 +12,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { extname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import type { StackAdapter } from '@temrax/core/evidence';
+import { hasFixedSecret } from '@temrax/schema/json-text';
 import { reportReader } from './formats/index.ts';
 import type { ReportReader } from './formats/types.ts';
 import { type AdapterCommand, readPrivateFile } from './adapter.ts';
@@ -22,6 +24,7 @@ import {
   judgeReports,
   outputPath,
   readIndex,
+  stoppedBeforeTests,
   type ReportIndex,
 } from './judge.ts';
 import { leftoversOf, listProcesses, type ListedProcess, type RunningStep } from './leftovers.ts';
@@ -30,6 +33,10 @@ const SHOWN = 20;
 const WAIT_MS = 10_000;
 /** The end of a longer output is kept: a build names the cause of its failure there. */
 const KEPT_BYTES = 1024 * 1024;
+const TAIL_LINES = 20;
+const TAIL_LINE_CHARS = 400;
+const TAIL_MAX_CHARS = 2048;
+const TAIL_READ_BYTES = 8192;
 
 // A workflow consumes the same judgement and bounded output before its private state goes away.
 export const teamDiagnostics = new AsyncLocalStorage<{
@@ -46,6 +53,8 @@ export interface CommandAnswer {
   readonly stillRunning: readonly { readonly name: string; readonly pid: number }[];
   /** The file with the output of a command that did not pass; absent when it printed nothing. */
   readonly output?: string;
+  /** Sanitized last lines of output when a build stopped before any test ran. */
+  readonly outputTail?: readonly string[];
   /** The stored reports that name a failed test, with the message of each; absent without one. */
   readonly reports?: readonly string[];
 }
@@ -94,13 +103,45 @@ function keep(folder: string, name: string, bytes: Uint8Array): string {
   return file;
 }
 
+/** Last non-empty output lines, bounded and cleaned for terminal and JSON display. */
+function tailLines(printed: Buffer): readonly string[] {
+  const slice = printed.length > TAIL_READ_BYTES ? printed.subarray(-TAIL_READ_BYTES) : printed;
+  let start = 0;
+  if (printed.length > TAIL_READ_BYTES && printed[printed.length - TAIL_READ_BYTES - 1] !== 10) {
+    const split = slice.indexOf(10);
+    if (split >= 0) start = split + 1;
+  }
+  const cleaned = stripVTControlCharacters(slice.toString('utf8', start))
+    .replaceAll('\r\n', '\n')
+    .replaceAll('\r', '\n')
+    .split('\n')
+    .map((line) => {
+      const safe = line.replaceAll(/[^\P{Cc}\t]/gu, '?').trimEnd();
+      if (safe.trim().length === 0) return '';
+      if (hasFixedSecret([line, safe])) return '[withheld]';
+      return safe.length > TAIL_LINE_CHARS ? `${safe.slice(0, TAIL_LINE_CHARS)}…` : safe;
+    })
+    .filter((line) => line.length > 0);
+  const last = cleaned.slice(-TAIL_LINES);
+  const kept: string[] = [];
+  let total = 0;
+  for (let i = last.length - 1; i >= 0; i -= 1) {
+    const line = last[i]!;
+    const added = line.length + (kept.length > 0 ? 1 : 0);
+    if (kept.length > 0 && total + added > TAIL_MAX_CHARS) break;
+    kept.push(line);
+    total += added;
+  }
+  return kept.reverse();
+}
+
 /** Undefined means no capture. The team log consumes the bytes without creating a file. */
 function keepOutput(
   root: string,
   name: string,
   index: ReportIndex | null,
   folder: string,
-): { output?: string } | undefined {
+): { output?: string; outputTail?: readonly string[] } | undefined {
   try {
     // Standard output that is the report itself lies beside the rest. An interrupted run has no
     // index that says so.
@@ -122,9 +163,13 @@ function keepOutput(
     }
     const left = streams.reduce((sum, { size }) => sum + size, 0) - printed.length;
     const notice = left > 0 ? `[${left} earlier bytes are left out]\n` : '';
-    return {
-      output: keep(folder, `output-${name}.log`, Buffer.concat([Buffer.from(notice), printed])),
-    };
+    const output = keep(
+      folder,
+      `output-${name}.log`,
+      Buffer.concat([Buffer.from(notice), printed]),
+    );
+    const tail = index !== null && stoppedBeforeTests(index) ? tailLines(printed) : [];
+    return tail.length > 0 ? { output, outputTail: tail } : { output };
   } catch {
     return undefined;
   }

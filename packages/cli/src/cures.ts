@@ -453,6 +453,25 @@ export function runCure(
       }
       const hasOutput = commands.some(({ exit, output }) => exit !== 0 && output !== undefined);
       if (missingCommandTool(commands)) return cures.missingCommandTool(hasOutput);
+      const stoppedCommands = commands.filter(
+        ({ exit, problems }) =>
+          exit !== null &&
+          exit !== 0 &&
+          problems.some((problem) => problem.startsWith('The build stopped before the tests ran')),
+      );
+      if (stoppedCommands.length > 0) {
+        const withTail = stoppedCommands.find(
+          ({ outputTail }) => outputTail !== undefined && outputTail.length > 0,
+        );
+        if (withTail !== undefined) {
+          const where =
+            withTail.output === undefined ? '' : 'Full output stands in the file under "output". ';
+          return `The build stopped before the tests ran. Last lines of output:\n${withTail.outputTail!.join('\n')}\n${where}${AGAIN}`;
+        }
+        return stoppedCommands.some(({ output }) => output !== undefined)
+          ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${AGAIN}`
+          : `The build stopped before the tests ran, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`;
+      }
       return hasOutput ? cures.redCommand : cures.silentCommand;
     default:
       return null;

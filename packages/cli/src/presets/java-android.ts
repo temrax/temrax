@@ -13,6 +13,11 @@ const settingsFile = /^settings\.gradle(?:\.kts)?$/u;
 const versionCatalog = /^gradle\/([^/]+)\.versions\.toml$/u;
 const androidManifest = /^(?:(.*?)\/)?src\/[^/]+\/AndroidManifest\.xml$/u;
 const kmpTestFolder = /(?:^|\/)src\/(?:commonTest|jvmTest|androidUnitTest|androidHostTest)\//u;
+const reversedKmpTestSource =
+  /^(?:(.*?)\/)?([a-z][A-Za-z0-9]*Test)\/src\/(.+\.(?:kt|java|groovy))$/u;
+const STANDARD_SRC_SUBFOLDER =
+  /^(?:main|test|testFixtures|commonMain|commonTest|jvmMain|jvmTest|androidMain|androidTest|androidUnitTest|androidHostTest|androidInstrumentedTest|androidDeviceTest)\//u;
+const MAX_NAMED_REVERSED_FOLDERS = 10;
 const testSource =
   /^(?:(.*?)\/)?src\/([^/]*[tT]est[^/]*)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
 const anySource = /^(?:(.*?)\/)?src\/([^/]+)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
@@ -200,9 +205,59 @@ function blockEntryNames(
 
 const FLAVOR_IGNORED = new Set(['all', 'configureEach']);
 
+const isReversedKmpTestSet = (set: string) =>
+  KMP_HOST_TEST_SETS.has(set) || NON_JVM_KMP_TEST_SET.test(set) || DEVICE_TEST_SETS.has(set);
+
+interface ReversedLayoutFolder {
+  readonly folder: string;
+  readonly file: string;
+}
+
+/**
+ * Unique `<module>/<sourceSet>` (or `<sourceSet>`) folders that use reversed `<sourceSet>/src/...`
+ * layout instead of Gradle's standard `src/<sourceSet>/...`, excluding standalone Gradle
+ * subprojects that have their own `build.gradle(.kts)` or standard `src/main` / `src/test`.
+ */
+function findReversedKmpTestFolders(ownPaths: readonly string[]): readonly ReversedLayoutFolder[] {
+  const buildByFolder = new Map<string, string>();
+  for (const path of ownPaths) {
+    const match = buildFile.exec(path);
+    if (!match) continue;
+    const folder = match[1] ?? '.';
+    if (isModuleFolder(folder)) buildByFolder.set(folder, path);
+  }
+  const fallbackFile =
+    buildByFolder.get('.') ?? ownPaths.find((path) => settingsFile.test(path)) ?? ownPaths[0] ?? '';
+  const found = new Map<string, string>();
+  for (const path of ownPaths) {
+    const match = reversedKmpTestSource.exec(path);
+    if (!match) continue;
+    const parent = match[1] ?? '.';
+    const set = match[2]!;
+    const rest = match[3]!;
+    if (!isModuleFolder(parent) || !isReversedKmpTestSet(set)) continue;
+    if (STANDARD_SRC_SUBFOLDER.test(rest)) continue;
+    const folder = parent === '.' ? set : `${parent}/${set}`;
+    if (buildByFolder.has(folder)) continue;
+    if (!found.has(folder)) found.set(folder, buildByFolder.get(parent) ?? fallbackFile);
+  }
+  return [...found.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([folder, file]) => ({ folder, file }));
+}
+
+function formatReversedFolders(folders: readonly ReversedLayoutFolder[]): string {
+  const shown = folders.slice(0, MAX_NAMED_REVERSED_FOLDERS).map(({ folder }) => `"${folder}"`);
+  const rest = folders.length - shown.length;
+  return rest > 0 ? `${shown.join(', ')}, and ${rest} more` : shown.join(', ');
+}
+
 /** True if the project applies an Android or Kotlin Multiplatform plugin or uses its layout. */
 export function isAndroidOrMultiplatform(project: PresetProject): boolean {
   const aliases = catalogPlugins(project);
+  const aux = auxiliaryBuilds(project);
+  const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
+  if (findReversedKmpTestFolders(ownPaths).length > 0) return true;
   for (const path of project.paths) {
     if (androidManifest.test(path) && isModuleFolder(androidManifest.exec(path)![1] ?? '.'))
       return true;
@@ -211,7 +266,6 @@ export function isAndroidOrMultiplatform(project: PresetProject): boolean {
     const plugins = appliedPlugins(project.read(path) ?? '', aliases);
     if ([...plugins].some(isSpecialPlugin)) return true;
   }
-  const aux = auxiliaryBuilds(project);
   return project.paths.some(
     (path) =>
       insideAny(path, aux) &&
@@ -958,11 +1012,24 @@ export function androidOrMultiplatformCommands(
     });
   }
 
+  const reversedFolders = findReversedKmpTestFolders(ownPaths);
   if (tasks.length === 0) {
+    if (reversedFolders.length > 0)
+      return (
+        `Temrax could not match this source layout (${formatReversedFolders(reversedFolders)}) to a Gradle test task. ` +
+        'Pass the Gradle test task with --test-command and its JUnit XML files with --test-reports.'
+      );
     const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
     return { commands: [], environment: [], ...left };
   }
   if (reportModulesRefusal !== null) return reportModulesRefusal;
+  for (const { folder, file } of reversedFolders) {
+    allNotRun.push({
+      folder,
+      file,
+      reason: 'uses a source layout that Temrax could not match to a Gradle test task',
+    });
+  }
   if (
     buildSrcExcluded &&
     !buildSrcAllowed &&

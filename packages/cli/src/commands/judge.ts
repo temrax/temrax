@@ -104,6 +104,17 @@ export function expectedReports(place: ReportPlace, modules: readonly string[]):
   return { files: place.files, optional: place.optional ?? false, modules };
 }
 
+/** True when a command ran, exited non-zero, and left no reports or report-copy problems. */
+export function stoppedBeforeTests(index: ReportIndex): boolean {
+  return (
+    index.refusal === null &&
+    index.exit !== null &&
+    index.exit !== 0 &&
+    index.reports.length === 0 &&
+    index.problems.length === 0
+  );
+}
+
 /** Judges the reports of one command; `read` gives the bytes of the copy with that number. */
 export function judgeReports(
   index: ReportIndex,
@@ -112,6 +123,14 @@ export function judgeReports(
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
+  if (stoppedBeforeTests(index))
+    return {
+      passed: 0,
+      failed: [],
+      skipped: 0,
+      flaky: [],
+      problems: [`The build stopped before the tests ran (exit code ${index.exit}).`],
+    };
   const problems = [...index.problems];
   const cases: ReportCase[] = [];
   const counts = index.reports.map(({ path, size, sha256 }, number) => {

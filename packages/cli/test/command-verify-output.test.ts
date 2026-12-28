@@ -68,7 +68,7 @@ test('a run without a change against the base says so and starts nothing', async
 test('only a command that did not pass leaves its output, in one private file', async (t) => {
   const PRINTED = 'Sum.java:3: error: incompatible types\n';
   const COMPLAINT = 'The build has failed.\n';
-  const run = async (tool: ToolPlan) => {
+  const run = async (tool: ToolPlan, echoAllowed = false) => {
     const world = commandWorld(t, plan({ print: PRINTED, complain: COMPLAINT, ...tool }), own);
     const { exit, line } = await world.verify();
     const { output } = line.commands[0];
@@ -76,7 +76,7 @@ test('only a command that did not pass leaves its output, in one private file', 
     // Nothing else of the private state holds it, neither a record nor a journal.
     for (const text of [PRINTED, COMPLAINT]) {
       assert.deepEqual(holding(state, text), output === undefined ? [] : [output]);
-      assert.ok(!JSON.stringify(line).includes(text.trim()));
+      if (!echoAllowed) assert.ok(!JSON.stringify(line).includes(text.trim()));
     }
     // A command that did not pass leaves nothing in the checkout, not even something ignored.
     const ignored = output === undefined ? '--ignored=no' : '--ignored';
@@ -87,16 +87,30 @@ test('only a command that did not pass leaves its output, in one private file', 
     return { exit, line, output, state };
   };
   const [build, silent, green] = await Promise.all([
-    run({ exit: 1 }),
+    run({ exit: 1 }, true),
     run({}),
     run({ write: { 'target/a.xml': PASSED } }),
   ]);
-  for (const [{ exit, line, output, state }, reason, hint] of [
-    [build, 'red_evidence', cures.redCommand],
-    [silent, 'no_results', cures.noReport],
-  ] as const) {
-    assert.deepEqual([exit, line.reason], [EXIT.domainBlocked, reason], JSON.stringify(line));
-    assert.equal(line.hint, hint);
+  assert.deepEqual(
+    [build.exit, build.line.reason],
+    [EXIT.domainBlocked, 'red_evidence'],
+    JSON.stringify(build.line),
+  );
+  assert.deepEqual(build.line.commands[0].problems, [
+    'The build stopped before the tests ran (exit code 1).',
+  ]);
+  assert.deepEqual(build.line.commands[0].outputTail, [PRINTED.trim(), COMPLAINT.trim()]);
+  assert.match(build.line.hint, /^The build stopped before the tests ran\./u);
+  assert.ok(build.line.hint.includes(PRINTED.trim()));
+  assert.ok(build.line.hint.includes(COMPLAINT.trim()));
+  assert.match(build.line.hint, /Full output stands in the file under "output"\./u);
+  assert.deepEqual(
+    [silent.exit, silent.line.reason],
+    [EXIT.domainBlocked, 'no_results'],
+    JSON.stringify(silent.line),
+  );
+  assert.equal(silent.line.hint, cures.noReport);
+  for (const { line, output, state } of [build, silent] as const) {
     assert.equal(output, join(dirname(line.resultFile), 'output-tests.log'));
     assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
     // Windows has no such mode. There the private folder above it keeps others out.
