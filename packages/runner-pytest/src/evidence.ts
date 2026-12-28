@@ -258,7 +258,7 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
   }
   if (
     !countsAgree(report) ||
-    (input.marker && report.suiteCounts[0]?.tests !== listing.cases.length)
+    (listing.deselected && report.suiteCounts[0]?.tests !== listing.cases.length)
   )
     return refused('inconsistent_report');
   const separator = input.separator ?? sep;

@@ -8,6 +8,8 @@ export type PytestListingRefusal = 'unreadable_listing' | 'foreign_case';
 export type PytestListing =
   | {
       readonly outcome: 'read';
+      /** Only a selected/total summary states that pytest deselected cases. */
+      readonly deselected?: true;
       /** The listed node IDs in pytest's order. */
       readonly cases: readonly string[];
       /** The listed node IDs per member, every member present. */
@@ -24,12 +26,15 @@ const summaryPattern =
 const selectedPattern =
   /^([1-9][0-9]{0,15})\/([1-9][0-9]{0,15}) tests collected \(([1-9][0-9]{0,15}) deselected\) in [0-9]{1,15}\.[0-9]{2}s(?: \([0-9]{1,6}:[0-5][0-9]:[0-5][0-9]\))?$/u;
 
-function countsMatch(line: string, listed: number, marker: boolean): boolean {
+function summaryKind(line: string, listed: number, marker: boolean): 'plain' | 'selected' | null {
   const plain = summaryPattern.exec(line);
-  if (plain) return Number(plain[1]) === listed && plain[2] === (listed === 1 ? 'test' : 'tests');
+  if (plain)
+    return Number(plain[1]) === listed && plain[2] === (listed === 1 ? 'test' : 'tests')
+      ? 'plain'
+      : null;
   const selected = marker && selectedPattern.exec(line);
-  if (!selected || Number(selected[1]) !== listed) return false;
-  return BigInt(selected[2]!) - BigInt(selected[1]!) === BigInt(selected[3]!);
+  if (!selected || Number(selected[1]) !== listed) return null;
+  return BigInt(selected[2]!) - BigInt(selected[1]!) === BigInt(selected[3]!) ? 'selected' : null;
 }
 
 // No line may hold a control character; pytest escapes them in parameter IDs.
@@ -73,8 +78,8 @@ export function readPytestListing(
   const lines = linesOf(text);
   if (lines === null || lines.length < 3) return refused('unreadable_listing');
   const cases = lines.slice(0, -2);
-  if (lines.at(-2) !== '' || !countsMatch(lines.at(-1)!, cases.length, marker))
-    return refused('unreadable_listing');
+  const summary = summaryKind(lines.at(-1)!, cases.length, marker);
+  if (lines.at(-2) !== '' || summary === null) return refused('unreadable_listing');
   const files = new Map<string, string[]>(members.map((member) => [member, []]));
   const seen = new Set<string>();
   for (const nodeId of cases) {
@@ -87,5 +92,5 @@ export function readPytestListing(
     if (listed === undefined) return refused('foreign_case');
     listed.push(nodeId);
   }
-  return { outcome: 'read', cases, files };
+  return { outcome: 'read', cases, files, ...(summary === 'selected' ? { deselected: true } : {}) };
 }
