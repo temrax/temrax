@@ -12,13 +12,19 @@ import { pathToFileURL } from 'node:url';
 import {
   MAX_PARTS,
   UNKNOWN_MS,
+  isSuiteFile,
   partitionProblem,
   predictedEnd,
   readTimes,
   testParts,
 } from '../ci/test-parts.ts';
 import reporter, { MARKER, fileTimeLines } from '../ci/test-file-times-reporter.ts';
-import { measurementsFromLog, medianTimes, weightsFor } from '../ci/windows-times.ts';
+import {
+  measurementsFromLog,
+  medianTimes,
+  missingWeights,
+  weightsFor,
+} from '../ci/windows-times.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -441,11 +447,34 @@ test('times: a file without a measured weight is refused with its name, nothing 
   });
 });
 
-test('times: the real weights file gives every file a weight above 0', () => {
-  const times = readTimes(readFileSync(path.join(ROOT, 'scripts/ci/windows-times.json'), 'utf8'));
-  assert.ok(times);
-  assert.ok(Object.keys(times).length > 0);
-  for (const [file, ms] of Object.entries(times)) assert.ok(ms > 0, `${file} weighs ${ms}`);
+test('times: missingWeights names unweighted or zero-weighted suite files and returns [] when covered', () => {
+  assert.deepEqual(missingWeights([C, A, B], { [A]: 100, [B]: 0 }), [B, C]);
+  assert.deepEqual(missingWeights([A, B], undefined), [A, B]);
+  assert.deepEqual(missingWeights([C, A, B], { [A]: 100, [B]: 1, [C]: 50 }), []);
+  // Inherited Object.prototype keys never mask a missing weight.
+  assert.deepEqual(missingWeights(['toString'], {}), ['toString']);
+});
+
+test('times: the real weights file gives every file a weight above 0', (t) => {
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+    .split('\0')
+    .filter(Boolean);
+  for (const [platform, file] of [
+    ['windows', 'scripts/ci/windows-times.json'],
+    ['linux', 'scripts/ci/linux-times.json'],
+  ] as const) {
+    const times = readTimes(readFileSync(path.join(ROOT, file), 'utf8'));
+    assert.ok(times, file);
+    assert.ok(Object.keys(times).length > 0, file);
+    for (const [entry, ms] of Object.entries(times))
+      assert.ok(ms > 0, `${file}: ${entry} weighs ${ms}`);
+    const missing = missingWeights(
+      tracked.filter((entry) => isSuiteFile(platform, entry)),
+      times,
+    );
+    if (missing.length > 0)
+      t.diagnostic(`${file} missing weights (${missing.length}): ${missing.join(', ')}`);
+  }
 });
 
 test('times: the reporter names each file from the test runner events, and a failing test stays visible', () => {
