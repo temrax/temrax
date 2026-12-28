@@ -1,0 +1,508 @@
+// Real bare-remote end-to-end and refusal-twin tests for single-user Git-host delivery (V1.196).
+// Parser, transport, Requirements 1-4, and pre-origin checks live in deliver-git-host.test.ts.
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
+import { projectText, type ConfigOptions } from '../../gate/test/support/world.ts';
+import { run } from '../src/cli.ts';
+import { branchProtectedMessage } from '../src/cures.ts';
+import type { GitPushRunner } from '../src/git-push.ts';
+import type { Host } from '../src/host.ts';
+import { EXIT } from '../src/outcome.ts';
+import { git } from './support/gate-world.ts';
+import { gitHostSetup, makeFakeRemote, runRealGit } from './support/git-host.ts';
+import { typedIn } from './support/typed-in.ts';
+import { gitPath } from './support/world.ts';
+
+test('real Git bare remote end-to-end (main checkout and linked worktree): isolates checkout hooks/config, verifies CAS push, and refuses mid-race move', async (t) => {
+  const { world, branch, invoke } = await gitHostSetup(t, {
+    origin: 'https://gitlab.example/team/sub/live.git',
+  });
+  const bare = join(world.world.root, 'remote.git');
+  git(world.world.root, ['init', '--bare', '--quiet', '--initial-branch', 'main', bare]);
+  // Seed remote main with base only (branch is NOT pushed yet).
+  git(world.work, ['push', '--quiet', bare, `${world.base}:refs/heads/main`]);
+
+  // Plant a checkout pre-push hook that would fail and leave a witness file if ever executed.
+  const hookWitness = join(world.world.root, 'hook-ran');
+  const hooksDir = join(world.work, '.git', 'hooks');
+  mkdirSync(hooksDir, { recursive: true });
+  writeFileSync(
+    join(hooksDir, 'pre-push'),
+    `#!/bin/sh\necho ran > "${hookWitness.replaceAll('\\', '/')}"\nexit 1\n`,
+    { mode: 0o755 },
+  );
+
+  // Test-only bridge: executes the real git binary inside Temrax's real disposable room.git,
+  // mapping the test HTTPS URL to the local bare repo while checking production isolation flags.
+  const realLocalBridge = (): GitPushRunner => ({
+    async run(invocation) {
+      assert.equal(invocation.env.GIT_ALLOW_PROTOCOL, 'https');
+      assert.equal(invocation.env.GIT_TERMINAL_PROMPT, '0');
+      assert.ok(existsSync(join(invocation.cwd, 'objects', 'info', 'alternates')));
+      const mappedArgs = invocation.args.map((arg) =>
+        arg === 'https://gitlab.example/team/sub/live.git'
+          ? bare
+          : arg === 'protocol.https.allow=always'
+            ? 'protocol.file.allow=always'
+            : arg,
+      );
+      return runRealGit(
+        gitPath(),
+        mappedArgs,
+        invocation.cwd,
+        { ...invocation.env, GIT_ALLOW_PROTOCOL: 'file' },
+        invocation.timeoutMs,
+      );
+    },
+  });
+
+  const liveHost: Host = {
+    ...world.host,
+    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
+    gitPush: realLocalBridge,
+  };
+
+  // Before pushing the branch: refused with branch_unpushed; remote main unchanged.
+  const beforePush = await invoke(liveHost);
+  assert.equal(beforePush.exit, EXIT.refused);
+  assert.equal(beforePush.answer.refusal, 'branch_unpushed');
+  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), world.base);
+
+  // User pushes branch (without hooks on this fixture push) so HEAD exists on remote branch.
+  git(world.work, ['push', '--quiet', '--no-verify', bare, `${world.head}:refs/heads/${branch}`]);
+
+  // Annotated tag on HEAD must NOT follow the push even when push.followTags=true in global config.
+  git(world.work, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'tag',
+    '-a',
+    'v0.0.1-unwanted',
+    '-m',
+    'Do not push tag',
+    world.head,
+  ]);
+
+  // Now real conditional push lands main == head from disposable room.git without firing checkout hooks or pushing tags.
+  const landed = await invoke(liveHost);
+  assert.equal(landed.exit, EXIT.passed, JSON.stringify(landed.answer));
+  assert.equal(landed.answer.outcome, 'merged');
+  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), world.head);
+  assert.equal(git(bare, ['tag', '--list']), '', 'annotated tags must not be pushed');
+  assert.equal(
+    existsSync(hookWitness),
+    false,
+    'checkout pre-push hook must never run during deliver',
+  );
+
+  // Linked worktree delivery: commit on a new branch in a linked worktree, push it, deliver via alternates.
+  const linked = join(world.world.root, 'linked-wt');
+  git(world.work, ['worktree', 'add', '--quiet', '-b', 'feature/from-wt', linked, world.head]);
+  writeFileSync(join(linked, 'wt-note.txt'), 'from linked worktree\n');
+  git(linked, ['add', '--all']);
+  git(linked, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Linked worktree commit',
+  ]);
+  const wtHead = git(linked, ['rev-parse', 'HEAD']);
+  assert.notEqual(wtHead, world.head);
+  git(linked, ['push', '--quiet', '--no-verify', bare, `${wtHead}:refs/heads/feature/from-wt`]);
+  typedIn(t, linked);
+  const wtExit = await run(['deliver'], liveHost);
+  const wtAnswer = JSON.parse(world.world.lines.at(-1)!);
+  assert.equal(wtExit, EXIT.passed, JSON.stringify(wtAnswer));
+  assert.equal(wtAnswer.outcome, 'merged');
+  assert.equal(wtAnswer.head, wtHead);
+  assert.equal(wtAnswer.base, world.head);
+  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), wtHead);
+  typedIn(t, world.work);
+
+  // Real mid-race against bare remote: remote main advances after ls-remote and before push.
+  git(world.work, ['checkout', '--quiet', '-b', 'feature/other-race', wtHead]);
+  writeFileSync(join(world.work, 'other-race.txt'), 'concurrent landing\n');
+  git(world.work, ['add', '--all']);
+  git(world.work, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Concurrent landing on main',
+  ]);
+  const concurrentMainTip = git(world.work, ['rev-parse', 'HEAD']);
+  git(world.work, ['checkout', '--quiet', '-b', 'feature/raced', wtHead]);
+  writeFileSync(join(world.work, 'raced-change.txt'), 'my change\n');
+  git(world.work, ['add', '--all']);
+  git(world.work, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Raced branch commit',
+  ]);
+  const racedHead = git(world.work, ['rev-parse', 'HEAD']);
+  git(world.work, [
+    'push',
+    '--quiet',
+    '--no-verify',
+    bare,
+    `${racedHead}:refs/heads/feature/raced`,
+  ]);
+  let injectedRace = false;
+  let realPushAttempts = 0;
+  const racedBridge = (): GitPushRunner => ({
+    async run(invocation) {
+      const subcommand = invocation.args[invocation.args.indexOf('-C') + 2];
+      if (subcommand === 'push') {
+        realPushAttempts += 1;
+        if (!injectedRace) {
+          injectedRace = true;
+          git(world.work, [
+            'push',
+            '--quiet',
+            '--no-verify',
+            bare,
+            `${concurrentMainTip}:refs/heads/main`,
+          ]);
+        }
+      }
+      return realLocalBridge().run(invocation);
+    },
+  });
+  const racedResult = await invoke({
+    ...world.host,
+    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
+    gitPush: racedBridge,
+  });
+  assert.equal(racedResult.exit, EXIT.refused);
+  assert.equal(racedResult.answer.refusal, 'stale_base');
+  assert.match(racedResult.answer.message, /1\.\s+Bring main into your branch/u);
+  assert.match(racedResult.answer.message, /2\.\s+Run "temrax deliver" again\./u);
+  assert.doesNotMatch(racedResult.answer.message, /rebase/iu);
+  assert.equal(realPushAttempts, 1);
+  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), concurrentMainTip);
+});
+
+test('refusal twins: red tests, dirty tree, untrusted config, governance rules, default branch, bad protocols, auth, protected branch, and unconfirmed push', async (t) => {
+  // 1. Red test blocks without pushing.
+  const red = await gitHostSetup(t, {
+    testFile: "import test from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n",
+  });
+  const redRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: red.world.base,
+    branchName: red.branch,
+    branchTip: red.world.head,
+  });
+  const redRes = await red.invoke({
+    ...red.world.host,
+    gitPush: () => redRemote.runner,
+  });
+  assert.equal(redRes.exit, EXIT.domainBlocked);
+  assert.equal(redRes.answer.outcome, 'blocked');
+  assert.equal(redRes.answer.reason, 'red_evidence');
+  assert.equal(redRemote.pushInvocations.length, 0);
+
+  // Shared clean repo for dirty, untrusted config, bad origins, branch/cwd, protected, auth, unconfirmed, and moved-HEAD twins.
+  const baseCase = await gitHostSetup(t);
+  const { work } = baseCase.world;
+
+  // 2. Dirty tree blocks without pushing.
+  const dirtyFile = join(work, 'untracked.tmp');
+  writeFileSync(dirtyFile, 'oops');
+  const dirtyRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+  });
+  const dirtyRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => dirtyRemote.runner,
+  });
+  assert.equal(dirtyRes.exit, EXIT.domainBlocked);
+  assert.equal(dirtyRes.answer.reason, 'dirty_tree');
+  assert.equal(dirtyRemote.pushInvocations.length, 0);
+  rmSync(dirtyFile);
+
+  // 3. Untrusted repo .git/config refuses before any network call.
+  git(work, ['config', '--local', 'core.sshCommand', 'evil']);
+  const poisonedRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => assert.fail('must refuse untrusted config before any network call'),
+  });
+  assert.equal(poisonedRes.exit, EXIT.refused);
+  assert.equal(poisonedRes.answer.refusal, 'checkout_refused');
+  assert.match(poisonedRes.answer.message, /core\.sshcommand/u);
+  git(work, ['config', '--local', '--unset-all', 'core.sshCommand']);
+
+  // 4. Embedded password and plaintext http:// refuse without network and without echoing credentials.
+  const secretOrigin = [
+    'https://',
+    ['alice-canary', 'secret-canary'].join(':'),
+    '@gitlab.example/team/app.git',
+  ].join('');
+  git(work, ['remote', 'set-url', 'origin', secretOrigin]);
+  const secretRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => assert.fail('must refuse credentials in URL before any network call'),
+  });
+  assert.equal(secretRes.exit, EXIT.refused);
+  assert.equal(secretRes.answer.refusal, 'checkout_refused');
+  assert.doesNotMatch(JSON.stringify(secretRes.answer), /alice-canary|secret-canary/u);
+
+  git(work, ['remote', 'set-url', 'origin', 'http://gitlab.example/team/app.git']);
+  const httpRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => assert.fail('must refuse plaintext http before any network call'),
+  });
+  assert.equal(httpRes.exit, EXIT.refused);
+  assert.equal(httpRes.answer.refusal, 'checkout_refused');
+  assert.match(httpRes.answer.message, /HTTPS or SSH only/u);
+  git(work, ['remote', 'set-url', 'origin', baseCase.originUrl]);
+
+  // 5. On the default branch refuses before verification or push.
+  git(work, ['checkout', '--quiet', '-b', 'main', baseCase.world.base]);
+  const onMainRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: 'main',
+    branchTip: baseCase.world.base,
+  });
+  const onMainRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => onMainRemote.runner,
+  });
+  assert.equal(onMainRes.exit, EXIT.refused);
+  assert.equal(onMainRes.answer.refusal, 'pull_refused');
+  assert.equal(onMainRemote.pushInvocations.length, 0);
+  git(work, ['checkout', '--quiet', baseCase.branch]);
+
+  // 5b. Detached HEAD and subfolder refuse checkout_refused before any network call.
+  git(work, ['checkout', '--quiet', '--detach', 'HEAD']);
+  const detachedRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => assert.fail('must refuse detached HEAD before any network call'),
+  });
+  assert.equal(detachedRes.exit, EXIT.refused);
+  assert.equal(detachedRes.answer.refusal, 'checkout_refused');
+  git(work, ['checkout', '--quiet', baseCase.branch]);
+  const sub = join(work, 'test');
+  typedIn(t, sub);
+  const subRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => assert.fail('must refuse subfolder before any network call'),
+  });
+  assert.equal(subRes.exit, EXIT.refused);
+  assert.equal(subRes.answer.refusal, 'checkout_refused');
+  typedIn(t, work);
+
+  // 6. Governance modes not supported on non-GitHub hosts (required review + adversarial branch downgrade, approvers, observing, teamCheck) refuse delivery_mode.
+  const govCase = await gitHostSetup(t, { approvers: ['owner'] });
+  const assertDeliveryModeRefused = async (base: string, head: string) => {
+    const remote = makeFakeRemote({
+      defaultBranch: 'main',
+      targetTip: base,
+      branchName: govCase.branch,
+      branchTip: head,
+    });
+    const res = await govCase.invoke({
+      ...govCase.world.host,
+      gitPush: () => remote.runner,
+    });
+    assert.equal(res.exit, EXIT.refused);
+    assert.equal(res.answer.refusal, 'delivery_mode');
+    assert.equal(remote.pushInvocations.length, 0);
+  };
+  await assertDeliveryModeRefused(govCase.world.base, govCase.world.head);
+
+  // Adversarial downgrade: branch removes approvers from temrax.config.json, base still enforces it.
+  const baseConfig = JSON.parse(
+    readFileSync(join(govCase.world.work, 'temrax.config.json'), 'utf8'),
+  );
+  baseConfig.mergeGovernance.approvers = [];
+  writeFileSync(
+    join(govCase.world.work, 'temrax.config.json'),
+    JSON.stringify(baseConfig, null, 2),
+  );
+  git(govCase.world.work, ['add', 'temrax.config.json']);
+  git(govCase.world.work, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-m',
+    'Attempt policy downgrade on branch',
+  ]);
+  const downgradedHead = git(govCase.world.work, ['rev-parse', 'HEAD']);
+  await assertDeliveryModeRefused(govCase.world.base, downgradedHead);
+
+  const govVariants: readonly ConfigOptions[] = [
+    {
+      required: [],
+      approvers: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'observing' } } },
+    },
+    {
+      required: [{ role: 'review', paths: ['test/'] }],
+      approvers: [],
+      gateEffect: 'required',
+      extra: { evidence: { verify: { effectLevel: 'required' } } },
+    },
+    {
+      version: 10,
+      required: [],
+      approvers: teamProject.mergeGovernance.approvers,
+      gateEffect: 'required',
+      extra: {
+        evidence: { verify: { effectLevel: 'required' } },
+        operation: teamProject.operation,
+        delivery: teamProject.delivery,
+      },
+    },
+    {
+      version: 10,
+      required: [],
+      approvers: [],
+      gateEffect: 'required',
+      extra: {
+        evidence: { verify: { effectLevel: 'required' } },
+        teamCheck: 'workflow-pr',
+      },
+    },
+  ];
+  for (const [index, cfg] of govVariants.entries()) {
+    writeFileSync(join(govCase.world.work, 'temrax.config.json'), projectText(cfg));
+    git(govCase.world.work, ['add', 'temrax.config.json']);
+    git(govCase.world.work, ['commit', '--quiet', '-m', `gov base ${index}`]);
+    const govBase = git(govCase.world.work, ['rev-parse', 'HEAD']);
+    git(govCase.world.work, ['commit', '--allow-empty', '--quiet', '-m', `gov head ${index}`]);
+    const govHead = git(govCase.world.work, ['rev-parse', 'HEAD']);
+    await assertDeliveryModeRefused(govBase, govHead);
+  }
+
+  // 7. Protected branch, auth error, and unconfirmed post-push ls-remote each map cleanly without retry or secret echo.
+  typedIn(t, work);
+  const protectedRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+    pushOutcome: () => ({
+      exit: 1,
+      stdout: '',
+      stderr:
+        'remote: GitLab: You are not allowed to push code to protected branches on this project (CANARY-SECRET-42).\n',
+    }),
+  });
+  const protRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => protectedRemote.runner,
+  });
+  assert.equal(protRes.exit, EXIT.refused);
+  assert.equal(protRes.answer.refusal, 'branch_protected');
+  assert.equal(
+    protRes.answer.message,
+    branchProtectedMessage('main', 'gitlab.example', baseCase.world.head),
+  );
+  assert.doesNotMatch(JSON.stringify(protRes.answer), /CANARY-SECRET-42/u);
+  assert.equal(protectedRemote.pushInvocations.length, 1);
+
+  const authRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+    lsRemoteOutcome: () => ({
+      exit: 128,
+      stdout: '',
+      stderr:
+        'fatal: Cannot prompt because user interactivity has been disabled (CANARY-AUTH-99).\n',
+    }),
+  });
+  const authRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => authRemote.runner,
+  });
+  assert.equal(authRes.exit, EXIT.refused);
+  assert.equal(authRes.answer.refusal, 'auth_required');
+  assert.doesNotMatch(JSON.stringify(authRes.answer), /CANARY-AUTH-99/u);
+
+  for (const badConfirm of [
+    { exit: 0, stdout: `${baseCase.world.base}\trefs/heads/main\n`, stderr: '' },
+    { exit: 0, stdout: `${baseCase.world.head}\trefs/heads/sub/main\n`, stderr: '' },
+    { exit: 128, stdout: '', stderr: 'fatal: network dropped' },
+  ]) {
+    const unconfirmedRemote = makeFakeRemote({
+      defaultBranch: 'main',
+      targetTip: baseCase.world.base,
+      branchName: baseCase.branch,
+      branchTip: baseCase.world.head,
+      pushOutcome: () => ({ exit: 0, stdout: ' \thead:refs/heads/main\t1..2\n', stderr: '' }),
+      confirmOutcome: () => badConfirm,
+    });
+    const unconfRes = await baseCase.invoke({
+      ...baseCase.world.host,
+      gitPush: () => unconfirmedRemote.runner,
+    });
+    assert.equal(unconfRes.exit, EXIT.refused);
+    assert.equal(unconfRes.answer.refusal, 'update_unconfirmed');
+    assert.equal(unconfirmedRemote.pushInvocations.length, 1);
+  }
+
+  // 5c. HEAD movement after remote inspection refuses head_changed with zero push calls.
+  let headMoved = false;
+  const movedHeadRemote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: baseCase.world.base,
+    branchName: baseCase.branch,
+    branchTip: baseCase.world.head,
+    lsRemoteOutcome: () => {
+      if (!headMoved) {
+        headMoved = true;
+        git(work, [
+          '-c',
+          'user.name=Example Author',
+          '-c',
+          'user.email=author@example.invalid',
+          'commit',
+          '--allow-empty',
+          '--quiet',
+          '-m',
+          'Moved HEAD after ls-remote',
+        ]);
+      }
+      return {
+        exit: 0,
+        stdout: `ref: refs/heads/main\tHEAD\n${baseCase.world.base}\tHEAD\n${baseCase.world.head}\trefs/heads/${baseCase.branch}\n`,
+        stderr: '',
+      };
+    },
+  });
+  const movedHeadRes = await baseCase.invoke({
+    ...baseCase.world.host,
+    gitPush: () => movedHeadRemote.runner,
+  });
+  assert.equal(movedHeadRes.exit, EXIT.refused);
+  assert.equal(movedHeadRes.answer.refusal, 'head_changed');
+  assert.equal(movedHeadRemote.pushInvocations.length, 0);
+});
