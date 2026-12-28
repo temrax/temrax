@@ -128,11 +128,20 @@ test('a partial session still counts its known writers against stored verdicts',
       },
     ],
   ];
+  // Control: a partial session of another family stores an explicit first verdict and does not
+  // falsely reject that valid stored verdict on status or rerun.
   const c = reviewCheckout(t);
-  const claude = c.session('claude-code', MODEL);
-  const stored = await c.review(claude, 'run', '--author', 'claude');
+  const partialClaude = c.session('claude-code', MODEL, undefined);
+  const stored = await c.review(partialClaude, 'run', '--author', 'claude');
   assert.equal(stored.exit, EXIT.passed);
   const calls = c.api.calls;
+  const status = await c.review(partialClaude, 'status');
+  assert.deepEqual([status.exit, status.line.plan.status], [EXIT.passed, 'current']);
+  const runAgain = await c.review(partialClaude, 'run');
+  assert.deepEqual([runAgain.exit, runAgain.line.status], [EXIT.passed, 'current']);
+  assert.equal(c.api.calls, calls);
+
+  const claude = c.session('claude-code', MODEL);
   for (const [label, makePartial] of cases) {
     c.resetSessions();
     write(recordPath(c.world.home, claude), recordOf('claude-code', [MODEL]));
@@ -147,16 +156,6 @@ test('a partial session still counts its known writers against stored verdicts',
     }
     assert.equal(c.api.calls, calls, label);
   }
-
-  // Control: a partial session of another family does not falsely reject a valid stored verdict.
-  c.resetSessions();
-  const partialClaude = c.session('claude-code', MODEL, undefined);
-  await c.mark(partialClaude);
-  const status = await c.review(partialClaude, 'status');
-  assert.deepEqual([status.exit, status.line.plan.status], [EXIT.passed, 'current']);
-  const runAgain = await c.review(partialClaude, 'run');
-  assert.deepEqual([runAgain.exit, runAgain.line.status], [EXIT.passed, 'current']);
-  assert.equal(c.api.calls, calls);
 });
 
 test('an unreadable session-marks or router-results folder refuses instead of hiding writers', async (t) => {
