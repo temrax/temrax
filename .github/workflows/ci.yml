@@ -177,6 +177,7 @@ jobs:
         shell: bash
         env:
           TEST_PLAN: ${{ needs.plan.outputs.contract }}
+          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
         run: |
           patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
           expected="node --test$(printf ' "%s"' "${patterns[@]}")"
@@ -510,5 +511,28 @@ jobs:
           node-version: 26.13.1
       - name: Hold the run to the obligations of its event
         env:
-          NEEDS: ${{ toJSON(needs) }}
+          # Separate the partitions so even a full plan fits Linux's per-string limit.
+          CI_RESULTS: ${{ toJSON(needs.*.result) }}
+          CI_RESULT_PLAN: ${{ needs.plan.result }}
+          CI_RESULT_STATIC: ${{ needs.static.result }}
+          CI_RESULT_SECRETS: ${{ needs.secrets.result }}
+          CI_RESULT_TEST_PART: ${{ needs.test-part.result }}
+          CI_RESULT_RESOURCES_DOCKER: ${{ needs.resources-docker.result }}
+          CI_RESULT_SYNTHETIC_SUITE: ${{ needs.synthetic-suite.result }}
+          CI_RESULT_WINDOWS_TEST_PART: ${{ needs.windows-test-part.result }}
+          CI_RESULT_WINDOWS_PROOF: ${{ needs.windows-proof.result }}
+          CI_OUT_CONTRACT: ${{ needs.plan.outputs.contract }}
+          CI_OUT_STATIC: ${{ needs.plan.outputs.static }}
+          CI_OUT_SECRETS: ${{ needs.plan.outputs.secrets }}
+          CI_OUT_TEST_PART: ${{ needs.plan.outputs.test-part }}
+          CI_OUT_RESOURCES_DOCKER: ${{ needs.plan.outputs.resources-docker }}
+          CI_OUT_SYNTHETIC_SUITE: ${{ needs.plan.outputs.synthetic-suite }}
+          CI_OUT_WINDOWS_TEST_PART: ${{ needs.plan.outputs.windows-test-part }}
+          CI_OUT_WINDOWS_PROOF: ${{ needs.plan.outputs.windows-proof }}
+          CI_OUT_TEST_MATRIX: ${{ needs.plan.outputs.test-matrix }}
+          CI_OUT_TEST_GITLEAKS: ${{ needs.plan.outputs.test-gitleaks }}
+          CI_OUT_WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
+          CI_OUT_WINDOWS_MATRIX: ${{ needs.plan.outputs.windows-matrix }}
+          CI_OUT_TYPECHECK: ${{ needs.plan.outputs.typecheck }}
+          CI_OUT_VERSION_ONLY: ${{ needs.plan.outputs.version-only }}
         run: node scripts/ci/gate.ts
