@@ -17,7 +17,7 @@ import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import { commandPlanMatches, readCommandChange, requiresAllCommands } from './command-selection.ts';
 import {
-  checkSubmodules,
+  hasGitlink,
   hasLine,
   isAncestor,
   workingTreeDifference,
@@ -125,9 +125,8 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const head = await resolveCommit(candidate, 'HEAD');
   const base = await resolveCommit(candidate, input.base);
   if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
-  const modules = await checkSubmodules(candidate, head, base);
-  if (modules.issue)
-    return { outcome: 'refused', reason: 'unsupported_submodule', ...modules.issue };
+  if (await hasGitlink(candidate, head))
+    return { outcome: 'refused', reason: 'unsupported_submodule' };
   const difference = await workingTreeDifference(candidate, head);
   if (difference !== null) return { outcome: 'refused', reason: difference };
   if (!(await isAncestor(candidate, base, head)))

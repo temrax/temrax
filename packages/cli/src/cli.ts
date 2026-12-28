@@ -63,7 +63,7 @@ const HELP = {
   ui: 'temrax ui [--no-open]\nCollect as observe does and show the cost per verified outcome of this project in the browser.\nThe page is one local file. With --no-open the command only names it.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
-    'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+    'temrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nPlan, approve or run verification. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
     'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',

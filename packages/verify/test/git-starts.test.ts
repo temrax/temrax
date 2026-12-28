@@ -53,9 +53,8 @@ test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24
   assert.equal(moments.length, 1 + 2 * 3, subcommands(starts).join(' '));
   const before = [
     'rev-parse',
-    // The checkout index identifies submodules before comparing the staged tree.
-    'ls-tree',
     'diff-index',
+    'ls-tree',
     'hash-object',
     'read-tree',
     'ls-files',

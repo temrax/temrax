@@ -433,13 +433,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
 
     // The server's plan from a read-only work tree of Q: its files read, none executed.
     const folder = join(work, 'q');
-    const written = await writeReadOnlyTree(target, group, folder, base);
-    if (typeof written !== 'number')
-      return line(EXIT.domainBlocked, {
-        outcome: 'unplanned',
-        reason: 'unsupported_submodule',
-        detail: written,
-      });
+    await writeReadOnlyTree(target, group, folder);
     const planned = await ownCheckout(host, folder, (owned) =>
       planCandidate({
         queueRepository: repository,
@@ -548,7 +542,6 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       writeFileSync(join(out, 'evidence', digest), record, { flag: 'wx' });
     return line(EXIT.passed, {
       outcome: 'planned',
-      submodules: planned.submodules,
       ...(schedule ? { parts: schedule.parts, slowestMs: schedule.slowestMs } : {}),
       // The digest of the manifest's bytes: P's job output, by which G binds P's artifact.
       manifest: createHash('sha256').update(text, 'utf8').digest('hex'),
@@ -561,7 +554,6 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       return line(EXIT.domainBlocked, {
         outcome: 'unplanned',
         reason: error.stop,
-        ...(error.stop === 'unsupported_submodule' ? { detail: error.detail } : {}),
         // Why the stack adapter could not plan its fixed steps, when it names that (row M7.6n).
         ...(error.detail['checks'] === undefined ? {} : { checks: error.detail['checks'] }),
       });

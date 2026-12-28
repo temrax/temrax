@@ -62,14 +62,10 @@ function project(t: TestContext, branch = 'trunk') {
       return {};
     },
   );
-  t.mock.method(childProcess, 'spawnSync', (_file: string, args: string[]) => {
-    if (git.known && args.slice(-3).join(' ') === 'symbolic-ref --quiet refs/remotes/origin/HEAD')
-      return { status: 0, stdout: Buffer.from(remote + '\n') };
-    if (git.known && args.slice(-4).join(' ') === 'show-ref --verify --hash ' + remote)
-      return { status: 0, stdout: Buffer.from(base + '\n') };
-    if (args.join(' ') === 'check-ignore -z --stdin') return { status: 1, stdout: '' };
-    return { status: 1, stdout: Buffer.alloc(0) };
-  });
+  t.mock.method(childProcess, 'spawnSync', (_file: string, args: string[]) => ({
+    status: 0,
+    stdout: args.includes('symbolic-ref') && git.known ? remote : '',
+  }));
   t.mock.method(childProcess, 'execFileSync', () => '');
   syncBuiltinESMExports();
   t.after(() => {

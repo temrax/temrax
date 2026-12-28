@@ -74,13 +74,14 @@ import {
   type PolicyState,
 } from './execution-record.ts';
 import {
-  cleanEntries,
   commitIndex,
-  containingSubmodule,
+  isTreeIntact,
+  isWorkingTreeClean,
   openedName,
   resolveCommit,
   trackedEntries,
-  type CheckoutIndex,
+  untrackedEntries,
+  type CommitIndex,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
@@ -403,7 +404,7 @@ const folded = (path: string) => path.normalize('NFC').toLowerCase();
  */
 function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: string): boolean {
   const own = trimmed(path);
-  if (own.length === 0 || containingSubmodule(tracked, own) !== undefined) return false;
+  if (own.length === 0) return false;
   const key = folded(own);
   if (
     tracked.some((entry) => folded(entry.path) === key || folded(entry.path).startsWith(key + '/'))
@@ -1732,7 +1733,7 @@ interface RunContext {
  * `entries` keeps the check's own list of every untracked entry once it was read.
  */
 interface Moment {
-  readonly index: CheckoutIndex;
+  readonly index: CommitIndex;
   entries: readonly string[] | null;
   nonIgnored: ReadonlySet<string> | null;
 }
@@ -1783,16 +1784,18 @@ async function boundState(
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
   if (at === 'start') {
-    const entries = await cleanEntries(checkout, binding.head);
-    if (!entries) return 'tree_changed';
+    if (!(await isWorkingTreeClean(checkout, binding.head))) return 'tree_changed';
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
     context.baseline = new Map(
-      entries.map((entry) => [entry, ignoreFileDigest(checkout.repository, entry)]),
+      (await untrackedEntries(checkout, binding.head)).map((entry) => [
+        entry,
+        ignoreFileDigest(checkout.repository, entry),
+      ]),
     );
     return null;
   }
-  if (await at.index.difference()) return 'tree_changed';
+  if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
   // Both forms of a link are clean, but a later command would read something else than an earlier one.
   if (canonicalJson(linkTexts(checkout.repository, context.tracked)) !== context.linkTexts)
     return 'tree_changed';
@@ -2591,12 +2594,12 @@ export async function currentReceipts(
     isInside(input.journal, checkout.repository) ||
     Object.keys(input.environment).length === 0 ||
     !matchesPlan(steps, input.obligations) ||
-    environmentProfileDigest(input.environment, input.tools) !== binding.profile
+    environmentProfileDigest(input.environment, input.tools) !== binding.profile ||
+    !(await isWorkingTreeClean(checkout, binding.head))
   )
     return false;
-  const entries = await cleanEntries(checkout, binding.head);
-  if (!entries) return false;
   const tracked = await trackedEntries(checkout, binding.head);
+  const entries = await untrackedEntries(checkout, binding.head);
   const environment = sha256(canonicalJson(sortedEntries(input.environment)));
   const policy = canonicalJson(host.policy());
   const series = commandSeries(input);

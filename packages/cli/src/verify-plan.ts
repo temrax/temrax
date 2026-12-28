@@ -31,7 +31,7 @@ import {
   type CommandSelection,
   versionChange,
   checkContract,
-  checkSubmodules,
+  gitlinkPaths,
   hidingIgnoreFiles,
   isWorkingTreeClean,
   recordDigest,
@@ -221,7 +221,6 @@ type StackStepEntry = Extract<
 export interface PlannedChange {
   readonly pytestMarker?: string;
   readonly commands: CommandSelection;
-  readonly submodules?: Awaited<ReturnType<typeof checkSubmodules>>['pins'];
   readonly reportRoot?: string;
   readonly candidate: GitRepository;
   readonly head: string;
@@ -499,8 +498,12 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const head = await resolveCommit(candidate, input.head ?? 'HEAD');
   if (head === null || (input.head !== undefined && head !== input.head))
     throw new PlanStopped('head_unresolved');
-  const { pins, issue } = await checkSubmodules(candidate, head, base, { copy: input.checkout });
-  if (issue) throw new PlanStopped('unsupported_submodule', issue);
+  const submodules = await gitlinkPaths(candidate, head);
+  if (submodules.length > 0)
+    throw new PlanStopped('unsupported_submodule', {
+      submodules,
+      hint: 'Temrax does not verify repositories with Git submodules yet. Remove the submodule gitlinks or verify outside a repository with submodules.',
+    });
   const prepared = input.profile.commandChange;
   if (
     prepared &&
@@ -586,7 +589,6 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   return {
     ...marker,
     commands,
-    ...(pins.length ? { submodules: pins } : {}),
     candidate,
     head,
     tree,

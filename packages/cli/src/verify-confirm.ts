@@ -9,7 +9,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { isAbsolute, join } from 'node:path';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
-  checkSubmodules,
   gitEnvironment,
   gitSettings,
   pathsOutsideScope,
@@ -98,13 +97,7 @@ export async function confirm<R extends ConfirmRequest>(
   }
   const admin = adminFolder(folder);
   try {
-    const { issue } = await checkSubmodules(target, merge.commit, request.base, { output: folder });
-    if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
-    return await run(
-      host,
-      { ...request, repository: folder, moduleSource: target.repository },
-      merge,
-    );
+    return await run(host, { ...request, repository: folder }, merge);
   } finally {
     if (!(await removeWorktree(request.git, request.repository, folder, admin)))
       // eslint-disable-next-line no-unsafe-finally

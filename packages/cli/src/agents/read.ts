@@ -1,10 +1,10 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
-import { originDefault } from '../origin-default.ts';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
-import { resolveCommit } from '@temrax/verify';
+import { gitEnvironment, gitSettings, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
@@ -65,9 +65,21 @@ export async function readFile(
   }
 }
 
+/** The main branch of `origin`, as a clone or `git remote set-head` recorded it, or `null` without such a record. */
+function mainOfOrigin(repository: string, git: string): string | null {
+  const { status, stdout } = spawnSync(
+    git,
+    [...gitSettings, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+    { cwd: repository, env: gitEnvironment(), encoding: 'utf8', windowsHide: true },
+  );
+  const ref = status === 0 ? stdout.trimEnd() : '';
+  return /^refs\/remotes\/origin\/[A-Za-z0-9._/-]{1,240}$/u.test(ref) ? ref : null;
+}
+
 export async function readMain(repository: string, git: string) {
-  const target = await originDefault(repository, git);
-  if (target === null)
+  const ref = mainOfOrigin(repository, git);
+  const commit = ref === null ? null : await resolveCommit({ repository, git }, ref);
+  if (ref === null || commit === null)
     return {
       branch: null,
       commit: null,
@@ -78,7 +90,6 @@ export async function readMain(repository: string, git: string) {
         next: 'Run git remote set-head origin --auto.',
       } satisfies FileRead,
     };
-  const { ref, commit } = target;
   const file = await readFile(
     { kind: 'base', repository, commit, gitExecutable: git },
     'Bring the file to the main branch, then run git fetch.',

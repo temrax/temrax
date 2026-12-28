@@ -18,8 +18,6 @@ import {
 import { join } from 'node:path';
 import { ghCommand } from '@temrax/core';
 import { githubSite, singleUserOnly } from './github-site.ts';
-import { checkoutOf } from '@temrax/core/project-files';
-import { originDefault } from './origin-default.ts';
 import { githubAggregate } from './aggregate-github.ts';
 import { actingAccount, isVcsAccount } from '@temrax/core/vcs';
 import { approvalAccount, VCS_OPTIONS, vcsChoice, type VcsChoice } from './pull-vcs.ts';
@@ -66,7 +64,6 @@ import {
   type VerificationInput,
   storeApproval,
   storeFullSelection,
-  untrustedConfigurationKeys,
   VerifyRefusal,
   type AggregateToken,
   type ApprovalStore,
@@ -247,7 +244,6 @@ interface Approving {
 interface VerifyRequest {
   readonly teamCommit?: string;
   readonly allowedEnvironment?: readonly string[];
-  readonly moduleSource?: string | undefined;
   /** The places of a caller that owns the checkout already. */
   readonly places?: OwnedPlaces;
   readonly queueRepository?: string;
@@ -760,36 +756,6 @@ function writeResultFile(places: VerifyPlaces, verification: Verification): stri
   return file;
 }
 
-/** Only the two bare commands infer a checkout. An explicit order must still name both inputs. */
-async function defaultVerification(host: Host, operation: 'plan' | 'run'): Promise<string[]> {
-  const explicit = `temrax verify ${operation} --repository <absolute-folder> --base <full-commit-id>`;
-  let repository: string | null;
-  try {
-    repository = checkoutOf(process.cwd());
-  } catch {
-    repository = null;
-  }
-  if (repository === null)
-    throw new CliRefusal('checkout_refused', `Run this in a Git checkout or use "${explicit}".`);
-  const git = gitExecutable(host, parseOptions([], SHARED));
-  let target;
-  try {
-    // This lookup precedes readBase, which checks the settings again before reading the commit.
-    const keys = await untrustedConfigurationKeys({ repository, git });
-    if (keys.length > 0) throw new CliRefusal('unsafe_git_configuration', cures.gitSettings(keys));
-    target = await originDefault(repository, git);
-  } catch (error) {
-    if (error instanceof VerifyRefusal) throw refusedBy(error, git, 'verification refused');
-    throw error;
-  }
-  if (target === null)
-    throw new CliRefusal(
-      'base_unresolved',
-      `Git cannot resolve origin/HEAD here. Set the default branch with "git remote set-head origin --auto" or use "${explicit}".`,
-    );
-  return ['--repository', repository, '--base', target.commit, '--git', git];
-}
-
 export async function verify(argv: readonly string[], host: Host): Promise<ExitCode> {
   const [name, ...rest] = argv;
   if (name === undefined || !Object.hasOwn(VERIFY_OPERATIONS, name))
@@ -797,11 +763,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       'invalid_option',
       `verify takes one of the operations ${Object.keys(VERIFY_OPERATIONS).join(', ')}`,
     );
-  const args =
-    rest.length === 0 && (name === 'run' || name === 'plan')
-      ? await defaultVerification(host, name)
-      : rest;
-  const options = parseOptions(args, VERIFY_OPERATIONS[name]!);
+  const options = parseOptions(rest, VERIFY_OPERATIONS[name]!);
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
@@ -1263,7 +1225,7 @@ async function profileOf(
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
-  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource'>,
+  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places'>,
   base: string,
   contract: ContractHead,
   python?: string,
@@ -1290,7 +1252,6 @@ export async function verifyMerge(
     { ...host, write: (line) => onLine?.(line) },
     {
       ...request,
-      moduleSource: checkout.moduleSource,
       ...(checkout.places && { places: checkout.places }),
       contract,
       fullSelection: true,
@@ -1363,11 +1324,7 @@ async function operateIn(
   let profile: Profile = { environment, tools: request.tools };
   using reports = verificationReports();
   const head = { command: 'verify', operation };
-  const candidate = {
-    repository: request.repository,
-    git: request.git,
-    ...(request.moduleSource ? { moduleSource: request.moduleSource } : {}),
-  };
+  const candidate = { repository: request.repository, git: request.git };
 
   let profileDigest: string;
   let pythonEnvironment: string | null = null;
@@ -1551,7 +1508,6 @@ async function operateIn(
             ...head,
             exit: EXIT.passed,
             outcome: 'planned',
-            submodules: planned.submodules,
             plan: view,
             inventory: cases,
             scaffold: recordDigest(scaffold),
@@ -1580,7 +1536,6 @@ async function operateIn(
           ...head,
           exit: EXIT.passed,
           outcome: operation === 'confirm' ? 'confirmed' : 'approved',
-          submodules: planned.submodules,
           plan: view,
           inventory: cases,
           scaffold: approval.scaffold,
@@ -1726,7 +1681,6 @@ async function operateIn(
         ...head,
         exit,
         outcome: verification.result.verdict,
-        submodules: planned.submodules,
         plan: view,
         ...runView(verification, planned, dirty),
         imageChecks,

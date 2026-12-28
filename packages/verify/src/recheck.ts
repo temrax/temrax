@@ -8,7 +8,6 @@ import { readApproval, readStoredRecord, type ApprovalStore } from './approval-s
 import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
   changedPaths,
-  checkSubmodules,
   gitText,
   isAncestor,
   resolveCommit,
@@ -132,8 +131,6 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     input.candidate.length !== binding.head.length
   )
     return stale('unbound_candidate');
-  const { issue } = await checkSubmodules(repository, input.candidate, input.base);
-  if (issue) return stale('tree_mismatch', issue.submodules);
   // An equivalent commit can supply the reviewed tree. With a moved base the
   // other parent must still supply it, and every change to that tree is checked below.
   if ((await treeOf(repository, input.candidate)) !== binding.tree) {

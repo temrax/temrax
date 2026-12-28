@@ -46,7 +46,6 @@ import {
 import {
   gitGovernanceStore,
   isAncestor,
-  checkSubmodules,
   isWorkingTreeClean,
   localEvidenceStore,
   pathsOutsideScope,
@@ -309,7 +308,7 @@ async function gateInput(
     places: verifying,
   });
   const input: GateInput = {
-    git: checkout,
+    git: delivery.repository,
     subject: {
       repository: delivery.name,
       pullRequest: delivery.number,
@@ -628,7 +627,7 @@ async function decideOnPlatform(
     throw error;
   }
   if ('conflict' in merged) return notLanding(out, 'merge_conflict');
-  return withCheckout(host, delivery, merged.commit, run.pull.base, async (checkout) => {
+  return withCheckout(host, delivery, merged.commit, async (checkout) => {
     let green = run.green;
     if (green === null) {
       if (run.pull.state !== 'ready') return notLanding(out, 'not_ready');
@@ -680,7 +679,6 @@ async function withCheckout<T>(
   host: Host,
   delivery: Delivery,
   commit: string,
-  base: string,
   run: (checkout: GitRepository) => Promise<T>,
 ): Promise<T> {
   const places = placesOf(host.home);
@@ -697,13 +695,8 @@ async function withCheckout<T>(
         throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
       throw error;
     }
-    const { issue } = await checkSubmodules(delivery.repository, commit, base, { output: folder });
-    if (issue) throw new CliRefusal('unsupported_submodule', issue.hint);
-    return await run({
-      repository: folder,
-      git: delivery.repository.git,
-      moduleSource: delivery.repository.repository,
-    });
+    const checkout = { repository: folder, git: delivery.repository.git };
+    return await run(checkout);
   } finally {
     await removeCheckout(delivery.repository, folder);
     forgetMaker(folder);
@@ -731,7 +724,7 @@ async function decideSerialized(
       return {
         tips: () => refTips(delivery.repository, refs),
         judge: () =>
-          withCheckout(host, delivery, candidate.commit, candidate.base, async (checkout) => {
+          withCheckout(host, delivery, candidate.commit, async (checkout) => {
             await checkCheckout(checkout, candidate.commit);
             return ownCheckout(host, checkout.repository, async (verifying) => {
               const { input, tree } = await gateInput(

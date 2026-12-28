@@ -174,11 +174,6 @@ export const readPull = () => ({
 export const installedAdapter = () => io.adapter;
 export const checkedBase = baseConfiguration;
 export const isWorkingTreeClean = () => true;
-// The in-memory merge tree has only ordinary files and no real Git executable.
-export const checkSubmodules = (_git: unknown, target: string, from: string) => {
-  if (target !== commit || from !== base) throw new Error('unexpected submodule comparison');
-  return { pins: [], issue: null };
-};
 export const journalFolder = () => 'unused';
 export const addCheckout = () => {};
 export const removeCheckout = () => {};
