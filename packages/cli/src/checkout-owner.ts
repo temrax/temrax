@@ -35,7 +35,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { executionDefaults } from '@temrax/core/execution';
 import { fileSlotBackend, openSlots, slotJobRoot, SlotRefusal, type Slots } from '@temrax/slots';
 import {
-  type HelperFailureRecord,
   helperRecordOf,
   hostSupervisor,
   identityProbe,
@@ -183,19 +182,8 @@ function jobsIn(folder: string): readonly string[] {
     .map((name) => join(folder, name));
 }
 
-function windowsHelperAdvice({ outcome, cause }: HelperFailureRecord): string {
-  if (outcome === 'policy_blocked') return 'Windows policy blocked the verification helper.';
-  // The storage worker waits on a message port, so a timeout there has no system error code.
-  const timedOut =
-    cause.code === 'ETIMEDOUT' ||
-    (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
-  return timedOut
-    ? 'The Windows helper did not answer in time. Run the command again.'
-    : 'The Windows helper did not return a usable answer. Run the command again.';
-}
-
 /** What the last job of a job directory left behind. Only a confirmed end is `nothing`. */
-function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' | HelperFailureRecord {
+function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' {
   const records = recordsOf(jobDirectory);
   try {
     const ticket = hostSupervisor.recover(records);
@@ -203,8 +191,6 @@ function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' | H
     const state = hostSupervisor.inspect(ticket);
     if (terminalStates.includes(state.state)) return 'nothing';
     if (live(state)) return 'running';
-    if (process.platform === 'win32' && state.state === 'unconfirmed' && state.helper)
-      return state.helper;
   } catch {
     // Unreadable records prove nothing.
   }
@@ -217,8 +203,6 @@ function leftIn(jobDirectory: string): 'nothing' | 'running' | 'unconfirmed' | H
 async function settled(jobDirectory: string): Promise<ReturnType<typeof leftIn>> {
   for (let look = 1; ; look += 1) {
     const left = leftIn(jobDirectory);
-    // Inspection can seal or clean up a job. Never poll through a failed helper call.
-    if (typeof left !== 'string') throw unconfirmed(jobDirectory, left);
     if (left !== 'unconfirmed' || look === LOOKS) return left;
     await delay(AGAIN_MS);
   }
@@ -313,12 +297,8 @@ async function endLeftBehind(jobDirectory: string): Promise<boolean> {
     try {
       const ticket = hostSupervisor.recover(recordsOf(jobDirectory));
       if (ticket === undefined) return true;
-      const state = hostSupervisor.cancel(ticket);
-      if (terminalStates.includes(state.state)) return true;
-      if (process.platform === 'win32' && state.state === 'unconfirmed' && state.helper)
-        throw unconfirmed(jobDirectory, state.helper);
-    } catch (error) {
-      if (error instanceof CliRefusal) throw error;
+      if (terminalStates.includes(hostSupervisor.cancel(ticket).state)) return true;
+    } catch {
       if (isGone(recordsOf(jobDirectory))) return true;
     }
     if (Date.now() >= until) return false;
@@ -377,10 +357,10 @@ async function checkEarlierJobs(
 export const unconfirmedCure = (jobDirectory: string) =>
   `End every process it may have left (restart the computer), then move this folder away: ${jobDirectory}`;
 
-const unconfirmed = (jobDirectory: string, helper?: HelperFailureRecord) =>
+const unconfirmed = (jobDirectory: string) =>
   new CliRefusal(
     'end_unconfirmed',
-    `An earlier Temrax verification left a job without a confirmed end. ${helper ? windowsHelperAdvice(helper) : unconfirmedCure(jobDirectory)}`,
+    `An earlier Temrax verification left a job without a confirmed end. ${unconfirmedCure(jobDirectory)}`,
   );
 
 /**
@@ -416,22 +396,12 @@ export async function ownCheckout<T>(
     throw error;
   }
   /** Changes the record in one step, from the owners whose process is not proven ended. */
-  const change = async (
-    next: (living: readonly Owner[]) => readonly Owner[],
-    checkout?: Checkout,
-  ) => {
+  const change = async (next: (living: readonly Owner[]) => readonly Owner[]) => {
     for (;;) {
       const text = await record.read().catch(recordError);
-      const living = ownersOf(text).filter((owner) => {
-        if (over.has(owner.run)) return false;
-        const before = identity.lastFailure?.();
-        const state = identity.state(owner);
-        if (state === 'unknown' && checkout && same(owner, checkout)) {
-          const failure = identity.lastFailure?.();
-          if (failure && failure !== before) throw new SlotRefusal(failure.outcome, failure);
-        }
-        return state !== 'ended';
-      });
+      const living = ownersOf(text).filter(
+        (owner) => !over.has(owner.run) && identity.state(owner) !== 'ended',
+      );
       if (await record.compareAndSet(text, recordOf(next(living))).catch(recordError))
         return living;
     }
@@ -450,14 +420,29 @@ export async function ownCheckout<T>(
       if (other !== undefined) return living;
       own = { ...me, ...identity.current() };
       return [...living, own];
-    }, checkout);
+    });
     // The other one lives, or nobody can judge it: it is told apart from nothing and never ended.
     if (other !== undefined) throw await busy(BUSY, runningStepIn(join(jobRoot, nameOf(other))));
   } catch (error) {
     if (error instanceof CliRefusal) throw error;
-    // The lock wraps a helper failure in a slot refusal. The owner's own probe throws it directly.
+    // The first identity lookup is wrapped by the lock. The caller's own probe can throw directly.
     const helper = host.platform === 'win32' ? helperRecordOf(error) : null;
-    if (helper) throw new CliRefusal(helper.outcome, windowsHelperAdvice(helper));
+    if (helper?.outcome === 'policy_blocked')
+      throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
+    if (helper) {
+      const { cause } = helper;
+      // A port timeout in the storage reader has no system error code.
+      const timedOut =
+        cause.code === 'ETIMEDOUT' ||
+        (cause.call === 'storage-reader' && cause.detail === 'storage check timed out');
+      throw new CliRefusal(
+        helper.outcome,
+        timedOut
+          ? 'The Windows helper did not answer in time. Run the command again.'
+          : 'The Windows helper did not return a usable answer. Run the command again.',
+      );
+    }
+    // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
     if (host.platform === 'darwin' && code === 'helper_start_failed')
       throw new CliRefusal(code, macAdvice(host, 'helper'));
@@ -468,19 +453,12 @@ export async function ownCheckout<T>(
         code,
         'The Windows helper requires the x64 runtime. Use x64 Node.js on Windows on ARM and reinstall Temrax with optional dependencies.',
       );
-    const owners = join(jobRoot, 'owners');
-    const unreadable =
-      error instanceof SlotRefusal
-        ? code === 'state_unreadable'
-        : error instanceof Error && 'path' in error && error.path === owners;
-    const reason = `Temrax cannot read which verifications are running (${code}).`;
     throw new CliRefusal(
       code,
-      unreadable ? `${reason} When none is, move this folder away: ${owners}` : reason,
+      `Temrax cannot read which verifications are running (${code}). When none is, move this folder away: ${join(jobRoot, 'owners')}`,
     );
   }
 
-  let checkedEarlierJobs = false;
   try {
     // Before the first job: whoever finds a job of this verification later can ask who started it.
     mkdirSync(join(jobRoot, nameOf(own!)), { recursive: true });
@@ -496,9 +474,8 @@ export async function ownCheckout<T>(
         // Without the extra evidence a later verification still checks every match.
       }
     }
-    const ended = await checkEarlierJobs(jobRoot, own!, identity, birth);
-    checkedEarlierJobs = true;
-    if (ended) host.output('stderr', new TextEncoder().encode(ENDED_EARLIER + '\n'));
+    if (await checkEarlierJobs(jobRoot, own!, identity, birth))
+      host.output('stderr', new TextEncoder().encode(ENDED_EARLIER + '\n'));
     return await run({
       ...places,
       jobs: join(jobRoot, nameOf(own!)),
@@ -518,18 +495,11 @@ export async function ownCheckout<T>(
       const names = readdirSync(jobRoot);
       const reports = readdirSync(places.root).filter((name) => ownReports.test(name));
       const living = await change((owners) => owners.filter(({ run }) => run !== own.run));
-      // Re-inspecting the previous job here could repeat a failed seal or cleanup.
-      if (!checkedEarlierJobs) return;
       const owned = new Set(living.map(({ run }) => run));
       for (const name of names) {
         const run = ownFolder.exec(name)?.[3];
         if (name.startsWith(REMOVED)) discard(jobRoot, name);
-        else if (
-          run !== undefined &&
-          run !== own.run &&
-          !owned.has(run) &&
-          isDone(join(jobRoot, name))
-        )
+        else if (run !== undefined && !owned.has(run) && isDone(join(jobRoot, name)))
           discard(jobRoot, name);
       }
       // A test that outlives its Temrax still writes its report. Its folder of jobs is there then.

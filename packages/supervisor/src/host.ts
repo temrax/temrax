@@ -145,8 +145,7 @@ function windowsProbe(): IdentityProbe {
         if (answer.status === 3) return 'ended';
         failure = answer.failure();
         return 'unknown';
-      } catch (error) {
-        if (error instanceof HelperFailure) failure = error;
+      } catch {
         return 'unknown';
       }
     },

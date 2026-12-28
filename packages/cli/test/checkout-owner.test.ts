@@ -61,7 +61,13 @@ const busy = { name: 'CliRefusal', code: 'checkout_busy' };
 
 // Delay one real keeper answer, or supply the failure Node reports when the start times out.
 // The lock and the owner each ask for the caller's identity.
-for (const scenario of ['slow start', 'lock timeout', 'owner timeout', 'invalid answer']) {
+for (const scenario of [
+  'slow start',
+  'lock timeout',
+  'owner timeout',
+  'invalid answer',
+  'policy block',
+]) {
   test(
     'Windows checkout helper: ' + scenario,
     { skip: process.platform !== 'win32' },
@@ -83,6 +89,29 @@ for (const scenario of ['slow start', 'lock timeout', 'owner timeout', 'invalid 
             'import runpy,sys,time;time.sleep(6);sys.argv.pop(0);runpy.run_path(sys.argv[0],run_name="__main__")';
           return original(file, [...args.slice(0, 3), '-c', delayStart, ...args.slice(3)], options);
         }
+        if (scenario === 'policy block')
+          throw new HelperFailure({
+            outcome: 'policy_blocked',
+            cause: {
+              call: 'birth',
+              executable: helper.path,
+              code: 'EACCES',
+              errno: null,
+              status: null,
+              signal: null,
+              detail: null,
+            },
+            evidence: 'recorded',
+            policy: {
+              log: 'Microsoft-Windows-CodeIntegrity/Operational',
+              event: 3077,
+              record: 1,
+              time: '2026-01-01T00:00:00Z',
+              policyName: 'test',
+              policyId: 'test',
+              status: 'blocked',
+            },
+          });
         if (scenario === 'invalid answer')
           return { status: 0, stdout: 'unknown', stderr: '', signal: null };
         return {
@@ -96,6 +125,11 @@ for (const scenario of ['slow start', 'lock timeout', 'owner timeout', 'invalid 
         if (scenario === 'slow start') {
           assert.equal(await own(repository, () => 'verified'), 'verified');
           assert.ok(births > 0);
+        } else if (scenario === 'policy block') {
+          await assert.rejects(own(repository, unexpectedVerification), {
+            code: 'policy_blocked',
+            message: 'Windows policy blocked the verification helper.',
+          });
         } else {
           await assert.rejects(
             own(repository, () => assert.fail('unexpected verification')),
@@ -133,121 +167,6 @@ test('Windows checkout: the storage reader timed out', onlyWindows, async (t) =>
     },
   );
 });
-
-function failWindowsCall(t: TestContext, verb: string, failure?: HelperFailure) {
-  const original = childProcess.spawnSync;
-  let calls = 0;
-  childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) => {
-    if (basename(file) !== 'python.exe' || args?.[4] !== verb)
-      return original(file, args ?? [], options ?? {});
-    calls++;
-    if (failure) throw failure;
-    return {
-      status: null,
-      signal: 'SIGTERM',
-      error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }),
-    };
-  }) as typeof original;
-  syncBuiltinESMExports();
-  t.after(() => {
-    childProcess.spawnSync = original;
-    syncBuiltinESMExports();
-  });
-  return () => calls;
-}
-
-test('Windows checkout: a policy block is not a broken record', onlyWindows, async (t) => {
-  const { own, checkout } = world(t);
-  const { path } = provisionCurrentHelper();
-  failWindowsCall(
-    t,
-    'birth',
-    new HelperFailure({
-      outcome: 'policy_blocked',
-      cause: {
-        call: 'birth',
-        executable: path,
-        code: 'EACCES',
-        errno: null,
-        status: null,
-        signal: null,
-        detail: null,
-      },
-      evidence: 'recorded',
-      policy: {
-        log: 'Microsoft-Windows-CodeIntegrity/Operational',
-        event: 3077,
-        record: 1,
-        time: '2026-01-01T00:00:00Z',
-        policyName: 'test',
-        policyId: 'test',
-        status: 'blocked',
-      },
-    }),
-  );
-  await assert.rejects(own(checkout('policy'), unexpectedVerification), {
-    code: 'policy_blocked',
-    message: 'Windows policy blocked the verification helper.',
-  });
-});
-
-for (const failure of ['timeout', 'thrown failure']) {
-  test('Windows checkout: owner identity ' + failure, onlyWindows, async (t) => {
-    const { own, checkout, jobRoot } = world(t);
-    const path = checkout('owner');
-    await own(path, async () => {
-      const record = join(jobRoot, 'owners', 'state.json');
-      const before = readFileSync(record, 'utf8');
-      const unavailable = new HelperFailure({
-        outcome: 'helper_start_failed',
-        cause: {
-          call: 'storage-reader',
-          executable: 'python.exe',
-          code: null,
-          errno: null,
-          status: null,
-          signal: null,
-          detail: 'storage check timed out',
-        },
-        evidence: 'not_queried',
-        policy: null,
-      });
-      failWindowsCall(t, 'identity', failure === 'timeout' ? undefined : unavailable);
-      await assert.rejects(own(path, unexpectedVerification), {
-        code: 'helper_start_failed',
-        message: helperTimeout,
-      });
-      assert.equal(readFileSync(record, 'utf8'), before);
-      await own(checkout('other'), () => 'other checkout');
-    });
-  });
-}
-
-for (const verb of ['seal', 'cleanup']) {
-  test('Windows checkout: a timed out ' + verb + ' is not repeated', onlyWindows, async (t) => {
-    const { own, checkout, leave } = world(t);
-    const path = checkout('earlier');
-    const generation = join(await leave(path), 'adapter', 'generation-1');
-    const token = randomUUID();
-    const ended = [process.pid, '100000000000000000'];
-    writeFileSync(
-      join(generation, 'request'),
-      [randomUUID(), token, 'command', ...ended].join('\n'),
-    );
-    if (verb === 'cleanup') {
-      writeFileSync(join(generation, 'keeper'), [token, ...ended].join('\n'));
-      writeFileSync(join(generation, 'intent'), token + '\nlaunch');
-    }
-    const attempts = failWindowsCall(t, verb);
-    await assert.rejects(own(path, unexpectedVerification), {
-      code: 'end_unconfirmed',
-      message:
-        'An earlier Temrax verification left a job without a confirmed end. ' + helperTimeout,
-    });
-    assert.equal(attempts(), 1);
-    assert.ok(existsSync(generation));
-  });
-}
 
 test(
   'a Windows ARM Node process cannot acquire a verification identity',
