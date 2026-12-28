@@ -14,6 +14,7 @@ import {
   recordStore,
   recordTimes,
   refName,
+  storeRefExists,
   type CommitNode,
   type HostedProject,
 } from './local-git.ts';
@@ -69,6 +70,12 @@ export interface StoredDecisions {
   readonly decisions: readonly StoredDecision[];
   /** Records the reader refused (not named by their digest, or refused by the record reader). */
   readonly refused: number;
+  /** `true` when the store exists but reading its history or blobs timed out. */
+  readonly timedOut?: boolean;
+  /** `true` when the store exists but could not be read cleanly. */
+  readonly incomplete?: boolean;
+  /** Raw store entries already read in this pass, reusable by another reader in the same run. */
+  readonly raw?: readonly { readonly digest: string; readonly text: string | null }[];
 }
 
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
@@ -125,18 +132,22 @@ export async function* storedRecords(repository: string, ref: string) {
   }
 }
 
-/** The gate decisions of the local store. No store holds none. */
+/** The gate decisions of the local store. No store holds none; a timeout or failed read of an existing store is reported. */
 export async function readDecisions(
   repository: string,
   read: DecisionReader,
+  options?: { readonly timeoutMs?: number },
 ): Promise<StoredDecisions> {
   if (typeof read !== 'function') throw new TypeError('read must be a decision reader');
   const decisions: StoredDecision[] = [];
   const direct: StoredDirectDecision[] = [];
+  const raw: { readonly digest: string; readonly text: string | null }[] = [];
   let refused = 0;
   try {
-    const times = await recordTimes(repository, DECISION_STORE);
-    for await (const { digest, text } of storedRecords(repository, DECISION_STORE)) {
+    const times = await recordTimes(repository, DECISION_STORE, options?.timeoutMs);
+    for await (const entry of storedRecords(repository, DECISION_STORE)) {
+      raw.push(entry);
+      const { digest, text } = entry;
       // A record is read only under its own digest, by the exact reader of its kind.
       const decision = text === null ? null : read(text);
       if (decision === null || !fullId.test(decision.head)) refused += 1;
@@ -145,10 +156,13 @@ export async function readDecisions(
       else decisions.push({ ...decision, digest, decidedAt: times.get(digest) ?? null });
     }
   } catch (error) {
-    if (error instanceof GitReadFailure) return { decisions: [], refused: 0 };
-    throw error;
+    if (!(error instanceof GitReadFailure)) throw error;
+    if (error.timedOut) return { decisions: [], refused: 0, timedOut: true, incomplete: true };
+    const exists = await storeRefExists(repository, DECISION_STORE).catch(() => true);
+    if (!exists) return { decisions: [], refused: 0 };
+    return { decisions: [], refused: 0, incomplete: true };
   }
-  return { decisions, refused, ...(direct.length ? { direct } : {}) };
+  return { decisions, refused, raw, ...(direct.length ? { direct } : {}) };
 }
 
 /**

@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { checkStoreTips, readStoreTips } from '../src/index.ts';
+import { checkStoreTips, readStoreTips, readStoreTipsWithFormat } from '../src/index.ts';
+import { canonicalText } from '../src/canonical.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { countGitStarts } from './support/git-starts.ts';
 import { historyArtifact } from './support/history.ts';
@@ -81,4 +82,31 @@ test('checkStoreTips: equal tips run one tree listing and still refuse when the 
   const objects = toy.run('rev-parse', '--git-path', 'objects');
   rmSync(join(toy.repository, objects, tree.slice(0, 2), tree.slice(2)));
   await assert.rejects(checkStoreTips(git, tips, tips));
+});
+
+test('V1.281a: readStoreTipsWithFormat distinguishes v1 record-tips from legacy history-index', () => {
+  const tips = [{ ref: 'refs/temrax/contracts', commit: '8'.repeat(40) }];
+  const v1 = historyArtifact({ tips });
+  assert.deepEqual(readStoreTipsWithFormat(v1.manifest, v1.files), { tips, legacy: false });
+  assert.deepEqual(readStoreTips(v1.manifest, v1.files), tips);
+
+  // Legacy history-index v1 document parses with legacy: true so G forces a full history check.
+  const legacyIndex = canonicalText({
+    schemaVersion: 1,
+    kind: 'history-index',
+    repository: 'toy-owner/toy-repo',
+    entries: [],
+    recordTips: tips,
+  });
+  const legacyBytes = new TextEncoder().encode(legacyIndex);
+  const legacyDigest = createHash('sha256').update(legacyBytes).digest('hex');
+  const legacyManifest = JSON.stringify({
+    ...JSON.parse(v1.manifest),
+    index: legacyDigest,
+    records: [legacyDigest],
+  });
+  assert.deepEqual(
+    readStoreTipsWithFormat(legacyManifest, new Map([[legacyDigest, legacyBytes]])),
+    { tips, legacy: true },
+  );
 });

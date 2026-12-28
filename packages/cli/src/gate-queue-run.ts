@@ -48,7 +48,7 @@ import {
   baseConfiguration,
   canonicalJson,
   checkStoreTips,
-  readStoreTips,
+  readStoreTipsWithFormat,
   resolveCommit,
   refTips,
   VerifyRefusal,
@@ -234,22 +234,78 @@ function runOf(host: Host, options: ParsedOptions): Run {
   };
 }
 
+const MISSING_PREVIOUS_REASONS: ReadonlySet<string> = new Set([
+  'own_run_unknown',
+  'no_run',
+  'not_succeeded',
+  'artifact_missing',
+  'artifact_expired',
+]);
+
+const pinBlobForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\ttemrax\.pin\.json\0$/u;
+
+/** Reads `ls-tree -z <commit> -- temrax.pin.json` in `target`; `null` on failure. */
+function pinTreeLine(target: GitRepository, commit: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      target.git,
+      ['-C', target.repository, 'ls-tree', '-z', commit, '--', 'temrax.pin.json'],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 },
+      (error, stdout) => resolve(error ? null : stdout),
+    );
+  });
+}
+
+/** Whether `temrax.pin.json` has the exact same regular-file blob OID at `baseParent` and `base`. */
+async function samePinFile(
+  target: GitRepository,
+  baseParent: string,
+  base: string,
+): Promise<boolean> {
+  const [before, after] = await Promise.all([
+    pinTreeLine(target, baseParent),
+    pinTreeLine(target, base),
+  ]);
+  if (before === null || after === null) return false;
+  const beforeMatch = pinBlobForm.exec(before);
+  const afterMatch = pinBlobForm.exec(after);
+  return beforeMatch !== null && afterMatch !== null && beforeMatch[1] === afterMatch[1];
+}
+
 async function previousGroup(
   api: ActionsApi,
   repository: string,
   target: GitRepository,
   run: { readonly id: string; readonly base: string; readonly group: string },
   workflow: { readonly ref: string; readonly sha: string },
-): Promise<PreviousGroup> {
+): Promise<
+  | { readonly result: PreviousGroup; readonly baseParent: string }
+  | {
+      readonly result: Extract<PreviousGroup, { readonly outcome: 'none' }>;
+      readonly baseParent: null;
+    }
+> {
   const { base } = run;
   const baseParent = await resolveCommit(target, `${base}^1`);
-  if (baseParent === null) return { outcome: 'none', reason: 'no_run' };
+  if (baseParent === null)
+    return { result: { outcome: 'none', reason: 'no_run' }, baseParent: null };
   try {
     const workflowUrl = await ownWorkflowUrl(api, run);
-    if (workflowUrl === null) return { outcome: 'none', reason: 'own_run_unknown' };
-    return await previousGroupOutput(api, { repository, base, baseParent, workflow, workflowUrl });
+    if (workflowUrl === null)
+      return { result: { outcome: 'none', reason: 'own_run_unknown' }, baseParent };
+    return {
+      result: await previousGroupOutput(api, {
+        repository,
+        base,
+        baseParent,
+        workflow,
+        workflowUrl,
+      }),
+      baseParent,
+    };
   } catch (error) {
-    if (error instanceof CiRefusal) return { outcome: 'none', reason: 'artifact_unreadable' };
+    if (error instanceof CiRefusal)
+      return { result: { outcome: 'none', reason: 'artifact_unreadable' }, baseParent };
     throw error;
   }
 }
@@ -261,9 +317,9 @@ function stageChecks(
   git: GitRepository,
   stage: StageOptions,
   api: ActionsApi,
-): Pick<QueueRunInput, 'serverVerify' | 'storeTips'> {
+): Pick<QueueRunInput, 'serverVerify' | 'storeHistory' | 'storeTips'> {
   const storeTips: NonNullable<QueueRunInput['storeTips']> = async (tips) => {
-    const previous = await previousGroup(
+    const { result: previous } = await previousGroup(
       api,
       run.name,
       git,
@@ -271,11 +327,41 @@ function stageChecks(
       stage.workflow,
     );
     if (previous.outcome === 'none') return { outcome: 'grown' };
-    const recorded = readStoreTips(previous.content.manifest, previous.content.files);
+    const { tips: recorded } = readStoreTipsWithFormat(
+      previous.content.manifest,
+      previous.content.files,
+    );
     return checkStoreTips(git, recorded, tips);
   };
+  const storeHistory: NonNullable<QueueRunInput['storeHistory']> = async () => {
+    const { result: previous, baseParent } = await previousGroup(
+      api,
+      run.name,
+      git,
+      { id: String(run.id), base: run.base, group: run.group },
+      stage.workflow,
+    );
+    if (previous.outcome === 'none') {
+      if (MISSING_PREVIOUS_REASONS.has(previous.reason))
+        return { status: 'missing', reason: previous.reason };
+      return { status: 'corrupt', reason: previous.reason };
+    }
+    let parsed: ReturnType<typeof readStoreTipsWithFormat>;
+    try {
+      parsed = readStoreTipsWithFormat(previous.content.manifest, previous.content.files);
+    } catch {
+      return { status: 'corrupt', reason: 'tips_unreadable' };
+    }
+    const incremental = !parsed.legacy && (await samePinFile(git, baseParent!, run.base));
+    return {
+      status: 'confirmed',
+      tips: parsed.tips,
+      incremental,
+      check: (tips) => checkStoreTips(git, parsed.tips, tips),
+    };
+  };
   const { planDigest } = stage;
-  if (planDigest === null) return { storeTips };
+  if (planDigest === null) return { storeHistory, storeTips };
   const serverVerify: NonNullable<QueueRunInput['serverVerify']> = async (subject) => {
     const configuration = await baseConfiguration(git, run.base);
     const settings = configuration.settings.verify;
@@ -312,7 +398,7 @@ function stageChecks(
       throw error;
     }
   };
-  return { storeTips, serverVerify };
+  return { storeHistory, storeTips, serverVerify };
 }
 
 /** Publish only this group's observations, atomically, using the existing wrapper envelope. */
@@ -515,6 +601,13 @@ function renderQueueRunReport(answer: QueueRunAnswer, run: Run): string {
       lines.push(
         `- Records ${shown(tip.ref)} at ${tip.commit === null ? 'no tip' : shown(tip.commit)}, ${answer.records.counts[tip.ref] ?? 0} records`,
       );
+  if (answer.continuity !== undefined) {
+    lines.push(
+      answer.continuity.status === 'unverified'
+        ? `- History continuity: unverified (${shown(answer.continuity.reason)}); full store history checked`
+        : `- History continuity: verified against previous group (${answer.continuity.incremental ? 'incremental' : 'full history after pin/format transition'})`,
+    );
+  }
   lines.push(
     `- Contract chosen for H: ${answer.contract === null ? 'none' : shown(answer.contract)}`,
   );
@@ -563,6 +656,7 @@ function outputLine(answer: QueueRunAnswer, run: Run, exit: ExitCode): Record<st
             counts: answer.records.counts,
             recorded: recordTipsOf(answer.repository, answer.records.tips),
           },
+    ...(answer.continuity === undefined ? {} : { continuity: answer.continuity }),
     contract: answer.contract,
     decision:
       decision === null
@@ -583,8 +677,13 @@ function outputLine(answer: QueueRunAnswer, run: Run, exit: ExitCode): Record<st
   };
 }
 
+/** Wall-clock budget for `temrax gate queue-run` (matches job G's 20-minute timeout). */
+const QUEUE_RUN_BUDGET_MS = 20 * 60_000;
+
 /** `temrax gate queue-run [options]`. */
 export async function gateQueueRun(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const nowMs = () => (host.now ? host.now().getTime() : Date.now());
+  const deadlineMs = nowMs() + QUEUE_RUN_BUDGET_MS;
   const options = parseOptions(argv, GATE_QUEUE_RUN_OPTIONS);
   const run = runOf(host, options);
   const places = placesOf(host.home);
@@ -613,7 +712,13 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       viewOf: pairViews(host, places, git),
       qaOrder: (number) => orderDigest(runner, run.name, number, githubHost),
       ...(stage
-        ? stageChecks(host, run, git, stage, actionsApi(run.name, runner, githubHost))
+        ? stageChecks(
+            host,
+            run,
+            git,
+            stage,
+            actionsApi(run.name, runner, githubHost, { deadlineMs, now: nowMs }),
+          )
         : {}),
     });
     if (stage) writeStoreTips(run, stage, answer);
