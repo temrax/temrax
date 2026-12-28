@@ -144,8 +144,7 @@ binding require a fresh grant after upgrading to 1.1.0.
   check IDs as unmatched.
 - **Python coverage files in `addopts`.** Projects whose pytest configuration enables coverage by
   default (for example `addopts = --cov=...` with `pytest-cov`) write `.coverage` into the checkout
-  unless `.gitignore` ignores it; redirecting `COVERAGE_FILE` outside the checkout is planned for
-  1.2.0.
+  unless `.gitignore` ignores it; Temrax does not redirect `COVERAGE_FILE` outside the checkout.
 - **Python virtual environments inside the checkout.** Verification accepts an in-project Python
   virtual environment (such as `.venv/` or `venv/`) under six terms: (1) regular non-symlink
   folders with nothing tracked in Git HEAD or the index (`python_env_tracked`), (2) ignored by a
