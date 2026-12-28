@@ -21,7 +21,6 @@ import { PROJECT_FILE, projectIdentity } from '../src/project-identity.ts';
 import { markCaller, markJob } from '../src/session-mark.ts';
 import { git, SESSION_CANARY } from './support/observed.ts';
 import { assertSameFigures, dataOf } from './support/page.ts';
-import { store } from './support/timing-pull.ts';
 import { MODEL } from './support/world.ts';
 import {
   changes,
@@ -30,6 +29,7 @@ import {
   decisionText,
   digest,
   type Gate,
+  landUnmarked,
   OUTPUT,
   priceOf,
   project,
@@ -37,15 +37,15 @@ import {
   put,
   reported,
   sessionElsewhere,
+  storeFast,
   typed,
 } from './support/observe-outcome.ts';
 
 for (const inside of [false, true])
   test(`a session with several changes is divided at its marks, begun ${inside ? 'in the first one' : 'elsewhere'}`, async (t) => {
-    const { world, repository } = project(t, 'tests', false);
+    const { world, repository } = project(t, 'tests', false, true);
     const { mark, change, squash } = changes(world, repository);
     // Main ends with a commit of no pull request. A session looks at it and makes nothing of it.
-    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
     commit(repository, '2030-01-02T09:50:00Z', 'note.txt', 'Write a note');
     git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
     const looking = '1f2e3d4c-0000-4000-8000-00000000000e';
@@ -206,7 +206,7 @@ for (const inside of [false, true])
   });
 
 test('work before the branch of the first mark can have begun belongs to no change', async (t) => {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const { main, mark, change, squash, merge } = changes(world, repository);
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
   const branch = (folder: string, minute: string, name: string) => {
@@ -216,14 +216,18 @@ test('work before the branch of the first mark can have begun belongs to no chan
   const rebase = (folder: string, minute: string) =>
     git(folder, at(minute), '-c', 'commit.gpgSign=false', 'rebase', '--quiet', main());
   const from = (name: string) => realpathSync.native(join(world.root, name));
-  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
 
   // Two sessions stay in their folder: one made another commit there first, one only this change.
   const busy = change('busy', at('09:08'));
   const rebased = join(world.root, 'rebased');
   git(repository, at('09:04'), 'worktree', 'add', '--quiet', '-b', 'rebased', rebased, 'main');
   // Somebody else lands a change, and main moves while all of them are at work.
-  squash(change('others', at('09:20')), at('09:30'), 30);
+  landUnmarked(
+    repository,
+    'others',
+    [{ at: at('09:20'), file: 'others.txt', message: 'Change others' }],
+    { at: at('09:30'), title: 'Land it (#30)' },
+  );
   const late = change('late', at('09:40'), main());
   const button = change('button', at('09:41'), main());
   const moved = change('moved', at('09:50'), main());
@@ -299,11 +303,10 @@ test('work before the branch of the first mark can have begun belongs to no chan
 
 for (const recorded of [[], [42], [41, 42]])
   test(`a branch does not get the work of the one below it, whose landing is ${recorded.includes(41) ? 'recorded' : 'unknown'}, ${recorded.length} decisions`, async (t) => {
-    const { world, repository } = project(t, 'tests', false);
+    const { world, repository } = project(t, 'tests', false, true);
     const { main, mark, change, squash } = changes(world, repository);
     const at = (minute: string) => `2030-01-02T${minute}:00Z`;
     const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000020${digit}`;
-    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
 
     // The upper branch starts on the lower one. Each has a commit that its session marked, and one above.
     const lower = change('lower', at('10:00'));
@@ -315,11 +318,22 @@ for (const recorded of [[], [42], [41, 42]])
     await mark(upper, '10:11', session(2));
 
     // Two landings by hand. The second one is the lower branch, edited on the way.
-    squash(change('others', at('10:06')), at('10:07'), 40);
-    const edited = change('edited', at('10:07'), main());
-    commit(edited, at('10:07'), 'lower.txt', 'Change lower, with a suggestion');
-    commit(edited, at('10:07'), 'second.txt', 'More of the lower change');
-    squash(edited, at('10:08'), 41);
+    landUnmarked(
+      repository,
+      'others',
+      [{ at: at('10:06'), file: 'others.txt', message: 'Change others' }],
+      { at: at('10:07'), title: 'Land it (#40)' },
+    );
+    landUnmarked(
+      repository,
+      'edited',
+      [
+        { at: at('10:07'), file: 'edited.txt', message: 'Change edited' },
+        { at: at('10:07'), file: 'lower.txt', message: 'Change lower, with a suggestion' },
+        { at: at('10:07'), file: 'second.txt', message: 'More of the lower change' },
+      ],
+      { at: at('10:08'), title: 'Land it (#41)' },
+    );
     squash(upper, at('10:15'), 42);
     const record = (pulls: readonly number[]) => {
       if (pulls.length === 0) return;
@@ -331,7 +345,7 @@ for (const recorded of [[], [42], [41, 42]])
         });
       const above = git(upper, null, 'rev-parse', 'HEAD');
       const texts = pulls.map((pull) => decided(pull, pull === 41 ? head : above));
-      store(repository, 'decisions', texts, at('10:15'));
+      storeFast(repository, 'decisions', texts, at('10:15'));
     };
     record(recorded);
 
@@ -354,16 +368,15 @@ for (const recorded of [[], [42], [41, 42]])
   });
 
 test('a number that an older landing had already takes no work from the changes since', async (t) => {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const { main, mark, change } = changes(world, repository);
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
   // The history came from another repository, where the numbers went further.
-  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
   commit(repository, at('04:00'), 'imported.txt', 'Imported (#25)');
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
 
   const records: string[] = [];
-  let stored: string | undefined;
+  let hasStored = false;
   for (const [index, pullRequest] of [20, 21, 22, 25].entries()) {
     const minute = (second: number) => `1${index}:0${second}`;
     const base = main();
@@ -372,12 +385,12 @@ test('a number that an older landing had already takes no work from the changes 
     await mark(worktree, minute(2), session);
     sessionElsewhere(world, { [minute(0)]: 2 ** index * OUTPUT }, session);
     // `temrax deliver` moves the main line to the head itself.
-    const head = git(worktree, null, 'rev-parse', 'HEAD');
-    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
-    const subject = { repository: 'toy-org/toy-repo', pullRequest, base, head, tree };
+    const [head, tree] = git(worktree, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
+    const subject = { repository: 'toy-org/toy-repo', pullRequest, base, head: head!, tree: tree! };
     records.push(decisionText('tests', subject));
-    stored = store(repository, 'decisions', records, at(minute(4)), stored);
-    git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+    storeFast(repository, 'decisions', records, at(minute(4)), hasStored);
+    hasStored = true;
+    git(repository, null, 'update-ref', 'refs/remotes/origin/main', head!);
   }
   const { report } = await reported(t, world, repository);
   assert.deepEqual(costsOf(report), {
@@ -404,7 +417,7 @@ test('a session counts however large its file is', async (t) => {
 });
 
 test('a session names its role, and the answer says when no client session called', async (t) => {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const name = async (environment: Record<string, string>, ...args: string[]) => {
     const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
     const exit = await run(['observe', 'session', '--repository', repository, ...args], host);
@@ -440,7 +453,7 @@ test('a session names its role, and the answer says when no client session calle
 });
 
 test('planning counts for the pull request it names, in a session of its own or before the building', async (t) => {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const main = 'refs/remotes/origin/main';
   const on = (minute: string, session: string) => ({
     ...world.host,
@@ -785,22 +798,23 @@ test('a marked Antigravity conversation counts for its change, one of a routed w
 
 /** Deliveries of a change that has not landed: their test runs, and what GitHub says of the pull request. */
 function delivering(t: TestContext) {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const hand = changes(world, repository);
-  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
   const records: string[] = [];
-  let stored: string | undefined;
+  let hasStored = false;
   /** The gate decides about the head of a folder, on the main line of this moment. */
   function decided(pullRequest: number, folder: string, minute: string, gate: Gate = 'tests') {
     const [head, tree] = git(folder, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
     const subject = { repository: 'toy-org/toy-repo', pullRequest, base: hand.main(), head, tree };
     records.push(decisionText(gate, subject));
-    stored = store(repository, 'decisions', records, at(minute), stored);
+    storeFast(repository, 'decisions', records, at(minute), hasStored);
+    hasStored = true;
   }
   /** One commit on the main line under a title of its own. */
   function landed(message: string, minute: string, branch: string) {
-    const merged = ['merge-tree', '--write-tree', hand.main(), branch];
+    const originMain = 'refs/remotes/origin/main';
+    const merged = ['merge-tree', '--write-tree', originMain, branch];
     const [tree] = git(repository, null, ...merged).split('\n');
     const commit = git(
       repository,
@@ -808,11 +822,11 @@ function delivering(t: TestContext) {
       'commit-tree',
       tree!,
       '-p',
-      hand.main(),
+      originMain,
       '-m',
       message,
     );
-    git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+    git(repository, null, 'update-ref', originMain, commit);
   }
   const session = (digit: number) => `1f2e3d4c-0000-4000-8000-00000000030${digit}`;
   const says = (id: string, answers: Readonly<Record<string, number>>) =>
@@ -846,22 +860,28 @@ function delivering(t: TestContext) {
     assert.equal(exit, EXIT.passed);
     return line;
   }
+  let latestReport: ObservationReport | undefined;
   async function rows() {
     assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), 0);
     const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
     const { report } = await reported(t, world, repository);
+    latestReport = report;
     assertSameFigures(html, report);
     const shown = dataOf(html).cost!.outcomes.filter((item) => Number(item.pullRequest) >= 10);
     return shown.map(({ pullRequest, state, reasons, cost }) => ({
       ...{ pullRequest, state, reasons, usd: Number(cost.max) / 1e9 },
     }));
   }
-  const more = { repository, at, session, says, decided, landed, report };
+  const lastReport = () => {
+    assert.ok(latestReport);
+    return latestReport;
+  };
+  const more = { repository, at, session, says, decided, landed, report, lastReport };
   return { ...hand, ...more, tested, rows };
 }
 
 test('a refused delivery is a row with its reason and its cost until the change lands', async (t) => {
-  const { at, main, session, says, change, mark, squash, decided, tested, rows, report } =
+  const { at, main, session, says, change, mark, squash, decided, tested, rows, lastReport } =
     delivering(t);
   // The same session landed another change first.
   const first = change('first', at('10:00'), main());
@@ -870,7 +890,8 @@ test('a refused delivery is a row with its reason and its cost until the change 
   const second = change('second', at('10:04'), main());
   await mark(second, '10:06', session(1));
   says(session(1), { '10:00': 1, '10:05': 2, '10:08': 4 });
-  assert.deepEqual(await rows(), [
+  const landed = await rows();
+  assert.deepEqual(landed, [
     {
       ...{ pullRequest: 12, state: 'not_verified', usd: priceOf(1) },
       reasons: ['verification_missing', 'review_missing'],
@@ -879,11 +900,10 @@ test('a refused delivery is a row with its reason and its cost until the change 
 
   const line = await tested(second, 13, 'failed');
   assert.deepEqual([line.deliveries, line.verifyResultsAwaitingBinding], [3, 1]);
-  const landed = (await rows()).filter((item) => item.pullRequest === 12);
   const refused = { pullRequest: 13, state: 'refused', reasons: ['red_evidence'] };
   // The page asks no service. It remembers the pull request from the collection after the delivery.
   assert.deepEqual(await rows(), [...landed, { ...refused, usd: priceOf(2) }]);
-  assert.deepEqual(costsOf(await report()), {
+  assert.deepEqual(costsOf(lastReport()), {
     ...{ 12: [priceOf(1), 0], 13: [priceOf(2), 0], none: priceOf(4) },
   });
 
@@ -894,9 +914,6 @@ test('a refused delivery is a row with its reason and its cost until the change 
   decided(13, second, '10:11');
   assert.deepEqual(await rows(), landed);
   squash(second, at('10:12'), 13);
-  assert.deepEqual(costsOf(await report()), {
-    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
-  });
   assert.deepEqual(
     (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
     [
@@ -904,6 +921,9 @@ test('a refused delivery is a row with its reason and its cost until the change 
       [13, 'verified'],
     ],
   );
+  assert.deepEqual(costsOf(lastReport()), {
+    ...{ 12: [priceOf(1), 0], 13: [priceOf(2 + 4), 0], none: 0 },
+  });
 });
 
 for (const [how, reason] of [
@@ -922,7 +942,7 @@ for (const [how, reason] of [
   });
 
 test('the gate refuses a delivery until it decides otherwise or main holds the files', async (t) => {
-  const { repository, at, main, session, says, change, mark, landed, decided, rows, report } =
+  const { repository, at, main, session, says, change, mark, landed, decided, rows, lastReport } =
     delivering(t);
   const lower = change('lower', at('10:00'), main());
   await mark(lower, '10:01', session(1));
@@ -943,7 +963,7 @@ test('the gate refuses a delivery until it decides otherwise or main holds the f
   landed('Bring it', '10:07', 'lower');
   assert.deepEqual(await rows(), []);
   assert.equal(git(repository, null, 'log', '-1', '--format=%s', main()), 'Bring it');
-  assert.equal(costsOf(await report()).none, priceOf(1 + 2));
+  assert.equal(costsOf(lastReport()).none, priceOf(1 + 2));
 });
 
 test('a refused change is over when "Rebase and merge" brought its files, and another one stays', async (t) => {
@@ -976,7 +996,8 @@ test('a refused change is over when "Rebase and merge" brought its files, and an
 });
 
 test('a change keeps the work after the refusal of the one that stands on it', async (t) => {
-  const { at, main, session, says, change, mark, squash, decided, report, rows } = delivering(t);
+  const { at, main, session, says, change, mark, squash, decided, lastReport, rows } =
+    delivering(t);
   const lower = change('lower', at('10:00'), main());
   await mark(lower, '10:01', session(1));
   const upper = change('upper', at('10:03'), 'lower');
@@ -993,5 +1014,5 @@ test('a change keeps the work after the refusal of the one that stands on it', a
       [21, 'refused', priceOf(2)],
     ],
   );
-  assert.equal(costsOf(await report()).none, 0);
+  assert.equal(costsOf(lastReport()).none, 0);
 });

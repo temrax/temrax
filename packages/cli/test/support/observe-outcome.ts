@@ -1,11 +1,24 @@
 // Projects with sessions, marks and landings for the tests of `temrax observe` and its outcomes.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
 import { canonicalGovernanceText, parseGovernanceRecord } from '@temrax/schema/governance';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { fixtureObject } from '../../../telemetry/test/support.ts';
 import { run } from '../../src/cli.ts';
 import { EXIT } from '../../src/outcome.ts';
@@ -14,7 +27,7 @@ import { markCaller } from '../../src/session-mark.ts';
 import { git, SESSION_CANARY } from './observed.ts';
 import { dataOf } from './page.ts';
 import { store } from './timing-pull.ts';
-import { makeWorld, MODEL, type World } from './world.ts';
+import { makeHost, MODEL, type World } from './world.ts';
 
 export const PULL = 3;
 
@@ -24,17 +37,143 @@ export const sha256 = (text: string) => createHash('sha256').update(text).digest
 
 export type Gate = 'tests' | 'tests + review' | 'red';
 
+const CLAUDE_TRANSCRIPT = readFileSync(
+  new URL('../../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
+  'utf8',
+);
+const [CLAUDE_QUESTION, CLAUDE_ANSWER] = CLAUDE_TRANSCRIPT.split('\n');
+const CLAUDE_QUESTION_OBJ = JSON.parse(CLAUDE_QUESTION!);
+const CLAUDE_ANSWER_OBJ = JSON.parse(CLAUDE_ANSWER!);
+
 export function put(file: string, text: string): string {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, text);
   return file;
 }
 
-export function commit(folder: string, at: string, file: string, message: string): string {
+function commitQuiet(folder: string, at: string, file: string, message: string): void {
   put(join(folder, file), `${message}\n`);
   git(folder, at, 'add', '--', file);
   git(folder, at, 'commit', '--quiet', '--no-gpg-sign', '-m', message);
+}
+
+export function commit(folder: string, at: string, file: string, message: string): string {
+  commitQuiet(folder, at, file, message);
   return git(folder, null, 'rev-parse', 'HEAD');
+}
+
+const gitEpoch = (at: string) => `${Math.floor(Date.parse(at) / 1000)} +0000`;
+const utf8Bytes = (text: string) => Buffer.byteLength(text, 'utf8');
+
+function fastImport(repository: string, script: string): void {
+  execFileSync(testGit, ['fast-import', '--quiet', '--force'], {
+    cwd: repository,
+    input: script,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+}
+
+function commitBlock(
+  ref: string,
+  at: string,
+  message: string,
+  options: {
+    readonly from?: string;
+    readonly merge?: string;
+    readonly mark?: number;
+    readonly deleteAll?: boolean;
+    readonly files: Readonly<Record<string, string>>;
+  },
+): string {
+  const stamp = gitEpoch(at);
+  const parts = [
+    `commit ${ref}\n`,
+    ...(options.mark === undefined ? [] : [`mark :${options.mark}\n`]),
+    `author Toy Author <toy@example.invalid> ${stamp}\n`,
+    `committer Toy Author <toy@example.invalid> ${stamp}\n`,
+    `data ${utf8Bytes(message)}\n${message}\n`,
+    ...(options.from === undefined ? [] : [`from ${options.from}\n`]),
+    ...(options.merge === undefined ? [] : [`merge ${options.merge}\n`]),
+    ...(options.deleteAll ? ['deleteall\n'] : []),
+  ];
+  for (const [path, text] of Object.entries(options.files)) {
+    parts.push(`M 100644 inline ${path}\ndata ${utf8Bytes(text)}\n${text}\n`);
+  }
+  return parts.join('');
+}
+
+/** Writes all `records` to `refs/temrax/<ref>` in one `git fast-import` process. */
+export function storeFast(
+  repository: string,
+  ref: string,
+  records: readonly string[],
+  at = '2030-01-02T00:00:00Z',
+  hasParent = false,
+): void {
+  const fullRef = `refs/temrax/${ref}`;
+  const files: Record<string, string> = {};
+  for (const text of records) files[sha256(text)] = text;
+  fastImport(
+    repository,
+    commitBlock(fullRef, at, 'toy record', {
+      from: hasParent ? `${fullRef}^0` : undefined,
+      deleteAll: true,
+      files,
+    }) + 'done\n',
+  );
+}
+
+export interface UnmarkedStep {
+  readonly at: string;
+  readonly file: string;
+  readonly message: string;
+}
+
+/** Creates an unmarked branch (no worktree checkout) in one `git fast-import` process. */
+export function unmarkedBranch(
+  repository: string,
+  name: string,
+  steps: readonly UnmarkedStep[],
+  from = 'refs/remotes/origin/main',
+): string {
+  const ref = `refs/heads/${name}`;
+  let script = '';
+  for (const [index, step] of steps.entries()) {
+    script += commitBlock(ref, step.at, step.message, {
+      from: index === 0 ? `${from}^0` : undefined,
+      files: { [step.file]: `${step.message}\n` },
+    });
+  }
+  fastImport(repository, script + 'done\n');
+  return ref;
+}
+
+/** Creates an unmarked branch and lands it on `refs/remotes/origin/main` in one `git fast-import`. */
+export function landUnmarked(
+  repository: string,
+  name: string,
+  steps: readonly UnmarkedStep[],
+  landing: { readonly at: string; readonly title: string; readonly merge?: boolean },
+  from = 'refs/remotes/origin/main',
+): void {
+  const ref = `refs/heads/${name}`;
+  const files: Record<string, string> = {};
+  let script = '';
+  for (const [index, step] of steps.entries()) {
+    files[step.file] = `${step.message}\n`;
+    script += commitBlock(ref, step.at, step.message, {
+      from: index === 0 ? `${from}^0` : undefined,
+      mark: index === steps.length - 1 ? 1 : undefined,
+      files: { [step.file]: `${step.message}\n` },
+    });
+  }
+  script += commitBlock('refs/remotes/origin/main', landing.at, landing.title, {
+    from: 'refs/remotes/origin/main^0',
+    merge: landing.merge ? ':1' : undefined,
+    files,
+  });
+  fastImport(repository, script + 'done\n');
 }
 
 export function decisionText(gate: Gate, subject: object): string {
@@ -53,45 +192,123 @@ export function decisionText(gate: Gate, subject: object): string {
   return canonicalGovernanceText(parseGovernanceRecord(JSON.stringify(record), 'gate-decision'));
 }
 
-/**
- * One change on the main line as a fast-forward, with the stored records of its delivery. The
- * session that made it in its own worktree is recorded unless `session` is false.
- */
-export function project(t: TestContext, gate: Gate, session = true) {
-  const world = makeWorld(t);
-  const repository = join(world.root, 'project');
+interface ProjectTemplate {
+  readonly project: string;
+  readonly change: string;
+  readonly base: string;
+  readonly head: string;
+}
+
+let templateRoot: string | undefined;
+const projectTemplates = new Map<string, ProjectTemplate>();
+
+function ensureTemplateRoot(): string {
+  if (templateRoot === undefined) {
+    templateRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-obs-tpl-')));
+    const root = templateRoot;
+    process.once('exit', () => {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of process-level test templates.
+      }
+    });
+  }
+  return templateRoot;
+}
+
+function projectTemplate(gate: Gate, resetMain: boolean): ProjectTemplate {
+  const key = `${gate}:${resetMain ? 'reset' : 'worktree'}`;
+  const existing = projectTemplates.get(key);
+  if (existing !== undefined) return existing;
+  const folder = join(ensureTemplateRoot(), key.replace(/[^A-Za-z0-9-]/gu, '_'));
+  mkdirSync(folder, { recursive: true });
+  const repository = join(folder, 'project');
   mkdirSync(repository);
   git(repository, null, 'init', '--quiet', '--initial-branch=main');
   put(join(repository, 'temrax.config.json'), '{"schemaVersion":2}\n');
   git(repository, null, 'add', '--', 'temrax.config.json');
   const base = commit(repository, '2030-01-01T00:00:00Z', 'README.md', 'Start');
-  const worktree = join(world.root, 'change');
+  const worktree = join(folder, 'change');
   git(
     repository,
     '2030-01-02T02:59:00Z',
     ...['worktree', 'add', '--quiet', '-b', 'fix/total', worktree],
   );
-  commit(worktree, '2030-01-02T03:00:05Z', 'test.txt', 'Show the wrong total (#8)');
+  commitQuiet(worktree, '2030-01-02T03:00:05Z', 'test.txt', 'Show the wrong total (#8)');
   const head = commit(worktree, '2030-01-02T03:00:10Z', 'total.txt', 'Fix the total');
   const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
   const subject = { repository: 'toy-org/toy-repo', pullRequest: PULL, base, head, tree };
   store(repository, 'decisions', [decisionText(gate, subject)], '2030-01-02T03:00:15Z');
   git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
+  if (resetMain) {
+    git(repository, null, 'worktree', 'remove', '-f', worktree);
+    git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  } else {
+    // Drop template-specific pointer files so each copy writes fresh paths without Windows hidden-file EPERM.
+    rmSync(join(worktree, '.git'), { force: true });
+    rmSync(join(repository, '.git', 'worktrees', 'change', 'gitdir'), { force: true });
+  }
+  const built = { project: repository, change: worktree, base, head };
+  projectTemplates.set(key, built);
+  return built;
+}
 
-  const result = Object.assign(fixtureObject('verify-result-v1.json'), { candidate: head });
+function lightWorld(t: TestContext, repository: string, base: string, candidate: string): World {
+  const host = makeHost(t);
+  return {
+    ...host,
+    repository,
+    base,
+    candidate,
+    file(name, content) {
+      const path = join(host.root, name);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+      return path;
+    },
+    listing(folder) {
+      const found: string[] = [];
+      const walk = (current: string) => {
+        for (const name of readdirSync(current)) {
+          const path = join(current, name);
+          found.push(relative(folder, path));
+          if (statSync(path).isDirectory()) walk(path);
+        }
+      };
+      walk(folder);
+      return found.sort();
+    },
+  };
+}
+
+const posixPath = (path: string) => path.replaceAll('\\', '/');
+
+/**
+ * One change on the main line as a fast-forward, with the stored records of its delivery. The
+ * session that made it in its own worktree is recorded unless `session` is false.
+ */
+export function project(t: TestContext, gate: Gate, session = true, resetMain = false) {
+  const tpl = projectTemplate(gate, resetMain);
+  const world = lightWorld(t, '', tpl.base, tpl.head);
+  const repository = join(world.root, 'project');
+  const worktree = join(world.root, 'change');
+  cpSync(tpl.project, repository, { recursive: true });
+  if (!resetMain) {
+    cpSync(tpl.change, worktree, { recursive: true });
+    const changeGitDir = join(repository, '.git', 'worktrees', 'change');
+    writeFileSync(join(worktree, '.git'), `gitdir: ${posixPath(changeGitDir)}\n`);
+    writeFileSync(join(changeGitDir, 'gitdir'), `${posixPath(join(worktree, '.git'))}\n`);
+  }
+  const result = Object.assign(fixtureObject('verify-result-v1.json'), { candidate: tpl.head });
   if (!session) return { world, repository, worktree, result };
   const folder = realpathSync.native(worktree);
-  const transcript = readFileSync(
-    new URL('../../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
-    'utf8',
-  );
   put(
     join(
       world.home,
       ...['.claude', 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-'), `${SESSION_CANARY}.jsonl`],
     ),
-    transcript
-      .replaceAll('example-session-1', SESSION_CANARY)
+    CLAUDE_TRANSCRIPT.replaceAll('example-session-1', SESSION_CANARY)
       .replaceAll('example-model-a', MODEL)
       .replaceAll('"output_tokens":40,', '"output_tokens":400000,')
       .replaceAll('"/work/example-project"', JSON.stringify(folder)),
@@ -148,16 +365,11 @@ export function sessionElsewhere(
   session = SESSION_CANARY,
   folder = join(world.root, 'elsewhere'),
 ) {
-  const lines = readFileSync(
-    new URL('../../../telemetry/test/fixtures/claude-transcript-2.1.334.jsonl', import.meta.url),
-    'utf8',
-  ).split('\n');
-  const [question, line] = lines;
   const entries = Object.entries(answers).flatMap(([minute, tokens]) => {
     const asked = new Date(Date.parse(`2030-01-02T${minute}:00Z`) - 20_000).toISOString();
     const from = { sessionId: session, cwd: folder, timestamp: asked };
-    const prompt = { ...JSON.parse(question!), ...from };
-    const entry = JSON.parse(line!);
+    const prompt = { ...CLAUDE_QUESTION_OBJ, ...from };
+    const entry = structuredClone(CLAUDE_ANSWER_OBJ);
     Object.assign(entry, {
       sessionId: session,
       cwd: folder,
@@ -186,12 +398,20 @@ export function sessionElsewhere(
 
 /** Changes that land on the main line, and sessions that leave marks while they work on them. */
 export function changes(world: World, repository: string) {
-  const main = () => git(repository, null, 'rev-parse', 'refs/remotes/origin/main');
-  const land = (worktree: string, at: string, title: string, ...parents: string[]) => {
-    const tree = git(worktree, null, 'rev-parse', 'HEAD^{tree}');
-    const before = [main(), ...parents].flatMap((parent) => ['-p', parent]);
+  const originMain = 'refs/remotes/origin/main';
+  const main = () => git(repository, null, 'rev-parse', originMain);
+  const headAndTree = (target: string) =>
+    target.startsWith('refs/')
+      ? git(repository, null, 'rev-parse', target, `${target}^{tree}`).split('\n')
+      : git(target, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
+  const treeOf = (target: string) =>
+    target.startsWith('refs/')
+      ? git(repository, null, 'rev-parse', `${target}^{tree}`)
+      : git(target, null, 'rev-parse', 'HEAD^{tree}');
+  const landTree = (tree: string, at: string, title: string, ...parents: string[]) => {
+    const before = [originMain, ...parents].flatMap((parent) => ['-p', parent]);
     const landed = git(repository, at, 'commit-tree', tree, ...before, '-m', title);
-    git(repository, null, 'update-ref', 'refs/remotes/origin/main', landed);
+    git(repository, null, 'update-ref', originMain, landed);
   };
   return {
     main,
@@ -205,17 +425,16 @@ export function changes(world: World, repository: string) {
     change(name: string, at: string, from = 'main') {
       const worktree = join(world.root, name);
       git(repository, at, ...['worktree', 'add', '--quiet', '-b', name, worktree], from);
-      commit(worktree, at, `${name}.txt`, `Change ${name}`);
+      commitQuiet(worktree, at, `${name}.txt`, `Change ${name}`);
       return worktree;
     },
     squash: (worktree: string, at: string, pull: number) =>
-      land(worktree, at, `Land it (#${pull})`),
+      landTree(treeOf(worktree), at, `Land it (#${pull})`),
     /** The preset button on GitHub: the branch lands as it is, below a merge commit. */
-    merge: (worktree: string, at: string, pull: number) =>
-      land(
-        ...[worktree, at, `Merge pull request #${pull} from toy-org/branch`],
-        git(worktree, null, 'rev-parse', 'HEAD'),
-      ),
+    merge(worktree: string, at: string, pull: number) {
+      const [head, tree] = headAndTree(worktree);
+      landTree(tree!, at, `Merge pull request #${pull} from toy-org/branch`, head!);
+    },
   };
 }
 
@@ -246,12 +465,12 @@ export const priceOf = (answers: number) => (answers * OUTPUT * 0.5) / 1e6;
 
 /** Sessions, branches and landings on GitHub by hand, before and after somebody fetched the heads. */
 export function byHand(t: TestContext) {
-  const { world, repository } = project(t, 'tests', false);
+  const { world, repository } = project(t, 'tests', false, true);
   const own = changes(world, repository);
+  const originMain = 'refs/remotes/origin/main';
   const at = (minute: string) => `2030-01-02T${minute}:00Z`;
-  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
   const records: string[] = [];
-  let stored: string | undefined;
+  let hasStored = false;
   return {
     ...own,
     at,
@@ -267,13 +486,15 @@ export function byHand(t: TestContext) {
     /** A branch from the main line whose one commit writes this file. */
     writes(name: string, minute: string, file: string, text: string) {
       const worktree = join(world.root, name);
-      const add = ['worktree', 'add', '--quiet', '-b', name, worktree, own.main()];
+      const add = ['worktree', 'add', '--quiet', '-b', name, worktree, originMain];
       git(repository, at(minute), ...add);
-      commit(worktree, at(minute), file, text);
+      commitQuiet(worktree, at(minute), file, text);
       return worktree;
     },
     fetched(pull: number, folder: string, revision = 'HEAD') {
-      const head = git(folder, null, 'rev-parse', revision);
+      const head = folder.startsWith('refs/')
+        ? git(repository, null, 'rev-parse', folder)
+        : git(folder, null, 'rev-parse', revision);
       git(repository, null, 'update-ref', `refs/pull/${pull}/head`, head);
     },
     /** The gate decides about the head of a folder, on the main line of this moment. */
@@ -281,19 +502,21 @@ export function byHand(t: TestContext) {
       const [head, tree] = git(folder, null, 'rev-parse', 'HEAD', 'HEAD^{tree}').split('\n');
       const subject = { repository: 'toy-org/toy-repo', pullRequest, base: own.main(), head, tree };
       records.push(decisionText(gate, subject));
-      stored = store(repository, 'decisions', records, at(minute), stored);
+      storeFast(repository, 'decisions', records, at(minute), hasStored);
+      hasStored = true;
+      return head!;
     },
     /** One commit on the main line, as GitHub writes it for a branch that main moved away from. */
     landed(message: string, minute: string, branch: string, ...parents: string[]) {
-      const [tree] = git(repository, null, 'merge-tree', '--write-tree', own.main(), branch).split(
+      const [tree] = git(repository, null, 'merge-tree', '--write-tree', originMain, branch).split(
         '\n',
       );
-      const over = [own.main(), ...parents].flatMap((parent) => ['-p', parent]);
+      const over = [originMain, ...parents].flatMap((parent) => ['-p', parent]);
       const commit = git(repository, at(minute), 'commit-tree', tree!, ...over, '-m', message);
-      git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
+      git(repository, null, 'update-ref', originMain, commit);
     },
-    remove(folder: string) {
-      const branch = git(folder, null, 'rev-parse', '--abbrev-ref', 'HEAD');
+    remove(folder: string, knownBranch?: string) {
+      const branch = knownBranch ?? git(folder, null, 'rev-parse', '--abbrev-ref', 'HEAD');
       git(repository, null, 'worktree', 'remove', '-f', folder);
       git(repository, null, 'branch', '--quiet', '-D', branch);
     },
