@@ -727,7 +727,7 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
     ...group,
     windowsParts: Array.from({ length: count }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
   });
-  for (let count = 24; count <= 36; count++) {
+  for (let count = 24; count <= 60; count++) {
     const widest = windows(count);
     assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
     assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
@@ -738,10 +738,31 @@ test('gate: the plan contract and the matrices carry the most Windows parts and 
     assert.equal(windowsPartsOutput(widest), JSON.stringify(widest.windowsParts));
   }
   assert.equal(
-    readContract(JSON.stringify(windows(37))),
+    readContract(JSON.stringify(windows(61))),
     'the Windows parts of the plan contract are not a partition into sorted lists',
   );
-  assert.equal(gate(needsOf(windows(37)), 'merge_group').passed, false);
+  assert.equal(gate(needsOf(windows(61)), 'merge_group').passed, false);
+  const pull = await plan(
+    pullRequestEvent(),
+    sources({ changes: ['packages/toy/src/windows/job.ts'] }),
+  );
+  const scheduled = await plan(
+    { eventName: 'schedule', sha: SHA, ref: 'refs/heads/main', event: {} },
+    sources(),
+  );
+  for (const [otherEvent, otherContract] of [
+    ['pull_request', pull],
+    ['schedule', scheduled],
+    [event, contract],
+  ] as const) {
+    const over = { ...otherContract, windowsParts: windows(37).windowsParts };
+    assert.equal(
+      readContract(JSON.stringify(over)),
+      'the Windows parts of the plan contract are not a partition into sorted lists',
+      otherEvent,
+    );
+    assert.equal(gate(needsOf(over), otherEvent).passed, false, otherEvent);
+  }
   const whole = {
     ...contract,
     linuxParts: Array.from({ length: 8 }, (_, i) => [`test/${i}.test.mjs`]),
