@@ -134,8 +134,11 @@ async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
     if (symbolic.code === 0)
       originHead = { commit: null, target: decodeGitText(symbolic.stdout).trim() };
     else if (symbolic.code !== 1) throw new VerifyRefusal('git_failed');
-    // Only when a case variant of `main` exists (e.g. `Main`), ask Git itself so loose refs on
-    // case-insensitive filesystems match `resolveCommit` without folding packed refs or Linux.
+  }
+  if (validOriginHead(originHead) === null) {
+    // Only when a case variant of `main` exists (e.g. `Main`) and origin/HEAD is absent or invalid,
+    // ask Git itself so loose refs on case-insensitive filesystems match `resolveCommit` without
+    // folding packed refs or Linux.
     if (originMain === null && originMainCaseVariant)
       originMain = await resolveCommit(repo, ORIGIN_MAIN).catch(() => null);
     if (originMain === null && localMain === null && localMainCaseVariant)

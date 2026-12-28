@@ -290,6 +290,20 @@ test('V1.249: case-variant Main and origin/Main preserve exact Git resolution ac
       hostBranch: 'main',
     });
     assert.equal(await pinnedGithubHost(localMain.repo), enterprise);
+    // Direct or redirected origin/HEAD beside loose local Main: githubSite refuses, pinnedGithubHost falls through.
+    localMain.local('update-ref', 'refs/remotes/origin/HEAD', mainCommit);
+    await assert.rejects(githubSite(localMain.repo), {
+      code: 'github_host_unavailable',
+      message: /Refresh origin\/HEAD/u,
+    });
+    assert.equal(await pinnedGithubHost(localMain.repo), enterprise);
+    localMain.local('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/heads/Main');
+    await assert.rejects(githubSite(localMain.repo), {
+      code: 'github_host_unavailable',
+      message: /Refresh origin\/HEAD/u,
+    });
+    assert.equal(await pinnedGithubHost(localMain.repo), enterprise);
+    localMain.local('update-ref', '-d', '--no-deref', 'refs/remotes/origin/HEAD');
   } else {
     await assert.rejects(githubSite(localMain.repo), { code: 'github_host_mismatch' });
     assert.equal(await pinnedGithubHost(localMain.repo), null);
