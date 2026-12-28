@@ -21,11 +21,9 @@ import {
   checkStoreHistory,
   checkStoreRef,
   forEachStoreBlob,
-  readStoreBlobs,
   readStoreEntries,
   readStoreSnapshot,
   readStoreTip,
-  recordsPerRead,
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
@@ -169,20 +167,18 @@ async function readRevisions(
 ): Promise<ContractRevision[]> {
   const revisions: ContractRevision[] = [];
   const digests = [...entries.keys()];
-  for (let from = 0; from < digests.length; from += recordsPerRead) {
-    const part = digests.slice(from, from + recordsPerRead);
-    for (const [digest, bytes] of await readStoreBlobs(store, part, entries)) {
-      let head: ContractHead;
-      try {
-        head = readCanonicalRecord(decodeText(bytes), 'contract-head');
-      } catch (error) {
-        if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-        throw error;
-      }
-      if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
-      revisions.push({ head, digest });
+  await forEachStoreBlob(store, digests, entries, (digest, bytes) => {
+    if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+    let head: ContractHead;
+    try {
+      head = readCanonicalRecord(decodeText(bytes), 'contract-head');
+    } catch (error) {
+      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+      throw error;
     }
-  }
+    if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
+    revisions.push({ head, digest });
+  });
   return revisions;
 }
 

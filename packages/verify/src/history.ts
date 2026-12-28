@@ -68,9 +68,11 @@ export async function checkStoreTips(
     }
     if (!descends) return { outcome: 'rewritten', ref: before.ref, reason: 'not_descendant' };
     const kept = await files(git, now);
-    for (const [path, object] of await files(git, before.commit))
-      if (kept.get(path) !== object)
-        return { outcome: 'rewritten', ref: before.ref, reason: 'entry_dropped' };
+    if (before.commit !== now) {
+      for (const [path, object] of await files(git, before.commit))
+        if (kept.get(path) !== object)
+          return { outcome: 'rewritten', ref: before.ref, reason: 'entry_dropped' };
+    }
   }
   return { outcome: 'grown' };
 }

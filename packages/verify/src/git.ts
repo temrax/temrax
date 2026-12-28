@@ -8,6 +8,7 @@ import { parseGithubOrigin } from './github-origin.ts';
 import { versionDiff } from './version-diff.ts';
 import { isUtf8 } from 'node:buffer';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import {
   lstat,
@@ -37,6 +38,7 @@ export interface GitRepository {
 }
 
 const moduleStores = new WeakMap<GitRepository, string>();
+const verifiedModuleBlobs = new WeakMap<GitRepository, Map<string, string>>();
 
 const subcommands: ReadonlySet<string> = new Set([
   'config',
@@ -436,6 +438,7 @@ async function treeDifference(
   target: GitRepository,
   commit: string,
   entries: readonly TreeEntry[],
+  forbidGit = false,
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
   let dirty = false;
@@ -555,7 +558,7 @@ async function treeDifference(
     const changed = files.filter((file, index) => file.object !== hashed[index]);
     if (changed.length) difference = await convertedFiles(target, commit, changed);
   }
-  return (await checkDirectoryEntries(target, entries)) ? difference : 'dirty_tree';
+  return (await checkDirectoryEntries(target, entries, forbidGit)) ? difference : 'dirty_tree';
 }
 
 /** Inspect the index, the tracked entries on disk and untracked names. A staged
@@ -620,7 +623,11 @@ async function isInPlace(target: GitRepository, path: string): Promise<boolean> 
  * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
  * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
-async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
+async function checkDirectoryEntries(
+  target: GitRepository,
+  entries: readonly TreeEntry[],
+  forbidGit = false,
+) {
   const missing = new Set(entries.map((entry) => entry.path));
   const folders = [
     '',
@@ -639,7 +646,11 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
       for (const entry of listing) {
         // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
         const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
-        if (folder === '' && name === '.git') continue;
+        if (name !== null && openedName(name) === '.git') {
+          if (!forbidGit && folder === '' && name === '.git') continue;
+          ok = false;
+          return;
+        }
         if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
           ok = false;
           return;
@@ -680,6 +691,7 @@ async function localDifference(
   target: GitRepository,
   commit: string,
   entries: TreeEntry[],
+  forbidGit = false,
 ): Promise<TreeDifference> {
   const staged = await runGit(target, [
     'diff-index',
@@ -690,7 +702,7 @@ async function localDifference(
   ]);
   if (staged.code === 1) return 'dirty_tree';
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
-  return treeDifference(target, commit, entries);
+  return treeDifference(target, commit, entries, forbidGit);
 }
 
 // Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
@@ -1066,26 +1078,73 @@ function portable(path: string): boolean {
 }
 
 // Object buckets, packs and metadata must stay in the initialized store.
-async function ordinaryObjectTree(folder: string): Promise<boolean> {
-  for (const item of await readdir(folder, { withFileTypes: true })) {
-    if (item.isFile()) continue;
-    if (!item.isDirectory() || !(await ordinaryObjectTree(join(folder, item.name)))) return false;
+// Returns a deterministic metadata digest of every regular file in the object store,
+// or null if any entry is a symlink, junction, or non-regular file.
+async function objectStoreStamp(folder: string): Promise<string | null> {
+  const lines: string[] = [];
+  let ok = true;
+  async function collect(dir: string, prefix: string): Promise<void> {
+    if (!ok) return;
+    const items = await readdir(dir, { withFileTypes: true });
+    await runBounded(
+      items,
+      TREE_WALK_CONCURRENCY,
+      async (item) => {
+        const full = join(dir, item.name);
+        const rel = prefix ? `${prefix}/${item.name}` : item.name;
+        if (item.isFile()) {
+          const status = await lstat(full, { bigint: true });
+          if (!status.isFile()) {
+            ok = false;
+            return;
+          }
+          lines.push(
+            `f\0${rel}\0${status.size}\0${status.mtimeNs}\0${status.ctimeNs}\0${status.ino}\0${status.dev}\0${status.mode}\n`,
+          );
+          return;
+        }
+        if (!item.isDirectory() || !(await lstat(full)).isDirectory()) {
+          ok = false;
+          return;
+        }
+        lines.push(`d\0${rel}\n`);
+        await collect(full, rel);
+      },
+      () => !ok,
+    );
   }
-  return true;
+  await collect(folder, '');
+  if (!ok) return null;
+  lines.sort();
+  const hash = createHash('sha256');
+  for (const line of lines) hash.update(line);
+  return hash.digest('hex');
+}
+
+function treeEntriesDigest(entries: readonly TreeEntry[]): string {
+  const hash = createHash('sha256');
+  for (const entry of entries) hash.update(`${entry.mode}\0${entry.object}\0${entry.path}\n`);
+  return hash.digest('hex');
+}
+
+interface ModuleStoreInfo {
+  readonly store: string;
+  readonly objectsStamp: string;
 }
 
 // Git chooses a module name independently of its path. Read the initialized
 // checkout's gitfile, never a location or a command from .gitmodules.
-async function moduleStore(parent: GitRepository, folder: string): Promise<string | null> {
+async function moduleStore(
+  folder: string,
+  adminDir: () => Promise<string>,
+): Promise<ModuleStoreInfo | '' | null> {
   const file = join(folder, '.git');
   const status = await lstat(file).catch(() => null);
   if (!status) return null;
   if (!status.isFile() || status.size > 8192) return '';
   const match = /^gitdir: ([^\r\n]+)\r?\n?$/u.exec(decodeText(await readFile(file)));
   if (!match) return '';
-  const admin = await realpath(
-    (await gitText(parent, ['rev-parse', '--absolute-git-dir'])).trimEnd(),
-  );
+  const admin = await adminDir();
   const store = resolve(folder, match[1]!);
   const name = relative(join(admin, 'modules'), store);
   if (
@@ -1096,68 +1155,130 @@ async function moduleStore(parent: GitRepository, folder: string): Promise<strin
     return '';
   if (!(await moduleDirectory(store, 'objects')) || !(await moduleDirectory(store, 'refs')))
     return '';
-  if (!(await ordinaryObjectTree(join(store, 'objects')))) return '';
+  const objectsStamp = await objectStoreStamp(join(store, 'objects'));
+  if (!objectsStamp) return '';
   for (const file of ['config', 'HEAD', 'index'])
     if (!(await lstat(join(store, file))).isFile()) return '';
   for (const item of ['commondir', 'objects/info/alternates', 'objects/info/http-alternates'])
     if (await lstat(join(store, item)).catch(() => null)) return '';
-  return store;
+  return { store, objectsStamp };
 }
 
 const initAction =
   'After checking the module sources, run "git submodule update --init --recursive --checkout" outside verification.';
 const linksOf = (entries: readonly TreeEntry[]) => entries.filter((e) => e.mode === '160000');
+const MAX_MODULE_BATCH_BYTES = 64 * 1024 * 1024;
+const MAX_RETAINED_OUTPUT_BYTES = 16 * 1024 * 1024;
 
-async function moduleFiles(child: GitRepository, entries: TreeEntry[], output?: string) {
+interface RetainedOutputBudget {
+  remaining: number;
+}
+
+async function writeModuleFiles(
+  child: GitRepository,
+  entries: readonly TreeEntry[],
+  output: string,
+  blobs: ReadonlyMap<string, Buffer>,
+): Promise<string | null> {
+  let disabled: Promise<boolean> | undefined;
+  const allowsSymlinks = async () => !(await (disabled ??= symlinksDisabled(child)));
+  for (const file of entries) {
+    if (file.mode === '040000' || file.mode === '160000') continue;
+    const data = blobs.get(file.object);
+    if (!data) return initAction;
+    const place = join(output, file.path);
+    const prefix = file.path.slice(0, file.path.lastIndexOf('/') + 1);
+    if (prefix && !(await moduleDirectory(output, prefix.slice(0, -1), true)))
+      return 'Use a normal directory.';
+    if (file.mode === '120000' && (await allowsSymlinks())) await symlink(decodeText(data), place);
+    else await writeFile(place, data, { flag: 'wx', mode: file.mode === '100755' ? 0o755 : 0o644 });
+  }
+  return null;
+}
+
+async function moduleFiles(
+  child: GitRepository,
+  entries: TreeEntry[],
+  output?: string,
+  retain?: RetainedOutputBudget,
+): Promise<{ readonly issue: string | null; readonly retained?: ReadonlyMap<string, Buffer> }> {
   const files = entries.filter((e) => e.mode !== '040000' && e.mode !== '160000');
-  if (!files.length) return null;
-  // Size batches before reading. A few ordinary media files can fill Git's output buffer.
+  if (!files.length) return { issue: null, ...(retain ? { retained: new Map() } : {}) };
+  const byObject = new Map<string, TreeEntry[]>();
+  const unique: string[] = [];
+  for (const file of files) {
+    const bucket = byObject.get(file.object);
+    if (bucket) bucket.push(file);
+    else {
+      byObject.set(file.object, [file]);
+      unique.push(file.object);
+    }
+  }
+  // Size batches by wire bytes before reading so small and large file counts use one batch while
+  // large media files stay within Git's output buffer.
   const sizes = (
     await gitText(
       child,
       ['cat-file', '--batch-check=%(objectsize)'],
-      Buffer.from(files.map((file) => file.object).join('\n') + '\n'),
+      Buffer.from(unique.join('\n') + '\n'),
     )
   )
     .trimEnd()
     .split('\n');
-  for (let i = 0; i < files.length;) {
+  if (sizes.length !== unique.length) return { issue: initAction };
+  let totalBytes = 0;
+  for (let i = 0; i < unique.length; i++) {
+    const raw = sizes[i] ?? '';
+    if (!/^(?:0|[1-9][0-9]*)$/u.test(raw)) return { issue: initAction };
+    const size = Number(raw);
+    if (!Number.isSafeInteger(size)) return { issue: initAction };
+    totalBytes += size;
+  }
+  const keepRetained = retain !== undefined && totalBytes <= retain.remaining;
+  const retained = keepRetained ? new Map<string, Buffer>() : undefined;
+  if (keepRetained) retain.remaining -= totalBytes;
+  let disabled: Promise<boolean> | undefined;
+  const allowsSymlinks = async () => !(await (disabled ??= symlinksDisabled(child)));
+  for (let i = 0; i < unique.length;) {
     let bytes = 0;
     const start = i;
-    while (i < files.length && i - start < 64) {
+    while (i < unique.length) {
       const size = Number(sizes[i]);
-      if (!Number.isSafeInteger(size) || size < 0) return initAction;
-      if (i > start && bytes + size > 64 * 1024 * 1024) break;
-      bytes += size;
+      const entryBytes = size + 128;
+      if (i > start && bytes + entryBytes > MAX_MODULE_BATCH_BYTES) break;
+      bytes += entryBytes;
       i++;
     }
-    const group = files.slice(start, i);
-    const contents = await blobContents(
-      child,
-      group.map((e) => e.object),
-    );
-    for (const file of group) {
-      const data = contents.get(file.object)!;
-      if (gitBlobDigest(data, file.object.length) !== file.object) return initAction;
+    const group = unique.slice(start, i);
+    const contents = await blobContents(child, group);
+    for (const object of group) {
+      const data = contents.get(object);
+      if (!data || gitBlobDigest(data, object.length) !== object) return { issue: initAction };
       if (data.subarray(0, 64).toString().startsWith('version https://git-lfs.github.com/spec/v1'))
-        return 'Use a revision without Git LFS content in the submodule.';
-      if (file.mode === '120000') {
-        const link = decodeText(data);
-        if (!portable(link)) return 'Use links that stay in the submodule.';
-      } else if (file.mode !== '100644' && file.mode !== '100755')
-        return 'Use ordinary files in the submodule.';
-      if (!output) continue;
-      const place = join(output, file.path);
-      const prefix = file.path.slice(0, file.path.lastIndexOf('/') + 1);
-      if (prefix && !(await moduleDirectory(output, prefix.slice(0, -1), true)))
-        return 'Use a normal directory.';
-      if (file.mode === '120000' && !(await symlinksDisabled(child)))
-        await symlink(decodeText(data), place);
-      else
-        await writeFile(place, data, { flag: 'wx', mode: file.mode === '100755' ? 0o755 : 0o644 });
+        return { issue: 'Use a revision without Git LFS content in the submodule.' };
+      if (retained) retained.set(object, data);
+      for (const file of byObject.get(object)!) {
+        if (file.mode === '120000') {
+          const link = decodeText(data);
+          if (!portable(link)) return { issue: 'Use links that stay in the submodule.' };
+        } else if (file.mode !== '100644' && file.mode !== '100755')
+          return { issue: 'Use ordinary files in the submodule.' };
+        if (!output) continue;
+        const place = join(output, file.path);
+        const prefix = file.path.slice(0, file.path.lastIndexOf('/') + 1);
+        if (prefix && !(await moduleDirectory(output, prefix.slice(0, -1), true)))
+          return { issue: 'Use a normal directory.' };
+        if (file.mode === '120000' && (await allowsSymlinks()))
+          await symlink(decodeText(data), place);
+        else
+          await writeFile(place, data, {
+            flag: 'wx',
+            mode: file.mode === '100755' ? 0o755 : 0o644,
+          });
+      }
     }
   }
-  return null;
+  return { issue: null, ...(retained ? { retained } : {}) };
 }
 
 /** Compare all initialized children before preparing any private copy.
@@ -1184,7 +1305,12 @@ async function compareModules(
   }: ModuleWalk = {},
 ): Promise<ModuleCheck> {
   const pins: SubmodulePin[] = [];
-  const copies: { child: GitRepository; path: string; entries: TreeEntry[] }[] = [];
+  const copies: {
+    child: GitRepository;
+    path: string;
+    entries: TreeEntry[];
+    retained?: ReadonlyMap<string, Buffer>;
+  }[] = [];
   const links = linksOf(tree);
   if (!links.length) return { pins, issue: null };
   if (base && head !== base) {
@@ -1202,12 +1328,25 @@ async function compareModules(
         },
       };
   }
+  let verified = verifiedModuleBlobs.get(target);
+  if (!verified) {
+    verified = new Map();
+    verifiedModuleBlobs.set(target, verified);
+  }
+  const outputBudget: RetainedOutputBudget | undefined = output
+    ? { remaining: MAX_RETAINED_OUTPUT_BYTES }
+    : undefined;
   async function walk(
     parent: GitRepository,
     items: TreeEntry[],
     prefix: string,
     depth: number,
   ): Promise<ModuleIssue | null> {
+    let parentAdmin: Promise<string> | undefined;
+    const adminDir = () =>
+      (parentAdmin ??= gitText(parent, ['rev-parse', '--absolute-git-dir']).then((value) =>
+        realpath(value.trimEnd()),
+      ));
     for (const { path, object } of items) {
       const name = prefix + path;
       const fail = (hint: string) => ({
@@ -1224,9 +1363,10 @@ async function compareModules(
         const uninitialized = 'Not initialized. ' + initAction;
         if (!(await lstat(repository).catch(() => null))) return fail(uninitialized);
         if (!(await moduleDirectory(parent.repository, path))) return fail(unsafe);
-        const store = await moduleStore(parent, repository);
-        if (store === null) return fail(uninitialized);
-        if (!store) return fail(unsafe);
+        const storeInfo = await moduleStore(repository, adminDir);
+        if (storeInfo === null) return fail(uninitialized);
+        if (!storeInfo) return fail(unsafe);
+        const { store, objectsStamp } = storeInfo;
         moduleStores.set(child, store);
         const keys = await untrustedConfigurationKeys(child);
         if (keys.length) return fail('Remove non-inert local Git settings from this submodule.');
@@ -1246,26 +1386,33 @@ async function compareModules(
         if (entries.some((e) => !portable(e.path))) return fail(unsafe);
         if (readOnly && entries.some((e) => e.mode === '120000'))
           return fail('Use regular files in the read-only queue checkout.');
-        const issue = await moduleFiles(child, entries);
-        if (issue) return fail(issue);
+        const cacheKey = `${store}\0${object}\0${treeEntriesDigest(entries)}`;
+        let retained: ReadonlyMap<string, Buffer> | undefined;
+        if (output !== undefined || verified!.get(cacheKey) !== objectsStamp) {
+          const checked = await moduleFiles(child, entries, undefined, outputBudget);
+          if (checked.issue) return fail(checked.issue);
+          retained = checked.retained;
+          verified!.set(cacheKey, objectsStamp);
+        }
         pins.push({ path: name, commit: object });
-        copies.push({ child, path: name, entries });
+        copies.push({ child, path: name, entries, ...(retained ? { retained } : {}) });
         const nested = await walk(child, linksOf(entries), name + '/', depth + 1);
         if (nested) return nested;
-        const checks = [child];
+        const checks: { checkout: GitRepository; isCopy: boolean }[] =
+          copyRoot && include ? [] : [{ checkout: child, isCopy: false }];
         if (copyRoot) {
           const copy = { repository: join(copyRoot, name), git: target.git };
           if (!(await isInPlace({ repository: copyRoot, git: target.git }, name)))
             return fail(unsafe);
           moduleStores.set(copy, store);
-          checks.push(copy);
+          checks.push({ checkout: copy, isCopy: true });
         }
-        for (const checkout of checks) {
+        for (const { checkout, isCopy } of checks) {
           const changed = 'Commit or set aside local changes in this submodule.';
-          if (await localDifference(checkout, object, entries)) return fail(changed);
+          if (await localDifference(checkout, object, entries, isCopy)) return fail(changed);
           const index = localIndex(checkout, object);
-          // The source is checked too, but only files of the actual checkout are step inputs.
-          const keep = include && checkout === checks.at(-1);
+          // The source is checked too on admission, while step checkpoints inspect the active copy.
+          const keep = include && checkout === checks.at(-1)!.checkout;
           if (keep) include(index, name);
           try {
             if ((await index.untrackedFiles(true)).length) return fail(changed);
@@ -1285,13 +1432,15 @@ async function compareModules(
   };
   const issue = await walk(source, links, '', 1);
   if (!issue && output)
-    for (const { child, path, entries } of copies) {
+    for (const { child, path, entries, retained } of copies) {
       const folder = join(output, path);
       await mkdir(output, { recursive: true });
       if (
         !(await moduleDirectory(output, path, true)) ||
         (await readdir(folder)).length ||
-        (await moduleFiles(child, entries, folder))
+        (retained
+          ? await writeModuleFiles(child, entries, folder, retained)
+          : (await moduleFiles(child, entries, folder)).issue)
       )
         throw new VerifyRefusal('tree_entry_refused');
     }
@@ -1586,23 +1735,38 @@ export async function fileBlob(
   return (await objectTypes(target, [match[1]!])).get(match[1]!) === 'blob' ? match[1]! : null;
 }
 
+/** The real type (never peeled) and byte size of each object, or `missing` with size `0`. */
+export async function objectHeaders(
+  target: GitRepository,
+  objects: readonly string[],
+): Promise<Map<string, { readonly type: string; readonly size: number }>> {
+  const headers = new Map<string, { readonly type: string; readonly size: number }>();
+  if (objects.length === 0) return headers;
+  const listing = await gitText(
+    target,
+    ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
+    Buffer.from(objects.join('\n') + '\n', 'utf8'),
+  );
+  for (const line of listing.split('\n').filter((text) => text.length > 0)) {
+    const [object, type, sizeText] = line.split(' ');
+    if (object === undefined || type === undefined) continue;
+    if (type === 'missing') {
+      headers.set(object, { type, size: 0 });
+      continue;
+    }
+    const size = Number(sizeText);
+    if (Number.isSafeInteger(size) && size >= 0) headers.set(object, { type, size });
+  }
+  return headers;
+}
+
 /** The real type of each object (never peeled), or `missing`. */
 export async function objectTypes(
   target: GitRepository,
   objects: readonly string[],
 ): Promise<Map<string, string>> {
-  const types = new Map<string, string>();
-  if (objects.length === 0) return types;
-  const listing = await gitText(
-    target,
-    ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
-    Buffer.from(objects.join('\n') + '\n', 'utf8'),
-  );
-  for (const line of listing.split('\n').filter((text) => text.length > 0)) {
-    const [object, type] = line.split(' ');
-    if (object !== undefined && type !== undefined) types.set(object, type);
-  }
-  return types;
+  const headers = await objectHeaders(target, objects);
+  return new Map([...headers].map(([object, info]) => [object, info.type]));
 }
 
 /**

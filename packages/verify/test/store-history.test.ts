@@ -33,7 +33,7 @@ import {
   storeMessage,
   VerifyRefusal,
 } from '../src/index.ts';
-import { checkStoreHistory, readStoreSnapshot } from '../src/digest-store.ts';
+import { checkStoreHistory, forEachStoreBlob, readStoreSnapshot } from '../src/digest-store.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { countGitStarts } from './support/git-starts.ts';
 
@@ -167,11 +167,11 @@ const blobCatCalls = (
 ) => starts.filter((start) => start.args[0] === 'cat-file' && start.args[1] === '--batch');
 
 test('valid stores of 1, 30, 31 and 1,000 entries read cleanly with bounded Git starts and no cross-call cache', async (t) => {
-  for (const [count, maxPubStarts, maxAuthStarts, expectedBlobCalls] of [
-    [1, 8, 8, 1],
-    [30, 8, 8, 1],
-    [31, 9, 9, 2],
-    [1000, 60, 60, 34],
+  for (const [count, maxPubStarts, maxAuthStarts, maxBatchCalls] of [
+    [1, 8, 8, 4],
+    [30, 8, 8, 4],
+    [31, 9, 9, 4],
+    [1000, 15, 10, 5],
   ] as const) {
     const { repo, run } = initRepo(t, 'sha1');
     const { contractDigests } = populateLinearStores(run, count, {
@@ -203,11 +203,11 @@ test('valid stores of 1, 30, 31 and 1,000 entries read cleanly with bounded Git 
       pubCon.starts.length <= maxPubStarts,
       `contracts starts at ${count}: ${pubCon.starts.length} > ${maxPubStarts}`,
     );
-    // Blob batch calls alone scale by ceil(count / 30); total cat-file --batch includes commit + tree batches.
+    // Byte-budgeted reads pack commits, trees and blobs into O(total bytes / budget) batches.
     const batchCalls = blobCatCalls(pubCon.starts);
     assert.ok(
-      batchCalls.length >= expectedBlobCalls,
-      `expected at least ${expectedBlobCalls} cat-file --batch calls at ${count}, got ${batchCalls.length}`,
+      batchCalls.length >= 1 && batchCalls.length <= maxBatchCalls,
+      `expected 1..${maxBatchCalls} cat-file --batch calls at ${count}, got ${batchCalls.length}`,
     );
 
     const auth = await countGitStarts(testGit, () =>
@@ -228,9 +228,10 @@ test('valid stores of 1, 30, 31 and 1,000 entries read cleanly with bounded Git 
         gov.starts.length <= maxPubStarts,
         `governance starts at ${count}: ${gov.starts.length} > ${maxPubStarts}`,
       );
+      const govBatchCalls = blobCatCalls(gov.starts);
       assert.ok(
-        blobCatCalls(gov.starts).length >= expectedBlobCalls,
-        `expected at least ${expectedBlobCalls} governance cat-file --batch calls at ${count}`,
+        govBatchCalls.length >= 1 && govBatchCalls.length <= maxBatchCalls,
+        `expected 1..${maxBatchCalls} governance cat-file --batch calls at ${count}, got ${govBatchCalls.length}`,
       );
     }
 
@@ -924,7 +925,166 @@ test('every structural, chain, history and record refusal matches across publish
   );
   assert.deepEqual(
     govBlobCalls.map((call) => call.asked.length),
-    [30, 1],
-    '31 governance records must split across 2 bounded batches of 30 and 1',
+    [31],
+    '31 small governance records fit into 1 byte-budgeted cat-file --batch call',
+  );
+  // Explicit byte limit proves deterministic splitting and fail-fast refusal before later batches.
+  const govStore = { ...govBatch.repo, ref: governanceRefs.verdict };
+  const snap = await readStoreSnapshot(
+    govStore,
+    storeMessage('verdict'),
+    'governance_store_broken',
+  );
+  const sortedDigests = [...snap.entries.keys()].sort();
+  const sampleBytes = govBatch.run(['cat-file', '-s', snap.entries.get(sortedDigests[0]!)!]);
+  const perRecordCost = Number(sampleBytes) + 96;
+  const tenBudget = perRecordCost * 10;
+  const seenByteBatched: string[] = [];
+  const { starts: splitStarts } = await countGitStarts(testGit, () =>
+    forEachStoreBlob(
+      govStore,
+      sortedDigests,
+      snap.entries,
+      (digest) => seenByteBatched.push(digest),
+      tenBudget,
+    ),
+  );
+  assert.deepEqual(seenByteBatched, sortedDigests);
+  const splitCalls = blobCatCalls(splitStarts).map((call) => call.asked.length);
+  assert.ok(
+    splitCalls.length >= 4 && splitCalls.every((len) => len >= 1 && len <= 10),
+    `expected byte-limited split of 31 records into <=10/batch, got ${JSON.stringify(splitCalls)}`,
+  );
+  const stopErr = new Error('stop_after_first_batch');
+  const { starts: failFastStarts } = await countGitStarts(testGit, async () => {
+    await assert.rejects(
+      forEachStoreBlob(
+        govStore,
+        sortedDigests,
+        snap.entries,
+        () => {
+          throw stopErr;
+        },
+        tenBudget,
+      ),
+      (error) => error === stopErr,
+    );
+  });
+  assert.equal(blobCatCalls(failFastStarts).length, 1, 'refusal stops before later byte batches');
+});
+
+test('byte-budgeted store reads handle 64/65 trees, 500/501 commits, and a single 8 MiB record cleanly', async (t) => {
+  // 1. Tree-batch boundary (64 vs 65) and commit-batch boundary (500 vs 501): valid stores read
+  // cleanly, and a dropped entry at the first commit is still refused across both sides.
+  for (const count of [64, 65, 500, 501] as const) {
+    const { repo, run } = initRepo(t, 'sha1');
+    populateLinearStores(run, count);
+    const store = { ...repo, ref: 'refs/temrax/contracts' };
+    const { result, starts } = await countGitStarts(testGit, () => readPublishedContracts(store));
+    assert.equal(result.revisions.length, count, `contracts count at ${count}`);
+    assert.ok(starts.length <= 15, `bounded Git starts at ${count}: ${starts.length}`);
+    // Drop the oldest entry in a new tip commit: monotonic check must still refuse.
+    const tip = run(['rev-parse', store.ref]);
+    const tipLines = run(['ls-tree', tip]).split('\n').filter(Boolean);
+    const shrunkTree = run(['mktree'], tipLines.slice(1).join('\n') + '\n');
+    const shrunkCommit = run(
+      ['commit-tree', shrunkTree, '-p', tip, '-m', contractStoreMessage],
+      undefined,
+      storeIdentity,
+    );
+    run(['update-ref', store.ref, shrunkCommit]);
+    await assert.rejects(
+      readPublishedContracts(store),
+      (error: unknown) => error instanceof PublishedStoreRefusal && error.reason === 'store_broken',
+      `shrunk store at ${count + 1} commits must refuse`,
+    );
+  }
+
+  // 2. A single 8 MiB record reads cleanly in 1 batch and splits beside ordinary records when
+  // constrained by a byte budget, never hanging or exceeding the batch limit.
+  const { repo, run } = initRepo(t, 'sha1');
+  const eightMiB = 8 * 1024 * 1024;
+  const bigContent = Buffer.alloc(eightMiB, 0x61); // 'a' * 8 MiB
+  const bigDigest = sha256(bigContent);
+  const bigOid = execFileSync(
+    testGit,
+    ['-C', repo.repository, 'hash-object', '-w', '--no-filters', '--stdin'],
+    {
+      input: bigContent,
+      encoding: 'utf8',
+      env: cleanEnv,
+      windowsHide: true,
+    },
+  ).trim();
+  const smallContent = Buffer.from('{"small":true}\n', 'utf8');
+  const smallDigest = sha256(smallContent);
+  const smallOid = run(
+    ['hash-object', '-w', '--no-filters', '--stdin'],
+    smallContent.toString('utf8'),
+  );
+  const entries = new Map<string, string>([
+    [smallDigest, smallOid],
+    [bigDigest, bigOid],
+  ]);
+  const treeEntries = [
+    { name: smallDigest, oid: smallOid },
+    { name: bigDigest, oid: bigOid },
+  ].sort((a, b) => (a.name < b.name ? -1 : 1));
+  const tree = rawTree(run, treeEntries);
+  const commit = run(
+    ['commit-tree', tree, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  run(['update-ref', governanceRefs.verdict, commit]);
+  const store = { ...repo, ref: governanceRefs.verdict };
+  const snap = await readStoreSnapshot(store, storeMessage('verdict'), 'governance_store_broken');
+  const got = new Map<string, number>();
+  const { starts: defaultStarts } = await countGitStarts(testGit, () =>
+    forEachStoreBlob(store, [...snap.entries.keys()].sort(), snap.entries, (digest, bytes) => {
+      assert.equal(sha256(bytes), digest);
+      got.set(digest, bytes.length);
+    }),
+  );
+  assert.equal(got.get(bigDigest), eightMiB);
+  assert.equal(got.get(smallDigest), smallContent.length);
+  assert.equal(blobCatCalls(defaultStarts).length, 1, '8 MiB + small fit in 1 default batch');
+
+  // An uncached entries map with <= 30 digests still sizes blobs via cat-file --batch-check at the
+  // default byte limit so large uncached blobs are byte-packed rather than count-batched.
+  const uncachedGot = new Map<string, number>();
+  const { starts: uncachedDefaultStarts } = await countGitStarts(testGit, () =>
+    forEachStoreBlob(store, [smallDigest, bigDigest], entries, (digest, bytes) =>
+      uncachedGot.set(digest, bytes.length),
+    ),
+  );
+  assert.equal(uncachedGot.get(bigDigest), eightMiB);
+  assert.equal(uncachedGot.get(smallDigest), smallContent.length);
+  assert.equal(
+    uncachedDefaultStarts.filter(
+      (start) => start.args[0] === 'cat-file' && start.args[1]?.startsWith('--batch-check='),
+    ).length,
+    1,
+    'uncached entries map with <= 30 digests must discover sizes via cat-file --batch-check',
+  );
+  assert.equal(blobCatCalls(uncachedDefaultStarts).length, 1);
+
+  // Even with a tight byte limit smaller than 8 MiB, the 8 MiB blob still reads alone in its own batch.
+  const tightGot = new Map<string, number>();
+  const { starts: tightStarts } = await countGitStarts(testGit, () =>
+    forEachStoreBlob(
+      store,
+      [smallDigest, bigDigest],
+      entries,
+      (digest, bytes) => tightGot.set(digest, bytes.length),
+      1024 * 1024,
+    ),
+  );
+  assert.equal(tightGot.get(bigDigest), eightMiB);
+  assert.equal(tightGot.get(smallDigest), smallContent.length);
+  assert.deepEqual(
+    blobCatCalls(tightStarts).map((call) => call.asked.length),
+    [1, 1],
+    'tight budget splits small record and 8 MiB record into separate batches',
   );
 });
