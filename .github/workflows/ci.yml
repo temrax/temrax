@@ -349,7 +349,11 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          foreach ($delay in 0, 5, 10, 20, 20) {
+            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+            if ($LASTEXITCODE -eq 0) { break }
+          }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
@@ -441,7 +445,11 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          foreach ($delay in 0, 5, 10, 20, 20) {
+            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+            if ($LASTEXITCODE -eq 0) { break }
+          }
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
