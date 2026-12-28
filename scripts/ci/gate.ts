@@ -29,7 +29,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 
-import { MAX_PARTS, isSuiteFile, type Platform } from './test-parts.ts';
+import { isSuiteFile, maxPartsFor, type Platform } from './test-parts.ts';
 
 /** The jobs of `ci.yml` the plan decides and the gate checks, by job id. */
 export const OBLIGATIONS = [
@@ -142,11 +142,11 @@ export function testGitleaksOutput(contract: Contract): string {
 }
 
 /** Each runner also proves coverage against its own checkout. */
-function partsProblem(platform: Platform, parts: unknown): string | undefined {
+function partsProblem(platform: Platform, parts: unknown, event: PlannedEvent): string | undefined {
   if (parts === null) return undefined;
   const name = platform === 'linux' ? 'Linux' : 'Windows';
   const problem = `the ${name} parts of the plan contract are not a partition into sorted lists`;
-  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS[platform])
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > maxPartsFor(platform, event))
     return problem;
   const seen = new Set<string>();
   for (const part of parts) {
@@ -256,7 +256,8 @@ export function readContract(text: string): Contract | string {
   if (unknown !== undefined) return `the plan contract names an unknown obligation: ${unknown}`;
   const missing = OBLIGATIONS.find((name) => typeof jobs[name] !== 'boolean');
   if (missing !== undefined) return `the plan contract misses the obligation ${missing}`;
-  const parts = partsProblem('linux', linuxParts) ?? partsProblem('windows', windowsParts);
+  const parts =
+    partsProblem('linux', linuxParts, event) ?? partsProblem('windows', windowsParts, event);
   if (parts !== undefined) return parts;
   if (typeof typecheck !== 'boolean') return 'the plan contract has no type check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
