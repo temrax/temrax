@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
-import {
+import fs, {
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -14,7 +14,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, join } from 'node:path';
 import { plantLink } from '../../core/test/support/link-target.ts';
 import {
   acquireLock,
@@ -434,6 +435,96 @@ test('two processes racing acquireLock and release never see unreadable or stran
   assert.equal(existsSync(join(folder, 'collector.lock')), false);
   const leftovers = readdirSync(folder).filter((name) => name.startsWith('.collector-'));
   assert.deepEqual(leftovers, []);
+});
+
+test('lock handoff serializes release and stale retirement so a fresh live successor is never lost', (t) => {
+  const pauseAt = (
+    matches: (from: string, to: string) => boolean,
+    onPause: () => void,
+  ): (() => boolean) => {
+    const original = fs.renameSync;
+    let paused = false;
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (!paused && matches(String(from), String(to))) {
+        paused = true;
+        onPause();
+      }
+      return original(from, to);
+    });
+    syncBuiltinESMExports();
+    return () => paused;
+  };
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  // Direction 1: releasing collector pauses right before moving collector.lock off the live path.
+  // A contender arriving mid-release gets busy instead of retiring and installing a successor that
+  // the resuming release would delete.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    let contender: ReturnType<typeof acquireLock> | undefined;
+    const hit = pauseAt(
+      (from, to) =>
+        from === join(folder, 'collector.lock') && basename(to).startsWith('.collector-release-'),
+      () => {
+        contender = take(600_001);
+      },
+    );
+    first.lease.release();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.equal(hit(), true);
+    assert.equal(contender?.status, 'busy');
+    const next = take(600_002);
+    assert.equal(next.status, 'acquired');
+    next.lease.guard();
+    next.lease.release();
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+      [],
+    );
+  }
+
+  // Direction 2: contender retiring an expired lock pauses right before renaming to retired-locks.
+  // Neither the old owner's release nor a fresh acquirer can replace collector.lock during the
+  // handoff, so no fresh live successor can ever be moved under the old token.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    let interloper: ReturnType<typeof acquireLock> | undefined;
+    const hit = pauseAt(
+      (from, to) => from === join(folder, 'collector.lock') && to.startsWith(retired),
+      () => {
+        first.lease.release();
+        interloper = take(600_001);
+      },
+    );
+    const second = take(600_001);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.equal(hit(), true);
+    assert.equal(interloper?.status, 'busy');
+    assert.equal(second.status, 'acquired');
+    second.lease.guard();
+    second.lease.release();
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+      [],
+    );
+  }
 });
 
 test('a lease taken over by another collector writes nothing', async (t) => {
