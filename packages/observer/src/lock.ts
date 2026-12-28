@@ -3,15 +3,7 @@
 // or that is older than the stale limit, is retired by renaming it to a tombstone named by its
 // token: a contender that read an older generation can never move a newer lock onto that name.
 import { randomBytes } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export class LockLost extends Error {
@@ -54,7 +46,6 @@ const ACQUIRE_ATTEMPTS = 5;
 const RELEASE_ATTEMPTS = 5;
 const HANDOFF_ATTEMPTS = 10;
 const HANDOFF_DEAD_GRACE_MS = 5_000;
-const HANDOFF_TOMBSTONE_AGE_MS = 60_000;
 const HANDOFF_NAME = '.collector-handoff';
 const HANDOFF_DEAD_PREFIX = '.collector-handoff-dead-';
 
@@ -101,21 +92,6 @@ function alive(pid: number): boolean {
     return true;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
-function cleanupOldHandoffTombstones(folder: string): void {
-  try {
-    const nowMs = Date.now();
-    for (const name of readdirSync(folder)) {
-      if (!name.startsWith(HANDOFF_DEAD_PREFIX)) continue;
-      const path = join(folder, name);
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat?.isDirectory() && nowMs - stat.mtimeMs > HANDOFF_TOMBSTONE_AGE_MS)
-        rmSync(path, { recursive: true, force: true });
-    }
-  } catch {
-    // Best-effort cleanup of expired handoff tombstones.
   }
 }
 
@@ -204,7 +180,6 @@ function withHandoff<T>(folder: string, mode: 'acquire' | 'release', work: () =>
             }
             return 'busy';
           }
-          cleanupOldHandoffTombstones(folder);
           continue;
         }
         if (attempt + 1 < maxAttempts) {

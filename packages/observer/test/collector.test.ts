@@ -525,6 +525,38 @@ test('lock handoff serializes release and stale retirement so a fresh live succe
       [],
     );
   }
+
+  // Direction 3: retiring a dead handoff guard keeps its token tombstone in place permanently
+  // (like retired-locks) so a delayed second contender cannot move a new live guard onto the same
+  // token path even if the dead guard's mtime was minutes old.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    const handoff = join(folder, '.collector-handoff');
+    const token = 'a'.repeat(32);
+    const oldTime = new Date(Date.now() - 120_000);
+    mkdirSync(handoff);
+    writeFileSync(
+      join(handoff, 'owner.json'),
+      JSON.stringify({ pid: 2147483646, startedAt: oldTime.toISOString(), token }),
+      { flag: 'wx' },
+    );
+    fs.utimesSync(handoff, oldTime, oldTime);
+    first.lease.release();
+    const tombstone = join(folder, `.collector-handoff-dead-${token}`);
+    assert.equal(existsSync(tombstone), true);
+    assert.equal(existsSync(handoff), false);
+    const next = take(600_001);
+    assert.equal(next.status, 'acquired');
+    next.lease.guard();
+    next.lease.release();
+    assert.equal(existsSync(tombstone), true);
+  }
 });
 
 test('a lease taken over by another collector writes nothing', async (t) => {
