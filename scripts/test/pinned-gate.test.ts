@@ -1370,9 +1370,71 @@ test('V1.281b: launcher passes origin record tips as --confirmed-tip when pinned
   );
   assert.equal(pub.publication.status, 'published');
   assert.equal(newDesk.runs.length, 1);
-  const args = newDesk.runs[0]!;
-  const pairs: string[] = [];
-  for (let i = 0; i < args.length; i += 1)
-    if (args[i] === '--confirmed-tip') pairs.push(args[i + 1]!);
-  assert.deepEqual(pairs, [`refs/temrax/contracts=${c2}`, `refs/temrax/verdicts=${v2}`]);
+  const extractConfirmed = (argv: readonly string[]) => {
+    const pairs: string[] = [];
+    for (let i = 0; i < argv.length; i += 1)
+      if (argv[i] === '--confirmed-tip') pairs.push(argv[i + 1]!);
+    return pairs;
+  };
+  assert.deepEqual(extractConfirmed(newDesk.runs[0]!), [
+    `refs/temrax/contracts=${c2}`,
+    `refs/temrax/verdicts=${v2}`,
+  ]);
+
+  // Retry after stores_moved refreshes --confirmed-tip flags from origin before the next attempt.
+  let v3 = '';
+  const retryDesk = recordsDesk(t, wNew, [
+    () => {
+      v3 = storeCommit(wNew, 'refs/temrax/verdicts', 'round 2');
+      git(wNew.records, 'push', '-q', 'origin', `${v3}:refs/temrax/verdicts`);
+      return {
+        exit: 1,
+        text: JSON.stringify({
+          command: 'gate',
+          subcommand: 'records',
+          exit: 1,
+          outcome: 'refused',
+          reason: { code: 'stores_moved', ref: null, detail: {} },
+        }),
+      };
+    },
+    () => recordsAnswer(localTips(wNew)),
+  ]);
+  const retried = publishRecords(
+    wNewInput,
+    prepared,
+    'owner/repo',
+    retryDesk.seams.runRecords!,
+    process.env,
+  );
+  assert.equal(retried.publication.status, 'published');
+  assert.equal(retried.runs, 2);
+  assert.equal(retryDesk.runs.length, 2);
+  assert.deepEqual(extractConfirmed(retryDesk.runs[0]!), [
+    `refs/temrax/contracts=${c2}`,
+    `refs/temrax/verdicts=${v2}`,
+  ]);
+  assert.deepEqual(extractConfirmed(retryDesk.runs[1]!), [
+    `refs/temrax/contracts=${c2}`,
+    `refs/temrax/verdicts=${v3}`,
+  ]);
+
+  // Unreadable origin refuses remote_unreadable before invoking runRecords.
+  git(wNew.records, 'remote', 'set-url', 'origin', join(wNew.root, 'missing-remote.git'));
+  let called = 0;
+  const unreadable = publishRecords(
+    wNewInput,
+    prepared,
+    'owner/repo',
+    () => {
+      called += 1;
+      return recordsAnswer(localTips(wNew));
+    },
+    process.env,
+  );
+  assert.deepEqual(unreadable.publication, {
+    status: 'refused',
+    code: 'remote_unreadable',
+  });
+  assert.equal(called, 0);
 });
