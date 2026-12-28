@@ -601,7 +601,7 @@ const AUTH_FAILURE =
   /\b(?:authentication failed|permission denied|publickey|could not read username|could not read password|terminal prompts disabled|user interactivity has been disabled|unable to get password|access denied|http basic: access denied|the requested url returned error:\s*(?:401|403))\b/iu;
 
 const STALE_BASE_FAILURE =
-  /\b(?:stale info|incorrect old value provided|wrong old oid|expected old oid|fetch first|non-fast-forward|cannot lock ref[^\r\n]*\bis at\b[^\r\n]*\bexpected\b)\b/iu;
+  /\b(?:stale info|remote ref updated since checkout|incorrect old value provided|wrong old oid|expected old oid|fetch first|non-fast-forward|cannot lock ref[^\r\n]*\bis at\b[^\r\n]*\bexpected\b)\b/iu;
 
 const PROTECTED_FAILURE =
   /\b(?:protected branch|not allowed to push|not allowed to force push|pre-receive hook declined|hook declined|branch protection|branch restriction|cannot push to protected|push rule|push declined|repository rule violations)\b/iu;
@@ -811,7 +811,12 @@ export async function pushConditionally(
     const combined = `${pushResult.stdout}\n${pushResult.stderr}`;
     const porcelain = parsePorcelainPushStatus(pushResult.stdout, update.target);
     if (pushResult.exit !== 0 || porcelain === 'rejected') {
-      return { outcome: 'refused', kind: classifyPushFailure(combined) };
+      const kind = classifyPushFailure(combined);
+      if (kind === 'push_failed' || kind === 'branch_protected') {
+        const moved = await targetTipMoved(runner, room, origin, update, env, sshCommand);
+        if (moved) return { outcome: 'refused', kind: 'stale_base' };
+      }
+      return { outcome: 'refused', kind };
     }
     if (porcelain === 'up_to_date') {
       return { outcome: 'refused', kind: 'stale_base' };
@@ -843,4 +848,40 @@ export async function pushConditionally(
       return { outcome: 'unconfirmed' };
     return { outcome: 'confirmed' };
   });
+}
+
+/**
+ * Confirms via a single read-only `ls-remote` whether `refs/heads/<target>` moved to a commit
+ * other than `update.base` (and other than `update.head`) after a failed conditional push.
+ * Covers server-side race rejections whose text varies across Git hosts without ever guessing.
+ */
+async function targetTipMoved(
+  runner: GitPushRunner,
+  room: string,
+  origin: PushOrigin,
+  update: { readonly target: string; readonly base: string; readonly head: string },
+  env: NodeJS.ProcessEnv,
+  sshCommand: string | undefined,
+): Promise<boolean> {
+  const check = await runner.run({
+    args: pushTransportArgs(
+      room,
+      origin.protocol,
+      ['ls-remote', '--symref', '--', origin.url, `refs/heads/${update.target}`, 'HEAD'],
+      sshCommand,
+    ),
+    cwd: room,
+    env,
+    timeoutMs: TRANSPORT_TIMEOUT_MS,
+  });
+  if (check.exit !== 0) return false;
+  const current = parseLsRemoteBranchState(check.stdout, update.target);
+  return (
+    current !== null &&
+    current !== 'branch_unsupported' &&
+    current.target === update.target &&
+    current.branchTip === current.targetTip &&
+    current.targetTip !== update.base &&
+    current.targetTip !== update.head
+  );
 }
