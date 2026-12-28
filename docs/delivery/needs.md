@@ -3,7 +3,7 @@
 Temrax tests a code change on the developer's computer, can have an AI model review it, and then
 merges it on GitHub. It is made for work with AI coding agents such as Claude Code, Codex and
 Antigravity. This page is for the person who approves Temrax in a company. It describes version
-1.1.0: first the ordinary mode for one user, then the modes that may do more.
+1.2.0: first the ordinary mode for one user, then the modes that may do more.
 
 ## In short
 

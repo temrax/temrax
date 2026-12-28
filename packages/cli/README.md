@@ -17,7 +17,8 @@ For host prerequisites, common first-hour stops, and removal, see
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
 - `init` sets up a single-user project.
-- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
+- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate. On other
+  supported Git hosts, it verifies a pushed branch for direct delivery by one user.
 - `image` checks static pictures directly or from test runs with `image check`.
 - `qa` plans tests for a pull request from its merge base and order.
 - `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
@@ -1365,7 +1366,7 @@ commit that is checked out, or from `--verify-base`. The detail begins with one 
 the team stands, then lists each finding with its cause and the next step (for example, when
 `check_missing` fires under `workflow-pr`: "Error: a workflow is required, but the check temrax is
 not, so GitHub does not require an up-to-date branch. A pull request behind main can land on a state
-that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.1.0.
+that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.2.0.
 
 | `state`                         | What it means                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -1516,7 +1517,7 @@ use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir
 From a clean project root in Bash, after fetching `origin/main` and committing a change:
 
 ```sh
-npx temrax@1.1.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+npx temrax@1.2.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 ```
 
 Use the installed `temrax` command directly before release or when `temrax` is already on `PATH`.

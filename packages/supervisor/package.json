@@ -1,6 +1,6 @@
 {
   "name": "@temrax/supervisor",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Cross-platform process-tree supervisor for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -59,11 +59,11 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.1.0"
+    "@temrax/core": "workspace:1.2.0"
   },
   "optionalDependencies": {
-    "@temrax/keeper-darwin-arm64": "workspace:1.1.0",
-    "@temrax/keeper-darwin-x64": "workspace:1.1.0",
-    "@temrax/keeper-win32-x64": "workspace:1.1.0"
+    "@temrax/keeper-darwin-arm64": "workspace:1.2.0",
+    "@temrax/keeper-darwin-x64": "workspace:1.2.0",
+    "@temrax/keeper-win32-x64": "workspace:1.2.0"
   }
 }

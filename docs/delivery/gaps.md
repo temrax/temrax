@@ -3,23 +3,24 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
-## Known limits of 1.1.0
+## Known limits of 1.2.0
 
-- **GitHub only (`#619`).** Temrax 1.1.0 works only with GitHub repositories (`github.com`, plus
-  single-user `*.ghe.com` and GitHub Enterprise Server 3.21 or newer via
+- **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
+  The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
+  GitHub Enterprise Server 3.21 or newer via
   `temrax init --github-host <hostname>`, storing `githubHost` in configuration version 10,
   rechecking the default-branch tip's `githubHost`, refusing local/`file://`/`http://` origins
   before API calls, stopping local and fetched `https://` queue checks, reconciling `--config-dir`
   and checkout hosts in `doctor`, routing QA order reads to the confirmed host, and handling
   unknown Enterprise Actions app IDs fail-closed — verified against recorded answers, not yet on a
-  real Enterprise server). The GitHub App, team mode, `teamCheck` (`team_check_host` enforced
+  real Enterprise server. The GitHub App, team mode, `teamCheck` (`team_check_host` enforced
   across `init --team`, `team checkout`, and `doctor`), and the queue server check stay restricted
   to `github.com` (`enterprise_unsupported` / `team_check_host`). Known limits for later: delivery
   and QA sign-in advice omits `--hostname <host>` for custom hosts, and manual `workflow_dispatch`
   runs on an Enterprise host without active `teamCheck` stay outside supported team checks. See
   [GitHub Enterprise for one user](../design/vcs-github.md#github-enterprise-for-one-user).
 - **Git submodules.** Verification refuses repositories with Git submodules by name
-  (`unsupported_submodule`) in 1.1.0. Submodule support comes later (no date).
+  (`unsupported_submodule`) in 1.2.0. Submodule support comes later (no date).
 - **Linked worktree inside an ignored folder.** Putting a Git worktree of the same repository inside
   an ignored folder of the checkout (such as `.worktrees/`, `worktrees/`, or `.claude/worktrees/`)
   causes Vitest and Jest to discover and run that worktree's tests — and `node --test` does the same
@@ -133,7 +134,7 @@ binding require a fresh grant after upgrading to 1.1.0.
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
   covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
-  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.1.0;
+  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.2.0;
   `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
   preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
   `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
