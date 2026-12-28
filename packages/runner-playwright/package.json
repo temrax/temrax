@@ -1,6 +1,6 @@
 {
   "name": "@temrax/runner-playwright",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Playwright test runner plugin (playwright test) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -31,8 +31,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.2.0",
-    "@temrax/schema": "workspace:1.2.0"
+    "@temrax/core": "workspace:1.3.0",
+    "@temrax/schema": "workspace:1.3.0"
   },
   "publishConfig": {
     "access": "public",
