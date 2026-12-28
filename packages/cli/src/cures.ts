@@ -214,8 +214,7 @@ export const cures = {
     `This repository has Git settings of its own that can start another program or change what Temrax reads: ${keys.map((key) => JSON.stringify(key)).join(', ')}. Remove them with "git config --unset-all", or set them for all your projects with "git config --global" instead, where they change nothing for Temrax.`,
   timeUp: (limitMs: number) =>
     `Temrax stopped the run because its time was up: one run may take ${span(limitMs)}. If the tests need longer, raise "runtimeLimitMs" under "execution.slots" in temrax.config.json on the default branch.`,
-  deliveryStartNotice:
-    'Delivering this change takes about a minute and prints its answer at the end.',
+  deliveryStartNotice: 'Delivering this change; its answer prints at the end.',
   redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,

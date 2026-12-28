@@ -101,6 +101,7 @@ import {
 } from './python-env.ts';
 import { gitCure, refusedBy } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
+import { withSlotWaitNotice } from './slot-wait.ts';
 import {
   greenCaseCounts,
   redSteps,
@@ -1734,7 +1735,13 @@ function verificationWork(
       checkout: candidate,
       adapter: planned.adapter,
       reports: planned.reportRoot ? { root: planned.reportRoot, bind: reportArguments } : undefined,
-      slots: notedSlots(openSlots({ stateRoot, settings }), places, settings.slots.stateDir),
+      slots: notedSlots(
+        withSlotWaitNotice(openSlots({ stateRoot, settings }), (line) =>
+          host.output('stderr', Buffer.from(`${line}\n`)),
+        ),
+        places,
+        settings.slots.stateDir,
+      ),
       tools: profile.tools,
       launchers: bound.launchers,
       environment: profile.environment,

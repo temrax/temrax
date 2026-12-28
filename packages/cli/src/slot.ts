@@ -42,6 +42,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { hostPath } from './settings.ts';
+import { withSlotWaitNotice } from './slot-wait.ts';
 
 const CONFIG = { '--config-dir': 'value' } as const;
 const RECOVERY = { ...CONFIG, '--state-dir': 'value' } as const;
@@ -373,9 +374,12 @@ async function runOperation(
       observation: { start: current.start, end: emitter.end() },
     };
   };
+  const watchedSlots = withSlotWaitNotice(slots, (line) =>
+    host.output('stderr', Buffer.from(`${line}\n`)),
+  );
   let hold: Hold;
   try {
-    hold = await slots.acquire(request.request, {
+    hold = await watchedSlots.acquire(request.request, {
       label: request.label,
       resources: request.resources,
       queued(queued) {
