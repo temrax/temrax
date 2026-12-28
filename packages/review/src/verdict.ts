@@ -51,7 +51,7 @@ type FinishedJob = Extract<Result, { status: 'finished' }>;
 type FinishedReview = Extract<FinishedJob, { operation: 'review' }>;
 type FinishedReport = Extract<FinishedJob, { operation: 'qa' | 'role' }>;
 /** The parts a verdict and a role result share. */
-type ReviewAttestation = Exclude<Attestation, { schemaVersion: 4 }>;
+type ReviewAttestation = Exclude<Attestation, { schemaVersion: 4 | 5 }>;
 type ReviewParts = ReviewAttestation & Pick<Verdict, 'binding' | 'profile' | 'job' | 'readProfile'>;
 
 function refused<C extends string>(
