@@ -44,7 +44,7 @@ function decideTarget(target: TargetState): Decision[] {
   const preparing = candidates.filter(isPreparable).slice(0, preparationLimit(target));
   for (const candidate of candidates) {
     const { attempt, missing } = candidate;
-    const { head } = attempt.handoff;
+    const { head, pinVersion: pin } = attempt.handoff;
     const packageOwner = ownerOf(target, attempt.handoff);
     const work = missing.filter(isWork);
     if (candidate === next && target.base !== null) {
@@ -57,7 +57,7 @@ function decideTarget(target: TargetState): Decision[] {
     const stock = !work.length ? 'ready' : isPreparing ? 'in_preparation' : 'handed_over';
     decisions.push({ kind: 'wait', ...about(attempt), stock, packageOwner, missing });
     if (isPreparing && target.base !== null && work.every(isAskable))
-      decisions.push({ kind: 'ask_preliminary', ...about(attempt), head, base: target.base });
+      decisions.push({ kind: 'ask_preliminary', ...about(attempt), head, base: target.base, pin });
   }
 
   for (const attempt of target.attempts) {
@@ -163,7 +163,7 @@ function missingOf(target: TargetState, { handoff, effects }: AttemptState): Mis
       target,
       'preliminary',
       pullRequest,
-      target.base === null ? '' : preliminarySubject(head, target.base),
+      target.base === null ? '' : preliminarySubject(head, target.base, handoff.pinVersion),
     ),
   );
   for (const dependency of handoff.dependencies)

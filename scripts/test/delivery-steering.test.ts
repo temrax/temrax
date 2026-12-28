@@ -32,6 +32,7 @@ import { decide } from '../delivery-controller/policy.ts';
 import { deliver, SCENARIOS, type Stage } from '../delivery-controller/scenarios.ts';
 import {
   BASE,
+  done,
   OLD_BASE,
   reasonsIn,
   ROWS,
@@ -68,9 +69,7 @@ const FIRST: Order = { kind: 'put_first', pullRequests: [10] };
 const PLACES = { kind: 'set_preparation_limit', value: 5 } as const;
 const REASSIGN = { kind: 'reassign', pullRequest: 10, from: 'worker-1', to: 'worker-9' } as const;
 const WITHDRAW: Order = { kind: 'withdraw', command: 'command-2' };
-const publishing = { effect: 'publish_records', attempt: '10-1' } as const;
-const OPEN: EventBody = { type: 'intent', ...publishing, base: BASE };
-const DONE: EventBody = { type: 'result', ...publishing, outcome: 'present' };
+const [OPEN, DONE] = done('publish_records', 'present', 'tip-1') as [EventBody, EventBody];
 
 /** A reason, the command that earns it, what it changes, and the grant and events before it. */
 type Try = readonly [Order, object?, EventBody[]?, ...EventBody[]];

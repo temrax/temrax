@@ -15,7 +15,8 @@ running model. This first version decides, records and simulates.
 - It waits for the green push audit of exactly the current base commit. A delivery counts only when
   the audit of its own landed commit is green.
 - After a crash or a lost answer it reads back what happened before it repeats anything.
-- It stops a target at a queue entry or record that its journal does not explain.
+- It stops a target at a queue entry, landing or record that its journal does not explain, and when
+  its own record is gone or changed before the entry.
 
 ## What it never does
 
@@ -42,8 +43,8 @@ node scripts/delivery-controller/main.ts reconcile --state <dir> --target <id:re
 ```
 
 An architect session can [steer](controller-steering.md) the order of the work. `watch-once` reads
-GitHub once. `reconcile` records that a person has looked at a stopped target and
-releases the lock of a process that is gone. `handoffOf` in
+GitHub once. `reconcile` records that a person has looked at a stopped target. No command removes a
+lock: `lock_left_behind` names the file to delete after looking. `handoffOf` in
 [pilot.ts](../../scripts/delivery-controller/pilot.ts) shows the fields of a handoff.
 
 ## Switch it off
@@ -58,6 +59,8 @@ Delete the state folder. Nothing else depends on it, and the pinned launcher wor
 - `watch-once` cannot see the preliminary decision, the review or published records. It reports the
   first two as `not_observed`, so it never reaches a submission.
 - GitHub shows a queue entry only once its merge group has a branch. An entry before that is seen
-  only for pull requests that were handed over.
+  only for pull requests that were handed over. A merge group that was rebuilt unseen lands as an
+  unknown commit and stops the target.
+- `watch-once` reads the newest 100 audit runs. An older delivery keeps its last known audit.
 - A damaged journal is refused, except for a torn last line, which was never acknowledged.
 - The journal is read whole at each start and is never shortened.

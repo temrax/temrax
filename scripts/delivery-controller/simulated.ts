@@ -7,9 +7,9 @@ import {
   preliminarySubject,
   type ControllerEvent,
   type EffectName,
-  type EventBody,
   type Evidence,
   type Limits,
+  type Observation,
   type Pull,
   type Result,
   type Target,
@@ -57,6 +57,8 @@ export interface World {
   readonly effects: Effects;
   /** Every effect that really happened: `enqueue <attempt> <head> on <base>`. */
   readonly log: readonly string[];
+  /** The tip of every published record, by its attempt. */
+  readonly records: Map<string, string>;
   /** Strikes once, at the next effect it names. */
   fault: Fault | null;
   /** The time that the controller is told; it stands still until somebody moves it. */
@@ -76,11 +78,10 @@ export interface World {
 export function simulate(target: Target, base: string, pulls: readonly SimulatedPull[]): World {
   const states = new Map<number, Omit<Pull, 'pullRequest' | 'draft' | 'head' | 'queued'>>();
   const audits = new Map<string, { readonly attempt: number; readonly result: Result }>();
-  const answered = new Map<string, Result>();
-  const happened: Record<EffectName, Set<string>> = {
-    publish_records: new Set(),
-    enqueue: new Set(),
-  };
+  /** The preliminary decisions of each pull request, by what they are about. */
+  const answered = new Map<number, Map<string, Result>>();
+  const records = new Map<string, string>();
+  const entered = new Set<string>();
   const log: string[] = [];
   let tip = base;
   let queue: number[] = [];
@@ -96,32 +97,40 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
     if (at === 'crash_before') throw new SimulatedCrash();
     if (at === 'request_lost') throw new AnswerLost();
     log.push(`${effect} ${attempt} ${head} on ${base}`);
-    happened[effect].add(attempt);
     act();
     if (at === 'crash_after') throw new SimulatedCrash();
     if (at === 'unknown') world.unreadable = true;
     if (at === 'answer_lost' || at === 'unknown') throw new AnswerLost();
   }
 
-  const wasDone = (effect: EffectName, attempt: string) =>
-    world.unreadable ? 'unknown' : happened[effect].has(attempt) ? 'present' : 'absent';
+  const answerFor = (isThere: boolean) =>
+    world.unreadable ? 'unknown' : isThere ? 'present' : 'absent';
 
   const world: World = {
     log,
+    records,
     fault: null,
     now: '2026-12-28T00:00:00Z',
     limits: null,
     unreadable: false,
     setAudit,
     effects: {
-      publishRecords: (intent) => carryOut('publish_records', intent, () => undefined),
+      publishRecords(intent) {
+        const tip = `record-of-${intent.attempt}`;
+        carryOut('publish_records', intent, () => records.set(intent.attempt, tip));
+        return tip;
+      },
       enqueue: (intent) =>
         carryOut('enqueue', intent, () => {
+          entered.add(intent.attempt);
           states.delete(intent.pullRequest);
           queue.push(intent.pullRequest);
         }),
-      recordsOf: ({ attempt }) => wasDone('publish_records', attempt),
-      queueOf: ({ attempt }) => wasDone('enqueue', attempt),
+      recordsOf({ attempt }) {
+        const outcome = answerFor(records.has(attempt));
+        return { outcome, tip: outcome === 'present' ? records.get(attempt)! : null };
+      },
+      queueOf: ({ attempt }) => answerFor(entered.has(attempt)),
     },
     moveBase(commit, audit) {
       tip = commit;
@@ -145,20 +154,24 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
       setAudit(tip, 'pending');
       return true;
     },
-    observer(asks) {
-      for (const { pullRequest, head, base } of asks) {
+    observer(asks, reading) {
+      for (const { pullRequest, head, base, pin } of asks) {
         const pull = pulls.find((other) => other.pullRequest === pullRequest);
-        answered.set(preliminarySubject(head, base), pull?.preliminary ?? 'green');
+        const own = answered.get(pullRequest) ?? new Map<string, Result>();
+        own.set(preliminarySubject(head, base, pin), pull?.preliminary ?? 'green');
+        answered.set(pullRequest, own);
       }
       const events: ControllerEvent[] = [];
-      const see = (body: EventBody): void => {
+      const see = (body: Observation): void => {
         reads += 1;
-        events.push({ ...body, id: `seen-${reads}`, target });
+        events.push({ ...body, id: `seen-${reads}`, target, reading });
       };
       const check = (evidence: Evidence): void => see({ type: 'evidence', evidence });
+      const groupOf = (n: number) =>
+        pulls.find(({ pullRequest }) => pullRequest === n)?.group ?? `entry-${n}`;
 
-      see({ type: 'queue', entries: queue.map((n) => ({ pullRequest: n, entry: `entry-${n}` })) });
-      see({ type: 'records', attempts: [...happened.publish_records] });
+      see({ type: 'queue', entries: queue.map((n) => ({ pullRequest: n, entry: groupOf(n) })) });
+      see({ type: 'records', records: [...records].map(([attempt, tip]) => ({ attempt, tip })) });
       for (const pull of pulls) {
         const { pullRequest, head } = pull;
         const state = states.get(pullRequest) ?? { state: 'open', landed: null };
@@ -171,9 +184,8 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
         check({ ...about, fact: 'ci', result: pull.ci ?? 'green' });
         check({ ...about, fact: 'queue_gate', result: pull.queueGate ?? 'green' });
         check({ ...about, fact: 'review', result: pull.review ?? 'green' });
-        for (const [subject, result] of answered)
-          if (subject.startsWith(`${head}@`))
-            check({ ...about, fact: 'preliminary', subject, result });
+        for (const [subject, result] of answered.get(pullRequest) ?? [])
+          check({ ...about, fact: 'preliminary', subject, result });
       }
       see({ type: 'tip', commit: tip });
       see({ type: 'limits', commit: tip, limits: world.limits });

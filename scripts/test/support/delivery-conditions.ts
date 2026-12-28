@@ -4,10 +4,12 @@ import {
   preliminarySubject,
   type ControllerEvent,
   type Decision,
+  type EffectName,
   type EventBody,
   type Fact,
   type Handoff,
   type Pull,
+  type ReadBack,
   type Result,
 } from '../../delivery-controller/model.ts';
 import { decide, reduce } from '../../delivery-controller/policy.ts';
@@ -61,6 +63,18 @@ export function withoutRun(result: Result): EventBody {
   return { type: 'evidence', evidence: { ...about, result } };
 }
 
+export function records(...listed: readonly [attempt: string, tip: string][]): EventBody {
+  return { type: 'records', records: listed.map(([attempt, tip]) => ({ attempt, tip })) };
+}
+
+/** An effect of attempt 10-1 with its answer; without one it stays open. */
+export function done(effect: EffectName, outcome?: ReadBack, tip: string | null = null) {
+  const about = { effect, attempt: '10-1' };
+  const events: EventBody[] = [{ type: 'intent', ...about, base: BASE }];
+  if (outcome) events.push({ type: 'result', ...about, outcome, tip });
+  return events;
+}
+
 /** Every condition by name; a row replaces one of them, and null leaves it out. */
 export const GOOD = {
   handoff: { type: 'handoff', handoff: HANDOFF },
@@ -72,14 +86,20 @@ export const GOOD = {
   ci: evidence('ci', HEAD),
   queueGate: evidence('queue_gate', HEAD),
   review: evidence('review', HEAD),
-  preliminary: evidence('preliminary', preliminarySubject(HEAD, BASE)),
+  preliminary: evidence('preliminary', preliminarySubject(HEAD, BASE, 'pin-1')),
   audit: evidence('audit', BASE),
 } satisfies Record<string, EventBody>;
 
 export type Change = Partial<Record<keyof typeof GOOD, EventBody | null>>;
 
+/** One reading for each event, which begins when the events before it are stored. */
 export function identified(bodies: readonly EventBody[]): ControllerEvent[] {
-  return bodies.map((body, index) => ({ ...body, id: `event-${index}`, target: TARGET }));
+  return bodies.map((body, reading) => ({
+    ...body,
+    reading,
+    id: `event-${reading}`,
+    target: TARGET,
+  }));
 }
 
 export function stateAfter(change: Change, later: readonly EventBody[] = []) {
@@ -118,6 +138,11 @@ export const ROWS: readonly [reasons: string, change: Change, later?: readonly E
   // Evidence without a run behind it can take an answer away, never turn a red run green.
   ['ci_red package_owner', { ci: evidence('ci', HEAD, 'red') }, [withoutRun('green')]],
   ['ci_unreadable machine', {}, [withoutRun('unreadable')]],
+  [
+    'ci_ambiguous repository_owner',
+    { ci: evidence('ci', HEAD, 'red') },
+    [withoutRun('unreadable'), evidence('ci', HEAD)],
+  ],
   ['queue_gate_missing machine', { queueGate: null }],
   ['queue_gate_skipped package_owner', { queueGate: evidence('queue_gate', HEAD, 'skipped') }],
   ['review_missing reviewer', { review: null }],
@@ -126,18 +151,22 @@ export const ROWS: readonly [reasons: string, change: Change, later?: readonly E
   ['preliminary_missing machine', { preliminary: null }],
   [
     'preliminary_red package_owner',
-    { preliminary: evidence('preliminary', preliminarySubject(HEAD, BASE), 'red') },
+    { preliminary: evidence('preliminary', preliminarySubject(HEAD, BASE, 'pin-1'), 'red') },
   ],
   [
     'preliminary_superseded machine',
-    { preliminary: evidence('preliminary', preliminarySubject(HEAD, OLD_BASE)) },
+    { preliminary: evidence('preliminary', preliminarySubject(HEAD, OLD_BASE, 'pin-1')) },
+  ],
+  [
+    'preliminary_superseded machine',
+    { preliminary: evidence('preliminary', preliminarySubject(HEAD, BASE, 'pin-2')) },
   ],
   ['dependency_not_audited machine', { dependencyAudit: evidence('audit', LANDED, 'pending') }],
   ['queue_missing machine', { queue: null }],
   ['foreign_queue_entry repository_owner, queue_busy machine', { queue: other }],
   // Reconciled by a person, the entry no longer stops the target; it still fills the queue.
   ['queue_busy machine', { queue: other }, [{ type: 'reconciled', by: 'owner', note: 'known' }]],
-  ['foreign_record repository_owner', {}, [{ type: 'records', attempts: ['unknown-1'] }]],
+  ['foreign_record repository_owner', {}, [records(['unknown-1', 'tip-1'])]],
   ['audit_pending machine', { audit: evidence('audit', BASE, 'pending') }],
   ['audit_red repository_owner', { audit: evidence('audit', BASE, 'red') }],
   ['audit_superseded machine', { audit: evidence('audit', OLD_BASE) }],

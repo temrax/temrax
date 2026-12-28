@@ -67,8 +67,9 @@ export interface Evidence {
   readonly result: Result;
 }
 
-export function preliminarySubject(head: string, base: string): string {
-  return `${head}@${base}`;
+/** The preliminary decision holds for one head on one base, judged by one version of the pin. */
+export function preliminarySubject(head: string, base: string, pin: string): string {
+  return `${head}@${base} by ${pin}`;
 }
 
 export interface Pull {
@@ -128,8 +129,8 @@ export type Command =
 export type EffectName = 'publish_records' | 'enqueue';
 export type ReadBack = 'present' | 'absent' | 'unknown';
 
-export type EventBody =
-  | { readonly type: 'handoff'; readonly handoff: Handoff }
+/** What an adapter saw outside. */
+export type Observation =
   | { readonly type: 'pull'; readonly pull: Pull }
   | { readonly type: 'evidence'; readonly evidence: Evidence }
   | { readonly type: 'tip'; readonly commit: string }
@@ -137,8 +138,17 @@ export type EventBody =
       readonly type: 'queue';
       readonly entries: readonly { readonly pullRequest: number; readonly entry: string }[];
     }
-  /** The attempts for which a record is published. */
-  | { readonly type: 'records'; readonly attempts: readonly string[] }
+  /** Every published record: its attempt and the tip it has now. */
+  | {
+      readonly type: 'records';
+      readonly records: readonly { readonly attempt: string; readonly tip: string }[];
+    }
+  /** The limits file at this commit of the target; null when there is none that can be read. */
+  | { readonly type: 'limits'; readonly commit: string; readonly limits: Limits | null };
+
+/** What was said to the controller or done by it. */
+export type OwnBody =
+  | { readonly type: 'handoff'; readonly handoff: Handoff }
   | {
       readonly type: 'intent';
       readonly effect: EffectName;
@@ -150,10 +160,10 @@ export type EventBody =
       readonly effect: EffectName;
       readonly attempt: string;
       readonly outcome: ReadBack;
+      /** The record that was written or found; null when there is none. */
+      readonly tip: string | null;
     }
   | { readonly type: 'reconciled'; readonly by: string; readonly note: string }
-  /** The limits file at this commit of the target; null when there is none that can be read. */
-  | { readonly type: 'limits'; readonly commit: string; readonly limits: Limits | null }
   | {
       readonly type: 'session_authorised';
       readonly session: string;
@@ -164,7 +174,12 @@ export type EventBody =
   | { readonly type: 'command'; readonly command: Command; readonly receivedAt: string }
   | { readonly type: 'command_ended'; readonly command: string };
 
-export type ControllerEvent = EventBody & { readonly id: string; readonly target: Target };
+export type EventBody = Observation | OwnBody;
+
+/** `reading`: the length of the journal when the reading began that brought the observation. */
+export type ControllerEvent = { readonly id: string; readonly target: Target } & (
+  (Observation & { readonly reading: number }) | OwnBody
+);
 
 /** Who can supply what is missing. */
 export type Responsible =
@@ -193,6 +208,7 @@ export interface AskDecision extends AboutAttempt {
   readonly kind: 'ask_preliminary';
   readonly head: string;
   readonly base: string;
+  readonly pin: string;
 }
 
 export interface ReadBackDecision extends AboutAttempt {

@@ -1,13 +1,15 @@
 // The journal on a real disk: what damage it repairs and refuses, and that one process writes.
 import assert from 'node:assert/strict';
-import {
+import fs, {
   appendFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -71,18 +73,43 @@ test('a torn last line is cut off and reported', (t) => {
   assert.equal(readFileSync(journal, 'utf8'), whole);
 });
 
-const [first, second, third] = [1, 2, 3].map(
-  (sequence) =>
-    `${JSON.stringify({
-      sequence,
-      event: { id: `e${sequence}`, target: PILOT_TARGET, type: 'tip', commit: `${sequence}` },
-    })}\n`,
-) as [string, string, string];
+test('a handoff found in the journal is synced before it is acknowledged again', (t) => {
+  const { handOver } = stateFor(t);
+  handOver(711);
+  const sync = t.mock.method(fs, 'fsyncSync', () => {
+    throw new Error('the disk failed');
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => handOver(711), /the disk failed/u);
+    sync.mock.mockImplementation(() => undefined);
+    assert.match(handOver(711), /stored before; nothing changed$/u);
+    // Windows cannot sync a folder; elsewhere the names of the journal and its folder are synced.
+    assert.equal(sync.mock.callCount(), 1 + (process.platform === 'win32' ? 1 : 3));
+  } finally {
+    sync.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+const written = memoryStorage();
+const writer = openJournal(written);
+for (const n of [1, 2, 3])
+  writer.record({
+    id: `e${n}`,
+    target: PILOT_TARGET,
+    type: 'tip',
+    commit: `tip ${n}`,
+    reading: n - 1,
+  });
+const [first, second, third] = written.read().split(/(?<=\n)/u) as [string, string, string];
 
 for (const [code, text] of [
   ['journal_gap', first + third],
   ['journal_duplicate', first + second + second],
   ['journal_unreadable', `${first}{"sequence":2,"ev\n${third}`],
+  ['journal_damaged', first + second.replace('tip 2', 'tip 7') + third],
+  ['journal_damaged', first + second + third.replace('tip 3', 'tip 7')],
 ] as const)
   test(`other damage is refused: ${code}`, () => {
     const storage = memoryStorage();
@@ -97,17 +124,27 @@ test('a second writer is refused while the first one holds the target', (t) => {
   const { target, handOver } = stateFor(t);
   withWriterLock(target, () => assert.match(handOver(711), /^2 refused \(second_writer\)/u));
   assert.match(handOver(711), /^0 /u);
+  assert.deepEqual(readdirSync(target), [JOURNAL_FILE]);
 });
 
-test('the lock of a dead process is released only by a named person', (t) => {
-  const { state, target, lock, handOver } = stateFor(t);
-  mkdirSync(target, { recursive: true });
-  writeFileSync(lock, JSON.stringify({ pid: NO_PROCESS, token: 'gone' }));
-  assert.match(handOver(711), /^2 refused \(lock_left_behind\)/u);
-  const about = ['--target', '1:refs/heads/main', '--by', 'owner', '--note', 'the host restarted'];
-  assert.match(command('reconcile', '--state', state, ...about), /^0 /u);
-  assert.match(handOver(711), /^0 /u);
-});
+for (const [code, content] of [
+  ['lock_left_behind', JSON.stringify({ pid: NO_PROCESS, token: 'gone' })],
+  // Nobody can tell whose it is, so it counts as held.
+  ['second_writer', ''],
+] as const)
+  test(`no command removes a lock that is there: ${code}`, (t) => {
+    const { state, target, lock, handOver } = stateFor(t);
+    mkdirSync(target, { recursive: true });
+    writeFileSync(lock, content);
+    const about = ['--target', '1:refs/heads/main', '--by', 'owner', '--note', 'host restarted'];
+    for (const answer of [handOver(711), command('reconcile', '--state', state, ...about)]) {
+      assert.ok(answer.startsWith(`2 refused (${code})`), answer);
+      assert.ok(answer.includes(lock), 'the file is named');
+    }
+    assert.equal(readFileSync(lock, 'utf8'), content);
+    rmSync(lock);
+    assert.match(handOver(711), /^0 /u);
+  });
 
 test('unknown options and a state folder inside a checkout are refused', (t) => {
   const { folder, state } = stateFor(t);

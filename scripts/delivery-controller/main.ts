@@ -24,7 +24,6 @@ import { describe, observe } from './controller.ts';
 import { ghReader, observeGitHub, readTarget, type Reader } from './github.ts';
 import { handOver, readHandoff } from './handoff.ts';
 import {
-  clearLeftLock,
   fileStorage,
   JOURNAL_FILE,
   openJournal,
@@ -33,7 +32,7 @@ import {
   withWriterLock,
   type Journal,
 } from './journal.ts';
-import { ControllerRefusal, targetKey, type EventBody, type Target } from './model.ts';
+import { ControllerRefusal, targetKey, type OwnBody, type Target } from './model.ts';
 import { NIGHT } from './night.ts';
 import { decide, reduce } from './policy.ts';
 import { SCENARIOS } from './scenarios.ts';
@@ -150,7 +149,7 @@ function watchOnce(
   const decisions = withJournal(folder, target, say, (journal) =>
     observe(
       journal,
-      () => observeGitHub(reader, target, journal.state.targets[0], `read-${journal.length + 1}`),
+      (_, reading) => observeGitHub(reader, target, journal.state.targets[0], reading),
       now,
     ),
   );
@@ -171,13 +170,12 @@ function recordWord(
   where: Record<'state' | 'target', string>,
   say: Say,
   now: string,
-  word: EventBody,
+  word: OwnBody,
 ) {
   const [repositoryId = '', ref = ''] = where.target.split(/:(.*)/su);
   const target = { repositoryId: Number(repositoryId), ref };
   const state = stateFolder(where.state);
-  const folder = knownFolder(state, target);
-  if (word.type === 'reconciled') clearLeftLock(folder);
+  knownFolder(state, target);
   withJournal(state, target, say, (journal) => {
     endDueCommands(journal, now);
     const sequence = journal.record({ ...word, id: `event-${journal.length + 1}`, target });
@@ -186,7 +184,7 @@ function recordWord(
   return 0;
 }
 
-/** A person has looked at a stopped target or a lock left behind. */
+/** A person has looked at a stopped target. */
 function reconcile(args: readonly string[], say: Say, now: string): number {
   const { by, note, ...where } = optionsOf(args, ['state', 'target', 'by', 'note']);
   return recordWord(where, say, now, { type: 'reconciled', by, note });

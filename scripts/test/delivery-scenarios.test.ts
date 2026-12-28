@@ -5,9 +5,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { giveCommand } from '../delivery-controller/commands.ts';
-import { describe, observe, runUntilIdle } from '../delivery-controller/controller.ts';
+import { describe, observe, runUntilIdle, step } from '../delivery-controller/controller.ts';
 import type { EffectIntent, Effects } from '../delivery-controller/effects.ts';
-import type { Command } from '../delivery-controller/model.ts';
+import { targetKey, type Command } from '../delivery-controller/model.ts';
 import { handOver } from '../delivery-controller/handoff.ts';
 import { openJournal, type Storage } from '../delivery-controller/journal.ts';
 import { run } from '../delivery-controller/main.ts';
@@ -27,7 +27,7 @@ import {
   pilotPull,
 } from '../delivery-controller/pilot.ts';
 import { decide } from '../delivery-controller/policy.ts';
-import { SCENARIOS } from '../delivery-controller/scenarios.ts';
+import { deliver, SCENARIOS, settle, stage, type Stage } from '../delivery-controller/scenarios.ts';
 import { memoryStorage, simulate, SimulatedCrash } from '../delivery-controller/simulated.ts';
 
 for (const { name, title, run: play, expected } of [...SCENARIOS, ...NIGHT])
@@ -78,13 +78,16 @@ function runWithCrash(cut: Cut | null) {
       crashAt(`write ${writes}`);
     },
   };
-  const cutting = (effect: (intent: EffectIntent) => void) => (intent: EffectIntent) => {
-    calls += 1;
-    const call = calls;
-    crashAt(`effect ${call} before`);
-    effect(intent);
-    crashAt(`effect ${call} after`);
-  };
+  const cutting =
+    <Answer>(effect: (intent: EffectIntent) => Answer) =>
+    (intent: EffectIntent): Answer => {
+      calls += 1;
+      const call = calls;
+      crashAt(`effect ${call} before`);
+      const answer = effect(intent);
+      crashAt(`effect ${call} after`);
+      return answer;
+    };
   const effects: Effects = {
     ...world.effects,
     publishRecords: cutting(world.effects.publishRecords),
@@ -154,6 +157,69 @@ test('a crash at any write or effect repeats nothing and loses nothing', () => {
     assert.equal(crashes, 1, `${cut} was reached`);
     assert.deepEqual({ log, decisions }, expected, `crash at ${cut}`);
   }
+});
+
+const decisionsOf = ({ journal }: Stage) => decide(journal.state).map(describe);
+
+test('two pull requests with one head each get a preliminary decision of their own', () => {
+  const first = { ...pilotPull(714), preliminary: 'red' as const };
+  const second = { ...pilotPull(713), head: first.head };
+  const on = stage([first, second], [handoffOf(first, 'worker-2'), handoffOf(second, 'worker-3')]);
+  deliver(on);
+  const refused = 'wait #714 [handed_over]: preliminary_red (package owner worker-2)';
+  assert.deepEqual(decisionsOf(on), [refused, 'counted #713 at 29618fa7']);
+});
+
+/** Pull request 713 with its records out: then the world changes, and the controller starts again. */
+function publishedThen(change: (on: Stage) => void): Stage {
+  const pull = pilotPull(713);
+  const on = stage([pull], [handoffOf(pull, 'worker-3')]);
+  const { target, world } = on;
+  while (step(on.journal, target, world.observer, world.effects, world.now).did === null);
+  change(on);
+  on.journal = openJournal(on.storage);
+  deliver(on);
+  return on;
+}
+
+test('a foreign landing of the same pull request does not confirm our open entry', () => {
+  const on = publishedThen((before) => {
+    before.world.fault = { effect: 'enqueue', at: 'crash_before' };
+    assert.throws(() => settle(before), SimulatedCrash);
+    before.world.enterForeign(713);
+    before.world.advance();
+  });
+  const stopped = 'hold: foreign_landing #713 (repository owner)';
+  assert.deepEqual(decisionsOf(on), [stopped, 'counted #713 at 29618fa7']);
+  assert.equal(on.world.log.length, 1);
+});
+
+for (const [name, change] of [
+  ['gone', ({ world }) => void world.records.delete('713-1')],
+  ['moved', ({ world }) => void world.records.set('713-1', 'tip-of-somebody')],
+] satisfies [string, (on: Stage) => void][])
+  test(`records that are ${name} before the entry stop the target until a person looked`, () => {
+    const on = publishedThen(change);
+    const stopped = 'hold: records_changed 713-1 (repository owner)';
+    assert.deepEqual(decisionsOf(on), [stopped, 'ready #713']);
+    const who = { by: 'owner', note: 'looked' };
+    on.journal.record({ type: 'reconciled', id: 'reconciled-1', target: on.target, ...who });
+    deliver(on);
+    assert.deepEqual(decisionsOf(on), ['counted #713 at 29618fa7']);
+  });
+
+test('records published on one base enter nothing on the next one', () => {
+  const on = publishedThen(({ world, target }) => {
+    const base = padded('c0ffee01');
+    world.moveBase(base, 'green');
+    const about = { target: targetKey(target), attempt: '713-1', pullRequest: 713, base };
+    const { head } = pilotPull(713);
+    world.observer([{ kind: 'ask_preliminary', ...about, head, pin: 'pin-of-the-pilot' }], 0);
+  });
+  assert.deepEqual(decisionsOf(on), [
+    'wait #713 [handed_over]: records_superseded (package owner worker-3)',
+  ]);
+  assert.equal(on.world.log.length, 1);
 });
 
 test('the source of the controller holds no write path', () => {

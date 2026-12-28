@@ -5,10 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 
-import { auditEvidence } from '../delivery-controller/github.ts';
+import { auditEvidence, auditRuns } from '../delivery-controller/github.ts';
 import { run } from '../delivery-controller/main.ts';
 import { handoffOf, padded, pilotPull } from '../delivery-controller/pilot.ts';
 import {
+  AUDIT,
   auditRun,
   jobsAnswer,
   recordedReader,
@@ -19,25 +20,25 @@ import {
 } from './support/delivery-github-answers.ts';
 
 const TIP = padded('97ce7fea');
-const GATE_GREEN = jobsAnswer({ name: 'queue-gate', conclusion: 'success' });
+const HEAD = pilotPull(713).head;
+const GATE: Job = { name: 'queue-gate', conclusion: 'success' };
 
-/** Hands over #714 and #713 and reads once; 714 has landed, 713 is open. */
-function watchOnce(t: TestContext, changed: Partial<RecordedWorld> = {}): string[] {
+/** Hands over #714 and #713 and reads each world once; 714 has landed, 713 is open. */
+function watchOnce(t: TestContext, ...worlds: Partial<RecordedWorld>[]): string[] {
   const folder = mkdtempSync(join(tmpdir(), 'temrax-delivery-test-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const [landed, open] = [pilotPull(714), pilotPull(713)];
-  const world: RecordedWorld = {
+  const good: RecordedWorld = {
     tip: TIP,
     pulls: new Map([
       [714, { head: landed.head, landed: TIP }],
       [713, { head: open.head, landed: null }],
     ]),
-    gateJobs: GATE_GREEN,
-    ...changed,
+    gateJobs: jobsAnswer(HEAD, GATE),
   };
   const state = ['--state', join(folder, 'state')];
   const file = join(folder, 'handoff.json');
-  const lines: string[] = [];
+  let lines: string[] = [];
   for (const pull of [landed, open]) {
     writeFileSync(file, JSON.stringify(handoffOf(pull, pull.owner)));
     assert.equal(
@@ -45,12 +46,15 @@ function watchOnce(t: TestContext, changed: Partial<RecordedWorld> = {}): string
       0,
     );
   }
-  const code = run(
-    ['watch-once', ...state, '--repository', REPOSITORY],
-    (line) => lines.push(line),
-    () => recordedReader(world),
-  );
-  assert.equal(code, 0, lines.join('\n'));
+  for (const changed of worlds.length ? worlds : [{}]) {
+    lines = [];
+    const code = run(
+      ['watch-once', ...state, '--repository', REPOSITORY],
+      (line) => lines.push(line),
+      () => recordedReader({ ...good, ...changed }),
+    );
+    assert.equal(code, 0, lines.join('\n'));
+  }
   return lines;
 }
 
@@ -63,11 +67,39 @@ test('the live view counts an audited landing and names what it cannot see', (t)
 });
 
 test('a green workflow with a skipped queue-gate job is not ready', (t) => {
-  const gateJobs = jobsAnswer(
-    { name: 'plan', conclusion: 'success' },
-    { name: 'queue-gate', conclusion: 'skipped' },
-  );
+  const plan = { name: 'plan', conclusion: 'success' };
+  const gateJobs = jobsAnswer(HEAD, plan, { ...GATE, conclusion: 'skipped' });
   assert.match(watchOnce(t, { gateJobs })[1]!, /queue_gate_skipped \(package owner worker-3\)/u);
+});
+
+test('a green job does not outweigh its run: neither a failed one nor a later attempt', (t) => {
+  const failed = { gateRun: { conclusion: 'failure' } };
+  assert.match(watchOnce(t, failed)[1]!, /queue_gate_red \(package owner worker-3\)/u);
+  const second = {
+    gateRun: { run_attempt: 2 },
+    gateJobs: jobsAnswer(HEAD, { ...GATE, attempt: 2 }),
+  };
+  const third = {
+    gateRun: { run_attempt: 3, status: 'queued', conclusion: null },
+    gateJobs: jobsAnswer(HEAD),
+  };
+  assert.doesNotMatch(watchOnce(t, second)[1]!, /queue_gate/u);
+  assert.match(watchOnce(t, second, third)[1]!, /queue_gate_pending \(machine check\)/u);
+});
+
+test('a counted delivery is judged anew when its audit runs again, and not read again before', (t) => {
+  const tip = padded('c0ffee01');
+  const later = [auditRun(tip, { id: 301 }), AUDIT] as const;
+  const again = auditRun(TIP, { run_attempt: 2, conclusion: 'failure' });
+  const failed = { ...AUDIT, attempt: 2, conclusion: 'failure' };
+  const last = (audits: RecordedWorld['audits']) => watchOnce(t, {}, { tip, audits }).at(-1);
+  assert.equal(
+    last([later, [again, failed]]),
+    '  awaiting audit #714 at 97ce7fea: audit_red 97ce7fea (repository owner)',
+  );
+  // Nobody may ask for the job of the known run, and a list too short to show it changes nothing.
+  assert.equal(last([later, [auditRun(TIP)]]), '  counted #714 at 97ce7fea');
+  assert.equal(last([later]), '  counted #714 at 97ce7fea');
 });
 
 test('an entry of the live queue that no intent explains stops the target', (t) => {
@@ -77,15 +109,19 @@ test('an entry of the live queue that no intent explains stops the target', (t) 
   );
 });
 
-const AUDIT: Job = { name: 'main-audit', conclusion: 'success' };
 const AUDITS: readonly [name: string, result: string, run: object | null, ...jobs: Job[]][] = [
   ['its job succeeded', 'green', {}, AUDIT],
   [
     'its job failed in the latest attempt',
     'red',
-    {},
+    { run_attempt: 2 },
     { ...AUDIT, conclusion: 'failure', attempt: 2 },
   ],
+  ['its run failed around the job', 'red', { conclusion: 'failure' }, AUDIT],
+  ['its run has not ended', 'pending', { status: 'in_progress', conclusion: null }, AUDIT],
+  ['the job is of another attempt', 'unreadable', { run_attempt: 2 }, AUDIT],
+  ['the job is of another commit', 'unreadable', {}, { ...AUDIT, commit: padded('c0ffee01') }],
+  ['the run names no attempt', 'unreadable', { run_attempt: null }, AUDIT],
   ['its job was skipped', 'skipped', {}, { ...AUDIT, conclusion: 'skipped' }],
   ['its job still runs', 'pending', {}, { ...AUDIT, status: 'in_progress', conclusion: null }],
   ['the run has no such job', 'missing', {}, { ...AUDIT, name: 'other' }],
@@ -98,14 +134,22 @@ const AUDITS: readonly [name: string, result: string, run: object | null, ...job
 
 for (const [name, result, changed, ...jobs] of AUDITS)
   test(`the main audit is ${result} when ${name}`, () => {
-    const runs = changed ? runsAnswer(auditRun(TIP, { ...changed })) : runsAnswer();
-    assert.equal(auditEvidence(TIP, runs, () => jobsAnswer(...jobs)).result, result);
+    const answer = changed ? runsAnswer(auditRun(TIP, { ...changed })) : runsAnswer();
+    const runs = auditRuns(answer);
+    assert.equal(auditEvidence(TIP, runs, () => jobsAnswer(TIP, ...jobs))?.result, result);
   });
 
 test('the newest audit run decides, whatever an older one says', () => {
-  const runs = runsAnswer(auditRun(TIP, { id: 301 }), auditRun(TIP));
-  const { result, run: decided } = auditEvidence(TIP, runs, (id) =>
-    jobsAnswer({ ...AUDIT, conclusion: id === 301 ? 'failure' : 'success' }),
+  const runs = auditRuns(runsAnswer(auditRun(TIP), auditRun(TIP, { id: 301 })));
+  const decided = auditEvidence(TIP, runs, (id) =>
+    jobsAnswer(TIP, { ...AUDIT, conclusion: id === 301 ? 'failure' : 'success' }),
   );
-  assert.deepEqual([result, decided], ['red', 301]);
+  assert.deepEqual([decided?.result, decided?.run], ['red', 301]);
+});
+
+test('the attempt is that of the run, also before its job is there', () => {
+  const run = auditRun(TIP, { run_attempt: 3, status: 'queued', conclusion: null });
+  const runs = auditRuns(runsAnswer(run));
+  const { attempt, result } = auditEvidence(TIP, runs, () => jobsAnswer(TIP))!;
+  assert.deepEqual([attempt, result], [3, 'pending']);
 });

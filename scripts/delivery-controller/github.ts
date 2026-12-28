@@ -27,15 +27,16 @@ import {
   ControllerRefusal,
   preliminarySubject,
   type ControllerEvent,
-  type EventBody,
   type Evidence,
   type Limits,
+  type Observation,
   type Pull,
   type Result,
   type Target,
 } from './model.ts';
 import { readLimits } from './commands.ts';
-import type { TargetState } from './state.ts';
+import { isNumber } from './handoff.ts';
+import type { KnownEvidence, TargetState } from './state.ts';
 
 const HOST = 'github.com';
 const BRANCH = 'main';
@@ -181,9 +182,9 @@ export function limitsOf(answer: string | null): Limits | null {
 }
 
 /** Turns an unreadable answer into evidence that authorises nothing. */
-function orUnreadable(
+function orUnreadable<Read>(
   about: Pick<Evidence, 'fact' | 'pullRequest' | 'subject'>,
-  read: () => Evidence,
+  read: () => Read,
 ) {
   try {
     return read();
@@ -193,74 +194,110 @@ function orUnreadable(
   }
 }
 
-/** The judged job of a run in its latest attempt, as the jobs answer names it. */
-function jobIn(answer: string, name: string) {
+interface Run {
+  readonly id: number;
+  readonly attempt: number;
+  readonly commit: string;
+  readonly status: unknown;
+  readonly conclusion: unknown;
+}
+
+/** A run as the runs answer names it: only it knows which attempt is the latest and how it ended. */
+function runOf(value: unknown): Run {
+  const [id, attempt] = [field(value, 'id'), field(value, 'run_attempt')];
+  const commit = field(value, 'head_sha');
+  if (!isNumber(id) || !isNumber(attempt) || typeof commit !== 'string')
+    throw malformed('workflow_runs');
+  const [status, conclusion] = [field(value, 'status'), field(value, 'conclusion')];
+  return { id, attempt, commit, status, conclusion };
+}
+
+/** The mandatory job of this attempt of the run; undefined while it is not there. */
+function jobIn(answer: string, name: string, run: Run) {
   const jobs = completeList(answer, 'jobs').filter((job) => field(job, 'name') === name);
-  if (jobs.length > 1) throw malformed('jobs');
-  const attempt = field(jobs[0], 'run_attempt') ?? 1;
-  if (typeof attempt !== 'number' || !Number.isSafeInteger(attempt)) throw malformed('jobs');
-  return {
-    found: jobs.length === 1,
-    attempt,
-    status: field(jobs[0], 'status'),
-    conclusion: field(jobs[0], 'conclusion'),
-  };
+  const [job] = jobs;
+  if (!job) return undefined;
+  const isOfRun =
+    field(job, 'run_attempt') === run.attempt && field(job, 'head_sha') === run.commit;
+  if (jobs.length > 1 || !isOfRun) throw malformed('jobs');
+  return { status: field(job, 'status'), conclusion: field(job, 'conclusion') };
 }
 
 /**
- * The checked command's own judgement of an admission run, with one thing told apart that it reports
- * as red or pending: a mandatory job that was skipped.
+ * The checked command's own judgement of an admission run, with two things added: a mandatory job
+ * that was skipped is told apart, and green also needs the run itself to have ended well.
  */
 export function admissionEvidence(
   about: Pick<Evidence, 'fact' | 'pullRequest' | 'subject'>,
   jobName: string,
-  judge: (readJobs: (runId: number) => string) => AdmissionResult,
+  readRuns: () => string,
+  judge: (runs: string, readJobs: (runId: number) => string) => AdmissionResult,
   readJobs: (runId: number) => string,
 ): Evidence {
   return orUnreadable(about, () => {
-    let run: number | null = null;
+    const runs = readRuns();
+    let judged: number | null = null;
     let jobs = '';
-    const { kind } = judge((runId) => {
-      run = runId;
+    const { kind } = judge(runs, (runId) => {
+      judged = runId;
       jobs = readJobs(runId);
       return jobs;
     });
-    if (run === null) return { ...about, run, attempt: 1, result: 'missing' };
-    const { attempt, conclusion } = jobIn(jobs, jobName);
-    const result: Result = kind !== 'green' && conclusion === 'skipped' ? 'skipped' : kind;
-    return { ...about, run, attempt, result };
+    const value = completeList(runs, 'workflow_runs').find((item) => field(item, 'id') === judged);
+    if (!value) return { ...about, run: null, attempt: 1, result: 'missing' };
+    const run = runOf(value);
+    const isSkipped = jobIn(jobs, jobName, run)?.conclusion === 'skipped';
+    const ended = run.conclusion === 'success' ? 'green' : 'red';
+    const ofRun = run.status === 'completed' ? ended : 'pending';
+    const result: Result = kind === 'green' ? ofRun : isSkipped ? 'skipped' : kind;
+    return { ...about, run: run.id, attempt: run.attempt, result };
   });
 }
 
-/** The push audit of exactly this commit: its newest run, latest attempt, mandatory job. */
+/** The push audits among the newest runs of the branch, the newest first; null when unreadable. */
+export function auditRuns(answer: string): readonly Run[] | null {
+  const isAudit = (value: unknown): boolean =>
+    field(value, 'event') === 'push' &&
+    field(value, 'path') === AUDIT_WORKFLOW &&
+    field(value, 'head_branch') === BRANCH;
+  try {
+    const values = field(json(answer, 'workflow_runs'), 'workflow_runs');
+    if (!Array.isArray(values)) return null;
+    // Every run is read before any is set aside: a malformed one may be the newest audit.
+    const runs = values.map((value) => ({ value, run: runOf(value) }));
+    const audits = runs.filter(({ value }) => isAudit(value)).map(({ run }) => run);
+    return audits.sort((a, b) => b.id - a.id);
+  } catch (error) {
+    if (error instanceof HookBlocked) return null;
+    throw error;
+  }
+}
+
+/**
+ * The audit of exactly this commit: its newest run, latest attempt, mandatory job. Null when the
+ * runs say nothing beyond what is known, so that no job is read again.
+ */
 export function auditEvidence(
   commit: string,
-  runsAnswer: string,
+  runs: readonly Run[] | null,
   readJobs: (runId: number) => string,
-): Evidence {
+  known?: KnownEvidence,
+): Evidence | null {
   const about = { fact: 'audit', pullRequest: null, subject: commit } as const;
   return orUnreadable(about, () => {
-    const ids = completeList(runsAnswer, 'workflow_runs').map((run) => {
-      const id = field(run, 'id');
-      if (
-        typeof id !== 'number' ||
-        !Number.isSafeInteger(id) ||
-        typeof field(run, 'head_sha') !== 'string'
-      )
-        throw malformed('workflow_runs');
-      const isAudit =
-        field(run, 'event') === 'push' &&
-        field(run, 'path') === AUDIT_WORKFLOW &&
-        field(run, 'head_branch') === BRANCH &&
-        field(run, 'head_sha') === commit;
-      return isAudit ? id : 0;
-    });
-    const run = Math.max(0, ...ids);
-    if (run === 0) return { ...about, run: null, attempt: 1, result: 'missing' };
-    const { found, attempt, status, conclusion } = jobIn(readJobs(run), AUDIT_JOB);
-    const ended = conclusion === 'success' ? 'green' : conclusion === 'skipped' ? 'skipped' : 'red';
-    const result: Result = !found ? 'missing' : status === 'completed' ? ended : 'pending';
-    return { ...about, run, attempt, result };
+    const run = runs?.find((other) => other.commit === commit);
+    if (known && known.run !== null) {
+      const newer = run ? run.id - known.run || run.attempt - known.attempt : -1;
+      if (newer < 0 || (newer === 0 && known.result === known.end)) return null;
+    }
+    if (!runs) throw malformed('workflow_runs');
+    if (!run) return { ...about, run: null, attempt: 1, result: 'missing' };
+    const job = jobIn(readJobs(run.id), AUDIT_JOB, run);
+    const isRunning = [run, job ?? run].some(({ status }) => status !== 'completed');
+    const isGreen = [run, job].every((ended) => ended?.conclusion === 'success');
+    const ended = isGreen ? 'green' : job?.conclusion === 'skipped' ? 'skipped' : 'red';
+    const result: Result = isRunning ? 'pending' : job ? ended : 'missing';
+    return { ...about, run: run.id, attempt: run.attempt, result };
   });
 }
 
@@ -269,12 +306,12 @@ export function observeGitHub(
   reader: Reader,
   target: Target,
   known: TargetState | undefined,
-  reading: string,
+  reading: number,
 ): ControllerEvent[] {
   const { repository } = reader;
   const events: ControllerEvent[] = [];
-  const see = (body: EventBody): void =>
-    void events.push({ ...body, id: `${reading}-${events.length + 1}`, target });
+  const see = (body: Observation): void =>
+    void events.push({ ...body, id: `read-${reading}-${events.length + 1}`, target, reading });
   const readJobs = (runId: number): string =>
     reader.get(`repos/${repository}/actions/runs/${runId}/jobs?filter=latest&per_page=${PAGE}`);
   const runsOf = (path: string, query: string): string =>
@@ -287,11 +324,7 @@ export function observeGitHub(
 
   const open = (known?.attempts ?? []).filter(({ status }) => status === 'active');
   const wanted = open.flatMap(({ handoff }) => [handoff.pullRequest, ...handoff.dependencies]);
-  const isAudited = (commit: string): boolean =>
-    known?.evidence.some((e) => e.subject === commit && e.result === 'green') ?? false;
-  const landed = (known?.attempts ?? [])
-    .flatMap((attempt) => attempt.landed ?? [])
-    .filter((commit) => !isAudited(commit));
+  const landed = (known?.attempts ?? []).flatMap((attempt) => attempt.landed ?? []);
   const states = new Map<number, SubmitState>();
   for (const number of new Set(wanted)) {
     const state = readSubmitAnswer(reader.pullRequest(number));
@@ -307,9 +340,14 @@ export function observeGitHub(
   see({ type: 'tip', commit: base });
   const limits = reader.find(`repos/${repository}/contents/${LIMITS_FILE}?ref=${base}`);
   see({ type: 'limits', commit: base, limits: limitsOf(limits) });
+  const newest = runsOf('workflows/main-audit.yml/runs', `event=push&branch=${BRANCH}`);
+  const audits = auditRuns(newest);
   for (const commit of new Set([base, ...landed])) {
-    const runs = runsOf('workflows/main-audit.yml/runs', `event=push&head_sha=${commit}`);
-    see({ type: 'evidence', evidence: auditEvidence(commit, runs, readJobs) });
+    const before = known?.evidence.find((e) => e.fact === 'audit' && e.subject === commit);
+    // The base decides about the next submission, so its audit is read each time.
+    const read = commit === base ? undefined : before;
+    const evidence = auditEvidence(commit, audits, readJobs, read);
+    if (evidence) see({ type: 'evidence', evidence });
   }
 
   const toAdmit = open.filter(({ handoff }) => states.get(handoff.pullRequest)?.state === 'OPEN');
@@ -324,24 +362,22 @@ export function observeGitHub(
     const ci = admissionEvidence(
       { ...about, fact: 'ci' },
       CI_JOB,
-      (jobs) =>
-        admissionOf(admissionRuns(runsOf('workflows/ci.yml/runs', ofHead), submit, state), jobs),
+      () => runsOf('workflows/ci.yml/runs', ofHead),
+      (runs, jobs) => admissionOf(admissionRuns(runs, submit, state), jobs),
       readJobs,
     );
     const queueGate = admissionEvidence(
       { ...about, fact: 'queue_gate' },
       QUEUE_GATE_JOB,
-      (jobs) => {
+      () => runsOf('runs', ofHead),
+      (runs, jobs) => {
         const entries = requiredWorkflowEntries(rules);
         const [entry] = entries;
         // Exactly one required workflow, from this repository: anything else is not the known gate.
         if (!entry || entries.length > 1 || entry.repositoryId !== target.repositoryId)
           throw malformed('rules');
         const place = { host: HOST, repository };
-        return requiredRunOf(
-          requiredRuns(runsOf('runs', ofHead), entry, submit, state, place),
-          jobs,
-        );
+        return requiredRunOf(requiredRuns(runs, entry, submit, state, place), jobs);
       },
       readJobs,
     );
@@ -349,7 +385,7 @@ export function observeGitHub(
     see({ type: 'evidence', evidence: queueGate });
     const unseen = { pullRequest, run: null, attempt: 1, result: 'not_observed' } as const;
     see({ type: 'evidence', evidence: { ...unseen, fact: 'review', subject: head } });
-    const subject = preliminarySubject(head, base);
+    const subject = preliminarySubject(head, base, handoff.pinVersion);
     see({ type: 'evidence', evidence: { ...unseen, fact: 'preliminary', subject } });
   }
   return events;

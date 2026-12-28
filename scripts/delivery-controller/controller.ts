@@ -12,8 +12,14 @@ import {
 import { endDueCommands } from './commands.ts';
 import { decide } from './policy.ts';
 
-/** Reads the world once and answers the asks it can; an ask it cannot answer stays open. */
-export type Observer = (asks: readonly AskDecision[]) => readonly ControllerEvent[];
+/**
+ * Reads the world once, puts the number of this reading on everything it saw, and answers the asks it
+ * can; an ask it cannot answer stays open.
+ */
+export type Observer = (
+  asks: readonly AskDecision[],
+  reading: number,
+) => readonly ControllerEvent[];
 
 export interface StepReport {
   /** The effect or read-back of this step, if there was one. */
@@ -27,7 +33,7 @@ export interface StepReport {
 export function observe(journal: Journal, observer: Observer, now: string): readonly Decision[] {
   endDueCommands(journal, now);
   const asks = decide(journal.state).filter((decision) => decision.kind === 'ask_preliminary');
-  for (const event of observer(asks)) journal.record(event);
+  for (const event of observer(asks, journal.length)) journal.record(event);
   return decide(journal.state);
 }
 

@@ -6,10 +6,12 @@ import {
   existsSync,
   fsyncSync,
   ftruncateSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { ControllerRefusal, targetKey, type ControllerEvent, type Target } from './model.ts';
 import { contentOf, reduce, type State } from './state.ts';
 
-/** Where the lines are kept. `append` returns only when the text would survive a power failure. */
+/** Where the lines are kept. What `read` or `append` has returned from survives a power failure. */
 export interface Storage {
   read(): string;
   append(text: string): void;
@@ -38,10 +40,18 @@ interface ReadLines {
   readonly events: readonly ControllerEvent[];
   /** The text up to the last newline: everything that was ever acknowledged. */
   readonly whole: string;
+  /** The checksum of the last line. */
+  readonly checksum: string;
+}
+
+/** Over the content of a line and the checksum before it, so that every line vouches for all. */
+function checksumOf(content: string, before: string): string {
+  return createHash('sha256').update(before).update(content).digest('hex');
 }
 
 export function readLines(text: string): ReadLines {
   const whole = text.slice(0, text.lastIndexOf('\n') + 1);
+  let checksum = '';
   const events = whole
     .split('\n')
     .slice(0, -1)
@@ -52,9 +62,13 @@ export function readLines(text: string): ReadLines {
           Number(sequence) <= index ? 'journal_duplicate' : 'journal_gap',
           `line ${index + 1} of the journal carries another sequence number`,
         );
+      const [, content, stated] = /^(.*),"checksum":"([0-9a-f]{64})"\}$/su.exec(line) ?? [];
+      checksum = checksumOf(`${content}}`, checksum);
+      if (stated !== checksum)
+        throw new ControllerRefusal('journal_damaged', `line ${index + 1} of the journal changed`);
       return event;
     });
-  return { events, whole };
+  return { events, whole, checksum };
 }
 
 function parsedLine(line: string, number: number): { sequence: unknown; event: ControllerEvent } {
@@ -69,7 +83,8 @@ function parsedLine(line: string, number: number): { sequence: unknown; event: C
 
 export function openJournal(storage: Storage): Journal {
   const text = storage.read();
-  const { events, whole } = readLines(text);
+  const { events, whole, checksum: last } = readLines(text);
+  let checksum = last;
   let state = reduce(events);
   let content = contentOf(state);
   let length = events.length;
@@ -91,8 +106,10 @@ export function openJournal(storage: Storage): Journal {
       const next = reduce([event], state);
       const nextContent = contentOf(next);
       if (nextContent === content) return null;
+      const line = JSON.stringify({ sequence: length + 1, event });
+      checksum = checksumOf(line, checksum);
       broken = true;
-      storage.append(`${JSON.stringify({ sequence: length + 1, event })}\n`);
+      storage.append(`${line.slice(0, -1)},"checksum":"${checksum}"}\n`);
       broken = false;
       state = next;
       content = nextContent;
@@ -123,7 +140,13 @@ export function fileStorage(folder: string): Storage {
     }
   };
   return {
-    read: () => (existsSync(file) ? readFileSync(file, 'utf8') : ''),
+    read() {
+      if (!existsSync(file)) return '';
+      // A crash may have left a whole line that was written and never synced.
+      synced('r+', () => undefined);
+      syncFolders(folder);
+      return readFileSync(file, 'utf8');
+    },
     append(text) {
       const isNew = !existsSync(file);
       synced('a', (descriptor) => {
@@ -155,37 +178,27 @@ export function withWriterLock<T>(folder: string, action: () => T): T {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const file = join(folder, LOCK_FILE);
   const token = randomUUID();
-  let descriptor: number;
+  // The lock appears with its content in one step, so nobody ever meets one that is half written.
+  const own = join(folder, `writer.${token}`);
+  writeFileSync(own, JSON.stringify({ pid: process.pid, token }), { flag: 'wx', mode: 0o600 });
   try {
-    descriptor = openSync(file, 'wx', 0o600);
+    linkSync(own, file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-    throw isHolderAlive(file)
-      ? new ControllerRefusal('second_writer', 'another process writes this target')
+    throw mayBeHeld(file)
+      ? new ControllerRefusal('second_writer', `another process holds ${file}`)
       : new ControllerRefusal(
           'lock_left_behind',
-          'a process ended without releasing this target; look at it, then run `reconcile`',
+          `a process ended without releasing this target; look at it, then delete ${file}`,
         );
-  }
-  try {
-    writeSync(descriptor, JSON.stringify({ pid: process.pid, token }));
   } finally {
-    closeSync(descriptor);
+    unlinkSync(own);
   }
   try {
     return action();
   } finally {
     if (lockHolder(file)?.token === token) unlinkSync(file);
   }
-}
-
-/** Removes the lock of a process that is gone; the lock of a running one stays. */
-export function clearLeftLock(folder: string): void {
-  const file = join(folder, LOCK_FILE);
-  if (!existsSync(file)) return;
-  if (isHolderAlive(file))
-    throw new ControllerRefusal('second_writer', 'another process writes this target');
-  unlinkSync(file);
 }
 
 function lockHolder(file: string): { readonly pid?: unknown; readonly token?: unknown } | null {
@@ -196,9 +209,10 @@ function lockHolder(file: string): { readonly pid?: unknown; readonly token?: un
   }
 }
 
-function isHolderAlive(file: string): boolean {
+/** Only a lock that names a process which is gone is known to be left behind. */
+function mayBeHeld(file: string): boolean {
   const pid = lockHolder(file)?.pid;
-  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid < 1) return false;
+  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid < 1) return true;
   try {
     process.kill(pid, 0);
     return true;

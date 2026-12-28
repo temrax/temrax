@@ -15,16 +15,19 @@ export interface Job {
   readonly status?: string;
   readonly conclusion: string | null;
   readonly attempt?: number;
+  /** When it is not the commit of the run. */
+  readonly commit?: string;
 }
 
-export function jobsAnswer(...jobs: readonly Job[]): string {
+export function jobsAnswer(head: string, ...jobs: readonly Job[]): string {
   return JSON.stringify({
     total_count: jobs.length,
-    jobs: jobs.map(({ name, status = 'completed', conclusion, attempt = 1 }) => ({
+    jobs: jobs.map(({ name, status = 'completed', conclusion, attempt = 1, commit = head }) => ({
       name,
       status,
       conclusion,
       run_attempt: attempt,
+      head_sha: commit,
     })),
   });
 }
@@ -40,6 +43,9 @@ export function auditRun(commit: string, changed: Fields = {}): Fields {
     path: '.github/workflows/main-audit.yml',
     head_branch: 'main',
     head_sha: commit,
+    run_attempt: 1,
+    status: 'completed',
+    conclusion: 'success',
     ...changed,
   };
 }
@@ -48,6 +54,7 @@ function pullRequestRun(id: number, path: string, workflow: string, head: string
   return {
     id,
     run_number: id,
+    run_attempt: 1,
     event: 'pull_request',
     path,
     status: 'completed',
@@ -82,17 +89,25 @@ export interface RecordedWorld {
   readonly pulls: ReadonlyMap<number, { readonly head: string; readonly landed: string | null }>;
   /** The jobs of the queue gate run of every head. */
   readonly gateJobs: string;
+  /** What is different about that run. */
+  readonly gateRun?: Fields;
+  /** The newest audit runs, each with its job unless nobody may ask for it. */
+  readonly audits?: readonly (readonly [run: Fields, job?: Job])[];
   /** The groups in the queue: pull request and group commit. */
   readonly groups?: readonly (readonly [number, string])[];
   /** The text of the limits file at the tip; none when it is left out. */
   readonly limits?: string;
 }
 
+export const AUDIT: Job = { name: 'main-audit', conclusion: 'success' };
+
 /** Answers only what the controller is known to ask; any other request fails the test. */
 export function recordedReader({
   tip,
   pulls,
   gateJobs,
+  gateRun = {},
+  audits = [[auditRun(tip), AUDIT]],
   groups = [],
   limits,
 }: RecordedWorld): Reader {
@@ -121,25 +136,24 @@ export function recordedReader({
         },
       ]),
     ],
-    [
-      '/actions/runs/100/jobs?filter=latest&per_page=100',
-      jobsAnswer({ name: 'ci-gate', conclusion: 'success' }),
-    ],
     ['/actions/runs/200/jobs?filter=latest&per_page=100', gateJobs],
     [
-      '/actions/runs/300/jobs?filter=latest&per_page=100',
-      jobsAnswer({ name: 'main-audit', conclusion: 'success' }),
+      '/actions/workflows/main-audit.yml/runs?event=push&branch=main&per_page=100',
+      // There are always more than one page of them.
+      JSON.stringify({ total_count: 700, workflow_runs: audits.map(([run]) => run) }),
     ],
   ]);
-  for (const commit of [tip, ...[...pulls.values()].flatMap(({ landed }) => landed ?? [])])
-    answers.set(
-      `/actions/workflows/main-audit.yml/runs?event=push&head_sha=${commit}&per_page=100`,
-      runsAnswer(auditRun(commit)),
-    );
+  const jobsOf = (id: unknown, head: string, job: Job) =>
+    answers.set(`/actions/runs/${id}/jobs?filter=latest&per_page=100`, jobsAnswer(head, job));
+  for (const [run, job] of audits) if (job) jobsOf(run.id, String(run.head_sha), job);
   for (const [number, { head, landed }] of pulls) {
     const ofHead = `event=pull_request&head_sha=${head}&per_page=100`;
     const ci = pullRequestRun(100, CI_WORKFLOW, 'workflows', head);
-    const gate = pullRequestRun(200, GATE_WORKFLOW, 'required_workflows', head);
+    const gate = {
+      ...pullRequestRun(200, GATE_WORKFLOW, 'required_workflows', head),
+      ...gateRun,
+    };
+    if (landed === null) jobsOf(100, head, { name: 'ci-gate', conclusion: 'success' });
     answers.set(`/actions/workflows/ci.yml/runs?${ofHead}`, runsAnswer(ci));
     answers.set(`/actions/runs?${ofHead}`, runsAnswer(ci, gate));
     answers.set(`/pulls/${number}`, JSON.stringify({ merged: true, merge_commit_sha: landed }));
