@@ -119,7 +119,7 @@ function tailLines(printed: Buffer): readonly string[] {
       const safe = line.replaceAll(/[^\P{Cc}\t]/gu, '?').trimEnd();
       if (safe.trim().length === 0) return '';
       if (hasFixedSecret([line, safe])) return '[withheld]';
-      return safe.length > TAIL_LINE_CHARS ? `${safe.slice(0, TAIL_LINE_CHARS)}…` : safe;
+      return safe.length > TAIL_LINE_CHARS ? `${safe.slice(0, TAIL_LINE_CHARS - 1)}…` : safe;
     })
     .filter((line) => line.length > 0);
   const last = cleaned.slice(-TAIL_LINES);

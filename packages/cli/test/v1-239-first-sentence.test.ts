@@ -172,6 +172,14 @@ test('V1.239 (1): build-stop tail sanitizes control chars, redacts secrets, boun
   assert.ok(!JSON.stringify(noisy.line).includes('\u001b'));
   assert.ok(!JSON.stringify(noisy.line).includes('\u0007'));
   assert.ok(noisyCmd.outputTail.join('\n').length <= 2048);
+  assert.ok(
+    noisyCmd.outputTail.every((entry: string) => entry.length <= 400),
+    JSON.stringify(noisyCmd.outputTail.map((entry: string) => entry.length)),
+  );
+  assert.ok(
+    noisyCmd.outputTail.some((entry: string) => entry.length === 400 && entry.endsWith('…')),
+    JSON.stringify(noisyCmd.outputTail),
+  );
   assert.match(noisy.line.hint, /^The build stopped before the tests ran\./u);
   assert.match(noisy.line.hint, /\[ERROR\] final build stop line/u);
 
