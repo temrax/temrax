@@ -28,7 +28,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { executionDefaults, slotStateLocation } from '@temrax/core/execution';
 import { slotJobRoot, type Slots } from '@temrax/slots';
-import { provisionCurrentHelper } from '@temrax/supervisor/host';
+import { HelperFailure, provisionCurrentHelper, withFolderChecks } from '@temrax/supervisor/host';
 import { cancel, inspect, start } from '@temrax/supervisor/posix';
 import { notedSlots, ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
@@ -114,6 +114,139 @@ for (const scenario of ['slow start', 'lock timeout', 'owner timeout', 'invalid 
       }
     },
   );
+}
+
+const onlyWindows = { skip: process.platform !== 'win32' };
+const helperTimeout = 'The Windows helper did not answer in time. Run the command again.';
+const unexpectedVerification = () => assert.fail('unexpected verification');
+
+test('Windows checkout: the storage reader timed out', onlyWindows, async (t) => {
+  const { own, checkout } = world(t);
+  const path = checkout('storage');
+  provisionCurrentHelper();
+  t.mock.method(Atomics, 'wait', () => 'timed-out');
+  await assert.rejects(
+    withFolderChecks(() => own(path, unexpectedVerification)),
+    {
+      code: 'helper_start_failed',
+      message: helperTimeout,
+    },
+  );
+});
+
+function failWindowsCall(t: TestContext, verb: string, failure?: HelperFailure) {
+  const original = childProcess.spawnSync;
+  let calls = 0;
+  childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) => {
+    if (basename(file) !== 'python.exe' || args?.[4] !== verb)
+      return original(file, args ?? [], options ?? {});
+    calls++;
+    if (failure) throw failure;
+    return {
+      status: null,
+      signal: 'SIGTERM',
+      error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }),
+    };
+  }) as typeof original;
+  syncBuiltinESMExports();
+  t.after(() => {
+    childProcess.spawnSync = original;
+    syncBuiltinESMExports();
+  });
+  return () => calls;
+}
+
+test('Windows checkout: a policy block is not a broken record', onlyWindows, async (t) => {
+  const { own, checkout } = world(t);
+  const { path } = provisionCurrentHelper();
+  failWindowsCall(
+    t,
+    'birth',
+    new HelperFailure({
+      outcome: 'policy_blocked',
+      cause: {
+        call: 'birth',
+        executable: path,
+        code: 'EACCES',
+        errno: null,
+        status: null,
+        signal: null,
+        detail: null,
+      },
+      evidence: 'recorded',
+      policy: {
+        log: 'Microsoft-Windows-CodeIntegrity/Operational',
+        event: 3077,
+        record: 1,
+        time: '2026-01-01T00:00:00Z',
+        policyName: 'test',
+        policyId: 'test',
+        status: 'blocked',
+      },
+    }),
+  );
+  await assert.rejects(own(checkout('policy'), unexpectedVerification), {
+    code: 'policy_blocked',
+    message: 'Windows policy blocked the verification helper.',
+  });
+});
+
+for (const failure of ['timeout', 'thrown failure']) {
+  test('Windows checkout: owner identity ' + failure, onlyWindows, async (t) => {
+    const { own, checkout, jobRoot } = world(t);
+    const path = checkout('owner');
+    await own(path, async () => {
+      const record = join(jobRoot, 'owners', 'state.json');
+      const before = readFileSync(record, 'utf8');
+      const unavailable = new HelperFailure({
+        outcome: 'helper_start_failed',
+        cause: {
+          call: 'storage-reader',
+          executable: 'python.exe',
+          code: null,
+          errno: null,
+          status: null,
+          signal: null,
+          detail: 'storage check timed out',
+        },
+        evidence: 'not_queried',
+        policy: null,
+      });
+      failWindowsCall(t, 'identity', failure === 'timeout' ? undefined : unavailable);
+      await assert.rejects(own(path, unexpectedVerification), {
+        code: 'helper_start_failed',
+        message: helperTimeout,
+      });
+      assert.equal(readFileSync(record, 'utf8'), before);
+      await own(checkout('other'), () => 'other checkout');
+    });
+  });
+}
+
+for (const verb of ['seal', 'cleanup']) {
+  test('Windows checkout: a timed out ' + verb + ' is not repeated', onlyWindows, async (t) => {
+    const { own, checkout, leave } = world(t);
+    const path = checkout('earlier');
+    const generation = join(await leave(path), 'adapter', 'generation-1');
+    const token = randomUUID();
+    const ended = [process.pid, '100000000000000000'];
+    writeFileSync(
+      join(generation, 'request'),
+      [randomUUID(), token, 'command', ...ended].join('\n'),
+    );
+    if (verb === 'cleanup') {
+      writeFileSync(join(generation, 'keeper'), [token, ...ended].join('\n'));
+      writeFileSync(join(generation, 'intent'), token + '\nlaunch');
+    }
+    const attempts = failWindowsCall(t, verb);
+    await assert.rejects(own(path, unexpectedVerification), {
+      code: 'end_unconfirmed',
+      message:
+        'An earlier Temrax verification left a job without a confirmed end. ' + helperTimeout,
+    });
+    assert.equal(attempts(), 1);
+    assert.ok(existsSync(generation));
+  });
 }
 
 test(
