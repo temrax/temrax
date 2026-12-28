@@ -5,7 +5,7 @@
 // is no result.
 import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import { sep } from 'node:path';
-import { JUnitRefusal, readJUnit, type JUnitCase } from '@temrax/schema/junit';
+import { JUnitRefusal, nativeOutcome, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 
 export interface NodeFileEvidence {
   readonly path: string;
@@ -77,21 +77,6 @@ interface Tally {
   entryFailed: boolean;
 }
 
-/** What one case counts as: Node counts a failing `todo` test as todo, so it is skipped. */
-function countOf(testcase: JUnitCase): 'passed' | 'failed' | 'skipped' | null {
-  switch (testcase.outcome) {
-    case 'passed':
-      return 'passed';
-    case 'skipped':
-      return 'skipped';
-    case 'failed':
-    case 'errored':
-      return 'failed';
-    case 'skipped_failure':
-      return testcase.skipType === 'todo' ? 'skipped' : null;
-  }
-}
-
 function tallyCases(
   cases: readonly JUnitCase[],
   input: NodeReport,
@@ -108,7 +93,7 @@ function tallyCases(
     const member = memberOf(testcase.file, input.root, members);
     if (member === null) return 'foreign_file';
     const tally = tallies.get(member)!;
-    const count = countOf(testcase);
+    const count = nativeOutcome('node', testcase);
     if (count === null) return 'unreadable_report';
     if (isFileEntry(testcase, member, separator)) {
       tally.entries += 1;
