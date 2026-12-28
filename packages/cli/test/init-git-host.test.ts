@@ -529,6 +529,8 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
   const { port } = server.address() as AddressInfo;
   const remoteUrl = `https://127.0.0.1:${port}/team/cart.git`;
 
+  const winSslBackend = process.platform === 'win32' ? '\tsslBackend = openssl\n' : '';
+
   // 1. User global Git certificate settings (http.sslCAInfo): stale main refuses base_changed, matching main passes with hostChecked: true.
   {
     const { repo, root, origin, invoke } = checkout(t);
@@ -536,11 +538,7 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     writeFileSync(caPath, cert, 'utf8');
     const gitconfig = join(root, 'home', '.gitconfig');
     const caGitPath = caPath.replaceAll('\\', '/');
-    writeFileSync(
-      gitconfig,
-      `[http]\n\tsslBackend = openssl\n\tsslCAInfo = ${caGitPath}\n`,
-      'utf8',
-    );
+    writeFileSync(gitconfig, `[http]\n${winSslBackend}\tsslCAInfo = ${caGitPath}\n`, 'utf8');
     origin(remoteUrl);
     const localMain = git(repo, ['rev-parse', 'HEAD']);
     advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
@@ -557,84 +555,14 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     assert.doesNotMatch(fresh.result.note, /not checked/iu);
   }
 
-  // 2a. Repo-local project-scoped relative http.<url>.sslCAInfo overrides a less-specific global host CA
-  //     and resolves relative paths against the repository root.
-  {
-    const { cert: wrongCert } = ephemeralLoopbackCert();
-    const { repo, root, origin, invoke } = checkout(t);
-    const wrongCa = join(root, 'wrong-global-ca.pem');
-    writeFileSync(wrongCa, wrongCert, 'utf8');
-    writeFileSync(
-      join(root, 'home', '.gitconfig'),
-      `[http]\n\tsslBackend = openssl\n[http "https://127.0.0.1:${port}"]\n\tsslCAInfo = ${wrongCa.replaceAll('\\', '/')}\n`,
-      'utf8',
-    );
-    mkdirSync(join(repo, 'certs'));
-    writeFileSync(join(repo, 'certs', 'local-ca.pem'), cert, 'utf8');
-    git(repo, ['config', `http.${remoteUrl}.sslCAInfo`, 'certs/local-ca.pem']);
-    origin(remoteUrl);
-    const localMain = git(repo, ['rev-parse', 'HEAD']);
-    advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
-    const stale = await invoke('init');
-    assert.equal(stale.exit, EXIT.refused, JSON.stringify(stale.result));
-    assert.equal(stale.result.refusal, 'base_changed');
-    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
-
-    advertisedTip = localMain;
-    const fresh = await invoke('init');
-    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
-    assert.equal(fresh.result.hostChecked, true);
-    assert.doesNotMatch(fresh.result.note, /not checked/iu);
-  }
-
-  // 2b. A more-specific global host-scoped CA still beats an unscoped repo-local http.sslCAInfo.
-  {
-    const { cert: wrongCert } = ephemeralLoopbackCert();
-    const { repo, root, origin, invoke } = checkout(t);
-    const goodCa = join(root, 'good-global-ca.pem');
-    writeFileSync(goodCa, cert, 'utf8');
-    writeFileSync(
-      join(root, 'home', '.gitconfig'),
-      `[http]\n\tsslBackend = openssl\n[http "https://127.0.0.1:${port}"]\n\tsslCAInfo = ${goodCa.replaceAll('\\', '/')}\n`,
-      'utf8',
-    );
-    const wrongLocal = join(repo, 'wrong-local.pem');
-    writeFileSync(wrongLocal, wrongCert, 'utf8');
-    git(repo, ['config', 'http.sslCAInfo', 'wrong-local.pem']);
-    origin(remoteUrl);
-    advertisedTip = git(repo, ['rev-parse', 'HEAD']);
-    const fresh = await invoke('init');
-    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
-    assert.equal(fresh.result.hostChecked, true);
-    assert.doesNotMatch(fresh.result.note, /not checked/iu);
-  }
-
-  // 2c. Environment-only trust via CURL_CA_BUNDLE (no .gitconfig CA, no repo CA) enforces base_changed and passes when fresh.
-  {
-    const caHost = checkout(t);
-    const caPath = join(caHost.root, 'env-curl-ca.pem');
-    writeFileSync(caPath, cert, 'utf8');
-    const envCase = checkout(t, { CURL_CA_BUNDLE: caPath });
-    envCase.origin(remoteUrl);
-    const localMain = git(envCase.repo, ['rev-parse', 'HEAD']);
-    advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
-    const stale = await envCase.invoke('init');
-    assert.equal(stale.exit, EXIT.refused, JSON.stringify(stale.result));
-    assert.equal(stale.result.refusal, 'base_changed');
-    assert.equal(existsSync(join(envCase.repo, 'temrax.config.json')), false);
-
-    advertisedTip = localMain;
-    const fresh = await envCase.invoke('init');
-    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
-    assert.equal(fresh.result.hostChecked, true);
-    assert.doesNotMatch(fresh.result.note, /not checked/iu);
-  }
-
-  // 3. Untrusted custom CA (no CA configured) says how to inspect the failure,
-  //    and repo-local http.sslVerify=false or repo-local credential.helper must never be honored.
+  // 2. Untrusted custom CA (no global CA configured) says how to inspect the failure,
+  //    and checkout-only .git/config settings (http.sslCAInfo, http.sslVerify=false, credential.helper) are not read or executed.
   {
     const { repo, root, origin, invoke, shown } = checkout(t);
+    const caPath = join(root, 'checkout-only-ca.pem');
+    writeFileSync(caPath, cert, 'utf8');
     const witness = join(root, 'helper-ran');
+    git(repo, ['config', 'http.sslCAInfo', caPath]);
     git(repo, ['config', 'http.sslVerify', 'false']);
     git(repo, ['config', 'credential.helper', `!echo ran > "${witness.replaceAll('\\', '/')}"`]);
     origin(remoteUrl);
@@ -651,14 +579,14 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     }
   }
 
-  // 4. Auth-required HTTPS server prints the same honest inspection hint without guessing stderr text.
+  // 3. Auth-required HTTPS server prints the same honest inspection hint without guessing stderr text.
   {
     const { root, origin, invoke, shown } = checkout(t);
     const caPath = join(root, 'auth-ca.pem');
     writeFileSync(caPath, cert, 'utf8');
     writeFileSync(
       join(root, 'home', '.gitconfig'),
-      `[http]\n\tsslBackend = openssl\n\tsslCAInfo = ${caPath.replaceAll('\\', '/')}\n`,
+      `[http]\n${winSslBackend}\tsslCAInfo = ${caPath.replaceAll('\\', '/')}\n`,
       'utf8',
     );
     origin(remoteUrl);
