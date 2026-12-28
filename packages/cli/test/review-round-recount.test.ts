@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { recordValidity, reviewContent } from '@temrax/gate';
-import { contentKey, correctedUnits, planRound, roundBudget } from '@temrax/review';
+import { contentKey, correctedUnits, planRound, roundBudget, type RoundWork } from '@temrax/review';
 import { buildView, type ReviewView } from '@temrax/router';
 import { governanceRecordDigest, type Verdict } from '@temrax/schema/governance';
-import { configOf, contractHead, subject, verdict } from '../../gate/test/support/world.ts';
+import {
+  configOf,
+  contractHead,
+  digestOf,
+  subject,
+  verdict,
+} from '../../gate/test/support/world.ts';
 import { memoryObjects } from '../../router/test/support/objects.ts';
 import { pastRounds } from '../src/review.ts';
 
@@ -12,7 +18,6 @@ const role = 'review';
 const contract = contractHead();
 const { repository, pullRequest } = subject;
 const work = { role, repository, pullRequest, operation: 'review' as const };
-const target = { ...work, name: repository, number: pullRequest, contract };
 
 for (const [name, correction, upstream, pathsOnly, expected] of [
   ['correction+upstream', true, true, false, [2, 3, 'blocked']],
@@ -79,9 +84,10 @@ for (const [name, correction, upstream, pathsOnly, expected] of [
     const open = await validity(one.record, second);
     assert.equal(open.status, correction ? 'effective' : 'stale');
     const corrected = open.status === 'effective' ? correctedUnits(first, second) : [];
-    const past = (history: (typeof one)[]) => pastRounds(target, history, after, viewOf, configAt);
-    const charged = roundBudget({ ...work, ...content(second), corrected }, await past([one]));
-    const budget = roundBudget({ ...work, ...content(third) }, await past([one, two]));
+    const charge = async (current: RoundWork, history: (typeof one)[]) =>
+      roundBudget(current, await pastRounds(current, contract, history, after, viewOf, configAt));
+    const charged = await charge({ ...work, ...content(second), corrected }, [one]);
+    const budget = await charge({ ...work, ...content(third) }, [one, two]);
     const stale = await validity(two.record, third);
     assert.equal(stale.status, 'stale');
     for (const shortCheck of [false, true]) {
@@ -96,3 +102,50 @@ for (const [name, correction, upstream, pathsOnly, expected] of [
     }
   });
 }
+
+test('a later link keeps a correction charge even when its old configuration is missing', async () => {
+  const config = configOf({ required: [{ role, paths: ['a.ts', 'b.ts', 'c.ts'] }] });
+  const order = digestOf('order');
+  const unit = (path: string) => ({ path, base: null, candidate: digestOf(path) });
+  const current = { ...work, order, judged: [unit('a.ts')] };
+  const stored = (pullRequest: number, round: number, ...paths: string[]) => {
+    const base = digestOf(`${pullRequest}/${round}`).slice(0, 40);
+    const prior = verdict({ pullRequest, round, base });
+    const record: Verdict = {
+      ...prior,
+      schemaVersion: 4,
+      team: null,
+      toolRevision: '1.0.0',
+      contentKey: contentKey(
+        { order, judged: paths.map(unit), imports: [], rules: digestOf('rules') },
+        prior.profile.used,
+      ),
+    };
+    return { record, digest: governanceRecordDigest(record) };
+  };
+  const first = stored(8, 1, 'b.ts');
+  const second = stored(8, 2, 'b.ts');
+  const other = stored(9, 2, 'c.ts');
+  const bridge = stored(10, 1, 'a.ts', 'b.ts');
+  const history = [first, stored(9, 1, 'c.ts'), second, other, bridge];
+  const reads: string[] = [];
+  const past = (rows: typeof history) =>
+    pastRounds(
+      current,
+      contract,
+      rows,
+      config,
+      async () => assert.fail(),
+      async (base) => {
+        reads.push(base);
+        throw new Error('configuration unavailable');
+      },
+    );
+
+  await assert.rejects(past([...history, other]), /duplicate round/u);
+  assert.deepEqual(reads, []);
+  const budget = roundBudget(current, await past(history));
+  assert.deepEqual(reads, [second.record.binding.base]);
+  assert.deepEqual(budget.history, [first.digest, second.digest, bridge.digest]);
+  assert.equal(budget.units, 4);
+});

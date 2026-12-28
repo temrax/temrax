@@ -466,7 +466,8 @@ async function pullRecords(target: PullTarget) {
 type ConfigAt = (base: string) => Promise<EffectiveConfig>;
 
 export async function pastRounds(
-  target: Pick<PullTarget, 'name' | 'number' | 'role' | 'operation' | 'contract'>,
+  work: RoundWork,
+  contract: PullTarget['contract'],
   history: readonly StoredGovernanceRecord<Kind>[],
   config: EffectiveConfig,
   viewOf: ReturnType<typeof pairViews>,
@@ -486,35 +487,44 @@ export async function pastRounds(
       content = rest;
     } else {
       // Earlier formats carry no order. Never claim they identify another PR.
-      if (pullRequest !== target.number) continue;
+      if (pullRequest !== work.pullRequest) continue;
       const previous = await viewOf(
-        { base, head, operation: target.operation, provider: record.profile.used.provider },
+        { base, head, operation: work.operation, provider: record.profile.used.provider },
         config,
       ).catch(() => null);
       if (!previous?.review || previous.sha256 !== record.binding.view.sha256)
         throw new CliRefusal('store_refused', 'cannot reconstruct the prior review budget');
-      content = reviewContent(previous.review, config, target.role, target.contract);
+      content = reviewContent(previous.review, config, work.role, contract);
     }
     seen.set(key, { record, content });
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
-    const reopened =
-      record.schemaVersion === 4 &&
-      !!last &&
-      (await reopenedByCorrection(configAt, viewOf, target.contract, last, record, content));
+    const replay =
+      record.schemaVersion === 4 && last
+        ? () => reopenedByCorrection(configAt, viewOf, contract, last, record, content)
+        : null;
     rows.push({
       digest,
       head,
-      repository: target.name,
-      role: target.role,
-      operation: target.operation,
+      repository: work.repository,
+      role: work.role,
+      operation: work.operation,
       pullRequest,
       order: content.order,
       legacy: record.schemaVersion !== 4,
       judged: content.judged,
-      reopened,
+      replay,
     });
   }
-  return rows;
+
+  // A later round can link earlier replacements. Keep each original predecessor,
+  // then replay only after the entire history has been checked and connected.
+  const linked = new Set(roundBudget(work, rows).history);
+  const past = [];
+  for (const { replay, ...entry } of rows) {
+    if (linked.has(entry.digest))
+      past.push({ ...entry, reopened: replay ? await replay() : false });
+  }
+  return past;
 }
 
 // Only the last review of a linked pull can establish a landing. A local
@@ -529,11 +539,9 @@ async function withLandings(
   const local = target.adapter.vcs === 'local';
   if (!local && current.branch !== githubTarget(current.vcs)) return past;
   if (!past.some((entry) => entry.pullRequest !== work.pullRequest)) return past;
-  const linked = new Set(roundBudget(work, past).history);
   const latest = new Map<number, (typeof past)[number]>();
   for (const entry of past) {
-    if (entry.pullRequest !== work.pullRequest && linked.has(entry.digest))
-      latest.set(entry.pullRequest, entry);
+    if (entry.pullRequest !== work.pullRequest) latest.set(entry.pullRequest, entry);
   }
   const landed = new Set<string>();
   for (const [number, entry] of latest) {
@@ -795,7 +803,7 @@ async function planReview(
     judged,
     ...(corrected.length > 0 ? { corrected } : {}),
   };
-  const past = await pastRounds(target, history, config, viewOf, configAt);
+  const past = await pastRounds(work, target.contract, history, config, viewOf, configAt);
   const historyWithLandings = await withLandings(work, past, current, target, planned.fork);
   const next = await budgetedPlan(repository, config, input, work, historyWithLandings, {
     imports,
