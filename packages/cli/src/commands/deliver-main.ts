@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
+import { setTimeout as pause } from 'node:timers/promises';
 import { ghCommand } from '@temrax/core';
 import { mergeGovernanceSettings, operationSettings } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
@@ -14,7 +15,6 @@ import {
 } from '@temrax/stack-node';
 import { isBranchName, readPersonalTarget } from '@temrax/vcs-github';
 import {
-  changedPaths,
   fileBlob,
   githubCheckout,
   isAncestor,
@@ -26,12 +26,12 @@ import {
   type BaseConfiguration,
   type GitRepository,
 } from '@temrax/verify';
+import { fetchGithubCommit } from '../collection.ts';
 import type { checkoutPull, project } from '../deliver.ts';
 import { checkTipHost } from '../github-site.ts';
 import type { Host } from '../host.ts';
 import { CliRefusal } from '../outcome.ts';
 import { readPull } from '../pull-vcs.ts';
-import { fetchCommit, FetchRefusal } from '../records-fetch.ts';
 import { languageRunners } from '../stacks.ts';
 import { checkedBase } from '../verify-plan.ts';
 
@@ -61,7 +61,11 @@ export function branchGit(repo: GitRepository, args: string[]): string | null {
   return result.status === 0 ? result.stdout.replace(/\r?\n$/u, '') : null;
 }
 
-export function supportsRefresh(target: Project, pull: Pull, configuration: BaseConfiguration) {
+export async function supportsRefresh(
+  target: Project,
+  pull: Pull,
+  configuration: BaseConfiguration,
+) {
   const { config, settings } = configuration;
   const queue = queueGateStage(config);
   return (
@@ -69,12 +73,12 @@ export function supportsRefresh(target: Project, pull: Pull, configuration: Base
     pull.main === 'main' &&
     target.branch !== pull.main &&
     isBranchName(target.branch) &&
-    pull.pullBase === pull.base &&
     settings.stack.adapter === 'node' &&
     operationSettings(config).mode === 'single-user' &&
     mergeGovernanceSettings(config).approvers.length === 0 &&
     queue.status === 'read' &&
-    queue.stage === 'absent'
+    queue.stage === 'absent' &&
+    installed(target, configuration)
   );
 }
 
@@ -113,19 +117,21 @@ async function installed({ repo, head }: Project, { settings }: BaseConfiguratio
   );
 }
 
-const remote = (target: Project) => 'https://github.com/' + target.name + '.git';
-
 export async function fetchMovedMain(target: Project, pull: Pull) {
   const { repo, head } = target;
   if (await resolveCommit(repo, pull.base)) return;
   const known = await checkedBase(repo, head).catch(() => null);
-  if (!known || !supportsRefresh(target, pull, known) || !(await installed(target, known))) return;
-  try {
-    await fetchCommit(repo, remote(target), pull.base);
-  } catch (error) {
-    if (error instanceof FetchRefusal) return; // Keep the usual missing-base advice.
-    throw error;
-  }
+  if (!known || !(await supportsRefresh(target, pull, known))) return;
+  const fetched = await fetchGithubCommit(
+    repo.repository,
+    pull.base,
+    { git: repo.git, gh: target.gh },
+    target.name,
+  );
+  if (!fetched || (await resolveCommit(repo, pull.base)) !== pull.base)
+    stop(
+      'Git could not fetch the current main commit with GitHub CLI. Check repository access, run "git fetch origin" and retry "temrax deliver".',
+    );
   await checkTipHost(repo, pull.base, target.githubHost);
 }
 
@@ -160,7 +166,9 @@ function checkDestination(git: BranchGit, target: Project) {
     read('config', '--get-all', 'push.pushOption') !== null ||
     read('config', '--get', 'branch.' + target.branch + '.mergeOptions') !== null
   )
-    stop('Check the Git settings and update this PR branch manually.');
+    stop(
+      'The push destination or branch settings do not permit an automatic update. Check the Git settings and update this PR branch manually.',
+    );
 }
 
 async function checkCheckout(target: Project, git: BranchGit) {
@@ -173,7 +181,7 @@ async function checkCheckout(target: Project, git: BranchGit) {
     git(repo, ['status', '--porcelain=v1', '--untracked-files=normal']) !== '' ||
     !(await isWorkingTreeClean(repo, head))
   )
-    stop('Check the branch, index and working files before continuing.');
+    stop('The checkout changed. Check the branch, index and working files before continuing.');
   for (const marker of [
     'MERGE_HEAD',
     'CHERRY_PICK_HEAD',
@@ -185,20 +193,30 @@ async function checkCheckout(target: Project, git: BranchGit) {
   ]) {
     const path = git(repo, ['rev-parse', '--path-format=absolute', '--git-path', marker]);
     if (!path || lstatSync(path, { throwIfNoEntry: false }))
-      stop('Finish the current Git operation first.');
+      stop('Git could not confirm an idle checkout. Finish the current Git operation first.');
   }
   checkDestination(git, target);
 }
 
-async function checkRemote(host: Host, target: Project, pull: Pull, read: ReadPull) {
-  const now = await read(host, target, 'deliver');
-  if (
-    now.number !== pull.number ||
-    now.main !== pull.main ||
-    now.base !== pull.base ||
-    now.pullBase !== pull.base
-  )
-    stop('The pull request or main moved.');
+async function checkBase(repo: GitRepository, recorded: string, tip: string) {
+  if (recorded !== tip && !(await isAncestor(repo, recorded, tip).catch(() => false)))
+    stop(
+      'The recorded pull request base is not a known ancestor of main. Fetch and check the branch history before continuing.',
+    );
+}
+
+async function checkRemote(
+  host: Host,
+  target: Project,
+  pull: Pull,
+  read: ReadPull,
+  previousHead?: string,
+) {
+  const now = await read(host, target, 'deliver', previousHead);
+  if (now.number !== pull.number || now.main !== pull.main || now.base !== pull.base)
+    stop('The pull request or main moved. Check the new tips before continuing.');
+  await checkBase(target.repo, now.pullBase, pull.base);
+  if (previousHead !== undefined && now.head === previousHead) return false;
   const { capabilities, pull: current } = await readPull(
     host,
     { vcs: 'github', gh: target.gh },
@@ -207,13 +225,48 @@ async function checkRemote(host: Host, target: Project, pull: Pull, read: ReadPu
     pull.number,
     pull.main,
   );
-  if (
-    capabilities.queue !== 'blocked' ||
-    current.state !== 'ready' ||
-    current.head !== target.head ||
-    current.base !== pull.base
-  )
-    stop('Check the pull request and its merge path before continuing.');
+  if (current.base !== pull.base) stop('Main moved. Check the new tip before continuing.');
+  if (capabilities.queue !== 'blocked' || current.state !== 'ready')
+    stop(
+      'The pull request is no longer ready for direct delivery. Check its state and merge rules.',
+    );
+  if (previousHead !== undefined && current.head === previousHead) return false;
+  if (now.head !== target.head || current.head !== target.head)
+    stop('The pull request head changed. Check the branch before continuing.');
+  return true;
+}
+
+function progress(host: Host, message: string) {
+  const terminal = host.terminal?.();
+  if (terminal) terminal.show(message);
+  else host.output('stderr', Buffer.from(message + '\n'));
+}
+
+// Only a read of our previous head is transient. Never retry the branch push.
+async function confirmPush(host: Host, updated: Project, pull: Pull, read: ReadPull) {
+  const until = performance.now() + 60_000;
+  let delay = 1000;
+  try {
+    do {
+      if (await checkRemote(host, updated, pull, read, pull.head)) return;
+      const remaining = until - performance.now();
+      if (remaining <= 0) break;
+      progress(
+        host,
+        'The branch push completed. Waiting for GitHub to show the new pull request head.',
+      );
+      await pause(Math.min(delay, remaining));
+      delay = Math.min(delay * 2, 5000);
+    } while (performance.now() < until);
+  } catch (error) {
+    if (error instanceof CliRefusal)
+      throw new CliRefusal(error.code, 'The branch push completed. ' + error.message);
+    throw error;
+  }
+  throw new CliRefusal(
+    'update_unconfirmed',
+    'The branch push completed, but GitHub still showed the previous pull request head. Check the remote branch and run "temrax deliver" again once both heads agree.',
+  );
 }
 
 export interface Refresh {
@@ -229,34 +282,38 @@ export async function mergeMain(
     base: string;
     tree: string;
     moved: readonly string[];
-    configuration: BaseConfiguration;
   },
   read: ReadPull,
   git: BranchGit,
-): Promise<Refresh | null> {
+): Promise<Refresh> {
   const { repo, head, branch } = target;
   const { base, moved, tree } = change;
-  if (!(await installed(target, change.configuration))) return null;
+  await checkBase(repo, pull.pullBase, pull.base);
   const previous = await resolveCommit(repo, 'refs/remotes/origin/main');
-  if (!previous || !(await isAncestor(repo, previous, pull.base))) return null;
-  const authored = await changedPaths(repo, base, head);
-  if (!(await ordinary(repo, base, head, authored))) return null;
+  if (!previous || !(await isAncestor(repo, previous, pull.base)))
+    stop(
+      'The local origin/main is missing or outside the current main history. Fetch and check the branch history before continuing.',
+    );
   if (moved.some((path) => path === 'package-lock.json' || path === 'package.json'))
     stop(
-      `Run "git merge --no-edit --no-overwrite-ignore ${pull.base}" and only after a clean merge with a matching npm lock run "npm ci". Then verify, push and run "temrax deliver" again.`,
+      `Main changed the npm manifest or lockfile. Run "git merge --no-edit --no-overwrite-ignore ${pull.base}" and only after a clean merge with a matching npm lock run "npm ci". Then verify, push and run "temrax deliver" again.`,
     );
-  if (!(await ordinary(repo, base, pull.base, moved))) return null;
+  if (!(await ordinary(repo, base, pull.base, moved)))
+    stop(
+      'Main includes changes outside the supported edits to existing source files in src/ or Markdown files in docs/. Merge main manually before delivery.',
+    );
   const path = await readPersonalTarget({
     repository: target.name,
     runner: host.github?.(target.gh) ?? ghCommand({ program: target.gh }),
   });
-  if (path.path !== 'fast-forward' || path.target !== pull.main) return null;
+  if (path.path !== 'fast-forward' || path.target !== pull.main)
+    stop('GitHub did not confirm direct updates to main. Check the branch rules and your access.');
   await checkRemote(host, target, pull, read);
   await checkCheckout(target, git);
-  const notice = `Merging main once, verifying here and pushing this PR branch if green. To check only, use "temrax verify run --repository . --base ${base}".`;
-  const terminal = host.terminal?.();
-  if (terminal) terminal.show(notice);
-  else host.output('stderr', Buffer.from(notice + '\n'));
+  progress(
+    host,
+    `Merging main once, verifying here and pushing this PR branch if green. To check only, use temrax verify run --repository "${repo.repository}" --base ${base}`,
+  );
   if (
     git(repo, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', pull.base]) === null
   )
@@ -267,7 +324,7 @@ export async function mergeMain(
     git(repo, ['show', '-s', '--format=%P', merged]) !== head + ' ' + pull.base ||
     (await treeOf(repo, merged)) !== tree
   )
-    stop(localMergeHint);
+    stop('The local merge does not match the expected parents and tree. ' + localMergeHint);
   const updated = { ...target, head: merged };
   await checkCheckout(updated, git);
   return {
@@ -291,16 +348,7 @@ export async function mergeMain(
         ]) === null
       )
         stop('The branch push was refused or unconfirmed. ' + localMergeHint);
-      try {
-        await checkRemote(host, updated, pull, read);
-      } catch (error) {
-        if (error instanceof CliRefusal)
-          throw new CliRefusal(
-            error.code,
-            'The push completed but the PR could not be confirmed. Check the remote branch and run "temrax deliver" again once both heads agree.',
-          );
-        throw error;
-      }
+      await confirmPush(host, updated, pull, read);
     },
   };
 }

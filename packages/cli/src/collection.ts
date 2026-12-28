@@ -231,15 +231,38 @@ export async function fetchMain(
 }
 
 /** The fetch itself. Its settings hold against a configuration that names programs, too. */
-export function fetchBranch(
+export async function fetchBranch(
   repository: string,
   main: string,
-  { git, gh, timeoutMs = FETCH_TIMEOUT_MS }: Programs,
+  programs: Programs,
   github: string | null,
   host: string,
 ): Promise<void> {
   const branch = REMOTE_MAIN.exec(main)?.[1];
-  if (branch === undefined) return Promise.resolve();
+  if (branch === undefined) return;
+  await fetchOne(repository, `+refs/heads/${branch}:${main}`, programs, github, host);
+}
+
+/** Fetch the selected GitHub commit with the same sign-in as delivery. No ref moves. */
+export async function fetchGithubCommit(
+  repository: string,
+  commit: string,
+  programs: Programs,
+  github: string,
+) {
+  if (!/^[0-9a-f]{40}$/u.test(commit) || !programs.gh) return false;
+  if ((await untrustedConfigurationKeys({ repository, git: programs.git })).length) return false;
+  return fetchOne(repository, commit, programs, github, 'github.com', true);
+}
+
+function fetchOne(
+  repository: string,
+  refspec: string,
+  { git, gh, timeoutMs = FETCH_TIMEOUT_MS }: Programs,
+  github: string | null,
+  host: string,
+  commitOnly = false,
+): Promise<boolean> {
   // As in every other Git call of the observer: no variable points Git at another repository.
   const environment = Object.fromEntries(
     Object.entries(process.env).filter(
@@ -247,8 +270,8 @@ export function fetchBranch(
     ),
   );
   const { remote, settings } = source(github, host);
-  const configured = [...SETTINGS, ...settings].flatMap((setting) => ['-c', setting]);
-  const refspec = `+refs/heads/${branch}:${main}`;
+  const integrity = commitOnly ? ['transfer.fsckObjects=true', 'http.followRedirects=false'] : [];
+  const configured = [...SETTINGS, ...settings, ...integrity].flatMap((setting) => ['-c', setting]);
   return new Promise((done) => {
     try {
       const child = spawn(
@@ -259,7 +282,12 @@ export function fetchBranch(
           // For an object that is missing, Git would ask whatever address the configuration names, or
           // start the program there. A partial clone may need one: then the branch stays where it is
           // until the next fetch by hand, which the page names.
-          env: { ...environment, ...ALONE, GIT_NO_LAZY_FETCH: '1' },
+          env: {
+            ...environment,
+            ...ALONE,
+            GIT_NO_LAZY_FETCH: '1',
+            ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
+          },
           stdio: 'ignore',
           windowsHide: true,
           // A group of its own, so all of it can be ended.
@@ -271,12 +299,12 @@ export function fetchBranch(
       let childGone = false;
       let stopDone = false;
       let grace: ReturnType<typeof setTimeout> | undefined;
-      const finish = () => {
+      const finish = (ok = false) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         if (grace !== undefined) clearTimeout(grace);
-        done();
+        done(ok);
       };
       const finishAfterStop = () => {
         if (stopDone && childGone) finish();
@@ -305,10 +333,10 @@ export function fetchBranch(
           finishAfterStop();
         });
       }, timeoutMs);
-      const onChildEnd = () => {
+      const onChildEnd = (result: number | null | Error) => {
         childGone = true;
         if (!stopping) {
-          finish();
+          finish(result === 0);
           return;
         }
         finishAfterStop();
@@ -316,7 +344,7 @@ export function fetchBranch(
       child.on('error', onChildEnd);
       child.on('exit', onChildEnd);
     } catch {
-      done();
+      done(false);
     }
   });
 }

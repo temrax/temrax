@@ -525,6 +525,7 @@ export async function checkoutPull(
   host: Host,
   target: Project,
   purpose: 'deliver' | 'qa' | 'review',
+  previousHead?: string,
 ) {
   const { name, branch, head } = target;
   // Bound before the pull request is read, so the pull request cannot choose where it lands.
@@ -691,7 +692,9 @@ export async function checkoutPull(
     );
   if (typeof pull.base !== 'string' || !COMMIT_ID.test(pull.base))
     throw genericPullRefusal(purpose, main);
-  if (pull.head !== head)
+  // Only the post-push confirmation may observe the previous head. Return the
+  // actual value so that it cannot be mistaken for the verified head.
+  if (typeof pull.head !== 'string' || (pull.head !== head && pull.head !== previousHead))
     throw new CliRefusal(
       'pull_refused',
       typeof pull.head === 'string' && COMMIT_ID.test(pull.head)
@@ -700,7 +703,7 @@ export async function checkoutPull(
     );
   if (purpose === 'deliver' && (pull.base === head || tip === head))
     throw genericPullRefusal(purpose, main);
-  return { number: pull.number, base: tip, pullBase: pull.base, head, main };
+  return { number: pull.number, base: tip, pullBase: pull.base, head: pull.head, main };
 }
 
 /**
@@ -1279,19 +1282,19 @@ async function decide(
       merged,
       moved,
     );
-    if (impact !== null) {
-      if (impact.reason !== 'test_impact' || !supportsRefresh(target, pull, configuration))
-        throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    const older = pull.pullBase !== pull.base;
+    const update =
+      impact?.reason === 'test_impact' || (impact === null && older && moved.length > 0);
+    if (update && (await supportsRefresh(target, pull, configuration))) {
       return ownCheckout(host, repo.repository, async (places) => {
         const refresh = await mergeMain(
           host,
           target,
           pull,
-          { base, tree: merged.tree, moved, configuration },
+          { base, tree: merged.tree, moved },
           checkoutPull,
           git,
         );
-        if (!refresh) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
         configured(configuration.config, pull.number, pull.main);
         const updated = { ...pull, head: refresh.head };
         return verifyAndDeliver(
@@ -1308,7 +1311,8 @@ async function decide(
         );
       });
     }
-    if (pull.pullBase !== pull.base)
+    if (impact !== null) throw new CliRefusal('base_changed', staleBaseHint(pull.main));
+    if (older)
       throw new CliRefusal(
         'base_changed',
         `GitHub still records an older base for pull request #${pull.number} while ${pull.main} moved. Run "git fetch origin", then "git merge origin/${pull.main}", push the branch, and run "temrax deliver" again.`,
