@@ -178,6 +178,20 @@ binding require a fresh grant after upgrading to 1.1.0.
   commands. In the first WSL2 run the four answers took 5 min 17 s, including
   time when nobody watched. A new project in the Codex desktop app starts in a
   sandbox mode that asked for eight approvals in the Windows run.
+- **Client sandboxes on macOS.** On a hosted Mac with Apple silicon and macOS 26,
+  Temrax 1.1.0 could not finish `init`, `doctor`, either of two `verify` runs or
+  `deliver` inside the Codex workspace sandbox or the Claude Code sandbox runtime.
+  Both blocked writes under `~/.temrax`. Codex also blocked writing Git objects.
+  Even after allowing those writes, both blocked the system query the helper needs.
+  The same commands in a plain terminal worked as expected, including rejection
+  of the failing test. The delivery used a stand-in for GitHub. In a follow-up with the
+  updated CLI, all five commands reported the sandbox restriction in each of the five
+  sandbox configurations. A damaged, readable verification record kept its own advice.
+  Ask for permission to run just the affected command outside the sandbox.
+  [Codex approvals](https://developers.openai.com/codex/agent-approvals-security/)
+  let you review that request. In [Claude Code](https://code.claude.com/docs/en/sandbox-setup),
+  `sandbox.excludedCommands` can name a specific command. An exclusion applies
+  again on a match. The trial did not test either client's interactive approval process.
 - **Windows.** Application control can deny the runtime. An installation check
   cannot establish behavior under every policy. Windows arm64 is unsupported.
   An x64 runtime under emulation may still start without a refusal. On a fresh PC,
@@ -199,8 +213,9 @@ binding require a fresh grant after upgrading to 1.1.0.
   a standard account and System Integrity Protection on. The test material carried the
   download mark. macOS started the helper. `temrax doctor`, JavaScript with Vitest, Swift,
   interruption, a seven-minute run and the upgrade from 1.0.0 passed. No job remained in
-  `launchd`. The trial used a terminal. Client sandbox restrictions, approvals and reviews
-  remain untested. Nobody watched for a background notice, so whether one appears is open.
+  `launchd`. This trial used a terminal. The separate hosted trial above covered client
+  sandboxes. Interactive approvals and reviews on the desktop remain untested. Nobody
+  watched for a background notice, so whether one appears is open.
   A client app started from the Dock may not see the shell's
   `PATH` (for example tools installed via `nvm`, `pyenv`, or Homebrew) and so not
   find `node`, `gh`, or a project's build tools; when that happens, Temrax advises starting Temrax

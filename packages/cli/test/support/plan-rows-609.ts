@@ -138,3 +138,56 @@ export async function readStatus(w: QaWorld, stale: boolean) {
   assert.deepEqual(line.qa, [{ role: 'qa', status: stale ? 'stale' : 'effective' }]);
   return line.plan;
 }
+
+export async function checkSurvivingCredit(
+  t: TestContext,
+  policy: 'narrow' | 'repository',
+  file: string,
+): Promise<void> {
+  const w = await setupCaller(t, policy);
+  const digest = await finishPlan(w);
+  w.row.draft = false;
+  await w.review('Check the caller.');
+  const verdict: string = w.last().record.digest;
+  const tip = w.local('rev-parse', 'refs/temrax/verdicts');
+  const calls = providerJobs(w);
+  w.move(file);
+  for (const phase of ['pending', 'integrated']) {
+    if (phase === 'integrated') w.integrate();
+    assert.deepEqual(await readStatus(w, false), {
+      status: 'current',
+      round: 1,
+      digest: verdict,
+    });
+    await checkCredit(w, digest, false, [verdict]);
+    const { exit, line } = await w.invoke(
+      'review',
+      'run',
+      ...w.common,
+      '--role',
+      'code-review',
+      '--authors',
+      w.world.file(
+        'authors-' + phase + '.json',
+        JSON.stringify({
+          candidate: w.row.head,
+          entries: [{ kind: 'author', family: 'gpt', model: 'gpt-example-1' }],
+        }),
+      ),
+      '--prompt-file',
+      w.world.file('prompt-' + phase + '.txt', 'Check the caller.'),
+      '--result',
+      join(w.world.root, `${phase}.json`),
+      '--claude',
+      w.stub.executable,
+    );
+    assert.equal(exit, 0, JSON.stringify(line));
+    assert.deepEqual(
+      [line.status, line.record.digest, line.report.status],
+      ['current', verdict, 'repeated'],
+    );
+    assert.deepEqual(providerJobs(w), calls);
+    assert.equal(w.local('rev-parse', 'refs/temrax/verdicts'), tip);
+    assert.equal(w.local('ls-tree', '--name-only', tip), verdict);
+  }
+}
