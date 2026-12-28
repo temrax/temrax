@@ -53,10 +53,10 @@ const without = (text: string, name: string) =>
 
 /** The build file of a module and those it inherits from, the nearest first. */
 function lineage({ paths, read }: PresetProject, module: string): readonly Pom[] {
-  const found: Pom[] = [];
+  const rawEntries: { readonly file: string; readonly raw: string; readonly text: string }[] = [];
   let file = posix.join(module, 'pom.xml');
   let expected: string | undefined;
-  while (paths.includes(file) && !found.some((pom) => pom.file === file)) {
+  while (paths.includes(file) && !rawEntries.some((pom) => pom.file === file)) {
     const raw = (read(file) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
     const text = without(raw, 'profiles');
     // Maven takes the file only when it is the parent that was named.
@@ -65,10 +65,7 @@ function lineage({ paths, read }: PresetProject, module: string): readonly Pom[]
       'artifactId',
     );
     if (expected !== undefined && name !== expected) break;
-    const defaultProfiles = blocks(raw, 'profile')
-      .filter((profile) => profileActivationOf(profile) === 'default')
-      .join('');
-    found.push({ file, text, defaultProfiles });
+    rawEntries.push({ file, raw, text });
     const parent = blocks(text, 'parent')[0];
     if (parent === undefined || /<relativePath\s*\/>/u.test(parent)) break;
     const place = valueOf(parent, 'relativePath') ?? '../pom.xml';
@@ -76,7 +73,18 @@ function lineage({ paths, read }: PresetProject, module: string): readonly Pom[]
     expected = valueOf(parent, 'artifactId');
     file = posix.join(posix.dirname(file), place, place.endsWith('.xml') ? '' : 'pom.xml');
   }
-  return found;
+  const basePoms: readonly Pom[] = rawEntries.map(({ file: pomFile, text }) => ({
+    file: pomFile,
+    text,
+    defaultProfiles: '',
+  }));
+  return rawEntries.map(({ file: pomFile, raw, text }) => ({
+    file: pomFile,
+    text,
+    defaultProfiles: blocks(raw, 'profile')
+      .filter((profile) => profileActivationOf(profile, basePoms) === 'default')
+      .join(''),
+  }));
 }
 
 /** The one property a value consists of. */
@@ -231,36 +239,75 @@ function testExecutions(poms: readonly Pom[], plugin: Plugin): readonly string[]
   });
 }
 
-function selectsClass(config: string, name: string, plugin: Plugin): boolean {
-  const matches = (patterns: string) =>
-    patterns
-      .split(',')
-      .some((pattern) => posix.matchesGlob(name, pattern.trim().replace(/\.class$/u, '.java')));
-  const includes = valueOf(config, 'includes');
+const UNSAFE_SUREFIRE_REGEX = /\\[1-9]|\(\?<|\([^)]*[*+?{][^)]*\)[*+?{]|[*+?]\s*[*+?]/u;
+
+function matchSurefirePattern(name: string, rawPattern: string): boolean | null {
+  const trimmed = rawPattern.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('%regex[') && trimmed.endsWith(']')) {
+    const expr = trimmed.slice(7, -1);
+    if (expr.length === 0 || expr.length > 200 || UNSAFE_SUREFIRE_REGEX.test(expr)) return null;
+    try {
+      const regex = new RegExp(expr);
+      const classPath = name.replace(/\.java$/u, '.class');
+      return regex.test(classPath) || (expr.includes('.java') && regex.test(name));
+    } catch {
+      return null;
+    }
+  }
+  return posix.matchesGlob(name, trimmed.replace(/\.class$/u, '.java'));
+}
+
+function anySurefirePatternMatches(
+  patterns: readonly string[],
+  name: string,
+): { readonly matched: boolean; readonly unknown: boolean } {
+  let unknown = false;
+  for (const entry of patterns) {
+    for (const part of entry.split(',')) {
+      const hit = matchSurefirePattern(name, part);
+      if (hit === true) return { matched: true, unknown };
+      if (hit === null) unknown = true;
+    }
+  }
+  return { matched: false, unknown };
+}
+
+function isExcludedByConfig(config: string, name: string): boolean {
   const excludes = valueOf(config, 'excludes') ?? '';
-  if (
-    /<(?:excludesFile|includesFile|suiteXmlFiles)>/u.test(config) ||
-    excludes.includes('${') ||
-    excludes.includes('%regex[') ||
-    blocks(excludes, 'exclude').some(matches)
-  )
-    return false;
+  if (/<(?:excludesFile|includesFile|suiteXmlFiles)>/u.test(config) || excludes.includes('${')) {
+    return true;
+  }
+  const result = anySurefirePatternMatches(blocks(excludes, 'exclude'), name);
+  return result.matched || result.unknown;
+}
+
+function selectsClass(config: string, name: string, plugin: Plugin): boolean {
+  if (isExcludedByConfig(config, name)) return false;
+  const includes = valueOf(config, 'includes');
   return includes === undefined
     ? plugin === 'failsafe'
       ? failsafeName.test(name)
       : tychoTestFile.test(name)
-    : blocks(includes, 'include').some(matches);
+    : anySurefirePatternMatches(blocks(includes, 'include'), name).matched;
 }
+
+const junitSuiteEntry =
+  /@(?:\w+\.)*Suite\b|@(?:\w+\.)*RunWith\s*\(\s*(?:[\w.]+\.)?Suite\.class\s*\)|\bextends\s+(?:[\w.]+\.)*TestSuite\b|\bpublic\s+static\s+(?:[\w.]+\.)?Test(?:Suite)?\s+suite\s*\(/u;
 
 function classSelector(poms: readonly Pom[]) {
   const active = poms.map((pom) => ({ ...pom, text: pom.text + pom.defaultProfiles }));
   const surefire = testExecutions(active, 'surefire');
   const failsafe = testExecutions(active, 'failsafe');
-  return (name: string): Plugin | null => {
+  const select = (name: string): Plugin | null => {
     if (surefire.some((config) => selectsClass(config, name, 'surefire'))) return 'surefire';
     if (failsafe.some((config) => selectsClass(config, name, 'failsafe'))) return 'failsafe';
     return null;
   };
+  const surefireHasIncludes = surefire.some((config) => valueOf(config, 'includes') !== undefined);
+  const excludedBySurefire = (name: string) =>
+    surefire.length > 0 && surefire.every((config) => isExcludedByConfig(config, name));
+  return { select, surefireHasIncludes, excludedBySurefire };
 }
 
 function normalizeMavenTestDir(raw: string | undefined): string | null {
@@ -333,14 +380,39 @@ interface ProfileModuleInfo {
   readonly unknownActivation: boolean;
 }
 
-function profileActivationOf(profileBlock: string): 'default' | 'unknown' | 'manual' {
+function profileActivationOf(
+  profileBlock: string,
+  poms: readonly Pom[] = [],
+): 'default' | 'unknown' | 'manual' {
   const activations = blocks(profileBlock, 'activation');
   if (activations.length === 0) return 'manual';
   let hasDefault = false;
   let hasCondition = false;
   for (const activation of activations) {
-    if (/<(?:jdk|os|property|file)\b/iu.test(activation)) hasCondition = true;
     if (valueOf(activation, 'activeByDefault')?.toLowerCase() === 'true') hasDefault = true;
+    if (/<(?:jdk|os|file)\b/iu.test(activation)) {
+      hasCondition = true;
+      continue;
+    }
+    const properties = blocks(activation, 'property');
+    if (properties.length === 0) continue;
+    let allNegatedUnset = true;
+    let negatedAlreadySet = false;
+    for (const prop of properties) {
+      const name = valueOf(prop, 'name');
+      const value = valueOf(prop, 'value');
+      if (value !== undefined || name === undefined || !/^![\w.-]+$/u.test(name)) {
+        allNegatedUnset = false;
+        break;
+      }
+      if (resolvePomProperty(poms, name.slice(1)) !== null) {
+        allNegatedUnset = false;
+        negatedAlreadySet = true;
+        break;
+      }
+    }
+    if (allNegatedUnset) hasDefault = true;
+    else if (!negatedAlreadySet) hasCondition = true;
   }
   if (hasCondition) return 'unknown';
   return hasDefault ? 'default' : 'manual';
@@ -356,8 +428,8 @@ function reachableMavenModules(project: PresetProject): {
   const rootModules = declaredModulesIn(rootNoProfiles);
   const profileModules = new Map<string, ProfileModuleInfo>();
   const defaultProfileRoots: string[] = [];
-  const walkProfile = (baseFolder: string, profileBlock: string) => {
-    const activation = profileActivationOf(profileBlock);
+  const walkProfile = (baseFolder: string, profileBlock: string, poms: readonly Pom[]) => {
+    const activation = profileActivationOf(profileBlock, poms);
     const mods = declaredModulesIn(profileBlock).map((mod) =>
       posix.normalize(posix.join(baseFolder, mod)),
     );
@@ -382,7 +454,8 @@ function reachableMavenModules(project: PresetProject): {
       }
     }
   };
-  for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile);
+  const rootLineage = lineage(project, '.');
+  for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile, rootLineage);
   if (rootModules.length === 0 && defaultProfileRoots.length === 0)
     return { active: null, profileModules };
   const active = new Set<string>(['.']);
@@ -394,9 +467,10 @@ function reachableMavenModules(project: PresetProject): {
     const pom = posix.join(folder, 'pom.xml');
     if (!project.paths.includes(pom)) continue;
     const raw = (project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
+    const folderLineage = lineage(project, folder);
     for (const profile of blocks(raw, 'profile')) {
       const before = defaultProfileRoots.length;
-      walkProfile(folder, profile);
+      walkProfile(folder, profile, folderLineage);
       for (let i = before; i < defaultProfileRoots.length; i += 1) {
         const next = defaultProfileRoots[i]!;
         if (!active.has(next)) queue.push(next);
@@ -608,33 +682,60 @@ export function mavenAnalysis(
       surefire: switchedOff(poms, 'surefire'),
       failsafe: switchedOff(poms, 'failsafe'),
     };
-    let runnerOf: ((name: string) => Plugin | null) | undefined;
+    let selector: ReturnType<typeof classSelector> | undefined;
     if (reasons.surefire === null && unitFiles.length > 0) {
       const filtered = poms.some(({ text, defaultProfiles }) =>
         /<(?:includes|excludes|includesFile|excludesFile|suiteXmlFiles)>/u.test(
           text + defaultProfiles,
         ),
       );
-      const selected = filtered
-        ? unitFiles.filter((path) => {
-            runnerOf ??= classSelector(poms);
-            let found = false;
-            for (const cls of compiledClasses(sourceCode(project.read(path) ?? ''), path)) {
+      let selected: readonly string[];
+      if (filtered) {
+        selector ??= classSelector(poms);
+        const unmatched: { readonly name: string; readonly excluded: boolean }[] = [];
+        let hasSuiteEntry = false;
+        const selectedSet = new Set<string>();
+        if (selector.surefireHasIncludes) {
+          for (const path of files) {
+            const clean = sourceCode(project.read(path) ?? '');
+            if (!junitSuiteEntry.test(clean)) continue;
+            for (const cls of compiledClasses(clean, path)) {
               const name = cls.slice(0, -6) + '.java';
-              if (!tychoTestFile.test(name)) continue;
-              const runner = runnerOf(name);
-              if (runner === 'surefire') found = true;
-              else if (runner === 'failsafe') integrationRunners.add(runner);
-              else
-                notRun.push({
-                  folder,
-                  file: poms[0]?.file ?? 'pom.xml',
-                  reason: `shows no execution for ${posix.basename(name, '.java')} — check the Surefire filters`,
-                });
+              if (selector.select(name) === 'surefire') {
+                hasSuiteEntry = true;
+                selectedSet.add(path);
+              }
             }
-            return found;
-          })
-        : unitFiles;
+          }
+        }
+        for (const path of unitFiles) {
+          const clean = sourceCode(project.read(path) ?? '');
+          for (const cls of compiledClasses(clean, path)) {
+            const name = cls.slice(0, -6) + '.java';
+            if (!tychoTestFile.test(name)) continue;
+            const runner = selector.select(name);
+            if (runner === 'surefire') {
+              selectedSet.add(path);
+              if (junitSuiteEntry.test(clean)) hasSuiteEntry = true;
+            } else if (runner === 'failsafe') {
+              integrationRunners.add(runner);
+            } else {
+              unmatched.push({ name, excluded: selector.excludedBySurefire(name) });
+            }
+          }
+        }
+        selected = [...selectedSet];
+        for (const item of unmatched) {
+          if (hasSuiteEntry && selector.surefireHasIncludes && !item.excluded) continue;
+          notRun.push({
+            folder,
+            file: poms[0]?.file ?? 'pom.xml',
+            reason: `shows no execution for ${posix.basename(item.name, '.java')} — check the Surefire filters`,
+          });
+        }
+      } else {
+        selected = unitFiles;
+      }
       if (selected.length) coveredModules.add(folder);
       coveredUnitTestFiles += selected.length;
       if (customDir !== undefined) {
@@ -650,9 +751,9 @@ export function mavenAnalysis(
     for (const path of files) {
       const classes = integrationClasses(project, path);
       if (classes.length > 0) {
-        runnerOf ??= classSelector(poms);
+        selector ??= classSelector(poms);
         for (const name of classes) {
-          const runner = runnerOf(name);
+          const runner = selector.select(name);
           if (runner) integrationRunners.add(runner);
           else
             notRun.push({

@@ -423,3 +423,103 @@ test('A wired Gradle task must select both the tag and its class', () => {
   assert.deepEqual(missing('**/OtherTest.class'), []);
   assert.match(missing('**/CartTest.class')[0]?.[2] ?? '', /integration.*excludeTags/u);
 });
+
+test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and negated default profile properties', () => {
+  // 1. Surefire %regex includes/excludes (Guava shape): keeps unit tests selected while naming excluded classes.
+  const guavaShape = answerOf({
+    'pom.xml': root(
+      '<properties><test.include>%regex[.*.class]</test.include></properties>' +
+        '<modules><module>guava-tests</module></modules>' +
+        '<build><pluginManagement><plugins>' +
+        plugin(
+          'surefire',
+          config(
+            '<includes><include>${test.include}</include></includes>' +
+              '<excludes><exclude>%regex[.*PackageSanityTest.class]</exclude><exclude>%regex[.*Tester.class]</exclude></excludes>',
+          ),
+        ) +
+        '</plugins></pluginManagement></build>',
+    ),
+    'guava-tests/pom.xml': child(
+      '<build><testSourceDirectory>test</testSourceDirectory><plugins>' +
+        plugin('surefire', '') +
+        '</plugins></build>',
+    ),
+    'guava-tests/test/com/example/AsciiTest.java':
+      'package com.example; class AsciiTest { @Test void ok() {} }',
+    'guava-tests/test/com/example/PackageSanityTest.java':
+      'package com.example; class PackageSanityTest { @Test void sanity() {} }',
+  });
+  assert.equal(guavaShape.commands.length, 1);
+  assert.deepEqual(
+    (guavaShape.notRun ?? []).map(({ folder, reason }) => [folder, reason]),
+    [['guava-tests', 'shows no execution for PackageSanityTest — check the Surefire filters']],
+  );
+
+  // 2. JUnit 3 TestSuite and JUnit 5 @Suite entry points (Joda-Time / Spring Cloud Netflix shape) vs normal test twin.
+  const jodaShape = notRun({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>**/TestAllPackages.java</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/org/example/TestAllPackages.java':
+      'package org.example; public class TestAllPackages extends TestCase { public static Test suite() { return new TestSuite(); } }',
+    'src/test/java/org/example/TestDateTime.java':
+      'package org.example; public class TestDateTime extends TestCase { public void testNow() {} }',
+  });
+  assert.deepEqual(jodaShape, []);
+
+  const suiteAnnotationShape = notRun({
+    'pom.xml': root(
+      build(plugin('surefire', config('<includes><include>**/*Suite.java</include></includes>'))),
+    ),
+    'src/test/java/org/example/EurekaClientSuite.java':
+      'package org.example; @Suite @SelectClasses({ EurekaClientTests.class }) class EurekaClientSuite {}',
+    'src/test/java/org/example/EurekaClientTests.java':
+      'package org.example; class EurekaClientTests { @Test void ok() {} }',
+  });
+  assert.deepEqual(suiteAnnotationShape, []);
+
+  const nonSuiteInclude = notRun({
+    'pom.xml': root(
+      build(
+        plugin('surefire', config('<includes><include>**/OnlyOneTest.java</include></includes>')),
+      ),
+    ),
+    'src/test/java/org/example/OnlyOneTest.java':
+      'package org.example; class OnlyOneTest { @Test void ok() {} }',
+    'src/test/java/org/example/OtherTest.java':
+      'package org.example; class OtherTest { @Test void ok() {} }',
+  });
+  assert.match(nonSuiteInclude[0]?.[2] ?? '', /OtherTest.*Surefire/u);
+
+  // 3. Negated default property profile activation (!skipDocker, S3Mock shape) vs positive / overridden property twins.
+  const s3Mock = (propOverride = '', activationProp = '!skipDocker') =>
+    answerOf({
+      'pom.xml': root(
+        `${propOverride}<modules><module>server</module><module>integration-tests</module><module>testsupport</module></modules>`,
+      ),
+      'server/pom.xml': child(),
+      'server/src/test/java/ServerTest.java': it,
+      'integration-tests/pom.xml': child(
+        `<profiles><profile><id>run-integration-tests</id><activation><property><name>${activationProp}</name></property></activation>${build(failsafe(verify))}</profile></profiles>`,
+      ),
+      'integration-tests/src/test/java/shop/BucketIT.java': `package shop; class BucketIT { ${it} }`,
+      'testsupport/pom.xml': child(
+        `<profiles><profile><id>build-testcontainers</id><activation><property><name>${activationProp}</name></property></activation><modules><module>testcontainers</module></modules></profile></profiles>`,
+      ),
+      'testsupport/testcontainers/pom.xml': child('', '<relativePath>../pom.xml</relativePath>'),
+      'testsupport/testcontainers/src/test/java/ContainerTest.java': it,
+    });
+  assert.deepEqual(s3Mock().notRun ?? [], []);
+  assert.ok(
+    s3Mock('<properties><skipDocker>true</skipDocker></properties>').notRun?.some((e) =>
+      /BucketIT/u.test(e.reason),
+    ),
+  );
+  assert.ok(s3Mock('', 'runITs').notRun?.some((e) => /BucketIT/u.test(e.reason)));
+});
