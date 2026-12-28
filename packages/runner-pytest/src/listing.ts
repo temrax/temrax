@@ -1,7 +1,7 @@
 // pytest's listing, read exactly: the stdout of `pytest --collect-only --verbosity -1` as pytest 9
 // writes it. One node ID per collected case, an empty line, then the summary `N test(s) collected in
-// <duration>` (pytest's `_printcollecteditems` and `summary_stats`). A deselection, a collection
-// error, no case or any other text is no listing: the start blocks.
+// <duration>` (pytest's `_printcollecteditems` and `summary_stats`). Only the declared marker filter permits a selected/total
+// summary. A collection error, no case or any other text blocks the start.
 
 export type PytestListingRefusal = 'unreadable_listing' | 'foreign_case';
 
@@ -21,6 +21,17 @@ export const maximumListingBytes = 32 * 1024 * 1024;
 /** pytest's session duration: `S.SSs`, from a minute on followed by ` (H:MM:SS)`. */
 const summaryPattern =
   /^([1-9][0-9]{0,15}) (tests?) collected in [0-9]{1,15}\.[0-9]{2}s(?: \([0-9]{1,6}:[0-5][0-9]:[0-5][0-9]\))?$/u;
+const selectedPattern =
+  /^([1-9][0-9]{0,15})\/([1-9][0-9]{0,15}) tests collected \(([1-9][0-9]{0,15}) deselected\) in [0-9]{1,15}\.[0-9]{2}s(?: \([0-9]{1,6}:[0-5][0-9]:[0-5][0-9]\))?$/u;
+
+function countsMatch(line: string, listed: number, marker: boolean): boolean {
+  const plain = summaryPattern.exec(line);
+  if (plain) return Number(plain[1]) === listed && plain[2] === (listed === 1 ? 'test' : 'tests');
+  const selected = marker && selectedPattern.exec(line);
+  if (!selected || Number(selected[1]) !== listed) return false;
+  return BigInt(selected[2]!) - BigInt(selected[1]!) === BigInt(selected[3]!);
+}
+
 // No line may hold a control character; pytest escapes them in parameter IDs.
 const controlCharacter = /[\u0000-\u001f\u007f]/u;
 
@@ -47,7 +58,11 @@ function linesOf(text: string): string[] | null {
  * Reads a saved listing for a step with `members`: every case is a node ID `<member>::<name>`,
  * unique, and the summary counts exactly the listed cases.
  */
-export function readPytestListing(bytes: Uint8Array, members: readonly string[]): PytestListing {
+export function readPytestListing(
+  bytes: Uint8Array,
+  members: readonly string[],
+  marker = false,
+): PytestListing {
   if (bytes.byteLength > maximumListingBytes) return refused('unreadable_listing');
   let text: string;
   try {
@@ -57,10 +72,8 @@ export function readPytestListing(bytes: Uint8Array, members: readonly string[])
   }
   const lines = linesOf(text);
   if (lines === null || lines.length < 3) return refused('unreadable_listing');
-  const summary = summaryPattern.exec(lines.at(-1)!);
   const cases = lines.slice(0, -2);
-  if (lines.at(-2) !== '' || summary === null) return refused('unreadable_listing');
-  if (Number(summary[1]) !== cases.length || summary[2] !== (cases.length === 1 ? 'test' : 'tests'))
+  if (lines.at(-2) !== '' || !countsMatch(lines.at(-1)!, cases.length, marker))
     return refused('unreadable_listing');
   const files = new Map<string, string[]>(members.map((member) => [member, []]));
   const seen = new Set<string>();
