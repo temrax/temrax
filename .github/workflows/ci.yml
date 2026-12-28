@@ -166,7 +166,7 @@ jobs:
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
@@ -218,7 +218,7 @@ jobs:
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
@@ -349,7 +349,7 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
@@ -441,7 +441,7 @@ jobs:
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
