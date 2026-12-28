@@ -18,6 +18,8 @@ type Past = RoundWork & {
   readonly legacy?: boolean;
   /** Such a correction opened this round. */
   readonly reopened?: boolean;
+  /** The last reviewed head landed on this target and is in the reviewed base. */
+  readonly landed?: boolean;
 };
 
 export interface RoundBudget {
@@ -70,9 +72,30 @@ function linked(work: RoundWork, records: readonly Past[]) {
   return { entries: records.filter((item) => included.has(item)), links: [...links].sort() };
 }
 
+// Complete the links before discounting any work. A landed pull still connects
+// replacements and still identifies any permission already spent.
+function chargeable(work: RoundWork, entries: readonly Past[]) {
+  if (!entries.some((entry) => entry.landed)) return entries;
+  const completed = new Set<number>();
+  for (const [number, rounds] of Map.groupBy(entries, (entry) => entry.pullRequest)) {
+    const last = rounds.at(-1)!;
+    if (number === work.pullRequest || !last.landed) continue;
+    const paths = new Set(last.judged.map(({ path }) => path));
+    const covered = rounds.every(
+      (round) =>
+        !round.legacy &&
+        round.order === work.order &&
+        round.judged.every(({ path }) => paths.has(path)),
+    );
+    if (covered) completed.add(number);
+  }
+  return entries.filter((entry) => !completed.has(entry.pullRequest));
+}
+
 /** Records are in append order, including those of replacement pull requests. */
 export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBudget {
-  const { entries, links } = linked(work, records);
+  const { entries: history, links } = linked(work, records);
+  const entries = chargeable(work, history);
   let units = 1;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
@@ -82,5 +105,5 @@ export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBud
       delta = [...new Set([...delta, ...work.corrected.map((unit) => unit.path)])].sort();
     if (delta.length > 0 || next?.reopened) units++;
   }
-  return { units, delta, links, history: entries.map((item) => item.digest) };
+  return { units, delta, links, history: history.map((item) => item.digest) };
 }

@@ -159,6 +159,8 @@ export interface PlatformPull {
   readonly branchTip: string | null;
   /** The original base of a fast-forward, otherwise the first parent of the merge commit. */
   readonly landedOn: string | null;
+  /** The commit that landed, distinct from the base it landed on. */
+  readonly landedCommit?: string;
   /** Whether it has a merge queue entry, which is the entry of its head. */
   readonly queued: boolean;
   /** Whether the default branch has a merge queue. */
@@ -319,6 +321,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
   const base = text(pull, 'baseRefOid', objectId);
   const mergeCommit = optional(pull, 'mergeCommit');
   let landedOn: string | null = null;
+  let landedCommit: string | undefined;
   if (mergeCommit !== null) {
     const parents = member(
       exactly(nested(exactly(mergeCommit, 'oid', 'parents'), 'parents'), 'nodes'),
@@ -331,6 +334,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
     });
     const landed = text(mergeCommit, 'oid', objectId);
     landedOn = queue === null && landed === head ? base : oids[0]!;
+    if (state === 'MERGED' && !draft) landedCommit = landed;
   }
   const entry = optional(pull, 'mergeQueueEntry');
   return {
@@ -345,6 +349,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
         ? null
         : text(exactly(nested(exactly(baseRef, 'target'), 'target'), 'oid'), 'oid', objectId),
     landedOn,
+    ...(landedCommit && entry === null ? { landedCommit } : {}),
     queued: entry !== null && text(exactly(entry, 'id'), 'id', entryId) !== '',
     queue: queue !== null,
   };
