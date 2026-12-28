@@ -28,6 +28,7 @@ const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-f
 const RAW_DIFF_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([ACMRTUX][0-9]{0,3})$/;
 const CAT_FILE_HEADER = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) ([a-z]+) (0|[1-9][0-9]*)$/;
+const COMMIT_IDENT = /^(author|committer) (?:[^\n]* )?<([^<>\n]*)> -?[0-9]+ [+-][0-9]{4}$/;
 export const DIFF_TREE_SENTINEL = '//TEMRAX-DIFF-TREE-END//';
 interface TreeEntry {
   readonly path: string;
@@ -145,43 +146,47 @@ interface CommitMeta {
   readonly emails: readonly [string, string];
 }
 
-/** Reads commit messages and author/committer addresses for all commits in one `git log` call. */
+/** Parses a raw Git commit object fail-closed without NUL-truncating its message. */
+export function parseCommitMeta(raw: Buffer): CommitMeta {
+  const split = raw.indexOf('\n\n');
+  const headerBytes = split === -1 ? raw : raw.subarray(0, split);
+  if (headerBytes.includes(0x00)) throw new HookBlocked('unexpected git commit object');
+  let hasTree = false;
+  let author: string | undefined;
+  let committer: string | undefined;
+  for (const line of headerBytes.toString('utf8').split('\n')) {
+    if (line.startsWith('tree ')) {
+      hasTree = true;
+      continue;
+    }
+    if (!line.startsWith('author ') && !line.startsWith('committer ')) continue;
+    const match = COMMIT_IDENT.exec(line);
+    if (!match) throw new HookBlocked('unexpected git commit object');
+    if (match[1] === 'author') {
+      if (author !== undefined) throw new HookBlocked('unexpected git commit object');
+      author = match[2]!;
+    } else {
+      if (committer !== undefined) throw new HookBlocked('unexpected git commit object');
+      committer = match[2]!;
+    }
+  }
+  if (!hasTree || author === undefined || committer === undefined) {
+    throw new HookBlocked('unexpected git commit object');
+  }
+  const messageBytes = split === -1 ? Buffer.alloc(0) : raw.subarray(split + 2);
+  return {
+    emails: [author, committer],
+    message: messageBytes.toString('utf8'),
+  };
+}
+
+/** Reads complete commit messages and author/committer addresses via `git cat-file --batch`. */
 function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitMeta> {
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const commit of commits) {
-    if (!OBJECT_ID.test(commit)) throw new HookBlocked('commit id not in its form');
-    if (!seen.has(commit)) {
-      seen.add(commit);
-      unique.push(commit);
-    }
-  }
+  const objects = catFileBatch(commits);
   const meta = new Map<string, CommitMeta>();
-  if (unique.length === 0) return meta;
-  const result = runProcess(
-    'git',
-    ['log', '--no-walk=unsorted', '--stdin', '-z', '--format=%H%n%ae%n%ce%n%B'],
-    `${unique.join('\n')}\n`,
-  );
-  if (result.status !== 0) throw new HookBlocked(`git log failed (exit ${result.status})`);
-  const records = result.stdout.toString('utf8').split('\0');
-  if (records.length !== unique.length + 1 || records[unique.length] !== '') {
-    throw new HookBlocked('unexpected git log output');
-  }
-  for (let index = 0; index < unique.length; index += 1) {
-    const record = records[index]!;
-    const nl1 = record.indexOf('\n');
-    const nl2 = nl1 === -1 ? -1 : record.indexOf('\n', nl1 + 1);
-    const nl3 = nl2 === -1 ? -1 : record.indexOf('\n', nl2 + 1);
-    if (nl1 === -1 || nl2 === -1 || nl3 === -1) {
-      throw new HookBlocked('unexpected git log output');
-    }
-    const oid = record.slice(0, nl1);
-    if (oid !== unique[index]) throw new HookBlocked('unexpected git log output');
-    meta.set(oid, {
-      emails: [record.slice(nl1 + 1, nl2), record.slice(nl2 + 1, nl3)],
-      message: `${record.slice(nl3 + 1)}\n`,
-    });
+  for (const [oid, entry] of objects) {
+    if (entry.type !== 'commit') throw new HookBlocked('unexpected git cat-file --batch output');
+    meta.set(oid, parseCommitMeta(entry.body));
   }
   return meta;
 }

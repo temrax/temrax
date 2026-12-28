@@ -14,6 +14,7 @@ import {
   checkStagedChanges,
   parseBatchedDiffEntries,
   parseCatFileBatch,
+  parseCommitMeta,
 } from '../lib/checks.ts';
 import { HookBlocked } from '../lib/process.ts';
 import type { SearchList } from '../lib/search-list.ts';
@@ -425,4 +426,50 @@ test('staged and committed 160000 gitlinks pass without blob reads while blocked
   const withBlockedLink = revParse(sandbox, 'HEAD');
   const historyBlocked = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [withBlockedLink]));
   assert.ok(historyBlocked.some((f) => f.list === 'private list'));
+});
+
+test('commit messages with embedded NUL bytes are scanned past NUL and malformed commit headers block', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const treeResult = sandbox.git(['mktree'], { input: '' });
+  assert.equal(treeResult.status, 0, treeResult.stderr);
+  const tree = treeResult.stdout.trim();
+  const makeRawCommit = (message: string) => {
+    const raw = `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\n${message}`;
+    const written = sandbox.git(['hash-object', '-t', 'commit', '--literally', '-w', '--stdin'], {
+      input: raw,
+    });
+    assert.equal(written.status, 0, written.stderr);
+    return written.stdout.trim();
+  };
+  const cleanCommit = makeRawCommit('clean message\n');
+  const nulBlockedCommit = makeRawCommit(`clean prefix\0${CANARY}\n`);
+  assert.deepEqual(
+    inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [cleanCommit])),
+    [],
+  );
+  const findings = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [nulBlockedCommit]));
+  assert.ok(findings.some((f) => f.list === 'private list' && f.place.startsWith('message of ')));
+
+  // Unit checks for parseCommitMeta: preserves text after NUL, handles gpgsig continuation lines,
+  // and blocks NUL in headers or missing/duplicate/malformed author or committer headers.
+  const withSig = parseCommitMeta(
+    Buffer.from(
+      `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n author fake <x@y> 1 +0000\n -----END PGP SIGNATURE-----\n\nhello\0world\n`,
+      'utf8',
+    ),
+  );
+  assert.equal(withSig.message, 'hello\0world\n');
+  assert.deepEqual(withSig.emails, [
+    '1+temrax-test@users.noreply.github.com',
+    '1+temrax-test@users.noreply.github.com',
+  ]);
+  for (const bad of [
+    `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\0extra\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nok\n`,
+    `tree ${tree}\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nmissing author\n`,
+    `tree ${tree}\nauthor ${TEST_AUTHOR} 1700000100 +0000\nauthor ${TEST_AUTHOR} 1700000100 +0000\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\ndup author\n`,
+    `tree ${tree}\nauthor malformed-line\ncommitter ${TEST_AUTHOR} 1700000100 +0000\n\nbad author\n`,
+  ]) {
+    assert.throws(() => parseCommitMeta(Buffer.from(bad, 'utf8')), HookBlocked);
+  }
 });
