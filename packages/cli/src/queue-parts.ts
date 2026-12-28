@@ -1,5 +1,6 @@
 // The trusted installation supplies both the split and the suite tool policy.
 import { accessSync, constants, statSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { FIXED_PART_MS, nodeRunner, nodePartStep, nodeTestParts } from '@temrax/runner-node';
 import type { CiPartTool, CiVerifyPart, CiVerifyPlan } from '@temrax/schema/ci';
@@ -12,10 +13,12 @@ import {
   partMembers,
   VerifyRefusal,
   type GitRepository,
+  type Obligation,
   type PartRules,
 } from '@temrax/verify';
 import type { PlannedChange } from './verify-plan.ts';
 import { CliRefusal } from './outcome.ts';
+import { reportArguments } from './verify-reports.ts';
 
 const gitleaks: CiPartTool = {
   name: 'gitleaks',
@@ -68,6 +71,23 @@ export const partRules: PartRules = {
     return { tools, host };
   },
 };
+
+// The approved command caps the part. Only the worker knows how many CPUs it can use.
+export function partReportArguments(
+  root: string,
+  obligation: Obligation,
+  cores = availableParallelism(),
+): readonly string[] | null {
+  const { step } = obligation;
+  if (nodeRunner({ root }).qualify(step).outcome !== 'qualified') return null;
+  const args = reportArguments(root, obligation);
+  const flag = '--test-concurrency=';
+  if (!args || !args[1]?.startsWith(flag)) return null;
+  const ceiling = Number(args[1].slice(flag.length));
+  // Keep the existing load of three files per four cores, with one lane on small hosts.
+  const lanes = Number.isSafeInteger(cores) ? Math.max(1, Math.floor((cores * 3) / 4)) : 1;
+  return ['--test', flag + Math.min(ceiling, lanes), ...args.slice(2)];
+}
 
 export async function scheduleParts(
   target: GitRepository,
