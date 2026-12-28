@@ -10,10 +10,91 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
-## Unreleased
+## 1.2.0
 
-Overlapping observations now preserve the cost of a refused change, but the journal alone cannot
-restore a link to a pull request that an earlier observation lost.
+You can now use Temrax on your own Git server. If you work alone on GitLab, Bitbucket,
+Gitea or another supported HTTPS or SSH host, you can set up your project, deliver a
+change and see what it cost without the GitHub CLI.
+
+On GitHub.com, someone may have changed `main` while you were working. In a small npm
+project with a single Vitest suite, `temrax deliver` can now take in an independent
+change, test the combined result and push your branch when the checks pass.
+
+### Packages
+
+All 25 packages move together on 2026-12-28. To update from 1.1.0, install
+`temrax@1.2.0` in the same place. Keep your configuration and delivery history.
+The npm package page now links to the project and its issue tracker.
+
+### Guarantees
+
+**Delivery (mechanics)**
+
+- On other supported Git servers, push your branch first. In a clean checkout,
+  `temrax deliver` verifies that commit. It asks Git to advance the default branch
+  directly to that commit only from the exact base it checked, then checks the result.
+- On GitHub.com, Temrax can take in a newer `main` once. This covers independent edits
+  to existing JavaScript or TypeScript files under `src/` and existing Markdown files
+  under `docs/`. It requires
+  an unprotected default branch in single-user mode without approvers or a merge queue.
+  If tests fail, the merge may remain on your local branch.
+- Without a terminal, `temrax verify run` and `temrax deliver` report progress on
+  standard error at the start and every 55 seconds while you wait. When uncommitted
+  changes block you, the message points to `git status`.
+- In Rust, changes to modules reached through grouped imports or module attributes
+  can require a new review.
+
+**Setup and tests (mechanics)**
+
+- When a JavaScript project runs lint and then calls a separate test script, Temrax
+  can give the report options to the inner script. Setup tells you when it leaves
+  lint out. Run lint separately if you need it.
+- For one recognized negative pytest marker such as `-m "not slow"` in unchanged
+  settings, Temrax checks the selected tests against the list it collected. Selected
+  and deselected cases must add up to the total.
+- Setup avoids counting the same tests in subprojects or the same Bazel targets
+  twice. Setup advice now accounts for accepted Python environments that use a
+  link to the interpreter.
+- When Temrax recognizes a sandbox refusal on macOS or Linux, it names the
+  blocked command. You can keep verification records in place. On macOS, launch
+  advice also covers executables built for a different processor.
+
+**Cost and time (mechanics)**
+
+- When GitHub takes your branch as it stands, Temrax uses the recorded merge time
+  where available. Work up to that point counts once.
+- Concurrent observations preserve the link between a refused change and its pull
+  request. Missing information about who worked on a change stays unknown.
+- Verification starts fewer processes and reports read fewer files. Windows
+  continues to check folder permissions afresh.
+- Temrax now reads Git references together when identifying a GitHub project.
+  In a Windows comparison before and after that change, a repeat `init` went from
+  1.45 to 0.72 seconds, `observe` from 1.91 to 1.19 seconds and `review status` from
+  0.89 to 0.16 seconds. These times describe individual calls on one machine.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+Direct Git delivery requires permission to advance the default branch. It does not open
+or check merge requests, read server CI results or collect approvals. Team mode,
+required review or QA, approvers and merge queues still need GitHub.
+
+Temrax sees only the tests your commands run. Cost estimates use list prices.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery needs Git 2.38 or later, or Git 2.41
+when the checkout and the commit use different line endings. Direct delivery to
+other Git servers uses HTTPS or SSH.
+
+### Gaps
+
+- A link to a pull request lost by an earlier observation cannot be restored from
+  the journal alone. Without a recorded merge time, the time remains an estimate.
+- Unusual project layouts and test wrappers may still need a command of your own.
+  Rust documentation tests need a separate run.
+- The [other limits](docs/delivery/gaps.md) still apply.
 
 ## 1.1.0
 
