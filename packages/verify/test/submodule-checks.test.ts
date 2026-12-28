@@ -47,6 +47,8 @@ function makeSubmoduleFixture(t: TestContext, fileCount: number) {
   gitSync(git, repo, ['config', 'core.autocrlf', 'false']);
   gitSync(git, sub, ['init', '-q', '-b', 'main']);
   gitSync(git, sub, ['config', 'core.autocrlf', 'false']);
+  mkdirSync(join(sub, 'src'), { recursive: true });
+  writeFileSync(join(sub, 'src', 'nested.txt'), 'nested\n');
   for (let i = 0; i < fileCount; i++) {
     writeFileSync(join(sub, `file-${String(i).padStart(3, '0')}.txt`), `body-${i}\n`);
   }
@@ -191,6 +193,15 @@ test('in-between working-tree, index, HEAD, config, copy and object-store change
   gitSync(f.git, f.sub, ['config', 'core.pager', 'cat']);
   assert.equal(await runCheckpoint(target, f.head), 'dirty_tree');
   gitSync(f.git, f.sub, ['config', '--unset', 'core.pager']);
+  assert.equal(await runCheckpoint(target, f.head), null);
+
+  // 5b. Nested .git repo (with non-inert setting) inside a tracked source subfolder must refuse.
+  const nestedSrc = join(f.sub, 'src');
+  gitSync(f.git, nestedSrc, ['init', '-q', '-b', 'main']);
+  gitSync(f.git, nestedSrc, ['config', 'core.pager', 'cat']);
+  assert.equal(await runCheckpoint(target, f.head), 'dirty_tree');
+  assert.deepEqual((await checkSubmodules(target, f.head, f.base)).issue?.submodules, ['library']);
+  rmSync(join(nestedSrc, '.git'), { recursive: true, force: true });
   assert.equal(await runCheckpoint(target, f.head), null);
 
   // 6. Object-store changes between steps: corrupted/deleted loose blob, symlink/junction/non-regular

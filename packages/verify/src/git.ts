@@ -647,11 +647,9 @@ async function checkDirectoryEntries(
         // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
         const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
         if (name !== null && openedName(name) === '.git') {
-          if (forbidGit) {
-            ok = false;
-            return;
-          }
-          if (folder === '') continue;
+          if (!forbidGit && folder === '' && name === '.git') continue;
+          ok = false;
+          return;
         }
         if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
           ok = false;
