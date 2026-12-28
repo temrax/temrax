@@ -2,8 +2,14 @@
 // head is written, and the published stores are checked in the form they may be published in
 // (`docs/design/published-records.md`). It answers each published ref with its tip; it never
 // pushes. The caller (the launcher of the own gate) publishes exactly these tips.
-import { checkPublishedRecords, writeContractChoice, type PublishedRefusal } from '@temrax/gate';
 import {
+  checkPublishedRecords,
+  publishedRefs,
+  writeContractChoice,
+  type PublishedRefusal,
+} from '@temrax/gate';
+import {
+  checkStoreTips,
   recordDigest,
   repositoryHead,
   usesRepositoryHead,
@@ -28,6 +34,7 @@ export const GATE_RECORDS_OPTIONS = {
   '--base': 'value',
   '--head': 'value',
   '--contract': 'value',
+  '--confirmed-tip': 'list',
   '--git': 'value',
 } as const;
 
@@ -87,6 +94,36 @@ export async function gateRecords(argv: readonly string[], host: Host): Promise<
   };
   const refused = (reason: PublishedRefusal) =>
     out(EXIT.domainBlocked, { outcome: 'refused', reason });
+  const confirmedEntries = options.values('--confirmed-tip');
+  const confirmedTips = new Map<string, string>();
+  if (confirmedEntries.length > 0) {
+    let allowed: ReadonlySet<string> | null = null;
+    try {
+      allowed = new Set(publishedRefs(config).map((entry) => entry.ref));
+    } catch {
+      allowed = null;
+    }
+    for (const raw of confirmedEntries) {
+      const sep = raw.indexOf('=');
+      if (sep <= 0)
+        throw new CliRefusal(
+          'invalid_option',
+          'option --confirmed-tip takes <published-ref>=<commit>',
+        );
+      const ref = raw.slice(0, sep);
+      const commit = raw.slice(sep + 1);
+      if (
+        !OBJECT_ID.test(commit) ||
+        confirmedTips.has(ref) ||
+        (allowed !== null && !allowed.has(ref))
+      )
+        throw new CliRefusal(
+          'invalid_option',
+          'option --confirmed-tip takes a unique published ref and full commit ID',
+        );
+      confirmedTips.set(ref, commit);
+    }
+  }
   const single = usesRepositoryHead(config, digest);
   if (!single && path === undefined)
     throw new CliRefusal('missing_option', 'team records require --contract');
@@ -99,8 +136,21 @@ export async function gateRecords(argv: readonly string[], host: Host): Promise<
         contract: digest,
       });
   if (chosen?.status === 'refused') return refused(chosen.reason);
-  const checked = await checkPublishedRecords(git, config, name, { afterChoice: chosen });
+  const checked = await checkPublishedRecords(git, config, name, {
+    afterChoice: chosen,
+    ...(confirmedTips.size === 0 ? {} : { confirmedTips }),
+  });
   if (checked.status === 'refused') return refused(checked.reason);
+  if (confirmedTips.size > 0) {
+    const recorded = [...confirmedTips.entries()].map(([ref, commit]) => ({ ref, commit }));
+    const grown = await checkStoreTips(git, recorded, checked.tips);
+    if (grown.outcome === 'rewritten')
+      return refused({
+        code: 'store_refused',
+        ref: grown.ref,
+        detail: { reason: 'store_broken', growth: grown.reason },
+      });
+  }
   const unauthorized = checked.unauthorizedContracts?.get(digest);
   if (unauthorized) return refused(unauthorized);
   return out(EXIT.passed, {

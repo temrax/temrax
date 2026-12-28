@@ -11,6 +11,7 @@ import {
   commitContents,
   decodeText,
   gitText,
+  isAncestor,
   objectHeaders,
   objectIdPattern,
   runGit,
@@ -329,6 +330,7 @@ async function checkTreesInBatches(
   broken: BrokenStore,
   recordAdded: boolean,
   preloadedTreeSizes?: ReadonlyMap<string, number>,
+  confirmedParent?: { readonly id: string; readonly entries: ReadonlyMap<string, string> },
 ): Promise<Map<string, string>> {
   const hashBytes = oidLength / 2;
   const added = new Map<string, string>();
@@ -338,6 +340,7 @@ async function checkTreesInBatches(
       remainingChildren.set(parent, (remainingChildren.get(parent) ?? 0) + 1);
   // Only trees still needed to verify a descendant commit are retained across chunks (1 for linear history).
   const retainedTrees = new Map<string, ReadonlyMap<string, string>>();
+  if (confirmedParent !== undefined) retainedTrees.set(confirmedParent.id, confirmedParent.entries);
   const allTreeIds = [...new Set(chain.map((c) => c.tree).filter((oid) => oid !== skipTreeOid))];
   if (!allTreeIds.every((oid) => objectIdPattern.test(oid) && oid.length === oidLength))
     throw new VerifyRefusal(broken);
@@ -558,21 +561,70 @@ export async function readStoreSnapshot(
   store: DigestStore,
   message: string,
   broken: BrokenStore,
-  options: { readonly recordAdded?: boolean } = {},
+  options: { readonly recordAdded?: boolean; readonly confirmedTip?: string | null } = {},
 ): Promise<StoreSnapshot> {
   await checkStoreRef(store, broken);
   const tip = await readStoreTip(store, broken);
   if (tip === null) return { tip: null, entries: new Map(), added: new Map() };
-  const listing = await gitText(store, ['rev-list', '--topo-order', tip]);
+  const confirmedTip =
+    options.recordAdded === true ||
+    options.confirmedTip === undefined ||
+    options.confirmedTip === null ||
+    !objectIdPattern.test(options.confirmedTip) ||
+    options.confirmedTip.length !== tip.length
+      ? null
+      : options.confirmedTip;
+  if (confirmedTip === tip) {
+    const tipCommitBytes = (
+      await readBatchObjects(store, [tip], 'commit', 1, broken, tip.length)
+    ).get(tip)!;
+    let tipCommitText: string;
+    try {
+      tipCommitText = decodeText(tipCommitBytes);
+    } catch {
+      throw new VerifyRefusal(broken);
+    }
+    const parsedTip = parseStoreCommit(tipCommitText, message, tip.length);
+    if (parsedTip === null) throw new VerifyRefusal(broken);
+    const hashBytes = tip.length / 2;
+    const tipTreeBytes = (
+      await readBatchObjects(store, [parsedTip.tree], 'tree', 1, broken, tip.length)
+    ).get(parsedTip.tree)!;
+    const entries = parseStoreTree(tipTreeBytes, hashBytes, broken);
+    const headers = await objectHeaders(store, [...new Set(entries.values())]);
+    const sizes = new Map<string, number>();
+    for (const object of entries.values()) {
+      const info = headers.get(object);
+      if (info?.type !== 'blob') throw new VerifyRefusal(broken);
+      sizes.set(object, info.size);
+    }
+    entryBlobSizes.set(entries, sizes);
+    return { tip, entries, added: new Map() };
+  }
+  let confirmedAncestor = false;
+  if (confirmedTip !== null) {
+    try {
+      confirmedAncestor = await isAncestor(store, confirmedTip, tip);
+    } catch {
+      confirmedAncestor = false;
+    }
+  }
+  const listing = await gitText(
+    store,
+    confirmedAncestor
+      ? ['rev-list', '--topo-order', `${confirmedTip!}..${tip}`]
+      : ['rev-list', '--topo-order', tip],
+  );
   const commits = listing.split('\n').filter((line) => line.length > 0);
   if (
     commits[0] !== tip ||
     !commits.every((commit) => objectIdPattern.test(commit) && commit.length === tip.length)
   )
     throw new VerifyRefusal(broken);
+  const commitIdsToRead = confirmedAncestor ? [...commits, confirmedTip!] : commits;
   const commitObjects = await readBatchObjects(
     store,
-    commits,
+    commitIdsToRead,
     'commit',
     commitBatchSize,
     broken,
@@ -592,8 +644,8 @@ export async function readStoreSnapshot(
       throw new VerifyRefusal(broken);
     }
     const parsed = parseStoreCommit(text, message, tip.length);
-    if (parsed === null || parsed.parent !== (commits[index + 1] ?? null))
-      throw new VerifyRefusal(broken);
+    const expectedParent = commits[index + 1] ?? (confirmedAncestor ? confirmedTip : null);
+    if (parsed === null || parsed.parent !== expectedParent) throw new VerifyRefusal(broken);
     chain.push({
       id: commit,
       tree: parsed.tree,
@@ -607,8 +659,8 @@ export async function readStoreSnapshot(
     await readBatchObjects(store, [tipTreeOid], 'tree', 1, broken, tip.length)
   ).get(tipTreeOid)!;
   const entries = parseStoreTree(tipTreeBytes, hashBytes, broken);
-  // The mode says blob; the object itself must be one (a forged tree can name a tag). When the
-  // history exceeds `treeBatchSize`, also query historical tree sizes in the same `batch-check`.
+  // The mode says blob; the object itself must be one (a forged tree can name a tag). Also query
+  // historical tree sizes in the same `batch-check` so `checkTreesInBatches` needs no extra call.
   const tipBlobOids = [...new Set(entries.values())];
   const histTreeOids = [...new Set(chain.map((c) => c.tree).filter((oid) => oid !== tipTreeOid))];
   const queryTreeSizes =
@@ -633,6 +685,29 @@ export async function readStoreSnapshot(
       if (info !== undefined) preloadedTreeSizes.set(oid, info.size);
     }
   }
+  let confirmedParent:
+    { readonly id: string; readonly entries: ReadonlyMap<string, string> } | undefined;
+  if (confirmedAncestor) {
+    let confirmedCommitText: string;
+    try {
+      confirmedCommitText = decodeText(commitObjects.get(confirmedTip!)!);
+    } catch {
+      throw new VerifyRefusal(broken);
+    }
+    const confirmedHeader = parseCommitHeader(confirmedCommitText, tip.length);
+    if (confirmedHeader === null) throw new VerifyRefusal(broken);
+    const confirmedEntries =
+      confirmedHeader.tree === tipTreeOid
+        ? entries
+        : parseStoreTree(
+            (
+              await readBatchObjects(store, [confirmedHeader.tree], 'tree', 1, broken, tip.length)
+            ).get(confirmedHeader.tree)!,
+            hashBytes,
+            broken,
+          );
+    confirmedParent = { id: confirmedTip!, entries: confirmedEntries };
+  }
   const added = await checkTreesInBatches(
     store,
     entries,
@@ -642,6 +717,7 @@ export async function readStoreSnapshot(
     broken,
     options.recordAdded === true,
     preloadedTreeSizes,
+    confirmedParent,
   );
   return { tip, entries, added };
 }

@@ -163,8 +163,15 @@ async function checkGovernanceStore(
   ref: string,
   kind: PublishedKind,
   repository: string,
+  confirmedTip?: string | null,
 ): Promise<CheckedStore> {
-  const store = await reading(ref, () => readPublishedGovernanceStore(git, kind));
+  const store = await reading(ref, () =>
+    readPublishedGovernanceStore(
+      git,
+      kind,
+      confirmedTip === undefined ? undefined : { confirmedTip },
+    ),
+  );
   const choices = new Map<string, string>();
   for (const { digest, record } of store.records) {
     const named = record.kind === 'contract-choice' ? record.repository : record.binding.repository;
@@ -215,11 +222,17 @@ async function checkContractStore(
   ref: string,
   approvers: readonly string[],
   cached?: VerifiedContractSnapshot,
+  confirmedTip?: string | null,
 ): Promise<CheckedStore> {
   const store =
     cached !== undefined
       ? { tip: cached.tip, revisions: cached.revisions }
-      : await reading(ref, () => readPublishedContracts({ ...git, ref }));
+      : await reading(ref, () =>
+          readPublishedContracts(
+            { ...git, ref },
+            confirmedTip === undefined ? undefined : { confirmedTip },
+          ),
+        );
   const unauthorizedContracts = new Map<string, PublishedRefusal>();
   const packages = Map.groupBy(store.revisions, ({ head }) => head.package);
   for (const [name, revisions] of packages) {
@@ -233,8 +246,17 @@ async function checkContractStore(
 }
 
 /** The approval store: whole, in the store form, only grown, every record read exactly. */
-async function checkApprovalStore(git: GitRepository, ref: string): Promise<CheckedStore> {
-  const store = await reading(ref, () => readPublishedApprovals({ ...git, ref }));
+async function checkApprovalStore(
+  git: GitRepository,
+  ref: string,
+  confirmedTip?: string | null,
+): Promise<CheckedStore> {
+  const store = await reading(ref, () =>
+    readPublishedApprovals(
+      { ...git, ref },
+      confirmedTip === undefined ? undefined : { confirmedTip },
+    ),
+  );
   return { tip: store.tip, count: store.records.length };
 }
 
@@ -249,7 +271,10 @@ export async function checkPublishedRecords(
   git: GitRepository,
   config: EffectiveConfig,
   repository: string,
-  options?: { readonly afterChoice?: ChoiceAnswer | null },
+  options?: {
+    readonly afterChoice?: ChoiceAnswer | null;
+    readonly confirmedTips?: ReadonlyMap<string, string | null>;
+  },
 ): Promise<PublishedAnswer> {
   try {
     const refs = publishedRefs(config);
@@ -269,8 +294,10 @@ export async function checkPublishedRecords(
     const counts: Record<string, number> = {};
     let unauthorizedContracts: ReadonlyMap<string, PublishedRefusal> | undefined;
     const { approvers } = mergeGovernanceSettings(config);
+    const confirmedTips = options?.confirmedTips;
     const settled = await Promise.allSettled(
       refs.map(({ ref, holds }) => {
+        const confirmedTip = confirmedTips?.get(ref);
         if (holds === 'contract-head') {
           const reusable =
             cachedContracts !== undefined &&
@@ -280,11 +307,11 @@ export async function checkPublishedRecords(
             beforeDirectTips.get(ref) === cachedContracts.tip
               ? cachedContracts
               : undefined;
-          return checkContractStore(git, ref, approvers, reusable);
+          return checkContractStore(git, ref, approvers, reusable, confirmedTip);
         }
         return holds === 'plan-approval'
-          ? checkApprovalStore(git, ref)
-          : checkGovernanceStore(git, ref, holds, repository);
+          ? checkApprovalStore(git, ref, confirmedTip)
+          : checkGovernanceStore(git, ref, holds, repository, confirmedTip);
       }),
     );
     for (const [index, outcome] of settled.entries()) {
