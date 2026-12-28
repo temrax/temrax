@@ -2,7 +2,8 @@ import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts'
 import type { CommandIO } from '../io.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { generations, startRequest, type StartRequest } from '../generations.ts';
+import { lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -343,10 +344,9 @@ export function members(ticket: Ticket): readonly number[] {
   return status === 0 ? (stdout.match(/[0-9]+/gu) ?? []).map(Number) : [];
 }
 
-function history(slot: string): Ticket[] {
+function history(slot: string, read: 'latest' | 'all'): Ticket[] {
   const tickets: Ticket[] = [];
-  const generations = readdirSync(slot).filter((name) => name.startsWith('generation-'));
-  for (let generation = 1; generation <= generations.length; generation++) {
+  for (const generation of generations(slot, read)) {
     const folder = directory({ slot, generation });
     try {
       if (!lstatSync(folder).isDirectory()) throw new Error('invalid-generation');
@@ -361,7 +361,7 @@ function history(slot: string): Ticket[] {
 }
 export function recover(slot: string): Ticket | undefined {
   checkOwnedFolder(slot);
-  return history(resolve(slot)).at(-1);
+  return history(resolve(slot), 'latest').at(-1);
 }
 export function cancel(ticket: Ticket): State {
   const state = inspect(ticket);
@@ -400,10 +400,11 @@ export function cancel(ticket: Ticket): State {
 export async function start(
   slot: string,
   command: Command,
-  requestId: string = randomUUID(),
+  requestId?: string,
   host: PublishHost = publishHost,
 ): Promise<Ticket> {
-  if (!nonce.test(requestId)) throw new Error('invalid-request-id');
+  const request = startRequest(requestId);
+  if (!nonce.test(request.id)) throw new Error('invalid-request-id');
   validateIO(command);
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
@@ -415,13 +416,13 @@ export async function start(
     command.deadline !== undefined && Number.isFinite(command.deadline)
       ? host.now() + Math.min(timeout, Math.max(0, command.deadline - Date.now()))
       : undefined;
-  return startAttempt(slot, command, requestId, host, timeout, deadlineAt, 0);
+  return startAttempt(slot, command, request, host, timeout, deadlineAt, 0);
 }
 
 async function startAttempt(
   slot: string,
   command: Command,
-  requestId: string,
+  start: StartRequest,
   host: PublishHost,
   timeout: number,
   deadlineAt: number | undefined,
@@ -438,10 +439,10 @@ async function startAttempt(
     command.args,
     timeout,
   ]);
-  const prior = history(slot);
-  for (const ticket of prior) {
+  const prior = history(slot, start.read);
+  for (const ticket of start.read === 'all' ? prior : []) {
     const request = requestAt(directory(ticket));
-    if (request?.id === requestId) {
+    if (request?.id === start.id) {
       if (request.command !== fingerprint) throw new Error('request-conflict');
       return ticket;
     }
@@ -479,7 +480,7 @@ async function startAttempt(
   if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
   writeFileSync(
     join(staged, 'request'),
-    [requestId, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
+    [start.id, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
     { flag: 'wx', flush: true },
   );
   // The generation records the helper version it starts with; every later answer runs that one.
@@ -513,7 +514,7 @@ async function startAttempt(
       );
     // Another start reserved this generation first; the request is judged against it anew.
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-reservation');
-    return startAttempt(slot, command, requestId, host, timeout, deadlineAt, totalWaited);
+    return startAttempt(slot, command, start, host, timeout, deadlineAt, totalWaited);
   }
   const remaining = Math.ceil(
     deadlineAt !== undefined ? deadlineAt - host.now() : timeout - totalWaited,
