@@ -1,0 +1,62 @@
+For maintainers of Temrax. You do not need this page to use it.
+
+# Delivery controller
+
+The controller takes a finished pull request from "handed over" to "audited on main" without a
+running model. This first version decides, records and simulates.
+
+## What it does
+
+- It stores each handoff in a journal and syncs it to the disk before it acknowledges it. The
+  acknowledgement grants no right of admission.
+- It orders the handoffs of a target: authorised priority, satisfied dependencies, order of arrival.
+- It names what is missing for a submission and whose it is: a machine check, a reviewer, the
+  package owner or the repository owner.
+- It waits for the green push audit of exactly the current base commit. A delivery counts only when
+  the audit of its own landed commit is green.
+- After a crash or a lost answer it reads back what happened before it repeats anything.
+- It stops a target at a queue entry or record that its journal does not explain.
+
+## What it never does
+
+It never submits, publishes, merges or authorises a repair. The only writer is a simulated one in
+memory. GitHub is only read. Submissions still go through the
+[pinned launcher](self-hosting.md#one-delivery).
+
+## Run it
+
+The replay needs no network and no state folder. It plays the five queue attempts of a recorded
+pilot and the failure cases, and exits with 1 when an expectation is missed:
+
+```sh
+node scripts/delivery-controller/main.ts replay
+```
+
+The other commands keep a journal in a folder that you name, outside every Git checkout:
+
+```sh
+node scripts/delivery-controller/main.ts handoff --state <dir> --file <handoff.json>
+node scripts/delivery-controller/main.ts status --state <dir>
+node scripts/delivery-controller/main.ts watch-once --state <dir> --repository <owner/name>
+node scripts/delivery-controller/main.ts reconcile --state <dir> --target <id:ref> --by <name> --note <text>
+```
+
+`watch-once` reads GitHub once. `reconcile` records that a person has looked at a stopped target and
+releases the lock of a process that is gone. `handoffOf` in
+[pilot.ts](../../scripts/delivery-controller/pilot.ts) shows the fields of a handoff.
+
+## Switch it off
+
+Delete the state folder. Nothing else depends on it, and the pinned launcher works as before.
+
+## Known limits
+
+- The lock excludes a second writer on this computer only. A writer on another one is noticed by its
+  queue entry, which is why the controller stops at entries it cannot explain. The entries of the
+  pinned launcher are such entries too.
+- `watch-once` cannot see the preliminary decision, the review or published records. It reports the
+  first two as `not_observed`, so it never reaches a submission.
+- GitHub shows a queue entry only once its merge group has a branch. An entry before that is seen
+  only for pull requests that were handed over.
+- A damaged journal is refused, except for a torn last line, which was never acknowledged.
+- The journal is read whole at each start and is never shortened.
