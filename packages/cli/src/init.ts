@@ -897,6 +897,48 @@ const textIn = (root: string) => (path: string) => {
 const isLockNotice = ({ technology, reason }: TestsNotRun) =>
   technology === 'JavaScript' && /^is a competing (?:member )?lockfile\b/u.test(reason);
 
+const SECONDARY_NOT_RUN =
+  /^(?:runs the same tests with other settings|runs interactive or debug mode|runs browser or end-to-end tests|has a separate |defines Python tests outside pytest collection patterns|has its own pytest configuration|shows no execution for )/u;
+
+function notRunTier({ reason }: TestsNotRun): 0 | 1 | 2 {
+  if (reason.startsWith('could not be configured automatically:')) return 0;
+  if (SECONDARY_NOT_RUN.test(reason)) return 2;
+  return 1;
+}
+
+/**
+ * When the default twenty-entry summary will omit entries, put refused suites first and
+ * interleave distinct technologies within each tier so one verbose technology cannot hide
+ * another skipped suite.
+ */
+function prioritizeNotRun(items: readonly TestsNotRun[]): readonly TestsNotRun[] {
+  const locks = items.filter(isLockNotice);
+  const suites = items.filter((item) => !isLockNotice(item));
+  const tiers: [TestsNotRun[], TestsNotRun[], TestsNotRun[]] = [[], [], []];
+  for (const item of suites) tiers[notRunTier(item)].push(item);
+  const ordered: TestsNotRun[] = [...locks];
+  for (const tier of tiers) {
+    const queues = new Map<string, TestsNotRun[]>();
+    for (const item of tier) {
+      const list = queues.get(item.technology) ?? [];
+      list.push(item);
+      queues.set(item.technology, list);
+    }
+    const lists = [...queues.values()];
+    for (let index = 0; ; index += 1) {
+      let pushed = false;
+      for (const list of lists) {
+        const entry = list[index];
+        if (entry === undefined) continue;
+        ordered.push(entry);
+        pushed = true;
+      }
+      if (!pushed) break;
+    }
+  }
+  return ordered;
+}
+
 class SetupRefusal extends CliRefusal {
   readonly notRun: readonly TestsNotRun[];
   constructor(code: string, message: string, notRun: readonly TestsNotRun[]) {
@@ -1541,7 +1583,10 @@ export async function init(
   const rustNote = 'rustNote' in selected ? selected.rustNote : null;
   const upgradeSetupNote = 'upgradeSetupNote' in selected ? selected.upgradeSetupNote : null;
   const full = options.flag('--json');
-  const allNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const rawNotRun: readonly TestsNotRun[] = 'notRun' in selected ? selected.notRun : [];
+  const defaultSuiteSlots = Math.max(0, 20 - Math.min(selected.notCovered.length, 20));
+  const nonLockCount = rawNotRun.filter((item) => !isLockNotice(item)).length;
+  const allNotRun = nonLockCount > defaultSuiteSlots ? prioritizeNotRun(rawNotRun) : rawNotRun;
   const total = selected.notCovered.length + allNotRun.length;
   const limit = full ? total : 20;
   const notCovered = selected.notCovered.slice(0, limit);

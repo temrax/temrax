@@ -91,3 +91,74 @@ test('a required review does not hide the full list for unchanged commands', asy
   assert.equal(full.answer.notCovered?.length, 21);
   assert.equal(readFileSync(path, 'utf8'), text);
 });
+
+test('init keeps refused side suites and distinct skipped technologies inside the twenty notRun slots', async (t) => {
+  // 1. Refused side technology behind >20 JS separate-script notices (Dify / AutoGPT shape):
+  const extraScripts = Object.fromEntries(
+    Array.from({ length: 22 }, (_, i) => [
+      'e2e:case' + String(i).padStart(2, '0'),
+      'node scripts/run-e2e.mjs',
+    ]),
+  );
+  const pRefused = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', ...extraScripts },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    ...Object.fromEntries(
+      Array.from({ length: 5 }, (_, i) => [
+        `src/app${i}.test.ts`,
+        'import { test } from "vitest"; test("ok", () => {});\n',
+      ]),
+    ),
+    'api/pyproject.toml': '[project]\nname = "api"\n[tool.pytest.ini_options]\n',
+    'api/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'api/tests/unit/test_a.py': 'def test_a():\n    assert True\n',
+    'api/tests/integration/test_b.py': 'def test_b():\n    assert True\n',
+  });
+  const firstRefused = await pRefused.init();
+  assert.equal(firstRefused.exit, 0, JSON.stringify(firstRefused.answer));
+  assert.equal(firstRefused.answer.notRun?.length, 20);
+  assert.ok(firstRefused.answer.omitted > 0);
+  assert.ok(
+    firstRefused.answer.notRun.some(
+      (entry: { technology: string; folder: string; reason: string }) =>
+        entry.technology === 'Python' &&
+        entry.folder === 'api' &&
+        /could not be configured automatically/u.test(entry.reason),
+    ),
+    JSON.stringify(firstRefused.answer.notRun),
+  );
+  const fullRefused = await pRefused.init('--json');
+  assert.equal(fullRefused.exit, 0);
+  assert.deepEqual(fullRefused.answer.notRun.slice(0, 20), firstRefused.answer.notRun);
+
+  // 2. One distinct second technology behind >20 entries of the first technology (Ghidra / Deepseek shape):
+  const goTags = Object.fromEntries(
+    Array.from({ length: 22 }, (_, i) => {
+      const tag = 'tag' + String(i).padStart(2, '0');
+      return [
+        `pkg/${tag}/check_test.go`,
+        `//go:build ${tag}\npackage ${tag}\nimport "testing"\nfunc TestTag(t *testing.T) {}\n`,
+      ];
+    }),
+  );
+  const pMultiTech = project(t, {
+    'go.mod': 'module example.com/shop\ngo 1.24\n',
+    'cart_test.go': 'package shop\nimport "testing"\nfunc TestCart(t *testing.T) {}\n',
+    ...goTags,
+    'ops/deploy.tests.ps1': 'Describe "Deploy" {}\n',
+    'policy/auth_test.rego': 'package auth\ntest_allow { true }\n',
+  });
+  const firstMulti = await pMultiTech.init();
+  assert.equal(firstMulti.exit, 0, JSON.stringify(firstMulti.answer));
+  assert.equal(firstMulti.answer.notRun?.length, 20);
+  assert.equal(firstMulti.answer.omitted, 4);
+  const techs = new Set(firstMulti.answer.notRun.map((e: { technology: string }) => e.technology));
+  assert.ok(techs.has('Go'), JSON.stringify([...techs]));
+  assert.ok(techs.has('Pester'), JSON.stringify([...techs]));
+  assert.ok(techs.has('OPA Rego'), JSON.stringify([...techs]));
+  const fullMulti = await pMultiTech.init('--json');
+  assert.equal(fullMulti.exit, 0);
+  assert.deepEqual(fullMulti.answer.notRun.slice(0, 20), firstMulti.answer.notRun);
+});
