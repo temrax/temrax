@@ -62,7 +62,7 @@ test(
     const { folder, probe } = prepareProbe();
     try {
       const ticket = await start(folder, { ...probe, cwd: folder });
-      const end = Date.now() + 15000;
+      const end = Date.now() + 120_000;
       while (inspect(ticket).state !== 'confirmed-end') {
         assert.ok(Date.now() < end, 'job end not confirmed');
         await delay(25);

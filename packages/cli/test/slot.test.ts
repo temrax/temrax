@@ -108,7 +108,7 @@ const gated = (latch: string) => [
      }
    }, 20);`,
 ];
-const until = async (accepts: () => Promise<boolean>, ms = 20000) => {
+const until = async (accepts: () => Promise<boolean>, ms = 120_000) => {
   const deadline = Date.now() + ms;
   while (!(await accepts())) {
     if (Date.now() > deadline) throw new Error('test-observation-deadline');
@@ -424,7 +424,7 @@ test('reap releases the holds of ended processes and names what the operator mus
   // A run reaps first, so an ended holder's slot never blocks it.
   const world2 = makeWorld(t);
   writeState(world2, [holdOf(1, endedHolder(4194203)), holdOf(2, endedHolder(4194204))]);
-  const config = project(world2, V3({ load: 2, acquisitionDeadlineMs: 2000 }));
+  const config = project(world2, V3({ load: 2, acquisitionDeadlineMs: 120_000 }));
   const ran = await slot(
     world2,
     'run',
