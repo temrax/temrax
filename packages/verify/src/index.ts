@@ -128,6 +128,7 @@ export {
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
+export { worktreeCaseCheck } from './worktree-cases.ts';
 export { prefixCovers, scopeCovers } from './scope.ts';
 export {
   mergeTree,

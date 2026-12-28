@@ -1,8 +1,8 @@
 // The runner of one test command: `node <this file> <command as JSON> [<tool file>] --report=<file>`
 // in the checkout, inside the supervisor (`docs/design/test-commands.md`). It removes the reports
 // of earlier runs, starts the command, copies the reports it left to the private folder beside the
-// index, writes the index and ends with the exit code of the command. A command that could not be
-// started leaves an index that says why and exit code 0: the run is blocked, never red or green.
+// index and writes the index. Normally the runner returns the command's exit code. A refusal
+// leaves the reason in the index and exit code 0 so verification blocks without a retry.
 // The tool file among the arguments only binds its content into the environment profile.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -20,7 +20,10 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
-import { containingSubmodule, trackedEntries } from '@temrax/verify';
+import { containingSubmodule, trackedEntries, worktreeCaseCheck } from '@temrax/verify';
+import { cures } from '../cures.ts';
+import { reportReader } from './formats/index.ts';
+import { UnreadableReport } from './formats/types.ts';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
 import { searchFiles, trackedAmong } from './report-files.ts';
@@ -33,17 +36,86 @@ export interface RunnableCommand {
   /** The real file behind `start` when the run was planned; `null` for a wrapper script. */
   readonly file: string | null;
   readonly args: readonly string[];
+  readonly format: string;
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
 }
 
 const REPORT_FLAG = '--report=';
 const MAXIMUM_REPORT = 64 * 1024 * 1024;
+const GRADLE_XML_PLACE = /^((?:.*\/)?)build\/test-results\/.+\.xml$/u;
+const GRADLE_BINARY_FILE = /^(?:(.*)\/)?build\/test-results\/([^/]+)\/binary\/.+$/u;
+const GRADLE_XML_FILE = /^(?:(.*)\/)?build\/test-results\/([^/]+)\/(?!binary\/).+\.xml$/u;
 /**
  * What the Windows command interpreter would change in an argument of a script. A backslash at the
  * end is among it: the script itself and a program it starts read it before a quote in two ways.
  */
 export const UNSAFE_FOR_SCRIPTS = /["%!^&|<>\r\n]|\\$/u;
+
+/** The Gradle `binary/` file patterns matching the configured checkout report places. */
+function gradleBinaryPatterns(places: readonly ReportPlace[]): readonly string[] {
+  const patterns = new Set<string>();
+  for (const { files } of places) {
+    const match = GRADLE_XML_PLACE.exec(files);
+    if (!match) continue;
+    const prefix = match[1]!.replace(/^\{module\}\//u, '**/');
+    patterns.add(`${prefix}build/test-results/*/binary/**/*`);
+  }
+  return [...patterns];
+}
+
+/**
+ * Compares Gradle tasks that wrote binary test results against the XML task folders collected
+ * for the same module. A single redirected task still leaves one XML folder for one binary task;
+ * fewer XML folders than binary tasks means at least one task's XML reports were disabled, moved
+ * outside the configured pattern, or overwritten by another task.
+ */
+function missingGradleXmlProblems(
+  binaryFiles: ReadonlySet<string>,
+  collectedPaths: Iterable<string>,
+): readonly string[] {
+  const binaryByModule = new Map<string, Set<string>>();
+  for (const path of binaryFiles) {
+    const match = GRADLE_BINARY_FILE.exec(path);
+    if (!match) continue;
+    const mod = match[1] ?? '.';
+    const tasks = binaryByModule.get(mod) ?? new Set<string>();
+    tasks.add(match[2]!);
+    binaryByModule.set(mod, tasks);
+  }
+  if (binaryByModule.size === 0) return [];
+  const xmlByModule = new Map<string, Set<string>>();
+  for (const path of collectedPaths) {
+    const match = GRADLE_XML_FILE.exec(path);
+    if (!match) continue;
+    const mod = match[1] ?? '.';
+    const folders = xmlByModule.get(mod) ?? new Set<string>();
+    folders.add(match[2]!);
+    xmlByModule.set(mod, folders);
+  }
+  const problems: string[] = [];
+  for (const [mod, binaryTasks] of [...binaryByModule.entries()].sort(([a], [b]) =>
+    a.localeCompare(b),
+  )) {
+    const xmlTasks = xmlByModule.get(mod) ?? new Set<string>();
+    if (xmlTasks.size >= binaryTasks.size) continue;
+    const place = mod === '.' ? '' : ` in "${mod}"`;
+    const tasks = [...binaryTasks].sort();
+    if (xmlTasks.size === 0) {
+      problems.push(
+        tasks.length === 1
+          ? `Gradle task "${tasks[0]}"${place} wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.`
+          : `Gradle ran ${tasks.length} test tasks (${tasks.join(', ')})${place} with binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.`,
+      );
+    } else {
+      const folders = [...xmlTasks].sort();
+      problems.push(
+        `Gradle ran ${tasks.length} test tasks (${tasks.join(', ')})${place} with binary test results, but XML reports were found in only ${folders.length} ${folders.length === 1 ? 'folder' : 'folders'} (${folders.join(', ')}); XML reports may be disabled, moved, or overwriting another task's folder.`,
+      );
+    }
+  }
+  return problems;
+}
 
 export const isWindowsScript = (file: string) => /\.(?:cmd|bat)$/iu.test(file);
 
@@ -123,7 +195,9 @@ export async function runCommand(
       ...rest,
     };
     writeFileSync(report, JSON.stringify(index), { flag: 'wx' });
-    return ran?.exit ?? 0;
+    // A refused report cannot become a red test that a retry might turn green.
+    // The index still records the command's actual exit for the user.
+    return index.refusal !== null ? 0 : (ran?.exit ?? 0);
   };
   const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
 
@@ -136,6 +210,7 @@ export async function runCommand(
   const places = command.reports === 'stdout' ? [] : command.reports;
   const inCheckout = places.filter((place) => !place.files.startsWith(RUN_FOLDER));
   const entries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
+  const binaryPatterns = gradleBinaryPatterns(inCheckout);
   const tracked = below(
     command.cwd,
     entries
@@ -146,8 +221,9 @@ export async function runCommand(
   const links = entries.filter((e) => e.mode === '160000');
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
   const old = new Set<string>();
-  for (const place of inCheckout) {
-    const { files, unreadable } = await searchFiles(folder, place.files);
+  const cleanupPatterns = [...inCheckout.map((place) => place.files), ...binaryPatterns];
+  for (const pattern of cleanupPatterns) {
+    const { files, unreadable } = await searchFiles(folder, pattern);
     if (unreadable.length > 0)
       return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
     for (const path of files) {
@@ -183,6 +259,13 @@ export async function runCommand(
     if (output !== null) closeSync(output);
   }
 
+  const check =
+    command.format === 'junit-xml' || command.format === 'jest-json'
+      ? worktreeCaseCheck({ repository: root, git: command.git })
+      : null;
+  if (check === 'unreadable') return finish({ refusal: cures.unknownWorktrees }, ran);
+  // Only a nested checkout needs the extra reading. Keep source paths out of the stored index.
+  const reader = check ? reportReader(command.format) : null;
   const reports: CopiedReport[] = [];
   const problems: string[] = [];
   const add = (path: string, bytes: Uint8Array) =>
@@ -209,10 +292,36 @@ export async function runCommand(
       const bytes = readFileSync(file);
       if (path !== STDOUT_REPORT)
         writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
+      if (reader) {
+        const sources = new Set<string>();
+        try {
+          reader(bytes, undefined, sources);
+        } catch (error) {
+          // The judge diagnoses unreadable copies. Their partial results never count.
+          if (!(error instanceof UnreadableReport)) throw error;
+          sources.clear();
+        }
+        const match = check?.(folder, sources);
+        if (match === 'unreadable') return finish({ refusal: cures.unknownWorktrees }, ran);
+        if (match) return finish({ refusal: cures.otherWorktree }, ran);
+      }
       add(path, bytes);
     } catch (error) {
       problems.push(`The report "${path}" cannot be read: ${(error as Error).message}.`);
     }
+  if (binaryPatterns.length > 0) {
+    const binaryFiles = new Set<string>();
+    const binaryUnread = new Set<string>();
+    for (const pattern of binaryPatterns) {
+      const search = await searchFiles(folder, pattern);
+      for (const path of search.files) binaryFiles.add(path);
+      for (const path of search.unreadable) binaryUnread.add(path);
+    }
+    for (const path of binaryUnread)
+      if (!unread.has(path))
+        problems.push(`"${path}" cannot be read, so a report that lies there is missing.`);
+    problems.push(...missingGradleXmlProblems(binaryFiles, found.keys()));
+  }
   return finish(
     { expected: command.reports === 'stdout' ? 'stdout' : expected, reports, problems },
     ran,

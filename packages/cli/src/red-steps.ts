@@ -10,7 +10,7 @@ import {
   readPytestEvidence,
   stripMemoryAddress,
 } from '@temrax/runner-pytest';
-import { readJUnit, type JUnitCase } from '@temrax/schema/junit';
+import { nativeOutcome, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import { parseVerifyRecord, type StepBody } from '@temrax/schema/verify';
 import {
   type Attempt,
@@ -19,6 +19,7 @@ import {
   type Verification,
 } from '@temrax/verify';
 import { shown } from './commands/answer.ts';
+import { readReport, reportReader } from './commands/formats/index.ts';
 
 export interface VerifiedCases {
   readonly passed: number;
@@ -144,11 +145,20 @@ export function reportedFailures(
 ): Pick<RedStep, 'failed' | 'globalSetup'> {
   try {
     if (runner === 'playwright') return playwrightFailures(report);
+    if (runner === 'jest') {
+      const result = readReport(reportReader('jest-json')!, report, false);
+      return {
+        failed:
+          result.outcome === 'read'
+            ? result.cases.filter((entry) => entry.outcome === 'failed').map((entry) => entry.id)
+            : [],
+      };
+    }
     const failed = readJUnit(
       report,
       runner === 'pytest' ? { allowExtraSuiteTests: true } : undefined,
     )
-      .cases.filter(({ outcome }) => outcome === 'failed' || outcome === 'errored')
+      .cases.filter((entry) => nativeOutcome(runner, entry) === 'failed')
       .map((entry) => nameOf(runner, entry));
     return { failed };
   } catch {
