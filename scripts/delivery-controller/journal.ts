@@ -16,8 +16,14 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { ControllerRefusal, targetKey, type ControllerEvent, type Target } from './model.ts';
-import { contentOf, reduce, type State } from './state.ts';
+import {
+  ControllerRefusal,
+  targetKey,
+  type ControllerEvent,
+  type OwnBody,
+  type Target,
+} from './model.ts';
+import { reduce, type State } from './state.ts';
 
 /** Where the lines are kept. What `read` or `append` has returned from survives a power failure. */
 export interface Storage {
@@ -38,11 +44,14 @@ export interface Journal {
 
 interface ReadLines {
   readonly events: readonly ControllerEvent[];
-  /** The text up to the last newline: everything that was ever acknowledged. */
+  /** Every whole line; what was torn off is not part of it, a missing last newline is. */
   readonly whole: string;
   /** The checksum of the last line. */
   readonly checksum: string;
 }
+
+/** The end of a whole line. An append that was torn before it was never acknowledged. */
+const LINE_END = /,"checksum":"([0-9a-f]{64})"\}/u;
 
 /** Over the content of a line and the checksum before it, so that every line vouches for all. */
 function checksumOf(content: string, before: string): string {
@@ -50,35 +59,26 @@ function checksumOf(content: string, before: string): string {
 }
 
 export function readLines(text: string): ReadLines {
-  const whole = text.slice(0, text.lastIndexOf('\n') + 1);
+  const torn = text.slice(text.lastIndexOf('\n') + 1);
+  // Only the newline may be lost there, so such a line is verified like any other.
+  const whole = LINE_END.test(torn) ? `${text}\n` : text.slice(0, text.length - torn.length);
   let checksum = '';
   const events = whole
     .split('\n')
     .slice(0, -1)
     .map((line, index) => {
-      const { sequence, event } = parsedLine(line, index + 1);
-      if (sequence !== index + 1)
-        throw new ControllerRefusal(
-          Number(sequence) <= index ? 'journal_duplicate' : 'journal_gap',
-          `line ${index + 1} of the journal carries another sequence number`,
-        );
-      const [, content, stated] = /^(.*),"checksum":"([0-9a-f]{64})"\}$/su.exec(line) ?? [];
+      const [content, stated, rest] = line.split(LINE_END);
       checksum = checksumOf(`${content}}`, checksum);
-      if (stated !== checksum)
-        throw new ControllerRefusal('journal_damaged', `line ${index + 1} of the journal changed`);
-      return event;
+      // A line that changed, is missing, comes twice or is none at all breaks the chain here.
+      if (stated !== checksum || rest !== '')
+        throw new ControllerRefusal('journal_damaged', `line ${index + 1} is not what was stored`);
+      return eventIn(line);
     });
   return { events, whole, checksum };
 }
 
-function parsedLine(line: string, number: number): { sequence: unknown; event: ControllerEvent } {
-  try {
-    const value = JSON.parse(line) as { sequence: unknown; event: ControllerEvent };
-    if (Number.isSafeInteger(value.sequence) && typeof value.event.id === 'string') return value;
-  } catch {
-    // Reported below: a line that is no JSON and one that is no journal line are the same damage.
-  }
-  throw new ControllerRefusal('journal_unreadable', `line ${number} of the journal is unreadable`);
+function eventIn(line: string): ControllerEvent {
+  return (JSON.parse(line) as { readonly event: ControllerEvent }).event;
 }
 
 export function openJournal(storage: Storage): Journal {
@@ -86,11 +86,10 @@ export function openJournal(storage: Storage): Journal {
   const { events, whole, checksum: last } = readLines(text);
   let checksum = last;
   let state = reduce(events);
-  let content = contentOf(state);
   let length = events.length;
-  // A torn last line was never acknowledged, so nothing that anybody relies on is lost.
-  const cutOff = Buffer.byteLength(text) - Buffer.byteLength(whole);
+  const cutOff = Math.max(0, Buffer.byteLength(text) - Buffer.byteLength(whole));
   if (cutOff) storage.cutTo(whole);
+  else if (whole !== text) storage.append('\n');
   let broken = false;
   return {
     get state() {
@@ -103,20 +102,28 @@ export function openJournal(storage: Storage): Journal {
     record(event) {
       // After a failed write the end of the file is unknown; only opening it again can tell.
       if (broken) throw new ControllerRefusal('journal_broken', 'an earlier write failed');
-      const next = reduce([event], state);
-      const nextContent = contentOf(next);
-      if (nextContent === content) return null;
       const line = JSON.stringify({ sequence: length + 1, event });
+      // Applied is what is written, so nobody can change it later and a replay gives the same.
+      const next = reduce([eventIn(line)], state);
+      if (countedIn(next) === countedIn(state)) return null;
       checksum = checksumOf(line, checksum);
       broken = true;
       storage.append(`${line.slice(0, -1)},"checksum":"${checksum}"}\n`);
       broken = false;
       state = next;
-      content = nextContent;
       length += 1;
       return length;
     },
   };
+}
+
+/** Records something that was said to the controller or done by it, under the next free ID. */
+export function recordNext(journal: Journal, target: Target, body: OwnBody): number | null {
+  return journal.record({ ...body, id: `event-${journal.length + 1}`, target });
+}
+
+function countedIn({ targets }: State): number {
+  return targets.reduce((sum, { seen }) => sum + seen.length, 0);
 }
 
 /** The folder of one target. The key is hashed because a ref may hold characters a path must not. */
@@ -173,9 +180,15 @@ function syncFolders(folder: string): void {
   }
 }
 
-/** Runs the action as the only writer of this target on this computer. */
+/**
+ * Runs the action as the only writer of this target on this computer. It makes the folder of the
+ * target, never the state folder around it: nobody would sync the name of that one.
+ */
 export function withWriterLock<T>(folder: string, action: () => T): T {
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (!existsSync(folder)) {
+    mkdirSync(folder, { mode: 0o700 });
+    syncFolders(folder);
+  }
   const file = join(folder, LOCK_FILE);
   const token = randomUUID();
   // The lock appears with its content in one step, so nobody ever meets one that is half written.

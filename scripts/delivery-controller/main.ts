@@ -19,7 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { HookBlocked } from '../../.githooks/lib/process.ts';
-import { commandEvent, dueEnds, endDueCommands, giveCommand, readCommand } from './commands.ts';
+import { endDueCommands, giveCommand, readCommand } from './commands.ts';
 import { describe, observe } from './controller.ts';
 import { ghReader, observeGitHub, readTarget, type Reader } from './github.ts';
 import { handOver, readHandoff } from './handoff.ts';
@@ -27,16 +27,16 @@ import {
   fileStorage,
   JOURNAL_FILE,
   openJournal,
-  readLines,
+  recordNext,
   targetFolder,
   withWriterLock,
   type Journal,
 } from './journal.ts';
 import { ControllerRefusal, targetKey, type OwnBody, type Target } from './model.ts';
 import { NIGHT } from './night.ts';
-import { decide, reduce } from './policy.ts';
+import { decide } from './policy.ts';
 import { SCENARIOS } from './scenarios.ts';
-import type { State } from './state.ts';
+import { memoryStorage } from './simulated.ts';
 import { describeSteering } from './steering.ts';
 
 const REPOSITORY = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
@@ -63,12 +63,13 @@ function optionsOf<Name extends string>(
 
 /** The state folder outlives every checkout and must never be committed, so it lies in none. */
 function stateFolder(given: string): string {
-  let existing = resolve(given);
-  while (!existsSync(existing)) existing = dirname(existing);
-  for (let folder = realpathSync(existing); ; folder = dirname(folder)) {
+  const state = resolve(given);
+  if (!existsSync(state))
+    throw new ControllerRefusal('state_missing', 'make the state folder first; it is not there');
+  for (let folder = realpathSync(state); ; folder = dirname(folder)) {
     if (existsSync(join(folder, '.git')))
       throw new ControllerRefusal('state_in_checkout', 'the state folder lies in a Git checkout');
-    if (folder === dirname(folder)) return resolve(given);
+    if (folder === dirname(folder)) return state;
   }
 }
 
@@ -111,21 +112,25 @@ function handoff(args: readonly string[], say: Say): number {
   return 0;
 }
 
-/** Reads without a lock and changes nothing, so it also works beside a running writer. */
-function storedState(file: string, now: string): State {
-  const state = reduce(readLines(readFileSync(file, 'utf8')).events);
+/** The journal on a copy in memory: takes no lock, so it also works beside a running writer. */
+function copyOf(file: string, now: string): Journal {
+  const storage = memoryStorage();
+  storage.append(readFileSync(file, 'utf8'));
+  const journal = openJournal(storage);
   // A command that is over must not show as running only because nobody has written since.
-  return reduce(dueEnds({ state }, now), state);
+  endDueCommands(journal, now);
+  return journal;
 }
 
 function status(args: readonly string[], say: Say, now: string): number {
   const root = stateFolder(optionsOf(args, ['state']).state);
-  const journals = (existsSync(root) ? readdirSync(root).sort() : [])
+  const journals = readdirSync(root)
+    .sort()
     .map((name) => join(root, name, JOURNAL_FILE))
     .filter((file) => existsSync(file));
   if (!journals.length) say('nothing was handed over');
   for (const file of journals) {
-    const state = storedState(file, now);
+    const { state } = copyOf(file, now);
     for (const target of state.targets)
       for (const line of [`target ${targetKey(target.target)}`, ...describeSteering(target)])
         say(line);
@@ -149,7 +154,7 @@ function watchOnce(
   const decisions = withJournal(folder, target, say, (journal) =>
     observe(
       journal,
-      (_, reading) => observeGitHub(reader, target, journal.state.targets[0], reading),
+      (_, basedOn) => observeGitHub(reader, target, journal.state.targets[0], basedOn),
       now,
     ),
   );
@@ -178,7 +183,7 @@ function recordWord(
   knownFolder(state, target);
   withJournal(state, target, say, (journal) => {
     endDueCommands(journal, now);
-    const sequence = journal.record({ ...word, id: `event-${journal.length + 1}`, target });
+    const sequence = recordNext(journal, target, word);
     say(sequence === null ? 'nothing changed' : `${word.type} as line ${sequence}`);
   });
   return 0;
@@ -216,13 +221,14 @@ function command(args: readonly string[], say: Say, now: string): number {
   return refused ? 2 : 0;
 }
 
-/** What a command would change. Reads without a lock and stores nothing. */
+/** What a command would change once the world is read again. Gives it to a copy, stores nothing. */
 function whatIf(args: readonly string[], say: Say, now: string): number {
   const { asked, file } = commandForm(args);
-  const before = storedState(file, now);
-  // The same question under an ID of its own, so that a stored command can be asked about again.
-  const after = reduce([{ ...commandEvent(asked, now), id: 'what-if' }], before);
-  const refused = after.targets[0]!.steering.judged.at(-1)!.refused;
+  const journal = copyOf(file, now);
+  const before = journal.state;
+  const { refused } = giveCommand(journal, asked, now);
+  const after = structuredClone(journal.state);
+  after.targets[0]!.fresh = before.targets[0]!.fresh;
   const answer = refused ? `refused (${refused})` : 'accepted';
   say(`command ${asked.id} would be ${answer}; nothing was stored`);
   const [present, then] = [before, after].map((state) => decide(state).map(describe));

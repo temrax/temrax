@@ -5,15 +5,16 @@ import type { Storage } from './journal.ts';
 import { AnswerLost, type EffectIntent, type Effects } from './effects.ts';
 import {
   preliminarySubject,
-  type ControllerEvent,
   type EffectName,
   type Evidence,
   type Limits,
-  type Observation,
   type Pull,
   type Result,
   type Target,
 } from './model.ts';
+
+/** The version of the pin that really judges here, whatever a handoff names. */
+export const PILOT_PIN = 'pin-of-the-pilot';
 
 /** What the world knows about one pull request; every check is green unless said otherwise. */
 export interface SimulatedPull {
@@ -78,8 +79,8 @@ export interface World {
 export function simulate(target: Target, base: string, pulls: readonly SimulatedPull[]): World {
   const states = new Map<number, Omit<Pull, 'pullRequest' | 'draft' | 'head' | 'queued'>>();
   const audits = new Map<string, { readonly attempt: number; readonly result: Result }>();
-  /** The preliminary decisions of each pull request, by what they are about. */
-  const answered = new Map<number, Map<string, Result>>();
+  /** Every preliminary decision that was given. */
+  const answers: Evidence[] = [];
   const records = new Map<string, string>();
   const entered = new Set<string>();
   const log: string[] = [];
@@ -115,11 +116,9 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
     unreadable: false,
     setAudit,
     effects: {
-      publishRecords(intent) {
-        const tip = `record-of-${intent.attempt}`;
-        carryOut('publish_records', intent, () => records.set(intent.attempt, tip));
-        return tip;
-      },
+      tipFor: ({ attempt, base }) => `record of ${attempt} on ${base}`,
+      publishRecords: (intent, tip) =>
+        carryOut('publish_records', intent, () => records.set(intent.attempt, tip)),
       enqueue: (intent) =>
         carryOut('enqueue', intent, () => {
           entered.add(intent.attempt);
@@ -154,44 +153,46 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
       setAudit(tip, 'pending');
       return true;
     },
-    observer(asks, reading) {
-      for (const { pullRequest, head, base, pin } of asks) {
+    observer(asks, basedOn) {
+      for (const { pullRequest, ...asked } of asks) {
         const pull = pulls.find((other) => other.pullRequest === pullRequest);
-        const own = answered.get(pullRequest) ?? new Map<string, Result>();
-        own.set(preliminarySubject(head, base, pin), pull?.preliminary ?? 'green');
-        answered.set(pullRequest, own);
+        if (!pull) continue;
+        // The answer is about the pull request as it is now, whatever was asked.
+        const subject = preliminarySubject(pull.head, tip, PILOT_PIN);
+        if (subject !== preliminarySubject(asked.head, asked.base, asked.pin)) continue;
+        const about = { pullRequest, subject, run: null, attempt: 1 };
+        answers.push({ ...about, fact: 'preliminary', result: pull.preliminary ?? 'green' });
       }
-      const events: ControllerEvent[] = [];
-      const see = (body: Observation): void => {
-        reads += 1;
-        events.push({ ...body, id: `seen-${reads}`, target, reading });
-      };
-      const check = (evidence: Evidence): void => see({ type: 'evidence', evidence });
+      reads += 1;
       const groupOf = (n: number) =>
         pulls.find(({ pullRequest }) => pullRequest === n)?.group ?? `entry-${n}`;
-
-      see({ type: 'queue', entries: queue.map((n) => ({ pullRequest: n, entry: groupOf(n) })) });
-      see({ type: 'records', records: [...records].map(([attempt, tip]) => ({ attempt, tip })) });
-      for (const pull of pulls) {
-        const { pullRequest, head } = pull;
-        const state = states.get(pullRequest) ?? { state: 'open', landed: null };
-        const queued = queue.includes(pullRequest);
-        see({
-          type: 'pull',
-          pull: { pullRequest, head, draft: pull.draft ?? false, queued, ...state },
-        });
+      const evidence = [...answers];
+      for (const { pullRequest, head, ci, queueGate, review } of pulls) {
         const about = { pullRequest, subject: head, run: null, attempt: 1 };
-        check({ ...about, fact: 'ci', result: pull.ci ?? 'green' });
-        check({ ...about, fact: 'queue_gate', result: pull.queueGate ?? 'green' });
-        check({ ...about, fact: 'review', result: pull.review ?? 'green' });
-        for (const [subject, result] of answered.get(pullRequest) ?? [])
-          check({ ...about, fact: 'preliminary', subject, result });
+        evidence.push({ ...about, fact: 'ci', result: ci ?? 'green' });
+        evidence.push({ ...about, fact: 'queue_gate', result: queueGate ?? 'green' });
+        evidence.push({ ...about, fact: 'review', result: review ?? 'green' });
       }
-      see({ type: 'tip', commit: tip });
-      see({ type: 'limits', commit: tip, limits: world.limits });
-      for (const [subject, { attempt, result }] of audits)
-        check({ fact: 'audit', pullRequest: null, subject, run: 1, attempt, result });
-      return events;
+      for (const [subject, audit] of audits)
+        evidence.push({ fact: 'audit', pullRequest: null, subject, run: 1, ...audit });
+      return {
+        type: 'reading',
+        id: `reading-${reads}`,
+        target,
+        basedOn,
+        tip,
+        limits: world.limits,
+        queue: queue.map((n) => ({ pullRequest: n, entry: groupOf(n) })),
+        records: [...records].map(([attempt, tip]) => ({ attempt, tip })),
+        pulls: pulls.map(({ pullRequest, head, draft = false }) => ({
+          pullRequest,
+          head,
+          draft,
+          queued: queue.includes(pullRequest),
+          ...(states.get(pullRequest) ?? { state: 'open', landed: null }),
+        })),
+        evidence,
+      };
     },
   };
   setAudit(base, 'green');

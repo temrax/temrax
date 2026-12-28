@@ -1,7 +1,7 @@
 // The only two things a delivery changes outside, kept apart as the real launcher does them, and the
 // question that belongs to each. This folder holds one implementation: the simulated one.
-import type { EffectName, ReadBack, ReadBackDecision, SubmitDecision, Target } from './model.ts';
-import type { Journal } from './journal.ts';
+import type { ReadBack, ReadBackDecision, SubmitDecision, Target } from './model.ts';
+import { recordNext, type Journal } from './journal.ts';
 
 export interface EffectIntent {
   readonly attempt: string;
@@ -16,16 +16,12 @@ export interface EffectIntent {
  * that has merged or was dropped meanwhile is `present`. `recordsOf` answers what is there now.
  */
 export interface Effects {
-  /** Answers with the tip of the record it wrote. */
-  publishRecords(intent: EffectIntent): string;
+  /** The tip that the record of this intent will have. Known before it is written, always the same. */
+  tipFor(intent: EffectIntent): string;
+  publishRecords(intent: EffectIntent, tip: string): void;
   enqueue(intent: EffectIntent): void;
-  recordsOf(intent: EffectIntent): Answer;
+  recordsOf(intent: EffectIntent): { readonly outcome: ReadBack; readonly tip: string | null };
   queueOf(intent: EffectIntent): ReadBack;
-}
-
-interface Answer {
-  readonly outcome: ReadBack;
-  readonly tip: string | null;
 }
 
 export class AnswerLost extends Error {
@@ -42,19 +38,19 @@ export function perform(
   target: Target,
   effects: Effects,
   decision: SubmitDecision,
-): string {
-  const { effect, attempt, base, pullRequest } = decision;
-  const id = `event-${journal.length + 1}`;
-  journal.record({ id, target, type: 'intent', effect, attempt, base });
-  let tip: string | null = null;
+): void {
+  const { effect, attempt, base } = decision;
+  const intent = intentOf(decision);
+  const tip = effect === 'publish_records' ? effects.tipFor(intent) : null;
+  recordNext(journal, target, { type: 'intent', effect, attempt, base, tip });
   try {
-    if (effect === 'publish_records') tip = effects.publishRecords(intentOf(decision));
-    else effects.enqueue(intentOf(decision));
+    if (tip === null) effects.enqueue(intent);
+    else effects.publishRecords(intent, tip);
   } catch (error) {
-    if (error instanceof AnswerLost) return `${effect} #${pullRequest}: no answer`;
+    if (error instanceof AnswerLost) return;
     throw error;
   }
-  return recordResult(journal, target, effect, decision, { outcome: 'present', tip });
+  recordNext(journal, target, { type: 'result', effect, attempt, outcome: 'present', tip });
 }
 
 export function readBack(
@@ -62,23 +58,12 @@ export function readBack(
   target: Target,
   effects: Effects,
   decision: ReadBackDecision,
-): string {
+): void {
+  const { effect, attempt } = decision;
   const intent = intentOf(decision);
   const answer =
-    decision.effect === 'publish_records'
+    effect === 'publish_records'
       ? effects.recordsOf(intent)
       : { outcome: effects.queueOf(intent), tip: null };
-  return `read back ${recordResult(journal, target, decision.effect, decision, answer)}`;
-}
-
-function recordResult(
-  journal: Journal,
-  target: Target,
-  effect: EffectName,
-  { attempt, pullRequest }: EffectIntent,
-  { outcome, tip }: Answer,
-): string {
-  const id = `event-${journal.length + 1}`;
-  journal.record({ id, target, type: 'result', effect, attempt, outcome, tip });
-  return `${effect} #${pullRequest}: ${outcome}`;
+  recordNext(journal, target, { type: 'result', effect, attempt, ...answer });
 }

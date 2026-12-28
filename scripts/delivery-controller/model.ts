@@ -38,7 +38,7 @@ export interface Handoff {
   readonly evidence: readonly string[];
   /** Pull requests of the same target whose landed commit must be audited first. */
   readonly dependencies: readonly number[];
-  /** A higher value goes first; it counts only if that session's role may put work first. */
+  /** A wish that `status` shows. It has no effect: only the command `put_first` changes the order. */
   readonly priority: { readonly value: number; readonly authorisedBy: string } | null;
   readonly owner: string;
   readonly attempt: string;
@@ -47,11 +47,20 @@ export interface Handoff {
 }
 
 /**
- * Only `green` authorises anything. `ambiguous`: one attempt gave two different ends. `unreadable`:
- * this one answer could not be read, the next may be. `not_observed`: this reader cannot see it.
+ * Only `green` authorises anything. `ambiguous`: one attempt gave two different ends. `superseded`: a
+ * newer attempt, or evidence about something newer, is known. `unreadable`: this one answer could not
+ * be read, the next may be. `not_observed`: this reader cannot see it.
  */
 export type Result =
-  'green' | 'red' | 'pending' | 'skipped' | 'missing' | 'ambiguous' | 'unreadable' | 'not_observed';
+  | 'green'
+  | 'red'
+  | 'pending'
+  | 'skipped'
+  | 'missing'
+  | 'superseded'
+  | 'ambiguous'
+  | 'unreadable'
+  | 'not_observed';
 
 export type Fact = 'ci' | 'queue_gate' | 'review' | 'preliminary' | 'audit';
 
@@ -64,6 +73,8 @@ export interface Evidence {
   /** Null when no run stands behind it; otherwise a later run and attempt win over earlier ones. */
   readonly run: number | null;
   readonly attempt: number;
+  /** What the list of runs said about that run when its job gave this end; only audits carry it. */
+  readonly listed?: string;
   readonly result: Result;
 }
 
@@ -114,37 +125,40 @@ export type LastingCommand = CommandHead & { readonly expiresAt: string } & (
     | { readonly kind: 'gate'; readonly through: readonly number[] }
     | { readonly kind: 'hold'; readonly pullRequest: number }
     | { readonly kind: 'set_preparation_limit'; readonly value: number }
+    | {
+        readonly kind: 'reassign';
+        readonly pullRequest: number;
+        readonly from: string;
+        readonly to: string;
+      }
   );
 
 export type Command =
-  | LastingCommand
-  | (CommandHead & {
-      readonly kind: 'reassign';
-      readonly pullRequest: number;
-      readonly from: string;
-      readonly to: string;
-    })
-  | (CommandHead & { readonly kind: 'withdraw'; readonly command: string });
+  LastingCommand | (CommandHead & { readonly kind: 'withdraw'; readonly command: string });
 
 export type EffectName = 'publish_records' | 'enqueue';
 export type ReadBack = 'present' | 'absent' | 'unknown';
 
-/** What an adapter saw outside. */
-export type Observation =
-  | { readonly type: 'pull'; readonly pull: Pull }
-  | { readonly type: 'evidence'; readonly evidence: Evidence }
-  | { readonly type: 'tip'; readonly commit: string }
-  | {
-      readonly type: 'queue';
-      readonly entries: readonly { readonly pullRequest: number; readonly entry: string }[];
-    }
+interface EventHead {
+  readonly id: string;
+  readonly target: Target;
+}
+
+/** One complete look at the outside. What it does not name is not there. */
+export interface Reading extends EventHead {
+  readonly type: 'reading';
+  /** How many events the target had when the reading began. */
+  readonly basedOn: number;
+  readonly tip: string;
+  /** From the limits file at the tip; null when there is none that can be read. */
+  readonly limits: Limits | null;
+  /** The merge groups in the queue. */
+  readonly queue: readonly { readonly pullRequest: number; readonly entry: string }[];
   /** Every published record: its attempt and the tip it has now. */
-  | {
-      readonly type: 'records';
-      readonly records: readonly { readonly attempt: string; readonly tip: string }[];
-    }
-  /** The limits file at this commit of the target; null when there is none that can be read. */
-  | { readonly type: 'limits'; readonly commit: string; readonly limits: Limits | null };
+  readonly records: readonly { readonly attempt: string; readonly tip: string }[];
+  readonly pulls: readonly Pull[];
+  readonly evidence: readonly Evidence[];
+}
 
 /** What was said to the controller or done by it. */
 export type OwnBody =
@@ -154,6 +168,8 @@ export type OwnBody =
       readonly effect: EffectName;
       readonly attempt: string;
       readonly base: string;
+      /** The tip that the record will have; null for the queue entry. */
+      readonly tip: string | null;
     }
   | {
       readonly type: 'result';
@@ -174,12 +190,7 @@ export type OwnBody =
   | { readonly type: 'command'; readonly command: Command; readonly receivedAt: string }
   | { readonly type: 'command_ended'; readonly command: string };
 
-export type EventBody = Observation | OwnBody;
-
-/** `reading`: the length of the journal when the reading began that brought the observation. */
-export type ControllerEvent = { readonly id: string; readonly target: Target } & (
-  (Observation & { readonly reading: number }) | OwnBody
-);
+export type ControllerEvent = Reading | (EventHead & OwnBody);
 
 /** Who can supply what is missing. */
 export type Responsible =

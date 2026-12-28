@@ -45,7 +45,7 @@ function decideTarget(target: TargetState): Decision[] {
   for (const candidate of candidates) {
     const { attempt, missing } = candidate;
     const { head, pinVersion: pin } = attempt.handoff;
-    const packageOwner = ownerOf(target, attempt.handoff);
+    const packageOwner = ownerOf(target, attempt.handoff.pullRequest);
     const work = missing.filter(isWork);
     if (candidate === next && target.base !== null) {
       const effect =
@@ -65,7 +65,7 @@ function decideTarget(target: TargetState): Decision[] {
       decisions.push({
         kind: 'returned',
         ...about(attempt),
-        packageOwner: ownerOf(target, attempt.handoff),
+        packageOwner: ownerOf(target, attempt.handoff.pullRequest),
         reason: attempt.returnedFor ?? 'queue_dropped',
       });
     if (attempt.status === 'landed') {
@@ -90,10 +90,10 @@ function decideTarget(target: TargetState): Decision[] {
 function holdsOf(target: TargetState): Missing[] {
   const holds: Missing[] = [];
   if (target.stop) holds.push({ ...target.stop, owner: 'repository_owner' });
-  if (target.base === null) holds.push({ reason: 'base_missing', owner: 'machine' });
-  else holds.push(...lacking(target, 'audit', null, target.base));
-  if (target.queue === null) holds.push({ reason: 'queue_missing', owner: 'machine' });
-  else if (target.queue.length || target.pulls.some(({ queued }) => queued))
+  // Whatever happened since the last reading, the world is read again before the next effect.
+  if (!target.fresh) holds.push({ reason: 'reading_outdated', owner: 'machine' });
+  if (target.base !== null) holds.push(...lacking(target, 'audit', null, target.base));
+  if (target.queue.length || target.pulls.some(({ queued }) => queued))
     holds.push({ reason: 'queue_busy', owner: 'machine' });
   const inFlight = target.attempts.find(isInFlight);
   if (inFlight)
@@ -129,7 +129,7 @@ function inOrder(target: TargetState): Candidate[] {
   const rank = ({ attempt, missing }: Candidate): readonly number[] => [
     // An attempt whose records are out is finished before another one starts.
     attempt.effects.publish_records.outcome === 'present' ? 1 : 0,
-    ...placeOf(target, attempt.handoff),
+    placeOf(target, attempt.handoff.pullRequest),
     missing.some(isDependency) ? 0 : 1,
   ];
   // The sort is stable, so equal ranks keep the order of the handoffs.
@@ -221,7 +221,7 @@ function lacking(
   return [fact === 'audit' ? { ...missing, detail: subject } : missing];
 }
 
-function responsibleFor(fact: Fact, result: Result | 'superseded'): Responsible {
+function responsibleFor(fact: Fact, result: Result): Responsible {
   if (result === 'ambiguous') return 'repository_owner';
   if (result === 'red' || result === 'skipped')
     return fact === 'audit' ? 'repository_owner' : 'package_owner';

@@ -1,5 +1,7 @@
 // The executable example: what happened in the pilot and what can go wrong, each case next to the
 // same input with the one fact made good. Every expectation is written by hand.
+import { isDeepStrictEqual } from 'node:util';
+
 import { describe, observe, runUntilIdle, shortened } from './controller.ts';
 import { handOver } from './handoff.ts';
 import { openJournal, readLines, type Journal, type Storage } from './journal.ts';
@@ -50,13 +52,19 @@ export function settle({ journal, target, world }: Stage): void {
   runUntilIdle(journal, target, world.observer, world.effects, world.now);
 }
 
-/** Settles until the world has nothing running; a crash starts again from what is stored. */
+/**
+ * Settles until the world has nothing running; a crash starts again from what is stored. At the end
+ * the stored journal must tell the same state as the one that ran.
+ */
 export function deliver(on: Stage): string[] {
   const afterCrash: string[] = [];
   for (;;) {
     try {
       settle(on);
-      if (!on.world.advance()) return afterCrash;
+      if (on.world.advance()) continue;
+      const [live, replayed] = [on.journal, openJournal(on.storage)].map(({ state }) => state);
+      if (!isDeepStrictEqual(live, replayed)) throw new Error('the journal tells another state');
+      return afterCrash;
     } catch (error) {
       if (!(error instanceof SimulatedCrash)) throw error;
       on.journal = openJournal(on.storage);

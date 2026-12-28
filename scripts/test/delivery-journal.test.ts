@@ -17,6 +17,7 @@ import test, { type TestContext } from 'node:test';
 import {
   JOURNAL_FILE,
   openJournal,
+  recordNext,
   targetFolder,
   withWriterLock,
 } from '../delivery-controller/journal.ts';
@@ -31,6 +32,7 @@ function stateFor(t: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), 'temrax-delivery-test-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const state = join(folder, 'state');
+  mkdirSync(state);
   const file = join(folder, 'handoff.json');
   const target = targetFolder(state, PILOT_TARGET);
   return {
@@ -73,52 +75,89 @@ test('a torn last line is cut off and reported', (t) => {
   assert.equal(readFileSync(journal, 'utf8'), whole);
 });
 
-test('a handoff found in the journal is synced before it is acknowledged again', (t) => {
-  const { handOver } = stateFor(t);
-  handOver(711);
-  const sync = t.mock.method(fs, 'fsyncSync', () => {
-    throw new Error('the disk failed');
+test('a handoff is acknowledged only after its journal and every new name are synced', (t) => {
+  const { state, target, journal, handOver } = stateFor(t);
+  const opened = new Map<number, string>();
+  const synced: string[] = [];
+  const { openSync } = fs;
+  const opening = t.mock.method(fs, 'openSync', (...given: Parameters<typeof openSync>) => {
+    const descriptor = openSync(...given);
+    opened.set(descriptor, String(given[0]));
+    return descriptor;
+  });
+  const syncing = t.mock.method(fs, 'fsyncSync', (descriptor: number) => {
+    synced.push(opened.get(descriptor)!);
   });
   syncBuiltinESMExports();
+  // Windows cannot sync a folder. The state folder itself was there before.
+  const names = process.platform === 'win32' ? [] : [target, state];
   try {
-    assert.throws(() => handOver(711), /the disk failed/u);
-    sync.mock.mockImplementation(() => undefined);
+    assert.match(handOver(711), /stored durably/u);
+    assert.deepEqual(synced.splice(0), [...names, journal, ...names]);
     assert.match(handOver(711), /stored before; nothing changed$/u);
-    // Windows cannot sync a folder; elsewhere the names of the journal and its folder are synced.
-    assert.equal(sync.mock.callCount(), 1 + (process.platform === 'win32' ? 1 : 3));
+    assert.deepEqual(synced, [journal, ...names]);
+    syncing.mock.mockImplementation(() => {
+      throw new Error('the disk failed');
+    });
+    assert.throws(() => handOver(711), /the disk failed/u);
   } finally {
-    sync.mock.restore();
+    opening.mock.restore();
+    syncing.mock.restore();
     syncBuiltinESMExports();
   }
 });
 
+test('a state folder that is not there is refused and not made', (t) => {
+  const { folder, state, handOver } = stateFor(t);
+  rmSync(state, { recursive: true });
+  for (const answer of [handOver(711), command('status', '--state', state)])
+    assert.match(answer, /^2 refused \(state_missing\)/u);
+  assert.deepEqual(readdirSync(folder), ['handoff.json']);
+});
+
 const written = memoryStorage();
 const writer = openJournal(written);
-for (const n of [1, 2, 3])
-  writer.record({
-    id: `e${n}`,
-    target: PILOT_TARGET,
-    type: 'tip',
-    commit: `tip ${n}`,
-    reading: n - 1,
-  });
+for (const session of ['session 1', 'session 2', 'session 3'])
+  recordNext(writer, PILOT_TARGET, { type: 'session_authorised', session, role: 'r', by: 'owner' });
 const [first, second, third] = written.read().split(/(?<=\n)/u) as [string, string, string];
+const changed = (line: string) => line.replace(/session \d/u, 'session 7');
 
-for (const [code, text] of [
-  ['journal_gap', first + third],
-  ['journal_duplicate', first + second + second],
-  ['journal_unreadable', `${first}{"sequence":2,"ev\n${third}`],
-  ['journal_damaged', first + second.replace('tip 2', 'tip 7') + third],
-  ['journal_damaged', first + second + third.replace('tip 3', 'tip 7')],
+function storing(text: string) {
+  const storage = memoryStorage();
+  storage.append(text);
+  return storage;
+}
+
+for (const [name, text] of [
+  ['a line is missing', first + third],
+  ['a line comes twice', first + second + second],
+  ['a line is torn', `${first}{"sequence":2,"ev\n${third}`],
+  ['a line in the middle changed', first + changed(second) + third],
+  ['the last line changed', first + second + changed(third)],
+  ['the last line changed and lost its newline', first + second + changed(third).trimEnd()],
+  ['the last newline became something else', `${first + second + third.trimEnd()}X`],
+  ['a newline in the middle became something else', `${first + second.trimEnd()}X${third}`],
 ] as const)
-  test(`other damage is refused: ${code}`, () => {
-    const storage = memoryStorage();
-    storage.append(first + second + third);
-    assert.equal(openJournal(storage).length, 3);
-    storage.cutTo(text);
-    assert.throws(() => openJournal(storage), { code });
+  test(`other damage is refused: ${name}`, () => {
+    const storage = storing(text);
+    assert.throws(() => openJournal(storage), { code: 'journal_damaged' });
     assert.equal(storage.read(), text, 'the damaged journal stays as it is');
   });
+
+test('a whole last line that only lost its newline is kept and gets it back', () => {
+  const storage = storing((first + second + third).trimEnd());
+  const { state, cutOff } = openJournal(storage);
+  assert.deepEqual([state, cutOff], [writer.state, 0]);
+  assert.equal(storage.read(), first + second + third);
+});
+
+test('a last line that is torn anywhere before its end is cut off', () => {
+  for (const length of [1, 30, third.length - 20, third.length - 2]) {
+    const storage = storing(first + second + third.slice(0, length));
+    assert.equal(openJournal(storage).cutOff, length);
+    assert.equal(storage.read(), first + second);
+  }
+});
 
 test('a second writer is refused while the first one holds the target', (t) => {
   const { target, handOver } = stateFor(t);

@@ -15,21 +15,23 @@ Both come from the owner and never from a command:
   counts.
 - **Session:** a person gives a session a role with `authorise` and takes it away with `revoke`.
 
-A narrower file or a revoked session ends the effect of running commands at once.
+A revoked session ends its running commands at once, and a narrower file ends what it no longer
+covers at the next reading. Giving the same right again brings none of them back.
 
 ## Commands
 
-| Kind                    | Effect                                                                 |
-| ----------------------- | ---------------------------------------------------------------------- |
-| `put_first`             | These pull requests go first, in this order. One not ready is passed.  |
-| `gate`                  | Only these may be submitted. Preparation goes on for the others.       |
-| `hold`                  | This one is neither prepared nor submitted.                            |
-| `set_preparation_limit` | So many places in preparation.                                         |
-| `reassign`              | Another owner, for good. Later handoffs of the former one are refused. |
-| `withdraw`              | Ends a running command.                                                |
+| Kind                    | Effect while it runs                                                  |
+| ----------------------- | --------------------------------------------------------------------- |
+| `put_first`             | These pull requests go first, in this order. One not ready is passed. |
+| `gate`                  | Only these may be submitted. Preparation goes on for the others.      |
+| `hold`                  | This one is neither prepared nor submitted.                           |
+| `set_preparation_limit` | So many places in preparation.                                        |
+| `reassign`              | Another owner. Handoffs by anybody else are refused.                  |
+| `withdraw`              | Ends a running command.                                               |
 
-Each command names the steering revision it is based on, which `status` prints. If anything changed
-since, it is refused. The journal keeps every command with its answer.
+Of several gates every one must let a pull request through. Each command names the steering revision
+it is based on, which `status` prints. If anything changed since, it is refused. The journal keeps
+every command with its answer, also one that reuses the ID of another.
 
 ```sh
 node scripts/delivery-controller/main.ts what-if --state <dir> --file <command.json>
@@ -46,8 +48,10 @@ target.
 
 ## When no session is there
 
-The controller never waits for one. Every running command has an end time within the granted hours.
-After it, the normal order applies again.
+The controller never waits for one. No command changes anything for good: each has an end time
+within the granted hours, and after it the normal order applies again. After a `reassign` the package
+is free. `anyone` stands for its owner until somebody hands it over and becomes the owner. A new owner
+who has handed over by then stays the owner, and a valid attempt stays valid.
 
 ## Not in this delivery
 

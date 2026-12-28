@@ -32,7 +32,7 @@ type Bare<C> = C extends Command
 export type Order = Bare<Command>;
 
 export function commandOf(order: Order, id: string, basedOn: number, session = ARCHITECT) {
-  const lasts = order.kind === 'reassign' || order.kind === 'withdraw' ? {} : { expiresAt: END };
+  const lasts = order.kind === 'withdraw' ? {} : { expiresAt: END };
   return { version: 1, id, session, basedOn, reason: 'night', ...lasts, ...order };
 }
 

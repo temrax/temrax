@@ -2,7 +2,7 @@
 // Recorded are the first eight digits of each commit; the zeros behind them are invented padding.
 // Owners are neutral names. Times are UTC and are shown only: the policy knows no clock.
 import { POLICY_VERSION, type Handoff, type Target } from './model.ts';
-import type { SimulatedPull } from './simulated.ts';
+import { PILOT_PIN, type SimulatedPull } from './simulated.ts';
 
 /** A valid commit ID from a recorded or invented beginning. */
 export function padded(beginning: string): string {
@@ -75,7 +75,7 @@ export function handoffOf(
     head,
     observedBase: PILOT_BASE,
     policyVersion: POLICY_VERSION,
-    pinVersion: 'pin-of-the-pilot',
+    pinVersion: PILOT_PIN,
     evidence: [],
     dependencies: [],
     priority: null,

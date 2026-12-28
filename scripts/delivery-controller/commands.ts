@@ -4,7 +4,6 @@ import {
   hasExactly,
   isId,
   isNumber,
-  isSameForm,
   isTarget,
   LINE,
   listOf,
@@ -13,14 +12,9 @@ import {
   type Checks,
   type Fields,
 } from './handoff.ts';
-import type { Journal } from './journal.ts';
-import {
-  ControllerRefusal,
-  type Command,
-  type CommandKind,
-  type ControllerEvent,
-  type Limits,
-} from './model.ts';
+import { recordNext, type Journal } from './journal.ts';
+import type { Command, CommandKind, Limits } from './model.ts';
+import { answerTo } from './steering.ts';
 
 const isTime = (value: unknown): boolean =>
   matches(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/)(value) &&
@@ -32,7 +26,12 @@ const KINDS: Readonly<Record<CommandKind, Checks>> = {
   gate: { through: listOf(isNumber), expiresAt: isTime },
   hold: { pullRequest: isNumber, expiresAt: isTime },
   set_preparation_limit: { value: isNumber, expiresAt: isTime },
-  reassign: { pullRequest: isNumber, from: matches(LINE), to: matches(LINE) },
+  reassign: {
+    pullRequest: isNumber,
+    from: matches(LINE),
+    to: matches(LINE),
+    expiresAt: isTime,
+  },
   withdraw: { command: isId },
 };
 const isKind = (value: unknown): value is CommandKind =>
@@ -75,36 +74,18 @@ export function readLimits(text: string): Limits {
   })) as Limits;
 }
 
-export function commandEvent(command: Command, receivedAt: string): ControllerEvent {
-  const { id, target } = command;
-  return { type: 'command', id: `command-${id}`, target, command, receivedAt };
-}
-
 /** Stores the command and answers why it was refused, or null; the same one again changes nothing. */
 export function giveCommand(journal: Journal, command: Command, receivedAt: string) {
   endDueCommands(journal, receivedAt);
-  journal.record(commandEvent(command, receivedAt));
-  const steering = journal.state.targets[0]!.steering;
-  const stored = steering.judged.find((judged) => judged.command.id === command.id)!;
-  if (!isSameForm(stored.command, command))
-    throw new ControllerRefusal('command_reused', 'this command ID belongs to another command');
-  return { refused: stored.refused, revision: steering.revision };
+  recordNext(journal, command.target, { type: 'command', command, receivedAt });
+  const { steering } = journal.state.targets[0]!;
+  return { refused: answerTo(steering, command)!.refused, revision: steering.revision };
 }
 
-/** The ends that are due now, as events: from here on a replay knows them without a clock. */
-export function dueEnds({ state }: Pick<Journal, 'state'>, now: string): ControllerEvent[] {
-  return state.targets.flatMap(({ target, steering }) =>
-    steering.running
-      .filter(({ command }) => Date.parse(command.expiresAt) <= Date.parse(now))
-      .map(({ command: { id } }) => ({
-        type: 'command_ended' as const,
-        id: `ended-${id}`,
-        target,
-        command: id,
-      })),
-  );
-}
-
+/** Stores the ends that are due now: from here on a replay knows them without a clock. */
 export function endDueCommands(journal: Journal, now: string): void {
-  for (const event of dueEnds(journal, now)) journal.record(event);
+  for (const { target, steering } of journal.state.targets)
+    for (const { command } of steering.running)
+      if (Date.parse(command.expiresAt) <= Date.parse(now))
+        recordNext(journal, target, { type: 'command_ended', command: command.id });
 }

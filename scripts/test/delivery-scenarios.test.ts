@@ -6,10 +6,10 @@ import test from 'node:test';
 
 import { giveCommand } from '../delivery-controller/commands.ts';
 import { describe, observe, runUntilIdle, step } from '../delivery-controller/controller.ts';
-import type { EffectIntent, Effects } from '../delivery-controller/effects.ts';
+import type { Effects } from '../delivery-controller/effects.ts';
 import { targetKey, type Command } from '../delivery-controller/model.ts';
 import { handOver } from '../delivery-controller/handoff.ts';
-import { openJournal, type Storage } from '../delivery-controller/journal.ts';
+import { openJournal, recordNext, type Storage } from '../delivery-controller/journal.ts';
 import { run } from '../delivery-controller/main.ts';
 import {
   ARCHITECT,
@@ -79,14 +79,13 @@ function runWithCrash(cut: Cut | null) {
     },
   };
   const cutting =
-    <Answer>(effect: (intent: EffectIntent) => Answer) =>
-    (intent: EffectIntent): Answer => {
+    <Given extends unknown[]>(effect: (...given: Given) => void) =>
+    (...given: Given): void => {
       calls += 1;
       const call = calls;
       crashAt(`effect ${call} before`);
-      const answer = effect(intent);
+      effect(...given);
       crashAt(`effect ${call} after`);
-      return answer;
     };
   const effects: Effects = {
     ...world.effects,
@@ -110,6 +109,7 @@ function runWithCrash(cut: Cut | null) {
         if (world.now === END) break;
         world.now = END;
       }
+      assert.deepEqual(openJournal(stored).state, journal.state, 'a replay tells the same state');
       return {
         log: world.log,
         decisions: decide(journal.state).map(describe),
@@ -170,42 +170,87 @@ test('two pull requests with one head each get a preliminary decision of their o
   assert.deepEqual(decisionsOf(on), [refused, 'counted #713 at 29618fa7']);
 });
 
+test('a preliminary decision counts only for the head that was judged, not for the one asked', () => {
+  const pull = { ...pilotPull(713), preliminary: 'red' as 'red' | 'green' };
+  const { head } = pull;
+  const on = stage([pull], [handoffOf(pull, 'worker-3')]);
+  const { journal, world } = on;
+  assert.match(observe(journal, world.observer, world.now).map(describe).join(), /ask #713/u);
+  // The question about this head is out, and meanwhile another one is there, which is green.
+  Object.assign(pull, { head: padded('beef0001'), preliminary: 'green' });
+  observe(journal, world.observer, world.now);
+  Object.assign(pull, { head, preliminary: 'red' });
+  deliver(on);
+  const refused = 'wait #713 [handed_over]: preliminary_red (package owner worker-3)';
+  assert.deepEqual(decisionsOf(on), [refused]);
+  assert.deepEqual(world.log, []);
+});
+
 /** Pull request 713 with its records out: then the world changes, and the controller starts again. */
 function publishedThen(change: (on: Stage) => void): Stage {
   const pull = pilotPull(713);
   const on = stage([pull], [handoffOf(pull, 'worker-3')]);
   const { target, world } = on;
-  while (step(on.journal, target, world.observer, world.effects, world.now).did === null);
+  while (!world.log.length) step(on.journal, target, world.observer, world.effects, world.now);
   change(on);
   on.journal = openJournal(on.storage);
   deliver(on);
   return on;
 }
 
-test('a foreign landing of the same pull request does not confirm our open entry', () => {
-  const on = publishedThen((before) => {
-    before.world.fault = { effect: 'enqueue', at: 'crash_before' };
-    assert.throws(() => settle(before), SimulatedCrash);
-    before.world.enterForeign(713);
-    before.world.advance();
+for (const [name, handedOverAgain] of [
+  ['', false],
+  [', whatever was handed over since', true],
+] as const)
+  test(`a foreign landing does not confirm our open entry${name}`, () => {
+    const on = publishedThen((before) => {
+      before.world.fault = { effect: 'enqueue', at: 'crash_before' };
+      assert.throws(() => settle(before), SimulatedCrash);
+      const again = handoffOf(pilotPull(713), 'worker-3', { attempt: '713-2' });
+      if (handedOverAgain) handOver(before.journal, again);
+      before.world.enterForeign(713);
+      before.world.advance();
+    });
+    const stopped = 'hold: foreign_landing #713 (repository owner)';
+    assert.deepEqual(decisionsOf(on), [stopped, 'counted #713 at 29618fa7']);
+    assert.equal(on.world.log.length, 1);
   });
-  const stopped = 'hold: foreign_landing #713 (repository owner)';
-  assert.deepEqual(decisionsOf(on), [stopped, 'counted #713 at 29618fa7']);
+
+function reconcile(on: Stage): void {
+  recordNext(on.journal, on.target, { type: 'reconciled', by: 'owner', note: 'looked' });
+  deliver(on);
+}
+const RECORDS_CHANGED = 'hold: records_changed 713-1 (repository owner)';
+const GIVEN_BACK = 'returned #713 to worker-3: records_changed';
+
+test('records that are gone before the entry stop the target until a person looked', () => {
+  const on = publishedThen(({ world }) => void world.records.delete('713-1'));
+  assert.deepEqual(decisionsOf(on), [RECORDS_CHANGED, 'ready #713']);
+  reconcile(on);
+  assert.deepEqual(decisionsOf(on), ['counted #713 at 29618fa7']);
+});
+
+test('another record in the place of ours is never taken over, also after a person looked', () => {
+  const on = publishedThen(({ world }) => void world.records.set('713-1', 'tip-of-somebody'));
+  assert.deepEqual(decisionsOf(on), [RECORDS_CHANGED, GIVEN_BACK]);
+  reconcile(on);
+  assert.deepEqual(decisionsOf(on), [GIVEN_BACK]);
   assert.equal(on.world.log.length, 1);
 });
 
-for (const [name, change] of [
-  ['gone', ({ world }) => void world.records.delete('713-1')],
-  ['moved', ({ world }) => void world.records.set('713-1', 'tip-of-somebody')],
-] satisfies [string, (on: Stage) => void][])
-  test(`records that are ${name} before the entry stop the target until a person looked`, () => {
-    const on = publishedThen(change);
-    const stopped = 'hold: records_changed 713-1 (repository owner)';
-    assert.deepEqual(decisionsOf(on), [stopped, 'ready #713']);
-    const who = { by: 'owner', note: 'looked' };
-    on.journal.record({ type: 'reconciled', id: 'reconciled-1', target: on.target, ...who });
+for (const at of ['crash_before', 'crash_after'] as const)
+  test(`another record is not taken over for an open intent either (${at})`, () => {
+    const pull = pilotPull(713);
+    const on = stage([pull], [handoffOf(pull, 'worker-3')]);
+    on.world.fault = { effect: 'publish_records', at };
+    assert.throws(() => settle(on), SimulatedCrash);
+    on.world.records.set('713-1', 'tip-of-somebody');
+    on.journal = openJournal(on.storage);
     deliver(on);
-    assert.deepEqual(decisionsOf(on), ['counted #713 at 29618fa7']);
+    assert.deepEqual(decisionsOf(on), [RECORDS_CHANGED, GIVEN_BACK]);
+    reconcile(on);
+    assert.deepEqual(decisionsOf(on), [GIVEN_BACK]);
+    assert.ok(!on.world.log.some((line) => line.startsWith('enqueue')));
   });
 
 test('records published on one base enter nothing on the next one', () => {

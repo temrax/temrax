@@ -1,4 +1,6 @@
 // A handoff from outside: read exactly, stored durably, acknowledged after that and not before.
+import { isDeepStrictEqual } from 'node:util';
+
 import { parseExactJson } from '../ci/exact-json.ts';
 import type { Journal } from './journal.ts';
 import { ControllerRefusal, POLICY_VERSION, type Handoff } from './model.ts';
@@ -88,14 +90,7 @@ export function handOver(journal: Journal, handoff: Handoff): string {
     .find((known) => known.handoff.attempt === attempt);
   if (!stored)
     throw new ControllerRefusal('owner_changed', `#${pullRequest} was given to another owner`);
-  if (!isSameForm(stored.handoff, handoff))
+  if (!isDeepStrictEqual(stored.handoff, handoff))
     throw new ControllerRefusal('attempt_reused', 'this attempt ID belongs to another handoff');
   return `handoff ${attempt} of #${pullRequest} was stored before; nothing changed`;
-}
-
-/** The same content, in whatever order the fields were written. */
-export function isSameForm(one: object, other: object): boolean {
-  const sorted = (form: object): string =>
-    JSON.stringify(Object.entries(form).sort(([a], [b]) => (a < b ? -1 : 1)));
-  return sorted(one) === sorted(other);
 }

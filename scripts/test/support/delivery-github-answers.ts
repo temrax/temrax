@@ -15,19 +15,22 @@ export interface Job {
   readonly status?: string;
   readonly conclusion: string | null;
   readonly attempt?: number;
-  /** When it is not the commit of the run. */
+  /** When they are not those of the run that was asked about. */
+  readonly run?: number;
   readonly commit?: string;
 }
 
-export function jobsAnswer(head: string, ...jobs: readonly Job[]): string {
+/** The jobs of the run with this ID for this head. */
+export function jobsAnswer(id: unknown, head: string, ...jobs: readonly Job[]): string {
   return JSON.stringify({
     total_count: jobs.length,
-    jobs: jobs.map(({ name, status = 'completed', conclusion, attempt = 1, commit = head }) => ({
-      name,
-      status,
-      conclusion,
-      run_attempt: attempt,
-      head_sha: commit,
+    jobs: jobs.map((job) => ({
+      name: job.name,
+      status: job.status ?? 'completed',
+      conclusion: job.conclusion,
+      run_id: job.run ?? id,
+      run_attempt: job.attempt ?? 1,
+      head_sha: job.commit ?? head,
     })),
   });
 }
@@ -144,7 +147,7 @@ export function recordedReader({
     ],
   ]);
   const jobsOf = (id: unknown, head: string, job: Job) =>
-    answers.set(`/actions/runs/${id}/jobs?filter=latest&per_page=100`, jobsAnswer(head, job));
+    answers.set(`/actions/runs/${id}/jobs?filter=latest&per_page=100`, jobsAnswer(id, head, job));
   for (const [run, job] of audits) if (job) jobsOf(run.id, String(run.head_sha), job);
   for (const [number, { head, landed }] of pulls) {
     const ofHead = `event=pull_request&head_sha=${head}&per_page=100`;
