@@ -533,3 +533,238 @@ test('parseCatFileBatch rejects malformed, missing, truncated, and trailing outp
     assert.throws(() => parseCatFileBatch([oid], Buffer.from(malformed, 'utf8')), HookBlocked);
   }
 });
+
+function measureCatFileBatch<T>(fn: () => T): {
+  readonly value: T;
+  readonly batchCalls: number;
+  readonly openedOids: number;
+  readonly openedBytes: number;
+} {
+  let batchCalls = 0;
+  let openedOids = 0;
+  let openedBytes = 0;
+  const original = child.spawnSync;
+  child.spawnSync = ((
+    command: string,
+    args: readonly string[] = [],
+    options?: { input?: unknown },
+  ) => {
+    const res = (original as (...a: unknown[]) => ReturnType<typeof original>)(
+      command,
+      args,
+      options,
+    );
+    const exe = path.basename(command).toLowerCase();
+    if ((exe === 'git' || exe === 'git.exe') && args[0] === 'cat-file' && args[1] === '--batch') {
+      batchCalls += 1;
+      const input = typeof options?.input === 'string' ? options.input : '';
+      openedOids += input.split(/\r?\n/).filter(Boolean).length;
+      if (res.stdout)
+        openedBytes += Buffer.isBuffer(res.stdout)
+          ? res.stdout.length
+          : Buffer.byteLength(res.stdout);
+    }
+    return res;
+  }) as typeof child.spawnSync;
+  syncBuiltinESMExports();
+  try {
+    return { value: fn(), batchCalls, openedOids, openedBytes };
+  } finally {
+    child.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+}
+
+test('V1.281b: record push opens only newly added blobs and rejects overwrites, forged names, and malformed trees', (t) => {
+  const runSize = (existingRecords: number) => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const { oldTip, newTip } = buildIncrementalStore(sandbox, existingRecords);
+    const update = `refs/temrax/verdicts ${newTip} refs/temrax/verdicts ${oldTip}\n`;
+    return inBatchSandbox(sandbox, () =>
+      measureCatFileBatch(() => checkPush(BATCH_SEARCH_LIST, sandbox.repository, update)),
+    );
+  };
+
+  const small = runSize(50);
+  const large = runSize(500);
+  assert.deepEqual(small.value, []);
+  assert.deepEqual(large.value, []);
+  assert.equal(small.openedOids, 1, `small opened ${small.openedOids} blobs instead of 1`);
+  assert.equal(large.openedOids, 1, `large opened ${large.openedOids} blobs instead of 1`);
+  assert.ok(
+    Math.abs(large.openedBytes - small.openedBytes) <= 16,
+    `opened bytes grew: ${small.openedBytes} vs ${large.openedBytes}`,
+  );
+
+  // Overwrite, forged digest reusing an existing blob, multi-commit update, and brand-new ref.
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const r1 = JSON.stringify({ record: 1 }) + '\n';
+  const r2 = JSON.stringify({ record: 2 }) + '\n';
+  const r3 = JSON.stringify({ record: 3 }) + '\n';
+  const r4 = JSON.stringify({ record: 4 }) + '\n';
+  const oldTip = storeCommit(sandbox, storeTree(sandbox, [r1, r2]), [], 'temrax verdict');
+  const goodC1 = storeCommit(sandbox, storeTree(sandbox, [r1, r2, r3]), [oldTip], 'temrax verdict');
+  const goodC2 = storeCommit(
+    sandbox,
+    storeTree(sandbox, [r1, r2, r3, r4]),
+    [goodC1],
+    'temrax verdict',
+  );
+  // Overwrite r1's digest with r3's blob OID (same digest name, different blob).
+  const r1Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r1);
+  const r2Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r2);
+  const r3Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r3);
+  const sortEntries = (rows: readonly string[]) =>
+    [...rows]
+      .sort((a, b) => a.slice(a.indexOf('\t')).localeCompare(b.slice(b.indexOf('\t'))))
+      .join('\n') + '\n';
+  const overwriteTree = output(
+    sandbox,
+    ['mktree'],
+    sortEntries([`100644 blob ${r3Blob}\t${digest(r1)}`, `100644 blob ${r2Blob}\t${digest(r2)}`]),
+  );
+  const overwriteTip = storeCommit(sandbox, overwriteTree, [oldTip], 'temrax verdict');
+  // Reuse an already-existing valid blob OID (r1Blob) under a forged digest name (digest(r3)).
+  const forgedReuseTree = output(
+    sandbox,
+    ['mktree'],
+    sortEntries([
+      `100644 blob ${r1Blob}\t${digest(r1)}`,
+      `100644 blob ${r2Blob}\t${digest(r2)}`,
+      `100644 blob ${r1Blob}\t${digest(r3)}`,
+    ]),
+  );
+  const forgedReuseTip = storeCommit(sandbox, forgedReuseTree, [oldTip], 'temrax verdict');
+  // Brand-new multi-commit ref where older commit carries a bad digest must still be rejected.
+  const badOlderTree = output(sandbox, ['mktree'], `100644 blob ${r3Blob}\t${digest(r1)}\n`);
+  const badOlder = storeCommit(sandbox, badOlderTree, [], 'temrax verdict');
+  const goodChildOverBadOlder = storeCommit(
+    sandbox,
+    storeTree(sandbox, [r2]),
+    [badOlder],
+    'temrax verdict',
+  );
+
+  inBatchSandbox(sandbox, () => {
+    const overwriteFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${overwriteTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(overwriteFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const forgedReuseFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${forgedReuseTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(forgedReuseFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const badOlderFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${goodChildOverBadOlder} refs/temrax/verdicts ${'0'.repeat(40)}\n`,
+    );
+    assert.ok(badOlderFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const twoCommit = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${goodC2} refs/temrax/verdicts ${oldTip}\n`,
+      ),
+    );
+    assert.deepEqual(twoCommit.value, []);
+    assert.equal(twoCommit.openedOids, 2);
+
+    // Brand-new ref (ZERO_OBJECT_ID) trusts no prior tree and verifies all root blobs.
+    const freshRef = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${oldTip} refs/temrax/verdicts ${'0'.repeat(40)}\n`,
+      ),
+    );
+    assert.deepEqual(freshRef.value, []);
+    assert.equal(freshRef.openedOids, 2);
+
+    // Malformed oldTip (extra non-store entry) or duplicate-name oldTip trusts zero pairs and
+    // forces all carried blobs to be re-verified; duplicate names in a pushed tree are refused.
+    const rawTree = (items: readonly (readonly [string, string])[]) => {
+      const raw = Buffer.concat(
+        items.map(([name, oid]) =>
+          Buffer.concat([
+            Buffer.from(`100644 ${name}`, 'utf8'),
+            Buffer.from([0]),
+            Buffer.from(oid, 'hex'),
+          ]),
+        ),
+      );
+      const res = child.spawnSync(
+        'git',
+        ['hash-object', '-t', 'tree', '-w', '--literally', '--stdin'],
+        {
+          cwd: sandbox.repository,
+          env: sandbox.env,
+          input: raw,
+          encoding: 'utf8',
+          windowsHide: true,
+        },
+      );
+      assert.equal(res.status, 0, res.stderr);
+      return res.stdout.trim();
+    };
+    const malformedOldTree = output(
+      sandbox,
+      ['mktree'],
+      sortEntries([`100644 blob ${r1Blob}\t${digest(r1)}`, `100644 blob ${r2Blob}\tnote.txt`]),
+    );
+    const malformedOldTip = storeCommit(sandbox, malformedOldTree, [], 'temrax verdict');
+    const cleanOverMalformed = storeCommit(
+      sandbox,
+      storeTree(sandbox, [r1, r2]),
+      [malformedOldTip],
+      'temrax verdict',
+    );
+    const overMalformed = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${cleanOverMalformed} refs/temrax/verdicts ${malformedOldTip}\n`,
+      ),
+    );
+    assert.deepEqual(overMalformed.value, []);
+    assert.equal(overMalformed.openedOids, 2);
+
+    const dupTree = rawTree([
+      [digest(r1), r1Blob],
+      [digest(r1), r2Blob],
+    ]);
+    const dupOldTip = storeCommit(sandbox, dupTree, [], 'temrax verdict');
+    const cleanOverDup = storeCommit(
+      sandbox,
+      storeTree(sandbox, [r1, r2]),
+      [dupOldTip],
+      'temrax verdict',
+    );
+    const overDup = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${cleanOverDup} refs/temrax/verdicts ${dupOldTip}\n`,
+      ),
+    );
+    assert.deepEqual(overDup.value, []);
+    assert.equal(overDup.openedOids, 2);
+
+    const dupPushed = storeCommit(sandbox, dupTree, [oldTip], 'temrax verdict');
+    const dupPushedFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${dupPushed} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(dupPushedFindings.some((f) => f.rule === 'rule record-commit-form'));
+  });
+});

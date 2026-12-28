@@ -22,6 +22,7 @@ import {
   resolveCommit,
   VerifyRefusal,
   type ContractChain,
+  type ContractRevision,
   type GitRepository,
 } from '@temrax/verify';
 import { refCollisions } from './refs.ts';
@@ -193,14 +194,32 @@ function chainRefusal(
   });
 }
 
+interface VerifiedContractSnapshot {
+  readonly repository: string;
+  readonly ref: string;
+  readonly tip: string | null;
+  readonly revisions: readonly ContractRevision[];
+}
+
+// Verified contract snapshot read by `writeContractChoice`, reusable by `checkPublishedRecords`
+// in the same operation only when `before` and `after` `refTips` confirm the ref tip is unchanged.
+const writtenChoiceContracts = new WeakMap<
+  Extract<ChoiceAnswer, { status: 'written' }>,
+  VerifiedContractSnapshot
+>();
+
 /** A broken chain or an unapproved narrowing still breaks the projection. Membership in the
  * base's approver list can change independently of the append-only history. */
 async function checkContractStore(
   git: GitRepository,
   ref: string,
   approvers: readonly string[],
+  cached?: VerifiedContractSnapshot,
 ): Promise<CheckedStore> {
-  const store = await reading(ref, () => readPublishedContracts({ ...git, ref }));
+  const store =
+    cached !== undefined
+      ? { tip: cached.tip, revisions: cached.revisions }
+      : await reading(ref, () => readPublishedContracts({ ...git, ref }));
   const unauthorizedContracts = new Map<string, PublishedRefusal>();
   const packages = Map.groupBy(store.revisions, ({ head }) => head.package);
   for (const [name, revisions] of packages) {
@@ -230,22 +249,48 @@ export async function checkPublishedRecords(
   git: GitRepository,
   config: EffectiveConfig,
   repository: string,
+  options?: { readonly afterChoice?: ChoiceAnswer | null },
 ): Promise<PublishedAnswer> {
   try {
     const refs = publishedRefs(config);
     const names = refs.map((entry) => entry.ref);
     const before = await tipLines(git, names);
+    const beforeDirectTips = new Map(
+      before
+        .map((line) => line.split('\0'))
+        .filter((parts) => parts.length === 3 && parts[2] === '')
+        .map((parts) => [parts[0]!, parts[1]!]),
+    );
+    const cachedContracts =
+      options?.afterChoice?.status === 'written'
+        ? writtenChoiceContracts.get(options.afterChoice)
+        : undefined;
     const tips: PublishedTip[] = [];
     const counts: Record<string, number> = {};
     let unauthorizedContracts: ReadonlyMap<string, PublishedRefusal> | undefined;
     const { approvers } = mergeGovernanceSettings(config);
-    for (const { ref, holds } of refs) {
-      const checked =
-        holds === 'contract-head'
-          ? await checkContractStore(git, ref, approvers)
-          : holds === 'plan-approval'
-            ? await checkApprovalStore(git, ref)
-            : await checkGovernanceStore(git, ref, holds, repository);
+    const settled = await Promise.allSettled(
+      refs.map(({ ref, holds }) => {
+        if (holds === 'contract-head') {
+          const reusable =
+            cachedContracts !== undefined &&
+            cachedContracts.repository === git.repository &&
+            cachedContracts.ref === ref &&
+            cachedContracts.tip !== null &&
+            beforeDirectTips.get(ref) === cachedContracts.tip
+              ? cachedContracts
+              : undefined;
+          return checkContractStore(git, ref, approvers, reusable);
+        }
+        return holds === 'plan-approval'
+          ? checkApprovalStore(git, ref)
+          : checkGovernanceStore(git, ref, holds, repository);
+      }),
+    );
+    for (const [index, outcome] of settled.entries()) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      const checked = outcome.value;
+      const { ref } = refs[index]!;
       tips.push({ ref, commit: checked.tip });
       counts[ref] = checked.count;
       if (checked.unauthorizedContracts?.size)
@@ -309,9 +354,10 @@ export async function writeContractChoice(
   try {
     // The configuration must name the published stores, and no configured ref may collide.
     const contractRef = publishedRefs(config).find((entry) => entry.holds === 'contract-head')!.ref;
-    const { revisions } = await reading(contractRef, () =>
+    const contracts = await reading(contractRef, () =>
       readPublishedContracts({ ...git, ref: contractRef }),
     );
+    const { revisions } = contracts;
     const chosen = revisions.find((revision) => revision.digest === record.contract);
     if (!chosen) throw new Refused('contract_unstored', contractRef, { digest: record.contract });
     const name = chosen.head.package;
@@ -337,7 +383,18 @@ export async function writeContractChoice(
           });
       }),
     );
-    return { status: 'written', digest: added.digest, repeated: added.repeated };
+    const answer: Extract<ChoiceAnswer, { status: 'written' }> = {
+      status: 'written',
+      digest: added.digest,
+      repeated: added.repeated,
+    };
+    writtenChoiceContracts.set(answer, {
+      repository: git.repository,
+      ref: contractRef,
+      tip: contracts.tip,
+      revisions,
+    });
+    return answer;
   } catch (error) {
     if (error instanceof Refused) return { status: 'refused', reason: error.reason };
     throw error;
