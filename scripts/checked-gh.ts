@@ -18,6 +18,9 @@
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 //   node scripts/checked-gh.ts pr dequeue <number> --expected-head <sha>
 //
+// If the same pull request reenters the queue between the final read and the removal, its new
+// entry may need resubmission, but this command cannot merge it.
+//
 // Append --github-app-id <id> --github-app-key <absolute-file> for pr create --draft
 // --head <branch>, pr ready or pr submit on github.com. Without them only gh is used.
 //
