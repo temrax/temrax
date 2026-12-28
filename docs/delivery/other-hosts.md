@@ -73,7 +73,7 @@ base commit SHA:
 npx temrax verify run --repository . --base <full-base-sha>
 ```
 
-On bash or zsh you can pass `$(git rev-parse origin/main)` for `<full-base-sha>`. When stdout or
+On bash or zsh you can pass `$(git rev-parse origin/main)` for `<full-base-sha>`. When stdin or
 stderr is not an interactive terminal, `verify run` and `deliver` write a status line to stderr on
 start (`Verifying the change. This can take as long as the tests.` or
 `Delivering the change. This can take as long as the tests.`) and repeat every 55 seconds while the
