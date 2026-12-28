@@ -42,9 +42,19 @@ function proof(counted: readonly string[], levels: OutcomeLevels): string {
     : ` (${tested} verified by tests, ${reviewed} by tests and review)`;
 }
 
-function unknownReason({ deliveries, figures }: ObservationReport): string {
+export interface OutcomeLineContext {
+  /** A non-GitHub project has verified commit(s) already on the main line without a 1.3.0+ merge decision. */
+  readonly unrecordedDirectDeliveries?: boolean;
+}
+
+function unknownReason(
+  { deliveries, figures }: ObservationReport,
+  context?: OutcomeLineContext,
+): string {
   if (deliveries.every((item) => item.reasons.includes('merge_unknown')))
-    return 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
+    return context?.unrecordedDirectDeliveries
+      ? 'Deliveries made with Temrax 1.2.0 outside GitHub cannot be counted. Your first delivery with this version will be counted.'
+      : 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
   const verified = deliveries.filter((item) => item.state === 'checked');
   if (verified.length === 0)
     return 'This computer holds no proof that everything the project requires was green for a merged change. `temrax deliver` stores that proof.';
@@ -84,17 +94,27 @@ function spentWithout({ deliveries }: ObservationReport, more: string): string {
   return said[0]!.toUpperCase() + said.slice(1);
 }
 
-export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): string {
+export function outcomeLine(
+  report: ObservationReport,
+  levels: OutcomeLevels,
+  context?: OutcomeLineContext,
+): string {
   const { costPerCheckedDelivery: figure } = report.figures;
   const amount = figure.state === 'unknown' ? null : amountOf(figure);
-  const line = costLine(report, levels, amount);
+  const line = costLine(report, levels, amount, context);
   const spent = spentWithout(report, amount === null ? '' : ' more');
   return spent === '' ? line : `${line.replace(/\.$/u, '')}. ${spent}`;
 }
 
-function costLine(report: ObservationReport, levels: OutcomeLevels, amount: string | null): string {
+function costLine(
+  report: ObservationReport,
+  levels: OutcomeLevels,
+  amount: string | null,
+  context?: OutcomeLineContext,
+): string {
   const figure = report.figures.costPerCheckedDelivery;
-  if (amount === null) return `Cost per verified outcome: unknown. ${unknownReason(report)}`;
+  if (amount === null)
+    return `Cost per verified outcome: unknown. ${unknownReason(report, context)}`;
   const verified = report.deliveries.filter((item) => item.state === 'checked');
   const counted = verified.filter((item) => item.cost.valued > 0);
   const left = verified.length - counted.length;

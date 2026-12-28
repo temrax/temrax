@@ -90,6 +90,7 @@ import {
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
+import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   teamAccount,
   readObserverEvent,
@@ -131,12 +132,13 @@ import {
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
-import { githubSite } from './github-site.ts';
+import { githubSite, pinnedGithubHost } from './github-site.ts';
+import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-push.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './collection.ts';
+import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
@@ -1407,6 +1409,7 @@ async function readResults(
   request: ObserveRequest,
   kind: ResultKind,
   merges: readonly DeliveryMerge[],
+  mainCommits: ReadonlySet<string>,
   collected: Collected,
   telemetry: Omit<ReadingContext, 'context'>,
   places: ResultPlaces,
@@ -1417,7 +1420,12 @@ async function readResults(
   open: OpenCommits,
   verifyHints?: VerifyResultMemory,
   checkCommits: typeof checkKnownCommits = checkKnownCommits,
-): Promise<{ readonly awaiting: number; readonly known: number }> {
+): Promise<{
+  readonly awaiting: number;
+  readonly known: number;
+  readonly verifiedOnMain: boolean;
+  readonly failedVerifyHeads: readonly string[];
+}> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
     digest: string;
@@ -1572,6 +1580,8 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
+  let verifiedOnMain = false;
+  const failedVerifyHeads: string[] = [];
   for (const {
     record,
     digest,
@@ -1601,6 +1611,10 @@ async function readResults(
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
     if ((candidate !== null || qa !== undefined) && resolved === null) {
+      if (verify && candidate !== null && mainCommits.has(candidate)) {
+        if (tested?.reason === null) verifiedOnMain = true;
+        else if (tested !== undefined) failedVerifyHeads.push(candidate);
+      }
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
@@ -1630,7 +1644,7 @@ async function readResults(
       verifyHints!.set(path, { identity, status: 'settled', events: emittedLines });
     if (verify && delivery) witnesses.steps(record, delivery);
   }
-  return { awaiting, known: skippedKnown };
+  return { awaiting, known: skippedKnown, verifiedOnMain, failedVerifyHeads };
 }
 
 // A source file read but left for a later run: the oldest of them names how stale the store is.
@@ -1722,6 +1736,8 @@ function readJobRecords(
   telemetry: Omit<ReadingContext, 'context'>,
 ): number {
   let awaiting = 0;
+  let verifiedOnMain = false;
+  const failedVerifyHeads: string[] = [];
   for (const { record, job, timing, path, shared } of files) {
     // As for the results: nothing of another project is read or waited for.
     if (shared && !places.has(job?.result ?? '')) continue;
@@ -1903,6 +1919,45 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
   return EXIT.passed;
 }
 
+async function nonGithubFetchOrigin(
+  host: Pick<Host, 'home'>,
+  repository: string,
+  git: string,
+): Promise<PushOrigin | null> {
+  const address = readSingleOriginUrl(repository, git);
+  if (address === null) return null;
+  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
+  if (parsed.kind === 'push') return parsed.origin;
+  if (parsed.kind === 'refused' && parsed.reason === 'credentials_in_url')
+    throw new CliRefusal(
+      'checkout_refused',
+      'The "origin" remote contains a password in its URL. Remove the password from "origin" and use a Git credential helper or SSH, then run "temrax observe --fetch" again.',
+    );
+  return null;
+}
+
+async function hasUnrecordedApprovalOnMain(
+  repository: string,
+  mainCommits: ReadonlySet<string>,
+  failedVerifyHeads: ReadonlySet<string>,
+): Promise<boolean> {
+  try {
+    for await (const entry of storedRecords(repository, 'refs/temrax/approvals')) {
+      if (entry.text === null) continue;
+      try {
+        const record = parseVerifyRecord(entry.text, 'plan-scaffold');
+        if (mainCommits.has(record.binding.head) && !failedVerifyHeads.has(record.binding.head))
+          return true;
+      } catch (error) {
+        if (!(error instanceof VerifyRecordRefusal)) throw error;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+  }
+  return false;
+}
+
 /** The project a call is about: its settings, its places, and its deliveries as Git holds them. */
 async function readProject(
   host: Host,
@@ -1910,16 +1965,34 @@ async function readProject(
   base: Awaited<ReturnType<typeof observeBase>>,
 ) {
   const ci = ciChoice(options);
+  let fetchNote: string | null = null;
   if (options.flag('--fetch')) {
     const programs = {
       git: observationGit(host, options, base.repository),
       gh: githubProgram(host, options, base.repository),
     };
-    const site = await githubSite(
-      { repository: base.repository, git: programs.git },
-      options.value('--github-repository') ? 'api' : 'checkout',
-    );
-    await fetchMain(base.repository, base.main, programs, site.name, site.host);
+    const explicitGithub = options.value('--github-repository') !== undefined;
+    const repo = { repository: base.repository, git: programs.git };
+    const nonGithub =
+      !explicitGithub && (await pinnedGithubHost(repo)) === null
+        ? await nonGithubFetchOrigin(host, base.repository, programs.git)
+        : null;
+    if (nonGithub !== null) {
+      const fetched = await fetchGitHostMain(
+        host,
+        base.repository,
+        base.main,
+        programs.git,
+        nonGithub,
+      );
+      if (!fetched) {
+        const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
+        fetchNote = `Could not fetch ${branch} from ${nonGithub.displayHost}. Run "git fetch origin" and then "${temraxCommand('observe')}" instead.`;
+      }
+    } else {
+      const site = await githubSite(repo, explicitGithub ? 'api' : 'checkout');
+      await fetchMain(base.repository, base.main, programs, site.name, site.host);
+    }
   }
   const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
     host,
@@ -2009,6 +2082,7 @@ async function readProject(
     worktrees,
     deliveries,
     team: operationSettings(config).mode === 'team',
+    fetchNote,
   };
 }
 type Project = Awaited<ReturnType<typeof readProject>>;
@@ -2221,6 +2295,7 @@ export async function observe(
       : null;
   host.write(JSON.stringify(origin ? { ...line, origin } : line));
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
+  if (project.fetchNote !== null) host.output('stderr', Buffer.from(`${project.fetchNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   return exit;
@@ -2585,12 +2660,21 @@ async function collectProject(
     workTimes: (job: string) => workTimes(host, job),
     covered: coveredResults(jobRecordFiles),
   };
+  const mainCommits = new Set(merges.line.map((entry) => entry.commit));
+  let verifiedOnMain = false;
+  const failedVerifyHeads = new Set<string>();
   for (const kind of resultSources.map((source) => source(input))) {
     if (kind.roots.length === 0 && kind.adapter !== routerResultSource.adapter) continue;
-    const { awaiting: count, known: skipped } = await readResults(
+    const {
+      awaiting: count,
+      known: skipped,
+      verifiedOnMain: foundOnMain,
+      failedVerifyHeads: failedHeads,
+    } = await readResults(
       request,
       kind,
       merges.merges,
+      mainCommits,
       collected,
       telemetry,
       resultPlaces,
@@ -2603,6 +2687,8 @@ async function collectProject(
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
     verifyKnown += skipped;
+    if (foundOnMain) verifiedOnMain = true;
+    for (const head of failedHeads) failedVerifyHeads.add(head);
   }
   // Only the results tell us which conversations have their usage counted by
   // a job. Keep the established event order, with sessions before results.
@@ -2907,6 +2993,22 @@ async function collectProject(
       ? {}
       : { measurementLine: measurementLine(report, request.measurementLine) }),
   };
-  const sentence = outcomeLine(current, levels);
+  const noMergedChanges = current.deliveries.every((item) =>
+    item.reasons.includes('merge_unknown'),
+  );
+  const nonGithubHost =
+    noMergedChanges &&
+    request.githubHost === 'github.com' &&
+    request.github === null &&
+    (await hostedOrigin(request.repository, options.value('--git'))) !== null;
+  const unrecordedDirectDeliveries =
+    nonGithubHost &&
+    (verifiedOnMain ||
+      (await hasUnrecordedApprovalOnMain(request.repository, mainCommits, failedVerifyHeads)));
+  const sentence = outcomeLine(
+    current,
+    levels,
+    unrecordedDirectDeliveries ? { unrecordedDirectDeliveries: true } : undefined,
+  );
   return { exit, status: collection.status, line, sentence, view };
 }

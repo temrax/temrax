@@ -13,16 +13,20 @@ import {
 import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { canonicalGovernanceText } from '@temrax/schema/governance';
+import { canonicalJson } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
+import { fetchBranch, fetchGitHostMain, fetchMain, startCollection } from '../src/collection.ts';
+import type { GitPushRunner } from '../src/git-push.ts';
 import { accountHome } from './support/account-home.ts';
+import { runRealGit } from './support/git-host.ts';
 import { git } from './support/observed.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, makeWorld } from './support/world.ts';
 import { HARMLESS } from '../../verify/test/support/git-settings.ts';
-import { commit, project, PULL, put } from './support/observe-outcome.ts';
+import { commit, digest, project, PULL, put, storeFast } from './support/observe-outcome.ts';
 
 const GITHUB = 'https://github.com/';
 
@@ -841,4 +845,406 @@ test('a timed-out fetch continues a standalone top-level await process cleanly',
     server.close();
     server.unref();
   }
+});
+
+function makeNonGithubRepo(t: TestContext, originUrl: string) {
+  const world = makeWorld(t);
+  const bare = join(world.root, 'remote.git');
+  const repo = join(world.root, 'repo');
+  const obsRoot = join(world.root, 'obs');
+  mkdirSync(obsRoot, { recursive: true });
+  git(world.root, null, 'init', '--bare', '--quiet', '--initial-branch', 'main', bare);
+  git(world.root, null, 'init', '--quiet', '--initial-branch', 'main', repo);
+  put(
+    join(repo, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: { adapter: 'node' },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  );
+  git(repo, '2030-01-01T00:00:00Z', 'add', '--', 'temrax.config.json');
+  git(repo, '2030-01-01T00:00:00Z', 'commit', '--quiet', '--no-gpg-sign', '-m', 'Initial setup');
+  const base = git(repo, null, 'rev-parse', 'HEAD');
+  git(repo, null, 'push', '--quiet', bare, `${base}:refs/heads/main`);
+  git(repo, null, 'update-ref', 'refs/remotes/origin/main', base);
+  git(repo, null, 'remote', 'add', 'origin', originUrl);
+  return { world, bare, repo, obsRoot, base };
+}
+
+test('observe --fetch outside GitHub fetches origin main over HTTPS and SSH without gh, and keeps explicit GitHub and credential refusals', async (t) => {
+  for (const [label, originUrl, expectedProto, hostName, port, repoPath] of [
+    [
+      'standard-port HTTPS',
+      'https://gitlab.example/team/app.git',
+      'https',
+      'gitlab.example',
+      null,
+      'team/app',
+    ],
+    [
+      'custom-port HTTPS',
+      'https://gitea.example:3443/stranger/app.git',
+      'https',
+      'gitea.example',
+      '3443',
+      'stranger/app',
+    ],
+    [
+      'SSH',
+      'ssh://git@gitea.example:2222/stranger/app.git',
+      'ssh',
+      'gitea.example',
+      '2222',
+      'stranger/app',
+    ],
+  ] as const) {
+    const { world, bare, repo, obsRoot, base } = makeNonGithubRepo(t, originUrl);
+    git(repo, null, 'checkout', '--quiet', '-b', 'feat/change');
+    const delivered = commit(repo, '2030-01-02T00:00:00Z', 'change.txt', 'Add change');
+    const tree = git(repo, null, 'rev-parse', `${delivered}^{tree}`);
+    // Advance remote main without updating local refs/remotes/origin/main yet.
+    git(repo, null, 'push', '--quiet', bare, `${delivered}:refs/heads/main`);
+    assert.equal(git(repo, null, 'rev-parse', 'refs/remotes/origin/main'), base);
+    // Record a v2 direct gate-decision for this delivery.
+    const decision = canonicalGovernanceText({
+      schemaVersion: 2,
+      kind: 'gate-decision',
+      decision: 'merge',
+      effectLevel: 'required',
+      subject: {
+        host: hostName,
+        port,
+        path: repoPath,
+        target: 'main',
+        base,
+        head: delivered,
+        tree,
+      },
+      inputs: { verify: digest('a') },
+    });
+    storeFast(repo, 'decisions', [decision], '2030-01-02T00:00:05Z');
+
+    let calls = 0;
+    const bridge = (): GitPushRunner => ({
+      async run(invocation) {
+        calls += 1;
+        assert.equal(invocation.env.GIT_ALLOW_PROTOCOL, expectedProto, label);
+        assert.equal(invocation.env.GIT_TERMINAL_PROMPT, '0', label);
+        assert.ok(invocation.args.includes(`protocol.${expectedProto}.allow=always`), label);
+        assert.ok(invocation.args.includes('credential.interactive=never'), label);
+        if (expectedProto === 'ssh') {
+          assert.ok(
+            invocation.args.some(
+              (arg) => arg.startsWith('core.sshCommand=') && arg.includes('BatchMode=yes'),
+            ),
+            label,
+          );
+        }
+        const mappedArgs = invocation.args.map((arg) =>
+          arg.endsWith(`=${originUrl}`)
+            ? `${arg.slice(0, arg.indexOf('=') + 1)}${bare}`
+            : arg === `protocol.${expectedProto}.allow=always`
+              ? 'protocol.file.allow=always'
+              : arg,
+        );
+        return runRealGit(
+          gitPath(),
+          mappedArgs,
+          invocation.cwd,
+          { ...invocation.env, GIT_ALLOW_PROTOCOL: 'file' },
+          invocation.timeoutMs,
+        );
+      },
+    });
+    const host = {
+      ...world.host,
+      github: () => assert.fail(`${label}: non-GitHub observe --fetch must never invoke gh`),
+      gitPush: bridge,
+    };
+
+    const exit = await run(
+      [
+        'observe',
+        '--repository',
+        repo,
+        '--root',
+        obsRoot,
+        '--fetch',
+        '--verify-results',
+        join(world.root, 'empty-results'),
+      ].filter((_, i, arr) => i < 6 || (mkdirSync(arr[7]!, { recursive: true }), true)),
+      host,
+    );
+    assert.equal(exit, EXIT.passed, `${label}: ${world.lines.at(-1)}`);
+    const line = JSON.parse(world.lines.at(-1)!);
+    assert.equal(calls, 1, label);
+    assert.equal(git(repo, null, 'rev-parse', 'refs/remotes/origin/main'), delivered, label);
+    assert.equal(line.deliveries, 1, label);
+    assert.equal(line.origin.host, hostName, label);
+    assert.doesNotMatch(world.output.stderr, /Could not fetch/u, label);
+  }
+
+  // Fallback twin: when non-GitHub --fetch cannot reach the remote, observe still succeeds locally
+  // and prints the two commands that work.
+  const offline = makeNonGithubRepo(t, 'https://gitlab.example/team/offline.git');
+  const emptyResults = join(offline.world.root, 'empty-results');
+  mkdirSync(emptyResults, { recursive: true });
+  const failingRunner = (): GitPushRunner => ({
+    async run() {
+      return { exit: 128, stdout: '', stderr: 'fatal: unable to access' };
+    },
+  });
+  const offlineExit = await run(
+    [
+      'observe',
+      '--repository',
+      offline.repo,
+      '--root',
+      offline.obsRoot,
+      '--fetch',
+      '--verify-results',
+      emptyResults,
+    ],
+    {
+      ...offline.world.host,
+      github: () => assert.fail('must not invoke gh'),
+      gitPush: failingRunner,
+    },
+  );
+  assert.equal(offlineExit, EXIT.passed);
+  assert.match(offline.world.output.stderr, /Could not fetch main from gitlab\.example\./u);
+  assert.match(offline.world.output.stderr, /git fetch origin/u);
+  assert.match(offline.world.output.stderr, /temrax observe/u);
+
+  // Refusal twin 1: untrusted repo .git/config refuses fetchGitHostMain without touching transport.
+  git(offline.repo, null, 'config', 'core.sshCommand', 'evil');
+  const blockedByConfig = await fetchGitHostMain(
+    {
+      environment: offline.world.host.environment,
+      gitPush: () => assert.fail('untrusted config must not invoke transport'),
+    },
+    offline.repo,
+    'refs/remotes/origin/main',
+    gitPath(),
+    {
+      url: 'https://gitlab.example/team/offline.git',
+      protocol: 'https',
+      host: 'gitlab.example',
+      port: null,
+      path: 'team/offline',
+      displayHost: 'gitlab.example',
+    },
+  );
+  assert.equal(blockedByConfig, false);
+  git(offline.repo, null, 'config', '--unset', 'core.sshCommand');
+
+  // Refusal twin 2: explicit --github-repository on a non-GitHub origin still refuses github_host_mismatch.
+  const explicitExit = await run(
+    [
+      'observe',
+      '--repository',
+      offline.repo,
+      '--root',
+      offline.obsRoot,
+      '--fetch',
+      '--github-repository',
+      'team/offline',
+    ],
+    offline.world.host,
+  );
+  assert.equal(explicitExit, EXIT.refused);
+  assert.equal(JSON.parse(offline.world.lines.at(-1)!).refusal, 'github_host_mismatch');
+
+  // Refusal twin 3: embedded password in non-GitHub origin refuses without echoing credentials.
+  const secretOrigin = [
+    'https://',
+    ['alice', 'secret-token'].join(':'),
+    '@gitlab.example/t/a.git',
+  ].join('');
+  git(offline.repo, null, 'remote', 'set-url', 'origin', secretOrigin);
+  const credExit = await run(
+    ['observe', '--repository', offline.repo, '--root', offline.obsRoot, '--fetch'],
+    offline.world.host,
+  );
+  assert.equal(credExit, EXIT.refused);
+  assert.equal(JSON.parse(offline.world.lines.at(-1)!).refusal, 'checkout_refused');
+  assert.doesNotMatch(offline.world.lines.at(-1)!, /secret-token/u);
+});
+
+test('non-GitHub project delivered with Temrax 1.2.0 explains why old deliveries are uncounted and counts the first new delivery', async (t) => {
+  const { world, bare, repo, obsRoot, base } = makeNonGithubRepo(
+    t,
+    'https://gitea.example:3443/stranger/upgraded.git',
+  );
+  const verifyDir = join(world.root, 'verify-results');
+  const emptyVerifyDir = join(world.root, 'empty-verify');
+  mkdirSync(verifyDir, { recursive: true });
+  mkdirSync(emptyVerifyDir, { recursive: true });
+
+  // Twin A: fresh non-GitHub repo with zero deliveries still asks to run git fetch after a delivery.
+  const freshExit = await run(
+    ['observe', '--repository', repo, '--root', obsRoot, '--verify-results', verifyDir],
+    world.host,
+  );
+  assert.equal(freshExit, EXIT.passed);
+  assert.equal(JSON.parse(world.lines.at(-1)!).deliveries, 0);
+  assert.match(
+    world.output.stderr,
+    /No merged change was found on the main line of this project\. After a delivery, run `git fetch` first\./u,
+  );
+
+  // Twin B: simulate a Temrax 1.2.0 delivery (commit pushed to origin/main + passed verify-result + plan-scaffold in approvals, NO v2 gate-decision).
+  git(repo, null, 'checkout', '--quiet', '-b', 'feat/from-120');
+  const commit120 = commit(repo, '2030-01-02T00:00:00Z', 'from120.txt', 'Delivered with 1.2.0');
+  const tree120 = git(repo, null, 'rev-parse', `${commit120}^{tree}`);
+  git(repo, null, 'push', '--quiet', bare, `${commit120}:refs/heads/main`);
+  git(repo, null, 'update-ref', 'refs/remotes/origin/main', commit120);
+
+  put(
+    join(verifyDir, 'run-120', 'verify-result.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: 'verify-result',
+      run: digest('1'),
+      mode: 'required',
+      verdict: 'passed',
+      reason: null,
+      gateValid: true,
+      candidate: commit120,
+      tree: tree120,
+      base,
+      timing: { startedAt: '2030-01-02T00:00:01Z', endedAt: '2030-01-02T00:00:02Z' },
+      counts: { obligations: 1, fresh: 1, reused: 0, passed: 1, failed: 0, blocked: 0, cases: 1 },
+      plan: { basePlan: digest('2'), scaffold: digest('3'), approval: digest('3'), bound: true },
+    }),
+  );
+
+  const beforeStderr1 = world.output.stderr.length;
+  const after120Exit = await run(
+    ['observe', '--repository', repo, '--root', obsRoot, '--verify-results', verifyDir],
+    world.host,
+  );
+  assert.equal(after120Exit, EXIT.passed);
+  assert.equal(JSON.parse(world.lines.at(-1)!).deliveries, 0);
+  assert.match(
+    world.output.stderr.slice(beforeStderr1),
+    /Deliveries made with Temrax 1\.2\.0 outside GitHub cannot be counted\. Your first delivery with this version will be counted\./u,
+  );
+  assert.doesNotMatch(world.output.stderr.slice(beforeStderr1), /run `git fetch` first/u);
+
+  // Twin C: even without verify-results on disk, a stored 1.2.0 plan-scaffold in refs/temrax/approvals on origin/main gives the honest reason.
+  const scaffold = canonicalJson({
+    schemaVersion: 1,
+    kind: 'plan-scaffold',
+    binding: {
+      head: commit120,
+      tree: tree120,
+      base,
+      package: 'V1.295',
+      basePlan: digest('2'),
+      profile: digest('4'),
+      contract: digest('5'),
+    },
+    groups: [{ group: 'node', members: ['src/calc.mjs'], fixed: false, steps: [digest('7')] }],
+    inventory: {
+      total: 1,
+      kinds: [{ testKind: 'unit', cases: 1 }],
+      groups: [{ group: 'node', cases: 1 }],
+    },
+  });
+  storeFast(repo, 'approvals', [scaffold], '2030-01-02T00:00:01Z');
+  const beforeStderr2 = world.output.stderr.length;
+  const fallbackExit = await run(
+    ['observe', '--repository', repo, '--root', obsRoot, '--verify-results', emptyVerifyDir],
+    world.host,
+  );
+  assert.equal(fallbackExit, EXIT.passed);
+  assert.match(
+    world.output.stderr.slice(beforeStderr2),
+    /Deliveries made with Temrax 1\.2\.0 outside GitHub cannot be counted\./u,
+  );
+
+  // Twin D: a failed/red verify result on a hand-pushed commit does NOT trigger the 1.2.0 message.
+  const redRepo = makeNonGithubRepo(t, 'https://gitea.example:3443/stranger/red-only.git');
+  const redVerifyDir = join(redRepo.world.root, 'red-verify');
+  mkdirSync(redVerifyDir, { recursive: true });
+  git(redRepo.repo, null, 'checkout', '--quiet', '-b', 'feat/red');
+  const redCommit = commit(redRepo.repo, '2030-01-02T00:00:00Z', 'red.txt', 'Red hand push');
+  const redTree = git(redRepo.repo, null, 'rev-parse', `${redCommit}^{tree}`);
+  git(redRepo.repo, null, 'update-ref', 'refs/remotes/origin/main', redCommit);
+  put(
+    join(redVerifyDir, 'run-red', 'verify-result.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: 'verify-result',
+      run: digest('6'),
+      mode: 'required',
+      verdict: 'failed',
+      reason: 'red_evidence',
+      gateValid: false,
+      candidate: redCommit,
+      tree: redTree,
+      base: redRepo.base,
+      timing: { startedAt: '2030-01-02T00:00:01Z', endedAt: '2030-01-02T00:00:02Z' },
+      counts: { obligations: 1, fresh: 1, reused: 0, passed: 0, failed: 1, blocked: 0, cases: 1 },
+      plan: { basePlan: digest('2'), scaffold: digest('3'), approval: digest('3'), bound: true },
+    }),
+  );
+  const redExit = await run(
+    [
+      'observe',
+      '--repository',
+      redRepo.repo,
+      '--root',
+      redRepo.obsRoot,
+      '--verify-results',
+      redVerifyDir,
+    ],
+    redRepo.world.host,
+  );
+  assert.equal(redExit, EXIT.passed);
+  assert.doesNotMatch(redRepo.world.output.stderr, /1\.2\.0/u);
+
+  // Twin E: first delivery with the new version (v2 gate-decision recorded) IS counted as deliveries: 1.
+  git(repo, null, 'checkout', '--quiet', '-b', 'feat/from-new', commit120);
+  const commitNew = commit(repo, '2030-01-03T00:00:00Z', 'fromnew.txt', 'Delivered with new');
+  const treeNew = git(repo, null, 'rev-parse', `${commitNew}^{tree}`);
+  git(repo, null, 'push', '--quiet', bare, `${commitNew}:refs/heads/main`);
+  git(repo, null, 'update-ref', 'refs/remotes/origin/main', commitNew);
+  storeFast(
+    repo,
+    'decisions',
+    [
+      canonicalGovernanceText({
+        schemaVersion: 2,
+        kind: 'gate-decision',
+        decision: 'merge',
+        effectLevel: 'required',
+        subject: {
+          host: 'gitea.example',
+          port: '3443',
+          path: 'stranger/upgraded',
+          target: 'main',
+          base: commit120,
+          head: commitNew,
+          tree: treeNew,
+        },
+        inputs: { verify: digest('b') },
+      }),
+    ],
+    '2030-01-03T00:00:05Z',
+  );
+  const beforeStderr3 = world.output.stderr.length;
+  const afterNewExit = await run(
+    ['observe', '--repository', repo, '--root', obsRoot, '--verify-results', verifyDir],
+    world.host,
+  );
+  assert.equal(afterNewExit, EXIT.passed);
+  assert.equal(JSON.parse(world.lines.at(-1)!).deliveries, 1);
+  assert.doesNotMatch(world.output.stderr.slice(beforeStderr3), /1\.2\.0/u);
 });
