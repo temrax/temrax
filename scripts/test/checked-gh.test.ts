@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test, type TestContext } from 'node:test';
+import { describe, test, type TestContext } from 'node:test';
 
 import { HookBlocked } from '../../.githooks/lib/process.ts';
 import { PUBLIC_LIST_FOLDER, loadSearchList } from '../../.githooks/lib/search-list.ts';
@@ -155,6 +155,7 @@ function fixture(
     jobs?: (runId: number) => string;
     /** The enqueue answer. Default: an entry at the head the call names. */
     enqueueAnswer?: (head: string) => string;
+    queueAnswer?: (index: number) => { status: number; stdout: string };
   } = {},
 ): Fixture {
   const folder = mkdtempSync(path.join(tmpdir(), 'temrax-checked-gh-test-'));
@@ -208,6 +209,7 @@ function fixture(
       },
       runGhForAnswer(ghArgs) {
         calls.push({ args: ghArgs, files: new Map() });
+        if (options.queueAnswer) return options.queueAnswer(calls.length - 1);
         const head = ghArgs.find((argument) => argument.startsWith('head='))?.slice(5) ?? '';
         return {
           status: options.postStatus ?? 0,
@@ -1252,4 +1254,178 @@ test('a queue entry names the merge group commit, not the head: the live shape i
     assert.throws(() => foreign.run(submit), HookBlocked, JSON.stringify(entry));
     assert.equal(foreign.calls.length, 0);
   }
+});
+
+describe('pr dequeue', () => {
+  const head = 'a'.repeat(40);
+  const other = 'b'.repeat(40);
+  const command = ['pr', 'dequeue', '7', '--expected-head', head];
+  const queue = { id: 'MQ_1' };
+  const entry = { id: 'MQE_1', mergeQueue: queue };
+  const pull = {
+    id: 'PR_7',
+    number: 7,
+    state: 'OPEN',
+    isDraft: false,
+    baseRefName: 'main',
+    headRefOid: head,
+    isInMergeQueue: true,
+    mergeQueueEntry: entry,
+  };
+  const absent = { isInMergeQueue: false, mergeQueueEntry: null };
+  function snapshot(change: object = {}, repository: object = {}) {
+    return JSON.stringify({
+      data: {
+        repository: {
+          nameWithOwner: 'o/r',
+          mergeQueue: queue,
+          pullRequest: { ...pull, ...change },
+          ...repository,
+        },
+      },
+    });
+  }
+  function receipt(id = entry.id, headRefOid = head, pr = pull.id) {
+    const mergeQueueEntry = { id, pullRequest: { id: pr, headRefOid } };
+    return JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry } } });
+  }
+
+  function dequeueFixture(t: TestContext) {
+    const replies = [snapshot(), snapshot(), receipt(), snapshot(absent)];
+    let failedCall = -1;
+    const gh = fixture(t, {
+      queueAnswer: (index) => ({
+        status: index === failedCall ? 1 : 0,
+        stdout: replies[index] ?? '',
+      }),
+    });
+    function run(failure = -1) {
+      gh.calls.length = gh.output.length = 0;
+      failedCall = failure;
+      return gh.run(command);
+    }
+    return {
+      get calls() {
+        return gh.calls.map((call) => call.args);
+      },
+      lines: gh.output,
+      replies,
+      run,
+    };
+  }
+
+  test('dequeue accepts just the number and full expected head', () => {
+    assert.equal(planCall(command).verb, 'pr dequeue');
+    for (const args of [
+      ['pr', 'dequeue', '0', '--expected-head', head],
+      ['pr', 'dequeue', '7'],
+      ['pr', 'dequeue', '7', '--expected-head', head.slice(1)],
+      [...command, '8'],
+      [...command, '--expected-head', other],
+      [...command, '--repo=o/elsewhere'],
+      [...command, '--body-file', 'comment.md'],
+      [...command, '--comment', 'text'],
+      [...command, '--github-app-id', '1', '--github-app-key', path.join(tmpdir(), 'unused')],
+    ])
+      assert.throws(() => planCall(args), CommandRefused);
+  });
+
+  test('only the confirmed entry on main can be removed, once, without publishing text', (t) => {
+    const f = dequeueFixture(t);
+    assert.equal(f.run(), 0);
+    const api = ['api', 'graphql', '--hostname=github.com', '-f'];
+    const read = [
+      ...api,
+      'query=query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { nameWithOwner mergeQueue(branch: "main") { id } pullRequest(number: $number) { id number state isDraft baseRefName headRefOid isInMergeQueue mergeQueueEntry { id mergeQueue { id } } } } }',
+      '-f',
+      'owner=o',
+      '-f',
+      'name=r',
+      '-F',
+      'number=7',
+    ];
+    const write = [
+      ...api,
+      'query=mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { id pullRequest { id headRefOid } } } }',
+      '-f',
+      'id=PR_7',
+    ];
+    assert.deepEqual(f.calls, [read, read, write, read]);
+    assert.deepEqual(f.lines, ['dequeued pull request 7 from main at the expected head']);
+  });
+
+  test('a missing, different or ambiguous target stops before any mutation', (t) => {
+    const f = dequeueFixture(t);
+    for (const answer of [
+      snapshot({ headRefOid: other }),
+      snapshot(absent),
+      snapshot({ number: 8 }),
+      snapshot({ id: 'other' }),
+      snapshot({ state: 'CLOSED' }),
+      snapshot({ state: 'MERGED' }),
+      snapshot({ isDraft: true }),
+      snapshot({ baseRefName: 'release' }),
+      snapshot({ isInMergeQueue: false }),
+      snapshot({ mergeQueueEntry: null }),
+      snapshot({ mergeQueueEntry: { ...entry, id: '' } }),
+      snapshot({ mergeQueueEntry: { ...entry, mergeQueue: { id: 'MQ_2' } } }),
+      snapshot({}, { mergeQueue: null }),
+      snapshot({}, { nameWithOwner: 'o/elsewhere' }),
+      snapshot().replace('"data":', '"errors":[],"data":'),
+      snapshot().replace('"number":7', '"number":8,"number":7'),
+      'invalid',
+    ]) {
+      f.replies[0] = answer;
+      assert.throws(f.run, CommandRefused);
+      assert.equal(f.calls.length, 1);
+      assert.match(f.calls[0]![4]!, /^query=query\(/u);
+      assert.deepEqual(f.lines, []);
+    }
+    f.replies[0] = snapshot();
+    assert.equal(f.run(), 0);
+  });
+
+  test('a changed entry or head at the last read cannot authorize removal', (t) => {
+    const f = dequeueFixture(t);
+    for (const answer of [
+      snapshot({ id: 'PR_8' }),
+      snapshot({ headRefOid: other }),
+      snapshot({ mergeQueueEntry: { ...entry, id: 'MQE_2' } }),
+      snapshot(absent),
+    ]) {
+      f.replies[1] = answer;
+      assert.throws(f.run, CommandRefused);
+      assert.equal(f.calls.length, 2);
+      assert.ok(f.calls.every((args) => args[4]?.startsWith('query=query(')));
+    }
+    f.replies[1] = snapshot();
+    assert.equal(f.run(), 0);
+  });
+
+  test('an uncertain result never repeats the write or reports a successful removal', (t) => {
+    const f = dequeueFixture(t);
+    for (const [index, answer] of [
+      [2, receipt('MQE_2')],
+      [2, receipt(entry.id, other)],
+      [2, receipt(entry.id, head, 'PR_8')],
+      [2, receipt().replace('"data":', '"errors":[],"data":')],
+      [2, '{}'],
+      [3, snapshot()],
+      [3, snapshot({ ...absent, id: 'PR_8' })],
+      [3, snapshot({ ...absent, headRefOid: other })],
+    ] as const) {
+      const saved = f.replies[index]!;
+      f.replies[index] = answer;
+      assert.throws(f.run, HookBlocked);
+      assert.equal(f.calls.filter((args) => args[4]?.startsWith('query=mutation(')).length, 1);
+      assert.deepEqual(f.lines, []);
+      f.replies[index] = saved;
+    }
+    for (const index of [0, 1, 2, 3]) {
+      assert.throws(() => f.run(index), index < 2 ? CommandRefused : HookBlocked);
+      assert.equal(f.calls.length, index + 1);
+      assert.deepEqual(f.lines, []);
+    }
+    assert.equal(f.run(), 0);
+  });
 });

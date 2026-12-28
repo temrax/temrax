@@ -1035,6 +1035,159 @@ test('concurrent installation finishing between any two readPair Git calls still
   }
 });
 
+test('transient zero link count during concurrent config replacement retries safely without admitting a linked file', (t) => {
+  const interceptLstat = (sandbox: Sandbox, targetFile: string, body: string) => {
+    const file = path.join(sandbox.root, 'observe-lstat.cjs');
+    const hitsFile = path.join(sandbox.root, 'lstat-hits');
+    writeFileSync(hitsFile, '0');
+    const norm = (p: string) => {
+      const s = slashed(path.resolve(p));
+      return process.platform === 'win32' ? s.toLowerCase() : s;
+    };
+    const target = norm(targetFile);
+    writeFileSync(
+      file,
+      [
+        "const fs = require('node:fs'), path = require('node:path');",
+        'const orig = fs.lstatSync;',
+        'const target = ' + JSON.stringify(target) + ';',
+        'const hitsFile = ' + JSON.stringify(hitsFile) + ';',
+        "const norm = (p) => { const s = path.resolve(String(p)).replace(/\\\\/g, '/'); return process.platform === 'win32' ? s.toLowerCase() : s; };",
+        'let hits = 0;',
+        'fs.lstatSync = function (p, options) {',
+        '  const stat = orig.call(fs, p, options);',
+        '  if (stat && norm(p) === target) {',
+        '    hits++;',
+        '    fs.writeFileSync(hitsFile, String(hits));',
+        body,
+        '  }',
+        '  return stat;',
+        '};',
+        "require('node:module').syncBuiltinESMExports();",
+      ].join('\n'),
+    );
+    sandbox.env.NODE_OPTIONS = '--require ' + JSON.stringify(file);
+    return () => Number(readFileSync(hitsFile, 'utf8'));
+  };
+
+  // Valid counterpart 1: concurrent installer replaces .git/config via rename; first lstat sees nlink === 0.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const hooks = slashed(path.join(sandbox.repository, '.githooks'));
+    const config = path.join(sandbox.repository, '.git', 'config');
+    const hits = interceptLstat(
+      sandbox,
+      config,
+      `if (hits === 1) {` +
+        `  require('node:child_process').execFileSync('git', ['config', '--local', '--replace-all', 'core.hooksPath', ${JSON.stringify(hooks)}], { cwd: ${JSON.stringify(sandbox.repository)}, env: process.env });` +
+        `  return Object.create(stat, { nlink: { value: 0, enumerable: true } });` +
+        `}`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(hits(), 1);
+    assert.equal(
+      sandbox.git(['config', '--get-all', 'core.hooksPath']).stdout.trim().split('\n').length,
+      1,
+    );
+    assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+  }
+
+  // Valid counterpart 2: unrelated atomic replacement of .git/config leaves hooksPath unset; retry re-checks nlink === 1 and writes cleanly.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const config = path.join(sandbox.repository, '.git', 'config');
+    const hits = interceptLstat(
+      sandbox,
+      config,
+      `if (hits === 1) return Object.create(stat, { nlink: { value: 0, enumerable: true } });`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(hits(), 2);
+    assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+  }
+
+  // Valid counterpart 3: transient nlink === 0 on config.worktree during worktree override repair.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const hooks = slashed(path.join(sandbox.repository, '.githooks'));
+    const stale = path.join(sandbox.root, 'stale-wt');
+    mkdirSync(stale);
+    sandbox.git(['config', '--local', 'core.hooksPath', hooks]);
+    sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+    sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(stale)], { cwd: worktree });
+    const wtDir = sandbox
+      .git(['rev-parse', '--path-format=absolute', '--absolute-git-dir'], { cwd: worktree })
+      .stdout.trim();
+    const wtConfig = path.join(wtDir, 'config.worktree');
+    const hits = interceptLstat(
+      sandbox,
+      wtConfig,
+      `if (hits === 1) return Object.create(stat, { nlink: { value: 0, enumerable: true } });`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(hits(), 2);
+    assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), hooks));
+  }
+
+  // Refusal counterpart 1: a replacement that is itself hard-linked is still refused on retry without writing through.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const config = path.join(sandbox.repository, '.git', 'config');
+    const outside = path.join(sandbox.root, 'outside-config');
+    const original = readFileSync(config, 'utf8');
+    writeFileSync(outside, original);
+    const hits = interceptLstat(
+      sandbox,
+      config,
+      `if (hits === 1) {` +
+        `  fs.unlinkSync(${JSON.stringify(config)});` +
+        `  fs.linkSync(${JSON.stringify(outside)}, ${JSON.stringify(config)});` +
+        `  return Object.create(stat, { nlink: { value: 0, enumerable: true } });` +
+        `}`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 1);
+    assert.equal(hits(), 2);
+    assert.match(result.stderr, /refusing to write a linked config/);
+    assert.equal(readFileSync(outside, 'utf8'), original);
+  }
+
+  // Refusal counterpart 2: persistent nlink === 0 never proceeds to write and fails closed.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const config = path.join(sandbox.repository, '.git', 'config');
+    const hits = interceptLstat(
+      sandbox,
+      config,
+      `return Object.create(stat, { nlink: { value: 0, enumerable: true } });`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 1);
+    assert.equal(hits(), 3);
+    assert.match(result.stderr, /config changed while checking/);
+    assert.equal(value(sandbox, worktree), '');
+  }
+
+  // Refusal counterpart 3: non-regular entry with nlink === 0 refuses immediately without retrying.
+  {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const config = path.join(sandbox.repository, '.git', 'config');
+    const hits = interceptLstat(
+      sandbox,
+      config,
+      `return Object.create(stat, { isFile: { value: () => false }, nlink: { value: 0, enumerable: true } });`,
+    );
+    const result = bootstrap(sandbox, worktree);
+    assert.equal(result.status, 1);
+    assert.equal(hits(), 1);
+    assert.match(result.stderr, /refusing to write a linked config/);
+    assert.equal(value(sandbox, worktree), '');
+  }
+});
+
 test('a missing executable, a vanished working directory and a timeout give different causes', (t) => {
   const { sandbox, worktree } = configured(t);
   const noGit = spawnSync(process.execPath, [BOOTSTRAP], {

@@ -344,7 +344,12 @@ function readPair(git: Git, folder: string, listedDir?: string) {
 
 function requireWritableConfig(file: string) {
   const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1))
+  if (!stat) return;
+  // On Linux, lockless lstat racing with Git's atomic rename of config.lock can observe
+  // the replaced regular inode with nlink === 0. Retry so we re-read and check the new inode.
+  if (stat.isFile() && stat.nlink === 0)
+    throw new LockBusy(path.basename(file) + ' changed while checking; retry');
+  if (!stat.isFile() || stat.nlink !== 1)
     throw new BootstrapFailed('refusing to write a linked ' + path.basename(file));
 }
 

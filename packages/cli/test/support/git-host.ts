@@ -1,14 +1,32 @@
 import { execFile } from 'node:child_process';
-import fs, { existsSync, readFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { join, posix } from 'node:path';
+import { basename, dirname, join, posix } from 'node:path';
 import type { TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
 import type { GitPushInvocation, GitPushResult, GitPushRunner } from '../../src/git-push.ts';
 import type { Host } from '../../src/host.ts';
+import { projectText } from '../../../gate/test/support/world.ts';
 import { VERIFIED_PROJECT } from './claim-7.ts';
-import { gateWorld, git } from './gate-world.ts';
+import { BASE_FILES, DELIVERY, git } from './gate-world.ts';
+import { adapter } from './queue-world.ts';
 import { typedIn } from './typed-in.ts';
+import { makeHost } from './world.ts';
+
+function writeFiles(root: string, files: Readonly<Record<string, string>>): void {
+  for (const [path, text] of Object.entries(files)) {
+    const file = join(root, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  }
+}
+
+export function inProcessAdapterHost(host: Host): Host {
+  return {
+    ...host,
+    execution: (slot) => (basename(slot) === 'adapter' ? adapter : host.execution(slot)),
+  };
+}
 
 export function typedWithoutGh(t: TestContext, folder: string): void {
   const original = fs.realpathSync;
@@ -97,13 +115,33 @@ export async function gitHostSetup(
     }[];
     readonly approvers?: readonly string[];
     readonly configVersion?: 6 | 8 | 9 | 10;
+    readonly nativeAdapter?: true;
   } = {},
 ) {
   const originUrl = options.origin ?? 'https://gitlab.example/team/sub/app.git';
   const branch = options.branch ?? 'feature/add-login';
   const defaultBranch = options.defaultBranch ?? 'main';
-  const world = await gateWorld(t, {
-    config: {
+  const hostWorld = makeHost(t);
+  const host = options.nativeAdapter ? hostWorld.host : inProcessAdapterHost(hostWorld.host);
+  const work = join(hostWorld.root, 'work');
+  mkdirSync(work);
+  git(work, ['init', '--quiet', '--initial-branch', 'main']);
+  const commit = (message: string) => {
+    git(work, ['add', '--all']);
+    git(work, ['-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', message]);
+    return git(work, ['rev-parse', 'HEAD']);
+  };
+  writeFiles(work, {
+    ...BASE_FILES,
+    ...VERIFIED_PROJECT,
+    'test/a.test.mjs':
+      options.testFile ??
+      [
+        "import test from 'node:test';",
+        "test('first passing case', () => {});",
+        "test('second passing case', () => {});",
+      ].join('\n') + '\n',
+    'temrax.config.json': projectText({
       ...(options.configVersion === undefined ? {} : { version: options.configVersion }),
       required: options.requiredReviews ?? [],
       approvers: options.approvers ?? [],
@@ -112,25 +150,31 @@ export async function gitHostSetup(
         evidence: { verify: { effectLevel: 'required' } },
         ...(options.extraConfig ?? {}),
       },
-    },
-    files: {
-      ...VERIFIED_PROJECT,
-      'test/a.test.mjs':
-        options.testFile ??
-        [
-          "import test from 'node:test';",
-          "test('first passing case', () => {});",
-          "test('second passing case', () => {});",
-        ].join('\n') + '\n',
-    },
+    }),
   });
-  git(world.work, ['branch', '-m', branch]);
-  git(world.work, ['remote', 'add', 'origin', originUrl]);
-  typedIn(t, world.work);
+  const base = commit('Invented base');
+  writeFiles(work, DELIVERY);
+  const head = commit('Invented delivery');
+  git(work, ['branch', '-m', branch]);
+  git(work, ['remote', 'add', 'origin', originUrl]);
+  typedIn(t, work);
 
-  const invoke = async (host: Host) => {
-    const exit = await run(['deliver'], host);
-    return { exit, answer: JSON.parse(world.world.lines.at(-1)!) };
+  const world = {
+    world: hostWorld,
+    host,
+    work,
+    base,
+    head,
+    commitOn(parent: string, files: Readonly<Record<string, string>>, message: string) {
+      git(work, ['checkout', '--quiet', '--detach', parent]);
+      writeFiles(work, files);
+      return commit(message);
+    },
+  };
+
+  const invoke = async (overrideHost: Host) => {
+    const exit = await run(['deliver'], overrideHost);
+    return { exit, answer: JSON.parse(hostWorld.lines.at(-1)!) };
   };
 
   return { world, originUrl, branch, defaultBranch, invoke };

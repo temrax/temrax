@@ -1,8 +1,9 @@
+// Parser, transport, Requirements 1-4, and pre-origin checks for single-user Git-host delivery (V1.196).
+// Real bare-remote end-to-end and refusal-twin tests live in deliver-git-host-refusals.test.ts.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { run } from '../src/cli.ts';
 import {
   branchProtectedMessage,
@@ -12,7 +13,6 @@ import {
 } from '../src/cures.ts';
 import {
   classifyPushFailure,
-  type GitPushRunner,
   parseExactRefTip,
   parseLsRemoteBranchState,
   parsePushOrigin,
@@ -22,11 +22,9 @@ import {
 import type { Host } from '../src/host.ts';
 import { NOT_A_REPOSITORY_ADVICE } from '../src/init-advice.ts';
 import { EXIT } from '../src/outcome.ts';
-import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
-import { gitHostSetup, makeFakeRemote, runRealGit, typedWithoutGh } from './support/git-host.ts';
+import { gitHostSetup, makeFakeRemote, typedWithoutGh } from './support/git-host.ts';
 import { typedIn } from './support/typed-in.ts';
-import { gitPath } from './support/world.ts';
 
 test('parsePushOrigin separates GitHub, valid HTTPS/SSH hosts, credentials in URL, and unsupported protocols', () => {
   // Valid non-GitHub origins (HTTPS, Bitbucket username-only HTTPS, custom port, nested groups, SSH, SSH alias).
@@ -537,20 +535,20 @@ test('Requirement 3: merged answer uses Section 3 sentence and honestly tells th
   assert.equal(second.answer.message, expectedMessage);
   assert.equal(second.answer.green, first.answer.green);
 
-  // Bitbucket and GitLab each receive their own request noun in end-to-end delivery output.
+  // Bitbucket and GitLab each receive their own request noun in end-to-end delivery output (reusing verified green).
   for (const [origin, expectedEnding] of [
     ['https://bitbucket.org/team/app.git', 'Check that your pull request is closed.'],
     ['https://gitlab.com/team/app.git', 'Check that your merge request is closed.'],
   ] as const) {
-    const hostCase = await gitHostSetup(t, { origin });
+    git(world.work, ['remote', 'set-url', 'origin', origin]);
     const hostRemote = makeFakeRemote({
       defaultBranch: 'main',
-      targetTip: hostCase.world.base,
-      branchName: hostCase.branch,
-      branchTip: hostCase.world.head,
+      targetTip: world.base,
+      branchName: branch,
+      branchTip: world.head,
     });
-    const delivered = await hostCase.invoke({
-      ...hostCase.world.host,
+    const delivered = await invoke({
+      ...world.host,
       github: () => assert.fail('non-GitHub deliver must never invoke gh'),
       gitPush: () => hostRemote.runner,
     });
@@ -563,16 +561,19 @@ test('Requirement 3: merged answer uses Section 3 sentence and honestly tells th
 });
 
 test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the git-push path, even when gh fails or is missing', async (t) => {
+  const { world } = await gitHostSetup(t, {
+    origin: 'https://github.com/example-org/example-repo.git',
+  });
+  let gitPushCalls = 0;
+
   for (const [githubOrigin, withGhRefusal] of [
     ['https://github.com/example-org/example-repo.git', 'github_unavailable'],
     ['git@github.com:example-org/example-repo.git', 'github_unavailable'],
     ['ssh://git@github.com/example-org/example-repo.git', 'github_unavailable'],
     ['https://alice@github.com/example-org/example-repo.git', 'checkout_refused'],
   ] as const) {
-    const { world, row, hostFor } = await setup(t);
     git(world.work, ['remote', 'set-url', 'origin', githubOrigin]);
     typedIn(t, world.work);
-    let gitPushCalls = 0;
 
     // 4a. gh fails with auth error (exit 4), generic error (exit 1), and rate limit (403).
     for (const ghResult of [
@@ -586,7 +587,7 @@ test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the 
       },
     ]) {
       const exit = await run(['deliver'], {
-        ...hostFor([row]),
+        ...world.host,
         github: () => ({ run: async () => ghResult }),
         gitPush: () => {
           gitPushCalls += 1;
@@ -602,8 +603,8 @@ test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the 
     // 4b. gh is missing completely (`missing_gh`) — still NEVER falls back to git-push.
     typedWithoutGh(t, world.work);
     const missingExit = await run(['deliver'], {
-      ...hostFor([row]),
-      environment: { ...hostFor([row]).environment, PATH: '' },
+      ...world.host,
+      environment: { ...world.host.environment, PATH: '' },
       github: () => assert.fail('missing gh should refuse before calling runner'),
       gitPush: () => {
         gitPushCalls += 1;
@@ -617,11 +618,17 @@ test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the 
 
   // 4c. Configured GitHub Enterprise (`githubHost`) also stays on GitHub even when gh fails,
   // including when origin points to a different non-GitHub host (mismatch refuses on GitHub path).
-  const ghe = await setup(t, 'pass', 'main', undefined, 'ghe.corp.example');
-  typedIn(t, ghe.world.work);
+  const { world: ghe } = await gitHostSetup(t, {
+    origin: 'https://ghe.corp.example/example-org/example-repo.git',
+    configVersion: 10,
+    extraConfig: { githubHost: 'ghe.corp.example' },
+  });
+  git(ghe.work, ['update-ref', 'refs/remotes/origin/main', ghe.base]);
+  git(ghe.work, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+  typedIn(t, ghe.work);
   let ghePushCalls = 0;
   const gheExit = await run(['deliver'], {
-    ...ghe.hostFor([ghe.row]),
+    ...ghe.host,
     github: () => ({ run: async () => ({ exit: 4, stdout: new Uint8Array() }) }),
     gitPush: () => {
       ghePushCalls += 1;
@@ -629,203 +636,20 @@ test('Requirement 4: github.com and configured GitHub Enterprise NEVER take the 
     },
   });
   assert.equal(gheExit, EXIT.refused);
-  assert.equal(JSON.parse(ghe.world.world.lines.at(-1)!).refusal, 'github_unavailable');
+  assert.equal(JSON.parse(ghe.world.lines.at(-1)!).refusal, 'github_unavailable');
   assert.equal(ghePushCalls, 0);
 
-  git(ghe.world.work, ['remote', 'set-url', 'origin', 'https://gitlab.example/team/app.git']);
+  git(ghe.work, ['remote', 'set-url', 'origin', 'https://gitlab.example/team/app.git']);
   const gheMismatchExit = await run(['deliver'], {
-    ...ghe.hostFor([ghe.row]),
+    ...ghe.host,
     gitPush: () => {
       ghePushCalls += 1;
       return assert.fail('gitPush must NEVER be called on pinned githubHost mismatch');
     },
   });
   assert.equal(gheMismatchExit, EXIT.refused);
-  assert.equal(JSON.parse(ghe.world.world.lines.at(-1)!).refusal, 'github_host_mismatch');
+  assert.equal(JSON.parse(ghe.world.lines.at(-1)!).refusal, 'github_host_mismatch');
   assert.equal(ghePushCalls, 0);
-});
-
-test('real Git bare remote end-to-end (main checkout and linked worktree): isolates checkout hooks/config, verifies CAS push, and refuses mid-race move', async (t) => {
-  const { world, branch, invoke } = await gitHostSetup(t, {
-    origin: 'https://gitlab.example/team/sub/live.git',
-  });
-  const bare = join(world.world.root, 'remote.git');
-  git(world.world.root, ['init', '--bare', '--quiet', '--initial-branch', 'main', bare]);
-  // Seed remote main with base only (branch is NOT pushed yet).
-  git(world.work, ['push', '--quiet', bare, `${world.base}:refs/heads/main`]);
-
-  // Plant a checkout pre-push hook that would fail and leave a witness file if ever executed.
-  const hookWitness = join(world.world.root, 'hook-ran');
-  const hooksDir = join(world.work, '.git', 'hooks');
-  mkdirSync(hooksDir, { recursive: true });
-  writeFileSync(
-    join(hooksDir, 'pre-push'),
-    `#!/bin/sh\necho ran > "${hookWitness.replaceAll('\\', '/')}"\nexit 1\n`,
-    { mode: 0o755 },
-  );
-
-  // Test-only bridge: executes the real git binary inside Temrax's real disposable room.git,
-  // mapping the test HTTPS URL to the local bare repo while checking production isolation flags.
-  const realLocalBridge = (): GitPushRunner => ({
-    async run(invocation) {
-      assert.equal(invocation.env.GIT_ALLOW_PROTOCOL, 'https');
-      assert.equal(invocation.env.GIT_TERMINAL_PROMPT, '0');
-      assert.ok(existsSync(join(invocation.cwd, 'objects', 'info', 'alternates')));
-      const mappedArgs = invocation.args.map((arg) =>
-        arg === 'https://gitlab.example/team/sub/live.git'
-          ? bare
-          : arg === 'protocol.https.allow=always'
-            ? 'protocol.file.allow=always'
-            : arg,
-      );
-      return runRealGit(
-        gitPath(),
-        mappedArgs,
-        invocation.cwd,
-        { ...invocation.env, GIT_ALLOW_PROTOCOL: 'file' },
-        invocation.timeoutMs,
-      );
-    },
-  });
-
-  const liveHost: Host = {
-    ...world.host,
-    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
-    gitPush: realLocalBridge,
-  };
-
-  // Before pushing the branch: refused with branch_unpushed; remote main unchanged.
-  const beforePush = await invoke(liveHost);
-  assert.equal(beforePush.exit, EXIT.refused);
-  assert.equal(beforePush.answer.refusal, 'branch_unpushed');
-  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), world.base);
-
-  // User pushes branch (without hooks on this fixture push) so HEAD exists on remote branch.
-  git(world.work, ['push', '--quiet', '--no-verify', bare, `${world.head}:refs/heads/${branch}`]);
-
-  // Annotated tag on HEAD must NOT follow the push even when push.followTags=true in global config.
-  git(world.work, [
-    '-c',
-    'user.name=Example Author',
-    '-c',
-    'user.email=author@example.invalid',
-    'tag',
-    '-a',
-    'v0.0.1-unwanted',
-    '-m',
-    'Do not push tag',
-    world.head,
-  ]);
-
-  // Now real conditional push lands main == head from disposable room.git without firing checkout hooks or pushing tags.
-  const landed = await invoke(liveHost);
-  assert.equal(landed.exit, EXIT.passed, JSON.stringify(landed.answer));
-  assert.equal(landed.answer.outcome, 'merged');
-  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), world.head);
-  assert.equal(git(bare, ['tag', '--list']), '', 'annotated tags must not be pushed');
-  assert.equal(
-    existsSync(hookWitness),
-    false,
-    'checkout pre-push hook must never run during deliver',
-  );
-
-  // Linked worktree delivery: commit on a new branch in a linked worktree, push it, deliver via alternates.
-  const linked = join(world.world.root, 'linked-wt');
-  git(world.work, ['worktree', 'add', '--quiet', '-b', 'feature/from-wt', linked, world.head]);
-  writeFileSync(join(linked, 'wt-note.txt'), 'from linked worktree\n');
-  git(linked, ['add', '--all']);
-  git(linked, [
-    '-c',
-    'user.name=Example Author',
-    '-c',
-    'user.email=author@example.invalid',
-    'commit',
-    '--quiet',
-    '-m',
-    'Linked worktree commit',
-  ]);
-  const wtHead = git(linked, ['rev-parse', 'HEAD']);
-  assert.notEqual(wtHead, world.head);
-  git(linked, ['push', '--quiet', '--no-verify', bare, `${wtHead}:refs/heads/feature/from-wt`]);
-  typedIn(t, linked);
-  const wtExit = await run(['deliver'], liveHost);
-  const wtAnswer = JSON.parse(world.world.lines.at(-1)!);
-  assert.equal(wtExit, EXIT.passed, JSON.stringify(wtAnswer));
-  assert.equal(wtAnswer.outcome, 'merged');
-  assert.equal(wtAnswer.head, wtHead);
-  assert.equal(wtAnswer.base, world.head);
-  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), wtHead);
-  typedIn(t, world.work);
-
-  // Real mid-race against bare remote: remote main advances after ls-remote and before push.
-  git(world.work, ['checkout', '--quiet', '-b', 'feature/other-race', wtHead]);
-  writeFileSync(join(world.work, 'other-race.txt'), 'concurrent landing\n');
-  git(world.work, ['add', '--all']);
-  git(world.work, [
-    '-c',
-    'user.name=Example Author',
-    '-c',
-    'user.email=author@example.invalid',
-    'commit',
-    '--quiet',
-    '-m',
-    'Concurrent landing on main',
-  ]);
-  const concurrentMainTip = git(world.work, ['rev-parse', 'HEAD']);
-  git(world.work, ['checkout', '--quiet', '-b', 'feature/raced', wtHead]);
-  writeFileSync(join(world.work, 'raced-change.txt'), 'my change\n');
-  git(world.work, ['add', '--all']);
-  git(world.work, [
-    '-c',
-    'user.name=Example Author',
-    '-c',
-    'user.email=author@example.invalid',
-    'commit',
-    '--quiet',
-    '-m',
-    'Raced branch commit',
-  ]);
-  const racedHead = git(world.work, ['rev-parse', 'HEAD']);
-  git(world.work, [
-    'push',
-    '--quiet',
-    '--no-verify',
-    bare,
-    `${racedHead}:refs/heads/feature/raced`,
-  ]);
-  let injectedRace = false;
-  let realPushAttempts = 0;
-  const racedBridge = (): GitPushRunner => ({
-    async run(invocation) {
-      const subcommand = invocation.args[invocation.args.indexOf('-C') + 2];
-      if (subcommand === 'push') {
-        realPushAttempts += 1;
-        if (!injectedRace) {
-          injectedRace = true;
-          git(world.work, [
-            'push',
-            '--quiet',
-            '--no-verify',
-            bare,
-            `${concurrentMainTip}:refs/heads/main`,
-          ]);
-        }
-      }
-      return realLocalBridge().run(invocation);
-    },
-  });
-  const racedResult = await invoke({
-    ...world.host,
-    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
-    gitPush: racedBridge,
-  });
-  assert.equal(racedResult.exit, EXIT.refused);
-  assert.equal(racedResult.answer.refusal, 'stale_base');
-  assert.match(racedResult.answer.message, /1\.\s+Bring main into your branch/u);
-  assert.match(racedResult.answer.message, /2\.\s+Run "temrax deliver" again\./u);
-  assert.doesNotMatch(racedResult.answer.message, /rebase/iu);
-  assert.equal(realPushAttempts, 1);
-  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), concurrentMainTip);
 });
 
 test('Pre-origin deliver and init refusals stay host-neutral and do not require GitHub CLI', async (t) => {
@@ -869,341 +693,4 @@ test('Pre-origin deliver and init refusals stay host-neutral and do not require 
   assert.equal(multiAns.refusal, 'checkout_refused');
   assert.match(multiAns.message, /multiple URLs.*temrax verify run/u);
   assert.doesNotMatch(multiAns.message, /github/iu);
-});
-
-test('refusal twins: red tests, dirty tree, untrusted config, governance rules, default branch, bad protocols, auth, protected branch, and unconfirmed push', async (t) => {
-  // 1. Red test blocks without pushing.
-  const red = await gitHostSetup(t, {
-    testFile: "import test from 'node:test';\ntest('fails', () => { throw new Error('boom'); });\n",
-  });
-  const redRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: red.world.base,
-    branchName: red.branch,
-    branchTip: red.world.head,
-  });
-  const redRes = await red.invoke({
-    ...red.world.host,
-    gitPush: () => redRemote.runner,
-  });
-  assert.equal(redRes.exit, EXIT.domainBlocked);
-  assert.equal(redRes.answer.outcome, 'blocked');
-  assert.equal(redRes.answer.reason, 'red_evidence');
-  assert.equal(redRemote.pushInvocations.length, 0);
-
-  // 2. Dirty tree blocks without pushing.
-  const dirty = await gitHostSetup(t);
-  writeFileSync(join(dirty.world.work, 'untracked.tmp'), 'oops');
-  const dirtyRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: dirty.world.base,
-    branchName: dirty.branch,
-    branchTip: dirty.world.head,
-  });
-  const dirtyRes = await dirty.invoke({
-    ...dirty.world.host,
-    gitPush: () => dirtyRemote.runner,
-  });
-  assert.equal(dirtyRes.exit, EXIT.domainBlocked);
-  assert.equal(dirtyRes.answer.reason, 'dirty_tree');
-  assert.equal(dirtyRemote.pushInvocations.length, 0);
-
-  // 3. Untrusted repo .git/config refuses before any network call.
-  const poisoned = await gitHostSetup(t);
-  git(poisoned.world.work, ['config', '--local', 'core.sshCommand', 'evil']);
-  const poisonedRes = await poisoned.invoke({
-    ...poisoned.world.host,
-    gitPush: () => assert.fail('must refuse untrusted config before any network call'),
-  });
-  assert.equal(poisonedRes.exit, EXIT.refused);
-  assert.equal(poisonedRes.answer.refusal, 'checkout_refused');
-  assert.match(poisonedRes.answer.message, /core\.sshcommand/u);
-
-  // 4. Embedded password and plaintext http:// refuse without network and without echoing credentials.
-  const secretOrigin = [
-    'https://',
-    ['alice-canary', 'secret-canary'].join(':'),
-    '@gitlab.example/team/app.git',
-  ].join('');
-  const withSecret = await gitHostSetup(t, { origin: secretOrigin });
-  const secretRes = await withSecret.invoke({
-    ...withSecret.world.host,
-    gitPush: () => assert.fail('must refuse credentials in URL before any network call'),
-  });
-  assert.equal(secretRes.exit, EXIT.refused);
-  assert.equal(secretRes.answer.refusal, 'checkout_refused');
-  assert.doesNotMatch(JSON.stringify(secretRes.answer), /alice-canary|secret-canary/u);
-
-  const plainHttp = await gitHostSetup(t, { origin: 'http://gitlab.example/team/app.git' });
-  const httpRes = await plainHttp.invoke({
-    ...plainHttp.world.host,
-    gitPush: () => assert.fail('must refuse plaintext http before any network call'),
-  });
-  assert.equal(httpRes.exit, EXIT.refused);
-  assert.equal(httpRes.answer.refusal, 'checkout_refused');
-  assert.match(httpRes.answer.message, /HTTPS or SSH only/u);
-
-  // 5. On the default branch refuses before verification or push.
-  const onMain = await gitHostSetup(t, { branch: 'main' });
-  const onMainRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: onMain.world.base,
-    branchName: 'main',
-    branchTip: onMain.world.base,
-  });
-  const onMainRes = await onMain.invoke({
-    ...onMain.world.host,
-    gitPush: () => onMainRemote.runner,
-  });
-  assert.equal(onMainRes.exit, EXIT.refused);
-  assert.equal(onMainRes.answer.refusal, 'pull_refused');
-  assert.equal(onMainRemote.pushInvocations.length, 0);
-
-  // 5b. Detached HEAD and subfolder refuse checkout_refused before any network call.
-  const detached = await gitHostSetup(t);
-  git(detached.world.work, ['checkout', '--quiet', '--detach', 'HEAD']);
-  const detachedRes = await detached.invoke({
-    ...detached.world.host,
-    gitPush: () => assert.fail('must refuse detached HEAD before any network call'),
-  });
-  assert.equal(detachedRes.exit, EXIT.refused);
-  assert.equal(detachedRes.answer.refusal, 'checkout_refused');
-  git(detached.world.work, ['checkout', '--quiet', detached.branch]);
-  const sub = join(detached.world.work, 'test');
-  typedIn(t, sub);
-  const subRes = await detached.invoke({
-    ...detached.world.host,
-    gitPush: () => assert.fail('must refuse subfolder before any network call'),
-  });
-  assert.equal(subRes.exit, EXIT.refused);
-  assert.equal(subRes.answer.refusal, 'checkout_refused');
-
-  // 5c. HEAD movement after remote inspection refuses head_changed with zero push calls.
-  const movedHead = await gitHostSetup(t);
-  let headMoved = false;
-  const movedHeadRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: movedHead.world.base,
-    branchName: movedHead.branch,
-    branchTip: movedHead.world.head,
-    lsRemoteOutcome: () => {
-      if (!headMoved) {
-        headMoved = true;
-        git(movedHead.world.work, [
-          '-c',
-          'user.name=Example Author',
-          '-c',
-          'user.email=author@example.invalid',
-          'commit',
-          '--allow-empty',
-          '--quiet',
-          '-m',
-          'Moved HEAD after ls-remote',
-        ]);
-      }
-      return {
-        exit: 0,
-        stdout: `ref: refs/heads/main\tHEAD\n${movedHead.world.base}\tHEAD\n${movedHead.world.head}\trefs/heads/${movedHead.branch}\n`,
-        stderr: '',
-      };
-    },
-  });
-  const movedHeadRes = await movedHead.invoke({
-    ...movedHead.world.host,
-    gitPush: () => movedHeadRemote.runner,
-  });
-  assert.equal(movedHeadRes.exit, EXIT.refused);
-  assert.equal(movedHeadRes.answer.refusal, 'head_changed');
-  assert.equal(movedHeadRemote.pushInvocations.length, 0);
-
-  // 6. Governance modes not supported on non-GitHub hosts (required review + adversarial branch downgrade, approvers, observing, teamCheck) refuse delivery_mode.
-  const withApprovers = await gitHostSetup(t, { approvers: ['owner'] });
-  const approversRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: withApprovers.world.base,
-    branchName: withApprovers.branch,
-    branchTip: withApprovers.world.head,
-  });
-  const approversRes = await withApprovers.invoke({
-    ...withApprovers.world.host,
-    gitPush: () => approversRemote.runner,
-  });
-  assert.equal(approversRes.exit, EXIT.refused);
-  assert.equal(approversRes.answer.refusal, 'delivery_mode');
-  assert.equal(approversRemote.pushInvocations.length, 0);
-
-  // Adversarial downgrade: branch removes approvers from temrax.config.json, base still enforces it.
-  const baseConfig = JSON.parse(
-    readFileSync(join(withApprovers.world.work, 'temrax.config.json'), 'utf8'),
-  );
-  baseConfig.mergeGovernance.approvers = [];
-  writeFileSync(
-    join(withApprovers.world.work, 'temrax.config.json'),
-    JSON.stringify(baseConfig, null, 2),
-  );
-  git(withApprovers.world.work, ['add', 'temrax.config.json']);
-  git(withApprovers.world.work, [
-    '-c',
-    'user.name=Example Author',
-    '-c',
-    'user.email=author@example.invalid',
-    'commit',
-    '--quiet',
-    '-m',
-    'Attempt policy downgrade on branch',
-  ]);
-  const downgradedHead = git(withApprovers.world.work, ['rev-parse', 'HEAD']);
-  const downgradeRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: withApprovers.world.base,
-    branchName: withApprovers.branch,
-    branchTip: downgradedHead,
-  });
-  const downgradeRes = await withApprovers.invoke({
-    ...withApprovers.world.host,
-    gitPush: () => downgradeRemote.runner,
-  });
-  assert.equal(downgradeRes.exit, EXIT.refused);
-  assert.equal(downgradeRes.answer.refusal, 'delivery_mode');
-  assert.equal(downgradeRemote.pushInvocations.length, 0);
-
-  const observing = await gitHostSetup(t, {
-    extraConfig: { evidence: { verify: { effectLevel: 'observing' } } },
-  });
-  const observingRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: observing.world.base,
-    branchName: observing.branch,
-    branchTip: observing.world.head,
-  });
-  const observingRes = await observing.invoke({
-    ...observing.world.host,
-    gitPush: () => observingRemote.runner,
-  });
-  assert.equal(observingRes.exit, EXIT.refused);
-  assert.equal(observingRes.answer.refusal, 'delivery_mode');
-  assert.equal(observingRemote.pushInvocations.length, 0);
-
-  const reviewed = await gitHostSetup(t, {
-    requiredReviews: [{ role: 'review', paths: ['test/'] }],
-  });
-  const reviewedRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: reviewed.world.base,
-    branchName: reviewed.branch,
-    branchTip: reviewed.world.head,
-  });
-  const reviewedRes = await reviewed.invoke({
-    ...reviewed.world.host,
-    gitPush: () => reviewedRemote.runner,
-  });
-  assert.equal(reviewedRes.exit, EXIT.refused);
-  assert.equal(reviewedRes.answer.refusal, 'delivery_mode');
-  assert.equal(reviewedRemote.pushInvocations.length, 0);
-
-  const teamMode = await gitHostSetup(t, {
-    configVersion: 10,
-    approvers: teamProject.mergeGovernance.approvers,
-    extraConfig: { operation: teamProject.operation, delivery: teamProject.delivery },
-  });
-  const teamModeRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: teamMode.world.base,
-    branchName: teamMode.branch,
-    branchTip: teamMode.world.head,
-  });
-  const teamModeRes = await teamMode.invoke({
-    ...teamMode.world.host,
-    gitPush: () => teamModeRemote.runner,
-  });
-  assert.equal(teamModeRes.exit, EXIT.refused);
-  assert.equal(teamModeRes.answer.refusal, 'delivery_mode');
-  assert.equal(teamModeRemote.pushInvocations.length, 0);
-
-  const teamCheck = await gitHostSetup(t, {
-    configVersion: 10,
-    extraConfig: { teamCheck: 'workflow-pr' },
-  });
-  const teamCheckRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: teamCheck.world.base,
-    branchName: teamCheck.branch,
-    branchTip: teamCheck.world.head,
-  });
-  const teamCheckRes = await teamCheck.invoke({
-    ...teamCheck.world.host,
-    gitPush: () => teamCheckRemote.runner,
-  });
-  assert.equal(teamCheckRes.exit, EXIT.refused);
-  assert.equal(teamCheckRes.answer.refusal, 'delivery_mode');
-  assert.equal(teamCheckRemote.pushInvocations.length, 0);
-
-  // 7. Protected branch, auth error, and unconfirmed post-push ls-remote each map cleanly without retry or secret echo.
-  const baseCase = await gitHostSetup(t);
-  const protectedRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: baseCase.world.base,
-    branchName: baseCase.branch,
-    branchTip: baseCase.world.head,
-    pushOutcome: () => ({
-      exit: 1,
-      stdout: '',
-      stderr:
-        'remote: GitLab: You are not allowed to push code to protected branches on this project (CANARY-SECRET-42).\n',
-    }),
-  });
-  const protRes = await baseCase.invoke({
-    ...baseCase.world.host,
-    gitPush: () => protectedRemote.runner,
-  });
-  assert.equal(protRes.exit, EXIT.refused);
-  assert.equal(protRes.answer.refusal, 'branch_protected');
-  assert.equal(
-    protRes.answer.message,
-    branchProtectedMessage('main', 'gitlab.example', baseCase.world.head),
-  );
-  assert.doesNotMatch(JSON.stringify(protRes.answer), /CANARY-SECRET-42/u);
-  assert.equal(protectedRemote.pushInvocations.length, 1);
-
-  const authRemote = makeFakeRemote({
-    defaultBranch: 'main',
-    targetTip: baseCase.world.base,
-    branchName: baseCase.branch,
-    branchTip: baseCase.world.head,
-    lsRemoteOutcome: () => ({
-      exit: 128,
-      stdout: '',
-      stderr:
-        'fatal: Cannot prompt because user interactivity has been disabled (CANARY-AUTH-99).\n',
-    }),
-  });
-  const authRes = await baseCase.invoke({
-    ...baseCase.world.host,
-    gitPush: () => authRemote.runner,
-  });
-  assert.equal(authRes.exit, EXIT.refused);
-  assert.equal(authRes.answer.refusal, 'auth_required');
-  assert.doesNotMatch(JSON.stringify(authRes.answer), /CANARY-AUTH-99/u);
-
-  for (const badConfirm of [
-    { exit: 0, stdout: `${baseCase.world.base}\trefs/heads/main\n`, stderr: '' },
-    { exit: 0, stdout: `${baseCase.world.head}\trefs/heads/sub/main\n`, stderr: '' },
-    { exit: 128, stdout: '', stderr: 'fatal: network dropped' },
-  ]) {
-    const unconfirmedRemote = makeFakeRemote({
-      defaultBranch: 'main',
-      targetTip: baseCase.world.base,
-      branchName: baseCase.branch,
-      branchTip: baseCase.world.head,
-      pushOutcome: () => ({ exit: 0, stdout: ' \thead:refs/heads/main\t1..2\n', stderr: '' }),
-      confirmOutcome: () => badConfirm,
-    });
-    const unconfRes = await baseCase.invoke({
-      ...baseCase.world.host,
-      gitPush: () => unconfirmedRemote.runner,
-    });
-    assert.equal(unconfRes.exit, EXIT.refused);
-    assert.equal(unconfRes.answer.refusal, 'update_unconfirmed');
-    assert.equal(unconfirmedRemote.pushInvocations.length, 1);
-  }
 });
