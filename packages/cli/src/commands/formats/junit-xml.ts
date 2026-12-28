@@ -2,7 +2,8 @@
 // than `testsuite`, `testcase`, `failure`, `error` and `skipped`, so this reading is tolerant about
 // everything else and counts the cases itself. Whatever could hide a failure makes the file
 // unreadable. The strict reader of the Node and Python runners is another one.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { junitOutcome } from '@temrax/schema/junit';
+import { reportFormat, UnreadableReport, type ReportCase } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
 type Case = { -readonly [K in keyof ReportCase]: ReportCase[K] };
@@ -43,7 +44,33 @@ function total(suite: XmlElement, name: string): number {
   return Number(text);
 }
 
-function caseOf(element: XmlElement): Case {
+function failureMessageOf(element: XmlElement): string | null {
+  for (const mark of ['failure', 'error', 'rerunFailure', 'rerunError']) {
+    for (const child of element.children) {
+      if (child.name !== mark) continue;
+      const messageAttr = child.attributes.get('message')?.trim() ?? '';
+      const typeAttr = child.attributes.get('type')?.trim() ?? '';
+      const body = child.text.trim();
+      if (messageAttr && body) {
+        return body.includes(messageAttr) ? body : `${messageAttr}\n${body}`;
+      }
+      if (body) return body;
+      if (messageAttr) {
+        return typeAttr && !messageAttr.includes(typeAttr)
+          ? `${typeAttr}: ${messageAttr}`
+          : messageAttr;
+      }
+      if (typeAttr) return typeAttr;
+    }
+  }
+  const attrFailure = element.attributes.get('failure')?.trim();
+  return attrFailure ? attrFailure : null;
+}
+
+function caseOf(
+  element: XmlElement,
+  collectMessage: boolean,
+): { readonly testCase: Case; readonly message: string | null } {
   const marks = new Set(element.children.map((child) => child.name));
   for (const child of element.children)
     if (child.name === 'testcase' || child.name === 'testsuite')
@@ -53,40 +80,101 @@ function caseOf(element: XmlElement): Case {
   const states = ['status', 'result'].map((name) =>
     (element.attributes.get(name) ?? '').toLowerCase().replace(/[\s_-]/gu, ''),
   );
-  const failed =
-    ['failure', 'error', 'rerunFailure', 'rerunError'].some((mark) => marks.has(mark)) ||
-    // Node writes the failure as an attribute as well.
+  if (
+    marks.has('rerunFailure') ||
+    marks.has('rerunError') ||
     element.attributes.has('failure') ||
-    states.some((state) => failedStates.has(state));
-  const skipped = marks.has('skipped') || states.some((state) => idleStates.has(state));
+    states.some((state) => failedStates.has(state))
+  )
+    marks.add('failure');
+  if (states.some((state) => idleStates.has(state))) marks.add('skipped');
+  const outcome = junitOutcome(marks);
   const name = element.attributes.get('name') || '(no name)';
+  const file = element.attributes.get('file')?.trim();
   const group = element.attributes.get('classname');
+  const id = group ? `${group} ${name}` : name;
+  const message = outcome === 'failed' && collectMessage ? failureMessageOf(element) : null;
   return {
-    id: group ? `${group} ${name}` : name,
-    outcome: failed ? 'failed' : skipped ? 'skipped' : 'passed',
-    ...(marks.has('flakyFailure') || marks.has('flakyError') ? { flaky: true } : {}),
+    testCase: {
+      id,
+      ...(file ? { file } : {}),
+      outcome,
+      ...(marks.has('flakyFailure') || marks.has('flakyError') ? { flaky: true } : {}),
+    },
+    message,
   };
 }
 
-export function junitXml(bytes: Uint8Array): readonly ReportCase[] {
+export const junitXml = reportFormat((bytes, onFailure, sources) => {
   const root = readXml(bytes);
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
   const cases: Case[] = [];
   let contradiction = false;
-  const read = (suite: XmlElement): void => {
+  // pytest 9's built-in subtests plugin counts passing `unittest.TestCase.subTest` calls in
+  // `<testsuite tests="...">` without emitting extra `<testcase>` elements. Allow that only for a
+  // single pytest suite whose own failure, error, skipped and disabled counts match its written
+  // `<testcase>` elements exactly (matching `runner-pytest`'s counter rule).
+  const singlePytestSuite = ((): XmlElement | null => {
+    if (root.name === 'testsuite') {
+      const hasNestedSuite = root.children.some((child) => child.name === 'testsuite');
+      return !hasNestedSuite && root.attributes.get('name') === 'pytest' ? root : null;
+    }
+    const childSuites = root.children.filter((child) => child.name === 'testsuite');
+    if (childSuites.length !== 1) return null;
+    if (root.children.some((child) => child.name === 'testcase')) return null;
+    const suite = childSuites[0]!;
+    if (suite.children.some((child) => child.name === 'testsuite')) return null;
+    const isPytest =
+      root.attributes.get('name') === 'pytest tests' ||
+      (!root.attributes.has('name') && suite.attributes.get('name') === 'pytest');
+    return isPytest ? suite : null;
+  })();
+  const read = (suite: XmlElement, inherited?: string): void => {
+    const file = suite.attributes.get('file') || inherited;
     const first = cases.length;
     for (const child of suite.children)
-      if (child.name === 'testsuite') read(child);
-      else if (child.name === 'testcase') cases.push(caseOf(child));
-      else if (results.has(child.name))
+      if (child.name === 'testsuite') read(child, file);
+      else if (child.name === 'testcase') {
+        const { testCase, message } = caseOf(child, onFailure !== undefined);
+        const index = cases.length;
+        cases.push(testCase);
+        if (message !== null) onFailure?.(index, message);
+        // Node gives the file itself. Vitest repeats its relative path as suite and class.
+        const group = child.attributes.get('classname');
+        const path =
+          child.attributes.get('file') ||
+          file ||
+          (group === suite.attributes.get('name') ? group : undefined);
+        if (path) sources?.add(path);
+      } else if (results.has(child.name))
         throw new UnreadableReport(`<${child.name}> outside a case`);
       else refuseHidden(child);
     // The totals of a suite cover the cases of its inner suites as well, or fewer.
     const own = cases.slice(first);
     const failed = own.some((entry) => entry.outcome === 'failed');
+    const markedFailed = own.filter((entry) => entry.outcome === 'failed').length;
+    const markedSkipped = own.filter((entry) => entry.outcome === 'skipped').length;
     const claimed = total(suite, 'failures') + total(suite, 'errors');
-    if (total(suite, 'tests') > own.length || (claimed > 0 && !failed)) contradiction = true;
+    const tests = total(suite, 'tests');
+    const allowPytestSubtests =
+      suite === singlePytestSuite &&
+      own.some((entry) => entry.outcome !== 'skipped') &&
+      suite.attributes.has('tests') &&
+      suite.attributes.has('failures') &&
+      suite.attributes.has('errors') &&
+      suite.attributes.has('skipped') &&
+      claimed === markedFailed &&
+      total(suite, 'skipped') === markedSkipped &&
+      total(suite, 'disabled') === 0 &&
+      total(suite, 'skip') === 0 &&
+      total(suite, 'ignored') === 0;
+    if (
+      (tests > own.length && !allowPytestSubtests) ||
+      (suite === singlePytestSuite && suite.attributes.has('tests') && tests < own.length) ||
+      (claimed > 0 && !failed)
+    )
+      contradiction = true;
     let idle =
       Math.max(...['skipped', 'disabled', 'skip', 'ignored'].map((name) => total(suite, name))) -
       own.filter((entry) => entry.outcome === 'skipped').length;
@@ -102,4 +190,4 @@ export function junitXml(bytes: Uint8Array): readonly ReportCase[] {
   if (contradiction && !cases.some((entry) => entry.outcome === 'failed'))
     throw new UnreadableReport('its totals name more than its cases show');
   return cases;
-}
+});
