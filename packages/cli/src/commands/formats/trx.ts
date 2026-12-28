@@ -1,7 +1,7 @@
 // TRX from VSTest and Microsoft.Testing.Platform. Count the individual executions,
 // not their parent or the TestDefinitions and TestEntries that describe them.
 // Display names can repeat.
-import { UnreadableReport, type ReportCase } from './types.ts';
+import { reportFormat, UnreadableReport, type ReportCase } from './types.ts';
 import { readXml, type XmlElement } from './xml.ts';
 
 function refuse(reason: string): never {
@@ -42,7 +42,22 @@ function checkDetails(
   }
 }
 
-function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
+function trxFailureMessage(result: XmlElement): string | null {
+  const output = result.children.find((child) => child.name === 'Output');
+  const errorInfo = output?.children.find((child) => child.name === 'ErrorInfo');
+  if (!errorInfo) return null;
+  const message = errorInfo.children.find((child) => child.name === 'Message')?.text.trim() ?? '';
+  const stack = errorInfo.children.find((child) => child.name === 'StackTrace')?.text.trim() ?? '';
+  if (message && stack) return `${message}\n${stack}`;
+  if (message) return message;
+  return stack || null;
+}
+
+function resultCase(
+  result: XmlElement,
+  executions: Set<string>,
+  collectMessage: boolean,
+): { readonly testCase: ReportCase; readonly message: string | null } {
   if (result.name !== 'UnitTestResult') refuse(`unsupported result ${result.name}`);
   const execution = result.attributes.get('executionId')?.toLowerCase();
   const id = result.attributes.get('testName');
@@ -61,11 +76,14 @@ function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
   );
   switch (mark) {
     case 'Passed':
-      return { id, outcome: 'passed' };
+      return { testCase: { id, outcome: 'passed' }, message: null };
     case 'Failed':
-      return { id, outcome: 'failed' };
+      return {
+        testCase: { id, outcome: 'failed' },
+        message: collectMessage ? trxFailureMessage(result) : null,
+      };
     case 'NotExecuted':
-      return { id, outcome: 'skipped' };
+      return { testCase: { id, outcome: 'skipped' }, message: null };
     default:
       return refuse('unknown or unfinished test outcome');
   }
@@ -73,7 +91,7 @@ function resultCase(result: XmlElement, executions: Set<string>): ReportCase {
 
 // Only a top-level data-driven test may group rows. All other nesting
 // still goes through the ordinary detail checks.
-function resultCases(result: XmlElement, executions: Set<string>): readonly ReportCase[] {
+function resultCases(result: XmlElement, executions: Set<string>, collectMessage: boolean) {
   const inner = result.children.find((child) => child.name === 'InnerResults');
   const type = result.attributes.get('resultType');
   if (
@@ -84,13 +102,14 @@ function resultCases(result: XmlElement, executions: Set<string>): readonly Repo
     refuse('orphan data row');
   if (!inner) {
     if (type === 'DataDrivenTest') refuse('missing data rows');
-    return [resultCase(result, executions)];
+    return [resultCase(result, executions, collectMessage)];
   }
   if (type !== 'DataDrivenTest' || inner.attributes.size || !inner.children.length)
     refuse('invalid InnerResults');
   const parent = resultCase(
     { ...result, children: result.children.filter((child) => child !== inner) },
     executions,
+    false,
   );
   const execution = result.attributes.get('executionId')!.toLowerCase();
   const testId = result.attributes.get('testId')?.toLowerCase();
@@ -107,14 +126,14 @@ function resultCases(result: XmlElement, executions: Set<string>): readonly Repo
     )
       refuse('invalid data row');
     numbers.add(number);
-    return resultCase(child, executions);
+    return resultCase(child, executions, collectMessage);
   });
-  const outcome = rows.some((row) => row.outcome === 'failed')
+  const outcome = rows.some((row) => row.testCase.outcome === 'failed')
     ? 'failed'
-    : rows.some((row) => row.outcome === 'passed')
+    : rows.some((row) => row.testCase.outcome === 'passed')
       ? 'passed'
       : 'skipped';
-  if (parent.outcome !== outcome) refuse('aggregate disagrees with rows');
+  if (parent.testCase.outcome !== outcome) refuse('aggregate disagrees with rows');
   return rows;
 }
 
@@ -155,7 +174,7 @@ function checkSummary(summary: XmlElement, cases: readonly ReportCase[]): void {
     refuse('run failed without test results. Check the test host and target runtime');
 }
 
-export function trx(bytes: Uint8Array): readonly ReportCase[] {
+export const trx = reportFormat((bytes, onFailure) => {
   const root = readXml(bytes);
   if (
     root.name !== 'TestRun' ||
@@ -169,7 +188,14 @@ export function trx(bytes: Uint8Array): readonly ReportCase[] {
     refuse('unexpected run outcome');
   checkDetails(root.children.filter((child) => child !== summary && child !== results[0]));
   const executions = new Set<string>();
-  const cases = (results[0]?.children ?? []).flatMap((result) => resultCases(result, executions));
+  const cases: ReportCase[] = [];
+  for (const result of results[0]?.children ?? []) {
+    for (const { testCase, message } of resultCases(result, executions, onFailure !== undefined)) {
+      const index = cases.length;
+      cases.push(testCase);
+      if (message !== null) onFailure?.(index, message);
+    }
+  }
   checkSummary(summary, cases);
   return cases;
-}
+});

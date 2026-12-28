@@ -301,6 +301,29 @@ function attribute(element: Element, name: string): string | null {
   return element.attributes.get(name) ?? null;
 }
 
+/** Both dialects use the common marks after applying their own rules. */
+export function junitOutcome(marks: ReadonlySet<string>): 'passed' | 'failed' | 'skipped' {
+  if (marks.has('failure') || marks.has('error')) return 'failed';
+  return marks.has('skipped') ? 'skipped' : 'passed';
+}
+
+/** For listed cases. File entries and teardown pairs stay with their runner. */
+export function nativeOutcome(
+  runner: string | null,
+  entry: JUnitCase,
+): 'passed' | 'failed' | 'skipped' | null {
+  if (entry.outcome === 'skipped_failure')
+    return runner === 'node' && entry.skipType === 'todo' ? 'skipped' : null;
+  if (
+    runner === 'pytest' &&
+    entry.outcome === 'skipped' &&
+    entry.skipType !== 'pytest.xfail' &&
+    entry.skipType !== 'pytest.skip'
+  )
+    return null;
+  return entry.outcome === 'errored' ? 'failed' : entry.outcome;
+}
+
 function outcomeOf(testcase: Element): JUnitOutcome {
   const marks = testcase.children.filter((child) =>
     ['failure', 'error', 'skipped'].includes(child.name),
@@ -310,10 +333,7 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   if (attribute(testcase, 'failure') !== null) kinds.add('failure');
   if (kinds.size === 2 && kinds.has('skipped') && kinds.has('failure')) return 'skipped_failure';
   if (kinds.size > 1) refuse('invalid_report');
-  if (kinds.has('failure')) return 'failed';
-  if (kinds.has('error')) return 'errored';
-  if (kinds.has('skipped')) return 'skipped';
-  return 'passed';
+  return kinds.has('error') ? 'errored' : junitOutcome(kinds);
 }
 
 function caseOf(testcase: Element, suites: readonly string[]): JUnitCase {
@@ -364,62 +384,30 @@ function isFailingSuite(suite: Element): boolean {
   return (counter(suite, 'failures') ?? 0) + (counter(suite, 'errors') ?? 0) > 0;
 }
 
-/**
- * A suite's counts must agree with its own children, as Node, Vitest and Playwright write them:
- * `tests` is the number of its direct cases and suites; `failures` plus `errors` the number of those
- * that failed (a case with a failure, a suite with failures of its own); `skipped` at least its
- * skipped cases and at most `tests`; `disabled` 0. A report whose counts contradict its cases is no
- * report.
- */
-function checkSuiteCounters(parent: Element, allowExtraSuiteTests: boolean): void {
-  for (const suite of parent.children.filter((child) => child.name === 'testsuite')) {
-    checkSuiteCounters(suite, allowExtraSuiteTests);
-    const children = suite.children.filter(
-      (child) => child.name === 'testcase' || child.name === 'testsuite',
-    );
-    const cases = children.filter((child) => child.name === 'testcase').map(outcomeOf);
-    const failing =
-      cases.filter((outcome) => failingOutcomes.has(outcome)).length +
-      children.filter((child) => child.name === 'testsuite' && isFailingSuite(child)).length;
-    const skipped = cases.filter((outcome) => skippedOutcomes.has(outcome)).length;
-    const tests = counter(suite, 'tests');
-    const failures = counter(suite, 'failures');
-    const errors = counter(suite, 'errors');
-    const skips = counter(suite, 'skipped');
-    const disabled = counter(suite, 'disabled');
-    if (
-      tests !== null &&
-      (allowExtraSuiteTests ? tests < children.length : tests !== children.length)
-    )
-      refuse('invalid_report');
-    if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failing)
-      refuse('invalid_report');
-    if (skips !== null && (skips < skipped || skips > children.length)) refuse('invalid_report');
-    if (disabled !== null && disabled !== 0) refuse('invalid_report');
-  }
-}
-
-/** The root's counts, where a reporter writes them, are totals over every case of the report. */
-function checkRootCounters(root: Element): void {
-  const outcomes: JUnitOutcome[] = [];
-  const collect = (parent: Element): void => {
-    for (const child of parent.children)
-      if (child.name === 'testcase') outcomes.push(outcomeOf(child));
-      else if (child.name === 'testsuite') collect(child);
-  };
-  collect(root);
-  const tests = counter(root, 'tests');
-  const failures = counter(root, 'failures');
-  const errors = counter(root, 'errors');
-  const skipped = counter(root, 'skipped');
-  const disabled = counter(root, 'disabled');
-  const failing = outcomes.filter((outcome) => failingOutcomes.has(outcome)).length;
-  const skips = outcomes.filter((outcome) => skippedOutcomes.has(outcome)).length;
-  if (tests !== null && tests !== outcomes.length) refuse('invalid_report');
-  if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failing)
+/** Suites count direct children. Root totals count all leaves. */
+function checkCounters(
+  suite: Element,
+  outcomes: readonly JUnitOutcome[],
+  allowExtraSuiteTests: boolean,
+): void {
+  const root = suite.name === 'testsuites';
+  const nested = root ? [] : suite.children.filter((child) => child.name === 'testsuite');
+  const total = outcomes.length + nested.length;
+  const failed =
+    outcomes.filter((mark) => failingOutcomes.has(mark)).length +
+    nested.filter(isFailingSuite).length;
+  const skipped = outcomes.filter((mark) => skippedOutcomes.has(mark)).length;
+  const tests = counter(suite, 'tests');
+  const failures = counter(suite, 'failures');
+  const errors = counter(suite, 'errors');
+  const skips = counter(suite, 'skipped');
+  if (tests !== null && (!root && allowExtraSuiteTests ? tests < total : tests !== total))
     refuse('invalid_report');
-  if (skipped !== null && skipped !== skips) refuse('invalid_report');
-  if (disabled !== null && disabled !== 0) refuse('invalid_report');
+  if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failed)
+    refuse('invalid_report');
+  if (skips !== null && (skips < skipped || skips > (root ? skipped : total)))
+    refuse('invalid_report');
+  if ((counter(suite, 'disabled') ?? 0) !== 0) refuse('invalid_report');
 }
 
 export interface ReadJUnitOptions {
@@ -446,15 +434,18 @@ export function readJUnit(bytes: Uint8Array, options: ReadJUnitOptions = {}): JU
   if (!empty) readContent(cursor, root, 1);
   skipMisc(cursor);
   if (!cursor.done()) refuse('invalid_xml');
-  checkRootCounters(root);
-  checkSuiteCounters(root, options.allowExtraSuiteTests === true);
+
   const cases: JUnitCase[] = [];
   const suiteCounts: JUnitCounts[] = [];
   let suites = 0;
   const visit = (parent: Element, names: readonly string[]): void => {
+    const direct: JUnitOutcome[] = [];
     for (const child of parent.children) {
-      if (child.name === 'testcase') cases.push(caseOf(child, names));
-      else if (child.name === 'testsuite') {
+      if (child.name === 'testcase') {
+        const entry = caseOf(child, names);
+        cases.push(entry);
+        if (parent !== root) direct.push(entry.outcome);
+      } else if (child.name === 'testsuite') {
         suites += 1;
         suiteCounts.push({
           tests: counter(child, 'tests'),
@@ -467,6 +458,11 @@ export function readJUnit(bytes: Uint8Array, options: ReadJUnitOptions = {}): JU
         visit(child, [...names, name]);
       }
     }
+    checkCounters(
+      parent,
+      parent === root ? cases.map((entry) => entry.outcome) : direct,
+      options.allowExtraSuiteTests === true,
+    );
   };
   visit(root, []);
   return { suites, cases, suiteCounts };

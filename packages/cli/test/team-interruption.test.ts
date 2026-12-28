@@ -209,6 +209,7 @@ test('a build server holding a stream cannot hide the command exit or its final 
           start: process.execPath,
           file: null,
           args: ['build.mjs'],
+          format: 'junit-xml',
           reports: [],
           git: gitPath(),
         },

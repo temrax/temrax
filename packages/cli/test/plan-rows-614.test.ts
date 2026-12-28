@@ -317,6 +317,7 @@ for (const code of [7, 0])
           start: process.execPath,
           file: null,
           args: ['build.mjs'],
+          format: 'junit-xml',
           reports: [],
           git: gitPath(),
         },

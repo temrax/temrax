@@ -360,6 +360,109 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
       ],
       /build does not compile/u,
     ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: [
+            "Gradle ran 2 test tasks (test, testNG) with binary test results, but XML reports were found in only 1 folder (test); XML reports may be disabled, moved, or overwriting another task's folder.",
+          ],
+        },
+      ],
+      /missing or overwritten test reports\. Check "problems" and the file under "output"/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: [
+            'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+          ],
+        },
+      ],
+      /missing or overwritten test reports\. Check "problems" for the cause/u,
+    ],
+    // G10: mixed non-Gradle + Gradle problem on same non-zero command still picks missing-reports cure.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: [
+            'No report at "target/*.xml".',
+            'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+          ],
+        },
+      ],
+      /missing or overwritten test reports\. Check "problems" and the file under "output"/u,
+    ],
+    // G10: green neighbour's output or Gradle problem must not bleed across commands.
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: [
+            'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+          ],
+        },
+        { ...command([], '/state/output'), exit: 0 },
+      ],
+      /missing or overwritten test reports\. Check "problems" for the cause/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          exit: 0,
+          problems: [
+            'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+          ],
+        },
+        command([], '/state/output'),
+      ],
+      /before .* under "output" shows/u,
+    ],
+    // G10: non-Gradle problems stay redCommand / silentCommand, and failed tests always take priority.
+    [
+      'red_evidence',
+      [],
+      [{ ...command([], '/state/output'), problems: ['No report at "target/*.xml".'] }],
+      /before .* under "output" shows/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([]),
+          problems: ['"target/locked" cannot be read, so a report that lies there is missing.'],
+        },
+      ],
+      /before .* printed nothing/u,
+    ],
+    [
+      'red_evidence',
+      [],
+      [
+        {
+          ...command([], '/state/output'),
+          problems: [
+            'Gradle task "test" wrote binary test results, but no XML report was found; XML reports may be disabled or written outside the configured report path.',
+          ],
+        },
+        command(['adds']),
+      ],
+      /its name stands under "failed"/u,
+    ],
     // What a green neighbour printed says nothing about the red one.
     [
       'red_evidence',
@@ -396,6 +499,65 @@ test('each stop of a run names its own cure, and an unknown one names none', () 
     if (expected === null) assert.equal(cure, null, what);
     else assert.match(cure ?? '', expected, what);
   }
+  // G10: all six command-failure cures are non-empty and pairwise distinct.
+  const distinct = [
+    cures.redMissingReports,
+    cures.silentMissingReports,
+    cures.redCommand,
+    cures.silentCommand,
+    cures.redTestOfCommand,
+    cures.noReport,
+  ];
+  assert.equal(new Set(distinct.filter(Boolean)).size, distinct.length);
+
+  // V1.166 fault 1: interrupted test commands without a time limit say what is known,
+  // including first-attempt red tests (for the interrupted command only) and output location.
+  const interruptedWithOutput = { ...command([], '/state/output-maven.log'), exit: null };
+  const interruptedSilent = { ...command([]), exit: null };
+  const flakyPassed = { ...command([]), name: 'sibling', exit: 0 };
+  assert.equal(
+    runCure('interrupted', [], [interruptedWithOutput]),
+    'The test command ended before its result could be read; the file under "output" holds what it printed.',
+  );
+  assert.equal(
+    runCure('interrupted', [], [interruptedSilent]),
+    'The test command ended before its result could be read, and it printed nothing.',
+  );
+  assert.equal(
+    runCure(
+      'interrupted',
+      [],
+      [flakyPassed, interruptedWithOutput],
+      [],
+      [],
+      null,
+      null,
+      undefined,
+      new Map([
+        ['sibling', ['flaky_sibling_test']],
+        ['maven', ['TemraxTrialTest.red\x1b[31m\u009b0m']],
+      ]),
+    ),
+    'The test command ended before its result could be read after "TemraxTrialTest.red\\u001b[31m?0m" failed on the first attempt; the file under "output" holds what it printed.',
+  );
+  assert.equal(
+    runCure(
+      'interrupted',
+      [],
+      [flakyPassed],
+      [],
+      [],
+      null,
+      null,
+      undefined,
+      new Map([['sibling', ['flaky']]]),
+    ),
+    null,
+  );
+  assert.match(
+    runCure('interrupted', [], [interruptedWithOutput], [], [], 60_000) ?? '',
+    /one run may take 1 minutes\./u,
+  );
   // Red-test cures name the failing test, reason, and file without guessing about shell variables.
   for (const [commands, failures, expected] of [
     [
