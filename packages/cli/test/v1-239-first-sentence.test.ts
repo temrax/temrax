@@ -440,6 +440,46 @@ test('V1.239 (2): reversed KMP detection handles convention plugins, root layout
     (entry: { folder: string }) => entry.folder === 'extra/jvmTest',
   );
   assert.equal(plainReversed.length, 1, JSON.stringify(plainJvmAnswer.notRun));
+
+  // Named KMP JVM target (`jvm("desktop")`) with reversed `desktopTest/src/` layout -> stack_unsupported with first sentence.
+  const namedDesktop = repoWith(t, 'kmp-named-desktop-reversed', {
+    'settings.gradle.kts': 'include(":core")\n',
+    'build.gradle.kts': 'plugins { kotlin("multiplatform") version "2.1.0" apply false }\n',
+    'core/build.gradle.kts': 'plugins { kotlin("multiplatform") }\nkotlin { jvm("desktop") }\n',
+    'core/desktopTest/src/DesktopTest.kt': '@Test fun ok() {}',
+  });
+  assert.equal(
+    await run(['init', '--repository', namedDesktop.folder], namedDesktop.host),
+    EXIT.refused,
+  );
+  const desktopAnswer = JSON.parse(namedDesktop.lines.at(-1)!);
+  assert.equal(desktopAnswer.refusal, 'stack_unsupported', JSON.stringify(desktopAnswer));
+  assert.ok(
+    desktopAnswer.message.startsWith(
+      'Temrax could not match this source layout ("core/desktopTest") to a Gradle test task.',
+    ),
+    desktopAnswer.message,
+  );
+
+  // Android module with reversed `testDebug/src/` layout -> stack_unsupported with first sentence.
+  const androidReversed = repoWith(t, 'android-testdebug-reversed', {
+    'settings.gradle.kts': 'include(":app")\n',
+    'build.gradle.kts': '',
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }\n',
+    'app/testDebug/src/DebugUnitTest.kt': '@Test fun ok() {}',
+  });
+  assert.equal(
+    await run(['init', '--repository', androidReversed.folder], androidReversed.host),
+    EXIT.refused,
+  );
+  const androidAnswer = JSON.parse(androidReversed.lines.at(-1)!);
+  assert.equal(androidAnswer.refusal, 'stack_unsupported', JSON.stringify(androidAnswer));
+  assert.ok(
+    androidAnswer.message.startsWith(
+      'Temrax could not match this source layout ("app/testDebug") to a Gradle test task.',
+    ),
+    androidAnswer.message,
+  );
   const mixedAnswer = JSON.parse(mixed.lines.at(-1)!);
   assert.deepEqual(
     mixedAnswer.notRun?.filter((entry: { folder: string }) =>
