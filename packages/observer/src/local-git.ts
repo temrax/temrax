@@ -904,9 +904,9 @@ export async function storeRefExists(repository: string, ref: string): Promise<b
 }
 
 /** When each record of a local store was added, by its digest. */
-export function recordTimes(repository: string, ref: string, timeoutMs = 10000) {
+export function recordTimes(repository: string, ref: string, timeoutMs = 10000, git?: string) {
   checked(storeRef.test(ref));
-  return additions(repository, ref, undefined, timeoutMs);
+  return additions(repository, ref, git, timeoutMs);
 }
 
 // Digest names cannot contain a line break.

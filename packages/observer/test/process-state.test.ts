@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -193,9 +193,31 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
   assert.deepEqual(childOnly, { decisions: [], refused: 0 });
   git(repo.repository, null, 'update-ref', '-d', `${DECISION_STORE}/archive`);
 
-  // 2. Existing decision store that hits a 1 ms timeout: reported as timedOut & incomplete.
+  // 2. Existing decision store whose Git read hangs past the time limit: reported as timedOut & incomplete.
   git(repo.repository, null, 'update-ref', DECISION_STORE, base);
-  const timedOut = await readDecisions(repo.repository, () => null, { timeoutMs: 1 });
+  let waitingGit: string;
+  let waitBudgetMs: number;
+  if (process.platform === 'win32') {
+    waitingGit = join(
+      process.env.SystemRoot ?? 'C:\\Windows',
+      'System32',
+      'WindowsPowerShell',
+      'v1.0',
+      'powershell.exe',
+    );
+    waitBudgetMs = 10;
+  } else {
+    const binDir = mkdtempSync(join(tmpdir(), 'temrax-slow-git-'));
+    t.after(() => rmSync(binDir, { recursive: true, force: true }));
+    waitingGit = join(binDir, 'slow-git');
+    writeFileSync(waitingGit, '#!/bin/sh\nexec sleep 10\n', 'utf8');
+    chmodSync(waitingGit, 0o755);
+    waitBudgetMs = 50;
+  }
+  const timedOut = await readDecisions(repo.repository, () => null, {
+    timeoutMs: waitBudgetMs,
+    git: waitingGit,
+  });
   assert.equal(timedOut.timedOut, true);
   assert.equal(timedOut.incomplete, true);
 
