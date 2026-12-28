@@ -17,7 +17,9 @@ export {
 } from '@temrax/core';
 export {
   actionsApi,
+  artifactRetryDelaysMs,
   type ActionsApi,
+  type ActionsApiOptions,
   type RunArtifact,
   type RunConclusion,
   type RunStatus,

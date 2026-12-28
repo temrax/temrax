@@ -216,9 +216,12 @@ function publishedRecord(digest: string, bytes: Buffer): PublishedApprovalRecord
  * a canonical record of a kind the store holds, named by its digest. Anything else refuses the whole
  * store with `PublishedStoreRefusal`.
  */
-export async function readPublishedApprovals(store: ApprovalStore): Promise<PublishedApprovals> {
+export async function readPublishedApprovals(
+  store: ApprovalStore,
+  options: { readonly confirmedTip?: string | null } = {},
+): Promise<PublishedApprovals> {
   try {
-    const { tip, entries } = await readStoreSnapshot(store, approvalStoreMessage, broken);
+    const { tip, entries } = await readStoreSnapshot(store, approvalStoreMessage, broken, options);
     if (tip === null) return { tip, records: [] };
     const sorted = [...entries.keys()].sort();
     const records: PublishedApprovalRecord[] = [];

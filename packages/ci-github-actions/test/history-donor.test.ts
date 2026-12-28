@@ -154,6 +154,21 @@ test('the artifact of the latest attempt, listed for the run and head, readable'
   );
   assert.equal(
     await reason(choose([donorRun()], [artifact({ expired: true })])),
+    'artifact_expired',
+  );
+  // Duplicate latest-attempt artifacts are ambiguous, never missing.
+  assert.equal(
+    await reason(choose([donorRun()], [artifact({ id: '91' }), artifact({ id: '92' })])),
+    'artifact_ambiguous',
+  );
+  // Binding checks (run/head) run before expired so misbound expired artifacts stay unreadable.
+  const misboundRunApi: ActionsApi = {
+    ...api([donorRun()], [], {}),
+    runArtifacts: async () => [artifact({ run: '9999', expired: true })],
+  };
+  assert.equal(await reason(previousGroupOutput(misboundRunApi, rule)), 'artifact_unreadable');
+  assert.equal(
+    await reason(choose([donorRun()], [artifact({ head: 'a'.repeat(40), expired: true })])),
     'artifact_unreadable',
   );
   assert.equal(await reason(choose([donorRun()], [artifact()], {})), 'artifact_unreadable');

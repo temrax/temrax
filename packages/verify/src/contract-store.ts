@@ -243,9 +243,12 @@ function publishedRevision(digest: string, bytes: Buffer): ContractRevision {
  * only grew, and every entry a canonical version-2 head named by its digest. Anything else
  * refuses the whole store with `PublishedStoreRefusal`.
  */
-export async function readPublishedContracts(store: ContractStore): Promise<PublishedContracts> {
+export async function readPublishedContracts(
+  store: ContractStore,
+  options: { readonly confirmedTip?: string | null } = {},
+): Promise<PublishedContracts> {
   try {
-    const { tip, entries } = await readStoreSnapshot(store, contractStoreMessage, broken);
+    const { tip, entries } = await readStoreSnapshot(store, contractStoreMessage, broken, options);
     if (tip === null) return { tip, revisions: [] };
     const sorted = [...entries.keys()].sort();
     const revisions: ContractRevision[] = [];
