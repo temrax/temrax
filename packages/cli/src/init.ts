@@ -33,6 +33,14 @@ import type { PresetAnswer } from './presets/types.ts';
 import type { FoundProject } from './presets/index.ts';
 import type { Host } from './host.ts';
 import { hostPath, parseOptions, type ParsedOptions } from './options.ts';
+import {
+  type ClientHost,
+  clientAdvice,
+  deniedAccess,
+  hasReadOnlyEmptyParent,
+  macAdvice,
+  partialSetupSandboxAdvice,
+} from './mac-advice.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import { temraxCommand } from './cli-name.ts';
 import { checkLauncher } from './doctor.ts';
@@ -286,24 +294,34 @@ function readInstruction(file: string, name: string): string {
   return bytes.toString('utf8');
 }
 
-function checkDestination(root: string, name: string) {
+export function checkDestination(
+  root: string,
+  name: string,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+) {
   // A link or a file in place of a folder would lead the new file somewhere else.
   for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) {
     const folder = lstatSync(join(root, name.slice(0, at)), { throwIfNoEntry: false });
     if (!folder) break;
-    if (!folder.isDirectory())
+    if (!folder.isDirectory()) {
+      if (host.platform === 'linux' && folder.isCharacterDevice())
+        throw new CliRefusal('init_conflict', macAdvice(host, 'setup'));
       conflict(
         name.slice(0, at),
         `remove or rename that file or link so Temrax can create the folder, then run ${temraxCommand('init')} again`,
       );
+    }
   }
   const file = join(root, name);
   const stat = lstatSync(file, { throwIfNoEntry: false });
-  if (stat && (!stat.isFile() || stat.nlink !== 1))
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) {
+    if (host.platform === 'linux' && stat.isCharacterDevice())
+      throw new CliRefusal('init_conflict', macAdvice(host, 'setup'));
     conflict(
       name,
       `replace it with a regular file or remove it, then run ${temraxCommand('init')} again`,
     );
+  }
   const previous = !stat
     ? undefined
     : name === 'AGENTS.md' || name === 'CLAUDE.md' || name === GEMINI_FILE
@@ -1425,9 +1443,24 @@ function writeChange({ file, name, write, previous, stat, whole }: PreparedChang
 }
 
 /** A file system error as a refusal with its code and the file; anything else as it is. */
-function unwritten(name: string, error: unknown): unknown {
+export function unwritten(
+  name: string,
+  error: unknown,
+  host: ClientHost = { platform: process.platform, environment: process.env },
+  root?: string,
+): unknown {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
   if (error instanceof CliRefusal || typeof code !== 'string') return error;
+  if (host.platform === 'linux') {
+    if (
+      (clientAdvice(host) !== null && deniedAccess(error)) ||
+      code === 'EROFS' ||
+      ((code === 'ENOENT' || deniedAccess(error)) &&
+        root !== undefined &&
+        hasReadOnlyEmptyParent(root, name))
+    )
+      return new CliRefusal('init_unwritten', partialSetupSandboxAdvice(host, name, code));
+  }
   return new CliRefusal(
     'init_unwritten',
     `Temrax could not write ${name} (${code}). What setup wrote before it stays. Correct the cause and run ${temraxCommand('init')} again.`,
@@ -1702,7 +1735,7 @@ export async function init(
     try {
       writeChange(change);
     } catch (error) {
-      throw unwritten(change.name, error);
+      throw unwritten(change.name, error, host, root);
     }
   }
   const teamRulesets = team && teamRepo ? writeTeamRulesets(host, root, teamRepo, team.mode) : null;
