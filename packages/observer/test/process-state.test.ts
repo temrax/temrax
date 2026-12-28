@@ -4,11 +4,14 @@ import test from 'node:test';
 import {
   changedGroups,
   checkProcessGroups,
+  DECISION_STORE,
   GitReadFailure,
   processChanges,
+  readDecisions,
   readMainLine,
   readProcessHistory,
   readProcessState,
+  readReportHistory,
 } from '../src/index.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 
@@ -160,4 +163,39 @@ test('a merge brings in the side branch once, against the first parent only', as
       },
     ],
   );
+});
+
+test('readDecisions distinguishes genuine absent store from a timed-out read, and readReportHistory signals timeout', async (t) => {
+  const repo = toy(t);
+  const base = head(repo.repository);
+  const branch = repo.worktree('feat', 'toy/feat', '2026-01-01T01:00:00Z');
+  repo.commitIn(branch, '2026-01-01T01:01:00Z', 'rules/a', 'new\n', 'add rule');
+  git(
+    repo.repository,
+    '2026-01-01T01:02:00Z',
+    'merge',
+    '--no-ff',
+    'toy/feat',
+    '-m',
+    'TOY.1 land (#1)',
+  );
+
+  // 1. Genuine absent decision store: 0 decisions, no timedOut or incomplete flags.
+  const missing = await readDecisions(repo.repository, () => null);
+  assert.deepEqual(missing, { decisions: [], refused: 0 });
+
+  // 2. Existing decision store that hits a 1 ms timeout: reported as timedOut & incomplete.
+  git(repo.repository, null, 'update-ref', DECISION_STORE, base);
+  const timedOut = await readDecisions(repo.repository, () => null, { timeoutMs: 1 });
+  assert.equal(timedOut.timedOut, true);
+  assert.equal(timedOut.incomplete, true);
+
+  // 3. readReportHistory: normal budget succeeds; expired 0 ms budget reports incomplete & timedOut.
+  const line = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const ok = await readReportHistory(repo.repository, line, groups);
+  assert.equal(ok.incomplete, false);
+  assert.equal(ok.timedOut, false);
+  const expired = await readReportHistory(repo.repository, line, groups, 0);
+  assert.equal(expired.incomplete, true);
+  assert.equal(expired.timedOut, true);
 });

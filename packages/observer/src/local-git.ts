@@ -13,12 +13,15 @@ export class GitReadFailure extends Error {
   readonly form: string;
   /** Git's exit code, or `null` when Git did not exit by itself (not found, killed). */
   readonly exitCode: number | null;
+  /** `true` when Git was killed because the caller's time limit expired. */
+  readonly timedOut: boolean;
 
-  constructor(form: string, exitCode: number | null) {
+  constructor(form: string, exitCode: number | null, timedOut = false) {
     super(`git_read_failed: ${form}`);
     this.name = 'GitReadFailure';
     this.form = form;
     this.exitCode = exitCode;
+    this.timedOut = timedOut;
   }
 }
 
@@ -123,7 +126,16 @@ function runBuffer(
       },
       (error, stdout) => {
         if (error === null) resolve(stdout);
-        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+        else
+          reject(
+            new GitReadFailure(
+              form,
+              typeof error.code === 'number' ? error.code : null,
+              Boolean(
+                error.killed && timeout > 0 && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+              ),
+            ),
+          );
       },
     );
     if (input === undefined) return;
@@ -579,9 +591,10 @@ export async function knownCommits(
   repository: string,
   commits: readonly string[],
 ): Promise<ReadonlySet<string>> {
-  checked(commits.every((commit) => fullId.test(commit)));
+  const unique = [...new Set(commits)];
+  checked(unique.every((commit) => fullId.test(commit)));
   const known = new Set<string>();
-  if (commits.length === 0) return known;
+  if (unique.length === 0) return known;
   const args = ['rev-list', '--no-walk', '--ignore-missing', '--stdin', '--'];
   try {
     const out = await run(
@@ -590,12 +603,12 @@ export async function knownCommits(
       args,
       0,
       undefined,
-      `${commits.join('\n')}\n`,
+      `${unique.join('\n')}\n`,
     );
     for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    for (const id of commits) {
+    for (const id of unique) {
       try {
         const out = await run(repository, 'known-commits', args, 0, undefined, `${id}\n`);
         for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
@@ -873,14 +886,21 @@ export function recordAdditions(repository: string, git: string, tip: string) {
   return additions(repository, tip, git);
 }
 
-/** When each record of a local store was added, by its digest. */
-export function recordTimes(repository: string, ref: string) {
+/** Whether a local record store ref exists in `repository`. */
+export async function storeRefExists(repository: string, ref: string): Promise<boolean> {
   checked(storeRef.test(ref));
-  return additions(repository, ref);
+  const out = await run(repository, 'branch-tips', ['for-each-ref', '--format=%(objectname)', ref]);
+  return out.trim().length > 0;
+}
+
+/** When each record of a local store was added, by its digest. */
+export function recordTimes(repository: string, ref: string, timeoutMs = 10000) {
+  checked(storeRef.test(ref));
+  return additions(repository, ref, undefined, timeoutMs);
 }
 
 // Digest names cannot contain a line break.
-async function additions(repository: string, tip: string, git?: string) {
+async function additions(repository: string, tip: string, git?: string, timeoutMs = 10000) {
   const listing = await run(
     repository,
     'record-additions',
@@ -901,7 +921,7 @@ async function additions(repository: string, tip: string, git?: string) {
       tip,
       '--',
     ],
-    10000,
+    timeoutMs,
     git,
   );
   const times = new Map<string, string>();

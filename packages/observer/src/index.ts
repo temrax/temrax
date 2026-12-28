@@ -89,6 +89,7 @@ export {
   recordBlob,
   recordBlobs,
   reflog,
+  storeRefExists,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {

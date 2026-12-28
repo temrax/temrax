@@ -157,6 +157,25 @@ function fetchFirst() {
   );
 }
 
+const TIMED_OUT_LABELS = {
+  'gate-local': 'gate decisions',
+  'process-change': 'process history',
+};
+
+/** A Git read hit its time limit: disclose the gap instead of showing partial data as complete. */
+function timedOutNotice() {
+  const sources = COST?.timedOut ?? [];
+  if (sources.length === 0) return null;
+  const names = sources.map((name) => TIMED_OUT_LABELS[name] ?? name).join(' and ');
+  return note('Incomplete reading (time limit reached)', [
+    `Reading ${names} hit its time limit and was recorded as a gap. Run `,
+    code('temrax observe'),
+    ' or ',
+    code('temrax ui'),
+    ' again on a less busy computer.',
+  ]);
+}
+
 /** What a new project sees before its first verified outcome. */
 function firstSteps() {
   return h(
@@ -624,13 +643,15 @@ function drawArea(area, [kind, id], query) {
       ),
     ];
   const next = fetchFirst() ?? firstSteps();
-  if (COST === null) return [head, next];
+  const timeout = timedOutNotice();
+  const notices = timeout ? [timeout] : [];
+  if (COST === null) return [head, ...notices, next];
   if (COST.outcomes.length === 0) {
     const shown = select(COST, viewOf(area, query), Date.parse(DATA.generatedAt));
     const spending = area.unbound?.(shown);
-    if (!spending) return [head, next];
+    if (!spending) return [head, ...notices, next];
     head.append(muted(area.lead));
-    return [head, spending, next];
+    return [head, ...notices, spending, next];
   }
   head.append(muted(area.lead));
   const started = COST.outcomes.some((item) => item.state === 'verified');
@@ -644,7 +665,7 @@ function drawArea(area, [kind, id], query) {
     head.append(
       note('Outcome not found', ['This page holds no outcome with the name ', code(id), '.']),
     );
-  return [head, started ? fetchFirst() : next, outcomeList(area, query, named ?? null)];
+  return [head, ...notices, started ? fetchFirst() : next, outcomeList(area, query, named ?? null)];
 }
 
 /** An area is its title and lead, the columns, panels and address state of its own. */

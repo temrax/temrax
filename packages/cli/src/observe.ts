@@ -115,6 +115,7 @@ import {
   createCodexRolloutReading,
   fileSession,
   gitMergeSource,
+  localGateSource,
   openRecordFile,
   readRecordFile,
   readTelemetryRecord,
@@ -1285,6 +1286,100 @@ type ResultPlaces = Map<
   | 'awaiting'
 >;
 
+interface FileIdentity {
+  readonly dev: string;
+  readonly ino: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+  readonly birthtimeNs: string;
+}
+
+const OBJECT_STORE_KEY = '\0object-store';
+
+type VerifyResultHint =
+  | { readonly identity: FileIdentity; readonly status: 'settled'; readonly events: number }
+  | { readonly identity: FileIdentity; readonly status: 'foreign'; readonly candidate: string }
+  | { readonly status: 'store'; readonly fingerprint: string };
+
+type VerifyResultMemory = Awaited<ReturnType<typeof sessionMemory<VerifyResultHint>>>;
+
+async function objectStoreFingerprint(repository: string): Promise<string | null> {
+  try {
+    const objectsDir = join(await commonGitFolder(repository), 'objects');
+    const rootStat = lstatSync(objectsDir, { bigint: true });
+    if (!rootStat.isDirectory()) return null;
+    const hash = createHash('sha256');
+    const entries = readdirSync(objectsDir, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      if (entry.isSymbolicLink() || !entry.isDirectory()) return null;
+      const subDir = join(objectsDir, entry.name);
+      if (entry.name === 'pack') {
+        const packEntries = readdirSync(subDir, { withFileTypes: true }).sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+        );
+        for (const pe of packEntries) {
+          if (pe.isSymbolicLink() || !pe.isFile() || pe.name.endsWith('.promisor')) return null;
+          const id = fileIdentity(join(subDir, pe.name));
+          if (!id) return null;
+          hash.update(
+            `pack\0${pe.name}\0${id.dev}\0${id.ino}\0${id.size}\0${id.mtimeNs}\0${id.ctimeNs}\0${id.birthtimeNs}\n`,
+          );
+        }
+      } else if (entry.name === 'info') {
+        const infoEntries = readdirSync(subDir, { withFileTypes: true }).sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+        );
+        for (const ie of infoEntries) {
+          if (ie.isSymbolicLink() || ie.name === 'alternates' || ie.name === 'http-alternates')
+            return null;
+          hash.update(`info\0${ie.name}\n`);
+        }
+      } else if (/^[0-9a-f]{2}$/u.test(entry.name)) {
+        const dirStat = lstatSync(subDir, { bigint: true });
+        if (!dirStat.isDirectory() || dirStat.ino === 0n || dirStat.ctimeNs === 0n) return null;
+        hash.update(`dir\0${entry.name}\0${dirStat.ino}\0${dirStat.mtimeNs}\0${dirStat.ctimeNs}\n`);
+        const loose = readdirSync(subDir, { withFileTypes: true }).sort((a, b) =>
+          a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+        );
+        for (const le of loose) {
+          if (le.isSymbolicLink() || !le.isFile()) return null;
+          hash.update(`loose\0${entry.name}${le.name}\n`);
+        }
+      } else {
+        return null;
+      }
+    }
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+function fileIdentity(path: string): FileIdentity | null {
+  const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!stat || !stat.isFile() || stat.nlink !== 1n || stat.ino === 0n || stat.ctimeNs === 0n)
+    return null;
+  return {
+    dev: String(stat.dev),
+    ino: String(stat.ino),
+    size: String(stat.size),
+    mtimeNs: String(stat.mtimeNs),
+    ctimeNs: String(stat.ctimeNs),
+    birthtimeNs: String(stat.birthtimeNs),
+  };
+}
+
+const sameIdentity = (left: FileIdentity, right: FileIdentity) =>
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  left.size === right.size &&
+  left.mtimeNs === right.mtimeNs &&
+  left.ctimeNs === right.ctimeNs &&
+  left.birthtimeNs === right.birthtimeNs;
+
 // A candidate awaiting its delivery is counted and retried later. A work job can
 // already disclose the missing binding under its permanent run identifier.
 async function readResults(
@@ -1299,14 +1394,26 @@ async function readResults(
   /** The configured role of a work job, by its run. */
   jobs: ReadonlyMap<string, string>,
   open: OpenCommits,
-): Promise<number> {
+  verifyHints?: VerifyResultMemory,
+): Promise<{ readonly awaiting: number; readonly known: number }> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
     digest: string;
     path: string;
     shared: boolean;
+    identity: FileIdentity | null;
   })[] = [];
+  const cachedForeign: {
+    readonly root: string;
+    readonly path: string;
+    readonly identity: FileIdentity;
+    readonly candidate: string;
+    readonly foreign: boolean;
+    readonly shared: boolean;
+  }[] = [];
   const verify = kind.adapter === verifyResultSource.adapter;
+  const useHints = verify && request.verifyEvidence.length === 0 && verifyHints !== undefined;
+  let skippedKnown = 0;
   const counts = tally(collected, kind.adapter);
   for (const root of kind.roots) {
     const foreign = request.foreign.has(root);
@@ -1320,6 +1427,33 @@ async function readResults(
         refuse();
         continue;
       }
+      const identity = useHints ? fileIdentity(found.path) : null;
+      const hint = identity ? verifyHints!.get(found.path) : undefined;
+      if (
+        useHints &&
+        identity &&
+        hint &&
+        hint.status !== 'store' &&
+        sameIdentity(hint.identity, identity)
+      ) {
+        if (hint.status === 'settled') {
+          counts.read += 1;
+          skippedKnown += hint.events;
+          verifyHints!.set(found.path, hint);
+          continue;
+        }
+        if (hint.status === 'foreign') {
+          cachedForeign.push({
+            root,
+            path: found.path,
+            identity,
+            candidate: hint.candidate,
+            foreign,
+            shared: foreign || request.sharedResults,
+          });
+          continue;
+        }
+      }
       let record;
       try {
         record = readRecordFile(root, found.path, kind.bytes);
@@ -1331,26 +1465,73 @@ async function readResults(
       const digest = sha256(record.bytes);
       const reading = kind.inspect(candidateRecord(record), digest);
       const shared = foreign || (verify ? request.sharedResults : found.shared);
-      records.push({ record, digest, ...reading, path: found.path, shared });
+      records.push({ record, digest, ...reading, path: found.path, shared, identity });
     }
   }
-  if (records.some(({ shared }) => shared)) {
+  if (records.some(({ shared }) => shared) || cachedForeign.length > 0) {
     // Of a shared folder only what this repository knows is taken: a candidate as a commit or from
-    // a decision, a QA plan from its stored record.
-    const known = await knownCommits(
-      request.repository,
-      records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
-    );
-    records = records.filter(
-      ({ shared, candidate, digest, qa, image }) =>
+    // a decision, a QA plan from its stored record. Cached foreign verify results skip the Git
+    // lookup only when the repository's object store is byte-for-byte unchanged (same packs and
+    // loose object set, no alternates); any store change re-checks every cached foreign candidate.
+    const currentStore = useHints ? await objectStoreFingerprint(request.repository) : null;
+    const priorStore = useHints ? verifyHints!.get(OBJECT_STORE_KEY) : undefined;
+    const storeUnchanged =
+      currentStore !== null &&
+      priorStore?.status === 'store' &&
+      priorStore.fingerprint === currentStore;
+    if (useHints && currentStore !== null)
+      verifyHints!.set(OBJECT_STORE_KEY, { status: 'store', fingerprint: currentStore });
+    const toCheck = [
+      ...records.flatMap((item) => (item.candidate === null ? [] : [item.candidate])),
+      ...(storeUnchanged ? [] : cachedForeign.map((item) => item.candidate)),
+    ];
+    const known =
+      toCheck.length === 0 ? new Set<string>() : await knownCommits(request.repository, toCheck);
+    const isKnownCandidate = (candidate: string) =>
+      [known, commits.decided, commits.landed].some((held) => held.has(candidate));
+    for (const item of cachedForeign) {
+      if (!isKnownCandidate(item.candidate)) {
+        verifyHints!.set(item.path, {
+          identity: item.identity,
+          status: 'foreign',
+          candidate: item.candidate,
+        });
+        continue;
+      }
+      let record;
+      try {
+        record = readRecordFile(item.root, item.path, kind.bytes);
+      } catch (error) {
+        if (!(error instanceof TelemetryRecordRefusal)) throw error;
+        counts.refused += item.foreign ? 0 : 1;
+        continue;
+      }
+      const digest = sha256(record.bytes);
+      const reading = kind.inspect(candidateRecord(record), digest);
+      records.push({
+        record,
+        digest,
+        ...reading,
+        path: item.path,
+        shared: item.shared,
+        identity: reading.candidate === item.candidate ? item.identity : null,
+      });
+    }
+    const kept: typeof records = [];
+    for (const item of records) {
+      const { shared, candidate, digest, qa, image, identity, path } = item;
+      const include =
         !shared ||
         (qa !== undefined
           ? witnesses.plans.has(digest)
           : image !== undefined && candidate === null
             ? true
-            : candidate !== null &&
-              [known, commits.decided, commits.landed].some((held) => held.has(candidate))),
-    );
+            : candidate !== null && isKnownCandidate(candidate));
+      if (include) kept.push(item);
+      else if (useHints && identity && candidate !== null)
+        verifyHints!.set(path, { identity, status: 'foreign', candidate });
+    }
+    records = kept;
   }
   for (const { sources } of records) tally(collected, sources[0].adapter).read += 1;
   const candidates = [
@@ -1378,6 +1559,7 @@ async function readResults(
     role,
     tested,
     path,
+    identity,
   } of records) {
     if (work) collected.workResults.set(digest, work.run);
     if (work?.conversation) collected.workers.add(work.conversation);
@@ -1413,11 +1595,17 @@ async function readResults(
       ...(role ? { role } : {}),
       ...(work ? { role: jobs.get(work.run) ?? 'author', run: work.run } : {}),
     };
-    for (const source of sources)
-      collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
+    let emittedLines = 0;
+    for (const source of sources) {
+      const readLines = readTelemetryRecord(source, record, { ...telemetry, context });
+      emittedLines += readLines.length;
+      collected.lines.push(...readLines);
+    }
+    if (useHints && identity && candidate !== null && delivery !== null && emittedLines > 0)
+      verifyHints!.set(path, { identity, status: 'settled', events: emittedLines });
     if (verify && delivery) witnesses.steps(record, delivery);
   }
-  return awaiting;
+  return { awaiting, known: skippedKnown };
 }
 
 // A source file read but left for a later run: the oldest of them names how stale the store is.
@@ -1724,7 +1912,13 @@ async function readProject(
   );
   createOwnRoot(host, request);
   const observedAt = new Date().toISOString();
-  const { decisions, direct } = await readDecisions(request.repository, readDecision);
+  const {
+    decisions,
+    direct,
+    timedOut: decisionsTimedOut = false,
+    incomplete: decisionsIncomplete = false,
+    raw: decisionsRaw,
+  } = await readDecisions(request.repository, readDecision);
   let merges;
   let worktrees;
   try {
@@ -1778,6 +1972,9 @@ async function readProject(
     request,
     observedAt,
     decisions,
+    decisionsTimedOut,
+    decisionsIncomplete,
+    decisionsRaw,
     merges,
     /** The heads that a stored decision or a fetched reference names, by their pull request. */
     named,
@@ -1818,6 +2015,8 @@ export interface JournalView {
   /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
   readonly leftOut?: boolean;
+  /** Sources whose Git read timed out during this collection. */
+  readonly timedOut?: readonly string[];
 }
 
 async function projectSetup(project: Project, options: ParsedOptions, marks: readonly number[]) {
@@ -1884,6 +2083,7 @@ function viewOf(
     lines: [],
   },
   leftOut = false,
+  timedOut: readonly string[] = [],
 ): JournalView {
   const { request, predicate, observedAt } = project;
   const dateMerge = journalLandingClock(selected.lines, readEntry);
@@ -1946,6 +2146,7 @@ function viewOf(
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
     setup,
     leftOut,
+    ...(timedOut.length > 0 ? { timedOut } : {}),
   };
 }
 
@@ -2224,6 +2425,26 @@ async function collectProject(
       settings,
     ],
   );
+  const verifyHints =
+    request.verifyEvidence.length > 0
+      ? undefined
+      : await sessionMemory<VerifyResultHint>(
+          layout,
+          account === null ? null : destination,
+          seen,
+          [
+            'verify-results-v1',
+            request.repository,
+            request.main,
+            request.deliveryPattern,
+            request.verifyResults,
+            request.sharedResults,
+            [...request.foreign].sort(),
+            request.queueRuns,
+            settings,
+          ],
+          'verify-result-readings.json',
+        );
   const clientPosition = collected.lines.length;
   const github =
     request.github === null
@@ -2243,6 +2464,9 @@ async function collectProject(
     {
       lines: collected.lines,
       storedRecords,
+      ...(project.decisionsRaw !== undefined && !project.decisionsIncomplete
+        ? { preloadedDecisions: project.decisionsRaw }
+        : {}),
       tally: (adapter) => tally(collected, adapter),
       entries: entriesBelow,
       pending: (path) => unstored(collected, path),
@@ -2253,6 +2477,17 @@ async function collectProject(
     github?.pull ?? null,
     accounts,
   );
+  if (project.decisionsIncomplete || project.decisionsTimedOut) {
+    tally(collected, localGateSource.adapter).refused++;
+    collected.lines.push(
+      recordGap(
+        localGateSource.adapter,
+        { ...telemetry, context: {} },
+        project.decisionsTimedOut ? 'decisions-timeout' : 'decisions-unreadable',
+        'missing_source',
+      ),
+    );
+  }
   const scope = { ...telemetry, deliveries, predicate };
   const fullReportPath = (relative: string) => join(request.root, ...relative.split('/'));
   const expandTeamReport = <T extends { teamReport?: string; teamReportJson?: string }>(
@@ -2308,6 +2543,7 @@ async function collectProject(
   const resultPlaces: ResultPlaces = new Map();
   // Every result source of the list, read alike; the router's places bind its job records.
   const awaitingBy = new Map<string, number>();
+  let verifyKnown = 0;
   const input = {
     routerResults: request.routerResults,
     verifyResults: request.verifyResults,
@@ -2316,7 +2552,7 @@ async function collectProject(
   };
   for (const kind of resultSources.map((source) => source(input))) {
     if (kind.roots.length === 0 && kind.adapter !== routerResultSource.adapter) continue;
-    const count = await readResults(
+    const { awaiting: count, known: skipped } = await readResults(
       request,
       kind,
       merges.merges,
@@ -2327,8 +2563,10 @@ async function collectProject(
       witnesses,
       jobs,
       openOnes,
+      verifyHints,
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
+    verifyKnown += skipped;
   }
   // Only the results tell us which conversations have their usage counted by
   // a job. Keep the established event order, with sessions before results.
@@ -2366,16 +2604,33 @@ async function collectProject(
       );
   }
 
-  const { history, incomplete } =
-    request.reportVersion === '2'
-      ? { history: [], incomplete: false }
-      : await readReportHistory(request.repository, merges, {
-          rules: ['AGENTS.md', '.githooks'],
-          configuration: ['temrax.config.json'],
-          pin: ['temrax.pin.json'],
-          tooling: ['scripts', '.github/workflows'],
-        });
-  if (incomplete) tally(collected, 'process-change').refused++;
+  const {
+    history,
+    incomplete,
+    timedOut: processTimedOut,
+  } = request.reportVersion === '2'
+    ? { history: [], incomplete: false, timedOut: false }
+    : await readReportHistory(request.repository, merges, {
+        rules: ['AGENTS.md', '.githooks'],
+        configuration: ['temrax.config.json'],
+        pin: ['temrax.pin.json'],
+        tooling: ['scripts', '.github/workflows'],
+      });
+  if (incomplete) {
+    tally(collected, 'process-change').refused++;
+    collected.lines.push(
+      recordGap(
+        'process-change',
+        { ...telemetry, context: {} },
+        processTimedOut ? 'process-history-timeout' : 'process-history-incomplete',
+        'missing_source',
+      ),
+    );
+  }
+  const timedOutSources = [
+    ...(project.decisionsTimedOut ? [localGateSource.adapter] : []),
+    ...(processTimedOut ? ['process-change'] : []),
+  ];
   if (!project.headsRead) tally(collected, gitMergeSource.adapter).refused++;
   for (const change of processChanges(history, merges.landings, telemetry)) {
     tally(collected, change.source.adapter).read++;
@@ -2404,7 +2659,12 @@ async function collectProject(
   // Every other event goes through the inbox (filter, validation) and the collector (the journal's
   // owner).
   const inbox = createInbox({ root: request.root, settings: local });
-  const emitted = { written: 0, refused: 0, failed: 0, known: known + sessionsRead.known };
+  const emitted = {
+    written: 0,
+    refused: 0,
+    failed: 0,
+    known: known + sessionsRead.known + verifyKnown,
+  };
   let privateRefusals = 0;
   for (const [index, event] of (rest as typeof events).entries()) {
     alive(() => `Still storing what was read: ${counted(index)} of ${counted(rest.length)}.`);
@@ -2486,6 +2746,7 @@ async function collectProject(
       ? { sequence: selected.lines.length - 1, hash: sha256(Buffer.from(last)) }
       : null;
     readings.keep(privateRead ? privateRead.tip : tip);
+    verifyHints?.keep(privateRead ? privateRead.tip : tip);
   }
   const run: RunFacts = {
     collect: collection.status,
@@ -2517,6 +2778,7 @@ async function collectProject(
     setup,
     { changes: refusals, lines: collection.refusedLines ?? [] },
     collected.leftOut,
+    timedOutSources,
   );
   const { report: current, analysis, measurements } = view;
   const report =

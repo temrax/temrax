@@ -24,6 +24,7 @@ import { decisionText, OUTPUT, priceOf, put, sessionElsewhere } from './support/
 import { SESSION_CANARY } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
 import { costModel, type CostModel } from '../src/ui/cost-model.ts';
+import { renderPage } from '../src/ui/page.ts';
 import { readClients, type JournalView } from '../src/observe.ts';
 
 const now = '2026-01-20T12:00:00Z';
@@ -447,4 +448,37 @@ test('a refused or unconfirmed direct push never records a landing, even if the 
   git(work, ['update-ref', 'refs/remotes/origin/main', head]);
   assert.equal(await run(['observe'], host), 0);
   assert.equal(JSON.parse(world.world.lines.at(-1)!).deliveries, 0);
+});
+
+test('timed-out observer sources appear in costModel and on the rendered UI cost page', () => {
+  const normal = costModel(
+    view(
+      [call('2026-01-19T10:00:00Z', 'claude-haiku-5-5', '1')],
+      [landing(1, '2026-01-19T12:00:00Z')],
+    ),
+  );
+  assert.equal(normal.timedOut, undefined);
+
+  const timedOutView: JournalView = {
+    ...view(
+      [call('2026-01-19T10:00:00Z', 'claude-haiku-5-5', '1')],
+      [landing(1, '2026-01-19T12:00:00Z')],
+    ),
+    timedOut: ['gate-local', 'process-change'],
+  };
+  const cost = costModel(timedOutView);
+  assert.deepEqual(cost.timedOut, ['gate-local', 'process-change']);
+
+  const html = renderPage({
+    format: 'temrax-ui/1',
+    generatedAt: now,
+    project: { name: 'org/repo', github: 'org/repo' },
+    journal: { state: 'collected', code: null, message: null, lastCollection: null },
+    cost,
+  });
+  const embedded = dataOf(html);
+  assert.deepEqual(embedded.cost?.timedOut, ['gate-local', 'process-change']);
+  assert.match(html, /Incomplete reading \(time limit reached\)/u);
+  assert.match(html, /gate decisions/u);
+  assert.match(html, /process history/u);
 });
