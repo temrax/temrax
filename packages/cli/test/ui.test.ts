@@ -260,7 +260,7 @@ function view(more: readonly ObserverEvent[] = []) {
 
 /** Each kind of record was read and names no run. */
 const NOTHING_USED = {
-  implementer: 'unused',
+  worker: 'unused',
   qa: 'unused',
   review: 'unused',
   other: 'unused',
@@ -1252,4 +1252,167 @@ test('Major 4: the UI page labels image-checker runs as Image checker and image 
   assert.equal(helpers.roleName('image-checker'), 'Image checker');
   assert.ok(helpers.ROLE_ORDER.includes('image-checker'));
   assert.match(performanceJs, /image:\s*'Image check'/u);
+});
+
+test('an unbound implementer is never marked unused in UI data, while plan-only and routed workers stay exact', () => {
+  const { measurements, analysis, deliveries, config, ...rest } = view();
+  const base = 'd'.repeat(40);
+  const based = deliveries.map((item) => ({
+    ...item,
+    merges: item.merges.map((merge) => ({ ...merge, base })),
+  }));
+  const unbound = new Map(
+    [...measurements].filter(([, { delivery, part }]) => delivery !== 'TOY.1' || part !== 'worker'),
+  );
+  const plainConfig = {
+    ...config,
+    router: { ...config.router, assignments: [] },
+  } as typeof config;
+  const plainHistory: ConfigHistory = new Map([[base, plainConfig]]);
+
+  // Without a bound implementer session (with or without config history), UI data must not claim
+  // the implementer was unused, and must omit routed-worker absence when no work roles exist.
+  for (const history of [new Map() as ConfigHistory, plainHistory]) {
+    const model = costModel(
+      { ...rest, config: plainConfig, deliveries: based, analysis, measurements: unbound },
+      history,
+    );
+    const outcome = model.outcomes[0]!;
+    assert.equal(outcome.implementer, null);
+    assert.equal(outcome.complete, false);
+    assert.equal(outcome.absence.implementer, undefined);
+    assert.equal('implementer' in outcome.absence, false);
+    assert.equal('worker' in outcome.absence, false);
+    const html = renderPage({
+      format: 'temrax-ui/1',
+      generatedAt: '2026-02-01T00:00:02.000Z',
+      project: { name: 'toy', github: null },
+      journal: { state: 'collected', code: null, message: null, lastCollection: null },
+      cost: model,
+    });
+    assert.equal(html.includes('"implementer":"unused"'), false);
+    const line = page
+      .linesOf(outcome, model.matrix)
+      .find(({ role, name }) => role === 'implementer' && name === null)!;
+    assert.deepEqual([line.gap, line.why], ['unrecorded', 'implementer']);
+  }
+
+  // Positive proof (plan-only change written by an architect without missing_source) marks both
+  // outcome.implementer and outcome.absence.implementer as unused; missing_source withdraws both.
+  const planned = new Map(
+    [...measurements].map(
+      ([id, item]) =>
+        [
+          id,
+          item.delivery === 'TOY.1' && item.part === 'worker'
+            ? { ...item, part: 'architect' as const, role: 'architect' }
+            : item,
+        ] as const,
+    ),
+  );
+  const planOnly = costModel(
+    { ...rest, config: plainConfig, deliveries: based, analysis, measurements: planned },
+    plainHistory,
+    new Set(['TOY.1']),
+  ).outcomes[0]!;
+  assert.equal(planOnly.implementer, 'unused');
+  assert.equal(planOnly.absence.implementer, 'unused');
+
+  const leftOutEvent = event(
+    'gap',
+    { dimension: 'attribution', reason: 'missing_source', records: 1 },
+    { adapter: 'architect-window', context: { delivery: 'TOY.1' } },
+  );
+  const leftOutView = view([leftOutEvent]);
+  const leftOut = costModel(
+    {
+      ...leftOutView,
+      config: plainConfig,
+      measurements: new Map(
+        [...leftOutView.measurements].map(
+          ([id, item]) =>
+            [
+              id,
+              item.delivery === 'TOY.1' && item.part === 'worker'
+                ? { ...item, part: 'architect' as const, role: 'architect' }
+                : item,
+            ] as const,
+        ),
+      ),
+    },
+    new Map(),
+    new Set(['TOY.1']),
+  ).outcomes[0]!;
+  assert.equal(leftOut.implementer, null);
+  assert.equal(leftOut.absence.implementer, undefined);
+
+  // Configured routed worker roles track absence under `worker`, never under `implementer`, so the
+  // session implementer remains unrecorded when unbound while the named worker role follows routed history.
+  const withWorkerConfig = {
+    ...config,
+    schemaVersion: 8,
+    router: { ...config.router, assignments: [{ role: 'toy-worker', profiles: ['toy'] }] },
+    review: reviewSettings(config),
+    work: { ...workSettings(config), roles: ['toy-worker'] },
+  } as typeof config;
+  const routedWork = event(
+    'usage',
+    {
+      provider: 'anthropic',
+      model: 'invented-author',
+      tokens: { input: 10, cachedInput: 0, cacheWrite: 0, output: 5, reasoning: null },
+      billing: null,
+    },
+    {
+      adapter: 'claude-transcript',
+      at: '2026-01-11T09:00:00Z',
+      context: { delivery: 'TOY.2', client: 'router', role: 'implementer' },
+    },
+  );
+  const routedView = view([routedWork]);
+  const routedBased = routedView.deliveries.map((item) => ({
+    ...item,
+    merges: item.merges.map((merge) => ({ ...merge, base })),
+  }));
+  const routedUnbound = new Map(
+    [...routedView.measurements].filter(
+      ([, { delivery, part }]) => delivery !== 'TOY.1' || part !== 'worker',
+    ),
+  );
+  const routedModel = costModel({
+    ...routedView,
+    config: withWorkerConfig,
+    deliveries: routedBased,
+    measurements: routedUnbound,
+  });
+  const [first, second, third, open] = routedModel.outcomes as [Outcome, Outcome, Outcome, Outcome];
+  assert.equal(first.implementer, null);
+  assert.equal(first.absence.implementer, undefined);
+  assert.equal(first.absence.worker, 'earlier');
+  assert.equal(second.absence.implementer, undefined);
+  assert.equal(second.absence.worker, 'unused');
+  assert.equal(third.absence.worker, 'unused');
+  assert.equal(open.absence.worker, 'open');
+  const firstLines = [...page.linesOf(first, routedModel.matrix)];
+  assert.deepEqual(
+    firstLines
+      .filter(({ role }) => role === 'implementer')
+      .map(({ name, gap, why }) => `${name ?? 'session'} ${gap} ${why}`),
+    ['session unrecorded implementer', 'toy-worker unrecorded earlier'],
+  );
+  // Base config without work.roles rules out the routed worker (notYet + worker: 'unused') without
+  // marking the unbound session implementer as unused.
+  const preWorker = costModel(
+    {
+      ...routedView,
+      config: withWorkerConfig,
+      deliveries: routedBased,
+      measurements: routedUnbound,
+    },
+    plainHistory,
+  ).outcomes[0]!;
+  assert.equal(preWorker.implementer, null);
+  assert.equal(preWorker.absence.implementer, undefined);
+  assert.equal(preWorker.absence.worker, 'unused');
+  assert.deepEqual(preWorker.notYet, ['toy-worker']);
 });
