@@ -10,22 +10,26 @@ import { openSlots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
-import { SLOT_WAIT_NOTICE_MS } from '../src/slot-wait.ts';
 import { APPROVE, SHARED, config, stateWorld } from './support/verify-state-dir.ts';
 import { makeWorld } from './support/world.ts';
 
-const until = async (
-  accepts: () => Promise<boolean> | boolean,
-  stopped: () => boolean = () => false,
-  ms = 90_000,
-) => {
-  const deadline = Date.now() + ms;
-  while (!(await accepts())) {
-    if (stopped()) throw new Error('watched-command-settled-before-condition');
-    if (Date.now() > deadline) throw new Error('test-observation-deadline');
-    await new Promise((resolve) => setTimeout(resolve, 50));
+async function until(
+  ready: () => Promise<boolean> | boolean,
+  running: Promise<unknown>,
+  message: string,
+) {
+  let ended = false;
+  const finish = () => {
+    ended = true;
+  };
+  void running.then(finish, finish);
+  while (!ended) {
+    if (await ready()) return;
+    if (!ended) await new Promise((resolve) => setTimeout(resolve, 50));
   }
-};
+  await running;
+  assert.ok(await ready(), message);
+}
 
 const gated = (latch: string) => [
   process.execPath,
@@ -49,15 +53,12 @@ test('temrax verify run prints one reassuring stderr line while waiting behind a
   const held = await slots.acquire({ request: 'load' }, { label: 'review' });
   assert.equal(await world.verify('approve', ...APPROVE), EXIT.passed);
 
-  let verifySettled = false;
-  const running = world.verify('run', '--approval', world.line().approval).finally(() => {
-    verifySettled = true;
-  });
+  const running = world.verify('run', '--approval', world.line().approval);
   try {
     await until(
       () => world.output.stderr.includes('Waiting for a free slot'),
-      () => verifySettled,
-      SLOT_WAIT_NOTICE_MS + 90_000,
+      running,
+      'verify run did not print the slot-wait notice while queued',
     );
     const notices = world.output.stderr
       .trim()
@@ -141,7 +142,6 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
     },
   });
 
-  let holderSettled = false;
   const holder = run(
     [
       'slot',
@@ -159,15 +159,13 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
       ...world.host,
       write: (line) => holderStdout.push(line),
     },
-  ).finally(() => {
-    holderSettled = true;
-  });
+  );
   let waiter: Promise<number> | undefined;
-  let waiterSettled = false;
   try {
     await until(
       async () => (await slots.status()).holds.length === 1,
-      () => holderSettled,
+      holder,
+      'slot holder did not acquire the slot',
     );
     waiter = run(
       [
@@ -191,13 +189,11 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
           if (channel === 'stderr') waiterStderr += Buffer.from(bytes).toString('utf8');
         },
       },
-    ).finally(() => {
-      waiterSettled = true;
-    });
+    );
     await until(
       () => waiterStderr.includes('Waiting for a free slot'),
-      () => waiterSettled,
-      SLOT_WAIT_NOTICE_MS + 90_000,
+      waiter,
+      'slot run did not print the slot-wait notice while queued',
     );
     const notices = waiterStderr
       .trim()
