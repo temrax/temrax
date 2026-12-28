@@ -569,6 +569,13 @@
         "date": "2026-12-13",
         "evidence": "docs/delivery/m7-evidence.md",
         "decision": "owner decision after the M7.10 count of five at pin-19 and the two targeted proofs at pin-21, pull request 312"
+      },
+      {
+        "component": "base-audit",
+        "stage": "observing",
+        "date": "2026-12-28",
+        "evidence": "docs/design/queue-gate.md",
+        "decision": "owner decision to observe first, taken for the time after release 1.2.0"
       }
     ]
   },

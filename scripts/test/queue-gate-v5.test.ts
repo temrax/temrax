@@ -1075,3 +1075,107 @@ test('a failed P blocks G even on a single-user pin-only repair, and drops any p
   assert.equal(repaired.outcome?.repair, true);
   assert.deepEqual(validRepair.runs, []);
 });
+
+test('G records the audit of its base and decides the same whether it is green, red, missing or unread', async () => {
+  const names = [
+    'Scan the whole history for secrets',
+    'Scan the whole history with the general search list',
+    'Prove the merge queue is the only path into main',
+  ];
+  const audit = (conclusion: string) => (apiPath: string) => {
+    const state = { head_sha: COMMITS.B, run_attempt: 1, status: 'completed', conclusion };
+    const repository = { id: ENTRY.repository_id };
+    const body = apiPath.startsWith('/actions/runs?')
+      ? {
+          workflow_runs: [
+            {
+              ...state,
+              id: 900,
+              path: '.github/workflows/main-audit.yml',
+              event: 'push',
+              head_branch: 'main',
+              repository,
+              head_repository: repository,
+            },
+          ],
+        }
+      : {
+          jobs: [
+            {
+              ...state,
+              name: 'main-audit',
+              run_id: 900,
+              steps: names.map((name) => ({ name, status: 'completed', conclusion })),
+            },
+          ],
+        };
+    return { status: 200, text: JSON.stringify({ total_count: 1, ...body }) };
+  };
+  const audits = [
+    [audit('success'), 'green; run 900 attempt 1'],
+    [audit('failure'), 'base_audit_failed; run 900 attempt 1'],
+    [() => ({ status: 200, text: '{"total_count":0,"workflow_runs":[]}' }), 'base_audit_missing'],
+    [
+      () => {
+        throw new Error('GitHub does not answer');
+      },
+      'base_audit_unreadable',
+    ],
+  ] as const;
+  const groups = [
+    { exit: 0, decision: 'would-pass', gateReasons: [], exitCode: 0 },
+    { exit: 1, decision: 'would-block', gateReasons: ['queue_run_blocked'], exitCode: 1 },
+  ] as const;
+  for (const group of groups)
+    for (const [answers, recorded] of audits) {
+      const world = runWorld();
+      const written: string[] = [];
+      const result = await execute({
+        ...world.sources,
+        run: (file, args, options) => {
+          const ended = world.sources.run(file, args, options);
+          return args[2] === 'queue-run' ? { ...ended, status: group.exit } : ended;
+        },
+        api: async (apiPath) =>
+          apiPath.startsWith('/actions/') ? answers(apiPath) : world.sources.api(apiPath),
+        writeFile: (_file, text) => void written.push(text),
+      });
+      const outcome = {
+        mode: 'queue',
+        stage: 'required',
+        subjectReasons: [],
+        pinReasons: [],
+        wouldRunReasons: [],
+        gateReasons: group.gateReasons,
+        decided: true,
+        decision: group.decision,
+        red: group.exitCode === 1,
+        repair: false,
+      };
+      assert.ok(
+        result.lines.includes(`- base audit (observing, blocks nothing): ${recorded}`),
+        result.lines.join('\n'),
+      );
+      assert.equal(result.exitCode, group.exitCode, recorded);
+      assert.deepEqual(result.outcome, outcome, recorded);
+      assert.deepEqual(written, [`${JSON.stringify({ wrapper: 'v5', outcome })}\n`], recorded);
+    }
+});
+
+test('G asks for no audit on a pull request', async () => {
+  const world = runWorld();
+  world.environment.GITHUB_EVENT_NAME = 'pull_request';
+  world.environment.QUEUE_GATE_PLAN_RESULT = 'skipped';
+  const asked: string[] = [];
+  const result = await execute({
+    ...world.sources,
+    eventText: () => JSON.stringify({ pull_request: { base: { ref: 'main' } } }),
+    api: async (apiPath) => {
+      asked.push(apiPath);
+      return world.sources.api(apiPath);
+    },
+  });
+  assert.equal(result.exitCode, 0, result.lines.join('\n'));
+  assert.ok(asked.length > 0 && asked.every((apiPath) => apiPath.startsWith('/rules/')));
+  assert.ok(!result.lines.some((line) => line.includes('base audit')));
+});

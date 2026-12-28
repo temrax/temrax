@@ -120,6 +120,30 @@ record. At the required stage every reason blocks. An unavailable tool, a missin
 decision, a refusal, a void result or a failed command leaves the run red. The summary
 shows the subject, pin, static checks, gate result and effective rules separately.
 
+## The audit of the base
+
+The next group can start before the [push audit](../../.github/workflows/main-audit.yml) of
+its base has ended. For each group G [reads that audit](../../scripts/queue-gate/v5/base-audit.ts)
+and writes one line into its summary. This control observes. Its line enters no decision,
+and G neither waits for the audit nor asks again.
+
+The audit is green when exactly one run of that workflow for B, by a push to main of this
+repository, succeeded in its newest attempt, and its job `main-audit` and the three audit
+steps succeeded with it. Otherwise the line names the reason.
+
+| Reason                  | Meaning                                                         |
+| ----------------------- | --------------------------------------------------------------- |
+| `base_audit_missing`    | No such run for B. An audit of another commit does not count    |
+| `base_audit_pending`    | The newest attempt has not ended                                |
+| `base_audit_failed`     | The newest attempt ended without success                        |
+| `base_audit_job`        | The job is absent, not unique, skipped or of another run        |
+| `base_audit_steps`      | An audit step is absent, renamed or did not succeed             |
+| `base_audit_unreadable` | GitHub did not answer, or the answer is incomplete or ambiguous |
+
+The steps are recognised by name, so the line cannot show that an audit step still does its
+work. Independent review of the workflow covers that. A red audit still stops other merges
+by the [rule for main](../delivery/merge-queue.md#jobs), which G does not enforce.
+
 ## The enforcing paths behind `ci-gate`
 
 The [enforcing list](../../scripts/queue-gate/v5/enforcing.ts) identifies the tools
