@@ -20,7 +20,7 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
-import { treePaths } from '@temrax/verify';
+import { containingSubmodule, trackedEntries } from '@temrax/verify';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
 import { searchFiles, trackedAmong } from './report-files.ts';
@@ -135,17 +135,30 @@ export async function runCommand(
 
   const places = command.reports === 'stdout' ? [] : command.reports;
   const inCheckout = places.filter((place) => !place.files.startsWith(RUN_FOLDER));
+  const entries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
   const tracked = below(
     command.cwd,
-    await treePaths({ repository: root, git: command.git }, 'HEAD'),
+    entries
+      .filter((e) => e.mode !== '040000')
+      .map((e) => e.path)
+      .sort(),
   );
+  const links = entries.filter((e) => e.mode === '160000');
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
   const old = new Set<string>();
   for (const place of inCheckout) {
     const { files, unreadable } = await searchFiles(folder, place.files);
     if (unreadable.length > 0)
       return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
-    for (const path of files) old.add(path);
+    for (const path of files) {
+      const full = command.cwd === '.' ? path : command.cwd + '/' + path;
+      const child = containingSubmodule(links, full);
+      if (child !== undefined)
+        return refuse(
+          `The old report "${path}" belongs to submodule "${child}". Keep reports outside the submodule.`,
+        );
+      old.add(path);
+    }
   }
   const [kept] = trackedAmong([...old], tracked);
   if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
