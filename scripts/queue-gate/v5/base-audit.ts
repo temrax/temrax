@@ -7,12 +7,21 @@ import { isRecord, parseExactJson } from './json.ts';
 
 const AUDIT_PATH = '.github/workflows/main-audit.yml';
 const AUDIT_JOB = 'main-audit';
-/** The steps that make the audit, named as in the workflow. Both change together. */
-const AUDIT_STEPS: readonly string[] = [
+/** The current steps that make the audit, named as in the workflow. Both change together. */
+export const CURRENT_AUDIT_STEPS: readonly string[] = [
+  'Determine audit scope',
+  'Scan history for secrets',
+  'Scan history with the general search list',
+  'Prove the merge queue is the only path into main',
+];
+/** The pre-V1.285 step names, kept during transition so older main commits still observe green. */
+export const LEGACY_AUDIT_STEPS: readonly string[] = [
   'Scan the whole history for secrets',
   'Scan the whole history with the general search list',
   'Prove the merge queue is the only path into main',
 ];
+const AUDIT_STEP_SETS: readonly (readonly string[])[] = [CURRENT_AUDIT_STEPS, LEGACY_AUDIT_STEPS];
+const ALL_AUDIT_STEP_NAMES = new Set(AUDIT_STEP_SETS.flat());
 const PAGE = 100;
 
 export type BaseAuditReason =
@@ -30,7 +39,9 @@ export interface BaseAudit {
   readonly run: { readonly id: number; readonly attempt: number } | null;
 }
 
-type RepositoryApi = (path: string) => Promise<{ readonly status: number; readonly text: string }>;
+export type RepositoryApi = (
+  path: string,
+) => Promise<{ readonly status: number; readonly text: string }>;
 type Fields = Record<string, unknown>;
 
 /** A complete list as GitHub answers it. Anything else throws and leaves the audit unread. */
@@ -82,10 +93,23 @@ function jobReason(
   if (job.status !== 'completed') return 'base_audit_pending';
   if (!succeeded(job)) return 'base_audit_job';
   const steps = Array.isArray(job.steps) ? job.steps.filter(isRecord) : [];
-  const allDone = AUDIT_STEPS.every((name) => {
-    const named = steps.filter((step) => step.name === name);
-    return named.length === 1 && named.every(succeeded);
-  });
+  const matchesSet = (expected: readonly string[]) => {
+    const allowed = new Set(expected);
+    if (
+      steps.some(
+        (step) =>
+          typeof step.name === 'string' &&
+          ALL_AUDIT_STEP_NAMES.has(step.name) &&
+          !allowed.has(step.name),
+      )
+    )
+      return false;
+    return expected.every((name) => {
+      const named = steps.filter((step) => step.name === name);
+      return named.length === 1 && named.every(succeeded);
+    });
+  };
+  const allDone = AUDIT_STEP_SETS.some(matchesSet);
   return allDone ? null : 'base_audit_steps';
 }
 

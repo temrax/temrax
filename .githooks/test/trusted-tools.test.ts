@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -12,6 +13,8 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { createAuditScopeGit, decideAuditScope } from '../../scripts/ci/main-audit-range.ts';
+import { CURRENT_AUDIT_STEPS } from '../../scripts/queue-gate/v5/base-audit.ts';
 import { scanCommitsWithGitleaks, scanStagedWithGitleaks } from '../lib/gitleaks.ts';
 import { hookEnvironment, hostTools } from '../lib/process.ts';
 import { createSandbox, fakeGithubToken, HOOKS_FOLDER } from './sandbox.ts';
@@ -227,10 +230,12 @@ for (const secret of [false, true])
         path.join(HOOKS_FOLDER, '../.github/workflows/' + name + '.yml'),
         'utf8',
       );
-      const scan =
-        / - name: Scan the whole history for secrets\n +shell: bash\n +run: \|\n((?: {10}.*\n)+)/u.exec(
-          workflow,
-        );
+      const stepName =
+        name === 'ci' ? 'Scan the whole history for secrets' : 'Scan history for secrets';
+      const scan = new RegExp(
+        ` - name: ${stepName}\\n(?: +env:\\n(?: +\\w+: .*\\n)+)? +shell: bash\\n +run: \\|\\n((?: {10}.*\\n)+)`,
+        'u',
+      ).exec(workflow);
       assert.ok(scan);
       const result = spawnSync('bash', ['-e', '-c', scan[1]!], {
         encoding: 'utf8',
@@ -319,3 +324,167 @@ test ! -s "$ignore"
     assert.ok(modes.filter((mode) => mode === 'git').length >= 2);
   },
 );
+
+test('main-audit incremental range switches to full on new search rule and catches an old commit', async (t) => {
+  const s = sandbox(t);
+  cpSync(HOOKS_FOLDER, path.join(s.repository, '.githooks'), {
+    recursive: true,
+    filter: (src) => path.basename(src) !== 'test',
+  });
+  const commit = (message: string) => {
+    assert.equal(s.git(['add', '-A']).status, 0);
+    assert.equal(s.git(['commit', '-qm', message]).status, 0);
+    return s.git(['rev-parse', 'HEAD']).stdout.trim();
+  };
+  const canary = 'temrax-v1285-retroactive-marker';
+  s.write('docs/old.txt', `historical line: ${canary}\n`);
+  const c1 = commit('old commit');
+  s.write('packages/ok.ts', 'export const ok = true;\n');
+  const c2 = commit('clean landed commit');
+  const generalPath = path.join(s.repository, '.githooks', 'lists', 'general.txt');
+  writeFileSync(
+    generalPath,
+    `${readFileSync(generalPath, 'utf8')}\nZ9 - temrax-v1285-[r]etroactive-marker\n`,
+    'utf8',
+  );
+  const c3 = commit('add search rule matching old commit');
+
+  const greenApi = async (question: string) => {
+    if (question.includes(`head_sha=${c2}`)) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          total_count: 1,
+          workflow_runs: [
+            {
+              id: 88,
+              path: '.github/workflows/main-audit.yml',
+              event: 'push',
+              head_branch: 'main',
+              head_sha: c2,
+              run_attempt: 1,
+              status: 'completed',
+              conclusion: 'success',
+              repository: { id: 4242 },
+              head_repository: { id: 4242 },
+            },
+          ],
+        }),
+      };
+    }
+    if (question.includes('/actions/runs/88/attempts/1/jobs?')) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          total_count: 1,
+          jobs: [
+            {
+              name: 'main-audit',
+              run_id: 88,
+              run_attempt: 1,
+              head_sha: c2,
+              status: 'completed',
+              conclusion: 'success',
+              steps: CURRENT_AUDIT_STEPS.map((name) => ({
+                name,
+                status: 'completed',
+                conclusion: 'success',
+              })),
+            },
+          ],
+        }),
+      };
+    }
+    return { status: 200, text: JSON.stringify({ total_count: 0, workflow_runs: [] }) };
+  };
+
+  const scope = await decideAuditScope({
+    expectedHead: c3,
+    repositoryId: '4242',
+    git: createAuditScopeGit(s.repository),
+    api: greenApi,
+  });
+  assert.equal(scope.mode, 'full');
+  assert.equal(scope.range, '');
+  assert.equal(scope.reason, 'rule_scanner_or_tool_changed');
+  assert.equal(scope.trigger, '.githooks/lists/general.txt');
+
+  const hook = path.join(s.repository, '.githooks', 'temrax-hook.ts');
+  const narrowed = spawnSync(process.execPath, [hook, 'scan-history', `${c2}..${c3}`], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: s.env,
+  });
+  assert.equal(narrowed.status, 0, narrowed.stdout + narrowed.stderr);
+  const fullRun = spawnSync(process.execPath, [hook, 'scan-history', scope.range || 'HEAD'], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: s.env,
+  });
+  assert.equal(fullRun.status, 1, fullRun.stdout + fullRun.stderr);
+  assert.match(fullRun.stdout + fullRun.stderr, /old\.txt/u);
+
+  if (windows) return;
+  const workflow = readFileSync(
+    path.join(HOOKS_FOLDER, '../.github/workflows/main-audit.yml'),
+    'utf8',
+  );
+  const secretStep =
+    / - name: Scan history for secrets\n(?: +env:\n(?: +\w+: .*\n)+)? +shell: bash\n +run: \|\n((?: {10}.*\n)+)/u.exec(
+      workflow,
+    );
+  const hookStep =
+    / - name: Scan history with the general search list\n(?: +#.*\n)* +if: .*\n(?: +env:\n(?: +\w+: .*\n)+)? +shell: bash\n +run: \|\n((?: {10}.*\n)+)/u.exec(
+      workflow,
+    );
+  assert.ok(secretStep && hookStep);
+  const temp = path.join(s.root, 'main-audit-bash');
+  mkdirSync(temp);
+  symlinkSync(hostTools(s.repository).executable('gitleaks'), path.join(temp, 'gitleaks'));
+  for (const [label, script] of [
+    ['secrets', secretStep[1]!],
+    ['hook', hookStep[1]!],
+  ] as const) {
+    const badRange = spawnSync('bash', ['-e', '-c', script], {
+      cwd: s.repository,
+      encoding: 'utf8',
+      env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: '--all' },
+    });
+    assert.notEqual(badRange.status, 0, `${label} must refuse malformed AUDIT_RANGE`);
+    const wrongTail = spawnSync('bash', ['-e', '-c', script], {
+      cwd: s.repository,
+      encoding: 'utf8',
+      env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: `${c1}..${c2}` },
+    });
+    assert.notEqual(wrongTail.status, 0, `${label} must refuse AUDIT_RANGE not ending at HEAD`);
+  }
+  const incSecret = spawnSync('bash', ['-e', '-c', secretStep[1]!], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: `${c2}..${c3}` },
+  });
+  assert.equal(incSecret.status, 0, incSecret.stdout + incSecret.stderr);
+  const incHook = spawnSync('bash', ['-e', '-c', hookStep[1]!], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: `${c2}..${c3}` },
+  });
+  assert.equal(incHook.status, 0, incHook.stdout + incHook.stderr);
+  const fullHook = spawnSync('bash', ['-e', '-c', hookStep[1]!], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: '' },
+  });
+  assert.equal(fullHook.status, 1, fullHook.stdout + fullHook.stderr);
+  assert.match(fullHook.stdout + fullHook.stderr, /old\.txt/u);
+
+  s.write('docs/new-secret.txt', `token = ${fakeGithubToken()}\n`);
+  const c4 = commit('new commit with secret');
+  const caughtSecret = spawnSync('bash', ['-e', '-c', secretStep[1]!], {
+    cwd: s.repository,
+    encoding: 'utf8',
+    env: { ...s.env, RUNNER_TEMP: temp, AUDIT_RANGE: `${c3}..${c4}` },
+  });
+  assert.equal(caughtSecret.status, 1, caughtSecret.stdout + caughtSecret.stderr);
+  assert.match(caughtSecret.stdout + caughtSecret.stderr, /github-pat/u);
+});

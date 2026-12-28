@@ -14,9 +14,13 @@ runs even after failure. It rejects a failed plan, a mismatched event, SHA or ou
 an unknown obligation, an extra job and any required job that fails, skips or is
 cancelled. A matrix needs all its parts.
 
-The [push audit](../../.github/workflows/main-audit.yml) scans the full history with
-gitleaks and the general search list, checks the active rules and reports repairs.
-It runs for every push to main. A failure freezes other merges until the repair or revert.
+The [push audit](../../.github/workflows/main-audit.yml) runs on every push to main.
+When a strict first-parent ancestor has an unambiguous green audit run and no commit
+since that ancestor changed rules, scanner, workflows or audit tooling, [the scope check](../../scripts/ci/main-audit-range.ts)
+narrows both gitleaks and the general search list to the newly landed range. Any change
+to rules, scanner, workflows or tooling, or any missing or unreadable prior audit, runs
+an immediate full-history scan. The audit always checks the active rules and reports
+repairs. A failure freezes other merges until the repair or revert.
 
 ## Events
 
