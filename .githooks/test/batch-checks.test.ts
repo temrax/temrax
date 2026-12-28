@@ -286,6 +286,39 @@ test('checkHistory keeps batched diff/blob Git starts constant across commits an
   assert.ok(mergeWord.value.some((f) => f.name === 'merge-res.txt'));
 });
 
+function buildIncrementalRecordPush(
+  sandbox: Sandbox,
+  existingRecords: number,
+): { readonly oldTip: string; readonly newTip: string } {
+  const lines: string[] = [];
+  const baseTime = 1700000000;
+  lines.push('commit refs/temrax/verdicts');
+  lines.push('mark :1');
+  lines.push(`author ${STORE_AUTHOR} ${baseTime + 1} +0000`);
+  lines.push(`committer ${STORE_AUTHOR} ${baseTime + 1} +0000`);
+  lines.push('data 15\ntemrax verdict\n');
+  for (let r = 1; r <= existingRecords; r += 1) {
+    const content = `{"record":${r}}\n`;
+    lines.push(`M 100644 inline ${sha256(content)}`);
+    lines.push(`data ${Buffer.byteLength(content)}\n${content}`);
+  }
+  lines.push('');
+  lines.push('commit refs/temrax/verdicts');
+  lines.push('mark :2');
+  lines.push(`author ${STORE_AUTHOR} ${baseTime + 2} +0000`);
+  lines.push(`committer ${STORE_AUTHOR} ${baseTime + 2} +0000`);
+  lines.push('data 15\ntemrax verdict\n');
+  lines.push('from :1');
+  const added = `{"record":${existingRecords + 1}}\n`;
+  lines.push(`M 100644 inline ${sha256(added)}`);
+  lines.push(`data ${Buffer.byteLength(added)}\n${added}`);
+  lines.push('');
+  fastImport(sandbox, lines.join('\n'));
+  const newTip = revParse(sandbox, 'refs/temrax/verdicts');
+  const oldTip = revParse(sandbox, 'refs/temrax/verdicts^');
+  return { oldTip, newTip };
+}
+
 test('checkPush on record refs keeps batched diff/object Git starts constant for 1 vs 40 store blobs and catches faults', (t) => {
   const runCase = (
     commits: number,
@@ -300,6 +333,22 @@ test('checkPush on record refs keeps batched diff/object Git starts constant for
       countGitStarts(() => checkPush(SEARCH_LIST, sandbox.repository, update)),
     );
   };
+
+  const runIncremental = (existingRecords: number) => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const { oldTip, newTip } = buildIncrementalRecordPush(sandbox, existingRecords);
+    const update = `refs/temrax/verdicts ${newTip} refs/temrax/verdicts ${oldTip}\n`;
+    return inSandbox(sandbox, () =>
+      countGitStarts(() => checkPush(SEARCH_LIST, sandbox.repository, update)),
+    );
+  };
+
+  const inc5 = runIncremental(5);
+  const inc50 = runIncremental(50);
+  assert.deepEqual(inc5.value, []);
+  assert.deepEqual(inc50.value, []);
+  assert.equal(inc5.gitStarts, inc50.gitStarts);
 
   const small = runCase(1, 1);
   const manyBlobs = runCase(1, 40);
