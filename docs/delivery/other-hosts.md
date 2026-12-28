@@ -16,8 +16,8 @@ request delivery on GitHub Enterprise via `--github-host`.
 ### Prerequisites
 
 - **Node.js 24.12 or newer** and **Git 2.38 or newer** (`2.41` or newer on Windows).
-- A single `origin` remote using `https://` or SSH (`ssh://` or `git@host:group/repo.git`) with
-  **no password in the URL**.
+- A single `origin` remote using `https://` or SSH (`ssh://`, `git@host:group/repo.git`, or
+  `git@host:/srv/git/repo.git`) with **no password in the URL**.
 - Non-interactive Git authentication already working for `origin` (a Git credential helper for
   HTTPS or an SSH key/agent for SSH) and permission to fast-forward the default branch.
 - **No `gh` installation is needed.** Temrax never contacts GitHub or any other host API on this
@@ -39,7 +39,11 @@ agent skill files locally, and prints an honest summary note:
 
 When `origin` is a readable credential-free HTTPS address, an absolute local path, or a `file://`
 URL, plain `npx temrax init` compares local `refs/heads/main` against the remote and stops with
-`base_changed` before writing if they differ. For SSH origins, credential-bearing URLs, or explicit
+`base_changed` before writing if they differ. For HTTPS origins, `init` honors Git's certificate
+settings for that address without running repository hooks or interactive prompts; if the remote
+still cannot be read (for example an untrusted certificate, required authentication, or an
+unreachable server), setup stays local and states in one sentence why `main` was not checked. For
+SSH origins, credential-bearing URLs, or explicit
 `npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that `main`
 was not checked.
 
