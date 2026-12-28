@@ -252,12 +252,23 @@ function formatReversedFolders(folders: readonly ReversedLayoutFolder[]): string
   return rest > 0 ? `${shown.join(', ')}, and ${rest} more` : shown.join(', ');
 }
 
+export function reversedGradleTestFolders(project: PresetProject): readonly ReversedLayoutFolder[] {
+  const aux = auxiliaryBuilds(project);
+  const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
+  return findReversedKmpTestFolders(ownPaths);
+}
+
+export function reversedLayoutRefusal(folders: readonly ReversedLayoutFolder[]): string {
+  return (
+    `Temrax could not match this source layout (${formatReversedFolders(folders)}) to a Gradle test task. ` +
+    'Pass the Gradle test task with --test-command and its JUnit XML files with --test-reports.'
+  );
+}
+
 /** True if the project applies an Android or Kotlin Multiplatform plugin or uses its layout. */
 export function isAndroidOrMultiplatform(project: PresetProject): boolean {
   const aliases = catalogPlugins(project);
   const aux = auxiliaryBuilds(project);
-  const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
-  if (findReversedKmpTestFolders(ownPaths).length > 0) return true;
   for (const path of project.paths) {
     if (androidManifest.test(path) && isModuleFolder(androidManifest.exec(path)![1] ?? '.'))
       return true;
@@ -1014,11 +1025,7 @@ export function androidOrMultiplatformCommands(
 
   const reversedFolders = findReversedKmpTestFolders(ownPaths);
   if (tasks.length === 0) {
-    if (reversedFolders.length > 0)
-      return (
-        `Temrax could not match this source layout (${formatReversedFolders(reversedFolders)}) to a Gradle test task. ` +
-        'Pass the Gradle test task with --test-command and its JUnit XML files with --test-reports.'
-      );
+    if (reversedFolders.length > 0) return reversedLayoutRefusal(reversedFolders);
     const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
     return { commands: [], environment: [], ...left };
   }

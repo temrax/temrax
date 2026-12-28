@@ -413,6 +413,33 @@ test('V1.239 (2): reversed KMP detection handles convention plugins, root layout
     'legacy/commonTest/src/b/SecondTest.kt': '@Test fun b() {}',
   });
   assert.equal(await run(['init', '--repository', mixed.folder], mixed.host), EXIT.passed);
+
+  // Plain JVM Gradle twin with check.dependsOn(integrationTest) + a reversed sibling folder:
+  // must stay on plain JVM `check` (never reroute into Android/KMP `:app:test`) and list the reversed folder in notRun.
+  const plainJvm = repoWith(t, 'plain-jvm-gradle-with-reversed-sibling', {
+    'settings.gradle.kts': 'include(":app")\n',
+    'build.gradle.kts': '',
+    'app/build.gradle.kts':
+      'plugins { java }\ntasks.register<Test>("integrationTest")\ntasks.named("check") { dependsOn("integrationTest") }\n',
+    'app/src/test/java/AppTest.java': 'class AppTest {}',
+    'app/src/integrationTest/java/AppIT.java': 'class AppIT {}',
+    'extra/jvmTest/src/ExtraTest.kt': '@Test fun extra() {}',
+  });
+  assert.equal(await run(['init', '--repository', plainJvm.folder], plainJvm.host), EXIT.passed);
+  const plainJvmAnswer = JSON.parse(plainJvm.lines.at(-1)!);
+  assert.equal(plainJvmAnswer.commands[0].name, 'gradle');
+  assert.ok(
+    plainJvmAnswer.commands[0].args.includes('check'),
+    JSON.stringify(plainJvmAnswer.commands),
+  );
+  assert.ok(
+    !plainJvmAnswer.commands[0].args.includes(':app:test'),
+    JSON.stringify(plainJvmAnswer.commands),
+  );
+  const plainReversed = (plainJvmAnswer.notRun ?? []).filter(
+    (entry: { folder: string }) => entry.folder === 'extra/jvmTest',
+  );
+  assert.equal(plainReversed.length, 1, JSON.stringify(plainJvmAnswer.notRun));
   const mixedAnswer = JSON.parse(mixed.lines.at(-1)!);
   assert.deepEqual(
     mixedAnswer.notRun?.filter((entry: { folder: string }) =>
