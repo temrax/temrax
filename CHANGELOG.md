@@ -33,8 +33,9 @@ The npm package page now links to the project and its issue tracker.
 - On other supported Git servers, push your branch first. In a clean checkout,
   `temrax deliver` verifies that commit. It asks Git to advance the default branch
   directly to that commit only from the exact base it checked, then checks the result.
-- On GitHub.com, Temrax can take in a newer `main` once. This covers independent changes
-  under `src/` in JavaScript or TypeScript and under `docs/` in Markdown. It requires
+- On GitHub.com, Temrax can take in a newer `main` once. This covers independent edits
+  to existing JavaScript or TypeScript files under `src/` and existing Markdown files
+  under `docs/`. It requires
   an unprotected default branch in single-user mode without approvers or a merge queue.
   If tests fail, the merge may remain on your local branch.
 - Without a terminal, `temrax verify run` and `temrax deliver` report progress on
