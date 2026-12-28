@@ -47,6 +47,24 @@ GitHub once. `reconcile` records that a person has looked at a stopped target. N
 lock: `lock_left_behind` names the file to delete after looking. `handoffOf` in
 [pilot.ts](../../scripts/delivery-controller/pilot.ts) shows the fields of a handoff.
 
+## Compare it with a real queue
+
+```sh
+node scripts/delivery-controller/main.ts throughput --file <timeline.json>
+```
+
+The file holds the recorded times of packages in the order of their merge groups. The
+[recorded row](../../scripts/test/support/delivery-timeline.json) of 28 December shows the
+fields. Each handover from one package to the next is played to the real policy. The answer names
+when the successor was ready, when it entered and started, when the controller would have submitted
+it at the earliest, and the rule that made it later.
+
+- The earliest time leaves out what the submission itself takes, so the real one is later.
+- Each handover starts from what really happened to the package before. The delays of a whole day
+  would add up and are not the sum of the column.
+- Ready means that both admission checks were green at the head. The review is not visible.
+- An entry that nobody handed over is listed apart, with the reason that stops the controller.
+
 ## Switch it off
 
 Delete the state folder. Nothing else depends on it.

@@ -12,6 +12,7 @@
 //   node scripts/delivery-controller/main.ts revoke --state <dir> --target <id:ref> --session <id>
 //                                                   --by <name>
 //   node scripts/delivery-controller/main.ts command|what-if --state <dir> --file <command.json>
+//   node scripts/delivery-controller/main.ts throughput --file <timeline.json>
 //
 // Exit codes: 0 done; 1 a replayed scenario missed its expectation; 2 refused.
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -38,6 +39,7 @@ import { decide } from './policy.ts';
 import { SCENARIOS } from './scenarios.ts';
 import { memoryStorage } from './simulated.ts';
 import { describeSteering } from './steering.ts';
+import { describeThroughput, readTimeline } from './throughput.ts';
 
 const REPOSITORY = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const NOTHING_SUBMITTED = 'simulation: nothing was submitted';
@@ -245,7 +247,24 @@ function whatIf(args: readonly string[], say: Say, now: string): number {
   return refused ? 2 : 0;
 }
 
-const COMMANDS = { handoff, status, reconcile, authorise, revoke, command, 'what-if': whatIf };
+function throughput(args: readonly string[], say: Say): number {
+  const { file } = optionsOf(args, ['file']);
+  for (const line of describeThroughput(readTimeline(readFileSync(resolve(file), 'utf8'))))
+    say(line);
+  say(NOTHING_SUBMITTED);
+  return 0;
+}
+
+const COMMANDS = {
+  handoff,
+  status,
+  reconcile,
+  authorise,
+  revoke,
+  command,
+  'what-if': whatIf,
+  throughput,
+};
 
 export function run(
   [name = '', ...args]: readonly string[],
