@@ -584,6 +584,20 @@ function changedMetadataPaths(base: SideMetadata, candidate: SideMetadata): stri
   return changed.sort(byBytes);
 }
 
+// Imports can only add paths to this initial selection. Bound the prefix by
+// every base entry, even unselected ones, so it cannot pass the first overflow
+// checkpoint. The loader still checks every reference and transfers each ID once.
+function addKnownBaseFiles(files: MetaFile[], paths: readonly string[], base: SideMetadata) {
+  let bytes = files.reduce((sum, file) => sum + file.bytes!, 0);
+  if (bytes >= BLOB_BATCH_BYTES) return;
+  const selected = selectViewPaths(paths, { base: new Map(), candidate: new Map() });
+  for (const entry of base.releasable.values()) {
+    bytes += entry.bytes!;
+    if (bytes > BLOB_BATCH_BYTES) break;
+    if (selected(entry.path)) files.push(entry);
+  }
+}
+
 // Builds the review view of a commit pair from Git objects or two-phase streamed metadata + blobs.
 export async function buildView(input: ViewInput): Promise<ReviewView> {
   const { base, candidate } = input;
@@ -656,6 +670,8 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
           if (entry) changedFiles.push(entry);
         }
       }
+      if (withinEntryCap && input.streamed)
+        addKnownBaseFiles(changedFiles, changedPaths, meta.base);
       await loader.load(changedFiles);
     }
 
@@ -778,7 +794,8 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
   const needsGo = changedPaths.some((path) => path.endsWith('.go'));
   for (const side of SIDES) {
     let batch: MetaFile[] = [];
-    let batchBytes = 0;
+    let windowBytes = 0;
+    let pendingPathBytes = 0;
     let extraModules = 0;
     const flush = async () => {
       await loader.load(batch);
@@ -792,7 +809,7 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
           used += loader.cache.get(entry.id)!.bytes;
       }
       batch = [];
-      batchBytes = 0;
+      pendingPathBytes = 0;
     };
     for (const entry of meta[side].releasable.values()) {
       if (!isSelected(entry.path) && !/^packages\/[^/]+\/package\.json$/u.test(entry.path)) {
@@ -801,8 +818,14 @@ async function tryBuildSmallView(ctx: BuildContext): Promise<ReviewView | null> 
         extraModules++;
       }
       batch.push(entry);
-      batchBytes += entry.bytes ?? MAX_BLOB_BYTES;
-      if (batchBytes >= BLOB_BATCH_BYTES) {
+      const size = entry.bytes ?? MAX_BLOB_BYTES;
+      windowBytes += size;
+      pendingPathBytes += size;
+      if (windowBytes >= BLOB_BATCH_BYTES) {
+        // Keep the same overflow checkpoints. While even the upper bound fits,
+        // let the loader batch distinct uncached objects across these windows.
+        windowBytes = 0;
+        if (input.streamed && used + pendingPathBytes <= MAX_RELEASED_BYTES) continue;
         await flush();
         if (used > MAX_RELEASED_BYTES) return null;
       }

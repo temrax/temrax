@@ -1,12 +1,23 @@
 // A user's checkout for `temrax review` without options: a branch with one pull request on an
 // invented GitHub, client sessions with records and marks in an invented home, and a reviewer that
 // answers through the stub of the Responses API. No client and no helper is started.
-import fs, { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 import type { TestContext } from 'node:test';
 import { run } from '../../src/cli.ts';
 import type { Host } from '../../src/host.ts';
+import { placesOf } from '../../src/places.ts';
 import { markSession } from '../../src/session-mark.ts';
 import {
   defaultBranchAnswer,
@@ -16,6 +27,7 @@ import {
 } from '../../../vcs-github/test/support/world.ts';
 import { git } from './gate-world.ts';
 import { CONFIG, NAME, onPlatform, PULL } from './review-platform.ts';
+import { makeHost, removeAll, type World } from './world.ts';
 
 export const REVIEWED = {
   ...CONFIG,
@@ -94,14 +106,87 @@ export function inventedGh(t: TestContext): void {
   });
 }
 
+interface CheckoutTemplate {
+  readonly dir: string;
+  readonly base: string;
+  readonly candidate: string;
+  readonly head: string;
+}
+
+const templates = new Map<string, CheckoutTemplate>();
+let cleanupRegistered = false;
+
+function checkoutTemplate(config: object): CheckoutTemplate {
+  const key = JSON.stringify(config);
+  const existing = templates.get(key);
+  if (existing) return existing;
+  if (!cleanupRegistered) {
+    cleanupRegistered = true;
+    process.once('exit', () => {
+      for (const { dir } of templates.values()) {
+        try {
+          removeAll(dir);
+        } catch {
+          // Best-effort cleanup of process-scoped template repositories.
+        }
+      }
+      templates.clear();
+    });
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-review-tpl-'));
+  const commit = (message: string) => {
+    git(dir, ['add', '--all']);
+    git(dir, ['-c', 'maintenance.auto=false', 'commit', '-q', '--allow-empty', '-m', message]);
+    return git(dir, ['rev-parse', 'HEAD']);
+  };
+  git(dir, ['init', '--quiet', '--initial-branch', 'main']);
+  writeFileSync(join(dir, 'temrax.config.json'), JSON.stringify(config, null, 2));
+  writeFileSync(join(dir, 'example.ts'), 'export const example = 1;\n');
+  const base = commit('invented base');
+  writeFileSync(join(dir, 'example.ts'), 'export const example = 2;\n');
+  const candidate = commit('invented candidate');
+  git(dir, ['checkout', '-q', '-b', 'feature', base]);
+  git(dir, ['branch', '-q', '-f', 'main', base]);
+  git(dir, ['remote', 'add', 'origin', `https://github.com/${NAME}.git`]);
+  writeFileSync(join(dir, 'example.ts'), 'export const example = 7;\n');
+  const head = commit('Next');
+  const built = { dir, base, candidate, head };
+  templates.set(key, built);
+  return built;
+}
+
 export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
-  const p = onPlatform(t, config);
+  const template = checkoutTemplate(config);
+  const baseHost = makeHost(t);
+  const { root } = baseHost;
+  const work = join(root, 'repository');
+  cpSync(template.dir, work, { recursive: true });
+  const prebuilt: World = {
+    ...baseHost,
+    repository: work,
+    base: template.base,
+    candidate: template.candidate,
+    file(name, content) {
+      const path = join(root, name);
+      writeFileSync(path, content);
+      return path;
+    },
+    listing(folder) {
+      const found: string[] = [];
+      const walk = (current: string) => {
+        for (const name of readdirSync(current)) {
+          const path = join(current, name);
+          found.push(relative(folder, path));
+          if (statSync(path).isDirectory()) walk(path);
+        }
+      };
+      walk(folder);
+      return found.sort();
+    },
+  };
+  const p = onPlatform(t, config, prebuilt);
   const { world, api } = p;
-  const work = world.repository;
   const local = (...args: string[]) => git(work, args);
-  local('checkout', '-q', '-b', 'feature', world.base);
-  local('branch', '-q', '-f', 'main', world.base);
-  local('remote', 'add', 'origin', `https://github.com/${NAME}.git`);
   const commit = (files: Readonly<Record<string, string>>, message = 'Next') => {
     for (const [path, text] of Object.entries(files)) write(join(work, path), text);
     local('add', '--all');
@@ -115,7 +200,7 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
     branch: 'feature',
     state: 'open',
     draft: false,
-    head: commit({ 'example.ts': 'export const example = 7;\n' }),
+    head: template.head,
     base: world.base,
     ref: 'main',
   };
@@ -198,6 +283,18 @@ export function reviewCheckout(t: TestContext, config: object = REVIEWED) {
     async review(session: Session | null, ...args: string[]) {
       const exit = await run(['review', ...(args.length ? args : ['run'])], as(session));
       return { exit, line: last() };
+    },
+    /** Removes session marks, client transcripts and router results while keeping stored verdicts. */
+    resetSessions() {
+      const places = placesOf(world.home);
+      for (const path of [
+        places.sessionMarks,
+        places.routerResults,
+        join(world.home, '.claude'),
+        join(world.home, '.codex'),
+        join(world.home, '.gemini'),
+      ])
+        rmSync(path, { recursive: true, force: true });
     },
     /** Every file of the checkout with its bytes, ignored ones included. */
     files: () =>
