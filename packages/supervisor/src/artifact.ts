@@ -52,6 +52,8 @@ export interface HelperBuilder {
   ownFolder(folder: string): void;
   /** Refuses a folder that is redirected or that another user owns or may write. */
   checkFolder(folder: string): void;
+  /** Checks the existing store, variant and version together before running the helper. */
+  checkVersionFolders?(folders: readonly [string, string, string]): void;
   /** Builds into the empty folder `temporary` and returns the built file; throws `HelperFailure`. */
   build(temporary: string): string;
   /** Runs the built file once without effect; throws `HelperFailure` when it does not answer. */
@@ -500,9 +502,9 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
   )
     throw new Error('artifact-unavailable');
   try {
-    checkedFolder(dirname(variant), builder);
-    checkedFolder(variant, builder);
-    checkedFolder(version, builder);
+    const folders = [dirname(variant), variant, version] as const;
+    if (builder.checkVersionFolders) builder.checkVersionFolders(folders);
+    else for (const folder of folders) checkedFolder(folder, builder);
   } catch (error) {
     // A refusal of the store's check keeps its cause; a folder that is gone or unreadable is a
     // version that is not available.
