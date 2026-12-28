@@ -2,7 +2,7 @@
 // job without a confirmed end blocks its own checkout and no other, a living owner refuses a second
 // one, and an ended one leaves nothing. Processes, folders and job records are real; no network.
 import assert from 'node:assert/strict';
-import childProcess, { spawn } from 'node:child_process';
+import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
@@ -35,6 +35,7 @@ import { run } from '../src/cli.ts';
 import { inspectJobDirectory } from '../src/job-directories.ts';
 import { placesOf } from '../src/places.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
+import { freshHelperStore } from '../../supervisor/test/support/helper-store.ts';
 import { makeHost } from './support/world.ts';
 
 function world(t: TestContext) {
@@ -66,6 +67,7 @@ for (const scenario of [
   'lock timeout',
   'owner timeout',
   'invalid answer',
+  'incomplete folder check',
   'policy block',
 ]) {
   test(
@@ -112,6 +114,21 @@ for (const scenario of [
               status: 'blocked',
             },
           });
+        if (scenario === 'incomplete folder check')
+          throw new HelperFailure({
+            outcome: 'helper_start_failed',
+            cause: {
+              call: 'owner-check',
+              executable: 'check-storage.js',
+              code: null,
+              errno: null,
+              status: 0,
+              signal: null,
+              detail: 'incomplete folder check',
+            },
+            evidence: 'not_queried',
+            policy: null,
+          });
         if (scenario === 'invalid answer')
           return { status: 0, stdout: 'unknown', stderr: '', signal: null };
         return {
@@ -136,7 +153,7 @@ for (const scenario of [
             {
               code: 'helper_start_failed',
               message:
-                scenario === 'invalid answer'
+                scenario === 'invalid answer' || scenario === 'incomplete folder check'
                   ? 'The Windows helper did not return a usable answer. Run the command again.'
                   : 'The Windows helper did not answer in time. Run the command again.',
             },
@@ -167,6 +184,55 @@ test('Windows checkout: the storage reader timed out', onlyWindows, async (t) =>
     },
   );
 });
+
+test(
+  'Windows checkout: weakened helper store rights name that folder, not owners',
+  onlyWindows,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const { own, checkout, jobRoot } = world(t);
+    const path = checkout('helpers-acl');
+    const icacls = join(process.env.SystemRoot!, 'System32', 'icacls.exe');
+    const acl = (...args: string[]) =>
+      execFileSync(icacls, [store, ...args], { stdio: 'ignore', windowsHide: true });
+    const expectWeakened = (error: unknown) => {
+      assert.ok(error instanceof Error && error.name === 'CliRefusal');
+      assert.equal((error as { code?: unknown }).code, 'helper_start_failed');
+      assert.ok(error.message.includes(store), error.message);
+      assert.match(error.message, /ownership.*access list/u);
+      assert.ok(!error.message.includes(join(jobRoot, 'owners')), error.message);
+      assert.doesNotMatch(error.message, /\bowners\b/u);
+      assert.ok(!error.message.includes('usable answer'), error.message);
+      return true;
+    };
+
+    assert.equal(await withFolderChecks(() => own(path, () => 'verified')), 'verified');
+
+    // Bootstrap cscript path (before the storage reader starts).
+    acl('/grant', '*S-1-1-0:(W)');
+    try {
+      await assert.rejects(
+        withFolderChecks(() => own(path, unexpectedVerification)),
+        expectWeakened,
+      );
+    } finally {
+      acl('/remove:g', '*S-1-1-0');
+    }
+    assert.equal(await withFolderChecks(() => own(path, () => 'restored')), 'restored');
+
+    // Active storage-reader path (after provisioning already started the reader).
+    await withFolderChecks(async () => {
+      provisionCurrentHelper();
+      acl('/grant', '*S-1-1-0:(W)');
+      try {
+        await assert.rejects(own(path, unexpectedVerification), expectWeakened);
+      } finally {
+        acl('/remove:g', '*S-1-1-0');
+      }
+      assert.equal(await own(path, () => 'recovered'), 'recovered');
+    });
+  },
+);
 
 test(
   'a Windows ARM Node process cannot acquire a verification identity',

@@ -27,7 +27,7 @@ Start here if you use Temrax in your own repository:
   (`team.check`).
 - [Using Temrax on other Git hosts and GitHub Enterprise](other-hosts.md) — single-user setup,
   verification, observation, UI, and delivery on GitLab, Bitbucket, Gitea, self-hosted Git, and
-  GitHub Enterprise.
+  GitHub Enterprise (verified against recorded answers).
 
 ## For maintainers
 

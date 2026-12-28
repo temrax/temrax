@@ -1,13 +1,14 @@
 # Using Temrax on other Git hosts and GitHub Enterprise
 
-Temrax 1.2.0 supports single-user delivery on GitLab, Bitbucket, Gitea, and self-hosted HTTPS or
-SSH Git servers without GitHub CLI (`gh`) or any platform API call, alongside single-user pull
-request delivery on GitHub Enterprise via `--github-host`.
+Temrax supports single-user delivery on GitLab, Bitbucket, Gitea, and self-hosted HTTPS or SSH
+Git servers without GitHub CLI (`gh`) or any platform API call, alongside single-user pull request
+delivery on GitHub Enterprise via `--github-host` (built against recorded answers; not yet tested
+on a live GitHub Enterprise server).
 
 | Host                                            | Setup (`init`)                         | Verify, `observe`, `ui` | Delivery (`deliver`)                        | Team mode & merge queue     |
 | ----------------------------------------------- | -------------------------------------- | ----------------------- | ------------------------------------------- | --------------------------- |
 | `github.com`                                    | `npx temrax init`                      | Yes                     | Pull request via `gh`                       | Yes ([team check](team.md)) |
-| GitHub Enterprise                               | `npx temrax init --github-host <host>` | Yes                     | Pull request via `gh` on `<host>`           | No (`github.com` only)      |
+| GitHub Enterprise (recorded answers only)       | `npx temrax init --github-host <host>` | Yes                     | Pull request via `gh` on `<host>`           | No (`github.com` only)      |
 | GitLab, Bitbucket, Gitea, self-hosted HTTPS/SSH | `npx temrax init`                      | Yes                     | Conditional fast-forward Git push (no `gh`) | No (`github.com` only)      |
 | Local path or `file://` origin                  | `npx temrax init`                      | Yes                     | No (`checkout_refused`: HTTPS or SSH only)  | No                          |
 
@@ -15,7 +16,8 @@ request delivery on GitHub Enterprise via `--github-host`.
 
 ### Prerequisites
 
-- **Node.js 24.12 or newer** and **Git 2.38 or newer** (`2.41` or newer on Windows).
+- **Node.js 24.x (`24.12.0` or newer) or 26.x** and **Git 2.38 or newer** (`2.41` or newer on
+  Windows).
 - A single `origin` remote using `https://` or SSH (`ssh://`, `git@host:group/repo.git`, or
   `git@host:/srv/git/repo.git`) with **no password in the URL**.
 - Non-interactive Git authentication already working for `origin` (a Git credential helper for
@@ -96,8 +98,8 @@ npx temrax deliver
 ```
 
 Temrax checks that `HEAD` is on a pushed feature branch that fast-forwards the current remote
-default branch, runs the test commands declared in `temrax.config.json` on the remote default
-branch against your exact commit, and refuses to push if any test fails (`red_evidence`, exit `1`)
+default branch, runs the test commands configured on the remote default branch against your exact
+commit, and refuses to push if any test fails (`red_evidence`, exit `1`)
 or if uncommitted files sit in the checkout (`dirty_tree`, exit `1`).
 
 When verification passes, Temrax pushes once from a disposable bare repository outside the checkout
@@ -127,7 +129,8 @@ GitHub pull-request links for non-GitHub hosts.
 ## GitHub Enterprise
 
 On GitHub Enterprise, Temrax uses `gh` and pull requests on your Enterprise host rather than the
-conditional Git push path.
+conditional Git push path. Built against recorded answers; not yet tested on a live GitHub
+Enterprise server.
 
 ### 1. Sign in with `gh` and pin the host once
 
