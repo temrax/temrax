@@ -170,6 +170,8 @@ export const WINDOWS_REGRESSIONS: readonly string[] = [
   'packages/cli/test/queue-run-ci-shaped.test.ts',
   'packages/cli/test/records-fetch.test.ts',
   'packages/cli/test/remove-doc.test.ts',
+  'packages/cli/test/review-checkout-order.test.ts',
+  'packages/cli/test/review-checkout-roles.test.ts',
   'packages/cli/test/review-checkout.test.ts',
   'packages/cli/test/review-github-selection.test.ts',
   'packages/cli/test/review-github.test.ts',
