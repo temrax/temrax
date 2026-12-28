@@ -380,6 +380,71 @@ test('a streamed blob must match its metadata before classification', async () =
   await assert.rejects(build(2, 'x'), ViewRefusal);
 });
 
+test('the first transfer can include known paths but never guesses an import', async () => {
+  const files = {
+    'packages/a/src/own.ts': 'own',
+    'packages/b/src/imported.ts': 'imported',
+    'packages/c/src/other.ts': 'other',
+  };
+  const { streamed, readCalls } = makeStreamed(files, {
+    ...files,
+    'packages/a/src/main.ts': "import '@temrax/b';",
+  });
+  const view = await buildView({
+    streamed,
+    base: baseId,
+    candidate: candId,
+    security: { exclude: [], secretPatterns: [] },
+  });
+  const requested = (name: string) => {
+    const entry = streamed.candidate.find((item) => Buffer.from(item.rawPath).toString() === name)!;
+    return readCalls.findIndex((ids) => ids.includes(entry.id));
+  };
+  assert.equal(requested('packages/a/src/main.ts'), 0);
+  assert.equal(requested('packages/a/src/own.ts'), 0);
+  assert.ok(requested('packages/b/src/imported.ts') > 0);
+  assert.equal(requested('packages/c/src/other.ts'), -1);
+  assert.deepEqual(
+    view.files.base.map((file) => file.path),
+    ['packages/a/src/own.ts', 'packages/b/src/imported.ts'],
+  );
+});
+
+test('shared objects fit in one transfer without losing the checks on their other paths', async () => {
+  const cached = '\0'.repeat(MAX_BLOB_BYTES);
+  const repeated = 'b' + cached.slice(1);
+  const files = { 'a.txt': 'a', 'b.bin': cached, 'c.bin': repeated, 'd.txt': 'd' };
+  const { streamed, readCalls } = makeStreamed(files, { ...files, 'added.bin': cached });
+  const [first, changed, other, last] = streamed.base;
+  // The added file warms one object. Both binary objects have enough aliases
+  // to cross the transfer limit if their sizes are counted once per path.
+  const aliases = Array.from({ length: 24 }, (_, i) => ({
+    ...(i < 12 ? changed! : other!),
+    rawPath: Buffer.from(`alias-${i}.bin`),
+  }));
+  const base = [...aliases.slice(0, 12), first!, ...aliases.slice(12), last!];
+  const candidate = [...base, streamed.candidate.at(-1)!];
+  const read = (entries: readonly TreeMetadataEntry[]) =>
+    buildView({
+      streamed: { ...streamed, base, candidate: entries },
+      base: baseId,
+      candidate: candId,
+      security: { exclude: [], secretPatterns: [] },
+    });
+  const view = await read(candidate);
+  assert.deepEqual(
+    view.files.base.map((file) => file.path),
+    ['a.txt', 'd.txt'],
+  );
+  assert.deepEqual(view.files.candidate, view.files.base);
+  assert.equal(view.omissions.length, 49);
+  assert.ok(readCalls.some((ids) => ids.includes(first!.id) && ids.includes(last!.id)));
+  assert.equal(readCalls.flat().filter((id) => id === changed!.id).length, 1);
+  assert.equal(readCalls.flat().filter((id) => id === other!.id).length, 1);
+  const mismatch = { ...aliases[0]!, bytes: MAX_BLOB_BYTES - 1 };
+  await assert.rejects(read(candidate.with(0, mismatch)), /inconsistent blob size/u);
+});
+
 test('a binary sibling cannot hide a workspace import from narrow selection', async () => {
   for (const binary of [false, true]) {
     const files: Record<string, string> = { 'packages/b/src/y.ts': 'export const y = 1;' };
