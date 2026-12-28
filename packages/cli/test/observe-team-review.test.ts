@@ -60,6 +60,78 @@ async function review(account: string) {
   return { people: [...accounts], facts: teamFacts(actor, stream, journal.lines, new Map()) };
 }
 
+test('observation attributes the compact digest once and leaves a gap without the list', async () => {
+  const list = JSON.stringify({ kind: 'review-paths', paths: ['src/a.ts'], schemaVersion: 1 });
+  const original = fixtureObject('verdict-v4.json');
+  original.binding.view = { sha256: original.binding.view.sha256, pathsDigest: hash(list) };
+  const canonical = (input: unknown) =>
+    JSON.stringify(input, (_, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.keys(value)
+              .sort()
+              .map((key) => [key, value[key]]),
+          )
+        : value,
+    );
+  const { contentKey, ...rest } = original;
+  const content = canonical({ kind: 'review-content', contentKey, schemaVersion: 1 });
+  const compact = canonical({
+    ...rest,
+    contentDigest: hash(content),
+    schemaVersion: 5,
+    team: { account: 'builder' },
+  });
+  for (const team of [false, true]) {
+    for (const available of [true, false]) {
+      const lines: string[] = [];
+      const accounts = new Set<string>();
+      const { runs, activities } = await collectRecords(
+        {
+          lines,
+          telemetry: { stream, observedAt },
+          tally: () => ({ read: 0, refused: 0 }),
+          entries: () => [],
+          pending: () => assert.fail(),
+          async *storedRecords(_, ref) {
+            if (ref !== 'refs/temrax/verdicts') return;
+            yield { digest: hash(compact), text: compact };
+            yield { digest: hash(content), text: content };
+            if (available) yield { digest: hash(list), text: list };
+          },
+        },
+        {
+          repository: '.',
+          recordRepository: repository,
+          recordsNamed: true,
+          queueRuns: [],
+          verifyEvidence: [],
+        },
+        [merge],
+        { repository, pullRequest: 7, commit: merge.commit, head: '2'.repeat(40) },
+        team ? accounts : undefined,
+      );
+      assert.deepEqual([...accounts], team && available ? ['builder'] : []);
+      assert.equal(runs!.unread.has('verdict'), !available);
+      assert.equal(runs!.events.length, available ? 1 : 0);
+      assert.deepEqual(
+        activities.map((row) => row.digest),
+        available ? [hash(compact)] : [],
+      );
+      const events = eventsOf(lines).filter((event) => event.source.adapter === 'review-verdict');
+      assert.deepEqual(
+        events.map((event) => event.kind),
+        [available ? 'review_outcome' : 'gap'],
+      );
+      const [event] = events;
+      if (event?.kind === 'review_outcome') {
+        assert.ok('record' in event.payload);
+        assert.equal(event.payload.record, hash(compact));
+      }
+    }
+  }
+});
+
 async function accountOracle(read: typeof review) {
   async function outcome(account: string) {
     const { people, facts } = await read(account);
