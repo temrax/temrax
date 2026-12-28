@@ -107,6 +107,8 @@ export {
   gitBlobDigest,
   githubCheckout,
   githubRemote,
+  checkSubmodules,
+  containingSubmodule,
   gitlinkPaths,
   isAncestor,
   isWorkingTreeClean,
