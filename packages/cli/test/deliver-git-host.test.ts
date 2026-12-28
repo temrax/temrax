@@ -83,6 +83,38 @@ test('parsePushOrigin separates GitHub, valid HTTPS/SSH hosts, credentials in UR
       displayHost: 'bitbucket.org:2222',
     },
   });
+  // Standard self-hosted bare Git SSH scp-like form with an absolute path matches ssh:// identity.
+  const scpAbsolute = parsePushOrigin('git@gitbox.local:/srv/git/team/app.git');
+  const sshAbsolute = parsePushOrigin('ssh://git@gitbox.local/srv/git/team/app.git');
+  assert.deepEqual(scpAbsolute, {
+    kind: 'push',
+    origin: {
+      url: 'git@gitbox.local:/srv/git/team/app.git',
+      protocol: 'ssh',
+      host: 'gitbox.local',
+      port: null,
+      path: 'srv/git/team/app',
+      displayHost: 'gitbox.local',
+    },
+  });
+  assert.equal(sshAbsolute.kind, 'push');
+  if (scpAbsolute.kind === 'push' && sshAbsolute.kind === 'push') {
+    assert.equal(scpAbsolute.origin.host, sshAbsolute.origin.host);
+    assert.equal(scpAbsolute.origin.port, sshAbsolute.origin.port);
+    assert.equal(scpAbsolute.origin.path, sshAbsolute.origin.path);
+    assert.equal(scpAbsolute.origin.displayHost, sshAbsolute.origin.displayHost);
+  }
+  assert.deepEqual(parsePushOrigin('gitbox.local:/srv/git/project.git'), {
+    kind: 'push',
+    origin: {
+      url: 'gitbox.local:/srv/git/project.git',
+      protocol: 'ssh',
+      host: 'gitbox.local',
+      port: null,
+      path: 'srv/git/project',
+      displayHost: 'gitbox.local',
+    },
+  });
 
   // GitHub origins (including trailing dot) and GitHub SSH aliases ALWAYS stay on GitHub.
   for (const githubUrl of [
@@ -126,13 +158,29 @@ test('parsePushOrigin separates GitHub, valid HTTPS/SSH hosts, credentials in UR
     'git://gitlab.com/team/app.git',
     'file:///tmp/repo.git',
     '/tmp/repo.git',
+    '/srv/git/team/app.git',
     'C:\\repos\\app',
+    'C:/srv/git/app.git',
+    'c:/srv/git/app.git',
+    'C:srv/git/app.git',
+    'git@C:/srv/git/app.git',
     '\\\\server\\share\\repo',
     'ext::sh -c evil',
     'https://gitlab.com/team/../app.git',
     'https://gitlab.com/team/%2e%2e/app.git',
     'https://gitlab.com/team/app?x=1',
     'https://gitlab.com/team/app#frag',
+    'git@gitbox.local://srv/git/app.git',
+    'git@gitbox.local:/srv//git/app.git',
+    'git@gitbox.local:/',
+    'git@gitbox.local:/.git',
+    'git@gitbox.local:/srv/git/my app.git',
+    'git@gitbox.local:/srv/git/../secret/app.git',
+    'git@gitbox.local:/srv/./app.git',
+    'git@gitbox.local:/-evil/app.git',
+    'git@gitbox.local:/srv/-evil/app.git',
+    'git@-gitbox.local:/srv/git/app.git',
+    '-oProxyCommand=evil:/srv/git/app.git',
     '-oProxyCommand=evil',
   ]) {
     assert.deepEqual(
