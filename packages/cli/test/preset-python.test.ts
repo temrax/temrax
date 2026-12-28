@@ -1970,3 +1970,97 @@ test('V1.148: the example in a refusal works as it is printed', async (t) => {
   assert.equal(planned!.cwd, 'svc');
   assert.equal(planned!.args![planned!.args!.indexOf('-m', 7) + 1], 'not live');
 });
+
+test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI unittest suites, and isolates compatibility suites', async (t) => {
+  // 1. Synapse shape: poetry.lock mentions pytest only in [package.extras] of a transitive package,
+  // with zero [[package]] name = "pytest" entries -> refused; valid twin with locked pytest passes.
+  const synapseLike = project(t, {
+    'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
+    'poetry.lock': [
+      '[[package]]',
+      'name = "hypothesis"',
+      'version = "6.100.0"',
+      '',
+      '[package.extras]',
+      'pytest = ["pytest (>=4.6)"]',
+    ].join('\n'),
+    'tests/test_sync.py':
+      'import unittest\nclass SyncTest(unittest.TestCase):\n    def test_ok(self):\n        pass\n',
+  });
+  const synRes = await synapseLike.init();
+  assert.equal(synRes.exit, EXIT.refused, JSON.stringify(synRes.answer));
+  assert.match(String(synRes.answer.message), /without pytest declared/u);
+
+  const lockedPytest = project(t, {
+    'pyproject.toml': '[tool.poetry]\nname = "homeserver"\n',
+    'poetry.lock': [
+      '[[package]]',
+      'name = "hypothesis"',
+      'version = "6.100.0"',
+      '',
+      '[[package]]',
+      'name = "pytest"',
+      'version = "8.3.0"',
+    ].join('\n'),
+    'tests/test_sync.py':
+      'import unittest\nclass SyncTest(unittest.TestCase):\n    def test_ok(self):\n        pass\n',
+  });
+  const lockedRes = await lockedPytest.init();
+  assert.equal(lockedRes.exit, EXIT.passed, JSON.stringify(lockedRes.answer));
+
+  // 2. Apache AGE drivers/python shape: pip + unittest.TestCase reading CLI args in __main__
+  // without pytest declared -> refused; plain unittest.TestCase twin still sets up pytest.
+  const cliUnittest = project(t, {
+    'requirements.txt': 'psycopg==3.2.0\n',
+    'test_age_py.py': [
+      'import argparse',
+      'import unittest',
+      'class TestAgeBasic(unittest.TestCase):',
+      '    args = None',
+      '    def test_query(self):',
+      '        assert self.args.database',
+      'if __name__ == "__main__":',
+      '    parser = argparse.ArgumentParser()',
+      '    parser.add_argument("-db", "--database")',
+      '    TestAgeBasic.args = parser.parse_args()',
+      '    unittest.main()',
+    ].join('\n'),
+  });
+  const cliRes = await cliUnittest.init();
+  assert.equal(cliRes.exit, EXIT.refused, JSON.stringify(cliRes.answer));
+  assert.match(String(cliRes.answer.message), /__main__/u);
+
+  const plainUnittest = project(t, {
+    'requirements.txt': 'requests==2.32.0\n',
+    'tests/test_plain.py': [
+      'import unittest',
+      'class TestPlain(unittest.TestCase):',
+      '    def test_ok(self):',
+      '        self.assertTrue(True)',
+      'if __name__ == "__main__":',
+      '    unittest.main()',
+    ].join('\n'),
+  });
+  const plainRes = await plainUnittest.init();
+  assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
+
+  // 3. Myduckserver shape: root requirements.txt without pytest + only compatibility/ tests ->
+  // refused rather than emitting bare root pytest; explicit bare pytest workflow twin passes.
+  const compatOnly = project(t, {
+    'requirements.txt': 'sqlglot==30.0.0\n',
+    'compatibility/flightsql/python/flightsql_test.py':
+      'import unittest\nclass TestFlight(unittest.TestCase):\n    def test_conn(self):\n        pass\n',
+  });
+  const compatRes = await compatOnly.init();
+  assert.equal(compatRes.exit, EXIT.refused, JSON.stringify(compatRes.answer));
+  assert.match(String(compatRes.answer.message), /compatibility/u);
+  assert.doesNotMatch(String(compatRes.answer.message), /--ignore=compatibility/u);
+
+  const compatConfirmed = project(t, {
+    'requirements.txt': 'pytest==8.3.0\n',
+    'compatibility/flightsql/python/flightsql_test.py': 'def test_conn():\n    assert True\n',
+    '.github/workflows/ci.yml': 'jobs:\n  test:\n    steps:\n      - run: pytest\n',
+  });
+  const confirmedRes = await compatConfirmed.init();
+  assert.equal(confirmedRes.exit, EXIT.passed, JSON.stringify(confirmedRes.answer));
+});

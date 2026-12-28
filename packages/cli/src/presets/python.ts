@@ -85,6 +85,9 @@ const poetrySectionPattern = /^\s*\[tool\.poetry(?:\.|\])/mu;
 const hatchEnvSectionPattern = /^\s*\[tool\.hatch\.envs(?:\.|\])/mu;
 const condaPythonDepPattern = /^(?:[A-Za-z0-9_.-]+::)?python(?:$|\s|[=<>!~])/iu;
 const pytestMentionPattern = /(?:^|[^a-z0-9_-])pytest(?:[^a-z0-9_-]|$)/iu;
+const mainGuardPattern = /^[ \t]*if[ \t]+__name__[ \t]*==[ \t]*["']__main__["'][ \t]*:/mu;
+const mainCliArgPattern =
+  /\b(?:argparse|ArgumentParser|optparse|getopt|parse_args|parse_known_args|sys\.argv)\b/u;
 
 function condaPythonItem(item: string): boolean {
   const value = item.trim();
@@ -901,12 +904,50 @@ export function pytestPathFilter(
   };
 }
 
+/** Only locked `[[package]]` entries count in poetry.lock / uv.lock, never transitive `[package.extras]`. */
+function lockfileDeclaresPytest(text: string): boolean {
+  let inPackage = false;
+  for (const raw of text.split(/\r\n|\n|\r/u)) {
+    const line = stripTomlComment(raw).trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      inPackage = /^\[\[\s*package\s*\]\]$/u.test(line);
+      continue;
+    }
+    if (!inPackage) continue;
+    const nameMatch = /^name\s*=\s*(.+)$/u.exec(line);
+    if (!nameMatch) continue;
+    const pkgName = unquoteTomlString(nameMatch[1]!.trim()).toLowerCase();
+    if (pkgName === 'pytest' || /^pytest[-_]/u.test(pkgName)) return true;
+  }
+  return false;
+}
+
+function needsMainCliSetup(text: string): boolean {
+  const match = mainGuardPattern.exec(text);
+  if (!match) return false;
+  const guardIndent = match[0].length - match[0].trimStart().length;
+  const body: string[] = [];
+  for (const raw of text.slice(match.index + match[0].length).split(/\r\n|\n|\r/u)) {
+    const clean = raw.replace(/#.*$/u, '');
+    if (clean.trim().length === 0) continue;
+    const indent = clean.length - clean.trimStart().length;
+    if (indent <= guardIndent) break;
+    body.push(clean);
+  }
+  return mainCliArgPattern.test(body.join('\n'));
+}
+
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
   for (const path of paths) {
     if (pytestConfigFiles.has(path) || path.endsWith('/conftest.py')) return true;
     if (manifestFiles.has(path) || requirementsFile.test(path)) {
       const text = read(path);
       if (text === null || !pytestMentionPattern.test(text)) continue;
+      if (path === 'poetry.lock' || path === 'uv.lock') {
+        if (lockfileDeclaresPytest(text)) return true;
+        continue;
+      }
       const ini = path === 'tox.ini' || path === 'setup.cfg';
       for (const line of text.split(/\r\n|\n|\r/u)) {
         if (ini && line.trimStart().startsWith(';')) continue;
@@ -1199,6 +1240,16 @@ function projectCommands(
       if (location === 'nested')
         return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
       return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies, or name its test command with --test-command and --test-reports.`;
+    }
+    if (unittestOnly) {
+      const cliMainTests = collectedTests.filter((path) => {
+        const text = read(path);
+        return text !== null && needsMainCliSetup(text);
+      });
+      if (cliMainTests.length > 0) {
+        const names = cliMainTests.slice(0, 3).join(', ');
+        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+      }
     }
   }
 
