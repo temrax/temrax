@@ -66,11 +66,10 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
     step: plan.steps[0],
   }));
 
-  // The plans of the 31 runs and nothing else, at most 30 in one call.
+  // The plans of the 31 runs and nothing else, read in one byte-budgeted batch.
   const intact = await answer();
   assert.deepEqual(intact.known, expected);
-  assert.equal(intact.asked.length, 2);
-  assert.ok(intact.asked.every((call) => call.length <= 30));
+  assert.equal(intact.asked.length, 1);
   assert.deepEqual(intact.asked.flat().sort(), objects.toSorted());
   assert.ok(!intact.asked.flat().includes(unnamed));
 
@@ -82,17 +81,21 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
     assert.equal(known, null, what);
     assert.deepEqual([asked.length, asked[call]?.includes(object)], [call + 1, true], what);
   };
-  // One plan of the first call and one of the second.
-  for (const call of [0, 1]) {
-    const { named } = runs[objects.indexOf(intact.asked[call]!.at(-1)!)]!;
+  // The first plan and the last plan of the batch.
+  for (const [label, target] of [
+    ['first', intact.asked[0]![0]!],
+    ['last', intact.asked[0]!.at(-1)!],
+  ] as const) {
+    const { named } = runs[objects.indexOf(target)]!;
+    const peer = target === intact.asked[0]![0]! ? intact.asked[0]!.at(-1)! : intact.asked[0]![0]!;
     rewrite(world, (entries) => entries.delete(named));
-    assert.equal((await answer()).known, null, `plan of call ${call} missing`);
+    assert.equal((await answer()).known, null, `${label} plan missing`);
     restore();
     // The bytes of another valid plan, which holds the step as well: one that no earlier run names,
     // and one that the same reading asks for under its own name.
-    for (const other of [unnamed, intact.asked[0]![0]!]) {
+    for (const other of [unnamed, peer]) {
       rewrite(world, (entries) => entries.set(named, other));
-      await refusedAt(call, other, `plan of call ${call} changed`);
+      await refusedAt(0, other, `${label} plan changed`);
       restore();
     }
   }
@@ -106,9 +109,9 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
   ] as const) {
     if (text !== null) rewrite(world, (entries) => entries.set(named, write(text)));
     // Named by the first run of all, and by the last one.
-    for (const [call, n] of [0, 33].entries()) {
+    for (const n of [0, 33]) {
       const { run } = await openRun(earlier, n, runs[0]!.plan, { named });
-      await refusedAt(call, listing(world).get(named)!, `${named} named by run ${n}`);
+      await refusedAt(0, listing(world).get(named)!, `${named} named by run ${n}`);
       rmSync(join(journal, run), { recursive: true });
     }
     restore();
@@ -119,7 +122,7 @@ test('31 earlier runs each keep their own plan; one bad plan among them means no
     const { known, asked } = await answer();
     const more = { run, adapter: plan.adapter, step: plan.steps[0] };
     assert.deepEqual(known, step === more.step?.id ? [...expected, more] : null);
-    assert.equal(asked.length, 2);
+    assert.equal(asked.length, 1);
     rmSync(join(journal, run), { recursive: true });
   }
 

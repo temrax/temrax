@@ -76,7 +76,7 @@ export function inspectJobDirectory(
   if (!existsSync(jobDirectory)) return { ...empty, state: 'unused' };
   if (platform === 'win32') return { ...empty, state: 'not_inspected' };
   copyJobRecords(jobDirectory, snapshot);
-  const ticket = posixSupervisor.recover(snapshot);
+  const ticket = posixSupervisor.recover(snapshot, 'all');
   if (!ticket) return { ...empty, state: 'unused' };
   const keeperCopied = existsSync(join(snapshot, `generation-${ticket.generation}`, 'keeper'));
   const state = posixSupervisor.inspect(ticket);
@@ -111,7 +111,7 @@ export const WSL_JOB_INSPECTOR = [
   "else import(pathToFileURL(join(dirname(bridge), 'posix', 'index' + extname(bridge))).href).then((supervisor) => {",
   '  mkdirSync(snapshot, { recursive: true });',
   '  for (const name of readdirSync(jobDirectory)) if (/^generation-[0-9]+$/.test(name)) cpSync(join(jobDirectory, name), join(snapshot, name), { recursive: true });',
-  '  const ticket = supervisor.recover(snapshot);',
+  "  const ticket = supervisor.recover(snapshot, 'all');",
   "  if (!ticket) return print({ generation: null, state: 'unused', reason: null, root: null });",
   "  const keeperCopied = existsSync(join(snapshot, 'generation-' + ticket.generation, 'keeper'));",
   '  const state = supervisor.inspect(ticket);',

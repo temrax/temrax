@@ -1,0 +1,162 @@
+/**
+ * Isolated single-axis worker launched in a fresh Node process with `--import ./hook.ts`.
+ * Imports all product modules before `markBegin()` so only the measured delivery work counts.
+ */
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { governanceRefs, type DirectGateDecision } from '../../packages/schema/src/governance.ts';
+import { readStoreSnapshot } from '../../packages/verify/src/digest-store.ts';
+import { storeMessage } from '../../packages/verify/src/governance-store.ts';
+import { gitGovernanceStore } from '../../packages/verify/src/index.ts';
+import { run } from '../../packages/cli/src/cli.ts';
+import { readView } from '../../packages/cli/src/job-run.ts';
+import { placesOf } from '../../packages/cli/src/places.ts';
+import { createSilentHost } from './fixtures.ts';
+import { probeController } from './hook.ts';
+import type { WorkerPayload } from './types.ts';
+
+function hex(seed: string, length: 40 | 64 = 64): string {
+  return createHash('sha256').update(seed).digest('hex').slice(0, length);
+}
+
+async function main(): Promise<void> {
+  const payloadFile = process.argv[2];
+  if (!payloadFile) throw new Error('Expected payload JSON path');
+  const payload = JSON.parse(readFileSync(payloadFile, 'utf8')) as WorkerPayload;
+  const { axis, git, meta } = payload;
+  const controller = probeController();
+
+  switch (axis) {
+    case 'verdicts-read': {
+      const expectedCount = Number(meta.count);
+      const store = gitGovernanceStore({ repository: meta.repo!, git }, 'verdict');
+      controller.markBegin();
+      const records = await store.list();
+      controller.markEnd();
+      if (records.length !== expectedCount) {
+        throw new Error(`Expected ${expectedCount} verdicts, got ${records.length}`);
+      }
+      return;
+    }
+    case 'verdicts-history': {
+      // Current full-history baseline (`readStoreSnapshot` without reading all N record blobs,
+      // keeping complete record reading isolated on `verdicts-read` and in real judgement).
+      // Once V1.281 lands, this axis targets confirmed-tip + 1 new entry under the <= 20% cap.
+      const expectedCount = Number(meta.count);
+      const store = { repository: meta.repo!, git, ref: governanceRefs.verdict };
+      controller.markBegin();
+      const snapshot = await readStoreSnapshot(
+        store,
+        storeMessage('verdict'),
+        'governance_store_broken',
+      );
+      controller.markEnd();
+      if (snapshot.tip === null || snapshot.entries.size !== expectedCount) {
+        throw new Error(
+          `Expected ${expectedCount} verdict snapshot entries, got ${snapshot.entries.size}`,
+        );
+      }
+      return;
+    }
+    case 'decisions': {
+      const store = gitGovernanceStore({ repository: meta.repo!, git }, 'gate-decision');
+      const nextDecision: DirectGateDecision = {
+        schemaVersion: 2,
+        kind: 'gate-decision',
+        decision: 'merge',
+        effectLevel: 'required',
+        subject: {
+          host: 'gitbox.invalid',
+          port: null,
+          path: 'team/age-probe',
+          target: 'main',
+          base: hex('new-base', 40),
+          head: hex('new-head', 40),
+          tree: hex('new-tree', 40),
+        },
+        inputs: { verify: hex('new-verify') },
+      };
+      controller.markBegin();
+      await store.add(nextDecision);
+      controller.markEnd();
+      return;
+    }
+    case 'runs': {
+      const { host, lines } = createSilentHost(meta.home!);
+      controller.markBegin();
+      const exit = await run(
+        [
+          'observe',
+          '--repository',
+          meta.work!,
+          '--main',
+          'refs/heads/main',
+          '--root',
+          meta.obsRoot!,
+          '--claude-projects',
+          meta.emptyClaude!,
+          '--codex-home',
+          meta.emptyCodex!,
+          '--git',
+          git,
+        ],
+        host,
+      );
+      controller.markEnd();
+      if (exit !== 0) throw new Error(`observe failed (${exit}): ${lines.join('\n')}`);
+      return;
+    }
+    case 'jobs': {
+      const { host } = createSilentHost(meta.home!);
+      const places = placesOf(meta.home!);
+      const security = { exclude: [], secretPatterns: [] };
+      controller.markBegin();
+      const result = await readView(
+        host,
+        places,
+        { repository: meta.work!, base: meta.base!, candidate: meta.candidate!, git },
+        security,
+        Date.now() + 60_000,
+      );
+      controller.markEnd();
+      if (!('view' in result)) throw new Error(`readView failed: ${JSON.stringify(result)}`);
+      return;
+    }
+    case 'commits': {
+      const { host, lines } = createSilentHost(meta.home!);
+      controller.markBegin();
+      const verifyExit = await run(
+        ['verify', 'run', '--repository', meta.work!, '--base', meta.base!, '--git', git],
+        host,
+      );
+      if (verifyExit !== 0) {
+        controller.markEnd();
+        throw new Error(`verify run failed (${verifyExit}): ${lines.join('\n')}`);
+      }
+      const observeExit = await run(
+        [
+          'observe',
+          '--repository',
+          meta.work!,
+          '--main',
+          'refs/heads/main',
+          '--root',
+          meta.obsRoot!,
+          '--claude-projects',
+          meta.emptyClaude!,
+          '--codex-home',
+          meta.emptyCodex!,
+          '--git',
+          git,
+        ],
+        host,
+      );
+      controller.markEnd();
+      if (observeExit !== 0)
+        throw new Error(`observe failed (${observeExit}): ${lines.join('\n')}`);
+      return;
+    }
+  }
+}
+
+await main();

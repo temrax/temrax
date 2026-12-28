@@ -1,9 +1,19 @@
-import './support/helper-store.ts';
+import { privateTestFolder } from './support/helper-store.ts';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { identityProbe, runEnvironment, terminalStates } from '../src/host.ts';
+import {
+  hostSupervisor,
+  identityProbe,
+  runEnvironment,
+  terminalStates,
+  type Ticket,
+} from '../src/host.ts';
 
 const windows = process.platform === 'win32';
 const supported = windows || process.platform === 'linux';
@@ -53,6 +63,105 @@ test(
     assert.deepEqual(terminalStates, ['confirmed-end', 'launch-failed', 'crash-cleanup']);
   },
 );
+
+const jobPlatforms = { skip: !supported && process.platform !== 'darwin' };
+
+async function waitForEnd(ticket: Ticket) {
+  for (;;) {
+    const state = hostSupervisor.inspect(ticket);
+    if (terminalStates.includes(state.state)) return state.state;
+    if (state.state === 'unconfirmed') assert.equal(state.reason, 'starting');
+    await delay(50);
+  }
+}
+
+test(
+  'a fresh start and recovery read the last request, replay checks the whole history',
+  jobPlatforms,
+  async (t) => {
+    const slot = privateTestFolder('temrax-fresh-');
+    t.after(() => rmSync(slot, { recursive: true, force: true, maxRetries: 5 }));
+    const command = {
+      executable: process.execPath,
+      cwd: slot,
+      args: ['-e', ''],
+      timeoutMs: 60_000,
+    };
+    const id = randomUUID();
+    const run = async (request?: string) => {
+      const ticket = await hostSupervisor.start(slot, command, request);
+      assert.equal(await waitForEnd(ticket), 'confirmed-end');
+      return ticket;
+    };
+    const first = await run(id);
+    const second = await run();
+    assert.equal(second.generation, 2);
+    assert.deepEqual(await hostSupervisor.start(slot, command, id), first);
+    await assert.rejects(
+      hostSupervisor.start(slot, { ...command, timeoutMs: 3000 }, id),
+      /request-conflict/,
+    );
+
+    const earlier = join(slot, 'generation-1', 'request');
+    const saved = readFileSync(earlier);
+    writeFileSync(earlier, '{}');
+    await assert.rejects(hostSupervisor.start(slot, command, randomUUID()), /record-unreadable/);
+    assert.deepEqual(hostSupervisor.recover(slot), second);
+    const third = await run();
+    assert.equal(third.generation, 3);
+    writeFileSync(earlier, saved);
+
+    const middle = join(slot, 'generation-2');
+    const aside = join(slot, 'aside');
+    renameSync(middle, aside);
+    assert.throws(() => hostSupervisor.recover(slot), /invalid-generation/);
+    await assert.rejects(hostSupervisor.start(slot, command), /invalid-generation/);
+    renameSync(aside, middle);
+
+    const last = join(slot, 'generation-3');
+    const receipt = join(last, 'receipt');
+    const proof = readFileSync(receipt);
+    writeFileSync(receipt, 'incomplete');
+    assert.equal(hostSupervisor.inspect(third).state, 'unconfirmed');
+    await assert.rejects(hostSupervisor.start(slot, command), /occupied/);
+    writeFileSync(receipt, proof);
+
+    writeFileSync(join(last, 'request'), '{}');
+    assert.throws(() => hostSupervisor.recover(slot), /record-unreadable/);
+    await assert.rejects(hostSupervisor.start(slot, command), /record-unreadable/);
+    assert.equal(existsSync(join(slot, 'generation-4')), false);
+  },
+);
+
+test('two simultaneous starts contend for one generation', jobPlatforms, async (t) => {
+  const slot = privateTestFolder('temrax-contenders-');
+  t.after(() => rmSync(slot, { recursive: true, force: true, maxRetries: 5 }));
+  const command = {
+    executable: process.execPath,
+    cwd: slot,
+    args: ['-e', 'setInterval(() => {}, 1000)'],
+    timeoutMs: 60_000,
+  };
+  const results = await Promise.allSettled([
+    hostSupervisor.start(slot, command),
+    hostSupervisor.start(slot, command, randomUUID()),
+  ]);
+  const tickets = results.flatMap((result) =>
+    result.status === 'fulfilled' ? [result.value] : [],
+  );
+  try {
+    assert.equal(tickets.length, 1);
+    assert.equal(tickets[0]!.generation, 1);
+    assert.deepEqual(hostSupervisor.recover(slot), tickets[0]);
+    for (const result of results)
+      if (result.status === 'rejected') assert.match(String(result.reason), /occupied/);
+  } finally {
+    for (const ticket of tickets) {
+      hostSupervisor.cancel(ticket);
+      await waitForEnd(ticket);
+    }
+  }
+});
 
 test('a job environment puts its own values over the caller environment, once per name', () => {
   const name = 'TEMRAX_HOST_TEST_VALUE';

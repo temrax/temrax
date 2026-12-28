@@ -6,7 +6,12 @@ import { VerifyRefusal } from './refusal.ts';
 
 /** The installed runner and tool policy. No functions or commands come from the candidate. */
 export interface PartRules {
-  step(source: StepBody, members: readonly string[], index: number): StepBody | null;
+  step(
+    source: StepBody,
+    members: readonly string[],
+    index: number,
+    sourceIndex?: number,
+  ): StepBody | null;
   tools(files: readonly string[]): Pick<CiVerifyPart, 'host' | 'tools'>;
 }
 export interface ExecutionParts {
@@ -24,7 +29,7 @@ export function partMembers(steps: readonly StepBody[]): string[] {
   return [...new Set(tests(steps).flatMap((step) => step.members))].sort();
 }
 
-/** Expand the one selected test in every group holding it. Static checks run once. */
+/** Replace each selected test in the groups that hold it. Static checks run once. */
 export function executionParts(
   original: BasePlan,
   obligations: readonly string[],
@@ -43,29 +48,40 @@ export function executionParts(
     };
   }
   if (lists.length === 1) return { execution: original, parts: [entry(1, selected)] };
-  const [source] = tests(selected);
-  if (!source || tests(original.steps).length !== 1 || !same(lists.flat().sort(), source.members))
+  const sources = tests(selected);
+  const fixed = selected.filter((step) => step.class !== 'test');
+  if (fixed.some((step) => !step.fixed) || !same(lists.flat().sort(), partMembers(sources)))
     return null;
-  const fixed = selected.filter((step) => step !== source);
-  if (fixed.some((step) => !step.fixed)) return null;
-  const replacements: StepBody[] = [];
+
+  // A worker can receive slices of several commands. Each slice keeps its own source's
+  // inputs and groups, even when the last command consists of a single file.
+  const replacements = new Map<string, StepBody[]>();
   const parts: CiVerifyPart[] = [];
-  for (const [at, members] of lists.entries()) {
-    if (members.length === 0) return null;
-    const step = rules.step(source, members, at + 1);
-    if (!step || !same(step.members, members) || step.class !== 'test') return null;
-    replacements.push(step);
-    parts.push(entry(at + 1, at === 0 ? [...fixed, step] : [step]));
+  for (const [at, files] of lists.entries()) {
+    if (files.length === 0) return null;
+    const assigned = new Set(files);
+    const steps: StepBody[] = [];
+    for (const [index, source] of sources.entries()) {
+      const members = source.members.filter((file) => assigned.has(file));
+      if (members.length === 0) continue;
+      const ordinal = sources.length === 1 ? undefined : index + 1;
+      const step = rules.step(source, members, at + 1, ordinal);
+      if (!step || !same(step.members, members) || step.class !== 'test') return null;
+      steps.push(step);
+      const slices = replacements.get(source.id) ?? [];
+      slices.push(step);
+      replacements.set(source.id, slices);
+    }
+    if (!same(partMembers(steps), files)) return null;
+    parts.push(entry(at + 1, at === 0 ? [...fixed, ...steps] : steps));
   }
-  const ids = replacements.map((step) => step.id);
   const steps = original.steps
-    .flatMap((step) => (step === source ? replacements : [step]))
+    .flatMap((step) => replacements.get(step.id) ?? [step])
     .sort((a, b) => (a.id < b.id ? -1 : 1));
-  const groups = original.groups.map((group) =>
-    group.steps.includes(source.id)
-      ? { ...group, steps: group.steps.flatMap((id) => (id === source.id ? ids : [id])).sort() }
-      : group,
-  );
+  const groups = original.groups.map((group) => ({
+    ...group,
+    steps: group.steps.flatMap((id) => replacements.get(id)?.map((step) => step.id) ?? [id]).sort(),
+  }));
   try {
     const execution = checkedRecord({ ...original, steps, groups }, 'base-plan');
     return { execution, parts };

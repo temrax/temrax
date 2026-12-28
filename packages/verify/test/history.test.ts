@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { checkStoreTips, readStoreTips } from '../src/index.ts';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
+import { countGitStarts } from './support/git-starts.ts';
 import { historyArtifact } from './support/history.ts';
 import { toyRepository } from './support/world.ts';
 
@@ -61,4 +65,20 @@ test('checkStoreTips: a tip that only grew holds; a rewritten tip or a dropped e
     ref: 'refs/temrax/verdicts',
     reason: 'not_descendant',
   });
+});
+
+test('checkStoreTips: equal tips run one tree listing and still refuse when the tree is missing', async (t) => {
+  const toy = toyRepository(t, { 'a.json': '{"a":1}\n' });
+  const recorded = toy.run('rev-parse', 'HEAD');
+  const tips = [{ ref: 'refs/temrax/verdicts', commit: recorded }];
+  const git = { repository: toy.repository, git: toy.git };
+  const { result, starts } = await countGitStarts(testGit, () => checkStoreTips(git, tips, tips));
+  assert.deepEqual(result, { outcome: 'grown' });
+  const lsTreeCalls = starts.filter((call) => call.args[0] === 'ls-tree');
+  assert.equal(lsTreeCalls.length, 1, 'equal tips must run exactly one ls-tree listing');
+  // Remove the commit's tree object: equal tips must still refuse instead of skipping tree readability.
+  const tree = toy.run('rev-parse', `${recorded}^{tree}`);
+  const objects = toy.run('rev-parse', '--git-path', 'objects');
+  rmSync(join(toy.repository, objects, tree.slice(0, 2), tree.slice(2)));
+  await assert.rejects(checkStoreTips(git, tips, tips));
 });
