@@ -11,7 +11,6 @@ import { queueGateStage } from '@temrax/gate';
 import { isBranchName } from '@temrax/vcs-github';
 import {
   baseConfiguration,
-  blobBytes,
   fileBlob,
   gitEnvironment,
   githubRemote,
@@ -48,6 +47,7 @@ type ConfigRead =
 function gitPlumbing(
   repo: GitRepository,
   args: readonly string[],
+  input?: Buffer,
 ): Promise<{ readonly code: number; readonly stdout: Buffer }> {
   if (!isAbsolute(repo.git) || !isAbsolute(repo.repository))
     return Promise.reject(new VerifyRefusal('unresolvable_source'));
@@ -71,8 +71,34 @@ function gitPlumbing(
       },
     );
     child.stdin?.on('error', () => undefined);
-    child.stdin?.end();
+    if (input !== undefined) child.stdin?.end(input);
+    else child.stdin?.end();
   });
+}
+
+/**
+ * Reads a Git object's real type and bytes in one `cat-file --batch` call.
+ * Returns `null` when the object is missing or not a blob (matching `fileBlob(...) === null`).
+ */
+async function readBlobOrAbsent(repo: GitRepository, object: string): Promise<Buffer | null> {
+  if (!OBJECT_ID.test(object)) throw new VerifyRefusal('git_failed');
+  const answer = await gitPlumbing(
+    repo,
+    ['cat-file', '--batch'],
+    Buffer.from(object + '\n', 'utf8'),
+  );
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const output = answer.stdout;
+  const lineEnd = output.indexOf(0x0a);
+  if (lineEnd < 0) throw new VerifyRefusal('git_failed');
+  const header = decodeGitText(output.subarray(0, lineEnd));
+  if (header === `${object} missing` && output.length === lineEnd + 1) return null;
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
+  if (!match || match[1] !== object) throw new VerifyRefusal('git_failed');
+  const start = lineEnd + 1;
+  const end = start + Number(match[3]);
+  if (output.length !== end + 1 || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
+  return match[2] === 'blob' ? output.subarray(start, end) : null;
 }
 
 function decodeGitText(bytes: Buffer): string {
@@ -159,7 +185,7 @@ function validOriginHead(
 
 /**
  * Per-call configuration reader: reads each commit's `temrax.config.json` at most once (mode-checked
- * regular blob via `ls-tree` + `blobBytes`), keeping nothing between top-level calls.
+ * regular blob via `ls-tree` + `cat-file --batch`), keeping nothing between top-level calls.
  */
 function createConfigReader(repo: GitRepository) {
   const cache = new Map<string, ConfigRead>();
@@ -188,16 +214,20 @@ function createConfigReader(repo: GitRepository) {
       if (!match || match[2] !== CONFIG_FILE) {
         outcome = { kind: 'absent' };
       } else {
-        const bytes = await blobBytes(repo, match[1]!);
-        let text: string;
-        try {
-          text = utf8.decode(bytes);
-        } catch {
-          throw new ConfigRefusal('invalid_document', 'project');
+        const bytes = await readBlobOrAbsent(repo, match[1]!);
+        if (bytes === null) {
+          outcome = { kind: 'absent' };
+        } else {
+          let text: string;
+          try {
+            text = utf8.decode(bytes);
+          } catch {
+            throw new ConfigRefusal('invalid_document', 'project');
+          }
+          const config = resolveConfig({ project: text });
+          evidenceSettings(config);
+          outcome = { kind: 'ok', config };
         }
-        const config = resolveConfig({ project: text });
-        evidenceSettings(config);
-        outcome = { kind: 'ok', config };
       }
     } catch (error) {
       outcome = { kind: 'error', error };

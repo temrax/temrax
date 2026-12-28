@@ -2,7 +2,7 @@
 // single snapshot, preserves every refusal and answer, and keeps no state between calls.
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { basename, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -271,6 +271,40 @@ test('V1.249: githubSite preserves all refusals and edge cases (another main, br
   sym.local('update-index', '--add', '--cacheinfo', `120000,${targetBlob},temrax.config.json`);
   sym.local('commit', '-qm', 'symlink config');
   assert.equal((await githubSite(sym.repo)).host, publicHost);
+
+  // 8) A missing config blob object behaves as absent (matching fileBlob), never breaking a public
+  //    repository, still refusing an Enterprise origin, and recovering as soon as the blob returns.
+  const missingBlob = fixtureRepo(t);
+  missingBlob.local('remote', 'add', 'origin', 'https://github.com/acme/app.git');
+  missingBlob.commitConfig(JSON.stringify({ schemaVersion: 10 }, null, 2) + '\n');
+  const blobId = missingBlob.local('rev-parse', 'main:temrax.config.json');
+  const objectFile = join(
+    missingBlob.repository,
+    '.git',
+    'objects',
+    blobId.slice(0, 2),
+    blobId.slice(2),
+  );
+  const heldFile = join(missingBlob.root, 'held-config-blob');
+  renameSync(objectFile, heldFile);
+  try {
+    assert.deepEqual(await githubSite(missingBlob.repo), {
+      host: publicHost,
+      name: 'acme/app',
+      hostBranch: undefined,
+    });
+    assert.equal(await pinnedGithubHost(missingBlob.repo), null);
+    missingBlob.local('remote', 'set-url', 'origin', `https://${enterprise}/acme/app.git`);
+    await assert.rejects(githubSite(missingBlob.repo), { code: 'github_host_mismatch' });
+    missingBlob.local('remote', 'set-url', 'origin', 'https://github.com/acme/app.git');
+  } finally {
+    renameSync(heldFile, objectFile);
+  }
+  assert.deepEqual(await githubSite(missingBlob.repo), {
+    host: publicHost,
+    name: 'acme/app',
+    hostBranch: undefined,
+  });
 });
 
 test('V1.249: case-variant Main and origin/Main preserve exact Git resolution across loose, packed and symbolic refs', async (t) => {
