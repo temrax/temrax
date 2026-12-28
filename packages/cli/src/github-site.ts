@@ -1,20 +1,214 @@
-import { spawnSync } from 'node:child_process';
-import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/core/config';
+import { execFile } from 'node:child_process';
+import { isAbsolute } from 'node:path';
+import {
+  ConfigRefusal,
+  operationSettings,
+  resolveConfig,
+  type EffectiveConfig,
+} from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { queueGateStage } from '@temrax/gate';
 import { isBranchName } from '@temrax/vcs-github';
 import {
   baseConfiguration,
+  blobBytes,
   fileBlob,
   gitEnvironment,
   githubRemote,
   gitSettings,
   isGithubHost,
-  refTips,
   resolveCommit,
+  VerifyRefusal,
   type GitRepository,
 } from '@temrax/verify';
 import { baseCure } from './cures.ts';
 import { CliRefusal } from './outcome.ts';
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const ORIGIN_PREFIX = 'refs/remotes/origin/';
+const ORIGIN_HEAD = 'refs/remotes/origin/HEAD';
+const ORIGIN_MAIN = 'refs/remotes/origin/main';
+const LOCAL_MAIN = 'refs/heads/main';
+const CONFIG_FILE = 'temrax.config.json';
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+interface SiteRefs {
+  readonly originHead: { readonly commit: string | null; readonly target: string } | null;
+  readonly originMain: string | null;
+  readonly localMain: string | null;
+  readonly originBranches: readonly { readonly name: string; readonly commit: string }[];
+}
+
+type ConfigRead =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'ok'; readonly config: EffectiveConfig }
+  | { readonly kind: 'error'; readonly error: unknown };
+
+function gitPlumbing(
+  repo: GitRepository,
+  args: readonly string[],
+): Promise<{ readonly code: number; readonly stdout: Buffer }> {
+  if (!isAbsolute(repo.git) || !isAbsolute(repo.repository))
+    return Promise.reject(new VerifyRefusal('unresolvable_source'));
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      repo.git,
+      [...gitSettings, ...args],
+      {
+        cwd: repo.repository,
+        env: gitEnvironment(),
+        windowsHide: true,
+        encoding: 'buffer',
+        maxBuffer: 16 * 1024 * 1024,
+      },
+      (error, stdout) => {
+        if (error && (typeof error.code !== 'number' || error.signal)) {
+          reject(new VerifyRefusal('git_failed'));
+          return;
+        }
+        resolve({ code: typeof error?.code === 'number' ? error.code : 0, stdout });
+      },
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end();
+  });
+}
+
+function decodeGitText(bytes: Buffer): string {
+  try {
+    return utf8.decode(bytes);
+  } catch {
+    throw new VerifyRefusal('git_failed');
+  }
+}
+
+function commitOf(
+  oid: string | undefined,
+  type: string | undefined,
+  derefOid: string | undefined,
+  derefType: string | undefined,
+): string | null {
+  if (type === 'commit' && oid && OBJECT_ID.test(oid)) return oid;
+  if (type === 'tag' && derefType === 'commit' && derefOid && OBJECT_ID.test(derefOid))
+    return derefOid;
+  return null;
+}
+
+/** Reads origin/HEAD, origin/* and refs/heads/main in one snapshot (plus symbolic-ref if origin/HEAD is absent/dangling). */
+async function readSiteRefs(repo: GitRepository): Promise<SiteRefs> {
+  const answer = await gitPlumbing(repo, [
+    'for-each-ref',
+    '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(symref)',
+    '--',
+    ORIGIN_PREFIX,
+    LOCAL_MAIN,
+  ]);
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  let originHead: SiteRefs['originHead'] = null;
+  let originMain: string | null = null;
+  let localMain: string | null = null;
+  const originBranches: { readonly name: string; readonly commit: string }[] = [];
+  for (const raw of decodeGitText(answer.stdout).split(/\r?\n/u)) {
+    if (!raw) continue;
+    const [refName, oid, type, derefOid, derefType, symref = ''] = raw.split('\0');
+    const commit = commitOf(oid, type, derefOid, derefType);
+    if (refName === ORIGIN_HEAD) {
+      originHead = { commit, target: symref };
+    } else if (refName === LOCAL_MAIN) {
+      localMain = commit;
+    } else if (refName?.startsWith(ORIGIN_PREFIX)) {
+      if (refName === ORIGIN_MAIN) originMain = commit;
+      const name = refName.slice(ORIGIN_PREFIX.length);
+      if (name && commit !== null) originBranches.push({ name, commit });
+    }
+  }
+  if (originHead === null) {
+    // Not listed by for-each-ref: absent, or a dangling symbolic ref whose target does not exist.
+    const symbolic = await gitPlumbing(repo, ['symbolic-ref', '--quiet', '--', ORIGIN_HEAD]);
+    if (symbolic.code === 0)
+      originHead = { commit: null, target: decodeGitText(symbolic.stdout).trim() };
+    else if (symbolic.code !== 1) throw new VerifyRefusal('git_failed');
+  }
+  return { originHead, originMain, localMain, originBranches };
+}
+
+function validOriginHead(
+  originHead: SiteRefs['originHead'],
+): { readonly name: string; readonly commit: string } | null {
+  if (originHead === null) return null;
+  const { commit, target } = originHead;
+  if (!commit || !target.startsWith(ORIGIN_PREFIX)) return null;
+  const name = target.slice(ORIGIN_PREFIX.length);
+  return isBranchName(name) ? { name, commit } : null;
+}
+
+/**
+ * Per-call configuration reader: reads each commit's `temrax.config.json` at most once (mode-checked
+ * regular blob via `ls-tree` + `blobBytes`), keeping nothing between top-level calls.
+ */
+function createConfigReader(repo: GitRepository) {
+  const cache = new Map<string, ConfigRead>();
+  return async (commit: string): Promise<ConfigRead> => {
+    const cached = cache.get(commit);
+    if (cached !== undefined) return cached;
+    let outcome: ConfigRead;
+    try {
+      if (!OBJECT_ID.test(commit)) throw new ConfigRefusal('unsupported_source');
+      const listed = await gitPlumbing(repo, [
+        'ls-tree',
+        '-z',
+        '--full-tree',
+        commit,
+        '--',
+        CONFIG_FILE,
+      ]);
+      if (listed.code !== 0) throw new VerifyRefusal('git_failed');
+      const entries = decodeGitText(listed.stdout)
+        .split('\0')
+        .filter((entry) => entry.length > 0);
+      const match =
+        entries.length === 1
+          ? /^100(?:644|755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t(.*)$/su.exec(entries[0]!)
+          : null;
+      if (!match || match[2] !== CONFIG_FILE) {
+        outcome = { kind: 'absent' };
+      } else {
+        const bytes = await blobBytes(repo, match[1]!);
+        let text: string;
+        try {
+          text = utf8.decode(bytes);
+        } catch {
+          throw new ConfigRefusal('invalid_document', 'project');
+        }
+        const config = resolveConfig({ project: text });
+        evidenceSettings(config);
+        outcome = { kind: 'ok', config };
+      }
+    } catch (error) {
+      outcome = { kind: 'error', error };
+    }
+    cache.set(commit, outcome);
+    return outcome;
+  };
+}
+
+function rawPinnedHostFrom(read: ConfigRead): string | null {
+  if (read.kind !== 'ok') return null;
+  const { config } = read;
+  if (
+    config.schemaVersion === 10 &&
+    config.githubHost !== undefined &&
+    config.githubHost !== publicHost
+  )
+    return config.githubHost;
+  return null;
+}
+
+function hostFrom(read: ConfigRead): string | undefined {
+  if (read.kind === 'absent') return undefined;
+  if (read.kind === 'error') throw read.error;
+  return configuredHost(read.config);
+}
 
 /** Explicit configuration and an enclosing checkout must agree before doctor asks GitHub. */
 export function doctorHost(configs: readonly EffectiveConfig[], checkout?: string) {
@@ -56,24 +250,35 @@ export function singleUserOnly(
 }
 
 async function hostAt(repo: GitRepository, commit: string) {
-  if (!(await fileBlob(repo, commit, 'temrax.config.json'))) return undefined;
+  if (!(await fileBlob(repo, commit, CONFIG_FILE))) return undefined;
   return configuredHost((await baseConfiguration(repo, commit)).config);
 }
 
-async function rawPinnedHost(repo: GitRepository, commit: string): Promise<string | null> {
-  try {
-    if (!(await fileBlob(repo, commit, 'temrax.config.json'))) return null;
-    const { config } = await baseConfiguration(repo, commit);
-    if (
-      config.schemaVersion === 10 &&
-      config.githubHost !== undefined &&
-      config.githubHost !== publicHost
-    )
-      return config.githubHost;
-    return null;
-  } catch {
-    return null;
+async function findPinnedInSnapshot(
+  refs: SiteRefs,
+  readConfig: ReturnType<typeof createConfigReader>,
+): Promise<{ readonly name: string; readonly commit: string; readonly host: string } | null> {
+  const head = validOriginHead(refs.originHead);
+  if (head !== null) {
+    const host = rawPinnedHostFrom(await readConfig(head.commit));
+    return host !== null ? { name: head.name, commit: head.commit, host } : null;
   }
+  const seen = new Set<string>();
+  const primary = refs.originMain ?? refs.localMain;
+  if (primary !== null) {
+    seen.add(primary);
+    const host = rawPinnedHostFrom(await readConfig(primary));
+    if (host !== null) return { name: 'main', commit: primary, host };
+    // Never fall through to local refs/heads/main (which may be HEAD) when origin/main exists,
+    // while still checking other fetched refs/remotes/origin/* (such as an Enterprise trunk).
+  }
+  for (const { name, commit } of refs.originBranches) {
+    if (seen.has(commit)) continue;
+    seen.add(commit);
+    const host = rawPinnedHostFrom(await readConfig(commit));
+    if (host !== null) return { name, commit, host };
+  }
+  return null;
 }
 
 /**
@@ -84,69 +289,14 @@ async function rawPinnedHost(repo: GitRepository, commit: string): Promise<strin
  * checkout). Never reads HEAD or the working tree.
  */
 export async function pinnedGithubHost(repo: GitRepository): Promise<string | null> {
-  return (await findPinnedOriginRef(repo))?.host ?? null;
-}
-
-async function findPinnedOriginRef(
-  repo: GitRepository,
-): Promise<{ readonly name: string; readonly commit: string; readonly host: string } | null> {
   try {
-    const [originHead] = await refTips(repo, ['refs/remotes/origin/HEAD']);
-    if (originHead !== undefined) {
-      const [, commit, target] = originHead.split('\0');
-      const prefix = 'refs/remotes/origin/';
-      if (commit && target?.startsWith(prefix) && isBranchName(target.slice(prefix.length))) {
-        const host = await rawPinnedHost(repo, commit);
-        return host !== null ? { name: target.slice(prefix.length), commit, host } : null;
-      }
-    }
-  } catch {
-    // Fall through to remote/local main and fetched origin tips below.
-  }
-  const originMain = await resolveCommit(repo, 'refs/remotes/origin/main').catch(() => null);
-  if (originMain) {
-    const host = await rawPinnedHost(repo, originMain);
-    if (host !== null) return { name: 'main', commit: originMain, host };
-    // Never fall through to local refs/heads/main (which may be HEAD) when origin/main exists,
-    // while still checking other fetched refs/remotes/origin/* (such as an Enterprise trunk).
-  } else {
-    const localMain = await resolveCommit(repo, 'refs/heads/main').catch(() => null);
-    if (localMain) {
-      const host = await rawPinnedHost(repo, localMain);
-      if (host !== null) return { name: 'main', commit: localMain, host };
-    }
-  }
-  try {
-    const result = spawnSync(
-      repo.git,
-      [
-        ...gitSettings,
-        '-C',
-        repo.repository,
-        'for-each-ref',
-        '--format=%(refname)%00%(objectname)',
-        '--',
-        'refs/remotes/origin/',
-      ],
-      { env: gitEnvironment(), encoding: 'utf8', windowsHide: true, timeout: 10_000 },
-    );
-    if (result.status !== 0 || !result.stdout) return null;
-    const prefix = 'refs/remotes/origin/';
-    const seen = new Set<string>();
-    for (const raw of result.stdout.split(/\r?\n/u)) {
-      const [refName, tip] = raw.split('\0');
-      if (!refName || refName === 'refs/remotes/origin/HEAD' || !tip || seen.has(tip)) continue;
-      if (!refName.startsWith(prefix)) continue;
-      const branchName = refName.slice(prefix.length);
-      if (!branchName) continue;
-      seen.add(tip);
-      const host = await rawPinnedHost(repo, tip);
-      if (host !== null) return { name: branchName, commit: tip, host };
-    }
+    const refs = await readSiteRefs(repo);
+    const readConfig = createConfigReader(repo);
+    return (await findPinnedInSnapshot(refs, readConfig))?.host ?? null;
   } catch {
     // Non-Git or unreadable repositories have no Enterprise pin.
+    return null;
   }
-  return null;
 }
 
 export async function checkQueueMirror(remote: string, git: string, base: string) {
@@ -189,30 +339,6 @@ function configuredHost(config: EffectiveConfig) {
   return host;
 }
 
-// Locate the pin before the first platform call. A clone records the default in
-// origin/HEAD. A broken or redirected reference must not fall back to another branch.
-async function defaultCommit(repo: GitRepository) {
-  const [head] = await refTips(repo, ['refs/remotes/origin/HEAD']);
-  if (head !== undefined) {
-    const [, commit, target] = head.split('\0');
-    const prefix = 'refs/remotes/origin/';
-    if (!commit || !target?.startsWith(prefix) || !isBranchName(target.slice(prefix.length)))
-      throw new CliRefusal(
-        'github_host_unavailable',
-        'Refresh origin/HEAD and the default branch.',
-      );
-    return { name: target.slice(prefix.length), commit };
-  }
-  // Repositories set up without a clone may have no remote HEAD.
-  const commit =
-    (await resolveCommit(repo, 'refs/remotes/origin/main')) ??
-    (await resolveCommit(repo, 'refs/heads/main'));
-  if (commit && (await rawPinnedHost(repo, commit)) !== null) return { name: 'main', commit };
-  const pinned = await findPinnedOriginRef(repo);
-  if (pinned) return { name: pinned.name, commit: pinned.commit };
-  return { name: 'main', commit };
-}
-
 export interface InitSite {
   readonly confirm?: string;
   readonly team?: boolean;
@@ -230,8 +356,31 @@ export async function githubSite(
       'Use a lowercase hostname without a scheme, port or path for --github-host.',
     );
   try {
-    const { name, commit } = await defaultCommit(repo);
-    const configured = commit ? await hostAt(repo, commit) : undefined;
+    const refs = await readSiteRefs(repo);
+    const readConfig = createConfigReader(repo);
+    let name: string;
+    let commit: string | null;
+    if (refs.originHead !== null) {
+      // A clone records the default in origin/HEAD. A broken or redirected reference must not fall
+      // back to another branch.
+      const head = validOriginHead(refs.originHead);
+      if (head === null)
+        throw new CliRefusal(
+          'github_host_unavailable',
+          'Refresh origin/HEAD and the default branch.',
+        );
+      ({ name, commit } = head);
+    } else {
+      // Repositories set up without a clone may have no remote HEAD.
+      const pinned = await findPinnedInSnapshot(refs, readConfig);
+      if (pinned !== null) {
+        ({ name, commit } = pinned);
+      } else {
+        name = 'main';
+        commit = refs.originMain ?? refs.localMain;
+      }
+    }
+    const configured = commit ? hostFrom(await readConfig(commit)) : undefined;
     const remote = await githubRemote(repo);
     if (init?.team && !configured && remote && remote.host !== publicHost) refuseTeamHost();
     if (init && !configured && remote && remote.host !== publicHost && init.confirm === undefined)
