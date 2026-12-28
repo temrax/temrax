@@ -3,7 +3,11 @@ export function localInitRead(
   args: readonly string[],
   done: (error: null | { code: number }, out: Buffer) => void,
 ) {
-  if (args.includes('for-each-ref') && args.at(-1) === 'refs/remotes/origin/HEAD')
+  if (
+    args.includes('for-each-ref') &&
+    (args.at(-1) === 'refs/remotes/origin/HEAD' ||
+      (args.at(-2) === 'refs/remotes/origin/' && args.at(-1) === 'refs/heads/'))
+  )
     done(null, Buffer.alloc(0));
   else if (
     (args.includes('symbolic-ref') && args.at(-1) === 'refs/remotes/origin/HEAD') ||
