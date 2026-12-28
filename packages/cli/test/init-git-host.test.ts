@@ -571,7 +571,7 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     assert.doesNotMatch(fresh.result.note, /not checked/iu);
   }
 
-  // 3. Untrusted custom CA (no CA configured) states in one sentence why main was not checked,
+  // 3. Untrusted custom CA (no CA configured) says how to inspect the failure,
   //    and repo-local http.sslVerify=false or repo-local credential.helper must never be honored.
   {
     const { repo, root, origin, invoke, shown } = checkout(t);
@@ -587,12 +587,12 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     for (const text of [untrusted.result.note, shown.join('\n')]) {
       assert.match(
         text,
-        /Local main was not checked against origin\/main because Git did not trust the server certificate\./u,
+        /Local main was not checked against origin\/main\. To see why, run "git ls-remote origin refs\/heads\/main"\./u,
       );
     }
   }
 
-  // 4. Auth-required HTTPS server explains in one sentence why main was not checked.
+  // 4. Auth-required HTTPS server prints the same honest inspection hint without guessing stderr text.
   {
     const { root, origin, invoke, shown } = checkout(t);
     const caPath = join(root, 'auth-ca.pem');
@@ -610,7 +610,7 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     for (const text of [auth.result.note, shown.join('\n')]) {
       assert.match(
         text,
-        /Local main was not checked against origin\/main because the server required authentication\./u,
+        /Local main was not checked against origin\/main\. To see why, run "git ls-remote origin refs\/heads\/main"\./u,
       );
     }
   }

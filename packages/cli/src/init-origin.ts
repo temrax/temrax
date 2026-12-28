@@ -23,13 +23,8 @@ const supportNeedsRemote =
 const supportNeedsCleanUrl =
   'You can use setup, verify run, observe and ui here. Single-user deliver requires removing the password from the origin address; reviews on the request, team mode and a merge queue are not available on this host.';
 const uncheckedDefault = 'Local main was not checked against origin/main.';
-
-const TLS_ERROR =
-  /ssl certificate|certificate verify failed|self[- ]signed certificate|unable to get local issuer certificate|unable to verify the first certificate|sec_e_untrusted_root|cert_e_|untrusted root|unknown ca|certificate chain|tlsv1 alert/iu;
-const AUTH_ERROR =
-  /authentication failed|could not read username|terminal prompts disabled|authorization failed|returned error:\s*(?:401|403)|http basic: access denied|user interactivity has been disabled|unable to get (?:password|username|credentials)|logon failed/iu;
-const REACH_ERROR =
-  /could not resolve host|failed to connect|connection refused|timed out|unable to access|network is unreachable|name or service not known/iu;
+const uncheckedInspect =
+  'Local main was not checked against origin/main. To see why, run "git ls-remote origin refs/heads/main".';
 
 const hasEnv = (env: NodeJS.ProcessEnv, upperName: string): boolean =>
   Object.keys(env).some((key) => key.toUpperCase() === upperName);
@@ -62,50 +57,19 @@ function localTlsOptions(host: Host, root: string, remote: string): string[] {
   return args;
 }
 
-function classifyRemoteMainFailure(
-  stderr: string,
-  code: string | number | null | undefined,
-  killed: boolean,
-): string | null {
-  if (TLS_ERROR.test(stderr))
-    return 'Local main was not checked against origin/main because Git did not trust the server certificate.';
-  if (AUTH_ERROR.test(stderr))
-    return 'Local main was not checked against origin/main because the server required authentication.';
-  if (killed || code === 'ETIMEDOUT' || REACH_ERROR.test(stderr))
-    return 'Local main was not checked against origin/main because the server could not be reached.';
-  return null;
-}
-
 function runLsRemote(
   git: string,
   args: readonly string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-): Promise<{
-  readonly ok: boolean;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly code: string | number | null | undefined;
-  readonly killed: boolean;
-}> {
+): Promise<{ readonly ok: boolean; readonly stdout: string }> {
   return new Promise((done) => {
     execFile(
       git,
       args,
       { cwd, env, timeout: 5000, windowsHide: true, encoding: 'utf8' },
-      (error, stdout, stderr) => {
-        if (!error) {
-          done({ ok: true, stdout, stderr, code: 0, killed: false });
-          return;
-        }
-        const failure = error as NodeJS.ErrnoException & { readonly killed?: boolean };
-        done({
-          ok: false,
-          stdout,
-          stderr,
-          code: failure.code,
-          killed: Boolean(failure.killed),
-        });
+      (error, stdout) => {
+        done({ ok: !error, stdout });
       },
     );
   });
@@ -116,9 +80,9 @@ async function remoteMain(
   root: string,
   remote: string,
   isHttpsPush: boolean,
-): Promise<{ readonly tip: string | null; readonly reason: string | null }> {
+): Promise<{ readonly tip: string | null; readonly failed: boolean }> {
   const local = isAbsolute(remote);
-  if (!local && !isHttpsPush) return { tip: null, reason: null };
+  if (!local && !isHttpsPush) return { tip: null, failed: false };
   let home: string | undefined;
   try {
     home = disposableFolder('temrax-records-home', host.home);
@@ -161,17 +125,12 @@ async function remoteMain(
           };
         })();
     const result = await runLsRemote(git, args, home, baseEnv);
-    if (!result.ok) {
-      return {
-        tip: null,
-        reason: local ? null : classifyRemoteMainFailure(result.stderr, result.code, result.killed),
-      };
-    }
+    if (!result.ok) return { tip: null, failed: !local };
     const tip =
       /^([0-9a-f]{40}(?:[0-9a-f]{24})?)\trefs\/heads\/main$/mu.exec(result.stdout)?.[1] ?? null;
-    return { tip, reason: null };
+    return { tip, failed: false };
   } catch {
-    return { tip: null, reason: null };
+    return { tip: null, failed: !local };
   } finally {
     if (home) {
       await rm(home, { recursive: true, force: true }).catch(() => undefined);
@@ -228,11 +187,11 @@ export async function otherSetup(host: Host, root: string, checkRemote = true) {
   const check =
     main && remote !== null
       ? await remoteMain(host, root, remote, isHttpsPush)
-      : { tip: null, reason: null };
+      : { tip: null, failed: false };
   if (check.tip && check.tip !== main)
     throw new CliRefusal('base_changed', baseBranchMessage('main'));
   return {
     checked: check.tip !== null,
-    note: check.tip ? support : `${support} ${check.reason ?? uncheckedDefault}`,
+    note: check.tip ? support : `${support} ${check.failed ? uncheckedInspect : uncheckedDefault}`,
   };
 }
