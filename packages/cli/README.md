@@ -17,7 +17,8 @@ For host prerequisites, common first-hour stops, and removal, see
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
 - `init` sets up a single-user project.
-- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate.
+- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate. On other
+  supported Git hosts, it verifies a pushed branch for direct delivery by one user.
 - `image` checks static pictures directly or from test runs with `image check`.
 - `qa` plans tests for a pull request from its merge base and order.
 - `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
@@ -116,9 +117,13 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 
 ## What the computer needs
 
+For GitLab, Bitbucket, Gitea or another supported HTTPS or SSH Git server, follow the
+[other Git hosts guide](https://github.com/temrax/temrax/blob/main/docs/delivery/other-hosts.md).
+One user can deliver a pushed branch directly with Git, without `gh` or a pull request.
+
 - Node.js 24.12 or newer 24.x, or 26.x, with npm.
 - Git 2.38 or newer at its usual place. A project with other line ends in its checkout than in its commits needs 2.41.
-- GitHub CLI in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`, signed in with `gh auth login`. On Windows it is the
+- For GitHub, GitHub CLI in `/usr/bin`, `/usr/local/bin` or `/opt/homebrew/bin`, signed in with `gh auth login`. On Windows it is the
   installer's folder (or Scoop in your account).
 
 Many Linux systems install an older Node.js by themselves:
@@ -147,7 +152,7 @@ and global `node_modules` folders on `PATH` and reports `tool_missing` if `pnpm`
 
 ## `temrax init`
 
-Run `temrax init` from the trusted root of a GitHub checkout on the current
+For GitHub, run `temrax init` from the trusted root of the checkout on the current
 default branch. Temrax takes the name of that branch from GitHub, for example `main`,
 `master` or `develop`. Setup checks for a project it can test, access to the GitHub
 project and a working process launcher before it writes. The explicit directory form
@@ -280,7 +285,7 @@ later commands leave, and how to take it out again.
 
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
-when the project has no local copy. Use one ready pull request to the same repository's
+when the project has no local copy. On GitHub, use one ready pull request to the same repository's
 default branch. Fetch the current base, install locked tools and obtain
 any required plans and reviews. The base must select single-user mode and require
 both verification and the gate.
@@ -1365,7 +1370,7 @@ commit that is checked out, or from `--verify-base`. The detail begins with one 
 the team stands, then lists each finding with its cause and the next step (for example, when
 `check_missing` fires under `workflow-pr`: "Error: a workflow is required, but the check temrax is
 not, so GitHub does not require an up-to-date branch. A pull request behind main can land on a state
-that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.1.0.
+that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.2.0.
 
 | `state`                         | What it means                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -1516,7 +1521,7 @@ use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir
 From a clean project root in Bash, after fetching `origin/main` and committing a change:
 
 ```sh
-npx temrax@1.1.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+npx temrax@1.2.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 ```
 
 Use the installed `temrax` command directly before release or when `temrax` is already on `PATH`.

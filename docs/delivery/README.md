@@ -12,7 +12,7 @@ Start here if you use Temrax in your own repository:
   `temrax deliver` stops, and how to read delivery outcomes (`merged`, `enqueued`, `verified`).
 - [What a green delivery establishes](guarantees.md) — what Temrax checks before merging, platform
   evidence, and what it does not promise.
-- [Open gaps](gaps.md) — known limits of 1.1.0 across languages, platforms, reviews, and large
+- [Open gaps](gaps.md) — known limits of 1.2.0 across languages, platforms, reviews, and large
   repositories.
 - [Real-world project trials](real-projects.md) — open-source repositories tested end-to-end with
   Temrax, including the ones that failed and why.

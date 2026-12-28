@@ -5,6 +5,8 @@
 
 export type Platform = 'linux' | 'windows';
 export const MAX_PARTS = { linux: 8, windows: 36 } as const;
+/** Upper bound for an explicit full-suite Windows part count in a merge group. */
+export const MAX_MERGE_GROUP_WINDOWS_PARTS = 60;
 export const TIMES_FILE = {
   linux: 'scripts/ci/linux-times.json',
   windows: 'scripts/ci/windows-times.json',
@@ -16,6 +18,30 @@ export const UNKNOWN_MS = 30_000;
 export const TEST_CONCURRENCY = 3;
 const SLACK = 1.05;
 export const PACKAGE_TEST = /^packages\/[^/]+\/test\/.+\.test\.ts$/;
+
+/** The part ceiling for a platform and event: only a merge group may exceed MAX_PARTS.windows. */
+export function maxPartsFor(platform: Platform, event?: string): number {
+  return platform === 'windows' && event === 'merge_group'
+    ? MAX_MERGE_GROUP_WINDOWS_PARTS
+    : MAX_PARTS[platform];
+}
+
+/**
+ * Parses an optional explicit full-suite Windows part count for a merge group. An invalid value
+ * stops nothing: it returns `ignored` so the planner falls back to the ordinary plan and notes it.
+ */
+export function mergeGroupWindowsParts(variable: string | undefined): {
+  readonly count?: number;
+  readonly ignored?: string;
+} {
+  if (variable === undefined || variable === '') return {};
+  if (/^[1-9]\d*$/.test(variable)) {
+    const count = Number(variable);
+    if (Number.isSafeInteger(count) && count >= 1 && count <= MAX_MERGE_GROUP_WINDOWS_PARTS)
+      return { count };
+  }
+  return { ignored: variable };
+}
 
 /** The four patterns of the workspace test script, matched against tracked paths. */
 export function isRunnableTest(file: string): boolean {
@@ -75,14 +101,19 @@ function forecast(files: readonly string[], times: Times, previous?: Times) {
   return { finish, slack: 1 };
 }
 
-function balance(order: readonly string[], count: number, finish: Finish): string[][] {
+function balance(
+  order: readonly string[],
+  count: number,
+  finish: Finish,
+  exact = false,
+): string[][] {
   const parts: string[][] = Array.from({ length: count }, () => []);
   for (const file of order) {
     let best = 0;
     let bestEnd = Infinity;
     for (let at = 0; at < count; at++) {
       const end = finish([...parts[at]!, file]);
-      if (end < bestEnd) {
+      if (end < bestEnd || (exact && end === bestEnd && parts[at]!.length < parts[best]!.length)) {
         bestEnd = end;
         best = at;
       }
@@ -117,7 +148,20 @@ export function testParts(
   files: readonly string[],
   times: Times,
   previousWindows?: Times,
+  exactParts?: number,
 ): string[][] {
+  if (exactParts !== undefined) {
+    if (platform !== 'windows')
+      throw new RangeError('exactParts is supported only for windows full merge groups');
+    if (
+      !Number.isSafeInteger(exactParts) ||
+      exactParts < 1 ||
+      exactParts > MAX_MERGE_GROUP_WINDOWS_PARTS
+    )
+      throw new RangeError(
+        `exactParts must be an integer from 1 to ${MAX_MERGE_GROUP_WINDOWS_PARTS}`,
+      );
+  }
   const unique = [...new Set(files)].sort(byName);
   if (unique.length === 0) return [];
   const { finish, slack } = forecast(
@@ -127,6 +171,8 @@ export function testParts(
   );
   const lengths = new Map(unique.map((file) => [file, finish([file])]));
   const order = unique.sort((a, b) => lengths.get(b)! - lengths.get(a)! || byName(a, b));
+  if (exactParts !== undefined)
+    return balance(order, Math.min(exactParts, unique.length), finish, true);
   const candidates = Array.from({ length: Math.min(MAX_PARTS[platform], unique.length) }, (_, at) =>
     balance(order, at + 1, finish),
   );
@@ -145,8 +191,9 @@ export function partitionProblem(
   suite: readonly string[],
   event?: string,
 ): string | undefined {
-  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS[platform])
-    return `the parts are not a list of 1 to ${MAX_PARTS[platform]}`;
+  const limit = maxPartsFor(platform, event);
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > limit)
+    return `the parts are not a list of 1 to ${limit}`;
   const partOf = new Map<string, number>();
   for (const [at, part] of parts.entries()) {
     if (!Array.isArray(part) || part.length === 0) return `part ${at + 1} is empty or unreadable`;
