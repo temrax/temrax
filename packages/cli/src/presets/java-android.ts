@@ -13,11 +13,6 @@ const settingsFile = /^settings\.gradle(?:\.kts)?$/u;
 const versionCatalog = /^gradle\/([^/]+)\.versions\.toml$/u;
 const androidManifest = /^(?:(.*?)\/)?src\/[^/]+\/AndroidManifest\.xml$/u;
 const kmpTestFolder = /(?:^|\/)src\/(?:commonTest|jvmTest|androidUnitTest|androidHostTest)\//u;
-const reversedKmpTestSource =
-  /^(?:(.*?)\/)?([A-Za-z][A-Za-z0-9_]*)\/src\/(.+\.(?:kt|java|groovy))$/u;
-const STANDARD_SRC_SUBFOLDER =
-  /^(?:main|test|testDebug|testRelease|testFixtures|commonMain|commonTest|jvmMain|jvmTest|androidMain|androidTest|androidUnitTest|androidHostTest|androidInstrumentedTest|androidDeviceTest)\//u;
-const MAX_NAMED_REVERSED_FOLDERS = 10;
 const testSource =
   /^(?:(.*?)\/)?src\/([^/]*[tT]est[^/]*)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
 const anySource = /^(?:(.*?)\/)?src\/([^/]+)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
@@ -36,7 +31,6 @@ const JVM_ENV = ['JAVA_HOME', 'GRADLE_USER_HOME'] as const;
 
 const BUILTIN_BUILD_TYPES = new Set(['debug', 'release', 'all', 'configureEach']);
 const DEVICE_TEST_SETS = new Set(['androidTest', 'androidInstrumentedTest', 'androidDeviceTest']);
-const ANDROID_UNIT_TEST_SETS = new Set(['testDebug', 'testRelease']);
 const DEBUG_UNIT_SETS = ['test', 'testDebug'];
 const KMP_HOST_TEST_SETS = new Set(['commonTest', 'jvmTest', 'androidUnitTest', 'androidHostTest']);
 const NON_JVM_KMP_TEST_SET =
@@ -206,115 +200,9 @@ function blockEntryNames(
 
 const FLAVOR_IGNORED = new Set(['all', 'configureEach']);
 
-const isReversedKmpTestSet = (set: string, extraSets: ReadonlySet<string>) =>
-  KMP_HOST_TEST_SETS.has(set) ||
-  NON_JVM_KMP_TEST_SET.test(set) ||
-  DEVICE_TEST_SETS.has(set) ||
-  ANDROID_UNIT_TEST_SETS.has(set) ||
-  extraSets.has(set);
-
-/** Collects named KMP JVM (`jvm("desktop")` -> `desktopTest`) and declared Android variant test sets. */
-function declaredReversedTestSets(
-  project: PresetProject,
-  aux: readonly string[],
-): ReadonlySet<string> {
-  const extra = new Set<string>();
-  const buildTypes = new Set<string>(['debug', 'release']);
-  const flavors = new Set<string>();
-  for (const path of project.paths) {
-    const isBuildScript = gradleScript.test(path);
-    const isAuxSource = insideAny(path, aux) && /\.(?:kt|groovy)$/u.test(path);
-    if (!isBuildScript && !isAuxSource) continue;
-    const text = stripComments(project.read(path) ?? '');
-    for (const match of text.matchAll(/\bjvm\s*\(\s*["']([A-Za-z0-9_]+)["']\s*\)/gu)) {
-      extra.add(`${match[1]!}Test`);
-    }
-    for (const bt of blockEntryNames(text, 'buildTypes', BUILTIN_BUILD_TYPES)) {
-      buildTypes.add(bt);
-      extra.add(`test${capitalize(bt)}`);
-      extra.add(`androidTest${capitalize(bt)}`);
-    }
-    for (const fl of blockEntryNames(text, 'productFlavors', FLAVOR_IGNORED)) {
-      flavors.add(fl);
-      extra.add(`test${capitalize(fl)}`);
-      extra.add(`androidTest${capitalize(fl)}`);
-    }
-  }
-  for (const fl of flavors) {
-    for (const bt of buildTypes) {
-      extra.add(`test${capitalize(fl)}${capitalize(bt)}`);
-      extra.add(`androidTest${capitalize(fl)}${capitalize(bt)}`);
-    }
-  }
-  return extra;
-}
-
-interface ReversedLayoutFolder {
-  readonly folder: string;
-  readonly file: string;
-}
-
-/**
- * Unique `<module>/<sourceSet>` (or `<sourceSet>`) folders that use reversed `<sourceSet>/src/...`
- * layout instead of Gradle's standard `src/<sourceSet>/...`, excluding standalone Gradle
- * subprojects that have their own `build.gradle(.kts)` or standard `src/main` / `src/test`.
- */
-function findReversedKmpTestFolders(
-  project: PresetProject,
-  ownPaths: readonly string[],
-  aux: readonly string[],
-): readonly ReversedLayoutFolder[] {
-  const extraSets = declaredReversedTestSets(project, aux);
-  const buildByFolder = new Map<string, string>();
-  for (const path of ownPaths) {
-    const match = buildFile.exec(path);
-    if (!match) continue;
-    const folder = match[1] ?? '.';
-    if (isModuleFolder(folder)) buildByFolder.set(folder, path);
-  }
-  const fallbackFile =
-    buildByFolder.get('.') ?? ownPaths.find((path) => settingsFile.test(path)) ?? ownPaths[0] ?? '';
-  const found = new Map<string, string>();
-  for (const path of ownPaths) {
-    const match = reversedKmpTestSource.exec(path);
-    if (!match) continue;
-    const parent = match[1] ?? '.';
-    const set = match[2]!;
-    const rest = match[3]!;
-    if (!isModuleFolder(parent) || !isReversedKmpTestSet(set, extraSets)) continue;
-    if (STANDARD_SRC_SUBFOLDER.test(rest)) continue;
-    const folder = parent === '.' ? set : `${parent}/${set}`;
-    if (buildByFolder.has(folder)) continue;
-    if (!found.has(folder)) found.set(folder, buildByFolder.get(parent) ?? fallbackFile);
-  }
-  return [...found.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([folder, file]) => ({ folder, file }));
-}
-
-function formatReversedFolders(folders: readonly ReversedLayoutFolder[]): string {
-  const shown = folders.slice(0, MAX_NAMED_REVERSED_FOLDERS).map(({ folder }) => `"${folder}"`);
-  const rest = folders.length - shown.length;
-  return rest > 0 ? `${shown.join(', ')}, and ${rest} more` : shown.join(', ');
-}
-
-export function reversedGradleTestFolders(project: PresetProject): readonly ReversedLayoutFolder[] {
-  const aux = auxiliaryBuilds(project);
-  const ownPaths = project.paths.filter((path) => !insideAny(path, aux));
-  return findReversedKmpTestFolders(project, ownPaths, aux);
-}
-
-export function reversedLayoutRefusal(folders: readonly ReversedLayoutFolder[]): string {
-  return (
-    `Temrax could not match this source layout (${formatReversedFolders(folders)}) to a Gradle test task. ` +
-    'Pass the Gradle test task with --test-command and its JUnit XML files with --test-reports.'
-  );
-}
-
 /** True if the project applies an Android or Kotlin Multiplatform plugin or uses its layout. */
 export function isAndroidOrMultiplatform(project: PresetProject): boolean {
   const aliases = catalogPlugins(project);
-  const aux = auxiliaryBuilds(project);
   for (const path of project.paths) {
     if (androidManifest.test(path) && isModuleFolder(androidManifest.exec(path)![1] ?? '.'))
       return true;
@@ -323,6 +211,7 @@ export function isAndroidOrMultiplatform(project: PresetProject): boolean {
     const plugins = appliedPlugins(project.read(path) ?? '', aliases);
     if ([...plugins].some(isSpecialPlugin)) return true;
   }
+  const aux = auxiliaryBuilds(project);
   return project.paths.some(
     (path) =>
       insideAny(path, aux) &&
@@ -1069,20 +958,11 @@ export function androidOrMultiplatformCommands(
     });
   }
 
-  const reversedFolders = findReversedKmpTestFolders(project, ownPaths, aux);
   if (tasks.length === 0) {
-    if (reversedFolders.length > 0) return reversedLayoutRefusal(reversedFolders);
     const left = allNotRun.length > 0 ? { notRun: allNotRun } : {};
     return { commands: [], environment: [], ...left };
   }
   if (reportModulesRefusal !== null) return reportModulesRefusal;
-  for (const { folder, file } of reversedFolders) {
-    allNotRun.push({
-      folder,
-      file,
-      reason: 'uses a source layout that Temrax could not match to a Gradle test task',
-    });
-  }
   if (
     buildSrcExcluded &&
     !buildSrcAllowed &&

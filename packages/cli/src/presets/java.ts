@@ -4,12 +4,7 @@
 
 import { posix } from 'node:path';
 import type { ReportPlace } from '@temrax/schema/config';
-import {
-  androidOrMultiplatformCommands,
-  isAndroidOrMultiplatform,
-  reversedGradleTestFolders,
-  reversedLayoutRefusal,
-} from './java-android.ts';
+import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
 import { excludedTagTests, gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
@@ -201,26 +196,15 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[], excludedTags: [] };
     const tagged =
       reportCheck.kind === 'ok' ? excludedTagTests(project, reportCheck.excludedTags) : [];
-    const reversedFolders = reversedGradleTestFolders(project);
-    const reversedNotRun: NotRun[] = reversedFolders.map(({ folder, file }) => ({
-      folder,
-      file,
-      reason: 'uses a source layout that Temrax could not match to a Gradle test task',
-    }));
     return {
-      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged, ...reversedNotRun]),
+      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged]),
       excludedModules: settings.excludedModules,
       gradleSplits:
         reportCheck.kind === 'ok' ? reportCheck.splits : ([] as readonly GradleSplitTask[]),
       optionalProfileModules: [] as readonly string[],
       customTestDirs: [] as readonly string[],
       customKotlinDirs: [] as readonly string[],
-      refusal:
-        reportCheck.kind === 'refusal'
-          ? reportCheck.reason
-          : !runs && reversedFolders.length > 0
-            ? reversedLayoutRefusal(reversedFolders)
-            : (null as string | null),
+      refusal: reportCheck.kind === 'refusal' ? reportCheck.reason : (null as string | null),
       runs,
     };
   }

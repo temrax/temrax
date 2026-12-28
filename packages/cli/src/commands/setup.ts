@@ -473,11 +473,7 @@ export function recognizedCommands(
         ...refused.map(({ project, answer, testFiles, order }) => ({
           testFiles,
           order,
-          message:
-            project.folder === '.' &&
-            answer.startsWith('Temrax could not match this source layout ')
-              ? answer
-              : `Found ${placeOf(project)}. ${answer}`,
+          message: `Found ${placeOf(project)}. ${answer}`,
         })),
         ...markerlessPython.map(({ folder, file, testFiles }, index) => ({
           testFiles,
