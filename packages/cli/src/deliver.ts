@@ -1376,9 +1376,11 @@ async function verifyAndDeliver(
     commands,
     skippedCommands,
     retried,
+    submodules,
     pythonEnvironment,
   } = JSON.parse(line);
   const found = {
+    ...(submodules ? { submodules } : {}),
     ...(commands === undefined ? {} : { commands }),
     ...(skippedCommands === undefined ? {} : { skippedCommands }),
     ...(retried === undefined ? {} : { retried }),
