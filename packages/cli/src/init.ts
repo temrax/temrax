@@ -907,9 +907,9 @@ function notRunTier({ reason }: TestsNotRun): 0 | 1 | 2 {
 }
 
 /**
- * When the default twenty-entry summary will omit entries, put refused suites first and
- * interleave distinct technologies within each tier so one verbose technology cannot hide
- * another skipped suite.
+ * When the default twenty-entry summary will omit entries, show one entry per distinct
+ * technology across all tiers first (keeping explicit refusals at the front) before repeating
+ * any technology, then fill remaining slots tier by tier round-robin across technologies.
  */
 function prioritizeNotRun(items: readonly TestsNotRun[]): readonly TestsNotRun[] {
   const locks = items.filter(isLockNotice);
@@ -917,7 +917,19 @@ function prioritizeNotRun(items: readonly TestsNotRun[]): readonly TestsNotRun[]
   const tiers: [TestsNotRun[], TestsNotRun[], TestsNotRun[]] = [[], [], []];
   for (const item of suites) tiers[notRunTier(item)].push(item);
   const ordered: TestsNotRun[] = [...locks];
-  for (const tier of tiers) {
+  const seenTech = new Set<string>();
+  const remaining: [TestsNotRun[], TestsNotRun[], TestsNotRun[]] = [[], [], []];
+  for (let tierIndex = 0; tierIndex < tiers.length; tierIndex += 1) {
+    for (const item of tiers[tierIndex]!) {
+      if (!seenTech.has(item.technology)) {
+        seenTech.add(item.technology);
+        ordered.push(item);
+      } else {
+        remaining[tierIndex]!.push(item);
+      }
+    }
+  }
+  for (const tier of remaining) {
     const queues = new Map<string, TestsNotRun[]>();
     for (const item of tier) {
       const list = queues.get(item.technology) ?? [];

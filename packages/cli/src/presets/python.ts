@@ -5,10 +5,13 @@
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
 import {
+  argStart,
   HATCH_PYTEST_ARGS,
   inspectPythonSuiteSplit,
   pytestExample,
   PYTEST_VALUE_FLAGS,
+  shellSegments,
+  shellTokens,
 } from './python-suites.ts';
 import { chosenCall, notLoaded, unittestCalls, UNITTEST_SCRIPT } from './python-unittest.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
@@ -256,12 +259,26 @@ function classifyManager(
   return { outcome: 'found', manager: 'pip' };
 }
 
+function hatchScriptInvokesPytest(raw: string): boolean {
+  const trimmed = raw.trim();
+  const commands = trimmed.startsWith('[')
+    ? parseTomlStringArray(trimmed)
+    : [unquoteTomlString(trimmed)];
+  for (const cmd of commands) {
+    for (const seg of shellSegments(cmd)) {
+      const cleaned = seg.replace(/^[-]+/u, '').trim();
+      if (argStart(shellTokens(cleaned)) !== -1) return true;
+    }
+  }
+  return false;
+}
+
 function hatchDefaultHasPytest(pyproject: string): boolean {
   if (!hatchEnvSectionPattern.test(pyproject)) return false;
   const defaultScripts = extractTomlSection(pyproject, ['tool.hatch.envs.default.scripts']);
   if (defaultScripts !== null) {
     for (const value of defaultScripts.values()) {
-      if (pytestMentionPattern.test(value)) return true;
+      if (hatchScriptInvokesPytest(value)) return true;
     }
   }
   const defaultEnv = extractTomlSection(pyproject, ['tool.hatch.envs.default']);

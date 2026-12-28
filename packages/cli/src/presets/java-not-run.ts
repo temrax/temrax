@@ -250,7 +250,7 @@ function matchSurefirePattern(name: string, rawPattern: string): boolean | null 
     try {
       const regex = new RegExp(expr);
       const classPath = name.replace(/\.java$/u, '.class');
-      return regex.test(classPath) || (expr.includes('.java') && regex.test(name));
+      return regex.test(classPath);
     } catch {
       return null;
     }
@@ -294,6 +294,170 @@ function selectsClass(config: string, name: string, plugin: Plugin): boolean {
 
 const junitSuiteEntry =
   /@(?:\w+\.)*Suite\b|@(?:\w+\.)*RunWith\s*\(\s*(?:[\w.]+\.)?Suite\.class\s*\)|\bextends\s+(?:[\w.]+\.)*TestSuite\b|\bpublic\s+static\s+(?:[\w.]+\.)?Test(?:Suite)?\s+suite\s*\(/u;
+
+const junitOwnTestMethod =
+  /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate)\b|\bpublic\s+void\s+test[A-Za-z0-9_]*\s*\(/u;
+
+function extractMethodBody(source: string, openBraceIndex: number): string {
+  let depth = 0;
+  for (let i = openBraceIndex; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return source.slice(openBraceIndex + 1, i);
+    }
+  }
+  return '';
+}
+
+function selectedBySuites(
+  project: PresetProject,
+  files: readonly string[],
+  selector: ReturnType<typeof classSelector>,
+): {
+  readonly credited: ReadonlySet<string>;
+  readonly activeSuiteEntries: ReadonlySet<string>;
+} {
+  const credited = new Set<string>();
+  const activeSuiteEntries = new Set<string>();
+  if (!selector.surefireHasIncludes) return { credited, activeSuiteEntries };
+
+  interface ParsedJava {
+    readonly path: string;
+    readonly clean: string;
+    readonly pkg: string;
+    readonly imports: ReadonlyMap<string, string>;
+    readonly wildcardImports: readonly string[];
+    readonly hasOwnTest: boolean;
+  }
+
+  const parsedByPath = new Map<string, ParsedJava>();
+  const byFqn = new Map<string, string>();
+  const byPkg = new Map<string, string[]>();
+  const queue: string[] = [];
+  const queued = new Set<string>();
+
+  for (const path of files) {
+    const clean = sourceCode(project.read(path) ?? '');
+    const pkg = /^\s*package\s+([A-Za-z0-9_.]+)\s*;/mu.exec(clean)?.[1] ?? '';
+    const imports = new Map<string, string>();
+    const wildcardImports: string[] = [];
+    for (const match of clean.matchAll(/^\s*import\s+([A-Za-z0-9_.*]+)\s*;/gmu)) {
+      const target = match[1]!;
+      if (target.endsWith('.*')) {
+        wildcardImports.push(target.slice(0, -2));
+      } else {
+        const dot = target.lastIndexOf('.');
+        if (dot !== -1) imports.set(target.slice(dot + 1), target);
+      }
+    }
+    const entry: ParsedJava = {
+      path,
+      clean,
+      pkg,
+      imports,
+      wildcardImports,
+      hasOwnTest: junitOwnTestMethod.test(clean),
+    };
+    parsedByPath.set(path, entry);
+    const pkgList = byPkg.get(pkg) ?? [];
+    pkgList.push(path);
+    byPkg.set(pkg, pkgList);
+
+    let matchedInclude = false;
+    for (const cls of compiledClasses(clean, path)) {
+      const fqn = cls.slice(0, -6).replaceAll('/', '.');
+      if (!byFqn.has(fqn)) byFqn.set(fqn, path);
+      const name = cls.slice(0, -6) + '.java';
+      if (selector.select(name) === 'surefire') matchedInclude = true;
+    }
+    if (matchedInclude && junitSuiteEntry.test(clean) && !queued.has(path)) {
+      queued.add(path);
+      queue.push(path);
+    }
+  }
+
+  const resolveClassRef = (ref: string, from: ParsedJava): string | undefined => {
+    const cleaned = ref.trim();
+    if (!cleaned) return undefined;
+    if (cleaned.includes('.')) return byFqn.get(cleaned);
+    const imported = from.imports.get(cleaned);
+    if (imported && byFqn.has(imported)) return byFqn.get(imported);
+    const samePkg = from.pkg ? `${from.pkg}.${cleaned}` : cleaned;
+    if (byFqn.has(samePkg)) return byFqn.get(samePkg);
+    for (const wc of from.wildcardImports) {
+      const candidate = `${wc}.${cleaned}`;
+      if (byFqn.has(candidate)) return byFqn.get(candidate);
+    }
+    return undefined;
+  };
+
+  for (let head = 0; head < queue.length; head += 1) {
+    const currentPath = queue[head]!;
+    const current = parsedByPath.get(currentPath);
+    if (!current) continue;
+    const { clean } = current;
+    const refs = new Set<string>();
+    const pkgRefs = new Set<string>();
+
+    for (const ann of clean.matchAll(
+      /@(?:[\w.]+\.)?(?:SelectClasses|SuiteClasses)\s*\(([^)]*)\)/gu,
+    )) {
+      for (const clsMatch of ann[1]!.matchAll(/([A-Za-z0-9_$.]+)\.class\b/gu)) {
+        refs.add(clsMatch[1]!);
+      }
+    }
+    for (const ann of clean.matchAll(/@(?:[\w.]+\.)?SelectPackages\s*\(([^)]*)\)/gu)) {
+      for (const strMatch of ann[1]!.matchAll(/"([A-Za-z0-9_.]+)"/gu)) {
+        pkgRefs.add(strMatch[1]!);
+      }
+    }
+    for (const suiteMethod of clean.matchAll(
+      /\bpublic\s+static\s+(?:[\w.]+\.)?Test(?:Suite)?\s+suite\s*\(\s*\)[^{]*\{/gu,
+    )) {
+      const braceAt = suiteMethod.index! + suiteMethod[0].length - 1;
+      const body = extractMethodBody(clean, braceAt);
+      for (const m of body.matchAll(
+        /\b(?:addTestSuite\s*\(|new\s+(?:[\w.]+\.)?TestSuite\s*\()\s*([A-Za-z0-9_$.]+)\.class\b/gu,
+      )) {
+        refs.add(m[1]!);
+      }
+      for (const m of body.matchAll(/\baddTest\s*\(\s*([A-Za-z0-9_$.]+)\.suite\s*\(\s*\)\s*\)/gu)) {
+        refs.add(m[1]!);
+      }
+    }
+
+    let selectedHere = 0;
+    const addTarget = (targetPath: string) => {
+      selectedHere += 1;
+      credited.add(targetPath);
+      if (!queued.has(targetPath)) {
+        queued.add(targetPath);
+        queue.push(targetPath);
+      }
+    };
+
+    for (const ref of refs) {
+      const targetPath = resolveClassRef(ref, current);
+      if (targetPath && targetPath !== currentPath) addTarget(targetPath);
+    }
+    for (const targetPkg of pkgRefs) {
+      for (const [pkg, paths] of byPkg) {
+        if (pkg !== targetPkg && !pkg.startsWith(`${targetPkg}.`)) continue;
+        for (const targetPath of paths) {
+          if (targetPath !== currentPath) addTarget(targetPath);
+        }
+      }
+    }
+
+    if (selectedHere > 0 || current.hasOwnTest) {
+      activeSuiteEntries.add(currentPath);
+    }
+  }
+
+  return { credited, activeSuiteEntries };
+}
 
 function classSelector(poms: readonly Pom[]) {
   const active = poms.map((pom) => ({ ...pom, text: pom.text + pom.defaultProfiles }));
@@ -693,30 +857,19 @@ export function mavenAnalysis(
       if (filtered) {
         selector ??= classSelector(poms);
         const unmatched: { readonly name: string; readonly excluded: boolean }[] = [];
-        let hasSuiteEntry = false;
+        const { credited, activeSuiteEntries } = selectedBySuites(project, files, selector);
         const selectedSet = new Set<string>();
-        if (selector.surefireHasIncludes) {
-          for (const path of files) {
-            const clean = sourceCode(project.read(path) ?? '');
-            if (!junitSuiteEntry.test(clean)) continue;
-            for (const cls of compiledClasses(clean, path)) {
-              const name = cls.slice(0, -6) + '.java';
-              if (selector.select(name) === 'surefire') {
-                hasSuiteEntry = true;
-                selectedSet.add(path);
-              }
-            }
-          }
-        }
         for (const path of unitFiles) {
           const clean = sourceCode(project.read(path) ?? '');
+          const isEmptySuite = junitSuiteEntry.test(clean) && !activeSuiteEntries.has(path);
           for (const cls of compiledClasses(clean, path)) {
             const name = cls.slice(0, -6) + '.java';
             if (!tychoTestFile.test(name)) continue;
             const runner = selector.select(name);
             if (runner === 'surefire') {
+              if (!isEmptySuite) selectedSet.add(path);
+            } else if (credited.has(path) && !selector.excludedBySurefire(name)) {
               selectedSet.add(path);
-              if (junitSuiteEntry.test(clean)) hasSuiteEntry = true;
             } else if (runner === 'failsafe') {
               integrationRunners.add(runner);
             } else {
@@ -726,7 +879,6 @@ export function mavenAnalysis(
         }
         selected = [...selectedSet];
         for (const item of unmatched) {
-          if (hasSuiteEntry && selector.surefireHasIncludes && !item.excluded) continue;
           notRun.push({
             folder,
             file: poms[0]?.file ?? 'pom.xml',

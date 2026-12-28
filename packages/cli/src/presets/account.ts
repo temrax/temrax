@@ -272,6 +272,12 @@ const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
   '.ex': 'Elixir',
 };
 
+function hasJsTestDeclaration(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return false;
+  return JS_TEST_DECLARATION.test(stripJsComments(text));
+}
+
 function isJsHelperOnly(path: string, read: (path: string) => string | null): boolean {
   const text = read(path);
   if (text === null || text.trim().length === 0) return false;
@@ -306,15 +312,15 @@ function explicitTestTechnology(
   read: (path: string) => string | null,
 ): string | null {
   const base = posix.basename(path);
-  if (HELPER_BASENAME.test(base)) return null;
+  const namedJsTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
+  if (namedJsTest) return 'JavaScript';
   if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base)) {
-    const namedTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
-    return !namedTest && isJsHelperOnly(path, read) ? null : 'JavaScript';
+    if (hasJsTestDeclaration(path, read)) return 'JavaScript';
+    return HELPER_BASENAME.test(base) || isJsHelperOnly(path, read) ? null : 'JavaScript';
   }
+  if (HELPER_BASENAME.test(base)) return null;
   if (isDefaultPythonFile(base)) return 'Python';
   if (/_test\.go$/u.test(base)) return 'Go';
-  if (JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base)))
-    return 'JavaScript';
   if (
     /(?:(?:Test|Tests|IT)\.(?:java|kt|kts|groovy)|Spec\.(?:kt|groovy))$/u.test(base) ||
     (/^Test[A-Z0-9_].*\.java$/u.test(base) &&
@@ -703,14 +709,11 @@ function fileTechnology(
   const explicit = explicitTestTechnology(path, read);
   if (explicit !== null) return explicit;
   const base = posix.basename(path);
-  if (
-    base.startsWith('.') ||
-    NON_CODE_FILE.test(base) ||
-    HELPER_BASENAME.test(base) ||
-    NON_TEST_BASENAME.test(base)
-  ) {
+  if (base.startsWith('.') || NON_CODE_FILE.test(base) || NON_TEST_BASENAME.test(base)) {
     return null;
   }
+  if (JS_EXT.test(base) && hasJsTestDeclaration(path, read)) return 'JavaScript';
+  if (HELPER_BASENAME.test(base)) return null;
   const ext = posix.extname(base).toLowerCase();
   if (ext.length > 0) {
     if (NON_TEST_EXT.has(ext)) return null;

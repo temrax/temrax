@@ -161,4 +161,88 @@ test('init keeps refused side suites and distinct skipped technologies inside th
   const fullMulti = await pMultiTech.init('--json');
   assert.equal(fullMulti.exit, 0);
   assert.deepEqual(fullMulti.answer.notRun.slice(0, 20), firstMulti.answer.notRun);
+
+  // 3. Cross-tier protection: 20 Tier-1 Pester folders must NOT hide a Tier-2 JavaScript
+  //    separate-script notice (`e2e:checkout`), both without and with a Tier-0 refused Python suite.
+  const pesterFolders = (count: number) =>
+    Object.fromEntries(
+      Array.from({ length: count }, (_, i) => [
+        `ops/p${String(i + 1).padStart(2, '0')}/deploy.Tests.ps1`,
+        'Describe "Deploy" { It "ok" {} }\n',
+      ]),
+    );
+  const vitestBase = {
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run', 'e2e:checkout': 'node scripts/checkout.mjs' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'package-lock.json': '{"name":"shop","lockfileVersion":3,"packages":{}}\n',
+    'yarn.lock': '# yarn lockfile v1\n',
+    ...Object.fromEntries(
+      Array.from({ length: 5 }, (_, i) => [
+        `src/app${i}.test.ts`,
+        'import { test } from "vitest"; test("ok", () => {});\n',
+      ]),
+    ),
+  };
+
+  const pCrossTier = project(t, { ...vitestBase, ...pesterFolders(20) });
+  const crossRes = await pCrossTier.init();
+  assert.equal(crossRes.exit, 0, JSON.stringify(crossRes.answer));
+  assert.equal(crossRes.answer.omitted, 1);
+  // Competing yarn.lock stays exempt alongside the 20 suite slots (21 total in machine output).
+  assert.equal(crossRes.answer.notRun?.length, 21);
+  assert.ok(
+    crossRes.answer.notRun.some(
+      (e: { technology: string; reason: string }) =>
+        e.technology === 'JavaScript' && e.reason.includes('"e2e:checkout"'),
+    ),
+    JSON.stringify(crossRes.answer.notRun),
+  );
+  assert.ok(
+    crossRes.answer.notRun.some((e: { technology: string }) => e.technology === 'Pester'),
+    JSON.stringify(crossRes.answer.notRun),
+  );
+  const crossFull = await pCrossTier.init('--json');
+  assert.equal(crossFull.exit, 0);
+  assert.deepEqual(crossFull.answer.notRun.slice(0, 21), crossRes.answer.notRun);
+
+  const pCrossTierWithRefusal = project(t, {
+    ...vitestBase,
+    ...pesterFolders(20),
+    'api/pyproject.toml': '[project]\nname = "api"\n[tool.pytest.ini_options]\n',
+    'api/uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+    'api/tests/unit/test_a.py': 'def test_a():\n    assert True\n',
+    'api/tests/integration/test_b.py': 'def test_b():\n    assert True\n',
+  });
+  const refusalCrossRes = await pCrossTierWithRefusal.init();
+  assert.equal(refusalCrossRes.exit, 0, JSON.stringify(refusalCrossRes.answer));
+  assert.equal(refusalCrossRes.answer.omitted, 2);
+  const suiteEntries = refusalCrossRes.answer.notRun.filter(
+    (e: { reason: string }) => !/^is a competing /u.test(e.reason),
+  );
+  assert.equal(suiteEntries.length, 20);
+  assert.equal(suiteEntries[0].technology, 'Python');
+  assert.ok(
+    suiteEntries.some(
+      (e: { technology: string; reason: string }) =>
+        e.technology === 'JavaScript' && e.reason.includes('"e2e:checkout"'),
+    ),
+    JSON.stringify(suiteEntries),
+  );
+  assert.ok(
+    suiteEntries.some((e: { technology: string }) => e.technology === 'Pester'),
+    JSON.stringify(suiteEntries),
+  );
+
+  // Boundary: at 19 Pester folders + 1 JS notice (20 suite entries total), original ordering stays untouched.
+  const pBoundary = project(t, { ...vitestBase, ...pesterFolders(19) });
+  const boundaryRes = await pBoundary.init();
+  assert.equal(boundaryRes.exit, 0, JSON.stringify(boundaryRes.answer));
+  assert.equal(boundaryRes.answer.omitted, undefined);
+  const boundarySuites = boundaryRes.answer.notRun.filter(
+    (e: { reason: string }) => !/^is a competing /u.test(e.reason),
+  );
+  assert.equal(boundarySuites.length, 20);
+  assert.equal(boundarySuites[0].technology, 'JavaScript');
 });

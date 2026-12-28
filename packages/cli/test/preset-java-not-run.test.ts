@@ -456,8 +456,59 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
     [['guava-tests', 'shows no execution for PackageSanityTest — check the Surefire filters']],
   );
 
-  // 2. JUnit 3 TestSuite and JUnit 5 @Suite entry points (Joda-Time / Spring Cloud Netflix shape) vs normal test twin.
-  const jodaShape = notRun({
+  // %regex[...] matches compiled .class paths only, never raw .java source extensions.
+  const javaExtensionRegex = answerOf({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>%regex[.*CartTest.java]</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/shop/CartTest.java': 'package shop; class CartTest { @Test void works() {} }',
+  });
+  assert.deepEqual(javaExtensionRegex.commands, []);
+  assert.match(javaExtensionRegex.notRun?.[0]?.reason ?? '', /CartTest.*Surefire/u);
+
+  // 2. JUnit 3 TestSuite chains and JUnit 5 @Suite entry points credit ONLY referenced classes,
+  //    refuse empty suites, and still report unreferenced unit tests under notRun.
+  const jodaShape = answerOf({
+    'pom.xml': root(
+      build(
+        plugin(
+          'surefire',
+          config('<includes><include>**/TestAllPackages.java</include></includes>'),
+        ),
+      ),
+    ),
+    'src/test/java/org/example/TestAllPackages.java': [
+      'package org.example;',
+      'public class TestAllPackages extends TestCase {',
+      '  public static Test suite() {',
+      '    TestSuite suite = new TestSuite();',
+      '    suite.addTest(org.example.sub.TestAll.suite());',
+      '    return suite;',
+      '  }',
+      '}',
+    ].join('\n'),
+    'src/test/java/org/example/sub/TestAll.java': [
+      'package org.example.sub;',
+      'public class TestAll extends TestCase {',
+      '  public static Test suite() {',
+      '    TestSuite suite = new TestSuite();',
+      '    suite.addTestSuite(TestDateTime.class);',
+      '    return suite;',
+      '  }',
+      '}',
+    ].join('\n'),
+    'src/test/java/org/example/sub/TestDateTime.java':
+      'package org.example.sub; public class TestDateTime extends TestCase { public void testNow() {} }',
+  });
+  assert.equal(jodaShape.commands.length, 1);
+  assert.deepEqual(jodaShape.notRun ?? [], []);
+
+  const emptySuiteRefusal = answerOf({
     'pom.xml': root(
       build(
         plugin(
@@ -471,9 +522,10 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
     'src/test/java/org/example/TestDateTime.java':
       'package org.example; public class TestDateTime extends TestCase { public void testNow() {} }',
   });
-  assert.deepEqual(jodaShape, []);
+  assert.deepEqual(emptySuiteRefusal.commands, []);
+  assert.match(emptySuiteRefusal.notRun?.[0]?.reason ?? '', /TestDateTime.*Surefire/u);
 
-  const suiteAnnotationShape = notRun({
+  const suiteAnnotationShape = answerOf({
     'pom.xml': root(
       build(plugin('surefire', config('<includes><include>**/*Suite.java</include></includes>'))),
     ),
@@ -482,7 +534,25 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
     'src/test/java/org/example/EurekaClientTests.java':
       'package org.example; class EurekaClientTests { @Test void ok() {} }',
   });
-  assert.deepEqual(suiteAnnotationShape, []);
+  assert.equal(suiteAnnotationShape.commands.length, 1);
+  assert.deepEqual(suiteAnnotationShape.notRun ?? [], []);
+
+  const partialSuiteAnnotation = answerOf({
+    'pom.xml': root(
+      build(plugin('surefire', config('<includes><include>**/*Suite.java</include></includes>'))),
+    ),
+    'src/test/java/org/example/ShopSuite.java':
+      'package org.example; @Suite @SelectClasses({ CartTest.class }) class ShopSuite {}',
+    'src/test/java/org/example/CartTest.java':
+      'package org.example; class CartTest { @Test void ok() {} }',
+    'src/test/java/org/example/BillTest.java':
+      'package org.example; class BillTest { @Test void ok() {} }',
+  });
+  assert.equal(partialSuiteAnnotation.commands.length, 1);
+  assert.deepEqual(
+    (partialSuiteAnnotation.notRun ?? []).map(({ reason }) => reason),
+    ['shows no execution for BillTest — check the Surefire filters'],
+  );
 
   const nonSuiteInclude = notRun({
     'pom.xml': root(

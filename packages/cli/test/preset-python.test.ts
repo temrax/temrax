@@ -1046,25 +1046,42 @@ test('V1.192: Hatch projects declaring pytest in the default env run via hatch w
     ],
   });
 
-  // Also valid: default env enables a feature from [project.optional-dependencies] containing pytest.
-  const hatchFeaturePytest = project(t, {
-    'pyproject.toml': [
-      '[project]',
-      'name = "hatch-feat"',
-      'version = "0.1.0"',
-      '[project.optional-dependencies]',
-      'dev = ["pytest>=8.0"]',
-      '[tool.hatch.envs.default]',
-      'features = ["dev"]',
-    ].join('\n'),
-    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
-  });
-  const featRes = await hatchFeaturePytest.init();
-  assert.equal(featRes.exit, EXIT.passed, JSON.stringify(featRes.answer));
-  assert.equal(hatchFeaturePytest.stack().commands![0]!.tool, 'hatch');
+  // Also valid: default env invokes pytest in a script or enables a feature declaring pytest.
+  for (const [label, pyproject] of [
+    [
+      'default env feature',
+      [
+        '[project]',
+        'name = "hatch-feat"',
+        'version = "0.1.0"',
+        '[project.optional-dependencies]',
+        'dev = ["pytest>=8.0"]',
+        '[tool.hatch.envs.default]',
+        'features = ["dev"]',
+      ].join('\n'),
+    ],
+    [
+      'default env test script invoking pytest',
+      [
+        '[project]',
+        'name = "hatch-script"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default.scripts]',
+        'test = "pytest tests"',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const hatchValid = project(t, {
+      'pyproject.toml': pyproject,
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const validRes = await hatchValid.init();
+    assert.equal(validRes.exit, EXIT.passed, `${label}: ${JSON.stringify(validRes.answer)}`);
+    assert.equal(hatchValid.stack().commands![0]!.tool, 'hatch', label);
+  }
 
-  // Markitdown regression twins: `[tool.hatch.envs.types]` only (mypy) OR `[tool.hatch.envs.default]`
-  // without pytest beside `[tool.hatch.envs.hatch-test]` must NOT switch to broken `hatch run python -B -m pytest`.
+  // Markitdown & non-pytest Hatch controls: types-only, empty default env, default env beside
+  // hatch-test, or a help script merely echoing the word "pytest" must stay standard python.
   for (const [label, pyproject] of [
     [
       'types-only Hatch env (markitdown-mcp shape)',
@@ -1077,6 +1094,18 @@ test('V1.192: Hatch projects declaring pytest in the default env run via hatch w
         'version = "0.1.0"',
         '[tool.hatch.envs.types]',
         'extra-dependencies = ["mypy>=1.0.0"]',
+      ].join('\n'),
+    ],
+    [
+      'empty default env',
+      [
+        '[build-system]',
+        'requires = ["hatchling"]',
+        'build-backend = "hatchling.build"',
+        '[project]',
+        'name = "hatch-empty-default"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default]',
       ].join('\n'),
     ],
     [
@@ -1094,6 +1123,16 @@ test('V1.192: Hatch projects declaring pytest in the default env run via hatch w
         'features = ["all"]',
         '[tool.hatch.envs.hatch-test]',
         'extra-dependencies = ["pytest", "pyyaml"]',
+      ].join('\n'),
+    ],
+    [
+      'help script echoing the word pytest',
+      [
+        '[project]',
+        'name = "hatch-echo"',
+        'version = "0.1.0"',
+        '[tool.hatch.envs.default.scripts]',
+        'help = "echo run pytest in the tests environment"',
       ].join('\n'),
     ],
   ] as const) {
@@ -1123,22 +1162,26 @@ test('V1.192: Hatch projects declaring pytest in the default env run via hatch w
   assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
   assert.equal(hatchlingOnly.read(), PYTHON_BEFORE);
 
-  // Control: uv.lock wins over leftover [tool.hatch.envs] sections.
-  const uvOverHatch = project(t, {
-    'pyproject.toml': [
-      '[project]',
-      'name = "uv-migrated"',
-      '[dependency-groups]',
-      'dev = ["pytest==9.2.0"]',
-      '[tool.hatch.envs.default]',
-      'dependencies = ["pytest==9.2.0"]',
-    ].join('\n'),
-    'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
-    'tests/test_ok.py': 'def test_ok():\n    assert True\n',
-  });
-  const uvRes = await uvOverHatch.init();
-  assert.equal(uvRes.exit, EXIT.passed, JSON.stringify(uvRes.answer));
-  assert.deepEqual(uvOverHatch.stack().commands, [UV_COMMAND]);
+  // Control: uv.lock wins over leftover [tool.hatch.envs] sections (both default and types).
+  for (const [label, hatchSection] of [
+    ['uv over default hatch env', '[tool.hatch.envs.default]\ndependencies = ["pytest==9.2.0"]'],
+    ['uv over hatch types env', '[tool.hatch.envs.types]\ndependencies = ["mypy"]'],
+  ] as const) {
+    const uvOverHatch = project(t, {
+      'pyproject.toml': [
+        '[project]',
+        'name = "uv-migrated"',
+        '[dependency-groups]',
+        'dev = ["pytest==9.2.0"]',
+        hatchSection,
+      ].join('\n'),
+      'uv.lock': 'version = 1\n[[package]]\nname = "pytest"\n',
+      'tests/test_ok.py': 'def test_ok():\n    assert True\n',
+    });
+    const uvRes = await uvOverHatch.init();
+    assert.equal(uvRes.exit, EXIT.passed, `${label}: ${JSON.stringify(uvRes.answer)}`);
+    assert.deepEqual(uvOverHatch.stack().commands, [UV_COMMAND], label);
+  }
 });
 
 test('V1.192: Conda environment.yml projects use command stack with CONDA_PREFIX and uv/Poetry print worktree sync advice', async (t) => {

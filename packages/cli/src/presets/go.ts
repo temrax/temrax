@@ -325,23 +325,41 @@ function fallbackEmbedTags(
 
 const MAKEFILE_NAMES = ['Makefile', 'GNUmakefile'] as const;
 
-/** Reads unconditional top-level `GOFLAGS` `-tags` values from a module's Makefile. */
+/**
+ * Reads unconditional top-level `GOFLAGS` `-tags` values from a module's Makefile only when a
+ * single unambiguous assignment is exported or explicitly passed to `go test`.
+ */
 function makefileGoBuildTags(
   moduleFolder: string,
   tracked: ReadonlySet<string>,
   read: PresetProject['read'],
 ): readonly { readonly tag: string; readonly file: string }[] {
-  const tags = new Map<string, string>();
+  const perFile: { readonly file: string; readonly tags: readonly string[] }[] = [];
   for (const name of MAKEFILE_NAMES) {
     const file = posix.join(moduleFolder, name);
     if (!tracked.has(file)) continue;
     const text = read(file);
     if (text === null) continue;
     let condDepth = 0;
+    let assignments = 0;
+    let exported = false;
+    let usedByGoTest = false;
+    let ambiguous = false;
+    let assignedRhs: string | null = null;
+    let inTestTarget = false;
     for (const rawLine of text.split(/\r\n|\n|\r/u)) {
-      if (rawLine.startsWith('\t')) continue;
       const clean = rawLine.replace(/#.*$/u, '').trim();
-      if (!clean) continue;
+      if (!clean) {
+        if (!rawLine.startsWith('\t')) inTestTarget = false;
+        continue;
+      }
+      if (rawLine.startsWith('\t')) {
+        if (condDepth === 0 && inTestTarget && /\bgo[ \t]+test\b/u.test(clean)) {
+          if (/\bGOFLAGS[ \t]*=/u.test(clean)) ambiguous = true;
+          else if (/\$[({]GOFLAGS[)}]/u.test(clean)) usedByGoTest = true;
+        }
+        continue;
+      }
       if (/^(?:ifeq|ifneq|ifdef|ifndef)\b/u.test(clean)) {
         condDepth += 1;
         continue;
@@ -351,24 +369,53 @@ function makefileGoBuildTags(
         continue;
       }
       if (condDepth > 0) continue;
-      const match = /^(?:export[ \t]+)?GOFLAGS[ \t]*[:?+]?=[ \t]*(.+)$/u.exec(clean);
-      if (!match) continue;
-      const rhs = match[1]!.trim();
-      if (rhs.includes('$') || rhs.includes('`')) continue;
-      for (const tagMatch of rhs.matchAll(
-        /(?:^|[ \t])--?tags(?:=|[ \t]+)(?:"([^"]+)"|'([^']+)'|(\S+))/gu,
-      )) {
-        const rawValue = tagMatch[1] ?? tagMatch[2] ?? tagMatch[3] ?? '';
-        for (const token of rawValue.split(/[, \t]+/u)) {
-          if (token && /^[A-Za-z0-9_.]+$/u.test(token) && !isStandardTag(token) && !tags.has(token))
-            tags.set(token, file);
-        }
+      const assign = /^(?:export[ \t]+)?GOFLAGS[ \t]*([:?+]?=)[ \t]*(.*)$/u.exec(clean);
+      if (assign) {
+        inTestTarget = false;
+        assignments += 1;
+        if (/^export[ \t]+/u.test(clean)) exported = true;
+        const op = assign[1]!;
+        const rhs = assign[2]!.trim();
+        if (op === '+=' || rhs.includes('$') || rhs.includes('`')) ambiguous = true;
+        assignedRhs = rhs;
+        continue;
+      }
+      if (/^export[ \t]+(?:.*[ \t])?GOFLAGS(?:[ \t]|$)/u.test(clean)) {
+        inTestTarget = false;
+        exported = true;
+        continue;
+      }
+      const target = /^([A-Za-z0-9_./ -]+?)[ \t]*:(?!=)/u.exec(clean);
+      if (target) {
+        const names = target[1]!.trim().split(/\s+/u);
+        inTestTarget = names.some((entry) => /^(?:test|tests|unit(?:[-_]tests?)?)$/u.test(entry));
+        continue;
+      }
+      inTestTarget = false;
+    }
+    if (assignments !== 1 || ambiguous || assignedRhs === null || (!exported && !usedByGoTest)) {
+      continue;
+    }
+    const found = new Set<string>();
+    for (const tagMatch of assignedRhs.matchAll(
+      /(?:^|[ \t])--?tags(?:=|[ \t]+)(?:"([^"]+)"|'([^']+)'|(\S+))/gu,
+    )) {
+      const rawValue = tagMatch[1] ?? tagMatch[2] ?? tagMatch[3] ?? '';
+      for (const token of rawValue.split(/[, \t]+/u)) {
+        if (token && /^[A-Za-z0-9_.]+$/u.test(token) && !isStandardTag(token)) found.add(token);
       }
     }
+    if (found.size > 0) {
+      perFile.push({ file, tags: [...found].sort((a, b) => a.localeCompare(b)) });
+    }
   }
-  return [...tags.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([tag, file]) => ({ tag, file }));
+  if (perFile.length === 0) return [];
+  if (perFile.length > 1) {
+    const firstKey = perFile[0]!.tags.join(',');
+    if (perFile.some((entry) => entry.tags.join(',') !== firstKey)) return [];
+  }
+  const chosen = perFile[0]!;
+  return chosen.tags.map((tag) => ({ tag, file: chosen.file }));
 }
 
 interface ExcludedSuite {

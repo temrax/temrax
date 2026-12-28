@@ -771,7 +771,7 @@ test('Go skips outputless Example functions, names OR/registration build tags, i
     JSON.stringify(nestedInteg.notRun),
   );
 
-  // 4. Makefile unconditional GOFLAGS -tags=... (myduckserver shape) vs conditional/ldflags-only twins.
+  // 4. Makefile unconditional GOFLAGS -tags=... (myduckserver shape) vs build-only/ambiguous twins.
   const myduck = setupFiles({
     'go.mod': 'module example.com/myduck\n',
     Makefile: 'GOFLAGS ?= -tags=duckdb_arrow\nexport GOFLAGS\n',
@@ -784,9 +784,39 @@ test('Go skips outputless Example functions, names OR/registration build tags, i
     JSON.stringify(myduck.commands[0]?.args),
   );
 
+  // Valid twin: single unexported GOFLAGS explicitly passed into a `test:` recipe's `go test`.
+  const usedInTestTarget = setupFiles({
+    'go.mod': 'module example.com/recipe\n',
+    Makefile: 'GOFLAGS := -tags=duckdb_arrow\ntest:\n\tgo test $(GOFLAGS) ./...\n',
+    'server_test.go': unitTest,
+  });
+  if (typeof usedInTestTarget === 'string') assert.fail(usedInTestTarget);
+  assert.ok(
+    usedInTestTarget.commands[0]?.args?.includes('-tags') &&
+      usedInTestTarget.commands[0]?.args?.includes('duckdb_arrow'),
+    JSON.stringify(usedInTestTarget.commands[0]?.args),
+  );
+
+  // Refusal twin: build-only unexported GOFLAGS must NEVER turn a build-tag refusal into a guessed command.
+  const buildOnlyTag = setupFiles({
+    'go.mod': 'module example.com/buildonly\n',
+    Makefile:
+      'GOFLAGS := -tags=integration\nbuild:\n\tgo build $(GOFLAGS) ./...\ntest:\n\tgo test ./...\n',
+    'it_test.go': `//go:build integration\n${unitTest}`,
+  });
+  if (typeof buildOnlyTag === 'string') assert.fail(buildOnlyTag);
+  assert.deepEqual(buildOnlyTag.commands, []);
+  assert.ok(
+    buildOnlyTag.notRun?.some((e) => e.reason.includes('"integration"')),
+    JSON.stringify(buildOnlyTag.notRun),
+  );
+
   for (const makefile of [
     'GOFLAGS := -ldflags "-s -w"\n',
     'ifdef CI\nGOFLAGS = -tags=integration\nendif\n',
+    'GOFLAGS := -tags=integration\nbuild:\n\tgo build $(GOFLAGS) ./...\ntest:\n\tgo test ./...\n',
+    'export GOFLAGS := -tags=first\nexport GOFLAGS := -tags=second\n',
+    'export GOFLAGS := -tags=first\ntest:\n\tGOFLAGS=-tags=override go test ./...\n',
   ]) {
     const twin = setupFiles({
       'go.mod': 'module example.com/plain\n',

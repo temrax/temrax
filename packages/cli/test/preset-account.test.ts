@@ -2077,6 +2077,56 @@ test('account ignores PHP traits, Towncrier changelog.d/*.feature, and helper-on
     [['JavaScript', 'Libraries/Network/__tests__', 'Libraries/Network/__tests__/ExtraSuite.js']],
   );
 
+  // A helper-named file with a real test() call AND an explicit index.test.js must NEVER vanish
+  // under Jest testMatch: ['**/__tests__/**/*-test.js'].
+  for (const [file, content] of [
+    ['Libraries/Network/__tests__/helpers.js', "test('real', () => {});\n"],
+    ['Libraries/Network/__tests__/index.test.js', "test('index', () => {});\n"],
+  ] as const) {
+    const uncoveredHelperName = accountForRepositoryTests({
+      paths: [
+        'package.json',
+        'jest.config.js',
+        'Libraries/Network/__tests__/WebSocket-test.js',
+        file,
+      ],
+      read: (p) => {
+        if (p === 'package.json')
+          return JSON.stringify({ scripts: { test: 'jest' }, devDependencies: { jest: '29.7.0' } });
+        if (p === 'jest.config.js')
+          return "module.exports = { testMatch: ['**/__tests__/**/*-test.js'] };\n";
+        if (p === file) return content;
+        return "test('connects', () => {});\n";
+      },
+      observed: [
+        {
+          folder: '.',
+          technology: 'JavaScript',
+          commands: [
+            {
+              name: 'jest',
+              tool: 'npm',
+              args: ['run', 'test'],
+              format: 'jest-json',
+              reports: [{ files: '{reports}/jest.json' }],
+            },
+          ],
+          withoutTests: [],
+        },
+      ],
+      notRun: [],
+    });
+    assert.deepEqual(
+      uncoveredHelperName.map(({ technology, folder, file: entryFile }) => [
+        technology,
+        folder,
+        entryFile,
+      ]),
+      [['JavaScript', 'Libraries/Network/__tests__', file]],
+      file,
+    );
+  }
+
   // 4. Vitest src/test/ helper-only folder (Fusion / GPT_Vuln-analyzer shape) vs real test twin.
   const vitestHelperOnly = pureAccount({
     'package.json': JSON.stringify({
