@@ -27,6 +27,8 @@ const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
 const RAW_DIFF_HEADER =
   /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([ACMRTUX][0-9]{0,3})$/;
+const CAT_FILE_HEADER = /^([0-9a-f]{40}(?:[0-9a-f]{24})?) ([a-z]+) (0|[1-9][0-9]*)$/;
+export const DIFF_TREE_SENTINEL = '//TEMRAX-DIFF-TREE-END//';
 interface TreeEntry {
   readonly path: string;
   readonly mode: string;
@@ -48,16 +50,18 @@ export interface PushUpdate {
 
 /** Parses `--raw -z` output: `:<old mode> <new mode> <old id> <new id> <status>\0<path>\0`. */
 function parseRawEntries(output: string): TreeEntry[] {
+  if (output === '') return [];
   const fields = output.split('\0');
+  if (fields.at(-1) !== '') throw new HookBlocked('unexpected raw diff output');
   const entries: TreeEntry[] = [];
-  for (let index = 0; index < fields.length; index += 1) {
-    const head = fields[index] ?? '';
-    if (!head.startsWith(':')) continue;
+  for (let index = 0; index < fields.length - 1; index += 2) {
+    const head = fields[index]!;
     const { mode, objectId } = parseRawDiffHeader(head);
     const entryPath = fields[index + 1];
-    if (entryPath === undefined) throw new HookBlocked('unexpected raw diff output');
+    if (entryPath === undefined || index + 1 >= fields.length - 1) {
+      throw new HookBlocked('unexpected raw diff output');
+    }
     entries.push({ path: entryPath, mode, objectId });
-    index += 1;
   }
   return entries;
 }
@@ -65,6 +69,38 @@ function parseRawEntries(output: string): TreeEntry[] {
 interface RawGitObject {
   readonly type: string;
   readonly body: Buffer;
+}
+
+/** Parses `git cat-file --batch` stdout fail-closed against the exact expected object IDs. */
+export function parseCatFileBatch(
+  expectedIds: readonly string[],
+  raw: Buffer,
+): ReadonlyMap<string, RawGitObject> {
+  const objects = new Map<string, RawGitObject>();
+  let offset = 0;
+  for (const expected of expectedIds) {
+    const nl = raw.indexOf(0x0a, offset);
+    if (nl === -1) throw new HookBlocked('unexpected git cat-file --batch output');
+    const header = raw.subarray(offset, nl).toString('utf8');
+    offset = nl + 1;
+    const match = CAT_FILE_HEADER.exec(header);
+    if (!match || match[1] !== expected) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    const size = Number(match[3]);
+    if (
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      offset + size + 1 > raw.length ||
+      raw[offset + size] !== 0x0a
+    ) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    objects.set(expected, { type: match[2]!, body: raw.subarray(offset, offset + size) });
+    offset += size + 1;
+  }
+  if (offset !== raw.length) throw new HookBlocked('unexpected git cat-file --batch output');
+  return objects;
 }
 
 /** Reads many Git objects in one `git cat-file --batch` call; any missing or malformed entry blocks. */
@@ -78,34 +114,10 @@ function catFileBatch(objectIds: readonly string[]): ReadonlyMap<string, RawGitO
       unique.push(id);
     }
   }
-  const objects = new Map<string, RawGitObject>();
-  if (unique.length === 0) return objects;
+  if (unique.length === 0) return new Map();
   const result = runProcess('git', ['cat-file', '--batch'], `${unique.join('\n')}\n`);
   if (result.status !== 0) throw new HookBlocked(`git cat-file failed (exit ${result.status})`);
-  const raw = result.stdout;
-  let offset = 0;
-  for (const expected of unique) {
-    const nl = raw.indexOf(0x0a, offset);
-    if (nl === -1) throw new HookBlocked('unexpected git cat-file --batch output');
-    const header = raw.subarray(offset, nl).toString('utf8').replace(/\r$/, '');
-    offset = nl + 1;
-    const parts = header.split(' ');
-    const size = Number(parts[2]);
-    if (
-      parts.length !== 3 ||
-      parts[0] !== expected ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      offset + size + 1 > raw.length ||
-      raw[offset + size] !== 0x0a
-    ) {
-      throw new HookBlocked('unexpected git cat-file --batch output');
-    }
-    objects.set(expected, { type: parts[1]!, body: raw.subarray(offset, offset + size) });
-    offset += size + 1;
-  }
-  if (offset !== raw.length) throw new HookBlocked('unexpected git cat-file --batch output');
-  return objects;
+  return parseCatFileBatch(unique, result.stdout);
 }
 
 function readBlobs(objectIds: readonly string[]): ReadonlyMap<string, Buffer> {
@@ -174,23 +186,35 @@ function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitM
   return meta;
 }
 
-/** Parses batched `git diff-tree --stdin -r --root -m --raw -z` output fail-closed. */
+/** Parses batched `git diff-tree --stdin --always -r --root -m --raw -z` output fail-closed. */
 export function parseBatchedDiffEntries(
   commits: readonly string[],
   output: string,
 ): ReadonlyMap<string, readonly TreeEntry[]> {
+  if (commits.length === 0) {
+    if (output !== '') throw new HookBlocked('unexpected raw diff output');
+    return new Map();
+  }
   const byCommit = new Map<string, TreeEntry[]>(commits.map((commit) => [commit, []]));
-  if (output === '') return byCommit;
   const fields = output.split('\0');
-  if (fields.at(-1) !== '') throw new HookBlocked('unexpected raw diff output');
+  if (fields.length < 2 || fields.at(-1) !== `${DIFF_TREE_SENTINEL}\n`) {
+    throw new HookBlocked('unexpected raw diff output');
+  }
+  let currentIndex = -1;
   let current: TreeEntry[] | undefined;
   for (let index = 0; index < fields.length - 1; index += 1) {
     const field = fields[index]!;
     if (!field.startsWith(':')) {
-      const bucket = byCommit.get(field);
-      if (bucket === undefined) throw new HookBlocked('unexpected raw diff output');
-      current = bucket;
-      continue;
+      if (currentIndex >= 0 && field === commits[currentIndex]) {
+        current = byCommit.get(field)!;
+        continue;
+      }
+      if (currentIndex + 1 < commits.length && field === commits[currentIndex + 1]) {
+        currentIndex += 1;
+        current = byCommit.get(field)!;
+        continue;
+      }
+      throw new HookBlocked('unexpected raw diff output');
     }
     if (current === undefined) throw new HookBlocked('unexpected raw diff output');
     const { mode, objectId } = parseRawDiffHeader(field);
@@ -201,10 +225,11 @@ export function parseBatchedDiffEntries(
     current.push({ path: entryPath, mode, objectId });
     index += 1;
   }
+  if (currentIndex !== commits.length - 1) throw new HookBlocked('unexpected raw diff output');
   return byCommit;
 }
 
-/** Reads changed entries for all commits in one `git diff-tree --stdin` call. */
+/** Reads changed entries for all commits in one `git diff-tree --stdin --always` call. */
 function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, readonly TreeEntry[]> {
   const unique: string[] = [];
   const seen = new Set<string>();
@@ -218,8 +243,8 @@ function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, read
   if (unique.length === 0) return new Map();
   const result = runProcess(
     'git',
-    ['diff-tree', '--stdin', '-r', '--root', '-m', ...CHANGED_ENTRIES],
-    `${unique.join('\n')}\n`,
+    ['diff-tree', '--stdin', '--always', '-r', '--root', '-m', ...CHANGED_ENTRIES],
+    `${unique.join('\n')}\n${DIFF_TREE_SENTINEL}\n`,
   );
   if (result.status !== 0) throw new HookBlocked(`git diff-tree failed (exit ${result.status})`);
   return parseBatchedDiffEntries(unique, result.stdout.toString('utf8'));
@@ -487,7 +512,7 @@ function parseRawTree(bytes: Buffer, hashBytes: number): RawTreeEntry[] {
   while (offset < bytes.length) {
     const sp = bytes.indexOf(0x20, offset);
     const nul = sp === -1 ? -1 : bytes.indexOf(0x00, sp + 1);
-    if (sp === -1 || nul === -1 || nul + 1 + hashBytes > bytes.length) {
+    if (sp <= offset || nul <= sp + 1 || nul + 1 + hashBytes > bytes.length) {
       throw new HookBlocked('unexpected git tree object');
     }
     entries.push({

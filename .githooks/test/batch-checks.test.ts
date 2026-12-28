@@ -8,10 +8,12 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import {
+  DIFF_TREE_SENTINEL,
   checkHistory,
   checkPush,
   checkStagedChanges,
   parseBatchedDiffEntries,
+  parseCatFileBatch,
 } from '../lib/checks.ts';
 import { HookBlocked } from '../lib/process.ts';
 import type { SearchList } from '../lib/search-list.ts';
@@ -299,33 +301,128 @@ test('checkPush on record refs keeps equal Git starts for 1 vs 40 store blobs an
   assert.ok(wordInBlob.value.some((f) => f.list === 'private list'));
 });
 
-test('parseBatchedDiffEntries blocks missing status field, bad header, unknown commit, or truncated pairs', () => {
-  const commit = 'a'.repeat(40);
+test('parseBatchedDiffEntries blocks truncation, missing commits, out-of-order commits, and bad headers', () => {
+  const commitA = 'a'.repeat(40);
+  const commitB = 'd'.repeat(40);
   const blob = 'b'.repeat(40);
-  const valid = `${commit}\0:000000 100644 ${ZERO_OID} ${blob} A\0file.txt\0`;
-  assert.deepEqual(parseBatchedDiffEntries([commit], valid).get(commit), [
-    { path: 'file.txt', mode: '100644', objectId: blob },
-  ]);
-  // Missing status field must fail closed.
+  const end = `${DIFF_TREE_SENTINEL}\n`;
+  const entryA = `:000000 100644 ${ZERO_OID} ${blob} A\0file-a.txt\0`;
+  const entryB = `:000000 100644 ${ZERO_OID} ${blob} A\0file-b.txt\0`;
+  const valid = `${commitA}\0${entryA}${commitB}\0${entryB}${end}`;
+  const parsed = parseBatchedDiffEntries([commitA, commitB], valid);
+  assert.deepEqual(parsed.get(commitA), [{ path: 'file-a.txt', mode: '100644', objectId: blob }]);
+  assert.deepEqual(parsed.get(commitB), [{ path: 'file-b.txt', mode: '100644', objectId: blob }]);
+  // Empty commit still emits its commit header with --always, followed by the completion sentinel.
+  const emptyB = parseBatchedDiffEntries(
+    [commitA, commitB],
+    `${commitA}\0${entryA}${commitB}\0${end}`,
+  );
+  assert.deepEqual(emptyB.get(commitB), []);
+  // Truncation at complete entry/commit boundaries must fail closed.
+  assert.throws(
+    () => parseBatchedDiffEntries([commitA, commitB], `${commitA}\0${entryA}`),
+    HookBlocked,
+  );
+  assert.throws(
+    () => parseBatchedDiffEntries([commitA, commitB], `${commitA}\0${entryA}${end}`),
+    HookBlocked,
+  );
+  assert.throws(
+    () => parseBatchedDiffEntries([commitA, commitB], `${commitA}\0${entryA}${commitB}\0`),
+    HookBlocked,
+  );
+  assert.throws(
+    () => parseBatchedDiffEntries([commitA, commitB], `${commitA}\0${entryA}${commitB}\0${entryB}`),
+    HookBlocked,
+  );
+  // Out-of-order commits, missing status field, unknown commit, or truncated NUL pair must fail closed.
+  assert.throws(
+    () => parseBatchedDiffEntries([commitA, commitB], `${commitB}\0${commitA}\0${end}`),
+    HookBlocked,
+  );
   assert.throws(
     () =>
       parseBatchedDiffEntries(
-        [commit],
-        `${commit}\0:000000 100644 ${ZERO_OID} ${blob}\0file.txt\0`,
+        [commitA],
+        `${commitA}\0:000000 100644 ${ZERO_OID} ${blob}\0file.txt\0${end}`,
       ),
     HookBlocked,
   );
-  // Unknown commit header, extra field, or truncated NUL pair must fail closed.
   assert.throws(
     () =>
       parseBatchedDiffEntries(
-        [commit],
-        `${'c'.repeat(40)}\0:000000 100644 ${ZERO_OID} ${blob} A\0file.txt\0`,
+        [commitA],
+        `${'c'.repeat(40)}\0:000000 100644 ${ZERO_OID} ${blob} A\0file.txt\0${end}`,
       ),
     HookBlocked,
   );
   assert.throws(
-    () => parseBatchedDiffEntries([commit], `${commit}\0:000000 100644 ${ZERO_OID} ${blob} A\0`),
+    () =>
+      parseBatchedDiffEntries(
+        [commitA],
+        `${commitA}\0:000000 100644 ${ZERO_OID} ${blob} A\0${end}`,
+      ),
     HookBlocked,
   );
+});
+
+test('parseCatFileBatch rejects empty, negative, leading-zero, and malformed size headers', () => {
+  const oid = 'a'.repeat(40);
+  const valid = parseCatFileBatch([oid], Buffer.from(`${oid} blob 5\nhello\n`, 'utf8'));
+  assert.equal(valid.get(oid)?.type, 'blob');
+  assert.equal(valid.get(oid)?.body.toString('utf8'), 'hello');
+  const zero = parseCatFileBatch([oid], Buffer.from(`${oid} blob 0\n\n`, 'utf8'));
+  assert.equal(zero.get(oid)?.body.length, 0);
+  for (const malformed of [
+    `${oid} blob \n\n`,
+    `${oid} blob -1\n\n`,
+    `${oid} blob +1\na\n`,
+    `${oid} blob 01\na\n`,
+    `${oid} blob 1e1\n0123456789\n`,
+    `${oid} blob 5\r\nhello\n`,
+    `${oid} missing\n`,
+    `${oid} blob 5\nhello`,
+    `${oid} blob 5\nhello\nextra`,
+    `${'b'.repeat(40)} blob 0\n\n`,
+  ]) {
+    assert.throws(
+      () => parseCatFileBatch([oid], Buffer.from(malformed, 'utf8')),
+      HookBlocked,
+      JSON.stringify(malformed),
+    );
+  }
+});
+
+test('staged and committed 160000 gitlinks pass without blob reads while blocked paths still refuse', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const foreignCommit = '9'.repeat(40);
+  // Clean staged gitlink passes without trying to read the gitlink OID as a blob.
+  assert.equal(
+    sandbox.git(['update-index', '--add', '--cacheinfo', `160000,${foreignCommit},vendor/sub`])
+      .status,
+    0,
+  );
+  const stagedClean = inSandbox(sandbox, () => checkStagedChanges(SEARCH_LIST));
+  assert.deepEqual(stagedClean, []);
+  assert.equal(sandbox.git(['commit', '-qm', 'Add clean gitlink']).status, 0);
+  const withCleanLink = revParse(sandbox, 'HEAD');
+  const historyClean = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [withCleanLink]));
+  assert.deepEqual(historyClean, []);
+  // A blocked private word in a gitlink path still refuses both staged and in commit history.
+  assert.equal(
+    sandbox.git([
+      'update-index',
+      '--add',
+      '--cacheinfo',
+      `160000,${foreignCommit},vendor/${CANARY}-sub`,
+    ]).status,
+    0,
+  );
+  const stagedBlocked = inSandbox(sandbox, () => checkStagedChanges(SEARCH_LIST));
+  assert.ok(stagedBlocked.some((f) => f.list === 'private list'));
+  assert.equal(sandbox.git(['commit', '-qm', 'Add blocked gitlink path']).status, 0);
+  const withBlockedLink = revParse(sandbox, 'HEAD');
+  const historyBlocked = inSandbox(sandbox, () => checkHistory(SEARCH_LIST, [withBlockedLink]));
+  assert.ok(historyBlocked.some((f) => f.list === 'private list'));
 });
