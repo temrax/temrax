@@ -346,8 +346,9 @@ decides:
    checkout, ...) refuses with the keys as Git names them, without a sign-in that an address in a key holds.
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
-4. `unsupported_submodule`: the head's tree holds a gitlink (reported early during `verify plan`
-   and `verify run`).
+4. `unsupported_submodule` means that a submodule fails the checks for an unchanged,
+   locally available pin and a clean, supported checkout. `verify plan` and `verify run`
+   report the affected path. See the [submodule limits](../delivery/gaps.md).
 5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
    of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
    counts as changed), a link that is not a link to the same target (on Windows, a plain relative
