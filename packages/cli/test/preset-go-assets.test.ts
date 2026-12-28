@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { project } from './support/init-project.ts';
 
@@ -53,5 +55,43 @@ test('init names the Go asset step beside the direct test command without runnin
       ['go'],
     );
     assert.ok(p.commands()[0]!.args?.includes('-short=false'));
+  }
+});
+
+const suite = 'package cart\nimport "testing"\nfunc TestOrder(t *testing.T) {}\n';
+
+test('two older Go modules get one tool version hint without changing the targets', async (t) => {
+  const files = {
+    'go.mod': 'module example.com/shop\r\n  go\t1.19 // supported target\r\n',
+    'cart_test.go': suite,
+    'tools/go.mod': 'module example.com/tools\ngo 1.18\n',
+    'tools/cart_test.go': suite,
+  };
+  const p = project(t, files);
+  assert.equal((await p.init()).exit, 0);
+  const shown = p.shown();
+  assert.equal(shown.match(/Go 1\.20 or newer/gu)?.length, 1, shown);
+  assert.match(shown, /go version/u);
+  for (const file of ['go.mod', 'tools/go.mod'] as const)
+    assert.equal(readFileSync(join(p.folder, file), 'utf8'), files[file]);
+  const args = ['test', '-json', '-count=1', '-run=.', '-skip=', '-short=false', './...'];
+  assert.deepEqual(
+    p.commands().map((command) => command.args),
+    [args, ['-C', 'tools', ...args]],
+  );
+});
+
+test('the Go tool hint follows the active workspace and ignores commented targets', async (t) => {
+  for (const version of ['1.19', '1.20']) {
+    const p = project(t, {
+      'server/go.work': `// go 1.18\ngo ${version}\nuse ./cart\n`,
+      'server/cart/go.mod': 'module example.com/cart\n// go 1.19\n',
+      'server/cart/cart_test.go': suite,
+      'server/unused/go.mod': 'module example.com/unused\ngo 1.17\n',
+    });
+    assert.equal((await p.init()).exit, 0);
+    const shown = p.shown();
+    if (version === '1.19') assert.match(shown, /Go 1\.20 or newer/u);
+    else assert.doesNotMatch(shown, /Go 1\.20 or newer/u);
   }
 });

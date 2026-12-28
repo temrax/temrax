@@ -1,6 +1,10 @@
 # Go
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Go on `PATH` outside the checkout with module dependencies fetched.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Go 1.20 or newer on `PATH` outside the checkout with module dependencies fetched.
+
+Check the installed tool with `go version`. [Go 1.20](https://go.dev/doc/go1.20) added
+`go test -skip`, the `-C` directory option and the package start event that Temrax
+requires in JSON reports. You can keep an older language target in `go.mod` or `go.work`.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
