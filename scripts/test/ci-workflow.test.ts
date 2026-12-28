@@ -12,10 +12,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { versionDiff } from '../../packages/verify/src/version-diff.ts';
-import { OBLIGATIONS, judge, needsFromEnvironment } from '../ci/gate.ts';
-import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
+import { OBLIGATIONS, judge, needsFromEnvironment, readContract } from '../ci/gate.ts';
+import { PlanRefused, outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
-import { TEST_CONCURRENCY } from '../ci/test-parts.ts';
+import { MAX_MERGE_GROUP_WINDOWS_PARTS, MAX_PARTS, TEST_CONCURRENCY } from '../ci/test-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CI = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
@@ -1111,3 +1111,162 @@ for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
       assert.equal((await run({ eventName, failing: [job] }))['ci-gate'], 'failure');
   });
 }
+
+test('fullWindowsParts applies only to full-suite merge_group; pull requests stay capped at 36 and gate enforces both', async () => {
+  const bigFiles = Array.from(
+    { length: 120 },
+    (_, i) => `packages/toy/test/f${String(i).padStart(3, '0')}.test.ts`,
+  );
+  const bigTree: RepositoryTree = {
+    files: ['packages/toy/src/windows/job.ts', ...bigFiles],
+    read: (file) =>
+      file === 'temrax.config.json' ? '{"schemaVersion":1}' : "import '../src/windows/job.ts';",
+  };
+  const bigSources = (verified = true): PlanSources => ({
+    ...sourcesFor({
+      eventName: 'merge_group',
+      verified,
+      changes: ['packages/toy/src/windows/job.ts'],
+    }),
+    tree: () => bigTree,
+  });
+  const groupEvent = {
+    merge_group: { base_ref: 'refs/heads/main', base_sha: BASE, head_sha: SHA },
+  };
+  const prEvent = {
+    pull_request: { number: 7, draft: false, head: { sha: HEAD }, base: { sha: BASE } },
+  };
+
+  // Default (unset/empty) stays <= 36; valid explicit '48' gives 48 parts on full merge_group and passes gate.
+  const defGroup = await plan(
+    { sha: SHA, eventName: 'merge_group', event: groupEvent, fullWindowsParts: '' },
+    bigSources(),
+  );
+  assert.ok((defGroup.windowsParts?.length ?? 0) <= MAX_PARTS.windows);
+  const exactGroup = await plan(
+    { sha: SHA, eventName: 'merge_group', event: groupEvent, fullWindowsParts: '48' },
+    bigSources(),
+  );
+  assert.equal(exactGroup.windowsParts?.length, 48);
+  assert.equal(typeof readContract(JSON.stringify(exactGroup)), 'object');
+  assert.deepEqual(exactGroup.reasons, defGroup.reasons);
+
+  // Invalid values ('61', ' 48', 'x') stop nothing: full merge_group falls back to the ordinary plan
+  // with one summary line noting the ignored value; non-full events stay identical with no note.
+  const prEmpty = await plan(
+    { sha: SHA, eventName: 'pull_request', event: prEvent, repositoryId: 1, fullWindowsParts: '' },
+    bigSources(false),
+  );
+  const prPlan = await plan(
+    {
+      sha: SHA,
+      eventName: 'pull_request',
+      event: prEvent,
+      repositoryId: 1,
+      fullWindowsParts: '48',
+    },
+    bigSources(false),
+  );
+  assert.deepEqual(prPlan, prEmpty);
+  assert.ok((prPlan.windowsParts?.length ?? 0) <= MAX_PARTS.windows);
+
+  const emptyByEvent = new Map<string, Awaited<ReturnType<typeof plan>>>();
+  for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
+    const emptyPlan = await plan(
+      { sha: SHA, eventName, ref: 'refs/heads/main', event: {}, fullWindowsParts: '' },
+      bigSources(false),
+    );
+    emptyByEvent.set(eventName, emptyPlan);
+    const fullPlan = await plan(
+      { sha: SHA, eventName, ref: 'refs/heads/main', event: {}, fullWindowsParts: '48' },
+      bigSources(false),
+    );
+    assert.deepEqual(fullPlan, emptyPlan, eventName);
+    assert.ok((fullPlan.windowsParts?.length ?? 0) <= MAX_PARTS.windows, eventName);
+  }
+
+  for (const bad of ['61', ' 48', 'x']) {
+    const fallback = await plan(
+      { sha: SHA, eventName: 'merge_group', event: groupEvent, fullWindowsParts: bad },
+      bigSources(),
+    );
+    assert.deepEqual({ ...fallback, reasons: defGroup.reasons }, defGroup, bad);
+    assert.equal(fallback.reasons.length, defGroup.reasons.length + 1, bad);
+    const note = fallback.reasons.at(-1)!;
+    assert.ok(note.includes(JSON.stringify(bad)) && note.includes('was not used'), note);
+    assert.equal(typeof readContract(JSON.stringify(fallback)), 'object', bad);
+
+    // Pull request, schedule, and workflow_dispatch stay identical to empty with no note.
+    assert.deepEqual(
+      await plan(
+        {
+          sha: SHA,
+          eventName: 'pull_request',
+          event: prEvent,
+          repositoryId: 1,
+          fullWindowsParts: bad,
+        },
+        bigSources(false),
+      ),
+      prEmpty,
+      `pull_request ${bad}`,
+    );
+    for (const eventName of ['schedule', 'workflow_dispatch'] as const) {
+      assert.deepEqual(
+        await plan(
+          { sha: SHA, eventName, ref: 'refs/heads/main', event: {}, fullWindowsParts: bad },
+          bigSources(false),
+        ),
+        emptyByEvent.get(eventName),
+        `${eventName} ${bad}`,
+      );
+    }
+  }
+
+  // Gate keeps the simple boundary by event: > 36 Windows parts are refused on pull_request,
+  // schedule and workflow_dispatch, accepted up to MAX_MERGE_GROUP_WINDOWS_PARTS on merge_group,
+  // and refused above MAX_MERGE_GROUP_WINDOWS_PARTS even on merge_group.
+  const overDefault = bigFiles.slice(0, MAX_PARTS.windows + 1).map((f) => [f]);
+  const fullNeeds = (contract: typeof exactGroup) => {
+    const out = Object.fromEntries(
+      outputLines(contract).map((line) => {
+        const i = line.indexOf('=');
+        return [line.slice(0, i), line.slice(i + 1)];
+      }),
+    );
+    return JSON.stringify({
+      plan: { result: 'success', outputs: out },
+      ...Object.fromEntries(
+        OBLIGATIONS.map((name) => [name, { result: contract.jobs[name] ? 'success' : 'skipped' }]),
+      ),
+    });
+  };
+  assert.equal(judge(fullNeeds(exactGroup), 'merge_group', SHA).passed, true);
+  const pr37 = { ...prPlan, windowsParts: overDefault };
+  assert.equal(typeof readContract(JSON.stringify(pr37)), 'string');
+  assert.equal(judge(fullNeeds(pr37), 'pull_request', SHA).passed, false);
+  assert.equal(
+    typeof readContract(
+      JSON.stringify({
+        ...exactGroup,
+        event: 'workflow_dispatch',
+        jobs: { ...exactGroup.jobs, 'test-part': true, secrets: false },
+        linuxParts: [bigFiles],
+        windowsParts: overDefault,
+      }),
+    ),
+    'string',
+  );
+  const overMerge = bigFiles.slice(0, MAX_MERGE_GROUP_WINDOWS_PARTS + 1).map((f) => [f]);
+  assert.equal(
+    typeof readContract(JSON.stringify({ ...exactGroup, windowsParts: overMerge })),
+    'string',
+  );
+  // ci.yml wires CI_FULL_WINDOWS_PARTS only into plan with an empty default (nothing switched on).
+  assert.equal(CI.split('vars.CI_FULL_WINDOWS_PARTS').length - 1, 1);
+  assert.ok(
+    JOBS.get('plan')!.block.includes(
+      "          CI_FULL_WINDOWS_PARTS: ${{ vars.CI_FULL_WINDOWS_PARTS || '' }}\n",
+    ),
+  );
+});

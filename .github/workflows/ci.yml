@@ -94,6 +94,7 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_FULL_WINDOWS_PARTS: ${{ vars.CI_FULL_WINDOWS_PARTS || '' }}
           CI_RUNNER: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
         run: node scripts/ci/plan.ts
 

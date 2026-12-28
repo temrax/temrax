@@ -10,9 +10,12 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import {
+  MAX_MERGE_GROUP_WINDOWS_PARTS,
   MAX_PARTS,
   UNKNOWN_MS,
   isSuiteFile,
+  maxPartsFor,
+  mergeGroupWindowsParts,
   partitionProblem,
   predictedEnd,
   readTimes,
@@ -228,20 +231,86 @@ test('partition proof: duplicates, missing, foreign and empty parts are refused'
   assert.match(partitionProblem('windows', '[]', suite)!, /not a list/);
 });
 
-test('partition proof: 36 parts are the most, and none of them may lose or repeat a file', () => {
-  const suite = Array.from({ length: 37 }, (_, at) => `packages/a/test/${at}.test.ts`);
-  const most = suite.slice(0, 36);
-  const problem = (parts: string[][], files: string[]) =>
-    partitionProblem('windows', parts, files, 'merge_group');
+test('parts: explicit merge-group count returns exact parts and refuses invalid counts or linux', () => {
+  const equal = Array.from({ length: 108 }, (_, at) => `packages/a/test/equal-${at}.test.ts`);
+  const times = Object.fromEntries(equal.map((name) => [name, 1e5]));
+  // Default stops at 36; an explicit count of 42 spreads across all 42 parts.
+  assert.equal(testParts('windows', equal, times).length, 36);
+  const exact = testParts('windows', equal, times, undefined, 42);
+  assert.equal(exact.length, 42);
+  assertPartition(exact, equal);
+  assert.equal(partitionProblem('windows', exact, equal, 'merge_group'), undefined);
+  assert.match(partitionProblem('windows', exact, equal, 'pull_request')!, /not a list of 1 to 36/);
+  // Fewer files than the requested count yields one file per part, never empty parts.
+  const few = equal.slice(0, 5);
+  assert.equal(testParts('windows', few, times, undefined, 42).length, 5);
+  for (const bad of [0, -1, 1.5, Number.NaN, MAX_MERGE_GROUP_WINDOWS_PARTS + 1])
+    assert.throws(() => testParts('windows', equal, times, undefined, bad), RangeError);
+  assert.throws(() => testParts('linux', equal, times, undefined, 4), RangeError);
+
+  assert.deepEqual(mergeGroupWindowsParts(undefined), {});
+  assert.deepEqual(mergeGroupWindowsParts(''), {});
+  assert.deepEqual(mergeGroupWindowsParts('48'), { count: 48 });
+  assert.deepEqual(mergeGroupWindowsParts(String(MAX_MERGE_GROUP_WINDOWS_PARTS)), {
+    count: MAX_MERGE_GROUP_WINDOWS_PARTS,
+  });
+  for (const bad of [
+    '0',
+    '-1',
+    '42.5',
+    ' 48',
+    '48 ',
+    'x',
+    String(MAX_MERGE_GROUP_WINDOWS_PARTS + 1),
+  ])
+    assert.deepEqual(mergeGroupWindowsParts(bad), { ignored: bad }, bad);
+});
+
+test('partition proof: pull requests stay capped at 36; only merge_group allows up to MAX_MERGE_GROUP_WINDOWS_PARTS', () => {
+  const overMerge = MAX_MERGE_GROUP_WINDOWS_PARTS + 1;
+  const suite = Array.from({ length: overMerge }, (_, at) => `packages/a/test/${at}.test.ts`);
+  const mostDefault = suite.slice(0, MAX_PARTS.windows);
+  const overDefault = suite.slice(0, MAX_PARTS.windows + 1);
+  const mostMerge = suite.slice(0, MAX_MERGE_GROUP_WINDOWS_PARTS);
   const single = (files: string[]) => files.map((file) => [file]);
-  for (let count = 24; count <= 36; count++) {
+
+  assert.equal(maxPartsFor('windows', 'pull_request'), MAX_PARTS.windows);
+  assert.equal(maxPartsFor('windows', 'schedule'), MAX_PARTS.windows);
+  assert.equal(maxPartsFor('windows', 'workflow_dispatch'), MAX_PARTS.windows);
+  assert.equal(maxPartsFor('windows', 'merge_group'), MAX_MERGE_GROUP_WINDOWS_PARTS);
+  assert.equal(maxPartsFor('linux', 'merge_group'), MAX_PARTS.linux);
+
+  for (let count = 24; count <= MAX_PARTS.windows; count++) {
     const files = suite.slice(0, count);
-    assert.equal(problem(single(files), files), undefined);
+    assert.equal(partitionProblem('windows', single(files), files, 'merge_group'), undefined);
+    assert.equal(partitionProblem('windows', single(files), files, 'pull_request'), undefined);
   }
-  assert.equal(problem(single(suite), suite), 'the parts are not a list of 1 to 36');
-  assert.equal(problem(single(most), suite), `${suite[36]} is in no part`);
-  const repeated = single(most).with(35, [most[35]!, most[0]!]);
-  assert.equal(problem(repeated, most), `${most[0]} is in parts 1 and 36`);
+  // 37 parts are refused for pull_request, schedule, workflow_dispatch and empty,
+  // and accepted for merge_group up to MAX_MERGE_GROUP_WINDOWS_PARTS.
+  for (const event of ['pull_request', 'schedule', 'workflow_dispatch', ''])
+    assert.equal(
+      partitionProblem('windows', single(overDefault), overDefault, event),
+      `the parts are not a list of 1 to ${MAX_PARTS.windows}`,
+      event,
+    );
+  assert.equal(
+    partitionProblem('windows', single(overDefault), overDefault, 'merge_group'),
+    undefined,
+  );
+  assert.equal(partitionProblem('windows', single(mostMerge), mostMerge, 'merge_group'), undefined);
+  assert.equal(
+    partitionProblem('windows', single(suite), suite, 'merge_group'),
+    `the parts are not a list of 1 to ${MAX_MERGE_GROUP_WINDOWS_PARTS}`,
+  );
+  assert.equal(
+    partitionProblem('windows', single(mostDefault), overDefault, 'merge_group'),
+    `${overDefault[MAX_PARTS.windows]} is in no part`,
+  );
+  const repeated = single(mostDefault).with(35, [mostDefault[35]!, mostDefault[0]!]);
+  assert.equal(
+    partitionProblem('windows', repeated, mostDefault, 'merge_group'),
+    `${mostDefault[0]} is in parts 1 and 36`,
+  );
 });
 
 test('runner: only a pull request part runs when the plan misses a test file of the checkout', () => {
@@ -266,6 +335,31 @@ test('runner: only a pull request part runs when the plan misses a test file of 
       assert.notEqual(short.status, 0, event);
       assert.match(short.stderr, /in no part/, event);
       assert.equal(run(event, ['a', 'b']).status, 0, event);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('runner: windows-parts.ts accepts more than 36 parts only for merge_group', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'windows-parts-cap-'));
+  try {
+    mkdirSync(path.join(folder, 'packages/a/test'), { recursive: true });
+    const count = MAX_PARTS.windows + 1;
+    const files = Array.from({ length: count }, (_, at) => `packages/a/test/f${at}.test.ts`);
+    for (const file of files) writeFileSync(path.join(folder, file), '');
+    const parts = JSON.stringify(files.map((file) => [file]));
+    const run = (event: string) =>
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts/ci/windows-parts.ts'), 'part', '1'], {
+        cwd: folder,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_EVENT_NAME: event, WINDOWS_PARTS: parts },
+      });
+    assert.equal(run('merge_group').status, 0);
+    for (const event of ['pull_request', 'schedule', 'workflow_dispatch']) {
+      const res = run(event);
+      assert.notEqual(res.status, 0, event);
+      assert.match(res.stderr, /not a list of 1 to 36/, event);
     }
   } finally {
     rmSync(folder, { recursive: true, force: true });

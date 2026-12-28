@@ -61,9 +61,11 @@ import {
   type RepositoryTree,
 } from './select.ts';
 import {
+  MAX_MERGE_GROUP_WINDOWS_PARTS,
   PREVIOUS_WINDOWS_TIMES,
   TIMES_FILE,
   isSuiteFile,
+  mergeGroupWindowsParts,
   readTimes,
   testParts,
   type Platform,
@@ -107,6 +109,8 @@ export interface PlanInput {
    * pull request run needs it; without it that run admits nothing.
    */
   readonly repositoryId?: number;
+  /** Optional explicit Windows part count for full-suite merge groups only. */
+  readonly fullWindowsParts?: number | string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -177,10 +181,11 @@ function partsFor(
   platform: Platform,
   tree: RepositoryTree,
   files: readonly string[] = tree.files.filter((file) => isSuiteFile(platform, file)),
+  exactParts?: number,
 ): string[][] {
   const current = measuredTimes(tree, TIMES_FILE[platform]) ?? {};
   const previous = platform === 'windows' ? measuredTimes(tree, PREVIOUS_WINDOWS_TIMES) : undefined;
-  return testParts(platform, files, current, previous);
+  return testParts(platform, files, current, previous, exactParts);
 }
 
 function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
@@ -188,6 +193,15 @@ function jobsFor(required: readonly Obligation[]): Record<Obligation, boolean> {
     Obligation,
     boolean
   >;
+}
+
+function resolveFullWindowsParts(value: number | string | undefined) {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 1 && value <= MAX_MERGE_GROUP_WINDOWS_PARTS
+      ? { count: value }
+      : { ignored: String(value) };
+  }
+  return mergeGroupWindowsParts(value);
 }
 
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
@@ -331,13 +345,18 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
               (name === 'static' && !queueRunsStatic(configuration)),
         ),
       );
+      const explicit =
+        onWindows !== undefined && selection === undefined
+          ? resolveFullWindowsParts(input.fullWindowsParts)
+          : {};
       return {
         ...base,
         event: 'merge_group',
         admission: null,
         jobs,
         linuxParts: verified ? null : partsFor('linux', tree),
-        windowsParts: onWindows === undefined ? null : partsFor('windows', tree, selection),
+        windowsParts:
+          onWindows === undefined ? null : partsFor('windows', tree, selection, explicit.count),
         typecheck: jobs.static,
         reasons: [
           verified
@@ -348,6 +367,11 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
             : selection
               ? `Windows regression set and mapped tests (${selection.length} files)`
               : `Full Windows suite: ${onWindows}`,
+          ...(explicit.ignored === undefined
+            ? []
+            : [
+                `CI_FULL_WINDOWS_PARTS=${JSON.stringify(explicit.ignored)} was not used (expected an integer from 1 to ${MAX_MERGE_GROUP_WINDOWS_PARTS}); using the ordinary plan`,
+              ]),
         ],
       };
     }
@@ -415,6 +439,7 @@ async function main(): Promise<void> {
     const sha = requiredEnvironment('GITHUB_SHA');
     if (gitOutput(['rev-parse', 'HEAD']).trim() !== sha)
       throw new PlanRefused('the checked-out commit is not the commit of the run');
+    const fullWindowsParts = process.env.CI_FULL_WINDOWS_PARTS;
     const input: PlanInput = {
       eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
       ref: process.env.GITHUB_REF ?? '',
@@ -423,6 +448,7 @@ async function main(): Promise<void> {
       ...(process.env.GITHUB_REPOSITORY_ID === undefined
         ? {}
         : { repositoryId: repositoryIdOf(process.env.GITHUB_REPOSITORY_ID) }),
+      ...(fullWindowsParts === undefined ? {} : { fullWindowsParts }),
     };
     // Before anything is written: a variable outside the allowed runners fails the plan.
     const runner = linuxRunner(
