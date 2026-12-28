@@ -713,6 +713,13 @@ async function causeView(
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
   // tracked or staged changed, and keep stale_plan behavior unchanged.
   const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
+  if (reason === 'no_results' && run?.outcome === 'executed' && !verification.gitFailed) {
+    const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
+    if (blocked?.reason === 'other_worktree')
+      return { hint: cures.otherWorktree, ...red, ...answer };
+    if (blocked?.reason === 'worktrees_unreadable')
+      return { hint: cures.unknownWorktrees, ...red, ...answer };
+  }
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
     : // A command that leaves files behind makes its own plan stale.
@@ -737,6 +744,8 @@ async function causeView(
                 planned.reportRoot,
               )
             : null,
+          process.platform,
+          commands.firstFailed,
         );
   return {
     ...(cure === null

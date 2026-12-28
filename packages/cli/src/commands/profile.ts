@@ -258,7 +258,16 @@ export async function commandProfile(input: CommandProfileInput): Promise<Comman
       if (unsafe !== undefined || start.includes('%'))
         throw new PlanStopped('argument_unsafe', { command: name, argument: unsafe ?? start });
     }
-    const runnable: RunnableCommand = { name, cwd, start, file, args, reports, git: candidate.git };
+    const runnable: RunnableCommand = {
+      name,
+      cwd,
+      start,
+      file,
+      args,
+      format: command.format,
+      reports,
+      git: candidate.git,
+    };
     tools.set(commandTool(name), {
       executable: host.node,
       args: [runnerProgram(), JSON.stringify(runnable), ...(file === null ? [] : [file])],

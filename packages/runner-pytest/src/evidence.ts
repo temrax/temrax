@@ -7,7 +7,13 @@
 // alike are refused before any case is attributed.
 import { caseIdentity, type CaseDetail } from '@temrax/core/evidence';
 import { sep } from 'node:path';
-import { JUnitRefusal, readJUnit, type JUnitCase, type JUnitReport } from '@temrax/schema/junit';
+import {
+  JUnitRefusal,
+  nativeOutcome,
+  readJUnit,
+  type JUnitCase,
+  type JUnitReport,
+} from '@temrax/schema/junit';
 import { readPytestListing } from './listing.ts';
 
 export interface PytestFileEvidence {
@@ -184,23 +190,6 @@ export function listedCaseIds(cases: readonly string[]): ReadonlyMap<string, str
 
 type Count = 'passed' | 'failed' | 'skipped';
 
-/** What one written case counts as; `null` for a mark pytest does not write for a case. */
-function countOf(testcase: JUnitCase): Count | null {
-  switch (testcase.outcome) {
-    case 'passed':
-      return 'passed';
-    case 'failed':
-    case 'errored':
-      return 'failed';
-    case 'skipped':
-      return testcase.skipType === 'pytest.skip' || testcase.skipType === 'pytest.xfail'
-        ? 'skipped'
-        : null;
-    case 'skipped_failure':
-      return null;
-  }
-}
-
 /** One listed case's written entries: one, or a failed call followed by a failed teardown. */
 function caseCount(entries: readonly JUnitCase[]): Count | PytestEvidenceRefusal {
   if (entries.length === 0) return 'missing_case';
@@ -211,7 +200,7 @@ function caseCount(entries: readonly JUnitCase[]): Count | PytestEvidenceRefusal
       : 'repeated_case';
   }
   if (entries.length > 2) return 'repeated_case';
-  return countOf(entries[0]!) ?? 'unreadable_report';
+  return nativeOutcome('pytest', entries[0]!) ?? 'unreadable_report';
 }
 
 /**
