@@ -4,11 +4,24 @@ import { mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import test from 'node:test';
 import { stackRequestDigest } from '@temrax/schema/stack-protocol';
+import { slotJobRoot } from '@temrax/slots';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { ownCheckout } from '../src/checkout-owner.ts';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
 import { verifyWorld } from './support/verify.ts';
+import { makeHost } from './support/world.ts';
+
+function refuseOwnerCheck(slot: string) {
+  mkdirSync(slot, { recursive: true });
+  execFileSync(
+    join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+    [slot, '/grant', '*S-1-1-0:(W)'],
+    { windowsHide: true },
+  );
+}
 
 test(
   'a refused job folder is named at planning and still blocks recovery',
@@ -19,12 +32,7 @@ test(
     const execution: Host['execution'] = (slot) => {
       if (basename(slot) === 'adapter' && !denied) {
         denied = slot;
-        mkdirSync(slot, { recursive: true });
-        execFileSync(
-          join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
-          [slot, '/grant', '*S-1-1-0:(W)'],
-          { windowsHide: true },
-        );
+        refuseOwnerCheck(slot);
       }
       return world.host.execution(slot);
     };
@@ -127,3 +135,30 @@ for (const cause of [
     },
   );
 }
+
+test(
+  'a refused step names the slot to check and keeps the checkout marker as the recovery target',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const { host, home, root } = makeHost(t);
+    const project = join(root, 'project');
+    mkdirSync(project);
+    const acquisition = 'b'.repeat(32);
+    const slot = join(slotJobRoot(placesOf(home).state, 'two-words'), acquisition);
+    const marker = await ownCheckout(host, project, async ({ jobs }) => {
+      const step = join(jobs, `step-${acquisition}-two-words`);
+      mkdirSync(step, { recursive: true });
+      refuseOwnerCheck(slot);
+      return step;
+    });
+    await assert.rejects(
+      ownCheckout(host, project, async () => assert.fail('started beside the step')),
+      (error: Error & { code?: string }) => {
+        assert.equal(error.code, 'end_unconfirmed');
+        assert.ok(error.message.includes(slot));
+        assert.ok(error.message.endsWith(marker));
+        return true;
+      },
+    );
+  },
+);

@@ -211,7 +211,7 @@ async function settled(jobDirectory: string): Promise<'nothing' | 'running'> {
   for (let look = 1; ; look += 1) {
     const left = leftIn(jobDirectory);
     if (left === 'running' || left === 'nothing') return left;
-    if (look === LOOKS) throw unconfirmed(recordsOf(jobDirectory), left === 'owner-denied');
+    if (look === LOOKS) throw unconfirmed(jobDirectory, left === 'owner-denied');
     await delay(AGAIN_MS);
   }
 }
@@ -366,7 +366,7 @@ export const unconfirmedCure = (jobDirectory: string) =>
 const unconfirmed = (jobDirectory: string, denied = false) =>
   new CliRefusal(
     'end_unconfirmed',
-    `An earlier Temrax verification left a job without a confirmed end. ${denied ? folderAdvice(jobDirectory) + ' ' : ''}${unconfirmedCure(jobDirectory)}`,
+    `An earlier Temrax verification left a job without a confirmed end. ${denied ? folderAdvice(recordsOf(jobDirectory)) + ' ' : ''}${unconfirmedCure(jobDirectory)}`,
   );
 
 /**
