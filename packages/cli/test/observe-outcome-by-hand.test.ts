@@ -6,15 +6,27 @@ import type { ObservationReport } from '@temrax/observer';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/observed.ts';
-import { byHand, commit, costsOf, priceOf } from './support/observe-outcome.ts';
+import {
+  byHand,
+  commit,
+  costsOf,
+  landUnmarked,
+  priceOf,
+  unmarkedBranch,
+} from './support/observe-outcome.ts';
 
 test('a stacked branch that merged main keeps its own work, below a landing that somebody edited', async (t) => {
-  const { at, main, session, says, change, writes, mark, squash, fetched, costs } = byHand(t);
+  const { repository, at, main, session, says, change, mark, squash, fetched, costs } = byHand(t);
   const base = change('base', at('10:00'));
   await mark(base, '10:01', session(1));
   const top = change('top', at('10:05'), 'base');
   await mark(top, '10:06', session(2));
-  squash(writes('edited', '10:07', 'base.txt', 'With a suggestion'), at('10:08'), 10);
+  landUnmarked(
+    repository,
+    'edited',
+    [{ at: at('10:07'), file: 'base.txt', message: 'With a suggestion' }],
+    { at: at('10:08'), title: 'Land it (#10)' },
+  );
   git(
     ...[top, at('10:09'), '-c', 'commit.gpgSign=false', 'merge', '--quiet', '--no-edit'],
     ...['-X', 'ours', main()],
@@ -31,17 +43,25 @@ test('a stacked branch that merged main keeps its own work, below a landing that
 
 for (const whole of [true, false])
   test(`a branch that lands twice gives each landing its own work, the first head ${whole ? 'marked' : 'without a mark'}`, async (t) => {
-    const { at, session, says, change, writes, mark, squash, fetched, costs } = byHand(t);
+    const { repository, at, session, says, change, mark, squash, fetched, costs } = byHand(t);
     const branch = change('twice', at('10:00'));
     await mark(branch, '10:01', session(1));
     if (!whole) commit(branch, at('10:01'), 'more.txt', 'More');
     const first = git(branch, null, 'rev-parse', 'HEAD');
     squash(branch, at('10:02'), 10);
     // The main line moves, so the second landing has other files than the branch.
-    squash(writes('others', '10:03', 'others.txt', 'Others'), at('10:04'), 40);
+    landUnmarked(
+      repository,
+      'others',
+      [{ at: at('10:03'), file: 'others.txt', message: 'Others' }],
+      { at: at('10:04'), title: 'Land it (#40)' },
+    );
     commit(branch, at('10:05'), 'twice.txt', 'Again');
     await mark(branch, '10:06', session(1));
-    squash(writes('hand', '10:07', 'twice.txt', 'Again'), at('10:08'), 11);
+    landUnmarked(repository, 'hand', [{ at: at('10:07'), file: 'twice.txt', message: 'Again' }], {
+      at: at('10:08'),
+      title: 'Land it (#11)',
+    });
     says(session(1), { '09:58': 1, '10:04': 2 });
     assert.deepEqual(
       await costs(),
@@ -53,10 +73,15 @@ for (const whole of [true, false])
   });
 
 test('a change that the gate let through has its author after every button of GitHub that names it', async (t) => {
-  const { repository, at, main, session, says, change, mark, squash, ...hand } = byHand(t);
+  const { repository, at, main, says, change, mark, ...hand } = byHand(t);
   const { decided, landed, remove, report } = hand;
   const others = (minute: string, pull: number) =>
-    squash(change(`others-${pull}`, at(minute), main()), at(minute), pull);
+    landUnmarked(
+      repository,
+      `others-${pull}`,
+      [{ at: at(minute), file: `others-${pull}.txt`, message: `Change others-${pull}` }],
+      { at: at(minute), title: `Land it (#${pull})` },
+    );
   let minute = 600;
   let answers = 1;
   /** A session builds two commits, the gate lets them through, and somebody lands them five minutes later. */
@@ -70,30 +95,47 @@ test('a change that the gate let through has its author after every button of Gi
       const time = minute + after;
       return `${Math.floor(time / 60)}:${String(time % 60).padStart(2, '0')}`;
     };
-    const folder = change(`change-${pull}`, at(when(1)), main());
+    const branch = `change-${pull}`;
+    const folder = change(branch, at(when(1)), 'refs/remotes/origin/main');
     if (issue)
       commit(folder, at(when(2)), `more-${pull}.txt`, `Mention the wrong total (#${800 + pull})`);
     await mark(folder, when(3), `1f2e3d4c-0000-4000-8000-0000000005${pull}`);
     says(`1f2e3d4c-0000-4000-8000-0000000005${pull}`, { [when(0)]: answers });
-    decided(pull, folder, when(4));
+    const head = decided(pull, folder, when(4));
     if (moved) others(when(5), 100 + pull);
-    const head = git(folder, null, 'rev-parse', 'HEAD');
     land(when(9), head);
-    remove(folder);
+    remove(folder, branch);
     minute += 10;
     answers *= 2;
   };
   /** "Rebase and merge" writes each commit anew. */
   const rebase = (when: string, head: string) => {
-    const base = git(repository, null, 'merge-base', main(), head);
-    for (const one of git(repository, null, 'rev-list', '--reverse', `${base}..${head}`).split(
-      '\n',
-    )) {
-      const files = [`--merge-base=${one}^`, main(), one];
+    const originMain = 'refs/remotes/origin/main';
+    const base = git(repository, null, 'merge-base', originMain, head);
+    for (const line of git(
+      repository,
+      null,
+      'rev-list',
+      '--reverse',
+      '--format=%H%x00%s',
+      `${base}..${head}`,
+    )
+      .split('\n')
+      .filter((entry) => entry.includes('\0'))) {
+      const [one, words] = line.split('\0');
+      const files = [`--merge-base=${one}^`, originMain, one!];
       const [tree] = git(repository, null, 'merge-tree', '--write-tree', ...files).split('\n');
-      const words = git(repository, null, 'log', '-1', '--format=%s', one);
-      const written = git(repository, at(when), 'commit-tree', tree!, '-p', main(), '-m', words);
-      git(repository, null, 'update-ref', 'refs/remotes/origin/main', written);
+      const written = git(
+        repository,
+        at(when),
+        'commit-tree',
+        tree!,
+        '-p',
+        originMain,
+        '-m',
+        words!,
+      );
+      git(repository, null, 'update-ref', originMain, written);
     }
   };
   await deliver(12, true, (when, head) => landed('Bring it (#12)', when, head));
@@ -157,18 +199,26 @@ test('a change that the gate let through has its author after every button of Gi
 });
 
 test('a fetched head gives the lower branch its later commits, also when the upper one lands as it is', async (t) => {
-  const { at, main, session, says, change, writes, mark, squash, merge, fetched, costs } =
-    byHand(t);
+  const { repository, at, main, session, says, change, mark, merge, fetched, costs } = byHand(t);
   const lower = change('lower', at('10:00'), main());
   await mark(lower, '10:01', session(1));
   const upper = change('upper', at('10:02'), 'lower');
   await mark(upper, '10:03', session(2));
   commit(lower, at('10:04'), 'second.txt', 'More of the lower change');
   await mark(lower, '10:05', session(1));
-  squash(writes('others', '10:06', 'others.txt', 'Others'), at('10:06'), 40);
-  const edited = writes('edited', '10:07', 'lower.txt', 'Change lower');
-  commit(edited, at('10:07'), 'second.txt', 'More of the lower change');
-  squash(edited, at('10:08'), 10);
+  landUnmarked(repository, 'others', [{ at: at('10:06'), file: 'others.txt', message: 'Others' }], {
+    at: at('10:06'),
+    title: 'Land it (#40)',
+  });
+  landUnmarked(
+    repository,
+    'edited',
+    [
+      { at: at('10:07'), file: 'lower.txt', message: 'Change lower' },
+      { at: at('10:07'), file: 'second.txt', message: 'More of the lower change' },
+    ],
+    { at: at('10:08'), title: 'Land it (#10)' },
+  );
   fetched(10, lower);
   merge(upper, at('10:10'), 11);
   says(session(1), { '10:00': 1, '10:04': 8 });
@@ -177,20 +227,28 @@ test('a fetched head gives the lower branch its later commits, also when the upp
 });
 
 test('a number that the history of a fork had already does not take the own change of that number', async (t) => {
-  const { repository, at, main, session, says, change, writes, mark, squash, ...hand } = byHand(t);
-  const imported = writes('imported', '05:00', 'imported.txt', 'Imported');
-  hand.merge(imported, at('05:01'), 12);
+  const { repository, at, main, session, says, change, mark, ...hand } = byHand(t);
+  landUnmarked(
+    repository,
+    'imported',
+    [{ at: at('05:00'), file: 'imported.txt', message: 'Imported' }],
+    { at: at('05:01'), title: 'Merge pull request #12 from toy-org/branch', merge: true },
+  );
   const own = change('own', at('10:00'), main());
   await mark(own, '10:01', session(1));
-  squash(writes('others', '10:02', 'others.txt', 'Others'), at('10:02'), 40);
-  hand.landed('Bring it (#12)', '10:03', git(own, null, 'rev-parse', 'HEAD'));
+  landUnmarked(repository, 'others', [{ at: at('10:02'), file: 'others.txt', message: 'Others' }], {
+    at: at('10:02'),
+    title: 'Land it (#40)',
+  });
+  const ownHead = git(own, null, 'rev-parse', 'HEAD');
+  hand.landed('Bring it (#12)', '10:03', ownHead);
   says(session(1), { '10:00': 1 });
   assert.deepEqual(await hand.costs(), { none: priceOf(1) });
 
   // What the page shows, for a number of an issue as well. Git takes what is there.
   const github = join(dirname(repository), 'github');
   git(repository, null, 'clone', '--quiet', '--bare', repository, github);
-  git(github, null, 'update-ref', 'refs/pull/12/head', git(own, null, 'rev-parse', 'HEAD'));
+  git(github, null, 'update-ref', 'refs/pull/12/head', ownHead);
   const heads = [57, 12].map((number) => `refs/pull/${number}/head*:refs/pull/${number}/head*`);
   git(repository, null, 'fetch', '--quiet', github, ...heads);
   assert.deepEqual(await hand.costs(), { 12: [priceOf(1), 0], none: 0 });
@@ -227,20 +285,8 @@ for (const how of [
   'after the next branch had begun',
 ])
   test(`a commit that a session pushes to main itself, ${how}, gives nothing to its next change`, async (t) => {
-    const {
-      repository,
-      at,
-      main,
-      session,
-      says,
-      change,
-      writes,
-      mark,
-      squash,
-      landed,
-      fetched,
-      report,
-    } = byHand(t);
+    const { repository, at, main, session, says, change, mark, landed, fetched, report } =
+      byHand(t);
     const push = (head: string) =>
       git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
     let next = how.startsWith('after') ? change('next', at('10:00'), main()) : null;
@@ -257,7 +303,12 @@ for (const how of [
     next ??= change('next', at('10:05'), main());
     commit(next, at('10:06'), 'more.txt', 'More');
     await mark(next, '10:07', session(1));
-    squash(writes('others', '10:08', 'others.txt', 'Others'), at('10:08'), 40);
+    landUnmarked(
+      repository,
+      'others',
+      [{ at: at('10:08'), file: 'others.txt', message: 'Others' }],
+      { at: at('10:08'), title: 'Land it (#40)' },
+    );
     landed('Bring it (#37)', '10:09', 'next');
     fetched(37, next);
     // The answer before the push and the one after it came after the commit on which the next branch stands.
@@ -266,9 +317,16 @@ for (const how of [
   });
 
 test('a session that looks at two branches of somebody else counts for each of them', async (t) => {
-  const { repository, at, main, session, says, change, mark, squash, fetched, report } = byHand(t);
-  const lower = change('lower', at('09:50'), main());
-  const upper = change('upper', at('09:52'), 'lower');
+  const { repository, at, session, says, mark, squash, fetched, report } = byHand(t);
+  const lower = unmarkedBranch(repository, 'lower', [
+    { at: at('09:50'), file: 'lower.txt', message: 'Change lower' },
+  ]);
+  const upper = unmarkedBranch(
+    repository,
+    'upper',
+    [{ at: at('09:52'), file: 'upper.txt', message: 'Change upper' }],
+    'lower',
+  );
   const reading = join(dirname(repository), 'reading');
   git(repository, at('09:58'), 'worktree', 'add', '--quiet', '--detach', reading, 'lower');
   await mark(reading, '10:02', session(1));
@@ -312,11 +370,10 @@ test('a number that a commit on main names itself, or a session after the landin
   };
   await steer('10:08', 37);
   await steer('10:11', 38);
-  landed(
-    'Bring another (#38)',
-    '10:12',
-    git(change('other', at('10:09'), main()), null, 'rev-parse', 'HEAD'),
-  );
+  const other = unmarkedBranch(repository, 'other', [
+    { at: at('10:09'), file: 'other.txt', message: 'Change other' },
+  ]);
+  landed('Bring another (#38)', '10:12', git(repository, null, 'rev-parse', other));
   says(session(1), { '10:00': 1, '10:03': 2 });
   says(session(2), { '10:07': 4, '10:10': 8 });
   const shown = await report();
@@ -373,13 +430,18 @@ test('a delivery of a branch that had merged main says nothing about the change 
 });
 
 test('a head that landed later than another change brought it divides like any other commit', async (t) => {
-  const { at, main, session, says, change, mark, landed, fetched, report } = byHand(t);
+  const { repository, at, main, session, says, change, mark, landed, fetched, report } = byHand(t);
   // The upper branch lands first, under a title of its own, and the lower one goes on.
   const lower = change('lower', at('10:00'), main());
   await mark(lower, '10:01', session(1));
   fetched(11, lower);
-  const upper = change('upper', at('10:02'), 'lower');
-  const head = git(upper, null, 'rev-parse', 'HEAD');
+  const upper = unmarkedBranch(
+    repository,
+    'upper',
+    [{ at: at('10:02'), file: 'upper.txt', message: 'Change upper' }],
+    'lower',
+  );
+  const head = git(repository, null, 'rev-parse', upper);
   landed('Bring it', '10:03', head, head);
   const next = change('next', at('10:05'), main());
   await mark(next, '10:06', session(1));
@@ -433,20 +495,8 @@ test('a change that lands as its own commit keeps the work up to its landing, an
 
 for (const pushed of [true, false])
   test(`a commit that was written anew does not count for the next change of its branch, ${pushed ? 'pushed by hand' : 'landed without its number'}`, async (t) => {
-    const {
-      repository,
-      at,
-      main,
-      session,
-      says,
-      change,
-      writes,
-      mark,
-      squash,
-      landed,
-      fetched,
-      report,
-    } = byHand(t);
+    const { repository, at, main, session, says, change, mark, landed, fetched, report } =
+      byHand(t);
     const branch = change('branch', at('10:00'), main());
     await mark(branch, '10:01', session(1));
     git(
@@ -462,7 +512,12 @@ for (const pushed of [true, false])
     const head = git(branch, null, 'rev-parse', 'HEAD');
     if (pushed) git(repository, null, 'update-ref', 'refs/remotes/origin/main', head);
     else {
-      squash(writes('others', '10:03', 'others.txt', 'Others'), at('10:03'), 40);
+      landUnmarked(
+        repository,
+        'others',
+        [{ at: at('10:03'), file: 'others.txt', message: 'Others' }],
+        { at: at('10:03'), title: 'Land it (#40)' },
+      );
       landed('Bring it', '10:04', 'branch');
     }
     // The branch goes on under a new number.

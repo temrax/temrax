@@ -1,6 +1,6 @@
 {
   "name": "@temrax/vcs-local",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Local Git pull-request and emulated merge-queue adapter for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -45,6 +45,6 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.1.0"
+    "@temrax/core": "workspace:1.2.0"
   }
 }
