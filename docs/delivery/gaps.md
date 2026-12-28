@@ -3,7 +3,7 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
-## Known limits of 1.2.0
+## Known limits of 1.3.0
 
 - **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
   The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
@@ -19,12 +19,15 @@ Read these limits alongside the [guarantees](guarantees.md). The
   and QA sign-in advice omits `--hostname <host>` for custom hosts, and manual `workflow_dispatch`
   runs on an Enterprise host without active `teamCheck` stay outside supported team checks. See
   [GitHub Enterprise for one user](../design/vcs-github.md#github-enterprise-for-one-user).
-- **Git submodules.** Verification refuses repositories with Git submodules by name
-  (`unsupported_submodule`) in 1.2.0. Submodule support comes later (no date).
+- **Git submodules.** Verification and direct delivery for one user can use initialized,
+  clean submodules if their pinned commits stay unchanged. Temrax reads the objects
+  locally. It does not fetch missing submodules. A direct push still needs the server.
+  The limit is eight levels and 128 submodules.
 - **Linked worktree inside an ignored folder.** Putting a Git worktree of the same repository inside
   an ignored folder of the checkout (such as `.worktrees/`, `worktrees/`, or `.claude/worktrees/`)
   causes Vitest and Jest to discover and run that worktree's tests — and `node --test` does the same
-  in an ignored folder without a leading dot. A commit with no tests of its own can then look green.
+  in an ignored folder without a leading dot. Temrax rejects test evidence when it identifies
+  a counted test file inside a nested linked worktree. Some reports omit source paths.
   Put delivery worktrees beside the project folder (`git worktree add ../<name> -b <branch>`).
 - **macOS and Windows as measured.**
   - **Linux:** in our pre-release first-verification trial across 137 lived-in open-source
@@ -134,7 +137,7 @@ binding require a fresh grant after upgrading to 1.1.0.
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
   covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
-  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.2.0;
+  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.3.0;
   `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
   preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
   `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
@@ -412,9 +415,12 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   deeper than 64 levels stop traversal; provider prompt limits still apply; and existing pending
   pull requests in Go, Java, Kotlin, or Rust require one fresh approval once newly resolved direct
   imports enter the content key.
-- **Submodules and Git LFS filters:** Verification refuses repositories with Git submodules
-  (`unsupported_submodule`, reported early during `verify plan` and `verify run`) and repositories
-  whose own configuration sets Git LFS filters or non-inert `lfs.*` keys
+- **Submodules and Git LFS filters:** `verify plan` and `verify run` report
+  `unsupported_submodule` for a new or changed pin, an uninitialized submodule, a missing
+  commit or a submodule checkout with changes or untracked files. Unsupported paths,
+  non-inert submodule Git settings and LFS pointers inside a submodule can also stop
+  verification. Temrax refuses a repository whose own configuration sets Git LFS
+  filters or non-inert `lfs.*` keys
   (`unsafe_git_configuration`). Clean Windows checkouts with tracked symlinks (`core.symlinks=false`
   text stubs or plain relative Windows NTFS symlinks) and Git for Windows'
   `lfs.repositoryformatversion` metadata key are accepted.
