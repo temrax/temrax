@@ -54,12 +54,184 @@ function parseRawEntries(output: string): TreeEntry[] {
   return entries;
 }
 
+interface RawGitObject {
+  readonly type: string;
+  readonly body: Buffer;
+}
+
+/** Reads many Git objects in one `git cat-file --batch` call; any missing or malformed entry blocks. */
+function catFileBatch(objectIds: readonly string[]): ReadonlyMap<string, RawGitObject> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const id of objectIds) {
+    if (!OBJECT_ID.test(id)) throw new HookBlocked('object id not in its form');
+    if (!seen.has(id)) {
+      seen.add(id);
+      unique.push(id);
+    }
+  }
+  const objects = new Map<string, RawGitObject>();
+  if (unique.length === 0) return objects;
+  const result = runProcess('git', ['cat-file', '--batch'], `${unique.join('\n')}\n`);
+  if (result.status !== 0) throw new HookBlocked(`git cat-file failed (exit ${result.status})`);
+  const raw = result.stdout;
+  let offset = 0;
+  for (const expected of unique) {
+    const nl = raw.indexOf(0x0a, offset);
+    if (nl === -1) throw new HookBlocked('unexpected git cat-file --batch output');
+    const header = raw.subarray(offset, nl).toString('utf8').replace(/\r$/, '');
+    offset = nl + 1;
+    const parts = header.split(' ');
+    const size = Number(parts[2]);
+    if (
+      parts.length !== 3 ||
+      parts[0] !== expected ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      offset + size + 1 > raw.length ||
+      raw[offset + size] !== 0x0a
+    ) {
+      throw new HookBlocked('unexpected git cat-file --batch output');
+    }
+    objects.set(expected, { type: parts[1]!, body: raw.subarray(offset, offset + size) });
+    offset += size + 1;
+  }
+  if (offset !== raw.length) throw new HookBlocked('unexpected git cat-file --batch output');
+  return objects;
+}
+
+function readBlobs(objectIds: readonly string[]): ReadonlyMap<string, Buffer> {
+  const objects = catFileBatch(objectIds);
+  const blobs = new Map<string, Buffer>();
+  for (const [id, entry] of objects) {
+    if (entry.type !== 'blob') throw new HookBlocked('unexpected git cat-file --batch output');
+    blobs.set(id, entry.body);
+  }
+  return blobs;
+}
+
+function readCommits(commits: readonly string[]): ReadonlyMap<string, string> {
+  const objects = catFileBatch(commits);
+  const texts = new Map<string, string>();
+  for (const [id, entry] of objects) {
+    if (entry.type !== 'commit') throw new HookBlocked('unexpected git cat-file --batch output');
+    texts.set(id, entry.body.toString('utf8'));
+  }
+  return texts;
+}
+
+interface CommitMeta {
+  readonly message: string;
+  readonly emails: readonly [string, string];
+}
+
+/** Reads commit messages and author/committer addresses for all commits in one `git log` call. */
+function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitMeta> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const commit of commits) {
+    if (!OBJECT_ID.test(commit)) throw new HookBlocked('commit id not in its form');
+    if (!seen.has(commit)) {
+      seen.add(commit);
+      unique.push(commit);
+    }
+  }
+  const meta = new Map<string, CommitMeta>();
+  if (unique.length === 0) return meta;
+  const result = runProcess(
+    'git',
+    ['log', '--no-walk=unsorted', '--stdin', '-z', '--format=%H%n%ae%n%ce%n%B'],
+    `${unique.join('\n')}\n`,
+  );
+  if (result.status !== 0) throw new HookBlocked(`git log failed (exit ${result.status})`);
+  const records = result.stdout.toString('utf8').split('\0');
+  if (records.length !== unique.length + 1 || records[unique.length] !== '') {
+    throw new HookBlocked('unexpected git log output');
+  }
+  for (let index = 0; index < unique.length; index += 1) {
+    const record = records[index]!;
+    const nl1 = record.indexOf('\n');
+    const nl2 = nl1 === -1 ? -1 : record.indexOf('\n', nl1 + 1);
+    const nl3 = nl2 === -1 ? -1 : record.indexOf('\n', nl2 + 1);
+    if (nl1 === -1 || nl2 === -1 || nl3 === -1) {
+      throw new HookBlocked('unexpected git log output');
+    }
+    const oid = record.slice(0, nl1);
+    if (oid !== unique[index]) throw new HookBlocked('unexpected git log output');
+    meta.set(oid, {
+      emails: [record.slice(nl1 + 1, nl2), record.slice(nl2 + 1, nl3)],
+      message: `${record.slice(nl3 + 1)}\n`,
+    });
+  }
+  return meta;
+}
+
+/** Reads changed entries for all commits in one `git diff-tree --stdin` call. */
+function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, readonly TreeEntry[]> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const commit of commits) {
+    if (!OBJECT_ID.test(commit)) throw new HookBlocked('commit id not in its form');
+    if (!seen.has(commit)) {
+      seen.add(commit);
+      unique.push(commit);
+    }
+  }
+  const byCommit = new Map<string, TreeEntry[]>(unique.map((commit) => [commit, []]));
+  if (unique.length === 0) return byCommit;
+  const result = runProcess(
+    'git',
+    ['diff-tree', '--stdin', '-r', '--root', '-m', ...CHANGED_ENTRIES],
+    `${unique.join('\n')}\n`,
+  );
+  if (result.status !== 0) throw new HookBlocked(`git diff-tree failed (exit ${result.status})`);
+  const output = result.stdout.toString('utf8');
+  if (output === '') return byCommit;
+  const fields = output.split('\0');
+  if (fields.at(-1) !== '') throw new HookBlocked('unexpected raw diff output');
+  let current: TreeEntry[] | undefined;
+  for (let index = 0; index < fields.length - 1; index += 1) {
+    const field = fields[index]!;
+    if (!field.startsWith(':')) {
+      const bucket = byCommit.get(field);
+      if (bucket === undefined) throw new HookBlocked('unexpected raw diff output');
+      current = bucket;
+      continue;
+    }
+    if (current === undefined) throw new HookBlocked('unexpected raw diff output');
+    const [, mode = '', , objectId = ''] = field.slice(1).split(' ');
+    const entryPath = fields[index + 1];
+    if (entryPath === undefined || index + 1 >= fields.length - 1) {
+      throw new HookBlocked('unexpected raw diff output');
+    }
+    current.push({ path: entryPath, mode, objectId });
+    index += 1;
+  }
+  return byCommit;
+}
+
+/** Collects blob OIDs for entries, checking non-submodule entries fail closed before batching. */
+function collectBlobIds(
+  entries: readonly { readonly entry: TreeEntry; readonly context: string }[],
+) {
+  const ids: string[] = [];
+  for (const { entry, context } of entries) {
+    if (entry.mode === SUBMODULE_MODE) continue;
+    if (!OBJECT_ID.test(entry.objectId) || ZERO_OBJECT_ID.test(entry.objectId)) {
+      throw new HookBlocked(`file entry without content${context}`);
+    }
+    ids.push(entry.objectId);
+  }
+  return ids;
+}
+
 /** Check the file name and the complete blob, including binary files and merge resolutions. */
 function checkEntry(
   searchList: SearchList,
   entry: TreeEntry,
   context: string,
   gitleaks: GitleaksBatch,
+  blobs: ReadonlyMap<string, Buffer>,
 ): Finding[] {
   const findings = scanText(searchList, entry.path, `file name${context}`, entry.path);
   gitleaks.add(entry.path, `file name${context}`, entry.path);
@@ -68,7 +240,8 @@ function checkEntry(
     throw new HookBlocked(`file entry without content${context}`);
   }
   // Every blob goes to gitleaks: patches omit binary files, `-diff` files and merge resolutions.
-  const content = gitBytes(['cat-file', 'blob', entry.objectId]);
+  const content = blobs.get(entry.objectId);
+  if (content === undefined) throw new HookBlocked(`file entry without content${context}`);
   findings.push(
     ...scanBlob(searchList, content.toString('utf8'), `file${context}`, entry.path, entry.mode),
   );
@@ -81,7 +254,8 @@ export function checkStagedChanges(searchList: SearchList): Finding[] {
   const findings = scanStagedWithGitleaks();
   const gitleaks = new GitleaksBatch();
   const entries = parseRawEntries(gitText(['diff', '--cached', ...CHANGED_ENTRIES]));
-  for (const entry of entries) findings.push(...checkEntry(searchList, entry, '', gitleaks));
+  const blobs = readBlobs(collectBlobIds(entries.map((entry) => ({ entry, context: '' }))));
+  for (const entry of entries) findings.push(...checkEntry(searchList, entry, '', gitleaks, blobs));
   findings.push(...gitleaks.scan());
   return findings;
 }
@@ -103,6 +277,7 @@ export function isAllowedAddress(address: string): boolean {
 
 /** What a pushed commit's metadata must satisfy, beside the content checks every commit gets. */
 interface CommitCheck {
+  prepare?(commits: readonly string[], meta: ReadonlyMap<string, CommitMeta>): void;
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[];
 }
 
@@ -125,6 +300,7 @@ class IdentityCheck implements CommitCheck {
   private readonly generalOnly: SearchList;
   private readonly ownAddress: string | undefined;
   private readonly ownName: string | undefined;
+  private meta: ReadonlyMap<string, CommitMeta> = new Map();
 
   constructor(searchList: SearchList) {
     this.searchList = searchList;
@@ -137,11 +313,17 @@ class IdentityCheck implements CommitCheck {
     this.ownName = gitConfigExactValue('user.name');
   }
 
+  prepare(_commits: readonly string[], meta: ReadonlyMap<string, CommitMeta>): void {
+    this.meta = meta;
+  }
+
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
     // Both fields kept apart, empty values included.
-    const fields = gitText(['log', '-1', '--format=%ae%x00%ce', commit])
-      .replace(/\r?\n$/, '')
-      .split('\0');
+    const fields =
+      this.meta.get(commit)?.emails ??
+      gitText(['log', '-1', '--format=%ae%x00%ce', commit])
+        .replace(/\r?\n$/, '')
+        .split('\0');
     const findings: Finding[] = [];
     if (fields.length !== 2 || !fields.every(isAllowedAddress)) {
       findings.push(noreplyFinding(`author or committer of ${label}`));
@@ -275,14 +457,32 @@ function checkTagChain(searchList: SearchList, tagId: string): Finding[] {
 
 const STORE_SIGNATURE =
   /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/;
-const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/;
+const STORE_ENTRY_NAME = /^[0-9a-f]{64}$/;
 
-/** A tree entry of a record store: a regular blob named by the SHA-256 of its own bytes. */
-function isStoreEntry(entry: string): boolean {
-  const match = STORE_ENTRY.exec(entry);
-  if (!match) return false;
-  const digest = createHash('sha256').update(gitBytes(['cat-file', 'blob', match[1]!]));
-  return digest.digest('hex') === match[2];
+interface RawTreeEntry {
+  readonly mode: string;
+  readonly name: string;
+  readonly objectId: string;
+}
+
+/** Parses a raw Git tree object (`<mode> <name>\0<raw-hash>`), blocking on any malformed bytes. */
+function parseRawTree(bytes: Buffer, hashBytes: number): RawTreeEntry[] {
+  const entries: RawTreeEntry[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const sp = bytes.indexOf(0x20, offset);
+    const nul = sp === -1 ? -1 : bytes.indexOf(0x00, sp + 1);
+    if (sp === -1 || nul === -1 || nul + 1 + hashBytes > bytes.length) {
+      throw new HookBlocked('unexpected git tree object');
+    }
+    entries.push({
+      mode: bytes.subarray(offset, sp).toString('utf8'),
+      name: bytes.subarray(sp + 1, nul).toString('utf8'),
+      objectId: bytes.subarray(nul + 1, nul + 1 + hashBytes).toString('hex'),
+    });
+    offset = nul + 1 + hashBytes;
+  }
+  return entries;
 }
 
 /**
@@ -293,30 +493,68 @@ function isStoreEntry(entry: string): boolean {
 class RecordCommitCheck implements CommitCheck {
   private readonly ref: string;
   private readonly message: string;
+  private readonly valid = new Map<string, boolean>();
 
   constructor(ref: string, message: string) {
     this.ref = ref;
     this.message = message;
   }
 
-  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
-    const raw = gitText(['cat-file', 'commit', commit]);
-    gitleaks.add(`${STORE_NAME} ${STORE_ADDRESS}`, `author or committer of ${label}`);
-    const end = raw.indexOf('\n\n');
-    const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
+  prepare(commits: readonly string[]): void {
+    const commitTexts = readCommits(commits);
+    const treeByCommit = new Map<string, string>();
     const named = (line: string | undefined, name: string, form: RegExp) =>
       line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
-    const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
-    const tree = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
-    const inForm =
-      end >= 0 &&
-      raw.slice(end + 2) === `${this.message}\n` &&
-      named(headers[0], 'tree', OBJECT_ID) &&
-      people.length === 2 &&
-      named(people[0], 'author', STORE_SIGNATURE) &&
-      named(people[1], 'committer', STORE_SIGNATURE) &&
-      tree.every(isStoreEntry);
-    if (inForm) return [];
+    for (const commit of commits) {
+      const raw = commitTexts.get(commit)!;
+      const end = raw.indexOf('\n\n');
+      const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
+      const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
+      const headersValid =
+        end >= 0 &&
+        raw.slice(end + 2) === `${this.message}\n` &&
+        named(headers[0], 'tree', OBJECT_ID) &&
+        people.length === 2 &&
+        named(people[0], 'author', STORE_SIGNATURE) &&
+        named(people[1], 'committer', STORE_SIGNATURE);
+      if (headersValid) {
+        treeByCommit.set(commit, headers[0]!.slice(5));
+      } else {
+        this.valid.set(commit, false);
+      }
+    }
+    const treeObjects = catFileBatch([...treeByCommit.values()]);
+    const entriesByCommit = new Map<string, readonly RawTreeEntry[]>();
+    const blobIds: string[] = [];
+    for (const [commit, treeId] of treeByCommit) {
+      const treeObject = treeObjects.get(treeId);
+      if (!treeObject || treeObject.type !== 'tree') {
+        this.valid.set(commit, false);
+        continue;
+      }
+      const entries = parseRawTree(treeObject.body, treeId.length / 2);
+      if (!entries.every((entry) => entry.mode === '100644' && STORE_ENTRY_NAME.test(entry.name))) {
+        this.valid.set(commit, false);
+        continue;
+      }
+      entriesByCommit.set(commit, entries);
+      for (const entry of entries) blobIds.push(entry.objectId);
+    }
+    const blobObjects = catFileBatch(blobIds);
+    for (const [commit, entries] of entriesByCommit) {
+      const allValid = entries.every((entry) => {
+        const blob = blobObjects.get(entry.objectId);
+        if (!blob || blob.type !== 'blob') return false;
+        return createHash('sha256').update(blob.body).digest('hex') === entry.name;
+      });
+      this.valid.set(commit, allValid);
+    }
+  }
+
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
+    if (!this.valid.has(commit)) this.prepare([commit]);
+    gitleaks.add(`${STORE_NAME} ${STORE_ADDRESS}`, `author or committer of ${label}`);
+    if (this.valid.get(commit) === true) return [];
     return [
       {
         list: 'push',
@@ -339,32 +577,6 @@ class ScanMemory {
     this.seen.add(key);
     return true;
   }
-}
-
-/** One commit: message, author and committer address, and every file it adds or changes. */
-function checkCommit(
-  searchList: SearchList,
-  commit: string,
-  memory: ScanMemory,
-  identity: CommitCheck,
-  gitleaks: GitleaksBatch,
-): Finding[] {
-  const label = commit.slice(0, 12);
-  const message = gitText(['log', '-1', '--format=%B', commit]);
-  gitleaks.add(message, `message of ${label}`);
-  const findings = [
-    ...scanText(searchList, message, `message of ${label}`),
-    ...identity.check(commit, label, gitleaks),
-  ];
-  const entries = parseRawEntries(
-    gitText(['diff-tree', '--no-commit-id', '-r', '--root', '-m', ...CHANGED_ENTRIES, commit]),
-  );
-  for (const entry of entries) {
-    if (memory.isNew(entry)) {
-      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks));
-    }
-  }
-  return findings;
 }
 
 // Keep gitleaks `--log-opts` well below Windows' 32,767-character CreateProcess command-line cap.
@@ -457,15 +669,38 @@ function checkCommitRange(
   identity: CommitCheck = new IdentityCheck(searchList),
 ): Finding[] {
   const commits = revList([], range);
+  if (commits.length === 0) return [];
+  const metaByCommit = readCommitMeta(commits);
+  const entriesByCommit = readCommitEntries(commits);
+  identity.prepare?.(commits, metaByCommit);
   const memory = new ScanMemory();
-  const gitleaks = new GitleaksBatch();
-  const findings = commits.flatMap((commit) =>
-    checkCommit(searchList, commit, memory, identity, gitleaks),
+  const planned = commits.map((commit) => {
+    const label = commit.slice(0, 12);
+    const freshEntries = (entriesByCommit.get(commit) ?? []).filter((entry) => memory.isNew(entry));
+    return { commit, label, freshEntries };
+  });
+  const blobs = readBlobs(
+    collectBlobIds(
+      planned.flatMap(({ label, freshEntries }) =>
+        freshEntries.map((entry) => ({ entry, context: ` @${label}` })),
+      ),
+    ),
   );
-  findings.push(...gitleaks.scan());
-  if (commits.length > 0) {
-    findings.push(...scanCommitsWithGitleaks(shortGitleaksRange(range, commits)));
+  const gitleaks = new GitleaksBatch();
+  const findings: Finding[] = [];
+  for (const { commit, label, freshEntries } of planned) {
+    const message = metaByCommit.get(commit)!.message;
+    gitleaks.add(message, `message of ${label}`);
+    findings.push(
+      ...scanText(searchList, message, `message of ${label}`),
+      ...identity.check(commit, label, gitleaks),
+    );
+    for (const entry of freshEntries) {
+      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks, blobs));
+    }
   }
+  findings.push(...gitleaks.scan());
+  findings.push(...scanCommitsWithGitleaks(shortGitleaksRange(range, commits)));
   return findings;
 }
 
@@ -561,8 +796,7 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
 }
 
 /** The parents a raw commit names in its headers, in order. */
-function rawParents(commit: string): string[] {
-  const raw = gitText(['cat-file', 'commit', commit]);
+function rawParentsFromCommit(raw: string): string[] {
   const end = raw.indexOf('\n\n');
   const headers = (end < 0 ? raw : raw.slice(0, end)).split('\n');
   return headers.filter((line) => line.startsWith('parent ')).map((line) => line.slice(7));
@@ -577,8 +811,9 @@ function rawParents(commit: string): string[] {
 function isWholeChain(range: readonly string[], tip: string, oldTip: string | null): boolean {
   const commits = revList(['--topo-order'], range);
   if (commits[0] !== tip) return false;
+  const texts = readCommits(commits);
   return commits.every((commit, index) => {
-    const parents = rawParents(commit);
+    const parents = rawParentsFromCommit(texts.get(commit)!);
     const expected = commits[index + 1] ?? oldTip;
     return expected === null
       ? parents.length === 0
