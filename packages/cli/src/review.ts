@@ -51,6 +51,7 @@ import {
   recordDisclosures,
   recordReasons,
   releasedPaths,
+  roundBudget,
   renderReport,
   scopeBlock,
   scopedPrompt,
@@ -68,6 +69,7 @@ import type {
   ReviewContent,
   RoundInput,
   RoundPlan,
+  RoundWork,
   Validity,
 } from '@temrax/review';
 import {
@@ -89,12 +91,13 @@ import {
   repositoryHead,
   changedPaths,
   gitGovernanceStore,
+  isAncestor,
   mergeBase,
   resolveCommit,
 } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import { ghCommand } from '@temrax/core';
-import { githubOrder } from '@temrax/vcs-github';
+import { githubOrder, githubTarget } from '@temrax/vcs-github';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
 import { verifyEnforcing } from './enforcing.ts';
@@ -313,7 +316,7 @@ const kindOf = (target: PullTarget): Kind =>
   target.operation === 'review' ? 'verdict' : 'role-result';
 
 // The pull request as the adapter holds it now.
-function readPull(host: Host, target: PullTarget): Promise<{ vcs: Vcs; pull: PullRequest }> {
+function readPull(host: Host, target: PullTarget) {
   return readAdapterPull(
     host,
     target.adapter,
@@ -500,6 +503,7 @@ export async function pastRounds(
       (await reopenedByCorrection(configAt, viewOf, target.contract, last, record, content));
     rows.push({
       digest,
+      head,
       repository: target.name,
       role: target.role,
       operation: target.operation,
@@ -511,6 +515,40 @@ export async function pastRounds(
     });
   }
   return rows;
+}
+
+// Only the last review of a linked pull can establish a landing. A local
+// merge advances main to its head. A platform landing can be a squash.
+async function withLandings(
+  work: RoundWork,
+  past: Awaited<ReturnType<typeof pastRounds>>,
+  current: Awaited<ReturnType<typeof readPull>>,
+  target: PullTarget,
+  base: string,
+) {
+  const local = target.adapter.vcs === 'local';
+  if (!local && current.branch !== githubTarget(current.vcs)) return past;
+  if (!past.some((entry) => entry.pullRequest !== work.pullRequest)) return past;
+  const linked = new Set(roundBudget(work, past).history);
+  const latest = new Map<number, (typeof past)[number]>();
+  for (const entry of past) {
+    if (entry.pullRequest !== work.pullRequest && linked.has(entry.digest))
+      latest.set(entry.pullRequest, entry);
+  }
+  const landed = new Set<string>();
+  for (const [number, entry] of latest) {
+    if (entry.legacy || entry.order !== work.order) continue;
+    try {
+      const peer = await current.vcs.readTarget(number);
+      if (peer.pull.state !== 'merged' || peer.pull.head !== entry.head) continue;
+      if (current.branch !== peer.branch) continue;
+      const commit = local ? peer.pull.head : peer.landedCommit;
+      if (commit && (await isAncestor(git(target), commit, base))) landed.add(entry.digest);
+    } catch {
+      // An unreadable pull or missing Git object keeps its charge.
+    }
+  }
+  return past.map((entry) => (landed.has(entry.digest) ? { ...entry, landed: true } : entry));
 }
 
 // A change to the judged files already costs a unit. Otherwise a correction costs one
@@ -620,7 +658,8 @@ async function planReview(
   target: PullTarget,
   request?: Pick<RunRequest, 'override' | 'confinement'>,
 ): Promise<Planned> {
-  const { vcs, pull } = await readPull(host, target);
+  const current = await readPull(host, target);
+  const { vcs, pull } = current;
   const config = await baseConfig(target, pull.base, request?.override, host);
   checkCi(target.ci, config);
   if (request) {
@@ -757,7 +796,11 @@ async function planReview(
     ...(corrected.length > 0 ? { corrected } : {}),
   };
   const past = await pastRounds(target, history, config, viewOf, configAt);
-  const next = await budgetedPlan(repository, config, input, work, past, { imports, rules });
+  const historyWithLandings = await withLandings(work, past, current, target, planned.fork);
+  const next = await budgetedPlan(repository, config, input, work, historyWithLandings, {
+    imports,
+    rules,
+  });
   return { ...result, ...next };
 }
 
