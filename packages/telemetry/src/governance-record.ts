@@ -1,6 +1,7 @@
 import type { TelemetryContext, TelemetryRecord } from '@temrax/core/observation';
 import {
   governanceRecordDigest,
+  GovernanceRecordRefusal,
   parseGovernanceRecord,
   type GateDecision,
   type Verdict,
@@ -89,7 +90,10 @@ export const verdictSource = reviewSource('verdict');
 export const roleResultSource = reviewSource('role-result');
 
 export function decisionOf(record: TelemetryRecord) {
-  return parseGovernanceRecord(recordText(record, recordLimit), 'gate-decision');
+  const decision = parseGovernanceRecord(recordText(record, recordLimit), 'gate-decision');
+  // Queue reports and their event payloads are specific to pull requests.
+  if (decision.schemaVersion !== 1) throw new GovernanceRecordRefusal('unsupported_version');
+  return decision;
 }
 
 /** A queue rerun can give the very same canonical decision. Its reasons belong to that run. */
@@ -129,6 +133,8 @@ export function gateLines(
   ];
 }
 
-export const localGateSource = recordSource('gate-local', '1', (record, frame) =>
-  gateLines(frame, decisionOf(record)),
-);
+export const localGateSource = recordSource('gate-local', '1', (record, frame) => {
+  const decision = parseGovernanceRecord(recordText(record, recordLimit), 'gate-decision');
+  // Observation reads confirmed direct deliveries from the store. No PR event or URL is emitted.
+  return decision.schemaVersion === 2 ? [] : gateLines(frame, decision);
+});

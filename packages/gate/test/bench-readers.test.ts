@@ -134,7 +134,7 @@ for (const kind of kinds) {
             verdict: 5,
             'role-result': 5,
             acceptance: 3,
-            'gate-decision': 2,
+            'gate-decision': 3,
           }[kind]),
       ),
       kind,

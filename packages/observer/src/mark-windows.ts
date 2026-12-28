@@ -97,9 +97,11 @@ async function readAims(repository: string, input: MarkInput) {
   const line = new Map((input.line ?? []).map((entry) => [entry.commit, entry]));
   for (const [index, merge] of merges.entries()) {
     mergeIndex.set(merge, index);
-    let byPr = mergesByPull.get(merge.pullRequest);
-    if (!byPr) mergesByPull.set(merge.pullRequest, (byPr = []));
-    byPr.push(merge);
+    if (merge.pullRequest !== null) {
+      let byPr = mergesByPull.get(merge.pullRequest);
+      if (!byPr) mergesByPull.set(merge.pullRequest, (byPr = []));
+      byPr.push(merge);
+    }
     // A landing that changed nothing has the files of whatever landed before it.
     if (merge.base && line.get(merge.base)?.tree === merge.tree) continue;
     let byTree = mergesByTree.get(merge.tree);

@@ -159,7 +159,7 @@ test('claim 8: each kind reads its example and refuses an unknown version beside
       verdict: 5,
       'role-result': 5,
       acceptance: 3,
-      'gate-decision': 2,
+      'gate-decision': 3,
       'contract-choice': 2,
     }[kind];
     assert.equal(outcome({ ...record, schemaVersion: next }, kind), 'unsupported_version', kind);
