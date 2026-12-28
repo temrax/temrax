@@ -41,7 +41,8 @@ node scripts/delivery-controller/main.ts watch-once --state <dir> --repository <
 node scripts/delivery-controller/main.ts reconcile --state <dir> --target <id:ref> --by <name> --note <text>
 ```
 
-`watch-once` reads GitHub once. `reconcile` records that a person has looked at a stopped target and
+An architect session can [steer](controller-steering.md) the order of the work. `watch-once` reads
+GitHub once. `reconcile` records that a person has looked at a stopped target and
 releases the lock of a process that is gone. `handoffOf` in
 [pilot.ts](../../scripts/delivery-controller/pilot.ts) shows the fields of a handoff.
 

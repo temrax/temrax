@@ -9,6 +9,7 @@ import {
   type EffectName,
   type EventBody,
   type Evidence,
+  type Limits,
   type Pull,
   type Result,
   type Target,
@@ -26,7 +27,7 @@ export interface SimulatedPull {
   /** The commit its merge group lands as. */
   readonly group: string;
   /** Set when the merge group fails: the reason why the queue drops it. */
-  readonly dropped?: string;
+  dropped?: string;
   /** The audit of its landing. */
   audit?: Result;
 }
@@ -58,6 +59,10 @@ export interface World {
   readonly log: readonly string[];
   /** Strikes once, at the next effect it names. */
   fault: Fault | null;
+  /** The time that the controller is told; it stands still until somebody moves it. */
+  now: string;
+  /** The limits file on every base. */
+  limits: Limits | null;
   /** While set, no read-back can tell what happened. */
   unreadable: boolean;
   /** Lets the pending audit or else the first queue entry finish; false when nothing was running. */
@@ -104,6 +109,8 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
   const world: World = {
     log,
     fault: null,
+    now: '2026-12-28T00:00:00Z',
+    limits: null,
     unreadable: false,
     setAudit,
     effects: {
@@ -169,6 +176,7 @@ export function simulate(target: Target, base: string, pulls: readonly Simulated
             check({ ...about, fact: 'preliminary', subject, result });
       }
       see({ type: 'tip', commit: tip });
+      see({ type: 'limits', commit: tip, limits: world.limits });
       for (const [subject, { attempt, result }] of audits)
         check({ fact: 'audit', pullRequest: null, subject, run: 1, attempt, result });
       return events;

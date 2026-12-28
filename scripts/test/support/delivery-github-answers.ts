@@ -84,10 +84,18 @@ export interface RecordedWorld {
   readonly gateJobs: string;
   /** The groups in the queue: pull request and group commit. */
   readonly groups?: readonly (readonly [number, string])[];
+  /** The text of the limits file at the tip; none when it is left out. */
+  readonly limits?: string;
 }
 
 /** Answers only what the controller is known to ask; any other request fails the test. */
-export function recordedReader({ tip, pulls, gateJobs, groups = [] }: RecordedWorld): Reader {
+export function recordedReader({
+  tip,
+  pulls,
+  gateJobs,
+  groups = [],
+  limits,
+}: RecordedWorld): Reader {
   const answers = new Map<string, string>([
     ['', JSON.stringify({ id: REPOSITORY_ID })],
     [
@@ -142,6 +150,13 @@ export function recordedReader({ tip, pulls, gateJobs, groups = [] }: RecordedWo
       const answer = answers.get(path.replace(`repos/${REPOSITORY}`, ''));
       if (answer === undefined) throw new Error(`unexpected request ${path}`);
       return answer;
+    },
+    find(path) {
+      if (path !== `repos/${REPOSITORY}/contents/temrax.steering.json?ref=${tip}`)
+        throw new Error(`unexpected request ${path}`);
+      if (limits === undefined) return null;
+      const content = Buffer.from(limits).toString('base64');
+      return JSON.stringify({ type: 'file', encoding: 'base64', content: `${content}\n` });
     },
     pullRequest(number) {
       const pull = pulls.get(number);

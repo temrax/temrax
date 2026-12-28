@@ -4,11 +4,21 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { describe, runUntilIdle } from '../delivery-controller/controller.ts';
+import { giveCommand } from '../delivery-controller/commands.ts';
+import { describe, observe, runUntilIdle } from '../delivery-controller/controller.ts';
 import type { EffectIntent, Effects } from '../delivery-controller/effects.ts';
+import type { Command } from '../delivery-controller/model.ts';
 import { handOver } from '../delivery-controller/handoff.ts';
 import { openJournal, type Storage } from '../delivery-controller/journal.ts';
 import { run } from '../delivery-controller/main.ts';
+import {
+  ARCHITECT,
+  commandOf,
+  END,
+  LIMITS,
+  NIGHT,
+  type Order,
+} from '../delivery-controller/night.ts';
 import {
   handoffOf,
   padded,
@@ -20,7 +30,7 @@ import { decide } from '../delivery-controller/policy.ts';
 import { SCENARIOS } from '../delivery-controller/scenarios.ts';
 import { memoryStorage, simulate, SimulatedCrash } from '../delivery-controller/simulated.ts';
 
-for (const { name, title, run: play, expected } of SCENARIOS)
+for (const { name, title, run: play, expected } of [...SCENARIOS, ...NIGHT])
   test(`scenario ${name}: ${title}`, () => assert.deepEqual(play(), expected));
 
 test('replay prints every scenario and ends with 0', () => {
@@ -29,17 +39,28 @@ test('replay prints every scenario and ends with 0', () => {
     run(['replay'], (line) => lines.push(line)),
     0,
   );
-  assert.equal(lines.at(-1), '28 of 28 expectations met; simulation: nothing was submitted');
+  assert.equal(lines.at(-1), '38 of 38 expectations met; simulation: nothing was submitted');
 });
 
 /** `write 7`: right after the seventh durable write; `effect 3 before`: around the third effect. */
 type Cut = `write ${number}` | `effect ${number} ${'before' | 'after'}`;
 
-/** Three deliverable packages and one whose review asks for changes; one crash at the cut. */
+/**
+ * Three deliverable packages and one whose review asks for changes; an architect who puts 713 first
+ * and holds 711 until the end time; one crash at the cut.
+ */
 function runWithCrash(cut: Cut | null) {
   const refused = { ...pilotPull(715), head: padded('f643796c'), review: 'red' as const };
   const pulls = [pilotPull(711), refused, pilotPull(714), pilotPull(713)];
   const world = simulate(PILOT_TARGET, PILOT_BASE, pulls);
+  world.limits = LIMITS;
+  const start = world.now;
+  const target = PILOT_TARGET;
+  const who = { target, session: ARCHITECT, role: 'architect', by: 'owner' };
+  const orders: Order[] = [
+    { kind: 'put_first', pullRequests: [713] },
+    { kind: 'hold', pullRequest: 711 },
+  ];
   const stored = memoryStorage();
   let writes = 0;
   let calls = 0;
@@ -73,8 +94,19 @@ function runWithCrash(cut: Cut | null) {
     try {
       const journal = openJournal(storage);
       for (const pull of pulls) handOver(journal, handoffOf(pull, pull.owner));
-      do runUntilIdle(journal, PILOT_TARGET, world.observer, effects);
-      while (world.advance());
+      journal.record({ type: 'session_authorised', id: 'session-1', ...who });
+      observe(journal, world.observer, world.now);
+      // Limits and session stand before the first command, so it is based on revision 2.
+      for (const [index, order] of orders.entries()) {
+        const command = { ...commandOf(order, `order-${index}`, 2 + index), target } as Command;
+        giveCommand(journal, command, start);
+      }
+      for (;;) {
+        runUntilIdle(journal, target, world.observer, effects, world.now);
+        if (world.advance()) continue;
+        if (world.now === END) break;
+        world.now = END;
+      }
       return {
         log: world.log,
         decisions: decide(journal.state).map(describe),
@@ -90,15 +122,16 @@ function runWithCrash(cut: Cut | null) {
 
 test('a crash at any write or effect repeats nothing and loses nothing', () => {
   const base = '270d5f3300000000000000000000000000000000';
+  const landed713 = '29618fa700000000000000000000000000000000';
   const landed714 = '97ce7fea00000000000000000000000000000000';
   const expected = {
     log: [
-      `publish_records 711-1 d9adba5100000000000000000000000000000000 on ${base}`,
-      `enqueue 711-1 d9adba5100000000000000000000000000000000 on ${base}`,
-      `publish_records 714-1 a52d985100000000000000000000000000000000 on ${base}`,
-      `enqueue 714-1 a52d985100000000000000000000000000000000 on ${base}`,
-      `publish_records 713-1 67eceed700000000000000000000000000000000 on ${landed714}`,
-      `enqueue 713-1 67eceed700000000000000000000000000000000 on ${landed714}`,
+      `publish_records 713-1 67eceed700000000000000000000000000000000 on ${base}`,
+      `enqueue 713-1 67eceed700000000000000000000000000000000 on ${base}`,
+      `publish_records 714-1 a52d985100000000000000000000000000000000 on ${landed713}`,
+      `enqueue 714-1 a52d985100000000000000000000000000000000 on ${landed713}`,
+      `publish_records 711-1 d9adba5100000000000000000000000000000000 on ${landed714}`,
+      `enqueue 711-1 d9adba5100000000000000000000000000000000 on ${landed714}`,
     ],
     decisions: [
       'wait #715 [handed_over]: review_red (package owner worker-4), preliminary_missing (machine check)',

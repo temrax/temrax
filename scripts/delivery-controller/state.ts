@@ -12,6 +12,15 @@ import {
   type Result,
   type Target,
 } from './model.ts';
+import {
+  endCommand,
+  ownerOf,
+  receive,
+  setLimits,
+  setRole,
+  unsteered,
+  type Steering,
+} from './steering.ts';
 
 interface EffectState {
   tries: number;
@@ -42,6 +51,7 @@ export interface TargetState {
   /** Entries and records of a foreign writer, and those a person has reconciled. */
   readonly strangers: string[];
   readonly accepted: string[];
+  readonly steering: Steering;
 }
 
 export interface State {
@@ -58,11 +68,9 @@ export function reduce(
   return state;
 }
 
-/** Whether an event says anything new; the record of its ID alone does not count. */
-export function changes(before: State, after: State): boolean {
-  const content = ({ targets }: State): string =>
-    JSON.stringify(targets.map((target) => ({ ...target, seen: undefined })));
-  return content(before) !== content(after);
+/** What a state says, to compare two of them; the record of an event ID alone does not count. */
+export function contentOf({ targets }: State): string {
+  return JSON.stringify(targets.map((target) => ({ ...target, seen: undefined })));
 }
 
 function apply(state: State, event: ControllerEvent): void {
@@ -110,6 +118,16 @@ function apply(state: State, event: ControllerEvent): void {
     }
     case 'reconciled':
       return reconcile(target);
+    case 'limits':
+      return setLimits(target.steering, event.commit, event.limits);
+    case 'session_authorised':
+      return setRole(target.steering, event.session, event.role);
+    case 'session_revoked':
+      return setRole(target.steering, event.session, null);
+    case 'command':
+      return receive(target, event.command, event.receivedAt);
+    case 'command_ended':
+      return endCommand(target.steering, event.command);
     default:
       throw new ControllerRefusal('event_unknown', 'the journal holds an event of unknown type');
   }
@@ -129,6 +147,7 @@ function targetIn(state: State, target: Target): TargetState {
     stop: null,
     strangers: [],
     accepted: [],
+    steering: unsteered(),
   };
   state.targets.push(added);
   return added;
@@ -136,6 +155,8 @@ function targetIn(state: State, target: Target): TargetState {
 
 function addHandoff(target: TargetState, handoff: Handoff): void {
   if (target.attempts.some((attempt) => attempt.handoff.attempt === handoff.attempt)) return;
+  // After a reassignment the late answer of the former owner does not count.
+  if (ownerOf(target, handoff) !== handoff.owner) return;
   const untried = (): EffectState => ({ tries: 0, outcome: 'none', base: null });
   target.attempts.push({
     handoff,

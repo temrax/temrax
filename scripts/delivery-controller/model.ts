@@ -38,7 +38,7 @@ export interface Handoff {
   readonly evidence: readonly string[];
   /** Pull requests of the same target whose landed commit must be audited first. */
   readonly dependencies: readonly number[];
-  /** A higher value goes first; it counts only with the name of who authorised it. */
+  /** A higher value goes first; it counts only if that session's role may put work first. */
   readonly priority: { readonly value: number; readonly authorisedBy: string } | null;
   readonly owner: string;
   readonly attempt: string;
@@ -83,6 +83,48 @@ export interface Pull {
   readonly dropReason?: string;
 }
 
+export type CommandKind =
+  'put_first' | 'gate' | 'hold' | 'set_preparation_limit' | 'reassign' | 'withdraw';
+
+/** What the owner lets a role do, from `temrax.steering.json` at the base commit. */
+export interface RoleLimits {
+  readonly commands: readonly CommandKind[];
+  readonly first: { readonly max: number };
+  readonly preparation: { readonly min: number; readonly max: number };
+  readonly owners: readonly string[];
+  /** The longest time a command may run. */
+  readonly hours: number;
+}
+export type Limits = { readonly version: 1; readonly roles: Readonly<Record<string, RoleLimits>> };
+
+interface CommandHead {
+  readonly version: 1;
+  readonly target: Target;
+  readonly id: string;
+  readonly session: string;
+  /** The steering revision that the session had seen. */
+  readonly basedOn: number;
+  readonly reason: string;
+}
+
+/** A command that runs until it is withdrawn, and at the latest until its end time. */
+export type LastingCommand = CommandHead & { readonly expiresAt: string } & (
+    | { readonly kind: 'put_first'; readonly pullRequests: readonly number[] }
+    | { readonly kind: 'gate'; readonly through: readonly number[] }
+    | { readonly kind: 'hold'; readonly pullRequest: number }
+    | { readonly kind: 'set_preparation_limit'; readonly value: number }
+  );
+
+export type Command =
+  | LastingCommand
+  | (CommandHead & {
+      readonly kind: 'reassign';
+      readonly pullRequest: number;
+      readonly from: string;
+      readonly to: string;
+    })
+  | (CommandHead & { readonly kind: 'withdraw'; readonly command: string });
+
 export type EffectName = 'publish_records' | 'enqueue';
 export type ReadBack = 'present' | 'absent' | 'unknown';
 
@@ -109,12 +151,24 @@ export type EventBody =
       readonly attempt: string;
       readonly outcome: ReadBack;
     }
-  | { readonly type: 'reconciled'; readonly by: string; readonly note: string };
+  | { readonly type: 'reconciled'; readonly by: string; readonly note: string }
+  /** The limits file at this commit of the target; null when there is none that can be read. */
+  | { readonly type: 'limits'; readonly commit: string; readonly limits: Limits | null }
+  | {
+      readonly type: 'session_authorised';
+      readonly session: string;
+      readonly role: string;
+      readonly by: string;
+    }
+  | { readonly type: 'session_revoked'; readonly session: string; readonly by: string }
+  | { readonly type: 'command'; readonly command: Command; readonly receivedAt: string }
+  | { readonly type: 'command_ended'; readonly command: string };
 
 export type ControllerEvent = EventBody & { readonly id: string; readonly target: Target };
 
 /** Who can supply what is missing. */
-export type Responsible = 'machine' | 'reviewer' | 'package_owner' | 'repository_owner';
+export type Responsible =
+  'machine' | 'reviewer' | 'package_owner' | 'repository_owner' | 'architect';
 
 export interface Missing {
   readonly reason: string;

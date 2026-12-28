@@ -15,7 +15,7 @@ import {
 import { dirname, join } from 'node:path';
 
 import { ControllerRefusal, targetKey, type ControllerEvent, type Target } from './model.ts';
-import { changes, reduce, type State } from './state.ts';
+import { contentOf, reduce, type State } from './state.ts';
 
 /** Where the lines are kept. `append` returns only when the text would survive a power failure. */
 export interface Storage {
@@ -71,6 +71,7 @@ export function openJournal(storage: Storage): Journal {
   const text = storage.read();
   const { events, whole } = readLines(text);
   let state = reduce(events);
+  let content = contentOf(state);
   let length = events.length;
   // A torn last line was never acknowledged, so nothing that anybody relies on is lost.
   const cutOff = Buffer.byteLength(text) - Buffer.byteLength(whole);
@@ -88,11 +89,13 @@ export function openJournal(storage: Storage): Journal {
       // After a failed write the end of the file is unknown; only opening it again can tell.
       if (broken) throw new ControllerRefusal('journal_broken', 'an earlier write failed');
       const next = reduce([event], state);
-      if (!changes(state, next)) return null;
+      const nextContent = contentOf(next);
+      if (nextContent === content) return null;
       broken = true;
       storage.append(`${JSON.stringify({ sequence: length + 1, event })}\n`);
       broken = false;
       state = next;
+      content = nextContent;
       length += 1;
       return length;
     },

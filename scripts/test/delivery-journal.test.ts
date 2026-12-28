@@ -58,7 +58,7 @@ test('a handoff is acknowledged once it is stored, and the acknowledgement grant
   assert.equal(handOver(711), '0 handoff 711-1 of #711 was stored before; nothing changed');
   assert.match(
     command('status', '--state', state),
-    /^0 target 1:refs\/heads\/main\n {2}hold: .*\n {2}wait #711 /u,
+    /^0 target 1:refs\/heads\/main\nsteering revision 0\n {2}hold: .*\n {2}wait #711 /u,
   );
 });
 

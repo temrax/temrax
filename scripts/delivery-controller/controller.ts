@@ -9,6 +9,7 @@ import {
   type Decision,
   type Target,
 } from './model.ts';
+import { endDueCommands } from './commands.ts';
 import { decide } from './policy.ts';
 
 /** Reads the world once and answers the asks it can; an ask it cannot answer stays open. */
@@ -23,7 +24,8 @@ export interface StepReport {
 }
 
 /** Records what the observer sees and decides anew. Touches nothing outside the journal. */
-export function observe(journal: Journal, observer: Observer): readonly Decision[] {
+export function observe(journal: Journal, observer: Observer, now: string): readonly Decision[] {
+  endDueCommands(journal, now);
   const asks = decide(journal.state).filter((decision) => decision.kind === 'ask_preliminary');
   for (const event of observer(asks)) journal.record(event);
   return decide(journal.state);
@@ -34,9 +36,10 @@ export function step(
   target: Target,
   observer: Observer,
   effects: Effects,
+  now: string,
 ): StepReport {
   const before = journal.length;
-  const own = observe(journal, observer).filter((d) => d.target === targetKey(target));
+  const own = observe(journal, observer, now).filter((d) => d.target === targetKey(target));
   const unanswered = own.find((decision) => decision.kind === 'read_back');
   const submit = own.find((decision) => decision.kind === 'submit');
   let did: string | null = null;
@@ -51,10 +54,11 @@ export function runUntilIdle(
   target: Target,
   observer: Observer,
   effects: Effects,
+  now: string,
 ): { readonly did: readonly string[]; readonly decisions: readonly Decision[] } {
   const did: string[] = [];
   for (;;) {
-    const report = step(journal, target, observer, effects);
+    const report = step(journal, target, observer, effects, now);
     if (report.did !== null) did.push(report.did);
     if (!report.changed) return { did, decisions: report.decisions };
   }
@@ -65,6 +69,7 @@ const NAMES = {
   reviewer: 'reviewer',
   package_owner: 'package owner',
   repository_owner: 'repository owner',
+  architect: 'architect',
 } as const;
 
 export function shortened(text: string): string {

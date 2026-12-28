@@ -1,7 +1,6 @@
 // What to do next, decided from the state alone. Pure, and in no provider's words: the same events
 // always give the same decisions. Nothing here can authorise a repair or skip the audit.
 import {
-  PREPARATION_LIMIT,
   preliminarySubject,
   targetKey,
   type Decision,
@@ -11,6 +10,7 @@ import {
   type Result,
 } from './model.ts';
 import type { AttemptState, State, TargetState } from './state.ts';
+import { heldBack, ownerOf, placeOf, preparationLimit } from './steering.ts';
 
 export { reduce } from './state.ts';
 
@@ -41,10 +41,12 @@ function decideTarget(target: TargetState): Decision[] {
   const candidates = inOrder(target);
   const next =
     holds.length || unanswered ? undefined : candidates.find(({ missing }) => !missing.length);
-  const preparing = candidates.filter(isPreparable).slice(0, PREPARATION_LIMIT);
+  const preparing = candidates.filter(isPreparable).slice(0, preparationLimit(target));
   for (const candidate of candidates) {
     const { attempt, missing } = candidate;
-    const { head, owner } = attempt.handoff;
+    const { head } = attempt.handoff;
+    const packageOwner = ownerOf(target, attempt.handoff);
+    const work = missing.filter(isWork);
     if (candidate === next && target.base !== null) {
       const effect =
         attempt.effects.publish_records.outcome === 'present' ? 'enqueue' : 'publish_records';
@@ -52,9 +54,9 @@ function decideTarget(target: TargetState): Decision[] {
       continue;
     }
     const isPreparing = preparing.includes(candidate);
-    const stock = !missing.length ? 'ready' : isPreparing ? 'in_preparation' : 'handed_over';
-    decisions.push({ kind: 'wait', ...about(attempt), stock, packageOwner: owner, missing });
-    if (isPreparing && target.base !== null && missing.every(isAskable))
+    const stock = !work.length ? 'ready' : isPreparing ? 'in_preparation' : 'handed_over';
+    decisions.push({ kind: 'wait', ...about(attempt), stock, packageOwner, missing });
+    if (isPreparing && target.base !== null && work.every(isAskable))
       decisions.push({ kind: 'ask_preliminary', ...about(attempt), head, base: target.base });
   }
 
@@ -63,7 +65,7 @@ function decideTarget(target: TargetState): Decision[] {
       decisions.push({
         kind: 'returned',
         ...about(attempt),
-        packageOwner: attempt.handoff.owner,
+        packageOwner: ownerOf(target, attempt.handoff),
         reason: attempt.returnedFor ?? 'queue_dropped',
       });
     if (attempt.status === 'landed') {
@@ -127,7 +129,7 @@ function inOrder(target: TargetState): Candidate[] {
   const rank = ({ attempt, missing }: Candidate): readonly number[] => [
     // An attempt whose records are out is finished before another one starts.
     attempt.effects.publish_records.outcome === 'present' ? 1 : 0,
-    attempt.handoff.priority?.value ?? 0,
+    ...placeOf(target, attempt.handoff),
     missing.some(isDependency) ? 0 : 1,
   ];
   // The sort is stable, so equal ranks keep the order of the handoffs.
@@ -169,6 +171,7 @@ function missingOf(target: TargetState, { handoff, effects }: AttemptState): Mis
       missing.push({ reason: DEPENDENCY, owner: 'machine', detail: `#${dependency}` });
   const { outcome, base } = effects.publish_records;
   if (outcome === 'present' && base !== target.base) byOwner('records_superseded');
+  missing.push(...heldBack(target, pullRequest));
   return missing;
 }
 
@@ -180,7 +183,13 @@ function isDependency({ reason }: Missing): boolean {
 
 /** Only machine work takes a place in preparation; who waits for a person or a model gives it back. */
 function isPreparable({ missing }: Candidate): boolean {
-  return missing.length > 0 && missing.every((m) => m.owner === 'machine' && !isDependency(m));
+  const work = missing.filter(isWork);
+  return work.length > 0 && work.every((m) => m.owner === 'machine' && !isDependency(m));
+}
+
+/** A gate stops submissions only, so preparation looks past it. */
+function isWork({ reason }: Missing): boolean {
+  return reason !== 'held_by_gate';
 }
 
 function isAskable({ reason }: Missing): boolean {

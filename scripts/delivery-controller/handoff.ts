@@ -6,23 +6,25 @@ import { ControllerRefusal, POLICY_VERSION, type Handoff } from './model.ts';
 const COMMIT = /^[0-9a-f]{40}$/;
 const BRANCH = /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 /** Names and references: one short line of printable ASCII. */
-const LINE = /^[ -~]{1,200}$/;
+export const LINE = /^[ -~]{1,200}$/;
 const MOST_ENTRIES = 50;
 
-type Fields = Readonly<Record<string, unknown>>;
+export type Fields = Readonly<Record<string, unknown>>;
 
-const isNumber = (value: unknown): value is number =>
+export const isNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
-const matches =
+export const matches =
   (pattern: RegExp) =>
   (value: unknown): boolean =>
     typeof value === 'string' && pattern.test(value);
-const listOf =
+export const listOf =
   (check: (value: unknown) => boolean) =>
   (value: unknown): boolean =>
     Array.isArray(value) && value.length <= MOST_ENTRIES && value.every(check);
 
-function hasExactly(value: unknown, checks: Record<string, (value: unknown) => boolean>): boolean {
+export type Checks = Readonly<Record<string, (value: unknown) => boolean>>;
+
+export function hasExactly(value: unknown, checks: Checks): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const fields = value as Fields;
   return (
@@ -31,8 +33,13 @@ function hasExactly(value: unknown, checks: Record<string, (value: unknown) => b
   );
 }
 
+export const isTarget = (value: unknown): boolean =>
+  hasExactly(value, { repositoryId: isNumber, ref: matches(BRANCH) });
+/** An ID that somebody chose: it becomes part of an event ID. */
+export const isId = matches(/^[A-Za-z0-9._-]{1,100}$/);
+
 const CHECKS = {
-  target: (value: unknown) => hasExactly(value, { repositoryId: isNumber, ref: matches(BRANCH) }),
+  target: isTarget,
   pullRequest: isNumber,
   head: matches(COMMIT),
   observedBase: matches(COMMIT),
@@ -43,24 +50,30 @@ const CHECKS = {
   priority: (value: unknown) =>
     value === null || hasExactly(value, { value: isNumber, authorisedBy: matches(LINE) }),
   owner: matches(LINE),
-  attempt: matches(/^[A-Za-z0-9._-]{1,100}$/),
+  attempt: isId,
   note: (value: unknown) => value === undefined || matches(LINE)(value),
 } satisfies Record<keyof Handoff, (value: unknown) => boolean>;
 
-export function readHandoff(text: string): Handoff {
+/** Reads a form; `checksFor` may choose the checks by what the form says it is. */
+export function readForm(what: string, text: string, checksFor: (fields: Fields) => Checks) {
   let value: unknown;
   try {
     value = parseExactJson(text);
   } catch {
-    throw new ControllerRefusal('handoff_unreadable', 'the handoff is not exact JSON');
+    throw new ControllerRefusal(`${what}_unreadable`, `the ${what} is not exact JSON`);
   }
-  if (hasExactly(value, CHECKS)) return value as Handoff;
   const fields = (value ?? {}) as Fields;
-  const wrong = Object.entries(CHECKS).find(([key, check]) => !check(fields[key]))?.[0];
+  const checks = checksFor(fields);
+  if (hasExactly(value, checks)) return value;
+  const wrong = Object.entries(checks).find(([key, check]) => !check(fields[key]))?.[0];
   throw new ControllerRefusal(
-    'handoff_invalid',
-    wrong ? `the handoff field ${wrong} is missing or invalid` : 'the handoff has an unknown field',
+    `${what}_invalid`,
+    wrong ? `the ${what} field ${wrong} is missing or invalid` : `the ${what} has an unknown field`,
   );
+}
+
+export function readHandoff(text: string): Handoff {
+  return readForm('handoff', text, () => CHECKS) as Handoff;
 }
 
 /** Stores the handoff and answers with the acknowledgement; the same one again changes nothing. */
@@ -73,11 +86,16 @@ export function handOver(journal: Journal, handoff: Handoff): string {
   const stored = journal.state.targets
     .flatMap(({ attempts }) => attempts)
     .find((known) => known.handoff.attempt === attempt);
-  if (JSON.stringify(sorted(stored?.handoff)) !== JSON.stringify(sorted(handoff)))
+  if (!stored)
+    throw new ControllerRefusal('owner_changed', `#${pullRequest} was given to another owner`);
+  if (!isSameForm(stored.handoff, handoff))
     throw new ControllerRefusal('attempt_reused', 'this attempt ID belongs to another handoff');
   return `handoff ${attempt} of #${pullRequest} was stored before; nothing changed`;
 }
 
-function sorted(handoff: Handoff | undefined): unknown {
-  return Object.entries(handoff ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+/** The same content, in whatever order the fields were written. */
+export function isSameForm(one: object, other: object): boolean {
+  const sorted = (form: object): string =>
+    JSON.stringify(Object.entries(form).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return sorted(one) === sorted(other);
 }

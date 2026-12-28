@@ -7,6 +7,11 @@
 //   node scripts/delivery-controller/main.ts watch-once --state <dir> --repository <owner/name>
 //   node scripts/delivery-controller/main.ts reconcile --state <dir> --target <id:ref> --by <name>
 //                                                     --note <text>
+//   node scripts/delivery-controller/main.ts authorise --state <dir> --target <id:ref>
+//                                                      --session <id> --role <role> --by <name>
+//   node scripts/delivery-controller/main.ts revoke --state <dir> --target <id:ref> --session <id>
+//                                                   --by <name>
+//   node scripts/delivery-controller/main.ts command|what-if --state <dir> --file <command.json>
 //
 // Exit codes: 0 done; 1 a replayed scenario missed its expectation; 2 refused.
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
@@ -14,6 +19,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { HookBlocked } from '../../.githooks/lib/process.ts';
+import { commandEvent, dueEnds, endDueCommands, giveCommand, readCommand } from './commands.ts';
 import { describe, observe } from './controller.ts';
 import { ghReader, observeGitHub, readTarget, type Reader } from './github.ts';
 import { handOver, readHandoff } from './handoff.ts';
@@ -27,9 +33,12 @@ import {
   withWriterLock,
   type Journal,
 } from './journal.ts';
-import { ControllerRefusal, targetKey, type Target } from './model.ts';
+import { ControllerRefusal, targetKey, type EventBody, type Target } from './model.ts';
+import { NIGHT } from './night.ts';
 import { decide, reduce } from './policy.ts';
 import { SCENARIOS } from './scenarios.ts';
+import type { State } from './state.ts';
+import { describeSteering } from './steering.ts';
 
 const REPOSITORY = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,99}$/;
 const NOTHING_SUBMITTED = 'simulation: nothing was submitted';
@@ -76,7 +85,7 @@ function withJournal<T>(state: string, target: Target, say: Say, act: (journal: 
 function replay(args: readonly string[], say: Say): number {
   if (args.length > 1 || (args[0] ?? '--json') !== '--json')
     throw new ControllerRefusal('option_unknown', 'the only option is --json');
-  const results = SCENARIOS.map(({ name, title, run, expected }) => {
+  const results = [...SCENARIOS, ...NIGHT].map(({ name, title, run, expected }) => {
     const { decisions, effects } = run();
     const met = JSON.stringify({ decisions, effects }) === JSON.stringify(expected);
     return { name, title, decisions, effects, expected, met };
@@ -104,21 +113,34 @@ function handoff(args: readonly string[], say: Say): number {
 }
 
 /** Reads without a lock and changes nothing, so it also works beside a running writer. */
-function status(args: readonly string[], say: Say): number {
+function storedState(file: string, now: string): State {
+  const state = reduce(readLines(readFileSync(file, 'utf8')).events);
+  // A command that is over must not show as running only because nobody has written since.
+  return reduce(dueEnds({ state }, now), state);
+}
+
+function status(args: readonly string[], say: Say, now: string): number {
   const root = stateFolder(optionsOf(args, ['state']).state);
   const journals = (existsSync(root) ? readdirSync(root).sort() : [])
     .map((name) => join(root, name, JOURNAL_FILE))
     .filter((file) => existsSync(file));
   if (!journals.length) say('nothing was handed over');
   for (const file of journals) {
-    const state = reduce(readLines(readFileSync(file, 'utf8')).events);
-    for (const { target } of state.targets) say(`target ${targetKey(target)}`);
+    const state = storedState(file, now);
+    for (const target of state.targets)
+      for (const line of [`target ${targetKey(target.target)}`, ...describeSteering(target)])
+        say(line);
     for (const decision of decide(state)) say(`  ${describe(decision)}`);
   }
   return 0;
 }
 
-function watchOnce(args: readonly string[], say: Say, readerOf: (name: string) => Reader): number {
+function watchOnce(
+  args: readonly string[],
+  say: Say,
+  now: string,
+  readerOf: (name: string) => Reader,
+): number {
   const { state, repository } = optionsOf(args, ['state', 'repository']);
   if (!REPOSITORY.test(repository))
     throw new ControllerRefusal('repository_invalid', 'the repository is owner/name');
@@ -126,8 +148,10 @@ function watchOnce(args: readonly string[], say: Say, readerOf: (name: string) =
   const reader = readerOf(repository);
   const target = readTarget(reader);
   const decisions = withJournal(folder, target, say, (journal) =>
-    observe(journal, () =>
-      observeGitHub(reader, target, journal.state.targets[0], `read-${journal.length + 1}`),
+    observe(
+      journal,
+      () => observeGitHub(reader, target, journal.state.targets[0], `read-${journal.length + 1}`),
+      now,
     ),
   );
   say(`target ${targetKey(target)}; ${NOTHING_SUBMITTED}`);
@@ -135,38 +159,99 @@ function watchOnce(args: readonly string[], say: Say, readerOf: (name: string) =
   return 0;
 }
 
-/** A person has looked at a stopped target or a lock left behind and says so by name. */
-function reconcile(args: readonly string[], say: Say): number {
-  const options = optionsOf(args, ['state', 'target', 'by', 'note']);
-  const [id = '', ref = ''] = options.target.split(/:(.*)/su);
-  const target = { repositoryId: Number(id), ref };
-  const folder = stateFolder(options.state);
-  if (!existsSync(targetFolder(folder, target)))
-    throw new ControllerRefusal('target_unknown', 'nothing was ever stored for this target');
-  clearLeftLock(targetFolder(folder, target));
-  withJournal(folder, target, say, (journal) => {
-    const { by, note } = options;
-    const id = `event-${journal.length + 1}`;
-    const sequence = journal.record({ type: 'reconciled', id, target, by, note });
-    say(sequence === null ? 'the target was not stopped' : `reconciled as line ${sequence}`);
+/** The folder of a target that has a journal; a mistyped target must not start one. */
+function knownFolder(state: string, target: Target): string {
+  const folder = targetFolder(state, target);
+  if (existsSync(folder)) return folder;
+  throw new ControllerRefusal('target_unknown', 'nothing was ever stored for this target');
+}
+
+/** Records what a person says by name about a target. */
+function recordWord(
+  where: Record<'state' | 'target', string>,
+  say: Say,
+  now: string,
+  word: EventBody,
+) {
+  const [repositoryId = '', ref = ''] = where.target.split(/:(.*)/su);
+  const target = { repositoryId: Number(repositoryId), ref };
+  const state = stateFolder(where.state);
+  const folder = knownFolder(state, target);
+  if (word.type === 'reconciled') clearLeftLock(folder);
+  withJournal(state, target, say, (journal) => {
+    endDueCommands(journal, now);
+    const sequence = journal.record({ ...word, id: `event-${journal.length + 1}`, target });
+    say(sequence === null ? 'nothing changed' : `${word.type} as line ${sequence}`);
   });
   return 0;
 }
 
+/** A person has looked at a stopped target or a lock left behind. */
+function reconcile(args: readonly string[], say: Say, now: string): number {
+  const { by, note, ...where } = optionsOf(args, ['state', 'target', 'by', 'note']);
+  return recordWord(where, say, now, { type: 'reconciled', by, note });
+}
+
+function authorise(args: readonly string[], say: Say, now: string): number {
+  const { state, target, ...who } = optionsOf(args, ['state', 'target', 'session', 'role', 'by']);
+  return recordWord({ state, target }, say, now, { type: 'session_authorised', ...who });
+}
+
+function revoke(args: readonly string[], say: Say, now: string): number {
+  const { state, target, ...who } = optionsOf(args, ['state', 'target', 'session', 'by']);
+  return recordWord({ state, target }, say, now, { type: 'session_revoked', ...who });
+}
+
+function commandForm(args: readonly string[]) {
+  const options = optionsOf(args, ['state', 'file']);
+  const asked = readCommand(readFileSync(resolve(options.file), 'utf8'));
+  const state = stateFolder(options.state);
+  return { asked, state, file: join(knownFolder(state, asked.target), JOURNAL_FILE) };
+}
+
+function command(args: readonly string[], say: Say, now: string): number {
+  const { asked, state } = commandForm(args);
+  const give = (journal: Journal) => giveCommand(journal, asked, now);
+  const { refused, revision } = withJournal(state, asked.target, say, give);
+  const answer = refused ? `refused (${refused})` : 'accepted';
+  say(`command ${asked.id} ${answer}, revision ${revision}`);
+  return refused ? 2 : 0;
+}
+
+/** What a command would change. Reads without a lock and stores nothing. */
+function whatIf(args: readonly string[], say: Say, now: string): number {
+  const { asked, file } = commandForm(args);
+  const before = storedState(file, now);
+  // The same question under an ID of its own, so that a stored command can be asked about again.
+  const after = reduce([{ ...commandEvent(asked, now), id: 'what-if' }], before);
+  const refused = after.targets[0]!.steering.judged.at(-1)!.refused;
+  const answer = refused ? `refused (${refused})` : 'accepted';
+  say(`command ${asked.id} would be ${answer}; nothing was stored`);
+  const [present, then] = [before, after].map((state) => decide(state).map(describe));
+  if (JSON.stringify(present) === JSON.stringify(then)) say('no decision would change');
+  else {
+    for (const line of present!) say(`  now   ${line}`);
+    for (const line of then!) say(`  then  ${line}`);
+  }
+  return refused ? 2 : 0;
+}
+
+const COMMANDS = { handoff, status, reconcile, authorise, revoke, command, 'what-if': whatIf };
+
 export function run(
-  [command, ...args]: readonly string[],
+  [name = '', ...args]: readonly string[],
   say: Say,
   readerOf: (repository: string) => Reader = ghReader,
+  now = new Date().toISOString(),
 ): number {
   try {
-    if (command === 'replay') return replay(args, say);
-    if (command === 'handoff') return handoff(args, say);
-    if (command === 'status') return status(args, say);
-    if (command === 'watch-once') return watchOnce(args, say, readerOf);
-    if (command === 'reconcile') return reconcile(args, say);
+    if (name === 'replay') return replay(args, say);
+    if (name === 'watch-once') return watchOnce(args, say, now, readerOf);
+    if (Object.hasOwn(COMMANDS, name))
+      return COMMANDS[name as keyof typeof COMMANDS](args, say, now);
     throw new ControllerRefusal(
       'command_unknown',
-      'the commands are replay, handoff, status, watch-once and reconcile',
+      `the commands are replay, watch-once, ${Object.keys(COMMANDS).join(', ')}`,
     );
   } catch (error) {
     if (error instanceof ControllerRefusal) say(`refused (${error.code}): ${error.message}`);

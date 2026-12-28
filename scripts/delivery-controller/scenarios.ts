@@ -27,14 +27,14 @@ export interface Scenario {
   readonly expected: Outcome;
 }
 
-interface Stage {
+export interface Stage {
   readonly world: World;
   readonly target: Target;
   readonly storage: Storage;
   journal: Journal;
 }
 
-function stage(
+export function stage(
   pulls: readonly SimulatedPull[],
   handoffs: readonly Handoff[],
   target = PILOT_TARGET,
@@ -46,12 +46,12 @@ function stage(
 }
 
 /** Everything the controller can do while the world stands still. */
-function settle({ journal, target, world }: Stage): void {
-  runUntilIdle(journal, target, world.observer, world.effects);
+export function settle({ journal, target, world }: Stage): void {
+  runUntilIdle(journal, target, world.observer, world.effects, world.now);
 }
 
 /** Settles until the world has nothing running; a crash starts again from what is stored. */
-function deliver(on: Stage): string[] {
+export function deliver(on: Stage): string[] {
   const afterCrash: string[] = [];
   for (;;) {
     try {
@@ -117,7 +117,7 @@ function afterDecision(change: (world: World) => void): Outcome {
   on.world.setAudit(PILOT_BASE, 'pending');
   settle(on);
   change(on.world);
-  const decisions = observe(on.journal, on.world.observer).map(describe);
+  const decisions = observe(on.journal, on.world.observer, on.world.now).map(describe);
   settle(on);
   return { decisions, effects: outcomeOf(on).effects };
 }

@@ -29,15 +29,18 @@ import {
   type ControllerEvent,
   type EventBody,
   type Evidence,
+  type Limits,
   type Pull,
   type Result,
   type Target,
 } from './model.ts';
+import { readLimits } from './commands.ts';
 import type { TargetState } from './state.ts';
 
 const HOST = 'github.com';
 const BRANCH = 'main';
 const AUDIT_WORKFLOW = '.github/workflows/main-audit.yml';
+const LIMITS_FILE = 'temrax.steering.json';
 const AUDIT_JOB = 'main-audit';
 const CI_JOB = 'ci-gate';
 const QUEUE_GATE_JOB = 'queue-gate';
@@ -50,28 +53,38 @@ export interface Reader {
   readonly repository: string;
   /** GET of an API path. */
   get(path: string): string;
+  /** GET of something that may not be there; null when GitHub says so. */
+  find(path: string): string | null;
   /** The answer to SUBMIT_QUERY for one pull request. */
   pullRequest(number: number): string;
 }
 
 export function ghReader(repository: string): Reader {
   const gh = (args: readonly string[]) => {
-    const { error, status, stdout } = spawnSync('gh', ['api', `--hostname=${HOST}`, ...args], {
+    const result = spawnSync('gh', ['api', `--hostname=${HOST}`, ...args], {
       encoding: 'utf8',
       env: { ...process.env, GH_PROMPT_DISABLED: '1' },
       maxBuffer: OUTPUT_BYTES,
       windowsHide: true,
     });
+    const { error, status, stdout, stderr } = result;
     if (error || status === null) throw new ControllerRefusal('read_failed', 'gh could not run');
-    return { status, stdout };
+    return { status, stdout, stderr };
+  };
+  const find = (path: string): string | null => {
+    const { status, stdout, stderr } = gh([path]);
+    if (status !== 0 && stderr.includes('HTTP 404')) return null;
+    if (status !== 0) throw new ControllerRefusal('read_failed', `GitHub did not answer ${path}`);
+    return stdout;
   };
   const [owner, name] = repository.split('/');
   return {
     repository,
+    find,
     get(path) {
-      const { status, stdout } = gh([path]);
-      if (status !== 0) throw new ControllerRefusal('read_failed', `GitHub did not answer ${path}`);
-      return stdout;
+      const answer = find(path);
+      if (answer === null) throw new ControllerRefusal('read_failed', `GitHub has no ${path}`);
+      return answer;
     },
     pullRequest(number) {
       const fields = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
@@ -153,6 +166,18 @@ export function tipOf(answer: string): string {
   const commit = field(field(json(answer, 'branch'), 'object'), 'sha');
   if (typeof commit !== 'string' || !COMMIT.test(commit)) throw malformed('branch');
   return commit;
+}
+
+/** The limits file as the contents answer carries it; one that cannot be read gives no limits. */
+export function limitsOf(answer: string | null): Limits | null {
+  if (answer === null) return null;
+  try {
+    const content = field(json(answer, 'contents'), 'content');
+    return readLimits(Buffer.from(String(content), 'base64').toString('utf8'));
+  } catch (error) {
+    if (error instanceof HookBlocked || error instanceof ControllerRefusal) return null;
+    throw error;
+  }
 }
 
 /** Turns an unreadable answer into evidence that authorises nothing. */
@@ -280,6 +305,8 @@ export function observeGitHub(
 
   const base = tipOf(reader.get(`repos/${repository}/git/ref/heads/${BRANCH}`));
   see({ type: 'tip', commit: base });
+  const limits = reader.find(`repos/${repository}/contents/${LIMITS_FILE}?ref=${base}`);
+  see({ type: 'limits', commit: base, limits: limitsOf(limits) });
   for (const commit of new Set([base, ...landed])) {
     const runs = runsOf('workflows/main-audit.yml/runs', `event=push&head_sha=${commit}`);
     see({ type: 'evidence', evidence: auditEvidence(commit, runs, readJobs) });
