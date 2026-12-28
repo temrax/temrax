@@ -24,49 +24,50 @@ a matching result, then checks the evidence against the proposed merge.
 <!-- prettier-ignore -->
 | What changed | How the gate responds |
 | --- | --- |
-| A non-overlapping change on `main` affects the tests | Stops. Include the new base and verify again. |
+| A non-overlapping change on `main` affects the tests | Stops. Include the new base and verify again. In a simple npm and Vitest project `deliver` can do this once for you. |
 | An empty commit gives the same code a new commit ID | Can reuse the passing run if the tree, contract, plan, inputs, tools, environment and records still match in this checkout. |
 | A required reviewer requests changes | Stops with `changes_requested`, even if every test passed. |
 
 [See the delivery tests](packages/cli/test/deliver.test.ts) · [Inspect the gate decisions](packages/gate/test/bench-table.test.ts)
 
-Temrax runs on your own computer, for one person and repositories on github.com. Coding agents wrote the code. I am the only maintainer.
+Temrax runs on your own computer, for one person on github.com or [other Git hosts](docs/delivery/other-hosts.md). Team checks, reviews and merge queues need github.com. Coding agents wrote the code. I am the only maintainer.
 
 ## Installation
 
 Use Node.js 24.x (24.12.0 or later) or 26.x with npm, also for projects in other languages.
-Install Git 2.38 or later (2.41 on Windows) and GitHub CLI in their standard locations, then sign in
-with `gh auth login`.
+Install Git 2.38 or later (2.41 on Windows). On GitHub, also install GitHub CLI in its standard
+location and sign in with `gh auth login`; [other Git hosts](docs/delivery/other-hosts.md) do not need `gh`.
 If you approve software for a company, read [What Temrax needs and what it does](docs/delivery/needs.md).
 
-Run [Temrax 1.1.0][release] directly from npm to see the options without starting a delivery.
+Run [Temrax 1.2.0][release] directly from npm to see the options without starting a delivery.
 If PowerShell refuses `npx`, type `npx.cmd`.
 
 ```sh
-npx temrax@1.1.0 deliver --help
+npx temrax@1.2.0 deliver --help
 ```
 
 If npm asks whether it may install Temrax, answer `y`.
-Using npx? Replace a leading `temrax` in short commands with `npx temrax@1.1.0`.
+Using npx? Replace a leading `temrax` in short commands with `npx temrax@1.2.0`.
 
 Check that Temrax can work on this computer. This starts no delivery and changes no project.
 
 ```sh
-npx temrax@1.1.0 doctor
+npx temrax@1.2.0 doctor
 ```
 
 `"exit":0` means that no check failed.
 
-Coming from 1.0.0? Your project keeps working as it is. The [release notes][release] say what is new
+Coming from an earlier version? Your project keeps working as it is. The [release notes][release] say what is new
 and how to add it.
 
 ## First pull request
 
-Use a trusted test repository where you can update the default branch. This example calls it `main`.
+Use a trusted GitHub test repository where you can update the default branch. This example calls it `main`.
 The project's tests must already pass there. Keep existing branch protections in place: where they
 let only GitHub land a change, Temrax checks it, merges nothing and gives you the merge command
 if the rules allow one. This example uses TypeScript, Vitest and a
-`package-lock.json` with `lockfileVersion` 3. See [other stacks and platforms](#support-matrix).
+`package-lock.json` with `lockfileVersion` 3. See [other stacks and platforms](#support-matrix) and
+[other Git hosts](docs/delivery/other-hosts.md).
 
 No project at hand? Copy the small example [temrax/cart-demo](https://github.com/temrax/cart-demo). Its README has the commands and two tasks for your agent.
 
@@ -78,7 +79,7 @@ Run the command below or give your agent this prompt. [When the first check stop
 > Set up Temrax in this project using https://github.com/temrax/temrax: read the page for our technology and "When the first check stops" first. Run `temrax init` (with our real test command if setup stops) and never alter or skip tests to make them pass. Prove the setup on a temporary branch without asking first by committing the setup as `--base` and a small test-triggering change above it for `temrax verify run`, then delete that branch. Keep the setup files uncommitted on the default branch for my review, show me what each file does, ask before pushing or adding any tool or reporter, and end by asking me: may I commit this to the default branch?
 
 ```sh
-npx temrax@1.1.0 init
+npx temrax@1.2.0 init
 ```
 
 Review the changes listed by `init`, including any edits to `.gitignore`.
@@ -103,18 +104,18 @@ It runs `deliver` at the root of a clean checkout of the pushed branch.
 **This command can merge the pull request.**
 
 ```sh
-npx temrax@1.1.0 deliver
+npx temrax@1.2.0 deliver
 ```
 
 To run only the tests, see [the full command with both options](packages/cli/README.md#temrax-verify).
 
-Delivery requires exactly one ready pull request from this branch to this repository's default branch.
-Only `"outcome":"merged"` in the JSON confirms a merge. `enqueued` means the queue will merge
-if its checks pass. `verified` means nothing has merged yet. On success you get the commits,
-merge tree and verification record ID (`green`).
+On GitHub, delivery needs one ready pull request to the default branch. On [other Git hosts](docs/delivery/other-hosts.md),
+it pushes a verified fast-forward branch directly. Only `"outcome":"merged"` in the JSON
+confirms a merge. `enqueued` means the queue will merge if its checks pass. `verified` means
+nothing has merged yet. On success you get the commits, merge tree and verification record ID (`green`).
 
-If you see `update_unconfirmed`, check GitHub before retrying. The update may already have
-landed. See the [delivery guide](packages/cli/README.md#temrax-deliver) and [diagnostics](packages/cli/README.md#temrax-doctor).
+If you see `update_unconfirmed`, check the remote default branch before retrying. The update may
+already have landed. See the [delivery guide](packages/cli/README.md#temrax-deliver) and [diagnostics](packages/cli/README.md#temrax-doctor).
 
 ## Beyond the first pull request
 
@@ -187,6 +188,6 @@ Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE).
 
 **TEMRAX · Engineered to deliver.**
 
-[release]: CHANGELOG.md#110
+[release]: CHANGELOG.md#120
 [cli]: packages/cli/README.md
 [guarantees]: docs/delivery/guarantees.md
