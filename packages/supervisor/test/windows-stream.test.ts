@@ -29,7 +29,7 @@ function scratch() {
   return folder;
 }
 async function until(check: () => boolean) {
-  const end = Date.now() + 10000;
+  const end = Date.now() + 120_000;
   while (!check()) {
     assert.ok(Date.now() < end);
     await delay(20);

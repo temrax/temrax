@@ -72,7 +72,13 @@ export interface VcsCapabilities {
   readonly conditionalUpdate: Capability;
 }
 
-export type PullTarget = Readonly<{ pull: PullRequest; capabilities: VcsCapabilities }>;
+export type PullTarget = Readonly<{
+  pull: PullRequest;
+  capabilities: VcsCapabilities;
+  /** Branch and actual landing when the platform can attest them. */
+  branch?: string;
+  landedCommit?: string;
+}>;
 
 export function teamMergePath(target: VcsCapabilities): 'queue' | 'serialized' | 'blocked' {
   if (target.queue === 'available' || target.queue === 'local-queue') return 'queue';

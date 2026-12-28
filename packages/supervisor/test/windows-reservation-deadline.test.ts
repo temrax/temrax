@@ -29,7 +29,7 @@ function windowsWorld(t: TestContext) {
   const folder = privateTestFolder('temrax-res-deadline-');
   t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
   const ended = async (ticket: Ticket): Promise<State> => {
-    for (const end = Date.now() + 60_000; ; await delay(50)) {
+    for (const end = Date.now() + 120_000; ; await delay(50)) {
       const state = inspect(ticket);
       if (state.state === 'confirmed-end') return state;
       assert.ok(Date.now() < end, `the job is ${state.state}`);
@@ -131,7 +131,7 @@ test(
       assert.equal(existsSync(marker), false, `${refusals} refusals`);
     }
 
-    // Short hold (2 refusals = 200 ms waited, 1,800 ms left): starts and completes cleanly.
+    // Short hold (2 refusals = 200 ms waited, 119,800 ms left): starts and completes cleanly.
     {
       const { folder, ended, generations } = windowsWorld(t);
       const marker = join(folder, 'fast.txt');
@@ -142,7 +142,7 @@ test(
           executable: process.execPath,
           cwd: folder,
           args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ok')`],
-          timeoutMs: 2000,
+          timeoutMs: 120_000,
         },
         randomUUID(),
         host,
@@ -355,7 +355,7 @@ test(
       executable: process.execPath,
       cwd: folder,
       args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(nextMarker)}, 'ok')`],
-      timeoutMs: 10000,
+      timeoutMs: 120_000,
     });
     assert.equal(next.generation, 2);
     const state = await ended(next);

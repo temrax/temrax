@@ -10,7 +10,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { OBLIGATIONS, judge, type Contract } from '../ci/gate.ts';
+import {
+  OBLIGATIONS,
+  contractOutput,
+  judge,
+  windowsPartsOutput,
+  type Contract,
+} from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -99,8 +105,8 @@ function runParts(
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     GITHUB_EVENT_NAME: contract.event,
-    TEST_PLAN: JSON.stringify(contract),
-    WINDOWS_PARTS: JSON.stringify(contract.windowsParts),
+    TEST_PLAN: contractOutput(contract),
+    WINDOWS_PARTS: windowsPartsOutput(contract),
   };
   delete env.NODE_TEST_CONTEXT;
   const node = (args: string[]) =>

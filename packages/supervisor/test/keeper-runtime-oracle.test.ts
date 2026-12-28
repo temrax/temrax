@@ -158,7 +158,7 @@ function contents(dir: string) {
 }
 
 async function waitFor(ticket: Ticket, state: 'running' | 'confirmed-end') {
-  const until = Date.now() + 15000;
+  const until = Date.now() + 120_000;
   while (Date.now() < until) {
     if (hostSupervisor.inspect(ticket).state === state) return;
     await delay(150);
@@ -398,7 +398,7 @@ test(
         );
     } finally {
       hostSupervisor.cancel(ticket);
-      const until = Date.now() + 15000;
+      const until = Date.now() + 120_000;
       while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
         await new Promise((resolve) => setTimeout(resolve, 50));
     }

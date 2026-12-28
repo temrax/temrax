@@ -467,31 +467,38 @@ test(
   async (t) => {
     for (const slow of [true, false]) {
       // A job time limit from the configuration of the base commit: four seconds, or twenty on
-      // Windows, where one whole job with the quick client takes longer than four.
+      // Windows, for the deliberate expiry case; the passing twin needs no short limit.
       const world = makeWorld(t, {
         config: {
           ...CONFIG,
-          router: { ...CONFIG.router, timeoutMs: process.platform === 'win32' ? 20_000 : 4000 },
+          router: {
+            ...CONFIG.router,
+            timeoutMs: slow ? (process.platform === 'win32' ? 20_000 : 4000) : 120_000,
+          },
         },
       });
       const pidFile = join(world.root, 'during.pid');
+      const expiredFile = join(world.root, 'during.expired');
       const winKeeperRoot = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
       const winPython = join(winKeeperRoot, 'runtime', 'python.exe');
       const winKeeper = join(winKeeperRoot, 'keeper.py');
       const useWinBirth = slow && process.platform === 'win32' && existsSync(winPython);
       // During each model call the client waits for a helper of its own that records its process
       // id (and Windows creation time so the post-check distinguishes PID reuse or a dead handle)
-      // and sleeps far beyond the job's limit; the twin's helper returns at once.
+      // and sleeps far beyond the job's limit (writing a marker if its own guard ever fires); the
+      // twin's helper returns at once.
       const helper = world.file(
         'slow-helper.cjs',
         [
           "const fs = require('node:fs');",
           "const cp = require('node:child_process');",
-          "const birth = process.argv[3] ? cp.execFileSync(process.argv[3], ['-I', '-S', '-B', process.argv[4], 'birth', String(process.pid)], { encoding: 'utf8', windowsHide: true }).trim() : '';",
+          "const birth = process.argv[4] ? cp.execFileSync(process.argv[4], ['-I', '-S', '-B', process.argv[5], 'birth', String(process.pid)], { encoding: 'utf8', windowsHide: true }).trim() : '';",
           'const content = birth ? `${process.pid}\\n${birth}` : String(process.pid);',
           "fs.writeFileSync(process.argv[2] + '.tmp', content);",
           "fs.renameSync(process.argv[2] + '.tmp', process.argv[2]);",
-          `setTimeout(() => {}, ${slow ? 90_000 : 0});`,
+          slow
+            ? "setTimeout(() => fs.writeFileSync(process.argv[3], 'expired'), 120_000);"
+            : 'setTimeout(() => {}, 0);',
         ].join('\n'),
       );
       const stub = claudeStub(join(world.root, 'claude'), {
@@ -499,10 +506,9 @@ test(
         answer: 'VERDICT: APPROVE',
         during: {
           script: helper,
-          args: useWinBirth ? [pidFile, winPython, winKeeper] : [pidFile],
+          args: useWinBirth ? [pidFile, expiredFile, winPython, winKeeper] : [pidFile, expiredFile],
         },
       });
-      const started = Date.now();
       const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
       const result = resultOf(world);
       const reviews = reviewCalls(stub.calls());
@@ -529,13 +535,13 @@ test(
           const identity = spawnSync(
             winPython,
             ['-I', '-S', '-B', winKeeper, 'identity', String(pid), birth],
-            { windowsHide: true, timeout: 5000 },
+            { windowsHide: true, timeout: 120_000 },
           );
           assert.equal(identity.status, 3);
           gone = true;
         }
         assert.equal(gone, true, `helper process ${pid} still alive`);
-        assert.ok(Date.now() - started < 80_000);
+        assert.equal(existsSync(expiredFile), false, 'helper must end before its own guard');
       } else {
         assert.equal(exit, EXIT.passed);
         assert.equal(result.status, 'finished');

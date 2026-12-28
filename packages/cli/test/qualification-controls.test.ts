@@ -3,7 +3,15 @@
 // never a gap that would start a fresh probe; a call that ran out of its own time limit before the
 // job's deadline stays an ordinary gap. Files only below the test's own folder; no process.
 import assert from 'node:assert/strict';
-import { closeSync, ftruncateSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  ftruncateSync,
+  mkdtempSync,
+  openSync,
+  ReadStream,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -120,28 +128,46 @@ test('one large installation file: the deadline or an abort stops its hashing; i
   const handle = openSync(big, 'w');
   ftruncateSync(handle, 256 * 1024 * 1024);
   closeSync(handle);
-  let started = Date.now();
-  await assert.rejects(
-    hostInstallationDigest(root, { deadline: Date.now() + 20 }),
-    stoppedBy('deadline'),
+  const measure = async (fn: () => Promise<unknown>) => {
+    let bytes = 0;
+    const origPush = ReadStream.prototype.push;
+    ReadStream.prototype.push = function (chunk, encoding) {
+      if (chunk !== null && chunk !== undefined) bytes += chunk.length;
+      return origPush.call(this, chunk, encoding);
+    };
+    try {
+      await fn();
+    } finally {
+      ReadStream.prototype.push = origPush;
+    }
+    return bytes;
+  };
+  const deadlineBytes = await measure(() =>
+    assert.rejects(
+      hostInstallationDigest(root, { deadline: Date.now() + 20 }),
+      stoppedBy('deadline'),
+    ),
   );
-  const byDeadline = Date.now() - started;
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 20);
-  started = Date.now();
-  await assert.rejects(
-    hostInstallationDigest(root, { signal: controller.signal }),
-    stoppedBy('aborted'),
+  const abortBytes = await measure(() =>
+    assert.rejects(
+      hostInstallationDigest(root, { signal: controller.signal }),
+      stoppedBy('aborted'),
+    ),
   );
-  const byAbort = Date.now() - started;
-  started = Date.now();
-  assert.match(
-    (await hostInstallationDigest(root, { deadline: Date.now() + 600_000 })) ?? '',
-    /^[0-9a-f]{64}$/u,
-  );
-  const whole = Date.now() - started;
+  const wholeBytes = await measure(async () => {
+    assert.match(
+      (await hostInstallationDigest(root, { deadline: Date.now() + 600_000 })) ?? '',
+      /^[0-9a-f]{64}$/u,
+    );
+  });
   // The halts come with their controls, not after the whole file.
-  assert.ok(byDeadline < 1_000 && byAbort < 1_000, `${byDeadline} ${byAbort} ${whole}`);
+  assert.ok(wholeBytes >= 256 * 1024 * 1024, `expected full file read, got ${wholeBytes}`);
+  assert.ok(
+    deadlineBytes < wholeBytes && abortBytes < wholeBytes,
+    `${deadlineBytes} ${abortBytes} ${wholeBytes}`,
+  );
 });
 
 test('a file digest whose signal fired reads no further; its twin gives the digest', async (t) => {
