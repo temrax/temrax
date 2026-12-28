@@ -11,6 +11,7 @@ import {
   gitConfigValue,
   gitSucceeds,
   gitText,
+  runProcess,
 } from './process.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
 import { scanBlob, scanText, type Finding, type SearchList } from './search-list.ts';
@@ -366,21 +367,105 @@ function checkCommit(
   return findings;
 }
 
+// Keep gitleaks `--log-opts` well below Windows' 32,767-character CreateProcess command-line cap.
+const MAX_GITLEAKS_LOG_OPTS = 16_000;
+
+/** Runs `git rev-list` passing revisions on stdin so argument length never limits the walk. */
+function revList(args: readonly string[], revisions: readonly string[]): string[] {
+  if (revisions.length === 0) return [];
+  if (revisions.some((item) => item === '' || item.startsWith('-') || /[\r\n]/.test(item))) {
+    throw new HookBlocked('revision not in its form');
+  }
+  const result = runProcess('git', ['rev-list', ...args, '--stdin'], `${revisions.join('\n')}\n`);
+  if (result.status !== 0) throw new HookBlocked(`git rev-list failed (exit ${result.status})`);
+  return result.stdout.toString('utf8').split(/\r?\n/).filter(Boolean);
+}
+
+/** Blocks unless the short gitleaks range resolves to the exact same commit set as the full list. */
+export function assertSameCommitSet(
+  fullCommits: readonly string[],
+  shortCommits: readonly string[],
+): void {
+  const fullSet = new Set(fullCommits);
+  const shortSet = new Set(shortCommits);
+  if (
+    fullSet.size !== fullCommits.length ||
+    shortSet.size !== shortCommits.length ||
+    fullSet.size !== shortSet.size
+  ) {
+    throw new HookBlocked('short commit range for gitleaks does not match the full commit set');
+  }
+  for (const commit of fullSet) {
+    if (!shortSet.has(commit)) {
+      throw new HookBlocked('short commit range for gitleaks does not match the full commit set');
+    }
+  }
+}
+
+/**
+ * Replaces a long new-ref exclusion list (`tip ^known1 ^known2 ...`) with the equivalent boundary
+ * form (`tip ^boundary1 ...`), proves set equality with `git rev-list --stdin`, and refuses
+ * fail-closed if even the short form exceeds `MAX_GITLEAKS_LOG_OPTS`.
+ */
+function shortGitleaksRange(
+  range: readonly string[],
+  fullCommits: readonly string[],
+): readonly string[] {
+  const tip = range[0];
+  const isNewRefRange =
+    tip !== undefined &&
+    OBJECT_ID.test(tip) &&
+    range.length > 1 &&
+    range.slice(1).every((item) => item.startsWith('^') && OBJECT_ID.test(item.slice(1)));
+  let gitleaksRange: readonly string[];
+  if (isNewRefRange) {
+    const lines = revList(['--boundary'], range);
+    const included: string[] = [];
+    const boundaries: string[] = [];
+    const seenBoundaries = new Set<string>();
+    for (const line of lines) {
+      if (line.startsWith('-')) {
+        const boundary = line.slice(1);
+        if (!OBJECT_ID.test(boundary)) {
+          throw new HookBlocked('unexpected boundary commit from git rev-list');
+        }
+        if (!seenBoundaries.has(boundary)) {
+          seenBoundaries.add(boundary);
+          boundaries.push(boundary);
+        }
+      } else {
+        included.push(line);
+      }
+    }
+    gitleaksRange = [tip, ...boundaries.map((commit) => `^${commit}`)];
+    assertSameCommitSet(fullCommits, included);
+    assertSameCommitSet(fullCommits, revList([], gitleaksRange));
+  } else {
+    gitleaksRange = range;
+  }
+  if (gitleaksRange.join(' ').length > MAX_GITLEAKS_LOG_OPTS) {
+    throw new HookBlocked(
+      'commit boundary for gitleaks is too long to pass safely; push fewer merged branches at once',
+    );
+  }
+  return gitleaksRange;
+}
+
 function checkCommitRange(
   searchList: SearchList,
   range: readonly string[],
   identity: CommitCheck = new IdentityCheck(searchList),
 ): Finding[] {
-  const commits = gitText(['rev-list', ...range])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const commits = revList([], range);
   const memory = new ScanMemory();
   const gitleaks = new GitleaksBatch();
   const findings = commits.flatMap((commit) =>
     checkCommit(searchList, commit, memory, identity, gitleaks),
   );
   findings.push(...gitleaks.scan());
-  if (commits.length > 0) findings.push(...scanCommitsWithGitleaks(range));
+  if (commits.length > 0) {
+    findings.push(...scanCommitsWithGitleaks(shortGitleaksRange(range, commits)));
+  }
   return findings;
 }
 
@@ -413,15 +498,30 @@ function commitsKnownToDestination(destination: string): string[] {
   } catch {
     throw new HookBlocked('state of the push destination unknown (ls-remote failed)');
   }
-  const known = new Set<string>();
+  const candidates: string[] = [];
+  const seen = new Set<string>();
   for (const line of advertised.split(/\r?\n/)) {
     const [objectId = '', ref = ''] = line.split('\t');
     if (ref.startsWith(RECORD_NAMESPACE)) continue;
-    if (OBJECT_ID.test(objectId) && gitSucceeds(['cat-file', '-e', `${objectId}^{commit}`])) {
-      known.add(objectId);
+    if (OBJECT_ID.test(objectId) && !seen.has(objectId)) {
+      seen.add(objectId);
+      candidates.push(objectId);
     }
   }
-  return [...known];
+  if (candidates.length === 0) return [];
+  const check = runProcess(
+    'git',
+    ['cat-file', '--batch-check=%(objecttype)'],
+    `${candidates.map((id) => `${id}^{commit}`).join('\n')}\n`,
+  );
+  if (check.status !== 0) {
+    throw new HookBlocked(`git cat-file failed (exit ${check.status})`);
+  }
+  const types = check.stdout.toString('utf8').split(/\r?\n/);
+  if (types.length !== candidates.length + 1 || types[candidates.length] !== '') {
+    throw new HookBlocked('unexpected git cat-file --batch-check output');
+  }
+  return candidates.filter((_, index) => types[index] === 'commit');
 }
 
 function pushRuleFinding(rule: string, update: PushUpdate): Finding {
@@ -475,9 +575,7 @@ function rawParents(commit: string): string[] {
  * raw parents do not.
  */
 function isWholeChain(range: readonly string[], tip: string, oldTip: string | null): boolean {
-  const commits = gitText(['rev-list', '--topo-order', ...range])
-    .split(/\r?\n/)
-    .filter(Boolean);
+  const commits = revList(['--topo-order'], range);
   if (commits[0] !== tip) return false;
   return commits.every((commit, index) => {
     const parents = rawParents(commit);
