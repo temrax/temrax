@@ -76,15 +76,53 @@ export function collectPlanArtifacts(
   return collectRunArtifacts(api, run, planArtifactPrefix);
 }
 
+/** One history artifact of a preceding group, separating expired artifacts from unreadable ones. */
+export interface HistoryArtifact {
+  readonly name: string;
+  readonly content:
+    | { readonly manifest: string; readonly files: ReadonlyMap<string, Uint8Array> }
+    | 'expired'
+    | 'unreadable';
+}
+
 /**
  * The artifacts of run `run` whose names start with G's history prefix, by the same rules: those a
- * later run's G reads from its donor run (row M7.6b).
+ * later run's G reads from its donor run (row M7.6b). Binding checks (`run` and `head`) run before
+ * `expired`, so a misbound expired artifact stays `unreadable` rather than `expired`.
  */
-export function collectHistoryArtifacts(
+export async function collectHistoryArtifacts(
   api: ActionsApi,
   run: { readonly id: string; readonly head: string },
-): Promise<CollectedArtifact[]> {
-  return collectRunArtifacts(api, run, historyArtifactPrefix);
+): Promise<HistoryArtifact[]> {
+  const listed = await api.runArtifacts(run.id);
+  const collected: HistoryArtifact[] = [];
+  for (const artifact of listed) {
+    if (!artifact.name.startsWith(historyArtifactPrefix)) continue;
+    if (artifact.run !== run.id || artifact.head !== run.head) {
+      collected.push({ name: artifact.name, content: 'unreadable' });
+      continue;
+    }
+    if (artifact.expired) {
+      collected.push({ name: artifact.name, content: 'expired' });
+      continue;
+    }
+    if (artifact.size > archiveLimits.total) {
+      collected.push({ name: artifact.name, content: 'unreadable' });
+      continue;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = await api.artifactArchive(artifact.id, archiveLimits.total);
+    } catch (error) {
+      if (error instanceof CiRefusal) {
+        collected.push({ name: artifact.name, content: 'unreadable' });
+        continue;
+      }
+      throw error;
+    }
+    collected.push({ name: artifact.name, content: contentOf(bytes) });
+  }
+  return collected;
 }
 
 async function collectRunArtifacts(
@@ -96,7 +134,12 @@ async function collectRunArtifacts(
   const collected: CollectedArtifact[] = [];
   for (const artifact of listed) {
     if (!artifact.name.startsWith(prefix)) continue;
-    if (artifact.run !== run.id || artifact.head !== run.head || artifact.expired) {
+    if (
+      artifact.run !== run.id ||
+      artifact.head !== run.head ||
+      artifact.expired ||
+      artifact.size > archiveLimits.total
+    ) {
       collected.push({ name: artifact.name, content: 'unreadable' });
       continue;
     }

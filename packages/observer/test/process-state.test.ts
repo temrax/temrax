@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   changedGroups,
+  checkKnownCommits,
   checkProcessGroups,
+  DECISION_STORE,
   GitReadFailure,
   processChanges,
+  readDecisions,
   readMainLine,
   readProcessHistory,
   readProcessState,
+  readReportHistory,
 } from '../src/index.ts';
 import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 
@@ -160,4 +168,119 @@ test('a merge brings in the side branch once, against the first parent only', as
       },
     ],
   );
+});
+
+test('readDecisions distinguishes genuine absent store from a timed-out read, and readReportHistory signals timeout', async (t) => {
+  const repo = toy(t);
+  const base = head(repo.repository);
+  const branch = repo.worktree('feat', 'toy/feat', '2026-01-01T01:00:00Z');
+  repo.commitIn(branch, '2026-01-01T01:01:00Z', 'rules/a', 'new\n', 'add rule');
+  git(
+    repo.repository,
+    '2026-01-01T01:02:00Z',
+    'merge',
+    '--no-ff',
+    'toy/feat',
+    '-m',
+    'TOY.1 land (#1)',
+  );
+
+  // 1. Genuine absent decision store: 0 decisions, no timedOut or incomplete flags — even if a
+  // nested child ref like refs/temrax/decisions/archive exists under the same prefix.
+  const missing = await readDecisions(repo.repository, () => null);
+  assert.deepEqual(missing, { decisions: [], refused: 0 });
+  git(repo.repository, null, 'update-ref', `${DECISION_STORE}/archive`, base);
+  const childOnly = await readDecisions(repo.repository, () => null);
+  assert.deepEqual(childOnly, { decisions: [], refused: 0 });
+  git(repo.repository, null, 'update-ref', '-d', `${DECISION_STORE}/archive`);
+
+  // 2. Existing decision store: real successful read, non-timeout failure, and deterministic timeout.
+  const scratch = mkdtempSync(join(tmpdir(), 'temrax-decision-store-'));
+  t.after(() => rmSync(scratch, { recursive: true, force: true }));
+  const payload = JSON.stringify({ head: base, pullRequest: 1 });
+  const digest = createHash('sha256').update(payload, 'utf8').digest('hex');
+  const payloadFile = join(scratch, digest);
+  writeFileSync(payloadFile, payload, 'utf8');
+  const blobId = git(repo.repository, null, 'hash-object', '-w', payloadFile).trim();
+  git(repo.repository, null, 'read-tree', '--empty');
+  git(repo.repository, null, 'update-index', '--add', '--cacheinfo', `100644,${blobId},${digest}`);
+  const storeTree = git(repo.repository, null, 'write-tree').trim();
+  git(repo.repository, null, 'read-tree', 'HEAD');
+  const storeCommit = git(
+    repo.repository,
+    '2026-01-01T01:03:00Z',
+    'commit-tree',
+    storeTree,
+    '-m',
+    'record decision',
+  ).trim();
+  git(repo.repository, null, 'update-ref', DECISION_STORE, storeCommit);
+
+  // 2a. Valid twin: real decision store reads cleanly with 0 gaps and populates raw entries.
+  const reader = (text: string) => {
+    const parsed = JSON.parse(text) as { head: string; pullRequest: number };
+    return { head: parsed.head, pullRequest: parsed.pullRequest, merge: null };
+  };
+  const loaded = await readDecisions(repo.repository, reader);
+  assert.equal(loaded.timedOut, undefined);
+  assert.equal(loaded.incomplete, undefined);
+  assert.equal(loaded.decisions.length, 1);
+  assert.equal(loaded.decisions[0]?.digest, digest);
+  assert.equal(loaded.decisions[0]?.decidedAt, '2026-01-01T01:03:00.000Z');
+  assert.equal(loaded.raw?.length, 1);
+
+  // 2b. Non-timeout failure on existing store: targeted record-additions child exits 128;
+  // storeRefExists still runs real Git -> incomplete is true, timedOut is NOT set.
+  const realExecFile = childProcess.execFile;
+  const interceptLog = (script: string) =>
+    t.mock.method(childProcess, 'execFile', ((
+      ...call: Parameters<typeof childProcess.execFile>
+    ) => {
+      const [program, args, opts, cb] = call;
+      if (Array.isArray(args) && args.includes('log'))
+        return realExecFile(process.execPath, ['-e', script], opts as never, cb as never);
+      return realExecFile(program, args as never, opts as never, cb as never);
+    }) as typeof childProcess.execFile);
+  const failMock = interceptLog('process.exit(128)');
+  let nonTimeout;
+  try {
+    nonTimeout = await readDecisions(repo.repository, reader);
+  } finally {
+    failMock.mock.restore();
+  }
+  assert.equal(nonTimeout.incomplete, true);
+  assert.equal(nonTimeout.timedOut, undefined);
+
+  // 2c. Deterministic timeout at the Git boundary (both POSIX and Windows): real sleeping child
+  // (10 s) killed by execFile's real 50 ms SIGKILL timeout -> both timedOut and incomplete are true.
+  const hangMock = interceptLog('setTimeout(() => {}, 10_000)');
+  let timedOut;
+  try {
+    timedOut = await readDecisions(repo.repository, reader, { timeoutMs: 50 });
+  } finally {
+    hangMock.mock.restore();
+  }
+  assert.equal(timedOut.timedOut, true);
+  assert.equal(timedOut.incomplete, true);
+
+  // 3. readReportHistory: normal budget succeeds; expired 0 ms budget reports incomplete & timedOut.
+  const line = await readMainLine(repo.repository, { main: MAIN, idPattern: ID_PATTERN });
+  const ok = await readReportHistory(repo.repository, line, groups);
+  assert.equal(ok.incomplete, false);
+  assert.equal(ok.timedOut, false);
+  const expired = await readReportHistory(repo.repository, line, groups, 0);
+  assert.equal(expired.incomplete, true);
+  assert.equal(expired.timedOut, true);
+
+  // 4. checkKnownCommits distinguishes confirmed absence from failed batch + failed single reads.
+  const absentSha = 'f'.repeat(40);
+  const presentCheck = await checkKnownCommits(repo.repository, [base, absentSha]);
+  assert.equal(presentCheck.known.has(base), true);
+  assert.equal(presentCheck.known.has(absentSha), false);
+  assert.equal(presentCheck.unchecked.size, 0);
+  const notARepo = mkdtempSync(join(tmpdir(), 'temrax-not-a-repo-'));
+  t.after(() => rmSync(notARepo, { recursive: true, force: true }));
+  const failedCheck = await checkKnownCommits(notARepo, [base, absentSha]);
+  assert.equal(failedCheck.known.size, 0);
+  assert.deepEqual([...failedCheck.unchecked].sort(), [base, absentSha].sort());
 });
