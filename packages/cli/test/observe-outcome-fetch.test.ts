@@ -14,6 +14,7 @@ import { createServer } from 'node:http';
 import { createServer as createNetServer, type AddressInfo, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { fetchBranch, fetchMain, startCollection } from '../src/collection.ts';
@@ -24,6 +25,36 @@ import { HARMLESS } from '../../verify/test/support/git-settings.ts';
 import { commit, project, PULL, put } from './support/observe-outcome.ts';
 
 const GITHUB = 'https://github.com/';
+
+function windowsKeeperPaths(): { readonly python: string; readonly keeper: string } {
+  const root = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
+  const python = join(root, 'runtime', 'python.exe');
+  const keeper = join(root, 'keeper.py');
+  assert.equal(existsSync(python), true, `missing Windows keeper Python: ${python}`);
+  assert.equal(existsSync(keeper), true, `missing Windows keeper script: ${keeper}`);
+  return { python, keeper };
+}
+
+function readWindowsBirth(pid: number): string {
+  const { python, keeper } = windowsKeeperPaths();
+  const result = spawnSync(python, ['-I', '-S', '-B', keeper, 'birth', String(pid)], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 0, `keeper birth failed for pid ${pid}: ${result.stderr}`);
+  const birth = result.stdout.trim();
+  assert.match(birth, /^\d+$/u, `unexpected keeper birth output for pid ${pid}: ${birth}`);
+  return birth;
+}
+
+function windowsIdentityStatus(pid: number, birth: string): number | null {
+  const { python, keeper } = windowsKeeperPaths();
+  return spawnSync(python, ['-I', '-S', '-B', keeper, 'identity', String(pid), birth], {
+    windowsHide: true,
+    timeout: 120_000,
+  }).status;
+}
 
 test('the collection after a delivery fetches the landing, and a missing origin changes nothing', async (t) => {
   const cleanups: (() => void)[] = [];
@@ -664,6 +695,7 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
     );
     const helperPid = Number(readFileSync(pidFile, 'utf8').trim());
     assert.ok(Number.isInteger(helperPid) && helperPid > 0);
+    const helperBirth = process.platform === 'win32' ? readWindowsBirth(helperPid) : null;
     t.mock.timers.tick(35_000);
     await withinRealTime(
       fetched,
@@ -683,10 +715,16 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
     );
     const deadline = performance.now() + 120_000;
     while (true) {
-      try {
-        process.kill(helperPid, 0);
-      } catch {
-        break;
+      if (helperBirth !== null) {
+        const status = windowsIdentityStatus(helperPid, helperBirth);
+        if (status === 3) break;
+        assert.equal(status, 0, `unexpected keeper identity status ${String(status)}`);
+      } else {
+        try {
+          process.kill(helperPid, 0);
+        } catch {
+          break;
+        }
       }
       assert.ok(performance.now() < deadline, 'credential grandchild stayed alive after timeout');
       await new Promise<void>((done) => realSetTimeout(done, 20).unref());
