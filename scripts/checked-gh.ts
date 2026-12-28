@@ -16,6 +16,7 @@
 //   node scripts/checked-gh.ts pr update-branch <number>
 //   node scripts/checked-gh.ts ci run
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
+//   node scripts/checked-gh.ts pr dequeue <number> --expected-head <sha>
 //
 // Append --github-app-id <id> --github-app-key <absolute-file> for pr create --draft
 // --head <branch>, pr ready or pr submit on github.com. Without them only gh is used.
@@ -45,6 +46,7 @@ import { supportedVersion } from './queue-gate/v5/json.ts';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import type { GitHubAppOptions } from '../packages/vcs-github/src/installation.ts';
 import { checkText } from '../.githooks/lib/checks.ts';
@@ -278,7 +280,7 @@ export interface GhSeams {
   runGh(args: readonly string[]): number;
   /**
    * Runs `gh` with these arguments and answers its exit code and standard output, which is read,
-   * not passed on: the enqueue, whose answer must name the expected head.
+   * not passed on. Queue requests inspect the answer before reporting success.
    */
   runGhForAnswer(args: readonly string[]): { readonly status: number; readonly stdout: string };
   /** The repository of the checkout's `origin`, which every call targets. */
@@ -336,6 +338,18 @@ function numberedPull(action: 'ready' | 'close' | 'update-branch'): [string, Ver
       positionals: ['number'],
       options: {},
       required: [],
+      command: ([number]) => ['pr', action, number ?? ''],
+    },
+  ];
+}
+
+function queueVerb(action: 'submit' | 'dequeue'): [string, VerbSpec] {
+  return [
+    'pr ' + action,
+    {
+      positionals: ['number'],
+      options: { '--expected-head': { kind: 'commit', ghOption: '--expected-head' } },
+      required: ['--expected-head'],
       command: ([number]) => ['pr', action, number ?? ''],
     },
   ];
@@ -423,16 +437,8 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
       command: ([number]) => ['issue', 'comment', number ?? ''],
     },
   ],
-  [
-    'pr submit',
-    {
-      positionals: ['number'],
-      options: { '--expected-head': { kind: 'commit', ghOption: '--expected-head' } },
-      required: ['--expected-head'],
-      // Not a gh command: submitToQueue builds the calls of each step.
-      command: ([number]) => ['pr', 'submit', number ?? ''],
-    },
-  ],
+  queueVerb('submit'),
+  queueVerb('dequeue'),
   numberedPull('update-branch'),
   [
     'ci run',
@@ -455,9 +461,10 @@ export interface PlannedCall {
   readonly ghArgs: readonly string[];
   readonly draftFields: Readonly<Record<string, string>>;
   readonly submit: Submit | undefined;
+  readonly dequeue?: Submit;
 }
 
-/** A pull request to put into the merge queue at exactly this head. */
+/** A pull request and the head expected for a queue operation. */
 export interface Submit {
   readonly number: string;
   readonly expectedHead: string;
@@ -571,6 +578,10 @@ export function planCall(args: readonly string[]): PlannedCall {
     }
   }
   ghArgs.push(...(spec.fixed ?? []));
+  const request = {
+    number: positionals[0] ?? '',
+    expectedHead: String(given.get('--expected-head')),
+  };
 
   return {
     verb,
@@ -579,10 +590,8 @@ export function planCall(args: readonly string[]): PlannedCall {
     files,
     ghArgs,
     draftFields,
-    submit:
-      verb === 'pr submit'
-        ? { number: positionals[0] ?? '', expectedHead: String(given.get('--expected-head')) }
-        : undefined,
+    submit: verb === 'pr submit' ? request : undefined,
+    ...(verb === 'pr dequeue' ? { dequeue: request } : {}),
   };
 }
 
@@ -714,6 +723,7 @@ function* checkedSteps(
   app?: AppClient,
 ): Steps<number> {
   if (plan.submit) return yield* submitSteps(plan.submit, target, searchList, seams, app);
+  if (plan.dequeue) return dequeue(plan.dequeue, target, seams);
   if (app) {
     if (plan.verb === 'pr ready') {
       const state = readSubmitAnswer(yield app.readSubmitState(plan.texts[0]!));
@@ -901,6 +911,104 @@ export function readSubmitAnswer(answer: string): SubmitState {
     baseTip: baseTip as string | null,
     baseConfig: baseConfig as string | null,
   };
+}
+
+// GitHub accepts the pull request ID only. It cannot compare a head or an entry ID
+// atomically. Recheck immediately before the single write and verify what it removed.
+// Never retry a write, even if the result of the first attempt is unknown.
+const DEQUEUE_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) ' +
+  '{ nameWithOwner mergeQueue(branch: "main") { id } pullRequest(number: $number) ' +
+  '{ id number state isDraft baseRefName headRefOid isInMergeQueue mergeQueueEntry { id mergeQueue { id } } } } }';
+const DEQUEUE_MUTATION =
+  'mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) ' +
+  '{ mergeQueueEntry { id pullRequest { id headRefOid } } } }';
+
+function dequeueTarget(request: Submit, target: Target, seams: GhSeams) {
+  const [owner, name] = target.repository.split('/');
+  const answer = seams.runGhForAnswer([
+    'api',
+    'graphql',
+    `--hostname=${target.host}`,
+    '-f',
+    `query=${DEQUEUE_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+    '-F',
+    `number=${request.number}`,
+  ]);
+  if (answer.status !== 0) throw new CommandRefused('could not read the queue');
+  let value: unknown;
+  try {
+    value = parseExactJson(answer.stdout);
+  } catch {
+    throw new CommandRefused('unreadable queue answer');
+  }
+  const repository = field(field(value, 'data'), 'repository');
+  const pull = field(repository, 'pullRequest');
+  const id = field(pull, 'id');
+  const queueId = field(field(repository, 'mergeQueue'), 'id');
+  const entry = field(pull, 'mergeQueueEntry');
+  const entryId = entry === null ? null : field(entry, 'id');
+  if (
+    typeof id !== 'string' ||
+    !NODE_ID.test(id) ||
+    typeof queueId !== 'string' ||
+    !/^MQ_[A-Za-z0-9_-]{1,80}$/u.test(queueId) ||
+    (entryId !== null &&
+      (typeof entryId !== 'string' || !/^MQE_[A-Za-z0-9_-]{1,80}$/u.test(entryId)))
+  )
+    throw new CommandRefused('could not identify the pull request and its queue');
+  const mergeQueue = { id: queueId };
+  const pullRequest = {
+    id,
+    number: Number(request.number),
+    state: 'OPEN',
+    isDraft: false,
+    baseRefName: QUEUE_BRANCH,
+    headRefOid: request.expectedHead,
+    isInMergeQueue: entryId !== null,
+    mergeQueueEntry: entryId === null ? null : { id: entryId, mergeQueue },
+  };
+  const expected = { nameWithOwner: target.repository, mergeQueue, pullRequest };
+  if (!isDeepStrictEqual(value, { data: { repository: expected } }))
+    throw new CommandRefused('cannot confirm the requested pull and expected head on main');
+  return { id, queueId, entryId };
+}
+
+function dequeue(request: Submit, target: Target, seams: GhSeams): number {
+  const first = dequeueTarget(request, target, seams);
+  if (first.entryId === null) throw new CommandRefused('pull request is not queued');
+  if (!isDeepStrictEqual(dequeueTarget(request, target, seams), first))
+    throw new CommandRefused('the queue entry changed before removal');
+
+  const unconfirmed = new HookBlocked(
+    'dequeue unconfirmed. Inspect the queue before taking further action',
+  );
+  try {
+    const answer = seams.runGhForAnswer([
+      'api',
+      'graphql',
+      `--hostname=${target.host}`,
+      '-f',
+      `query=${DEQUEUE_MUTATION}`,
+      '-f',
+      `id=${first.id}`,
+    ]);
+    const pullRequest = { id: first.id, headRefOid: request.expectedHead };
+    const mergeQueueEntry = { id: first.entryId, pullRequest };
+    const expected = { data: { dequeuePullRequest: { mergeQueueEntry } } };
+    if (answer.status !== 0 || !isDeepStrictEqual(parseExactJson(answer.stdout), expected))
+      throw unconfirmed;
+    const after = dequeueTarget(request, target, seams);
+    if (!isDeepStrictEqual(after, { ...first, entryId: null })) throw unconfirmed;
+  } catch {
+    throw unconfirmed;
+  }
+  seams.say(`dequeued pull request ${request.number} from main at the expected head`);
+  return 0;
 }
 
 // ---- pr submit: the admission run of the expected head ---------------------------------------
