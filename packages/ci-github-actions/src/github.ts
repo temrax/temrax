@@ -99,6 +99,18 @@ export interface ActionsApi {
 /** At most 8 MiB of JSON per answer; a page holds at most 100 entries. */
 export const answerLimit = 8 * 1024 * 1024;
 export const pageSize = 100;
+/** Backoff delays (ms) for retrying read-only artifact GET calls on transient `call_failed`. */
+export const artifactRetryDelaysMs: readonly number[] = Object.freeze([1_000, 3_000]);
+
+export interface ActionsApiOptions {
+  readonly sleep?: (ms: number) => Promise<void>;
+  /** Optional wall-clock deadline (ms since epoch); retries never sleep or start past it. */
+  readonly deadlineMs?: number;
+  readonly now?: () => number;
+}
+
+/** `call_failed` refusals caused by an oversized response body (`> limit`): never retried. */
+const oversizedRefusals = new WeakSet<CiRefusal>();
 const invalid = () => new CiRefusal('invalid_response');
 type Json = Record<string, unknown>;
 
@@ -243,10 +255,25 @@ export async function githubCall(
   } catch {
     throw new CiRefusal('call_failed');
   }
+  if (answer.oversized === true) {
+    const refusal = new CiRefusal('call_failed');
+    oversizedRefusals.add(refusal);
+    throw refusal;
+  }
   if (answer.exit !== 0 || !(answer.stdout instanceof Uint8Array))
     throw new CiRefusal('call_failed');
-  if (answer.stdout.length > limit) throw new CiRefusal('call_failed');
+  if (answer.stdout.length > limit) {
+    const refusal = new CiRefusal('call_failed');
+    oversizedRefusals.add(refusal);
+    throw refusal;
+  }
   return answer.stdout;
+}
+
+function isRetryableCallFailure(error: unknown): boolean {
+  return (
+    error instanceof CiRefusal && error.code === 'call_failed' && !oversizedRefusals.has(error)
+  );
 }
 
 export function repositoryApi(repository: string, runner: GhRunner, host: string) {
@@ -270,8 +297,30 @@ export function repositoryApi(repository: string, runner: GhRunner, host: string
 }
 
 /** The GitHub calls of the CI adapter on `repository` (`owner/name`) through `runner`. */
-export function actionsApi(repository: string, runner: GhRunner, host?: string): ActionsApi {
+export function actionsApi(
+  repository: string,
+  runner: GhRunner,
+  host?: string,
+  options?: ActionsApiOptions,
+): ActionsApi {
   const { get, call } = repositoryApi(repository, runner, host ?? 'github.com');
+  const wait =
+    options?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const now = options?.now ?? Date.now;
+  const deadlineMs = options?.deadlineMs;
+  async function retryArtifactGet<T>(read: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await read();
+      } catch (error) {
+        if (!isRetryableCallFailure(error) || attempt >= artifactRetryDelaysMs.length) throw error;
+        const delay = artifactRetryDelaysMs[attempt]!;
+        if (deadlineMs !== undefined && now() + delay >= deadlineMs) throw error;
+        await wait(delay);
+        if (deadlineMs !== undefined && now() >= deadlineMs) throw error;
+      }
+    }
+  }
   const checked = (value: string, pattern: RegExp) => {
     if (typeof value !== 'string' || !pattern.test(value)) throw new CiRefusal('invalid_request');
     return value;
@@ -311,12 +360,16 @@ export function actionsApi(repository: string, runner: GhRunner, host?: string):
     },
     async runArtifacts(run) {
       checked(run, forms.id);
-      const document = await get(`/actions/runs/${run}/artifacts?per_page=${pageSize}`);
+      const document = await retryArtifactGet(() =>
+        get(`/actions/runs/${run}/artifacts?per_page=${pageSize}`),
+      );
       return readPage(document, 'artifacts', readArtifact);
     },
     async artifactArchive(artifact, limit) {
       checked(artifact, forms.id);
-      const bytes = await call('GET', `/actions/artifacts/${artifact}/zip`, null, limit);
+      const bytes = await retryArtifactGet(() =>
+        call('GET', `/actions/artifacts/${artifact}/zip`, null, limit),
+      );
       if (bytes.length === 0) throw invalid();
       return bytes;
     },

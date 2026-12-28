@@ -1,7 +1,8 @@
 import { freshHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { chmodSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { Worker, type MessagePort } from 'node:worker_threads';
@@ -162,3 +163,74 @@ test(
     });
   },
 );
+
+test(
+  'Windows checks the three helper folders in one bootstrap call and none with a reader',
+  onlyWindows,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const artifact = provision();
+    const version = dirname(artifact.path);
+    const variant = dirname(version);
+    const check = () => checkedHelper(artifact, windowsBuilder);
+    const calls = t.mock.method(childProcess, 'execFileSync');
+    syncBuiltinESMExports();
+    const scripts = () =>
+      calls.mock.calls.filter(({ arguments: [file] }) =>
+        String(file).toLowerCase().endsWith('\\cscript.exe'),
+      ).length;
+    try {
+      assert.equal(check(), artifact.path);
+      assert.equal(scripts(), 1);
+      for (const folder of [store, variant, version]) {
+        acl(folder, '/grant', '*S-1-1-0:(W)');
+        try {
+          assert.throws(check, refused('owner-check'));
+        } finally {
+          acl(folder, '/remove:g', '*S-1-1-0');
+        }
+        assert.equal(check(), artifact.path);
+      }
+
+      await withFolderChecks(async () => {
+        provision();
+        const before = scripts();
+        assert.equal(check(), artifact.path);
+        acl(version, '/grant', '*S-1-1-0:(W)');
+        try {
+          assert.throws(check, refused('owner-check'));
+        } finally {
+          acl(version, '/remove:g', '*S-1-1-0');
+        }
+        assert.equal(check(), artifact.path);
+        assert.equal(scripts(), before);
+      });
+
+      const moved = join(variant, 'moved-version');
+      renameSync(version, moved);
+      symlinkSync(moved, version, 'junction');
+      assert.throws(check, /artifact-unavailable/);
+      unlinkSync(version);
+      renameSync(moved, version);
+      assert.equal(check(), artifact.path);
+    } finally {
+      calls.mock.restore();
+      syncBuiltinESMExports();
+    }
+  },
+);
+
+test('a partial Windows folder answer cannot authorize a helper', onlyWindows, (t) => {
+  freshHelperStore(t);
+  const artifact = provision();
+  const check = () => checkedHelper(artifact, windowsBuilder);
+  const partial = t.mock.method(childProcess, 'execFileSync', () => 'checked 2\r\n');
+  syncBuiltinESMExports();
+  try {
+    assert.throws(check, refused('owner-check'));
+  } finally {
+    partial.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(check(), artifact.path);
+});

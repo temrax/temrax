@@ -127,6 +127,7 @@ export interface PublishedGovernanceStore<K extends GovernanceRecordKind> {
 export async function readPublishedGovernanceStore<K extends GovernanceRecordKind>(
   repository: GitRepository,
   kind: K,
+  options: { readonly confirmedTip?: string | null } = {},
 ): Promise<PublishedGovernanceStore<K>> {
   const store: DigestStore = {
     repository: repository.repository,
@@ -134,7 +135,7 @@ export async function readPublishedGovernanceStore<K extends GovernanceRecordKin
     ref: governanceRefs[kind],
   };
   try {
-    const { tip, entries } = await readStoreSnapshot(store, storeMessage(kind), broken);
+    const { tip, entries } = await readStoreSnapshot(store, storeMessage(kind), broken, options);
     if (tip === null) return { tip, records: [] };
     return { tip, records: await readRecords(store, entries, kind) };
   } catch (error) {

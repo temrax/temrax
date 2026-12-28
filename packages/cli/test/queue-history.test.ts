@@ -27,6 +27,12 @@ function archive(manifest: string, files: Map<string, Uint8Array>) {
   ]);
 }
 
+let pinBefore = '1'.repeat(40);
+let pinAfter = '1'.repeat(40);
+let expired4711 = false;
+let continuityAnswer: QueueRunAnswer['continuity'];
+let lastHistoryResult: Awaited<ReturnType<NonNullable<QueueRunInput['storeHistory']>>> | undefined;
+
 const archives = new Map<string, Uint8Array>();
 const unexpected = (): never => {
   throw new Error('unexpected platform call');
@@ -56,8 +62,8 @@ function platform(path: string, workflowUrl: string): ActionsApi {
       {
         id: run,
         name: 'temrax-history-1',
-        size: archives.get(run)!.length,
-        expired: false,
+        size: (archives.get(run) ?? new Uint8Array()).length,
+        expired: run === '4711' ? expired4711 : false,
         run,
         head: run === '4711' ? base : group,
       },
@@ -85,17 +91,30 @@ export function resolveCommit(_git: unknown, revision: string) {
   assert.equal(revision, base + '^1');
   return parent;
 }
-export function execFile(_git: string, args: string[], _options: unknown, done: () => void) {
+export function execFile(
+  _git: string,
+  args: string[],
+  _options: unknown,
+  done: (err: null, stdout?: string) => void,
+) {
+  if (args[2] === 'ls-tree' && args[6] === 'temrax.pin.json') {
+    const oid = args[4] === parent ? pinBefore : pinAfter;
+    done(null, `100644 blob ${oid}\ttemrax.pin.json\0`);
+    return;
+  }
   assert.equal(args[2], 'init');
-  done();
+  done(null, '');
 }
 export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswer> {
   assert.equal(input.serverVerify, undefined);
-  assert.deepEqual(await input.storeTips?.([]), {
-    outcome: 'rewritten',
-    reason: 'tip_removed',
-    ref: tips[0]!.ref,
-  });
+  if (input.storeHistory !== undefined) lastHistoryResult = await input.storeHistory();
+  if (!expired4711 && archives.has('4711') && lastHistoryResult?.status === 'confirmed') {
+    assert.deepEqual(await input.storeTips?.([]), {
+      outcome: 'rewritten',
+      reason: 'tip_removed',
+      ref: tips[0]!.ref,
+    });
+  }
   return {
     outcome: 'void',
     repository: REPOSITORY,
@@ -107,6 +126,7 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
     entry: { first: null, last: null },
     content: null,
     records: { tips, counts: {} },
+    ...(continuityAnswer === undefined ? {} : { continuity: continuityAnswer }),
     contract: null,
     decision: null,
     verify: null,
@@ -206,4 +226,68 @@ test('G detects a removed ref and writes only observed tips for the next require
     outcome: 'none',
     reason: 'no_run',
   });
+
+  // V1.281a: same pin => confirmed incremental; changed pin => confirmed non-incremental + check still catches rewind;
+  // corrupt digest => corrupt (never missing); expired => missing + visible report/JSON continuity disclosure.
+  assert.equal(lastHistoryResult?.status, 'confirmed');
+  assert.equal(lastHistoryResult?.incremental, true);
+
+  // Pin changed between base^1 and base: forces full history check (incremental: false) while keeping rewind check.
+  pinAfter = '2'.repeat(40);
+  continuityAnswer = { status: 'verified', incremental: false };
+  const outPin = join(root, 'out-pin');
+  await gateQueueRun(
+    args.map((v) =>
+      v === folder ? join(root, 'history-pin') : v === join(root, 'out') ? outPin : v,
+    ),
+    host,
+  );
+  assert.equal(lastHistoryResult?.status, 'confirmed');
+  assert.equal(lastHistoryResult?.incremental, false);
+  assert.deepEqual(await lastHistoryResult.check([]), {
+    outcome: 'rewritten',
+    reason: 'tip_removed',
+    ref: tips[0]!.ref,
+  });
+  assert.match(readFileSync(join(outPin, 'report.md'), 'utf8'), /full history after pin\/format/);
+  pinAfter = '1'.repeat(40);
+
+  // Corrupt evidence file digest in donor archive => hard corrupt, never downgraded to missing.
+  const badFiles = new Map(previous.files);
+  const [donorDigest] = badFiles.keys();
+  badFiles.set(donorDigest!, new TextEncoder().encode('tampered'));
+  archives.set('4711', archive(previous.manifest, badFiles));
+  const outCorrupt = join(root, 'out-corrupt');
+  await gateQueueRun(
+    args.map((v) =>
+      v === folder ? join(root, 'history-corrupt') : v === join(root, 'out') ? outCorrupt : v,
+    ),
+    host,
+  );
+  assert.deepEqual(lastHistoryResult, { status: 'corrupt', reason: 'tips_unreadable' });
+
+  // Expired donor artifact => missing + visible unverified continuity disclosure in report & JSON.
+  expired4711 = true;
+  continuityAnswer = { status: 'unverified', reason: 'artifact_expired' };
+  const outExpired = join(root, 'out-expired');
+  await gateQueueRun(
+    args.map((v) =>
+      v === folder ? join(root, 'history-expired') : v === join(root, 'out') ? outExpired : v,
+    ),
+    host,
+  );
+  assert.deepEqual(lastHistoryResult, { status: 'missing', reason: 'artifact_expired' });
+  assert.match(
+    readFileSync(join(outExpired, 'report.md'), 'utf8'),
+    /History continuity: unverified \(`artifact_expired`\); full store history checked/,
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(outExpired, 'queue-run.json'), 'utf8')).continuity,
+    {
+      status: 'unverified',
+      reason: 'artifact_expired',
+    },
+  );
+  expired4711 = false;
+  continuityAnswer = undefined;
 });

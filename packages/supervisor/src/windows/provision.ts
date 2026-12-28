@@ -16,6 +16,7 @@ import { callCause, classifyHelper } from '../helper.ts';
 import {
   currentUser,
   checkOwnedFolder,
+  checkOwnedFolders,
   createOwnedFolder,
   ownFolder,
   systemRoot,
@@ -78,6 +79,7 @@ export const windowsBuilder: HelperBuilder = {
   createFolder: createOwnedFolder,
   ownFolder,
   checkFolder: checkOwnedFolder,
+  checkVersionFolders: checkOwnedFolders,
   prebuilt: true,
   files: pinned.map((file) => file.name),
   authorised: [manifestDigest(pinned)],

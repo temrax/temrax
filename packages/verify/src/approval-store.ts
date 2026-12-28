@@ -23,12 +23,10 @@ import {
   checkStoreRef,
   forEachStoreBlob,
   isDigestName,
-  readStoreBlobs,
   readStoreEntries,
   readStoreOrigin,
   readStoreSnapshot,
   readStoreTip,
-  recordsPerRead,
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
@@ -133,19 +131,17 @@ export async function readStoredRecords<K extends VerifyRecordKind>(
   if (tip === null) return records;
   const entries = await readStoreEntries(store, tip, broken);
   const held = named.filter((digest) => entries.has(digest));
-  for (let from = 0; from < held.length; from += recordsPerRead) {
-    const part = held.slice(from, from + recordsPerRead);
-    for (const [digest, bytes] of await readStoreBlobs(store, part, entries)) {
-      // A blob under its own digest that is not the canonical text of a record of the kind was not
-      // written by this store.
-      try {
-        records.set(digest, readCanonicalRecord(decodeText(bytes), kind));
-      } catch (error) {
-        if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-        throw error;
-      }
+  await forEachStoreBlob(store, held, entries, (digest, bytes) => {
+    if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+    // A blob under its own digest that is not the canonical text of a record of the kind was not
+    // written by this store.
+    try {
+      records.set(digest, readCanonicalRecord(decodeText(bytes), kind));
+    } catch (error) {
+      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+      throw error;
     }
-  }
+  });
   return records;
 }
 
@@ -220,9 +216,12 @@ function publishedRecord(digest: string, bytes: Buffer): PublishedApprovalRecord
  * a canonical record of a kind the store holds, named by its digest. Anything else refuses the whole
  * store with `PublishedStoreRefusal`.
  */
-export async function readPublishedApprovals(store: ApprovalStore): Promise<PublishedApprovals> {
+export async function readPublishedApprovals(
+  store: ApprovalStore,
+  options: { readonly confirmedTip?: string | null } = {},
+): Promise<PublishedApprovals> {
   try {
-    const { tip, entries } = await readStoreSnapshot(store, approvalStoreMessage, broken);
+    const { tip, entries } = await readStoreSnapshot(store, approvalStoreMessage, broken, options);
     if (tip === null) return { tip, records: [] };
     const sorted = [...entries.keys()].sort();
     const records: PublishedApprovalRecord[] = [];
