@@ -446,8 +446,9 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   const first = new Promise<void>((done) => (connected = done));
   const server = createNetServer((socket) => {
     sockets.add(socket);
-    // Keep sending incomplete HTTP response headers above `http.lowSpeedLimit=1` so Git's own
-    // `http.lowSpeedTime=30` fallback cannot end the fetch on its own; only the tree stop can.
+    // Keep sending unfinished HTTP response body bytes above `http.lowSpeedLimit=1` (libcurl
+    // counts body bytes, not headers) so Git's own `http.lowSpeedTime=30` fallback cannot end
+    // the fetch on its own; only the tree stop can.
     let started = false;
     let drip: ReturnType<typeof setInterval> | undefined;
     const stopDrip = () => {
@@ -460,9 +461,12 @@ test('a fetch that gets no answer ends with every program it started', async (t)
     socket.on('data', () => {
       if (started) return;
       started = true;
-      socket.write('HTTP/1.1 200 OK\r\n');
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nContent-Length: 60000\r\n\r\n',
+      );
+      socket.write('000c# hold!\n');
       drip = realSetInterval(() => {
-        if (!socket.destroyed) socket.write('X-Hold: 1\r\n');
+        if (!socket.destroyed) socket.write('000c# hold!\n');
       }, 1_000);
       drip.unref();
       keepAlives.add(drip);
@@ -517,7 +521,7 @@ test('a fetch that gets no answer ends with every program it started', async (t)
       realSetTimeout,
       realClearTimeout,
     );
-    // The keep-alive headers kept Git's helper active beyond its 30 s low-speed fallback, so
+    // The unfinished body traffic kept Git's helper active beyond its 30 s low-speed fallback, so
     // socket close proves the timeout stopped the whole Git process tree.
     await withinRealTime(
       Promise.all(connections),
