@@ -302,36 +302,13 @@ for (const code of [7, 0])
       import {existsSync,writeFileSync} from 'node:fs';
       import {setTimeout as delay} from 'node:timers/promises';
       console.log('listening');
-      writeFileSync('ready',String(process.pid));
+      writeFileSync('ready','');
       const guard=Date.now()+120000;
       while(!existsSync('done')&&Date.now()<guard)await delay(25);
       writeFileSync(existsSync('done')?'stopped':'expired','');
     `,
     });
     const exists = (name: string) => existsSync(join(repo, name));
-    const alive = (pid: number) => {
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const serverPid = () => {
-      if (!exists('ready')) return 0;
-      const pid = Number(readFileSync(join(repo, 'ready'), 'utf8').trim());
-      return Number.isSafeInteger(pid) && pid > 0 ? pid : 0;
-    };
-    t.after(() => {
-      const pid = serverPid();
-      if (pid && alive(pid)) {
-        try {
-          process.kill(pid, 'SIGKILL');
-        } catch {
-          // already gone
-        }
-      }
-    });
     try {
       const exit = await runCommand(
         {
@@ -354,15 +331,8 @@ for (const code of [7, 0])
       assert.ok(!exists('expired'));
     } finally {
       writeFileSync(join(repo, 'done'), '');
-      const pid = serverPid();
       const guard = Date.now() + 120_000;
-      while (
-        !exists('stopped') &&
-        !exists('expired') &&
-        (pid ? alive(pid) : Date.now() < guard) &&
-        Date.now() < guard
-      )
-        await delay(25);
+      while (!exists('stopped') && !exists('expired') && Date.now() < guard) await delay(25);
     }
     assert.ok(exists('stopped'));
   });

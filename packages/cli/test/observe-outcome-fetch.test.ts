@@ -437,22 +437,47 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   const { world, repository } = project(t, 'tests', false);
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
   const connections: Promise<unknown>[] = [];
   const sockets = new Set<Socket>();
+  const keepAlives = new Set<ReturnType<typeof setInterval>>();
   let connected = () => {};
   const first = new Promise<void>((done) => (connected = done));
   const server = createNetServer((socket) => {
     sockets.add(socket);
-    socket.resume().on('error', () => {});
+    // Keep sending incomplete HTTP response headers above `http.lowSpeedLimit=1` so Git's own
+    // `http.lowSpeedTime=30` fallback cannot end the fetch on its own; only the tree stop can.
+    let started = false;
+    let drip: ReturnType<typeof setInterval> | undefined;
+    const stopDrip = () => {
+      if (drip !== undefined) {
+        realClearInterval(drip);
+        keepAlives.delete(drip);
+        drip = undefined;
+      }
+    };
+    socket.on('data', () => {
+      if (started) return;
+      started = true;
+      socket.write('HTTP/1.1 200 OK\r\n');
+      drip = realSetInterval(() => {
+        if (!socket.destroyed) socket.write('X-Hold: 1\r\n');
+      }, 1_000);
+      drip.unref();
+      keepAlives.add(drip);
+      connected();
+    });
+    socket.on('error', stopDrip);
     connections.push(
       new Promise((closed) =>
         socket.on('close', () => {
+          stopDrip();
           sockets.delete(socket);
           closed(undefined);
         }),
       ),
     );
-    connected();
   });
   const { SystemRoot } = process.env;
   let timersEnabled = false;
@@ -482,6 +507,8 @@ test('a fetch that gets no answer ends with every program it started', async (t)
       fetchSettled = true;
     });
     await withinRealTime(first, 120_000, 'fetch never connected', realSetTimeout, realClearTimeout);
+    assert.equal(fetchSettled, false);
+    assert.ok(sockets.size > 0);
     t.mock.timers.tick(35_000);
     await withinRealTime(
       fetched,
@@ -490,7 +517,8 @@ test('a fetch that gets no answer ends with every program it started', async (t)
       realSetTimeout,
       realClearTimeout,
     );
-    // Git's helper held the connection. By itself it would give up after 30 silent seconds.
+    // The keep-alive headers kept Git's helper active beyond its 30 s low-speed fallback, so
+    // socket close proves the timeout stopped the whole Git process tree.
     await withinRealTime(
       Promise.all(connections),
       120_000,
@@ -502,6 +530,8 @@ test('a fetch that gets no answer ends with every program it started', async (t)
   } finally {
     // Cleanup always runs before `t.after(removeAll)` so a failure cannot leave a listening server,
     // a running Git tree, mocked timers or a poisoned SystemRoot behind.
+    for (const timer of keepAlives) realClearInterval(timer);
+    keepAlives.clear();
     for (const socket of sockets) socket.destroy();
     if (fetched !== undefined && !fetchSettled) {
       if (timersEnabled) {
