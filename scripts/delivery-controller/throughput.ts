@@ -184,7 +184,7 @@ function compareTwo(first: Passage, second: Passage): Transition {
     startedAt,
     earliestAt,
     laterBy: startedAt && earliestAt ? secondsBetween(startedAt, earliestAt) : null,
-    lateFor: [...new Set(late.at(-1)?.reasons ?? [])],
+    lateFor: [...new Set(late.flatMap(({ reasons }) => reasons))],
     held,
     overlap:
       startedAt && first.auditedAt ? Math.max(0, secondsBetween(startedAt, first.auditedAt)) : null,

@@ -91,13 +91,19 @@ test('a successor that is ready only after the audit is held by no rule', () => 
 
 test('behind a red audit nothing is submitted; its twin behind a green one is', () => {
   const red = transition({ audit: 'red' })!;
-  assert.deepEqual([red.earliestAt, red.laterBy, red.lateFor], [null, null, ['audit_red']]);
+  assert.deepEqual(
+    [red.earliestAt, red.laterBy, red.lateFor],
+    [null, null, ['audit_pending', 'audit_red']],
+  );
   assert.equal(transition()!.earliestAt, at('10:14:00'));
 });
 
 test('behind a dropped group the next one goes at once, on the base that was audited before', () => {
   const dropped = transition({ end: 'dropped', auditedAt: null, audit: null })!;
-  assert.deepEqual([dropped.earliestAt, dropped.laterBy], [at('10:12:00'), -20]);
+  assert.deepEqual(
+    [dropped.earliestAt, dropped.laterBy, dropped.lateFor],
+    [at('10:12:00'), -20, []],
+  );
 });
 
 test('an audit that has not ended leaves the earliest time open', () => {
