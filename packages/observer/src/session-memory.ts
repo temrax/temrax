@@ -7,7 +7,7 @@ import { readJournal, type JournalTip } from './journal.ts';
 import { namespaceFolder, type StreamLayout } from './layout.ts';
 import { memoryFile } from './memory-file.ts';
 
-const name = 'session-readings.json';
+const defaultName = 'session-readings.json';
 const limit = 16 * 1024 * 1024;
 
 interface Saved<T> {
@@ -23,8 +23,11 @@ export async function sessionMemory<T>(
   destination: JournalDestination | null,
   seen: Map<string, JournalEntry>,
   context: unknown,
+  name: string = defaultName,
 ) {
   const scope = sha256(JSON.stringify([1, layout.stream, layout.privateAccount, context]));
+  let priorChecksum: string | null = null;
+  let priorTip: JournalTip | null = null;
   async function load() {
     if (!destination) return;
     try {
@@ -43,6 +46,8 @@ export async function sessionMemory<T>(
           ? journal.tip.hash
           : journal.entries[sequence + 1]?.previous;
       if (previous !== hash) return;
+      priorChecksum = saved.checksum;
+      priorTip = saved.data.tip;
       return new Map(saved.data.files);
     } catch {
       return;
@@ -61,8 +66,15 @@ export async function sessionMemory<T>(
         const data = { scope, tip, files: [...next] };
         const text = JSON.stringify(data);
         if (Buffer.byteLength(text) > limit - 128) return;
+        const checksum = sha256(text);
+        if (
+          priorChecksum === checksum &&
+          priorTip?.sequence === tip.sequence &&
+          priorTip?.hash === tip.hash
+        )
+          return;
         const folder = namespaceFolder(layout, layout.streamLevels, true);
-        memoryFile(folder, name).keep({ checksum: sha256(text), data });
+        memoryFile(folder, name).keep({ checksum, data });
       } catch {
         /* A concurrent writer, a sharing violation or a full disk just loses these hints. */
       }

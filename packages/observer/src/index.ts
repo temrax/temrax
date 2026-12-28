@@ -81,6 +81,7 @@ export {
   type HostedProject,
   GitReadFailure,
   gitReadForms,
+  checkKnownCommits,
   knownCommits,
   originDefault,
   pullHeads,
@@ -89,6 +90,7 @@ export {
   recordBlob,
   recordBlobs,
   reflog,
+  storeRefExists,
 } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {

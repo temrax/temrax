@@ -24,6 +24,7 @@ import { decisionText, OUTPUT, priceOf, put, sessionElsewhere } from './support/
 import { SESSION_CANARY } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
 import { costModel, type CostModel } from '../src/ui/cost-model.ts';
+import { renderPage } from '../src/ui/page.ts';
 import { readClients, type JournalView } from '../src/observe.ts';
 
 const now = '2026-01-20T12:00:00Z';
@@ -447,4 +448,113 @@ test('a refused or unconfirmed direct push never records a landing, even if the 
   git(work, ['update-ref', 'refs/remotes/origin/main', head]);
   assert.equal(await run(['observe'], host), 0);
   assert.equal(JSON.parse(world.world.lines.at(-1)!).deliveries, 0);
+});
+
+test('timed-out observer sources appear in costModel and mount a notice in drawArea on the UI page', () => {
+  const pageScript = (name: string) =>
+    readFileSync(new URL(`../src/ui/page/${name}`, import.meta.url), 'utf8');
+  interface FakeNode {
+    readonly tag: string;
+    readonly children: (FakeNode | string)[];
+    readonly style: { setProperty(name: string, value: string): void };
+    readonly classList: { add(...names: string[]): void; remove(...names: string[]): void };
+    readonly dataset: Record<string, string>;
+    append(...items: (FakeNode | string)[]): void;
+    replaceChildren(...items: (FakeNode | string)[]): void;
+    contains(other: unknown): boolean;
+    querySelector(selector: string): FakeNode | null;
+    setAttribute(name: string, value: string): void;
+    addEventListener(name: string, handler: unknown): void;
+    textContent: string;
+  }
+  const makeNode = (tag: string): FakeNode => {
+    const children: (FakeNode | string)[] = [];
+    return {
+      tag,
+      children,
+      style: { setProperty() {} },
+      classList: { add() {}, remove() {} },
+      dataset: {},
+      append(...items) {
+        children.push(...items);
+      },
+      replaceChildren(...items) {
+        children.length = 0;
+        children.push(...items);
+      },
+      contains: () => false,
+      querySelector: () => null,
+      setAttribute() {},
+      addEventListener() {},
+      get textContent() {
+        return children
+          .map((child) => (typeof child === 'string' ? child : child.textContent))
+          .join('');
+      },
+      set textContent(value: string) {
+        children.length = 0;
+        children.push(value);
+      },
+    };
+  };
+  const mountCostArea = (cost: CostModel): string => {
+    const html = renderPage({
+      format: 'temrax-ui/1',
+      generatedAt: now,
+      project: { name: 'org/repo', github: 'org/repo' },
+      journal: { state: 'collected', code: null, message: null, lastCollection: null },
+      cost,
+    });
+    const json = dataOf(html);
+    const fakeDocument = {
+      activeElement: null,
+      getElementById: (id: string) =>
+        id === 'data' ? { textContent: JSON.stringify(json) } : makeNode('div'),
+      createElement: (tag: string) => makeNode(tag),
+      createElementNS: (_ns: string, tag: string) => makeNode(tag),
+    };
+    const nodes: (FakeNode | null)[] = runInNewContext(
+      `${pageScript('parts.js')}\n${pageScript('figures.js')}\n${pageScript('outcomes.js')}\n${pageScript('detail.js')}\n${pageScript('cost.js')}\ndrawArea(AREAS[0], [], new URLSearchParams())`,
+      {
+        document: fakeDocument,
+        history: { replaceState() {} },
+        showAreas() {},
+        URLSearchParams,
+        Intl,
+        Date,
+        Math,
+        Object,
+        Array,
+        Set,
+        Map,
+        JSON,
+        String,
+        Number,
+      },
+    );
+    return nodes.map((node) => (node ? node.textContent : '')).join('\n');
+  };
+
+  const normal = costModel(
+    view(
+      [call('2026-01-19T10:00:00Z', 'claude-haiku-5-5', '1')],
+      [landing(1, '2026-01-19T12:00:00Z')],
+    ),
+  );
+  assert.equal(normal.timedOut, undefined);
+  assert.doesNotMatch(mountCostArea(normal), /Incomplete reading \(time limit reached\)/u);
+
+  const timedOutView: JournalView = {
+    ...view(
+      [call('2026-01-19T10:00:00Z', 'claude-haiku-5-5', '1')],
+      [landing(1, '2026-01-19T12:00:00Z')],
+    ),
+    timedOut: ['gate-local', 'process-change'],
+  };
+  const cost = costModel(timedOutView);
+  assert.deepEqual(cost.timedOut, ['gate-local', 'process-change']);
+
+  const mounted = mountCostArea(cost);
+  assert.match(mounted, /Incomplete reading \(time limit reached\)/u);
+  assert.match(mounted, /gate decisions and process history/u);
 });

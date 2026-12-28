@@ -2,7 +2,7 @@
 // checked out and what a commit's tree holds. Every command line is built here from an allow-list
 // of read-only forms; nothing writes a ref, an object of the repository, the index or a working tree,
 // and nothing talks to a remote.
-import { execFile } from 'node:child_process';
+import childProcess from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, parse } from 'node:path';
@@ -13,12 +13,15 @@ export class GitReadFailure extends Error {
   readonly form: string;
   /** Git's exit code, or `null` when Git did not exit by itself (not found, killed). */
   readonly exitCode: number | null;
+  /** `true` when Git was killed because the caller's time limit expired. */
+  readonly timedOut: boolean;
 
-  constructor(form: string, exitCode: number | null) {
+  constructor(form: string, exitCode: number | null, timedOut = false) {
     super(`git_read_failed: ${form}`);
     this.name = 'GitReadFailure';
     this.form = form;
     this.exitCode = exitCode;
+    this.timedOut = timedOut;
   }
 }
 
@@ -100,7 +103,7 @@ function runBuffer(
   return new Promise<Buffer>((resolve, reject) => {
     const program = git ?? observerProgram(folder, 'git');
     if (!program) throw new GitReadFailure(form, null);
-    const child = execFile(
+    const child = childProcess.execFile(
       program,
       [
         // No project hooks, file watcher or signature helper during a read.
@@ -123,7 +126,16 @@ function runBuffer(
       },
       (error, stdout) => {
         if (error === null) resolve(stdout);
-        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+        else
+          reject(
+            new GitReadFailure(
+              form,
+              typeof error.code === 'number' ? error.code : null,
+              Boolean(
+                error.killed && timeout > 0 && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+              ),
+            ),
+          );
       },
     );
     if (input === undefined) return;
@@ -574,14 +586,16 @@ export async function isAncestor(
   }
 }
 
-/** Those of the commits that the repository holds. */
-export async function knownCommits(
+/** Those of the commits that the repository holds, plus any commits whose presence could not be confirmed. */
+export async function checkKnownCommits(
   repository: string,
   commits: readonly string[],
-): Promise<ReadonlySet<string>> {
-  checked(commits.every((commit) => fullId.test(commit)));
+): Promise<{ readonly known: ReadonlySet<string>; readonly unchecked: ReadonlySet<string> }> {
+  const unique = [...new Set(commits)];
+  checked(unique.every((commit) => fullId.test(commit)));
   const known = new Set<string>();
-  if (commits.length === 0) return known;
+  const unchecked = new Set<string>();
+  if (unique.length === 0) return { known, unchecked };
   const args = ['rev-list', '--no-walk', '--ignore-missing', '--stdin', '--'];
   try {
     const out = await run(
@@ -590,21 +604,30 @@ export async function knownCommits(
       args,
       0,
       undefined,
-      `${commits.join('\n')}\n`,
+      `${unique.join('\n')}\n`,
     );
     for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    for (const id of commits) {
+    for (const id of unique) {
       try {
         const out = await run(repository, 'known-commits', args, 0, undefined, `${id}\n`);
         for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
       } catch (singleError) {
         if (!(singleError instanceof GitReadFailure)) throw singleError;
+        unchecked.add(id);
       }
     }
   }
-  return known;
+  return { known, unchecked };
+}
+
+/** Those of the commits that the repository holds. */
+export async function knownCommits(
+  repository: string,
+  commits: readonly string[],
+): Promise<ReadonlySet<string>> {
+  return (await checkKnownCommits(repository, commits)).known;
 }
 
 /** The heads of pull requests that somebody fetched from GitHub, by their number. */
@@ -873,14 +896,21 @@ export function recordAdditions(repository: string, git: string, tip: string) {
   return additions(repository, tip, git);
 }
 
-/** When each record of a local store was added, by its digest. */
-export function recordTimes(repository: string, ref: string) {
+/** Whether a local record store ref exists in `repository`. */
+export async function storeRefExists(repository: string, ref: string): Promise<boolean> {
   checked(storeRef.test(ref));
-  return additions(repository, ref);
+  const out = await run(repository, 'branch-tips', ['for-each-ref', '--format=%(refname)', ref]);
+  return out.split('\n').some((line) => line === ref);
+}
+
+/** When each record of a local store was added, by its digest. */
+export function recordTimes(repository: string, ref: string, timeoutMs = 10000) {
+  checked(storeRef.test(ref));
+  return additions(repository, ref, undefined, timeoutMs);
 }
 
 // Digest names cannot contain a line break.
-async function additions(repository: string, tip: string, git?: string) {
+async function additions(repository: string, tip: string, git?: string, timeoutMs = 10000) {
   const listing = await run(
     repository,
     'record-additions',
@@ -901,7 +931,7 @@ async function additions(repository: string, tip: string, git?: string) {
       tip,
       '--',
     ],
-    10000,
+    timeoutMs,
     git,
   );
   const times = new Map<string, string>();

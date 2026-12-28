@@ -41,6 +41,10 @@ interface RecordInput {
 interface Collection {
   readonly lines: string[];
   readonly storedRecords: typeof storedRecords;
+  readonly preloadedDecisions?: readonly {
+    readonly digest: string;
+    readonly text: string | null;
+  }[];
   tally(adapter: string): { read: number; refused: number };
   pending(path: string): void;
   entries(
@@ -166,7 +170,10 @@ async function collectStore(
     }
   >();
   try {
-    const records = collection.storedRecords(input.repository, governanceRefs[kind]);
+    const records =
+      kind === 'gate-decision' && collection.preloadedDecisions !== undefined
+        ? collection.preloadedDecisions
+        : collection.storedRecords(input.repository, governanceRefs[kind]);
     for await (const { digest, text } of records) {
       if (text === null) {
         if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
