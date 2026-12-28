@@ -144,3 +144,144 @@ test('stage 1b: a store tip that did not only grow since the donor read it voids
   assert.deepEqual(codes(grown), []);
   assert.notEqual(grown.decision, null);
 });
+
+test('V1.281a: storeHistory verifies incrementally, enforces pin-switch full check + rewind refusal, discloses missing prior group, refuses corrupt artifacts, and preserves broken-store-first precedence', async (t) => {
+  const world = await queueWorld(t);
+  await bothReviews(world);
+  const currentTips = await tipsOf(world.repository.git, [
+    'refs/temrax/approvals',
+    'refs/temrax/choices',
+    'refs/temrax/contracts',
+    'refs/temrax/results',
+    'refs/temrax/verdicts',
+  ]);
+
+  // 1. Confirmed incremental: passes with verified incremental continuity.
+  const incremental = await world.run({
+    storeHistory: async () => ({
+      status: 'confirmed',
+      tips: currentTips,
+      incremental: true,
+      check: async () => ({ outcome: 'grown' }),
+    }),
+  });
+  assert.deepEqual(codes(incremental), []);
+  assert.deepEqual(incremental.continuity, { status: 'verified', incremental: true });
+  assert.notEqual(incremental.decision, null);
+
+  // 2. Pin-switch (incremental: false) + rewind still refuses records_rewritten; grown twin passes.
+  const pinRewind = await world.run({
+    storeHistory: async () => ({
+      status: 'confirmed',
+      tips: currentTips,
+      incremental: false,
+      check: async () => ({
+        outcome: 'rewritten',
+        ref: 'refs/temrax/verdicts',
+        reason: 'not_descendant',
+      }),
+    }),
+  });
+  assert.equal(pinRewind.outcome, 'void');
+  assert.deepEqual(codes(pinRewind), ['records_rewritten']);
+  assert.equal(pinRewind.continuity, undefined);
+  assert.equal(pinRewind.decision, null);
+
+  const pinGrown = await world.run({
+    storeHistory: async () => ({
+      status: 'confirmed',
+      tips: currentTips,
+      incremental: false,
+      check: async () => ({ outcome: 'grown' }),
+    }),
+  });
+  assert.deepEqual(codes(pinGrown), []);
+  assert.deepEqual(pinGrown.continuity, { status: 'verified', incremental: false });
+  assert.notEqual(pinGrown.decision, null);
+
+  // 3. Missing/expired prior group falls back to full check with visible unverified disclosure
+  // and MUST NOT call legacy storeTips or re-query storeHistory.
+  let missingLookups = 0;
+  const missing = await world.run({
+    storeHistory: async () => {
+      missingLookups += 1;
+      return { status: 'missing', reason: 'artifact_expired' };
+    },
+    storeTips: async () => assert.fail('must not call legacy storeTips when storeHistory is set'),
+  });
+  assert.equal(missingLookups, 1);
+  assert.deepEqual(codes(missing), []);
+  assert.deepEqual(missing.continuity, { status: 'unverified', reason: 'artifact_expired' });
+  assert.notEqual(missing.decision, null);
+
+  // 4. Corrupt prior artifact is a hard refusal, never downgraded to missing.
+  const corrupt = await world.run({
+    storeHistory: async () => ({ status: 'corrupt', reason: 'tips_unreadable' }),
+    storeTips: async () => assert.fail('must not call legacy storeTips on corrupt storeHistory'),
+  });
+  assert.equal(corrupt.outcome, 'void');
+  assert.deepEqual(codes(corrupt), ['records_history_unreadable']);
+  assert.equal(corrupt.continuity, undefined);
+  assert.equal(corrupt.decision, null);
+
+  // 5. Retry after remote move: if attempt 1 grows and attempt 2 rewrites, continuity is reset and not verified.
+  let retryAttempt = 0;
+  let listAttempt = 0;
+  const retryRewind = await world.run({
+    storeHistory: async () => ({
+      status: 'confirmed',
+      tips: currentTips,
+      incremental: true,
+      check: async () => {
+        retryAttempt += 1;
+        return retryAttempt === 1
+          ? { outcome: 'grown' }
+          : { outcome: 'rewritten', ref: 'refs/temrax/verdicts', reason: 'not_descendant' };
+      },
+    }),
+    listRecords: async (refs) => {
+      listAttempt += 1;
+      const live = await tipsOf(world.repository.git, refs);
+      if (listAttempt === 1)
+        return live.map((tip) =>
+          tip.ref === 'refs/temrax/verdicts' ? { ...tip, commit: 'f'.repeat(40) } : tip,
+        );
+      return live;
+    },
+  });
+  assert.equal(retryAttempt, 2);
+  assert.equal(retryRewind.outcome, 'void');
+  assert.deepEqual(codes(retryRewind), ['records_rewritten']);
+  assert.equal(retryRewind.continuity, undefined);
+  assert.equal(retryRewind.decision, null);
+
+  // 6. Combined fault: a broken store alongside a rewound confirmed tip still reports records_refused first
+  // and does not report verified continuity.
+  const brokenWorld = await queueWorld(t);
+  await bothReviews(brokenWorld);
+  const brokenTip = (await tipsOf(brokenWorld.repository.git, ['refs/temrax/verdicts']))[0]!
+    .commit!;
+  // Overwrite verdicts ref with a foreign commit (non-store message) that does not descend from brokenTip.
+  const badCommit = brokenWorld.repository.commitOn(
+    brokenWorld.base,
+    { 'bad.txt': 'not a store\n' },
+    'Foreign',
+  );
+  brokenWorld.repository.run('update-ref', 'refs/temrax/verdicts', badCommit);
+  const combined = await brokenWorld.run({
+    storeHistory: async () => ({
+      status: 'confirmed',
+      tips: [{ ref: 'refs/temrax/verdicts', commit: brokenTip }],
+      incremental: true,
+      check: async () => ({
+        outcome: 'rewritten',
+        ref: 'refs/temrax/verdicts',
+        reason: 'not_descendant',
+      }),
+    }),
+  });
+  assert.equal(combined.outcome, 'void');
+  assert.deepEqual(codes(combined), ['records_refused']);
+  assert.equal(combined.continuity, undefined);
+  assert.equal(combined.decision, null);
+});

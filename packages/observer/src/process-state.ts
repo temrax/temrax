@@ -108,13 +108,14 @@ export async function readReportHistory(
   repository: string,
   line: { merges: readonly DeliveryMerge[]; landings: readonly Landing[] },
   groups: ProcessGroups,
+  timeoutMs = HISTORY_MS,
 ) {
   const first = line.merges[0];
   const last = line.merges.at(-1);
   const tip = line.landings.at(-1);
   let history: readonly ProcessRevision[] = [];
-  if (!first || !last) return { history, incomplete: false };
-  const deadline = performance.now() + HISTORY_MS;
+  if (!first || !last) return { history, incomplete: false, timedOut: false };
+  const deadline = performance.now() + timeoutMs;
   try {
     const base = first.base ?? first.commit;
     history = await readRange(repository, { base, tip: last.commit }, groups, deadline);
@@ -125,10 +126,10 @@ export async function readReportHistory(
       const extra = await readRange(repository, tail, groups, deadline);
       history = [...history, ...extra.slice(1)];
     }
-    return { history, incomplete: false };
+    return { history, incomplete: false, timedOut: false };
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
-    return { history, incomplete: true };
+    return { history, incomplete: true, timedOut: error.timedOut };
   }
 }
 
@@ -152,7 +153,7 @@ async function readRange(
   const invalid = () => new GitReadFailure('process-history', null);
   function remaining() {
     const ms = Math.ceil(deadline - performance.now());
-    if (ms <= 0) throw invalid();
+    if (ms <= 0) throw new GitReadFailure('process-history', null, true);
     return ms;
   }
   const paths = Object.values(checked).flat();

@@ -294,6 +294,7 @@ export {
   reviewHistory,
   gitGovernanceStore,
   readPublishedGovernanceStore,
+  publishedReviewActivity,
   storeMessage,
   type PublishedGovernanceStore,
 } from './governance-store.ts';
@@ -305,6 +306,11 @@ export {
   type StoredConfirmation,
 } from './server-plan.ts';
 export { writeReadOnlyTree } from './read-only-tree.ts';
-export { checkStoreTips, readStoreTips, type StoreTips } from './history.ts';
+export {
+  checkStoreTips,
+  readStoreTips,
+  readStoreTipsWithFormat,
+  type StoreTips,
+} from './history.ts';
 export { approveFailures, readKnownFailures, type FailureCheck } from './known-failing.ts';
 export { proposeFailures, type FailureProposal } from './failure-proposal.ts';

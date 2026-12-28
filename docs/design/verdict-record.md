@@ -25,18 +25,22 @@ kind)`, at the fixed ref `governanceRefs[kind]`. The gate uses the same store fo
 
 `list()` returns every record of the store, sorted by digest. The ref must be well formed and not
 symbolic, and before the first write it names nothing; otherwise it names a commit whose tree holds
-only entries `100644 blob <digest>`, each object a blob whose bytes hash to its name. Each blob is
-exact UTF-8 text that `parseGovernanceRecord(text, kind)` accepts and that equals the canonical text
-of what it reads. One entry that fails refuses the whole list with `record_unreadable`, naming the
-entry's digest and, where the reader refused, the reader's code; no entry is ever skipped. The store
-walks no history: that costs one Git start per commit, and a ref moved back to an older commit stays
-undetected as in every digest store; the records are local.
+only entries `100644 blob <digest>`, each object a blob whose bytes hash to its name. The reader
+requires exact UTF-8 and canonical text. It reads standalone records with `parseGovernanceRecord`
+and resolves [version 5 verdicts](governance-records.md#version-5-verdicts) against that same tree.
+A missing, changed or unreferenced shared object refuses the whole list. A bad entry yields
+`record_unreadable` with the digest and any reader code. Shared objects never count as rounds
+or observations. A local list reads the tip only and cannot detect a ref moved back to an older
+commit.
 
 `add(record, admit?)` writes the record's canonical text, which the reader must accept first, as a
 blob named by its digest, and moves the ref by compare-and-set on the old tip, as the digest store
-does. Before every attempt, also when the text is stored already, `admit` sees the list as `list()`
-reads it; a throw from `admit` ends the write and changes nothing. Adding a stored text again moves
-nothing and answers `{ digest, repeated: true }`.
+does. This reader release refuses an explicit version 5 addition without moving the ref.
+The review command continues to write version 4. Before each attempt, including retries
+and repeated writes, the store checks the complete current snapshot. A version 4 retry
+can proceed after a competing version 5 verdict only when both of its shared objects
+resolve and admission succeeds. If `admit` throws, the ref stays unchanged. Adding
+a stored text again leaves the ref unchanged and answers `{ digest, repeated: true }`.
 
 The refusal reasons are `store_broken` (the ref, the tip or the tree is not in the store's form),
 `record_unreadable`, `store_conflict` (the compare-and-set kept failing) and `git_failed`.
@@ -122,7 +126,7 @@ the pin gives `view_changed`. Each pending pull request needs one fresh review.
 
 ## Validity
 
-A version 4 verdict records the original pair for audit. To decide whether it counts,
+A version 4 or 5 verdict records the original pair for audit. To decide whether it counts,
 review and gate use the same content comparison. The gate reads the current base and proposed
 merge, under the release for the actual provider. It derives the role's changed paths from
 the base configuration. Repository and risk assignments cover the entire change. A path
@@ -135,7 +139,7 @@ references, workspace entry points and literal Python module names in the projec
 source directory or local package. An unresolved workspace export binds the package
 source. Neighbours, incidental root context and transitive imports do not by themselves
 require another review. During a disjoint refresh, unchanged imports come from the base.
-The stored key still records every resolved direct import. When comparing version 4 keys (`#609`),
+The stored key still records every resolved direct import. When comparing version 4 or 5 keys (`#609`),
 an import stays bound if any role in the current base's `review.required` covers it or the pull
 request changes it in either pair. A second review triggered by the order's risk tags covers
 imports across the repository. Adding, removing, retargeting, or replacing a directly imported
@@ -157,7 +161,7 @@ must still match. The highest round decides even after a revert.
 For versions 1 to 3, first rebuild the original pair and authenticate the full recorded
 manifest and paths under the current release rules. Project that pair under the same order
 and role as the current pair. A different historical view is stale. Missing inputs give
-unknown validity and block credit. Version 4 uses its stored key, the current projection, and (when
+unknown validity and block credit. Versions 4 and 5 use the stored key, the current projection, and (when
 the base moves) the required path lists and authenticated historical base entries when needed to
 detect symlink transitions. Role results keep their existing pair and view checks.
 

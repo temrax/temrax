@@ -19,6 +19,8 @@ export interface GhAnswer {
   readonly failure?: GhFailure;
   /** Earliest UTC retry timestamp rounded up to the whole minute (`YYYY-MM-DDTHH:MM:00Z`), if known. */
   readonly retryAfter?: string;
+  /** `true` when stdout exceeded the caller's byte limit and the runner stopped reading. */
+  readonly oversized?: boolean;
 }
 /**
  * Runs `gh` once with `args`, writes `input` to its stdin and returns its exit code and stdout of
@@ -334,6 +336,11 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
         const errChunks: Buffer[] = [];
         const began = clock();
         const none: GhAnswer = Object.freeze({ exit: null, stdout: new Uint8Array() });
+        const oversized: GhAnswer = Object.freeze({
+          exit: null,
+          stdout: new Uint8Array(),
+          oversized: true,
+        });
         const includesHeaders = args.includes('--include') || args.includes('-i');
         const readLimit = includesHeaders ? limit + HEADER_LIMIT : limit;
         let size = 0;
@@ -348,8 +355,8 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
           clearTimeout(timer);
           resolve(answer);
         };
-        const stop = () => {
-          settle(none);
+        const stop = (answer: GhAnswer = none) => {
+          settle(answer);
           child.kill('SIGKILL');
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -365,10 +372,10 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
           resolve(none);
           return;
         }
-        const timer = setTimeout(stop, timeout);
+        const timer = setTimeout(() => stop(none), timeout);
         child.stdout!.on('data', (chunk: Buffer) => {
           size += chunk.length;
-          if (size > readLimit) stop();
+          if (size > readLimit) stop(oversized);
           else chunks.push(chunk);
         });
         child.stderr!.on('data', (chunk: Buffer) => {
@@ -394,7 +401,7 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
             if (includesHeaders) {
               const split = splitHttpResponse(raw, limit);
               if (split === null) {
-                settle(none);
+                settle(oversized);
                 return;
               }
               stdout = split.body;

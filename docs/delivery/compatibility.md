@@ -177,13 +177,17 @@ not on this list.
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `verify-plan-approval` |
-| v1, v2, v3, v4 | `review-role-result`, `review-verdict` |
+| v1, v2, v3, v4 | `review-role-result` |
+| v1, v2, v3, v4, v5 | `review-verdict` |
 | v2, v3 | `router-job-record` |
 
 A schema describes a single record. Each operation still selects the versions
 it can use. For example, a team submits a version 2 contract head. A version 1
 fixture cannot authorize a new team delivery. The observer can also write older
 report formats 2 and 3 with `--report-version`. Both omit timing details.
+
+Temrax 1.4.0 reads version 5 review verdicts by resolving their shared path lists
+and content keys. It still writes only version 4 for new reviews.
 
 ## Integration boundaries
 

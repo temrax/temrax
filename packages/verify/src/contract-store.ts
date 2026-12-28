@@ -21,11 +21,9 @@ import {
   checkStoreHistory,
   checkStoreRef,
   forEachStoreBlob,
-  readStoreBlobs,
   readStoreEntries,
   readStoreSnapshot,
   readStoreTip,
-  recordsPerRead,
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
@@ -169,20 +167,18 @@ async function readRevisions(
 ): Promise<ContractRevision[]> {
   const revisions: ContractRevision[] = [];
   const digests = [...entries.keys()];
-  for (let from = 0; from < digests.length; from += recordsPerRead) {
-    const part = digests.slice(from, from + recordsPerRead);
-    for (const [digest, bytes] of await readStoreBlobs(store, part, entries)) {
-      let head: ContractHead;
-      try {
-        head = readCanonicalRecord(decodeText(bytes), 'contract-head');
-      } catch (error) {
-        if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
-        throw error;
-      }
-      if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
-      revisions.push({ head, digest });
+  await forEachStoreBlob(store, digests, entries, (digest, bytes) => {
+    if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+    let head: ContractHead;
+    try {
+      head = readCanonicalRecord(decodeText(bytes), 'contract-head');
+    } catch (error) {
+      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+      throw error;
     }
-  }
+    if (head.schemaVersion !== 2) throw new VerifyRefusal('forged_record');
+    revisions.push({ head, digest });
+  });
   return revisions;
 }
 
@@ -247,9 +243,12 @@ function publishedRevision(digest: string, bytes: Buffer): ContractRevision {
  * only grew, and every entry a canonical version-2 head named by its digest. Anything else
  * refuses the whole store with `PublishedStoreRefusal`.
  */
-export async function readPublishedContracts(store: ContractStore): Promise<PublishedContracts> {
+export async function readPublishedContracts(
+  store: ContractStore,
+  options: { readonly confirmedTip?: string | null } = {},
+): Promise<PublishedContracts> {
   try {
-    const { tip, entries } = await readStoreSnapshot(store, contractStoreMessage, broken);
+    const { tip, entries } = await readStoreSnapshot(store, contractStoreMessage, broken, options);
     if (tip === null) return { tip, revisions: [] };
     const sorted = [...entries.keys()].sort();
     const revisions: ContractRevision[] = [];

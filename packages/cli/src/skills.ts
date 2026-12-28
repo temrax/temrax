@@ -19,6 +19,8 @@ Then go on, whatever it answers.
    in the repository. Read all of it, the plan so far and what the repository does today. Note the
    base commit. Take from the source what the product must do and which priorities it states. Old
    working instructions in it, such as which file to edit, do not bind this run.
+   Keep product requirements, priorities and limits. Leave out separate instructions for running
+   this session, such as who opens the pull request.
 2. **Find the contexts.** Collect the words the source uses for things, people and actions. Then
    ask: Who may decide what? Which rules must hold together? Which fact does one area need from
    another? A context is an area where the words keep one meaning and the rules have one owner. A
@@ -137,7 +139,8 @@ title, complete it first. Then write \`docs/plan/M2.md\`.
    with it; DEFINE and SHIP of that package continue there. Each time this pull request is open or
    changed, run \`temrax observe session --role architect --pull-request <number>\` with its number,
    so that this work counts for it, and go on whatever it answers. Show the list. Ask the owner
-   only about owner decisions.
+   only about owner decisions. Choose routine details such as method names yourself. Do not
+   ask for optional preferences.
 
 The list binds the scope, the decisions and the real prerequisites. It does not bind the cut,
 the order beyond prerequisites or the wording. A package nobody needs any more keeps its ID and
@@ -214,7 +217,11 @@ background collection with the repository and pull request number using
 \`temrax observe --fetch --main refs/remotes/origin/<default branch> --github-repository <owner/repo> --github-pull-request <number>\`.
 Then go on, whatever it answers.`;
 
-const previousSpec = spec
+const spec120 = spec.replace(
+  '   Keep product requirements, priorities and limits. Leave out separate instructions for running\n   this session, such as who opens the pull request.\n',
+  '',
+);
+const previousSpec = spec120
   .replace(
     'Work in a worktree beside the project folder\nand on its own branch, as SHIP in `AGENTS.md` says.',
     'Work in a separate worktree and branch.',
@@ -224,7 +231,11 @@ const previousSpec = spec
     '   files. Then run `temrax observe session --role architect --pull-request <number>` with its\n   number, so that this work counts for it, and go on whatever it answers. Show the owner the',
   );
 
-const previousDefine = define
+const define120 = define.replace(
+  ' Choose routine details such as method names yourself. Do not\n   ask for optional preferences.',
+  '',
+);
+const previousDefine = define120
   .replace(
     'Work in a worktree beside the project\nfolder and on its own branch, as SHIP in `AGENTS.md` says. DEFINE ends before building. Look at\nthe open pull requests first. If your order already has a draft that nobody is building, continue\nthere. If somebody is building it, stop and say so. If two drafts claim the same package, the\nearlier one keeps it. If `AGENTS.md` has no Temrax section, stop and name `temrax init`.',
     'Work in a separate worktree and\nbranch. DEFINE ends before building. Look at the open pull requests first. If your order already\nhas a draft that nobody is building, continue there. If somebody is building it, stop and say so.\nIf two drafts claim the same package, the earlier one keeps it. If `AGENTS.md` has no Temrax\nsection, stop and name `temrax init`.',
@@ -293,13 +304,13 @@ const commands = [
     'temrax-spec',
     `Turn raw requirements into a milestone plan in docs/plan/. ${runs}`,
     spec,
-    [previousSpec],
+    [spec120, previousSpec],
   ],
   [
     'temrax-define',
     `List the packages of one milestone, or write the acceptance of one package. ${runs}`,
     define,
-    [previousDefine],
+    [define120, previousDefine],
   ],
   [
     'temrax-ship',

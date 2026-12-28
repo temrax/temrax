@@ -446,12 +446,19 @@ const git = (target: Pick<PullTarget, 'repository' | 'git'>): GitRepository => (
   git: target.git,
 });
 
+type HistoryCache = Map<Kind, StoredGovernanceRecord<Kind>[]>;
+
 // Keep declarations across roles, but plan rounds within the requested role.
-async function pullRecords(target: PullTarget) {
+async function pullRecords(target: PullTarget, historyCache?: HistoryCache) {
   const pullRequest = { repository: target.name, pullRequest: target.number };
   const repo = git(target);
-  const history = await reviewHistory(repo, kindOf(target)).catch(() => null);
-  if (!history) throw new CliRefusal('store_refused', 'cannot read the review history');
+  const kind = kindOf(target);
+  let history = historyCache?.get(kind) ?? null;
+  if (history === null) {
+    history = await reviewHistory(repo, kind).catch(() => null);
+    if (!history) throw new CliRefusal('store_refused', 'cannot read the review history');
+    historyCache?.set(kind, history);
+  }
   const read = recordsForPull(history, pullRequest);
   if (read.status !== 'read')
     throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
@@ -482,7 +489,7 @@ export async function pastRounds(
       throw new CliRefusal('store_refused', 'the review history has a duplicate round');
     seen.set(key, null);
     let content: ReviewContent;
-    if (record.schemaVersion === 4) {
+    if ('contentKey' in record) {
       const { profile: _profile, ...rest } = record.contentKey;
       content = rest;
     } else {
@@ -499,7 +506,7 @@ export async function pastRounds(
     seen.set(key, { record, content });
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const replay =
-      record.schemaVersion === 4 && last
+      'contentKey' in record && last
         ? () => reopenedByCorrection(configAt, viewOf, contract, last, record, content)
         : null;
     rows.push({
@@ -510,7 +517,7 @@ export async function pastRounds(
       operation: work.operation,
       pullRequest,
       order: content.order,
-      legacy: record.schemaVersion !== 4,
+      legacy: !('contentKey' in record),
       judged: content.judged,
       replay,
     });
@@ -578,7 +585,7 @@ async function reopenedByCorrection(
   const { used } = record.profile;
   const { base } = next.binding;
   const replay =
-    record.kind === 'verdict' && record.schemaVersion === 4 && record.binding.base !== base;
+    record.kind === 'verdict' && 'contentKey' in record && record.binding.base !== base;
   if (!replay) {
     if (!isDeepStrictEqual(content.imports, current.imports)) return false;
     if (isDeepStrictEqual(used, next.profile.used)) return true;
@@ -665,6 +672,7 @@ async function planReview(
   places: Places,
   target: PullTarget,
   request?: Pick<RunRequest, 'override' | 'confinement'>,
+  historyCache?: HistoryCache,
 ): Promise<Planned> {
   const current = await readPull(host, target);
   const { vcs, pull } = current;
@@ -676,7 +684,7 @@ async function planReview(
   }
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
-  const { all, records, history } = await pullRecords(target);
+  const { all, records, history } = await pullRecords(target, historyCache);
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
@@ -768,7 +776,7 @@ async function planReview(
     authored !== null
       ? pull.base
       : validity?.status === 'effective' &&
-          (newest!.record.schemaVersion !== 4 || newest!.record.binding.base === pull.base)
+          (!('contentKey' in newest!.record) || newest!.record.binding.base === pull.base)
         ? newest!.record.binding.base
         : pair.base;
   if (base !== pair.base) {
@@ -876,11 +884,12 @@ async function chooseReview(
   const roles = demandedRoles(config, await changedPaths(git(target), base, head));
   let chosen: Chosen | null = null;
   const passed: Pick<Chosen, 'target' | 'planned'>[] = [];
+  const historyCache: HistoryCache = new Map();
   for (const role of isNamed ? [roleOf(options)] : roles) {
     // A profile the caller names is for the review to come.
     if (chosen !== null) passed.push({ ...chosen, target: { ...chosen.target, profile: null } });
     const own = { ...target, role };
-    const planned = await planReview(host, places, own, request);
+    const planned = await planReview(host, places, own, request, historyCache);
     if (planned.pull.head !== pull.head || planned.pull.base !== pull.base)
       throw new CliRefusal('pull_changed', 'The pull request changed. Start again.');
     chosen = { target: own, planned, roles, isNamed, passed };
@@ -1155,12 +1164,14 @@ function sameAuthors(left: readonly DeclaredAuthor[], right: readonly DeclaredAu
 // Use the same base policy and author validation in a status check, in the
 // planning view and in the chosen provider's narrower view.
 async function assignmentFor(
-  { config, pair, plan }: Planned,
+  { config, pair, plan, all }: Planned,
   target: PullTarget,
   authors: AuthorDeclaration,
   firstRole: string | null,
 ) {
-  const first = await firstReview({ target, firstRole }, config);
+  const preloadedVerdicts =
+    target.operation === 'review' ? (all as readonly StoredGovernanceRecord<'verdict'>[]) : null;
+  const first = await firstReview({ target, firstRole }, config, preloadedVerdicts);
   return ({ diffSha256, view }: { readonly diffSha256: string; readonly view: ReviewView }) => {
     const assignment = assignReview(
       {
@@ -1481,21 +1492,28 @@ function overrideText(
 async function firstReview(
   request: Pick<RunRequest, 'firstRole'> & { readonly target: PullTarget },
   config: EffectiveConfig,
+  preloadedVerdicts: readonly StoredGovernanceRecord<'verdict'>[] | null = null,
 ): Promise<{ family: string; model: string } | null> {
   const settings = reviewSettings(config);
   const policy = settings.familyPolicy.find((entry) => entry.role === request.target.role)?.policy;
   if (policy !== 'other-model') return null;
-  const read = await readVerdicts(gitGovernanceStore(git(request.target), 'verdict'), {
-    repository: request.target.name,
-    pullRequest: request.target.number,
-  });
-  if (read.status !== 'read')
-    throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
+  let verdicts: readonly StoredGovernanceRecord<'verdict'>[];
+  if (preloadedVerdicts !== null) {
+    verdicts = preloadedVerdicts;
+  } else {
+    const read = await readVerdicts(gitGovernanceStore(git(request.target), 'verdict'), {
+      repository: request.target.name,
+      pullRequest: request.target.number,
+    });
+    if (read.status !== 'read')
+      throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
+    verdicts = read.verdicts;
+  }
   const firstFamily = new Set(
     settings.familyPolicy.filter((entry) => entry.policy === 'other-family').map((e) => e.role),
   );
   const roles = new Set(
-    read.verdicts
+    verdicts
       .map((stored) => stored.record.binding.assignment.role)
       .filter((role) =>
         request.firstRole === null ? firstFamily.has(role) : role === request.firstRole,
@@ -1507,9 +1525,7 @@ async function firstReview(
       'several first-review roles have a verdict; name one with --first-role',
     );
   const [role] = roles;
-  const newest = read.verdicts
-    .filter((stored) => stored.record.binding.assignment.role === role)
-    .at(-1);
+  const newest = verdicts.filter((stored) => stored.record.binding.assignment.role === role).at(-1);
   if (newest && operationSettings(config).mode === 'team' && reviewAccount(newest.record) === null)
     throw new CliRefusal('account_missing', 'the first review has no team attestation');
   return newest === undefined
@@ -1746,10 +1762,11 @@ async function openRole(
   request: RunRequest,
   authors: AuthorDeclaration,
 ): Promise<string | null> {
+  const historyCache: HistoryCache = new Map();
   for (const role of roles.slice(roles.indexOf(target.role) + 1)) {
     const own = { ...here.target, role, profile: null };
     try {
-      const planned = await planReview(host, places, own, request);
+      const planned = await planReview(host, places, own, request, historyCache);
       if (!passes(planned)) return role;
       await checkStored({ target: own, planned }, authors, request.firstRole);
     } catch {

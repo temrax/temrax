@@ -106,30 +106,59 @@ export function ownFolder(folder: string): void {
   );
 }
 
+function canonicalFolder(folder: string): string {
+  if (!isAbsolute(folder)) throw new Error('unsupported-windows-slot');
+  folder = resolve(folder);
+  if (realpathSync.native(folder).toLowerCase() !== folder.toLowerCase())
+    throw new Error('redirected-slot');
+  return folder;
+}
+
 /**
  * Refuses a folder under another path name (a link, a junction, a short name) and one that is not
  * owned by the user or that anyone but the user, the system and administrators may write. Job
  * directories and the helper store's folders are checked alike.
  */
 export function checkOwnedFolder(folder: string): void {
+  checkOwnedFolders([folder]);
+}
+
+// Only the bootstrap script shares a process across the three existing folders. The command's
+// storage reader already shares its process and must answer each request independently.
+export function checkOwnedFolders(
+  folders: readonly [string] | readonly [string, string, string],
+): void {
   const windows = systemRoot();
-  if (!isAbsolute(folder)) throw new Error('unsupported-windows-slot');
-  folder = resolve(folder);
-  if (realpathSync.native(folder).toLowerCase() !== folder.toLowerCase())
-    throw new Error('redirected-slot');
-  const detail = 'not owned by the user alone, or writable by others: ' + folder;
-  const since = Date.now();
-  const allowed = storageCheck(folder, 'check', windows);
-  if (allowed === true) return;
-  if (allowed === false)
-    throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
-  step(
-    'owner-check',
-    join(windows, 'System32', 'cscript.exe'),
-    ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows)],
-    quiet(windows),
-    detail,
-  );
+  for (const [index, path] of folders.entries()) {
+    const folder = canonicalFolder(path);
+    const detail = 'not owned by the user alone, or writable by others: ' + folder;
+    const since = Date.now();
+    const allowed = storageCheck(folder, 'check', windows);
+    if (allowed === true) continue;
+    if (allowed === false || index !== 0)
+      throw classifyHelper(callCause('owner-check', directoryCheck, { status: 1 }, detail), since);
+
+    const answer = step(
+      'owner-check',
+      join(windows, 'System32', 'cscript.exe'),
+      [
+        '//nologo',
+        '//E:JScript',
+        directoryCheck,
+        folder,
+        currentUser(windows),
+        ...folders.slice(1).map(canonicalFolder),
+      ],
+      quiet(windows),
+      detail,
+    );
+    if (folders.length === 3 && answer !== 'checked 3\r\n')
+      throw classifyHelper(
+        callCause('owner-check', directoryCheck, { status: 0 }, 'incomplete folder check'),
+        since,
+      );
+    return;
+  }
 }
 
 /**

@@ -80,7 +80,7 @@ export async function recordValidity(
       if (!contract) throw new Error('review contract unavailable');
       const used = record.profile.used;
       const pair = { provider: used.provider, operation: 'review' as const };
-      let original = record.schemaVersion === 4 ? record.contentKey : null;
+      let original = 'contentKey' in record ? record.contentKey : null;
       if (!original) {
         // Old records have no content projection. First authenticate their exact historical
         // release, then project it. A missing pair cannot be substituted with the current one.
@@ -130,10 +130,10 @@ export async function recordValidity(
         reviewContent(current.review, config, role, contract, context.authored),
         profile,
       );
-      // Keep the released view and stored key intact. Only v4 carries both import projections.
+      // Keep the released view and stored key intact. Versions 4 and 5 carry both import projections.
       // A removed or renamed dependency may no longer resolve in the current view.
       // Apply the same authored paths to both sets, including old targets and reversions.
-      const scoped = record.schemaVersion === 4 && !isRiskReview(config, role, contract);
+      const scoped = 'contentKey' in record && !isRiskReview(config, role, contract);
       const compared = new Set(context.authored ?? current.review.changes.map(({ path }) => path));
       for (const unit of [...original.imports, ...key.imports])
         if (unit.base !== unit.candidate || protectedImport(config, unit.path))
@@ -187,7 +187,7 @@ export async function recordValidity(
         requiredPathsChanged: true,
       };
     }
-    if (record.kind === 'verdict' && record.schemaVersion === 4)
+    if (record.kind === 'verdict' && 'contentKey' in record)
       throw new Error('review content unavailable');
     const view = await sources.viewOf({
       base,

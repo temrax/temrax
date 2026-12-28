@@ -77,10 +77,17 @@ test('only a command that did not pass leaves its output, in one private file', 
     const compileError = tool.exit !== undefined && tool.exit !== 0 && tool.write === undefined;
     for (const text of [PRINTED, COMPLAINT]) {
       assert.deepEqual(holding(state, text), output === undefined ? [] : [output]);
-      // Only the explicitly reported compiler tail may repeat these lines.
+      // Only the explicitly reported compiler tail (in problems and build-stop hint) may repeat these lines.
       const visible = JSON.stringify(line);
       const elsewhere = compileError
-        ? visible.replace(JSON.stringify((PRINTED + COMPLAINT).trim()), 'null')
+        ? JSON.stringify({
+            ...line,
+            hint: undefined,
+            commands: line.commands.map((entry: Record<string, unknown>) => ({
+              ...entry,
+              problems: [],
+            })),
+          })
         : visible;
       assert.ok(!elsewhere.includes(text.trim()));
     }
@@ -103,12 +110,22 @@ test('only a command that did not pass leaves its output, in one private file', 
     run({}),
     run({ write: { 'target/a.xml': PASSED } }),
   ]);
-  for (const [{ exit, line, output, state }, reason, hint] of [
-    [build, 'red_evidence', cures.redCommand],
-    [silent, 'no_results', cures.noReport],
-  ] as const) {
-    assert.deepEqual([exit, line.reason], [EXIT.domainBlocked, reason], JSON.stringify(line));
-    assert.equal(line.hint, hint);
+  assert.deepEqual(
+    [build.exit, build.line.reason],
+    [EXIT.domainBlocked, 'red_evidence'],
+    JSON.stringify(build.line),
+  );
+  assert.match(build.line.hint, /^The build stopped before the tests ran\./u);
+  assert.ok(build.line.hint.includes(PRINTED.trim()));
+  assert.ok(build.line.hint.includes(COMPLAINT.trim()));
+  assert.match(build.line.hint, /The saved output stands in the file under "output"\./u);
+  assert.deepEqual(
+    [silent.exit, silent.line.reason],
+    [EXIT.domainBlocked, 'no_results'],
+    JSON.stringify(silent.line),
+  );
+  assert.equal(silent.line.hint, cures.noReport);
+  for (const { line, output, state } of [build, silent] as const) {
     assert.equal(output, join(dirname(line.resultFile), 'output-tests.log'));
     assert.equal(readFileSync(output, 'utf8'), PRINTED + COMPLAINT);
     // Windows has no such mode. There the private folder above it keeps others out.
@@ -442,5 +459,208 @@ test('Gradle report guard blocks overwritten or disabled XMLs and passes a split
   assert.match(
     splitDisabled.line.commands[1].problems[0],
     /Gradle task "testNG" wrote binary test results, but no XML report was found/u,
+  );
+});
+
+const V1239_MAVEN_REPORTS = [
+  {
+    files: '{module}/target/surefire-reports/TEST-*.xml',
+    modules: [
+      '{module}/src/test/java/**/Test*.java',
+      '{module}/src/test/java/**/*Test.java',
+      '{module}/src/test/kotlin/**/*Test.kt',
+    ],
+  },
+  { files: '{module}/target/failsafe-reports/TEST-*.xml', optional: true },
+  {
+    files: '{module}/target/*-reports/TEST-*.xml',
+    modules: ['{module}/src/test/java/**/*.kt', '{module}/src/test/kotlin/**/*.kt'],
+  },
+] as const;
+
+const V1239_APACHE_RAT_OUTPUT = [
+  '[INFO] Scanning for projects...',
+  '[INFO] ------------------< org.apache.commons:commons-csv >-------------------',
+  '[INFO] Building Apache Commons CSV 1.14.2-SNAPSHOT',
+  '[INFO] --- apache-rat:0.18:check (rat-check) @ commons-csv ---',
+  '[ERROR] Unexpected count for UNAPPROVED, limit is [0,0].  Count: 1',
+  'Files with unapproved licenses:',
+  '  src/test/java/org/apache/commons/csv/QuotedPairTest.java',
+  '[INFO] ------------------------------------------------------------------------',
+  '[ERROR] BUILD FAILURE',
+  '[ERROR] Failed to execute goal org.apache.rat:apache-rat-plugin:0.18:check (rat-check) on project commons-csv: Counter(s) UNAPPROVED exceeded minimum or maximum values. See RAT report in: target/rat.txt. -> [Help 1]',
+  '[ERROR] ',
+  '[ERROR] To see the full stack trace of the errors, re-run Maven with the -e switch.',
+  '[ERROR] Re-run Maven using the -X switch to enable full debug logging.',
+  '[ERROR] ',
+  '[ERROR] For more information about the errors and possible solutions, please read the following articles:',
+  '[ERROR] [Help 1] http://cwiki.apache.org/confluence/display/MAVEN/MojoFailureException',
+  '',
+].join('\n');
+
+test('V1.239 (1): build stopping before any test runs says so in hint and shows the last lines of its output', async (t) => {
+  const mavenConfig = configuration([
+    command({ name: 'maven', reports: [...V1239_MAVEN_REPORTS] }),
+  ]);
+  const world = commandWorld(
+    t,
+    {
+      ...plan({ exit: 1, print: V1239_APACHE_RAT_OUTPUT }),
+      'src/test/java/org/apache/commons/csv/QuotedPairTest.java': 'class QuotedPairTest {}',
+    },
+    mavenConfig,
+  );
+  const { exit, line } = await world.verify();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(line));
+  assert.equal(line.outcome, 'failed');
+  assert.equal(line.reason, 'red_evidence');
+  assert.equal(line.green, null);
+
+  const [cmd] = line.commands;
+  assert.equal(cmd.name, 'maven');
+  assert.equal(cmd.exit, 1);
+  assert.deepEqual(cmd.failed, []);
+  assert.equal(
+    cmd.problems[0],
+    'The command ended with exit code 1 before writing any test report.',
+  );
+  assert.ok(
+    cmd.problems[1]?.includes('org.apache.rat:apache-rat-plugin:0.18:check'),
+    JSON.stringify(cmd),
+  );
+  assert.ok(cmd.problems[1]?.includes('Unexpected count for UNAPPROVED'), JSON.stringify(cmd));
+
+  assert.match(line.hint, /^The build stopped before the tests ran\./u);
+  assert.match(line.hint, /org\.apache\.rat:apache-rat-plugin:0\.18:check/u);
+  assert.match(line.hint, /Unexpected count for UNAPPROVED/u);
+  assert.match(line.hint, /"output"/u);
+  assert.doesNotMatch(line.hint, /No report at|dependencies are not installed|does not compile/iu);
+
+  // Full output is kept in the private output file and never written to verify-result.json, evidence or journal.
+  const state = join(world.home, '.temrax', 'state');
+  assert.deepEqual(holding(state, 'org.apache.rat:apache-rat-plugin:0.18:check'), [cmd.output]);
+  assert.equal(readFileSync(cmd.output, 'utf8'), V1239_APACHE_RAT_OUTPUT);
+  assert.equal(git(world.repository, ['status', '--porcelain', '--ignored']), '');
+
+  // Valid counterpart: once the licence header is fixed and Maven writes the Surefire report, verify passes.
+  const greenWorld = commandWorld(
+    t,
+    {
+      ...plan({
+        exit: 0,
+        write: { 'target/surefire-reports/TEST-QuotedPairTest.xml': PASSED },
+      }),
+      'src/test/java/org/apache/commons/csv/QuotedPairTest.java': 'class QuotedPairTest {}',
+    },
+    mavenConfig,
+  );
+  const green = await greenWorld.verify();
+  assert.equal(green.exit, EXIT.passed, JSON.stringify(green.line));
+  assert.equal(green.line.outcome, 'passed');
+  assert.equal(green.line.hint, undefined);
+  assert.equal(green.line.commands[0].output, undefined);
+});
+
+test('V1.239 (1): build-stop hint sanitizes control chars, redacts secrets, bounds length, and handles silent or counterpart stops', async (t) => {
+  const secretToken = ['ghp', 'A1B2C3D4E5F6G7H8I9J0K1L2M3'].join('_');
+  const noisyLines = [
+    ...Array.from({ length: 25 }, (_, i) => `early-line-${i + 1}`),
+    `\u001b[31m[ERROR] bad\u0007token: ${secretToken}\u001b[0m`,
+    `[ERROR] ${'x'.repeat(600)}`,
+    '[ERROR] final build stop line',
+  ].join('\n');
+
+  const noisy = await commandWorld(t, plan({ exit: 2, print: noisyLines + '\n' }), own).verify();
+  assert.equal(noisy.exit, EXIT.domainBlocked);
+  assert.equal(noisy.line.reason, 'red_evidence');
+  const [noisyCmd] = noisy.line.commands;
+  assert.equal(
+    noisyCmd.problems[0],
+    'The command ended with exit code 2 before writing any test report.',
+  );
+  const tailText: string = noisyCmd.problems[1] ?? '';
+  const tailRows = tailText.split('\n');
+  assert.ok(tailText.length > 0 && tailText.length <= 1600, String(tailText.length));
+  assert.ok(tailRows.length <= 20, String(tailRows.length));
+  assert.ok(!tailRows.includes('early-line-1'));
+  assert.ok(tailRows.includes('[withheld]'), tailText);
+  assert.ok(tailRows.includes('[ERROR] final build stop line'), tailText);
+  assert.ok(!JSON.stringify(noisy.line).includes(secretToken));
+  assert.ok(!JSON.stringify(noisy.line).includes('\u001b'));
+  assert.ok(!JSON.stringify(noisy.line).includes('\u0007'));
+  assert.match(noisy.line.hint, /^The build stopped before the tests ran\./u);
+  assert.match(noisy.line.hint, /\[ERROR\] final build stop line/u);
+
+  // Silent build-stop twin: prints nothing, does not promise an "output" file.
+  const silentStop = await commandWorld(t, plan({ exit: 1 }), own).verify();
+  assert.equal(silentStop.line.reason, 'red_evidence');
+  assert.deepEqual(silentStop.line.commands[0].problems, [
+    'The command ended with exit code 1 before writing any test report.',
+  ]);
+  assert.equal(silentStop.line.commands[0].output, undefined);
+  assert.match(
+    silentStop.line.hint,
+    /^The build stopped before the tests ran, and it printed nothing\./u,
+  );
+  assert.doesNotMatch(silentStop.line.hint, /"output"/u);
+
+  // Whitespace-only build-stop twin: keeps the output file without an empty tail block.
+  const blankStop = await commandWorld(t, plan({ exit: 1, print: '   \r\n\t\n' }), own).verify();
+  assert.equal(blankStop.line.reason, 'red_evidence');
+  assert.deepEqual(blankStop.line.commands[0].problems, [
+    'The command ended with exit code 1 before writing any test report.',
+  ]);
+  assert.ok(typeof blankStop.line.commands[0].output === 'string');
+  assert.match(
+    blankStop.line.hint,
+    /^The build stopped before the tests ran\. The end of the file under "output" shows what it printed\./u,
+  );
+  assert.doesNotMatch(blankStop.line.hint, /Last lines of output/u);
+
+  // Counterpart 1: exit 0 with no reports keeps no_results / No report at / cures.noReport.
+  const exitZero = await commandWorld(
+    t,
+    plan({ exit: 0, print: 'nothing failed\n' }),
+    own,
+  ).verify();
+  assert.equal(exitZero.line.reason, 'no_results');
+  assert.deepEqual(exitZero.line.commands[0].problems, ['No report at "target/*.xml".']);
+  assert.equal(exitZero.line.hint, cures.noReport);
+
+  // Counterpart 2: a real failing test report keeps redTestOfCommand without echoing output in JSON.
+  const redTest = await commandWorld(
+    t,
+    plan({ exit: 1, print: 'trace line\n', write: { 'target/a.xml': FAILED } }),
+    own,
+  ).verify();
+  assert.equal(redTest.line.reason, 'red_evidence');
+  assert.equal(redTest.line.hint, cures.redTestOfCommand);
+  assert.ok(!JSON.stringify(redTest.line).includes('trace line'));
+
+  // Counterpart 3: exit 127 keeps missingCommandTool instead of hiding missing executable.
+  const missingTool = await commandWorld(
+    t,
+    plan({ exit: 127, complain: 'sh: 1: mvn: not found\n' }),
+    own,
+  ).verify();
+  assert.equal(missingTool.line.reason, 'red_evidence');
+  assert.equal(missingTool.line.hint, cures.missingCommandTool(true));
+
+  // Overlong (> 32 KiB) single line with an authenticated URL and no trailing newline:
+  // the cut fragment must be discarded so the password never leaks into problems or hint.
+  const authUrl = (user: string, pass: string, path: string) =>
+    ['https:', '//', user, ':', pass, '@', 'example.invalid/', path].join('');
+  const urlPassword = ['super', 'secret', 'pass', '9876'].join('-');
+  const overlongUrlLine = authUrl('alice', `${'p'.repeat(1000)}${urlPassword}`, 'a'.repeat(33_000));
+  const overlong = await commandWorld(t, plan({ exit: 1, print: overlongUrlLine }), own).verify();
+  assert.equal(overlong.exit, EXIT.domainBlocked);
+  assert.equal(overlong.line.reason, 'red_evidence');
+  assert.deepEqual(overlong.line.commands[0].problems, [
+    'The command ended with exit code 1 before writing any test report.',
+  ]);
+  assert.ok(!JSON.stringify(overlong.line).includes(urlPassword));
+  assert.match(
+    overlong.line.hint,
+    /^The build stopped before the tests ran\. The end of the file under "output" shows what it printed\./u,
   );
 });
