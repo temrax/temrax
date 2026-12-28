@@ -28,6 +28,7 @@ import {
   LAUNCHER_FILES,
   LauncherRefusal,
   parseOptions,
+  publishRecords,
   RECORDS_COMMAND_PATH,
   type GateRun,
   type LauncherInput,
@@ -1285,4 +1286,93 @@ test('records: an answer that lists the approvals ref publishes its tip too; the
     pushed: ['refs/temrax/approvals', 'refs/temrax/verdicts'],
   });
   assert.equal(enqueues(record).length, 1);
+});
+
+test('V1.281b: launcher passes origin record tips as --confirmed-tip when pinned tool supports it and omits them on older pins', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  // Seed origin with two published record tips.
+  const verdict = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const contract = storeCommit(w, 'refs/temrax/contracts', 'revision 1');
+  git(
+    w.records,
+    'push',
+    '-q',
+    'origin',
+    `${verdict}:refs/temrax/verdicts`,
+    `${contract}:refs/temrax/contracts`,
+  );
+  // Older pin (stub RECORDS_COMMAND_PATH without '--confirmed-tip'): no --confirmed-tip flags.
+  const oldDesk = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), oldDesk.seams, OWN), 0);
+  assert.equal(oldDesk.runs.length, 1);
+  assert.equal(oldDesk.runs[0]!.includes('--confirmed-tip'), false);
+
+  // Newer pin whose gate-records.ts declares '--confirmed-tip': passes sorted origin tips.
+  const wNew = world(t, config(), { recordsCommand: true });
+  hooked(wNew);
+  const v2 = storeCommit(wNew, 'refs/temrax/verdicts', 'round 1');
+  const c2 = storeCommit(wNew, 'refs/temrax/contracts', 'revision 1');
+  git(
+    wNew.records,
+    'push',
+    '-q',
+    'origin',
+    `${v2}:refs/temrax/verdicts`,
+    `${c2}:refs/temrax/contracts`,
+  );
+  // Rewrite the pinned tool commit to declare '--confirmed-tip' in RECORDS_COMMAND_PATH.
+  const toolDir = realTool(wNew);
+  const blob = spawnSync(GIT, ['-C', toolDir, 'hash-object', '-w', '--stdin'], {
+    input: "export const GATE_RECORDS_OPTIONS = { '--confirmed-tip': 'list' };\n",
+    encoding: 'utf8',
+  }).stdout.trim();
+  const srcTree = spawnSync(GIT, ['-C', toolDir, 'mktree'], {
+    input: `100644 blob ${blob}\tgate-records.ts\n`,
+    encoding: 'utf8',
+  }).stdout.trim();
+  const nest = (name: string, inner: string) =>
+    spawnSync(GIT, ['-C', toolDir, 'mktree'], {
+      input: `040000 tree ${inner}\t${name}\n`,
+      encoding: 'utf8',
+    }).stdout.trim();
+  const rootTree = nest('packages', nest('cli', nest('src', srcTree)));
+  const newPin = spawnSync(
+    GIT,
+    [
+      '-C',
+      toolDir,
+      '-c',
+      'user.name=Example',
+      '-c',
+      'user.email=example@example.invalid',
+      'commit-tree',
+      rootTree,
+      '-m',
+      'pin with confirmed-tip',
+    ],
+    { encoding: 'utf8' },
+  ).stdout.trim();
+  const wNewInput = wNew.input();
+  const newDesk = recordsDesk(t, wNew, [() => recordsAnswer(localTips(wNew))]);
+  const prepared = {
+    base: wNew.base,
+    pin: { tag: 'pin-2', commit: newPin },
+    tool: toolDir,
+    queueGate: 'required' as const,
+  };
+  const pub = publishRecords(
+    wNewInput,
+    prepared,
+    'owner/repo',
+    newDesk.seams.runRecords!,
+    process.env,
+  );
+  assert.equal(pub.publication.status, 'published');
+  assert.equal(newDesk.runs.length, 1);
+  const args = newDesk.runs[0]!;
+  const pairs: string[] = [];
+  for (let i = 0; i < args.length; i += 1)
+    if (args[i] === '--confirmed-tip') pairs.push(args[i + 1]!);
+  assert.deepEqual(pairs, [`refs/temrax/contracts=${c2}`, `refs/temrax/verdicts=${v2}`]);
 });

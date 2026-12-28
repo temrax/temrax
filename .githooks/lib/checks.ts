@@ -332,34 +332,75 @@ function catFileBatch(oids: readonly string[]): ReadonlyMap<string, BatchedObjec
   return parseCatFileBatch(unique, result.stdout);
 }
 
-/** Verifies every entry of a record-store tree in one batched `git cat-file --batch` call. */
-function areStoreEntries(entries: readonly string[]): boolean {
-  const parsed: { readonly oid: string; readonly digest: string }[] = [];
+/** Parses every entry of a record-store tree into `digest -> blob oid`, or `null` if malformed. */
+function parseStoreTreeEntries(entries: readonly string[]): ReadonlyMap<string, string> | null {
+  const parsed = new Map<string, string>();
   for (const entry of entries) {
     const match = STORE_ENTRY.exec(entry);
-    if (!match) return false;
-    parsed.push({ oid: match[1]!, digest: match[2]! });
+    if (!match) return null;
+    const oid = match[1]!;
+    const digest = match[2]!;
+    if (parsed.has(digest)) return null;
+    parsed.set(digest, oid);
   }
-  const blobs = catFileBatch(parsed.map((item) => item.oid));
-  return parsed.every((item) => {
-    const blob = blobs.get(item.oid);
+  return parsed;
+}
+
+/** Verifies newly added record-store blobs in one batched `git cat-file --batch` call. */
+function verifyStoreBlobs(entries: readonly (readonly [string, string])[]): boolean {
+  if (entries.length === 0) return true;
+  const blobs = catFileBatch(entries.map(([, oid]) => oid));
+  return entries.every(([digest, oid]) => {
+    const blob = blobs.get(oid);
     if (!blob) throw new HookBlocked('unexpected git cat-file --batch output');
-    return createHash('sha256').update(blob.body).digest('hex') === item.digest;
+    return createHash('sha256').update(blob.body).digest('hex') === digest;
   });
 }
 
 /**
  * A commit of a record ref is in its store's form: a tree, at most one parent, the stores' fixed
  * identity as author and committer, exactly the store's message, and a tree of regular blobs, each
- * named by the SHA-256 of its bytes. Its content is scanned like every other commit's.
+ * named by the SHA-256 of its bytes. When the commit has a parent (part of an unbroken chain down
+ * to the remote's confirmed tip or a root commit checked in the same push), monotonicity against
+ * the parent tree is verified over all entries and only newly added blobs are opened and hashed.
+ * Its content is scanned like every other commit's.
  */
 class RecordCommitCheck implements CommitCheck {
   private readonly ref: string;
   private readonly message: string;
+  private readonly trees = new Map<string, ReadonlyMap<string, string> | null>();
 
   constructor(ref: string, message: string) {
     this.ref = ref;
     this.message = message;
+  }
+
+  private treeOf(commit: string): ReadonlyMap<string, string> | null {
+    if (this.trees.has(commit)) return this.trees.get(commit)!;
+    const lines = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const parsed = parseStoreTreeEntries(lines);
+    this.trees.set(commit, parsed);
+    return parsed;
+  }
+
+  private isInForm(commit: string, parent: string | null): boolean {
+    const entries = this.treeOf(commit);
+    if (entries === null) return false;
+    let added: [string, string][];
+    if (parent !== null) {
+      const parentEntries = this.treeOf(parent);
+      if (parentEntries === null) return false;
+      for (const [digest, oid] of parentEntries) {
+        if (entries.get(digest) !== oid) return false;
+      }
+      added = [];
+      for (const [digest, oid] of entries) {
+        if (parentEntries.get(digest) !== oid) added.push([digest, oid]);
+      }
+    } else {
+      added = [...entries];
+    }
+    return verifyStoreBlobs(added);
   }
 
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
@@ -369,8 +410,9 @@ class RecordCommitCheck implements CommitCheck {
     const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
     const named = (line: string | undefined, name: string, form: RegExp) =>
       line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
-    const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
-    const tree = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const hasParent = named(headers[1], 'parent', OBJECT_ID);
+    const parent = hasParent ? headers[1]!.slice(7) : null;
+    const people = hasParent ? headers.slice(2) : headers.slice(1);
     const inForm =
       end >= 0 &&
       raw.slice(end + 2) === `${this.message}\n` &&
@@ -378,7 +420,7 @@ class RecordCommitCheck implements CommitCheck {
       people.length === 2 &&
       named(people[0], 'author', STORE_SIGNATURE) &&
       named(people[1], 'committer', STORE_SIGNATURE) &&
-      areStoreEntries(tree);
+      this.isInForm(commit, parent);
     if (inForm) return [];
     return [
       {

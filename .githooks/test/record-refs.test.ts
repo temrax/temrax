@@ -533,3 +533,145 @@ test('parseCatFileBatch rejects malformed, missing, truncated, and trailing outp
     assert.throws(() => parseCatFileBatch([oid], Buffer.from(malformed, 'utf8')), HookBlocked);
   }
 });
+
+function measureCatFileBatch<T>(fn: () => T): {
+  readonly value: T;
+  readonly batchCalls: number;
+  readonly openedOids: number;
+  readonly openedBytes: number;
+} {
+  let batchCalls = 0;
+  let openedOids = 0;
+  let openedBytes = 0;
+  const original = child.spawnSync;
+  child.spawnSync = ((
+    command: string,
+    args: readonly string[] = [],
+    options?: { input?: unknown },
+  ) => {
+    const res = (original as (...a: unknown[]) => ReturnType<typeof original>)(
+      command,
+      args,
+      options,
+    );
+    const exe = path.basename(command).toLowerCase();
+    if ((exe === 'git' || exe === 'git.exe') && args[0] === 'cat-file' && args[1] === '--batch') {
+      batchCalls += 1;
+      const input = typeof options?.input === 'string' ? options.input : '';
+      openedOids += input.split(/\r?\n/).filter(Boolean).length;
+      if (res.stdout)
+        openedBytes += Buffer.isBuffer(res.stdout)
+          ? res.stdout.length
+          : Buffer.byteLength(res.stdout);
+    }
+    return res;
+  }) as typeof child.spawnSync;
+  syncBuiltinESMExports();
+  try {
+    return { value: fn(), batchCalls, openedOids, openedBytes };
+  } finally {
+    child.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+}
+
+test('V1.281b: record push opens only newly added blobs and rejects entry drops, transient drops, and overwrites', (t) => {
+  const runSize = (existingRecords: number) => {
+    const sandbox = createSandbox();
+    t.after(() => sandbox.dispose());
+    const { oldTip, newTip } = buildIncrementalStore(sandbox, existingRecords);
+    const update = `refs/temrax/verdicts ${newTip} refs/temrax/verdicts ${oldTip}\n`;
+    return inBatchSandbox(sandbox, () =>
+      measureCatFileBatch(() => checkPush(BATCH_SEARCH_LIST, sandbox.repository, update)),
+    );
+  };
+
+  const small = runSize(50);
+  const large = runSize(500);
+  assert.deepEqual(small.value, []);
+  assert.deepEqual(large.value, []);
+  assert.equal(small.openedOids, 1, `small opened ${small.openedOids} blobs instead of 1`);
+  assert.equal(large.openedOids, 1, `large opened ${large.openedOids} blobs instead of 1`);
+  assert.ok(
+    Math.abs(large.openedBytes - small.openedBytes) <= 16,
+    `opened bytes grew: ${small.openedBytes} vs ${large.openedBytes}`,
+  );
+
+  // Direct drop, transient drop-and-readd, and two-commit valid twin.
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const r1 = JSON.stringify({ record: 1 }) + '\n';
+  const r2 = JSON.stringify({ record: 2 }) + '\n';
+  const r3 = JSON.stringify({ record: 3 }) + '\n';
+  const oldTip = storeCommit(sandbox, storeTree(sandbox, [r1, r2]), [], 'temrax verdict');
+  const droppedTip = storeCommit(sandbox, storeTree(sandbox, [r1]), [oldTip], 'temrax verdict');
+  const readdedTip = storeCommit(
+    sandbox,
+    storeTree(sandbox, [r1, r2, r3]),
+    [droppedTip],
+    'temrax verdict',
+  );
+  const goodC1 = storeCommit(sandbox, storeTree(sandbox, [r1, r2, r3]), [oldTip], 'temrax verdict');
+  const r4 = JSON.stringify({ record: 4 }) + '\n';
+  const goodC2 = storeCommit(
+    sandbox,
+    storeTree(sandbox, [r1, r2, r3, r4]),
+    [goodC1],
+    'temrax verdict',
+  );
+  // Overwrite r1's digest with r3's blob OID (same digest name, different blob).
+  const badBlob = output(sandbox, ['hash-object', '-w', '--stdin'], r3);
+  const r2Blob = output(sandbox, ['hash-object', '-w', '--stdin'], r2);
+  const overwriteTree = output(
+    sandbox,
+    ['mktree'],
+    [`100644 blob ${badBlob}\t${digest(r1)}`, `100644 blob ${r2Blob}\t${digest(r2)}`]
+      .sort((a, b) => a.slice(a.indexOf('\t')).localeCompare(b.slice(b.indexOf('\t'))))
+      .join('\n') + '\n',
+  );
+  const overwriteTip = storeCommit(sandbox, overwriteTree, [oldTip], 'temrax verdict');
+
+  inBatchSandbox(sandbox, () => {
+    const dropFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${droppedTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(dropFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const transientFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${readdedTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(transientFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const overwriteFindings = checkPush(
+      BATCH_SEARCH_LIST,
+      sandbox.repository,
+      `refs/temrax/verdicts ${overwriteTip} refs/temrax/verdicts ${oldTip}\n`,
+    );
+    assert.ok(overwriteFindings.some((f) => f.rule === 'rule record-commit-form'));
+
+    const twoCommit = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${goodC2} refs/temrax/verdicts ${oldTip}\n`,
+      ),
+    );
+    assert.deepEqual(twoCommit.value, []);
+    assert.equal(twoCommit.openedOids, 2);
+
+    // Brand-new ref (ZERO_OBJECT_ID) still verifies all root blobs.
+    const freshRef = measureCatFileBatch(() =>
+      checkPush(
+        BATCH_SEARCH_LIST,
+        sandbox.repository,
+        `refs/temrax/verdicts ${oldTip} refs/temrax/verdicts ${'0'.repeat(40)}\n`,
+      ),
+    );
+    assert.deepEqual(freshRef.value, []);
+    assert.equal(freshRef.openedOids, 2);
+  });
+});
