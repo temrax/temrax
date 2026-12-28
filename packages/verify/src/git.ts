@@ -438,6 +438,7 @@ async function treeDifference(
   target: GitRepository,
   commit: string,
   entries: readonly TreeEntry[],
+  forbidGit = false,
 ): Promise<TreeDifference> {
   let difference: TreeDifference = null;
   let dirty = false;
@@ -557,7 +558,7 @@ async function treeDifference(
     const changed = files.filter((file, index) => file.object !== hashed[index]);
     if (changed.length) difference = await convertedFiles(target, commit, changed);
   }
-  return (await checkDirectoryEntries(target, entries)) ? difference : 'dirty_tree';
+  return (await checkDirectoryEntries(target, entries, forbidGit)) ? difference : 'dirty_tree';
 }
 
 /** Inspect the index, the tracked entries on disk and untracked names. A staged
@@ -622,7 +623,11 @@ async function isInPlace(target: GitRepository, path: string): Promise<boolean> 
  * A lookup can resolve an ignored case variant. Require every tracked spelling in its parent's
  * listing, and still refuse special entries (sockets, devices and FIFOs) in tracked folders.
  */
-async function checkDirectoryEntries(target: GitRepository, entries: readonly TreeEntry[]) {
+async function checkDirectoryEntries(
+  target: GitRepository,
+  entries: readonly TreeEntry[],
+  forbidGit = false,
+) {
   const missing = new Set(entries.map((entry) => entry.path));
   const folders = [
     '',
@@ -641,7 +646,13 @@ async function checkDirectoryEntries(target: GitRepository, entries: readonly Tr
       for (const entry of listing) {
         // Git paths were decoded strictly. Invalid bytes must never match a replacement character.
         const name = isUtf8(entry.name) ? entry.name.toString('utf8') : null;
-        if (folder === '' && name === '.git') continue;
+        if (name !== null && openedName(name) === '.git') {
+          if (forbidGit) {
+            ok = false;
+            return;
+          }
+          if (folder === '') continue;
+        }
         if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) {
           ok = false;
           return;
@@ -682,6 +693,7 @@ async function localDifference(
   target: GitRepository,
   commit: string,
   entries: TreeEntry[],
+  forbidGit = false,
 ): Promise<TreeDifference> {
   const staged = await runGit(target, [
     'diff-index',
@@ -692,7 +704,7 @@ async function localDifference(
   ]);
   if (staged.code === 1) return 'dirty_tree';
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
-  return treeDifference(target, commit, entries);
+  return treeDifference(target, commit, entries, forbidGit);
 }
 
 // Refuse entries whose full path approaches Git's 4096-byte PATH_MAX: `ls-files` may omit paths
@@ -1388,20 +1400,21 @@ async function compareModules(
         copies.push({ child, path: name, entries, ...(retained ? { retained } : {}) });
         const nested = await walk(child, linksOf(entries), name + '/', depth + 1);
         if (nested) return nested;
-        const checks = copyRoot && include ? [] : [child];
+        const checks: { checkout: GitRepository; isCopy: boolean }[] =
+          copyRoot && include ? [] : [{ checkout: child, isCopy: false }];
         if (copyRoot) {
           const copy = { repository: join(copyRoot, name), git: target.git };
           if (!(await isInPlace({ repository: copyRoot, git: target.git }, name)))
             return fail(unsafe);
           moduleStores.set(copy, store);
-          checks.push(copy);
+          checks.push({ checkout: copy, isCopy: true });
         }
-        for (const checkout of checks) {
+        for (const { checkout, isCopy } of checks) {
           const changed = 'Commit or set aside local changes in this submodule.';
-          if (await localDifference(checkout, object, entries)) return fail(changed);
+          if (await localDifference(checkout, object, entries, isCopy)) return fail(changed);
           const index = localIndex(checkout, object);
           // The source is checked too on admission, while step checkpoints inspect the active copy.
-          const keep = include && checkout === checks.at(-1);
+          const keep = include && checkout === checks.at(-1)!.checkout;
           if (keep) include(index, name);
           try {
             if ((await index.untrackedFiles(true)).length) return fail(changed);

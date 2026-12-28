@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import {
   chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -191,7 +193,8 @@ test('in-between working-tree, index, HEAD, config, copy and object-store change
   gitSync(f.git, f.sub, ['config', '--unset', 'core.pager']);
   assert.equal(await runCheckpoint(target, f.head), null);
 
-  // 6. Loose blob in submodule object store corrupted or deleted between steps (worktree untouched).
+  // 6. Object-store changes between steps: corrupted/deleted loose blob, symlink/junction/non-regular
+  // entry (all refused), and a valid repack (re-verifies blobs once, then resumes reuse).
   const blobOid = gitSync(f.git, f.sub, ['rev-parse', 'HEAD:file-002.txt']);
   const loosePath = join(f.store, 'objects', blobOid.slice(0, 2), blobOid.slice(2));
   const originalBytes = readFileSync(loosePath);
@@ -205,7 +208,47 @@ test('in-between working-tree, index, HEAD, config, copy and object-store change
   writeFileSync(loosePath, originalBytes);
   assert.equal(await runCheckpoint(target, f.head), null);
 
-  // 7. Private copy mutation between steps is still caught even when source stays clean.
+  // Symlink / junction introduced inside <store>/objects between steps must refuse.
+  const externalDir = join(f.root, 'outside-store');
+  mkdirSync(externalDir);
+  const storeLink = join(f.store, 'objects', 'linked-bucket');
+  symlinkSync(externalDir, storeLink, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(await runCheckpoint(target, f.head), 'dirty_tree');
+  assert.deepEqual((await checkSubmodules(target, f.head, f.base)).issue?.submodules, ['library']);
+  rmSync(storeLink, { recursive: true, force: true });
+  assert.equal(await runCheckpoint(target, f.head), null);
+
+  // On POSIX, a non-regular entry (FIFO) inside <store>/objects must also refuse.
+  if (process.platform !== 'win32') {
+    const fifoPath = join(f.store, 'objects', 'pipe-entry');
+    execFileSync('mkfifo', [fifoPath]);
+    assert.equal(await runCheckpoint(target, f.head), 'dirty_tree');
+    assert.deepEqual((await checkSubmodules(target, f.head, f.base)).issue?.submodules, [
+      'library',
+    ]);
+    unlinkSync(fifoPath);
+    assert.equal(await runCheckpoint(target, f.head), null);
+  }
+
+  // Valid repack changes the object-store stamp: blobs re-verify once, then reuse resumes.
+  gitSync(f.git, f.sub, ['repack', '-ad', '-q']);
+  const afterRepack = await countGitStarts(f.git, () => runCheckpoint(target, f.head));
+  assert.equal(afterRepack.result, null);
+  assert.equal(
+    afterRepack.starts.filter((s) => s.args[0] === 'cat-file').length,
+    2,
+    'valid repack must re-verify submodule blobs',
+  );
+  const afterReuse = await countGitStarts(f.git, () => runCheckpoint(target, f.head));
+  assert.equal(afterReuse.result, null);
+  assert.equal(
+    afterReuse.starts.filter((s) => s.args[0] === 'cat-file').length,
+    0,
+    'reuse must resume after repacked store is verified',
+  );
+
+  // 7. Private copy mutations between steps (file edit or introduced .git state) are caught
+  // even when the source submodule stays clean.
   const copyDir = join(f.root, 'copy');
   gitSync(f.git, f.repo, [
     '-c',
@@ -224,6 +267,23 @@ test('in-between working-tree, index, HEAD, config, copy and object-store change
   writeFileSync(copyFile, 'edited in copy\n');
   assert.equal(await runCheckpoint(copyTarget, f.head), 'dirty_tree');
   writeFileSync(copyFile, 'body-0\n');
+  assert.equal(await runCheckpoint(copyTarget, f.head), null);
+
+  // Initializing a .git repo (with non-inert setting) inside the copied submodule must refuse.
+  const copySub = join(copyDir, 'library');
+  gitSync(f.git, copySub, ['init', '-q', '-b', 'main']);
+  gitSync(f.git, copySub, ['config', 'core.pager', 'cat']);
+  assert.equal(await runCheckpoint(copyTarget, f.head), 'dirty_tree');
+  assert.deepEqual((await checkSubmodules(copyTarget, f.head, f.base)).issue?.submodules, [
+    'library',
+  ]);
+  rmSync(join(copySub, '.git'), { recursive: true, force: true });
+  assert.equal(await runCheckpoint(copyTarget, f.head), null);
+
+  // A gitfile (.git file) introduced inside the copied submodule must also refuse.
+  writeFileSync(join(copySub, '.git'), `gitdir: ${f.store}\n`);
+  assert.equal(await runCheckpoint(copyTarget, f.head), 'dirty_tree');
+  unlinkSync(join(copySub, '.git'));
   assert.equal(await runCheckpoint(copyTarget, f.head), null);
 });
 
@@ -266,6 +326,70 @@ test('deduplicated blob checks still validate each file mode including non-porta
     } else {
       assert.deepEqual(result.issue?.submodules, ['library']);
       assert.match(result.issue!.hint, /stay in the submodule/u);
+    }
+  }
+
+  // Unsupported mode (100664) sharing an already-checked 100644 blob OID must refuse.
+  {
+    const git = gitExecutable;
+    const root = mkdtempSync(join(tmpdir(), 'temrax-submodule-bad-mode-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const repo = join(root, 'repo');
+    const sub = join(repo, 'library');
+    mkdirSync(sub, { recursive: true });
+    gitSync(git, repo, ['init', '-q', '-b', 'main']);
+    gitSync(git, repo, ['config', 'core.autocrlf', 'false']);
+    gitSync(git, sub, ['init', '-q', '-b', 'main']);
+    gitSync(git, sub, ['config', 'core.autocrlf', 'false']);
+    writeFileSync(join(sub, 'a-plain.txt'), 'shared content\n');
+    writeFileSync(join(sub, 'z-weird.txt'), 'shared content\n');
+    gitSync(git, sub, ['add', 'a-plain.txt', 'z-weird.txt']);
+    gitSync(git, sub, ['commit', '-qm', 'Shared blob files']);
+    const subHead = gitSync(git, sub, ['rev-parse', 'HEAD']);
+    const blobOid = gitSync(git, sub, ['rev-parse', 'HEAD:a-plain.txt']);
+    writeFileSync(
+      join(repo, '.gitmodules'),
+      '[submodule "library"]\n\tpath = library\n\turl = https://example.invalid/library.git\n',
+    );
+    gitSync(git, repo, ['add', 'library', '.gitmodules']);
+    gitSync(git, repo, ['commit', '-qm', 'Pin shared-blob submodule']);
+    gitSync(git, repo, ['submodule', 'absorbgitdirs', '--', 'library']);
+    gitSync(git, repo, ['submodule', 'init', '--', 'library']);
+    const head = gitSync(git, repo, ['rev-parse', 'HEAD']);
+    // Clean twin with both entries at 100644 passes.
+    assert.equal((await checkSubmodules({ repository: repo, git }, head, head)).issue, null);
+    // Rewriting z-weird.txt's tree mode to unsupported 100664 while sharing blobOid must refuse.
+    const targetObj = childProcess as unknown as Record<
+      'execFile',
+      (...args: unknown[]) => unknown
+    >;
+    const original = targetObj.execFile;
+    targetObj.execFile = function rewriting(this: unknown, ...call: unknown[]) {
+      const [file, args, options, callback] = call as [
+        string,
+        string[],
+        unknown,
+        (error: unknown, stdout: Buffer, stderr: Buffer) => void,
+      ];
+      if (file === git && args.includes('ls-tree') && args.includes(subHead)) {
+        const wrapped = (error: unknown, stdout: Buffer, stderr: Buffer) => {
+          const text = stdout
+            .toString('utf8')
+            .replace(`100644 blob ${blobOid}\tz-weird.txt`, `100664 blob ${blobOid}\tz-weird.txt`);
+          callback(error, Buffer.from(text, 'utf8'), stderr);
+        };
+        return Reflect.apply(original, this, [file, args, options, wrapped]);
+      }
+      return Reflect.apply(original, this, call);
+    };
+    syncBuiltinESMExports();
+    try {
+      const result = await checkSubmodules({ repository: repo, git }, head, head);
+      assert.deepEqual(result.issue?.submodules, ['library']);
+      assert.match(result.issue!.hint, /ordinary files in the submodule/u);
+    } finally {
+      targetObj.execFile = original;
+      syncBuiltinESMExports();
     }
   }
 });
