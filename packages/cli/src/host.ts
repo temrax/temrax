@@ -8,6 +8,7 @@ import type { PersonalHostPlace, Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
+import type { GitPushRunner } from './git-push.ts';
 import { hiddenAnswer } from './hidden-answer.ts';
 import type { NativeSlotSeams } from './native-slot.ts';
 import { showPage } from './ui/browser.ts';
@@ -81,6 +82,9 @@ export interface Host {
   // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
   // with recorded answers.
   readonly github?: (gh: string) => GitHubRunner;
+  // Isolated Git transport for non-GitHub single-user delivery: runs the validated `git` binary
+  // when absent; tests supply recorded answers or local bare repositories.
+  readonly gitPush?: (git: string) => GitPushRunner;
   // Shows a page of `temrax ui` in the user's browser and answers whether one could be started.
   // Absent: no browser is started.
   readonly showPage?: (file: string, repository: string) => Promise<boolean>;

@@ -440,11 +440,18 @@ on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file reposi
   and a missing `git` executable during `temrax init` is reported as a non-Git folder.
 - An unknown command reports `unknown_command` and points to `temrax --help`.
   The message does not name the word it did not recognize.
-- `init` and `deliver` target the repository's default branch on `github.com` and look for GitHub CLI only in trusted
-  installation locations: on Windows, `C:\Program Files\GitHub CLI\gh.exe` and Scoop in your
-  account; on Linux, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin/gh`, Linuxbrew
-  and Nix; on macOS, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/snap/bin/gh`. Another
-  installation, such as one from MacPorts, is refused as `missing_gh`.
+- `init`, `qa` and `deliver` target the repository's default branch on GitHub (`github.com` or a
+  confirmed `githubHost`) and look for GitHub CLI only in trusted installation locations: on
+  Windows, `C:\Program Files\GitHub CLI\gh.exe` and the system account's Scoop installation; on
+  Linux, `/usr/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/snap/bin/gh`, Linuxbrew's standard
+  prefix, NixOS (`/run/current-system/sw/bin`), and the default Nix profile
+  (`/nix/var/nix/profiles/default/bin`); on macOS, `/usr/bin`, `/opt/homebrew/bin`,
+  `/usr/local/bin`, and `/snap/bin/gh`. Another installation, such as MacPorts or a per-user Nix
+  profile, is refused as `missing_gh`. Single-user setup, local verification, observation, UI, and
+  conditional fast-forward delivery on other HTTPS/SSH Git hosts (GitLab, Bitbucket, Gitea, and
+  self-hosted servers) run without `gh`, without checking host merge/pull requests, approvals, CI
+  checks, or merge queues; team mode, required reviews, required QA, approvers, and merge queues
+  stay on GitHub.
 - Inside a pull request's checkout, `temrax review status` runs without options and checks family
   eligibility for the detected authors automatically. When targeting another repository outside the
   current checkout, it requires `--repository`, `--pull-request`, `--repository-name`, `--role`,
