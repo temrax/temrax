@@ -277,8 +277,8 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
   assert.match(httpRes.answer.message, /HTTPS or SSH only/u);
   git(work, ['remote', 'set-url', 'origin', baseCase.originUrl]);
 
-  // 5. On the default branch refuses before verification or push.
-  git(work, ['checkout', '--quiet', '-b', 'main', baseCase.world.base]);
+  // 5. On the default branch refuses before verification or push (local main ahead of remote main).
+  git(work, ['checkout', '--quiet', '-b', 'main', baseCase.world.head]);
   const onMainRemote = makeFakeRemote({
     defaultBranch: 'main',
     targetTip: baseCase.world.base,
@@ -395,7 +395,9 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
     git(govCase.world.work, ['add', 'temrax.config.json']);
     git(govCase.world.work, ['commit', '--quiet', '-m', `gov base ${index}`]);
     const govBase = git(govCase.world.work, ['rev-parse', 'HEAD']);
-    git(govCase.world.work, ['commit', '--allow-empty', '--quiet', '-m', `gov head ${index}`]);
+    writeFileSync(join(govCase.world.work, 'src/a.ts'), `export const a = ${index + 10};\n`);
+    git(govCase.world.work, ['add', 'src/a.ts']);
+    git(govCase.world.work, ['commit', '--quiet', '-m', `gov head ${index}`]);
     const govHead = git(govCase.world.work, ['rev-parse', 'HEAD']);
     await assertDeliveryModeRefused(govBase, govHead);
   }
