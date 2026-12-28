@@ -42,7 +42,7 @@ import {
 } from '@temrax/supervisor/host';
 import type { RunningStep } from './commands/leftovers.ts';
 import type { Host } from './host.ts';
-import { deniedAccess, macAdvice } from './mac-advice.ts';
+import { deniedAccess, isSandboxPlatform, macAdvice } from './mac-advice.ts';
 import { live } from './native-slot.ts';
 import { CliRefusal } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
@@ -375,7 +375,7 @@ export async function ownCheckout<T>(
   try {
     createPrivateFolder(state, host.platform, host.environment);
   } catch (error) {
-    if (host.platform === 'darwin' && deniedAccess(error))
+    if (isSandboxPlatform(host.platform) && deniedAccess(error))
       throw new CliRefusal('state_unreadable', macAdvice(host, 'write'));
     throw error;
   }
@@ -387,7 +387,7 @@ export async function ownCheckout<T>(
   // A malformed record that we did read is diagnosed separately by ownersOf.
   function recordError(error: unknown): never {
     if (
-      host.platform === 'darwin' &&
+      isSandboxPlatform(host.platform) &&
       error instanceof SlotRefusal &&
       error.code === 'state_unreadable'
     )
@@ -426,10 +426,10 @@ export async function ownCheckout<T>(
     if (error instanceof CliRefusal) throw error;
     // A refusal of the record, or what the system says when its folder is none or is not ours.
     const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
-    if (host.platform === 'darwin') {
-      if (code === 'helper_start_failed') throw new CliRefusal(code, macAdvice(host, 'helper'));
-      if (deniedAccess(error)) throw new CliRefusal(code, macAdvice(host, 'write'));
-    }
+    if (host.platform === 'darwin' && code === 'helper_start_failed')
+      throw new CliRefusal(code, macAdvice(host, 'helper'));
+    if (isSandboxPlatform(host.platform) && deniedAccess(error))
+      throw new CliRefusal(code, macAdvice(host, 'write'));
     if (code === 'identity_unavailable' && host.platform === 'win32' && process.arch === 'arm64')
       throw new CliRefusal(
         code,
