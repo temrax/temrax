@@ -304,8 +304,8 @@ export interface CommitNode {
 
 /**
  * Every commit reachable from `tips` and not from `main`, with its tree, committer time and
- * parents, in one batched read per 400 tips. A known tip absent from the returned map is an
- * ancestor of `main`.
+ * parents, in one `--stdin` read. A known tip absent from the returned map is an ancestor of
+ * `main`.
  */
 export async function offMainGraph(
   repository: string,
@@ -315,49 +315,45 @@ export async function offMainGraph(
   checked(tips.every((tip) => fullId.test(tip)) && (refName.test(main) || fullId.test(main)));
   const nodes = new Map<string, CommitNode>();
   if (tips.length === 0) return nodes;
-  for (let start = 0; start < tips.length; start += 400) {
-    const part = tips.slice(start, start + 400);
-    const out = await run(repository, 'off-main-graph', [
-      'rev-list',
-      '--parents',
-      '--format=%H%x00%T%x00%ct%x00%P',
-      ...part,
-      '--not',
-      main,
-      '--',
-    ]);
-    for (const line of out.split('\n')) {
-      if (!line.includes('\0')) continue;
-      const [commit, tree, seconds, parentsText] = line.split('\0');
-      if (!commit || !tree || !fullId.test(commit) || !fullId.test(tree)) continue;
-      if (nodes.has(commit)) continue;
-      const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
-      nodes.set(commit, { commit, tree, committedAt: commitTime(seconds), parents });
-    }
+  const out = await run(
+    repository,
+    'off-main-graph',
+    ['rev-list', '--parents', '--format=%H%x00%T%x00%ct%x00%P', '--stdin', '--'],
+    0,
+    undefined,
+    `${tips.join('\n')}\n^${main}\n`,
+  );
+  for (const line of out.split('\n')) {
+    if (!line.includes('\0')) continue;
+    const [commit, tree, seconds, parentsText] = line.split('\0');
+    if (!commit || !tree || !fullId.test(commit) || !fullId.test(tree)) continue;
+    if (nodes.has(commit)) continue;
+    const parents = (parentsText ?? '').split(' ').filter((parent) => fullId.test(parent));
+    nodes.set(commit, { commit, tree, committedAt: commitTime(seconds), parents });
   }
   return nodes;
 }
 
 /**
- * Parent lists for commits reachable from `tip` and not from `exclude`, in one call. Used for
- * in-memory ancestry checks over a merge window without spawning `git merge-base` per commit.
- * Every commit stands before its parents, whatever their clocks say.
+ * Parent lists for commits reachable from `tip` and not from `exclude`, in one `--stdin` call.
+ * Used for in-memory ancestry checks over a merge window or main line without spawning
+ * `git merge-base` per commit. Every commit stands before its parents, whatever their clocks say.
  */
 export async function rangeGraph(
   repository: string,
   tip: string,
   exclude: readonly string[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-  checked(fullId.test(tip) && exclude.every((id) => fullId.test(id)));
-  const args = [
-    'rev-list',
-    '--topo-order',
-    '--parents',
-    tip,
-    ...(exclude.length > 0 ? ['--not', ...exclude] : []),
-    '--',
-  ];
-  const out = await run(repository, 'range-graph', args);
+  checked((fullId.test(tip) || refName.test(tip)) && exclude.every((id) => fullId.test(id)));
+  const input = `${tip}\n${exclude.map((id) => `^${id}\n`).join('')}`;
+  const out = await run(
+    repository,
+    'range-graph',
+    ['rev-list', '--topo-order', '--parents', '--stdin', '--'],
+    0,
+    undefined,
+    input,
+  );
   const graph = new Map<string, readonly string[]>();
   for (const line of out.split('\n')) {
     if (!line) continue;
@@ -369,6 +365,25 @@ export async function rangeGraph(
       );
   }
   return graph;
+}
+
+/**
+ * Lazy once-per-call reader of the complete main-line ancestor graph via `rangeGraph`. Returns
+ * `null` when Git cannot read `main` so callers can fall back cleanly.
+ */
+export function mainGraphReader(repository: string, main: string) {
+  let loaded = false;
+  let graph: ReadonlyMap<string, readonly string[]> | null = null;
+  return async () => {
+    if (!loaded) {
+      loaded = true;
+      graph = await rangeGraph(repository, main, []).catch((error: unknown) => {
+        if (error instanceof GitReadFailure) return null;
+        throw error;
+      });
+    }
+    return graph;
+  };
 }
 
 /** Whether `ancestor` is reachable from `descendant` by following parent edges in `graph`. */
@@ -481,9 +496,16 @@ export async function branchHistory(
   });
   const entries = found.slice(0, BRANCH_ENTRIES);
   const tips = new Set([head, ...entries.map(({ tip }) => tip)]);
-  const list = ['rev-list', '--ignore-missing', ...tips, `^${base}`, '--'];
+  const list = ['rev-list', '--ignore-missing', '--stdin', '--'];
   // Without the answer only the head is known to belong to the change.
-  const commits = await run(repository, 'commits-off-main', list, 0, git).catch(unread);
+  const commits = await run(
+    repository,
+    'commits-off-main',
+    list,
+    0,
+    git,
+    `${[...tips].join('\n')}\n^${base}\n`,
+  ).catch(unread);
   return {
     commits: new Set((commits ?? head).split('\n').filter(Boolean)),
     tips,
@@ -544,28 +566,26 @@ export async function knownCommits(
 ): Promise<ReadonlySet<string>> {
   checked(commits.every((commit) => fullId.test(commit)));
   const known = new Set<string>();
-  // Parts keep the command line below the system's limit.
-  for (let start = 0; start < commits.length; start += 400) {
-    const part = commits.slice(start, start + 400);
-    const args = ['rev-list', '--no-walk', '--ignore-missing', ...part, '--'];
-    try {
-      for (const commit of (await run(repository, 'known-commits', args)).split('\n'))
-        if (fullId.test(commit)) known.add(commit);
-    } catch (error) {
-      if (!(error instanceof GitReadFailure)) throw error;
-      for (const id of part) {
-        try {
-          const out = await run(repository, 'known-commits', [
-            'rev-list',
-            '--no-walk',
-            '--ignore-missing',
-            id,
-            '--',
-          ]);
-          for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
-        } catch (singleError) {
-          if (!(singleError instanceof GitReadFailure)) throw singleError;
-        }
+  if (commits.length === 0) return known;
+  const args = ['rev-list', '--no-walk', '--ignore-missing', '--stdin', '--'];
+  try {
+    const out = await run(
+      repository,
+      'known-commits',
+      args,
+      0,
+      undefined,
+      `${commits.join('\n')}\n`,
+    );
+    for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    for (const id of commits) {
+      try {
+        const out = await run(repository, 'known-commits', args, 0, undefined, `${id}\n`);
+        for (const commit of out.split('\n')) if (fullId.test(commit)) known.add(commit);
+      } catch (singleError) {
+        if (!(singleError instanceof GitReadFailure)) throw singleError;
       }
     }
   }
@@ -603,24 +623,23 @@ export async function commitTimes(
 ): Promise<ReadonlyMap<string, CommitTimes>> {
   checked(commits.every((commit) => fullId.test(commit)));
   const times = new Map<string, CommitTimes>();
-  for (let start = 0; start < commits.length; start += 400) {
-    const part = commits.slice(start, start + 400);
-    const args = [
-      'rev-list',
-      '--no-walk',
-      '--format=%H%x00%at%x00%ct%x00%ae%x00%ce',
-      ...part,
-      '--',
-    ];
-    for (const line of (await run(repository, 'commit-times', args)).split('\n')) {
-      const [commit, written, placed, author, by] = line.split('\0');
-      if (commit && placed !== undefined)
-        times.set(commit, {
-          ...{ written: commitTime(written), placed: commitTime(placed) },
-          form: `${written} ${author}`,
-          by: by ?? '',
-        });
-    }
+  if (commits.length === 0) return times;
+  const args = [
+    'rev-list',
+    '--no-walk',
+    '--format=%H%x00%at%x00%ct%x00%ae%x00%ce',
+    '--stdin',
+    '--',
+  ];
+  const out = await run(repository, 'commit-times', args, 0, undefined, `${commits.join('\n')}\n`);
+  for (const line of out.split('\n')) {
+    const [commit, written, placed, author, by] = line.split('\0');
+    if (commit && placed !== undefined)
+      times.set(commit, {
+        ...{ written: commitTime(written), placed: commitTime(placed) },
+        form: `${written} ${author}`,
+        by: by ?? '',
+      });
   }
   return times;
 }
@@ -728,14 +747,14 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
       tips.every((tip) => fullId.test(tip)) &&
       (refName.test(main) || fullId.test(main)),
   );
-  return run(repository, 'commits-off-main', [
-    'log',
-    '--format=%H%x00%T%x00%ct%x00%at',
-    ...tips,
-    '--not',
-    main,
-    '--',
-  ]);
+  return run(
+    repository,
+    'commits-off-main',
+    ['log', '--format=%H%x00%T%x00%ct%x00%at', '--stdin', '--'],
+    0,
+    undefined,
+    `${tips.join('\n')}\n^${main}\n`,
+  );
 }
 
 /**
