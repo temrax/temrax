@@ -1,11 +1,44 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { EXIT } from '../src/outcome.ts';
 import { capture, pool, until } from './support/verify-interrupt.ts';
 import { APPROVE, config, stateWorld } from './support/verify-state-dir.ts';
+
+function windowsKeeperPaths(): { readonly python: string; readonly keeper: string } {
+  const root = fileURLToPath(new URL('../../keeper-win32-x64', import.meta.url));
+  const python = join(root, 'runtime', 'python.exe');
+  const keeper = join(root, 'keeper.py');
+  assert.equal(existsSync(python), true, `missing Windows keeper Python: ${python}`);
+  assert.equal(existsSync(keeper), true, `missing Windows keeper script: ${keeper}`);
+  return { python, keeper };
+}
+
+function readWindowsBirth(pid: number): string {
+  const { python, keeper } = windowsKeeperPaths();
+  const result = spawnSync(python, ['-I', '-S', '-B', keeper, 'birth', String(pid)], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 0, `keeper birth failed for pid ${pid}: ${result.stderr}`);
+  const birth = result.stdout.trim();
+  assert.match(birth, /^\d+$/u, `unexpected keeper birth output for pid ${pid}: ${birth}`);
+  return birth;
+}
+
+function assertWindowsEnded(pid: number, birth: string): void {
+  const { python, keeper } = windowsKeeperPaths();
+  const result = spawnSync(python, ['-I', '-S', '-B', keeper, 'identity', String(pid), birth], {
+    windowsHide: true,
+    timeout: 120_000,
+  });
+  assert.equal(result.status, 3, `child ${pid} (${birth}) still alive after slot release`);
+}
 
 test('terminating a real verify step ends the child before capacity returns', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'verify-step-'));
@@ -34,9 +67,11 @@ test('terminating a real verify step ends the child before capacity returns', as
     const child = Number(readFileSync(pid, 'utf8'));
     assert.ok(Number.isSafeInteger(child) && child > 0);
     assert.equal((await slots.status()).holds.length, 1);
+    const childBirth = process.platform === 'win32' ? readWindowsBirth(child) : null;
     listeners.send('SIGTERM');
     await until(async () => !(await slots.status()).holds.length, running);
-    assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
+    if (childBirth !== null) assertWindowsEnded(child, childBirth);
+    else assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
     assert.notEqual(await running, EXIT.passed);
     assert.equal(world.line().green, null);
     assert.notEqual(world.line().outcome, 'passed');
