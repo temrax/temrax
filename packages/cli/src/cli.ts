@@ -157,21 +157,41 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
           }
         : null;
   if (lines === null || host.terminal?.()) return undefined;
+  let broken = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let unsubscribe: (() => void) | undefined;
+  const stop = () => {
+    if (timer !== undefined) {
+      clearInterval(timer);
+      timer = undefined;
+    }
+    unsubscribe?.();
+    unsubscribe = undefined;
+  };
+  unsubscribe = host.onStderrError?.(() => {
+    broken = true;
+    stop();
+  });
   const say = (line: string) => {
+    if (broken) return false;
     try {
       host.output('stderr', Buffer.from(line));
-      return true;
+      return !broken;
     } catch {
       // Progress is advisory; a broken stderr sink stops reporting without failing the command.
+      broken = true;
       return false;
     }
   };
-  if (!say(lines.start)) return undefined;
-  const timer = setInterval(() => {
-    if (!say(lines.still)) clearInterval(timer);
+  if (!say(lines.start)) {
+    stop();
+    return undefined;
+  }
+  timer = setInterval(() => {
+    if (!say(lines.still)) stop();
   }, PROGRESS_INTERVAL_MS);
   timer.unref();
-  return () => clearInterval(timer);
+  return stop;
 }
 
 function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {

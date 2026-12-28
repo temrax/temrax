@@ -377,12 +377,81 @@ export function parsePushOrigin(
  * proxy, and CA settings so user-level credential helpers and `~/.ssh/config` work without
  * interactive prompts or repository config.
  */
+const OVERRIDDEN_PROMPT_VARS = new Set(['SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'GCM_INTERACTIVE']);
+
+function envValue(
+  environment: Readonly<Record<string, string | undefined>>,
+  name: string,
+): string | undefined {
+  const upper = name.toUpperCase();
+  let found: string | undefined;
+  for (const [key, value] of Object.entries(environment)) {
+    if (key.toUpperCase() === upper) found = value;
+  }
+  return found;
+}
+
+const NON_OPENSSH_COMMAND = /(?:^|[/\\])(?:tortoise)?plink(?:\.exe)?(?:\s|$)/iu;
+
+/**
+ * Ensures OpenSSH runs with `-o BatchMode=yes` so `/dev/tty` prompts (host-key, password,
+ * keyboard-interactive, key passphrase) never block delivery, while preserving a user's own
+ * `GIT_SSH_COMMAND` or global/system `core.sshCommand` when configured.
+ */
+export function buildBatchSshCommand(userCommand: string | undefined): string {
+  const trimmed = userCommand?.trim() ?? '';
+  if (!trimmed) return 'ssh -o BatchMode=yes';
+  if (
+    /[\r\n\0;|&<>`]/u.test(trimmed) ||
+    /(?:^|\s)--$/u.test(trimmed) ||
+    /\bBatchMode\s*=/iu.test(trimmed) ||
+    NON_OPENSSH_COMMAND.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return `${trimmed} -o BatchMode=yes`;
+}
+
+/**
+ * Reads the user's configured SSH command from `GIT_SSH_COMMAND` or global/system Git config
+ * inside the isolated disposable `room.git` (never reading the project checkout's `.git/config`).
+ */
+export function readUserSshCommand(
+  git: string,
+  room: string,
+  env: NodeJS.ProcessEnv,
+  userEnvironment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  const fromEnv = envValue(userEnvironment, 'GIT_SSH_COMMAND')?.trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const out = execFileSync(
+      git,
+      ['-c', 'core.fsmonitor=false', '-C', room, 'config', '--get', 'core.sshCommand'],
+      {
+        cwd: room,
+        env,
+        windowsHide: true,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 5_000,
+      },
+    ).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function pushTransportEnvironment(
   userEnvironment: Readonly<Record<string, string | undefined>>,
   protocol: PushProtocol,
 ): NodeJS.ProcessEnv {
   const inherited = Object.fromEntries(
-    Object.entries(userEnvironment).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+    Object.entries(userEnvironment).filter(([key]) => {
+      const upper = key.toUpperCase();
+      return !upper.startsWith('GIT_') && !OVERRIDDEN_PROMPT_VARS.has(upper);
+    }),
   );
   return {
     ...inherited,
@@ -393,6 +462,7 @@ export function pushTransportEnvironment(
     GIT_NO_LAZY_FETCH: '1',
     GIT_OPTIONAL_LOCKS: '0',
     LC_ALL: 'C',
+    SSH_ASKPASS: '',
     SSH_ASKPASS_REQUIRE: 'never',
     GCM_INTERACTIVE: 'never',
   };
@@ -403,7 +473,9 @@ export function pushTransportArgs(
   room: string,
   protocol: PushProtocol,
   subcommandArgs: readonly string[],
+  sshCommand?: string,
 ): string[] {
+  const effectiveSsh = protocol === 'ssh' ? (sshCommand ?? buildBatchSshCommand(undefined)) : null;
   return [
     '-c',
     `core.hooksPath=${noHooksPath}`,
@@ -412,11 +484,20 @@ export function pushTransportArgs(
     '-c',
     'core.commitGraph=false',
     '-c',
+    'core.askPass=',
+    '-c',
     'protocol.allow=never',
     '-c',
     `protocol.${protocol}.allow=always`,
     '-c',
     'credential.interactive=never',
+    ...(effectiveSsh !== null
+      ? [
+          '-c',
+          `core.sshCommand=${effectiveSsh}`,
+          ...(effectiveSsh === 'ssh -o BatchMode=yes' ? ['-c', 'ssh.variant=ssh'] : []),
+        ]
+      : []),
     '-c',
     'push.followTags=false',
     '-c',
@@ -606,21 +687,23 @@ export async function inspectRemoteBranches(
 ): Promise<RemoteBranchState> {
   const runner = host.gitPush?.(repo.git) ?? gitPushCommand(repo.git);
   const env = pushTransportEnvironment(host.environment, origin.protocol);
-  const result = await withBareRoom(host, repo, objectFormat, (room) =>
-    runner.run({
-      args: pushTransportArgs(room, origin.protocol, [
-        'ls-remote',
-        '--symref',
-        '--',
-        origin.url,
-        'HEAD',
-        `refs/heads/${branch}`,
-      ]),
+  const result = await withBareRoom(host, repo, objectFormat, (room) => {
+    const sshCommand =
+      origin.protocol === 'ssh'
+        ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
+        : undefined;
+    return runner.run({
+      args: pushTransportArgs(
+        room,
+        origin.protocol,
+        ['ls-remote', '--symref', '--', origin.url, 'HEAD', `refs/heads/${branch}`],
+        sshCommand,
+      ),
       cwd: room,
       env,
       timeoutMs: TRANSPORT_TIMEOUT_MS,
-    }),
-  );
+    });
+  });
   if (result.exit !== 0) {
     if (isAuthError(`${result.stdout}\n${result.stderr}`)) {
       throw new CliRefusal(
@@ -699,18 +782,27 @@ export async function pushConditionally(
   const objectFormat = update.head.length === 64 ? 'sha256' : 'sha1';
 
   return withBareRoom(host, repo, objectFormat, async (room) => {
+    const sshCommand =
+      origin.protocol === 'ssh'
+        ? buildBatchSshCommand(readUserSshCommand(repo.git, room, env, host.environment))
+        : undefined;
     const pushResult = await runner.run({
-      args: pushTransportArgs(room, origin.protocol, [
-        'push',
-        '--porcelain',
-        '--no-verify',
-        '--no-follow-tags',
-        '--no-recurse-submodules',
-        `--force-with-lease=refs/heads/${update.target}:${update.base}`,
-        '--',
-        origin.url,
-        `${update.head}:refs/heads/${update.target}`,
-      ]),
+      args: pushTransportArgs(
+        room,
+        origin.protocol,
+        [
+          'push',
+          '--porcelain',
+          '--no-verify',
+          '--no-follow-tags',
+          '--no-recurse-submodules',
+          `--force-with-lease=refs/heads/${update.target}:${update.base}`,
+          '--',
+          origin.url,
+          `${update.head}:refs/heads/${update.target}`,
+        ],
+        sshCommand,
+      ),
       cwd: room,
       env,
       timeoutMs: TRANSPORT_TIMEOUT_MS,
@@ -727,12 +819,12 @@ export async function pushConditionally(
       return { outcome: 'unconfirmed' };
     }
     const confirmResult = await runner.run({
-      args: pushTransportArgs(room, origin.protocol, [
-        'ls-remote',
-        '--',
-        origin.url,
-        `refs/heads/${update.target}`,
-      ]),
+      args: pushTransportArgs(
+        room,
+        origin.protocol,
+        ['ls-remote', '--', origin.url, `refs/heads/${update.target}`],
+        sshCommand,
+      ),
       cwd: room,
       env,
       timeoutMs: TRANSPORT_TIMEOUT_MS,

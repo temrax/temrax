@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import {
+  buildBatchSshCommand,
   classifyPushFailure,
+  gitPushCommand,
   parseLsRemoteBranchState,
   parsePorcelainPushStatus,
   parsePushOrigin,
   pushConditionally,
   pushTransportArgs,
   pushTransportEnvironment,
+  readUserSshCommand,
   resolveSshConfigHost,
 } from '../src/git-push.ts';
 import { pinnedGithubHost } from '../src/github-site.ts';
@@ -791,11 +794,12 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
     'unknown',
   );
 
-  // B8: poisoned GIT_* variables stripped & mandatory env/args enforced.
+  // B8: poisoned GIT_* variables stripped & mandatory env/args enforced (including OpenSSH BatchMode=yes).
   const env = pushTransportEnvironment(
     {
       PATH: '/usr/bin',
       HOME: '/home/user',
+      SSH_AUTH_SOCK: '/tmp/ssh-agent.sock',
       GIT_WORK_TREE: '/evil',
       GIT_INDEX_FILE: '/evil/index',
       GIT_OBJECT_DIRECTORY: '/evil/objects',
@@ -803,8 +807,10 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
       GIT_CONFIG_KEY_0: 'core.sshCommand',
       GIT_CONFIG_VALUE_0: 'evil',
       GIT_SSH: '/evil/ssh',
+      GIT_SSH_COMMAND: 'evil-ssh',
       GIT_TERMINAL_PROMPT: '1',
       GIT_ALLOW_PROTOCOL: 'ext:file',
+      SSH_ASKPASS: '/evil/askpass',
       SSH_ASKPASS_REQUIRE: 'force',
       GCM_INTERACTIVE: 'always',
       SSL_CERT_FILE: '/etc/ssl/cert.pem',
@@ -816,15 +822,37 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
   assert.equal(env.GIT_OBJECT_DIRECTORY, undefined);
   assert.equal(env.GIT_CONFIG_COUNT, undefined);
   assert.equal(env.GIT_SSH, undefined);
+  assert.equal(env.GIT_SSH_COMMAND, undefined);
   assert.equal(env.GIT_TERMINAL_PROMPT, '0');
   assert.equal(env.GIT_ALLOW_PROTOCOL, 'ssh');
   assert.equal(env.GIT_NO_REPLACE_OBJECTS, '1');
   assert.equal(env.GIT_NO_LAZY_FETCH, '1');
   assert.equal(env.GIT_OPTIONAL_LOCKS, '0');
+  assert.equal(env.SSH_ASKPASS, '');
   assert.equal(env.SSH_ASKPASS_REQUIRE, 'never');
   assert.equal(env.GCM_INTERACTIVE, 'never');
+  assert.equal(env.SSH_AUTH_SOCK, '/tmp/ssh-agent.sock');
   assert.equal(env.PATH, '/usr/bin');
   assert.equal(env.SSL_CERT_FILE, '/etc/ssl/cert.pem');
+
+  // BatchMode=yes helper preserves user commands while enforcing non-interactive OpenSSH.
+  assert.equal(buildBatchSshCommand(undefined), 'ssh -o BatchMode=yes');
+  assert.equal(buildBatchSshCommand('  '), 'ssh -o BatchMode=yes');
+  assert.equal(
+    buildBatchSshCommand('ssh -i /opt/keys/work'),
+    'ssh -i /opt/keys/work -o BatchMode=yes',
+  );
+  assert.equal(
+    buildBatchSshCommand('"C:/Windows/System32/OpenSSH/ssh.exe"'),
+    '"C:/Windows/System32/OpenSSH/ssh.exe" -o BatchMode=yes',
+  );
+  assert.equal(
+    buildBatchSshCommand('ssh -o BatchMode=yes -i /opt/keys/work'),
+    'ssh -o BatchMode=yes -i /opt/keys/work',
+  );
+  assert.equal(buildBatchSshCommand('plink.exe -batch'), 'plink.exe -batch');
+  assert.equal(buildBatchSshCommand('ssh -F /tmp/cfg --'), 'ssh -F /tmp/cfg --');
+
   const args = pushTransportArgs('/tmp/room.git', 'ssh', [
     'ls-remote',
     '--',
@@ -835,7 +863,159 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
   assert.ok(args.includes('protocol.ssh.allow=always'));
   assert.ok(args.includes('core.fsmonitor=false'));
   assert.ok(args.includes('core.commitGraph=false'));
+  assert.ok(args.includes('core.askPass='));
+  assert.ok(args.includes('core.sshCommand=ssh -o BatchMode=yes'));
+  assert.ok(args.includes('ssh.variant=ssh'));
   assert.ok(args.includes('--'));
+  const customSshArgs = pushTransportArgs(
+    '/tmp/room.git',
+    'ssh',
+    ['ls-remote', '--', 'git@gitlab.example:a/b.git', 'HEAD'],
+    buildBatchSshCommand('ssh -i /opt/keys/work'),
+  );
+  assert.ok(customSshArgs.includes('core.sshCommand=ssh -i /opt/keys/work -o BatchMode=yes'));
+  assert.ok(!customSshArgs.includes('ssh.variant=ssh'));
+  const httpsArgs = pushTransportArgs('/tmp/room.git', 'https', [
+    'ls-remote',
+    '--',
+    'https://gitlab.example/a/b.git',
+    'HEAD',
+  ]);
+  assert.ok(httpsArgs.includes('core.askPass='));
+  assert.ok(!httpsArgs.includes('core.sshCommand=ssh -o BatchMode=yes'));
+  assert.ok(!httpsArgs.includes('ssh.variant=ssh'));
+
+  // Real git probe: default SSH adds -o BatchMode=yes, while global core.sshCommand and
+  // GIT_SSH_COMMAND are preserved (with -o BatchMode=yes) and checkout .git/config is ignored.
+  const sshProbeRoot = join(root, 'ssh-batch-probe');
+  const sshRoom = join(sshProbeRoot, 'room.git');
+  const emptyHome = join(sshProbeRoot, 'home-empty');
+  const customHome = join(sshProbeRoot, 'home-custom');
+  mkdirSync(emptyHome, { recursive: true });
+  mkdirSync(customHome, { recursive: true });
+  git(sshProbeRoot, ['init', '--bare', '--quiet', sshRoom]);
+  writeFileSync(
+    join(customHome, '.gitconfig'),
+    '[core]\n\tsshCommand = ssh -i /user/global/key\n',
+    'utf8',
+  );
+  const realRunner = gitPushCommand(gitPath());
+  // 1. Default user (no core.sshCommand / GIT_SSH_COMMAND): runs `ssh -o BatchMode=yes`.
+  const defaultUserEnv = {
+    ...process.env,
+    HOME: emptyHome,
+    USERPROFILE: emptyHome,
+    GIT_SSH_COMMAND: undefined,
+    SSH_AUTH_SOCK: '/tmp/agent.sock',
+    SSH_ASKPASS: '/evil/askpass',
+  };
+  const defaultEnv = pushTransportEnvironment(defaultUserEnv, 'ssh');
+  const defaultSsh = buildBatchSshCommand(
+    readUserSshCommand(gitPath(), sshRoom, defaultEnv, defaultUserEnv),
+  );
+  assert.equal(defaultSsh, 'ssh -o BatchMode=yes');
+  const defaultRun = await realRunner.run({
+    cwd: sshProbeRoot,
+    args: pushTransportArgs(
+      sshRoom,
+      'ssh',
+      ['ls-remote', '--', 'git@example.invalid:acme/demo.git', 'HEAD'],
+      defaultSsh,
+    ),
+    env: { ...defaultEnv, GIT_TRACE: '1' },
+    timeoutMs: 15_000,
+  });
+  assert.match(defaultRun.stderr, /ssh -o BatchMode=yes/u);
+  assert.equal(defaultEnv.SSH_AUTH_SOCK, '/tmp/agent.sock');
+
+  // 2. Global ~/.gitconfig core.sshCommand is preserved with -o BatchMode=yes appended.
+  const globalUserEnv = {
+    ...process.env,
+    HOME: customHome,
+    USERPROFILE: customHome,
+    GIT_SSH_COMMAND: undefined,
+  };
+  const globalEnv = pushTransportEnvironment(globalUserEnv, 'ssh');
+  const globalSsh = buildBatchSshCommand(
+    readUserSshCommand(gitPath(), sshRoom, globalEnv, globalUserEnv),
+  );
+  assert.equal(globalSsh, 'ssh -i /user/global/key -o BatchMode=yes');
+  const globalRun = await realRunner.run({
+    cwd: sshProbeRoot,
+    args: pushTransportArgs(
+      sshRoom,
+      'ssh',
+      ['ls-remote', '--', 'git@example.invalid:acme/demo.git', 'HEAD'],
+      globalSsh,
+    ),
+    env: { ...globalEnv, GIT_TRACE: '1' },
+    timeoutMs: 15_000,
+  });
+  assert.match(globalRun.stderr, /ssh -i \/user\/global\/key -o BatchMode=yes/u);
+
+  // 3. User GIT_SSH_COMMAND takes precedence over global core.sshCommand and keeps -o BatchMode=yes.
+  const envOverrideUserEnv = {
+    ...globalUserEnv,
+    GIT_SSH_COMMAND: 'ssh -i /user/env/key',
+  };
+  const envOverrideSsh = buildBatchSshCommand(
+    readUserSshCommand(gitPath(), sshRoom, globalEnv, envOverrideUserEnv),
+  );
+  assert.equal(envOverrideSsh, 'ssh -i /user/env/key -o BatchMode=yes');
+
+  // 4. Valid twin: SSH deliver with working agent socket preserves SSH_AUTH_SOCK, enforces
+  // BatchMode=yes while ignoring checkout core.sshCommand, and delivers cleanly (plus custom GIT_SSH_COMMAND twin).
+  for (const userSshCommand of [undefined, 'ssh -i /user/agent/key'] as const) {
+    const sshWorld = await gateWorld(t, {
+      config: {
+        required: [],
+        approvers: [],
+        gateEffect: 'required',
+        extra: { evidence: { verify: { effectLevel: 'required' } } },
+      },
+      files: {
+        ...VERIFIED_PROJECT,
+        'test/a.test.mjs': "import test from 'node:test';\ntest('passes', () => {});\n",
+      },
+    });
+    git(sshWorld.work, ['branch', '-m', 'feature/ssh-agent']);
+    git(sshWorld.work, ['remote', 'add', 'origin', 'git@gitlab.example:team/app.git']);
+    git(sshWorld.work, ['config', '--local', 'core.sshCommand', 'evil-checkout-ssh']);
+    typedWithoutGh(t, sshWorld.work);
+    const sshRemote = makeFakeRemote({
+      defaultBranch: 'main',
+      targetTip: sshWorld.base,
+      branchName: 'feature/ssh-agent',
+      branchTip: sshWorld.head,
+    });
+    const sshExit = await run(['deliver'], {
+      ...sshWorld.host,
+      environment: {
+        ...sshWorld.host.environment,
+        HOME: emptyHome,
+        USERPROFILE: emptyHome,
+        PATH: '',
+        SSH_AUTH_SOCK: '/tmp/working-agent.sock',
+        GIT_SSH_COMMAND: userSshCommand,
+      },
+      github: () => assert.fail('SSH non-GitHub deliver must never call gh'),
+      gitPush: () => sshRemote.runner,
+    });
+    const sshJson = JSON.parse(sshWorld.world.lines.at(-1)!);
+    assert.equal(sshExit, EXIT.passed, JSON.stringify(sshJson));
+    assert.equal(sshJson.outcome, 'merged');
+    assert.equal(sshRemote.invocations.length, 3);
+    const expectedSshArg =
+      userSshCommand === undefined
+        ? 'core.sshCommand=ssh -o BatchMode=yes'
+        : `core.sshCommand=${userSshCommand} -o BatchMode=yes`;
+    for (const inv of sshRemote.invocations) {
+      assert.equal(inv.env.SSH_AUTH_SOCK, '/tmp/working-agent.sock');
+      assert.equal(inv.env.GIT_SSH_COMMAND, undefined);
+      assert.ok(inv.args.includes(expectedSshArg), JSON.stringify(inv.args));
+      assert.ok(!inv.args.some((a) => a.includes('evil-checkout-ssh')));
+    }
+  }
 
   // B4: actual non-Git `temrax init` stays host-neutral without gh.
   const nonGit = join(root, 'not-a-repo');

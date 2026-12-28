@@ -1,12 +1,14 @@
 // Outer non-terminal progress for `deliver` and `verify run` (V1.118): emission, lifecycle, and error handling.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Writable } from 'node:stream';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { run, USAGE } from '../src/cli.ts';
 import { cures, passedOnSecond } from '../src/cures.ts';
-import { processHost, type Host, type Terminal } from '../src/host.ts';
+import { guardedStderr, processHost, type Host, type Terminal } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
 import { setup } from './support/delivery.ts';
@@ -837,4 +839,203 @@ test('P8b: a throwing stderr progress sink stops deliver reporting and keeps ret
     assert.equal(exit, EXIT.passed, JSON.stringify(line));
     assert.equal(world.output.stderr, `${passedOnSecond(line.retried)}\n`);
   }
+});
+
+test('P8c: asynchronous stderr EPIPE on guardedStderr stops progress timer and preserves JSON output', async (t) => {
+  const timers = trackProgressTimers(t);
+
+  const makeAsyncEpipeSink = (failOnWrite: 1 | 2) => {
+    let writes = 0;
+    const received: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        writes += 1;
+        if (writes === failOnWrite) {
+          const error = Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+          queueMicrotask(() => callback(error));
+          return;
+        }
+        received.push(Buffer.from(chunk).toString('utf8'));
+        callback();
+      },
+    });
+    const sink = guardedStderr(stream);
+    // Repeated guardedStderr calls reuse a single stream error/close guard without leaking listeners.
+    guardedStderr(stream);
+    assert.equal(stream.listenerCount('error'), 1);
+    assert.equal(stream.listenerCount('close'), 1);
+    return {
+      sink,
+      received: () => received.join(''),
+      writes: () => writes,
+    };
+  };
+
+  // 1 & 2. verify run with async EPIPE on write 1 and write 2.
+  for (const failOnWrite of [1, 2] as const) {
+    const world = verifyWorld(t);
+    assert.equal(await run(['verify', 'plan', ...world.shared()], world.host), EXIT.passed);
+    assert.equal(
+      await run(['verify', 'approve', ...world.shared(), ...APPROVE], world.host),
+      EXIT.passed,
+    );
+    const approval = world.line().approval as string;
+    const { sink, received, writes } = makeAsyncEpipeSink(failOnWrite);
+    const entered = deferred(t);
+    const gate = deferred(t);
+    const beforeLines = world.lines.length;
+    const pending = run(['verify', 'run', ...world.shared(), '--approval', approval], {
+      ...world.host,
+      output: (_channel, bytes) => {
+        sink.write(bytes);
+      },
+      onStderrError: (listener) => sink.onBroken(listener),
+      execution(slot) {
+        const execute = world.host.execution(slot);
+        return async (request) => {
+          entered.resolve();
+          await gate.promise;
+          return execute(request);
+        };
+      },
+    });
+    await entered.promise;
+    await Promise.resolve();
+    if (failOnWrite === 1) {
+      assert.equal(writes(), 1);
+      assert.equal(timers.active(), 0);
+      assert.equal(received(), '');
+    } else {
+      assert.equal(writes(), 1);
+      assert.equal(timers.active(), 1);
+      assert.equal(received(), V);
+      t.mock.timers.tick(PERIOD_MS);
+      await Promise.resolve();
+      assert.equal(writes(), 2);
+      assert.equal(timers.active(), 0);
+    }
+    t.mock.timers.tick(110_000);
+    assert.equal(writes(), failOnWrite);
+    gate.resolve();
+    assert.equal(await pending, EXIT.passed);
+    assert.equal(world.lines.length, beforeLines + 1);
+    assert.equal(world.line().outcome, 'passed');
+  }
+
+  // 3 & 4. deliver with async EPIPE on write 1 and write 2.
+  for (const failOnWrite of [1, 2] as const) {
+    const { world, row, hostFor } = await setup(t);
+    typedIn(t, world.work);
+    const baseHost = hostFor([row]);
+    const { sink, received, writes } = makeAsyncEpipeSink(failOnWrite);
+    const entered = deferred(t);
+    const gate = deferred(t);
+    const beforeLines = world.world.lines.length;
+    const pending = run(['deliver'], {
+      ...baseHost,
+      output: (_channel, bytes) => {
+        sink.write(bytes);
+      },
+      onStderrError: (listener) => sink.onBroken(listener),
+      execution(slot) {
+        const execute = baseHost.execution(slot);
+        return async (request) => {
+          entered.resolve();
+          await gate.promise;
+          return execute(request);
+        };
+      },
+    });
+    await entered.promise;
+    await Promise.resolve();
+    if (failOnWrite === 1) {
+      assert.equal(writes(), 1);
+      assert.equal(timers.active(), 0);
+      assert.equal(received(), '');
+    } else {
+      assert.equal(writes(), 1);
+      assert.equal(timers.active(), 1);
+      assert.equal(received(), D);
+      t.mock.timers.tick(PERIOD_MS);
+      await Promise.resolve();
+      assert.equal(writes(), 2);
+      assert.equal(timers.active(), 0);
+    }
+    t.mock.timers.tick(110_000);
+    assert.equal(writes(), failOnWrite);
+    gate.resolve();
+    assert.equal(await pending, EXIT.passed);
+    assert.equal(world.world.lines.length, beforeLines + 1);
+    assert.equal(world.last().outcome, 'merged');
+  }
+});
+
+test('P8d: real CLI subprocess survives a closed stderr pipe and still reports on open stderr', async (t) => {
+  const mainPath = fileURLToPath(import.meta.resolve('../src/main.ts'));
+  const sandbox = makeHost(t).root;
+  const runSubprocess = (args: readonly string[], cwd: string, closeStderr: boolean) =>
+    new Promise<{
+      readonly code: number | null;
+      readonly stdout: string;
+      readonly stderr: string;
+    }>((resolve, reject) => {
+      const child = spawn(process.execPath, [mainPath, ...args], {
+        cwd,
+        env: { ...process.env, HOME: sandbox, USERPROFILE: sandbox },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      if (closeStderr) {
+        child.stderr.destroy();
+      } else {
+        child.stderr.setEncoding('utf8');
+        child.stderr.on('data', (chunk: string) => {
+          stderr += chunk;
+        });
+      }
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+
+  // Closed stderr (async EPIPE): both verify run and deliver finish cleanly with one JSON line.
+  const verifyClosed = await runSubprocess(
+    ['verify', 'run', '--repository', sandbox, '--base', '0'.repeat(40)],
+    sandbox,
+    true,
+  );
+  assert.equal(verifyClosed.code, EXIT.refused, verifyClosed.stdout);
+  const verifyLines = verifyClosed.stdout.trim().split(/\r?\n/u);
+  assert.equal(verifyLines.length, 1);
+  const verifyJson = JSON.parse(verifyLines[0]!);
+  assert.equal(verifyJson.command, 'verify');
+  assert.equal(verifyJson.exit, EXIT.refused);
+
+  const deliverClosed = await runSubprocess(['deliver'], sandbox, true);
+  assert.equal(deliverClosed.code, EXIT.refused, deliverClosed.stdout);
+  const deliverLines = deliverClosed.stdout.trim().split(/\r?\n/u);
+  assert.equal(deliverLines.length, 1);
+  const deliverJson = JSON.parse(deliverLines[0]!);
+  assert.equal(deliverJson.command, 'deliver');
+  assert.equal(deliverJson.exit, EXIT.refused);
+
+  // Valid twin (open stderr): both commands emit their start progress line on stderr and JSON on stdout.
+  const verifyOpen = await runSubprocess(
+    ['verify', 'run', '--repository', sandbox, '--base', '0'.repeat(40)],
+    sandbox,
+    false,
+  );
+  assert.equal(verifyOpen.code, EXIT.refused, verifyOpen.stdout);
+  assert.equal(verifyOpen.stderr, V);
+  assert.equal(JSON.parse(verifyOpen.stdout.trim()).command, 'verify');
+
+  const deliverOpen = await runSubprocess(['deliver'], sandbox, false);
+  assert.equal(deliverOpen.code, EXIT.refused, deliverOpen.stdout);
+  assert.equal(deliverOpen.stderr, D);
+  assert.equal(JSON.parse(deliverOpen.stdout.trim()).command, 'deliver');
 });
