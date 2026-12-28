@@ -15,6 +15,7 @@ import {
 } from 'node:fs';
 import { delimiter, posix } from 'node:path';
 
+import { baseAudit, baseAuditLine } from './base-audit.ts';
 import { ENFORCING } from './enforcing.ts';
 import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
@@ -637,6 +638,12 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     }
   }
 
+  // Observing: the answer goes into the summary alone, and the rules are still read after it.
+  const audited =
+    mode === 'queue'
+      ? [baseAuditLine(await baseAudit(mergeGroupOf(event).baseSha, run.repositoryId, sources.api))]
+      : [];
+
   // The subject again, right before the result: the rules are read once more.
   const lastRules = await rulesOfMain();
   const subjectReasons = unique([...subjectFirst, ...readSubject(workflowEntries(lastRules))]);
@@ -664,6 +671,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     `- gate reasons: ${outcome.gateReasons.join(', ') || 'none'}; decision reported: ${outcome.decided ? 'yes' : 'no'}`,
     `- would-run: ${wouldRunReasons.join(', ') || 'holds'}`,
     `- result: ${outcome.red ? 'red' : 'green'}`,
+    ...audited,
     '',
     '### Active rules of main, as the job token reads them',
     ...rulesSummary(lastRules),
