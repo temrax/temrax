@@ -21,6 +21,7 @@ import {
   basePlan,
   canonicalJson,
   executionParts,
+  matchesParts,
   environmentProfileDigest,
   planBinding,
   planScaffold,
@@ -129,6 +130,7 @@ const split = [
 ];
 
 interface Change {
+  chunked?: boolean;
   confirmation?: Confirmation;
   lists?: string[][];
   extraCase?: boolean;
@@ -142,17 +144,38 @@ interface Change {
   changeGreen?: (record: GreenRecord) => GreenRecord;
 }
 
+const chunked = basePlan({
+  ...common,
+  groups: [
+    {
+      group: 'suite',
+      steps: [...fixed, queueTest(['a', 'b', 'c'], 'node-1'), queueTest(['d'], 'node-2')],
+    },
+  ],
+});
+
 function matrix(change: Change = {}, config = singleUser) {
+  const input = change.chunked ? chunked : original;
+  const bindingForInput = { ...binding, basePlan: recordDigest(input) };
   const lists = change.lists ?? split;
   const single = lists.length === 1;
-  const tests = lists.map((list, at) => (single ? node : nodePartStep(node, list, at + 1)!));
+  const sources = input.steps.filter((step) => step.class === 'test');
+  const tests = lists.map((list, at) =>
+    sources.flatMap((source, index) => {
+      if (single) return [source];
+      const files = list.filter((file) => source.members.includes(file));
+      return files.length
+        ? [nodePartStep(source, files, at + 1, change.chunked ? index + 1 : undefined)!]
+        : [];
+    }),
+  );
   const execution = basePlan({
     ...common,
-    groups: [{ group: 'suite', steps: [...fixed, ...tests] }],
+    groups: [{ group: 'suite', steps: [...fixed, ...tests.flat()] }],
   });
   const confirmed = change.confirmation;
   const records = new Map(
-    [original, execution, contract, ...(confirmed ? [scaffold, confirmed] : [])].map((record) => [
+    [input, execution, contract, ...(confirmed ? [scaffold, confirmed] : [])].map((record) => [
       recordDigest(record),
       bytes(record),
     ]),
@@ -162,7 +185,10 @@ function matrix(change: Change = {}, config = singleUser) {
     files: sha256(JSON.stringify(list)),
     tools: [],
     host: [],
-    obligations: ordered([tests[at]!.id, ...(at === 0 ? ids.filter((id) => id !== node.id) : [])]),
+    obligations: ordered([
+      ...tests[at]!.map((step) => step.id),
+      ...(at === 0 ? ids.filter((id) => id !== node.id) : []),
+    ]),
   }));
   const plan: CiVerifyPlanV2 = {
     ...context,
@@ -170,11 +196,11 @@ function matrix(change: Change = {}, config = singleUser) {
     kind: 'ci-verify-plan',
     run: { ...run, attempt: 1 },
     plannedAt: at,
-    binding,
-    confirmation: confirmed ? recordDigest(confirmed) : binding.basePlan,
+    binding: bindingForInput,
+    confirmation: confirmed ? recordDigest(confirmed) : bindingForInput.basePlan,
     path: 'correspondence',
     groups: ['suite'],
-    obligations: ids,
+    obligations: input.steps.map((step) => step.id),
     executionPlan: recordDigest(execution),
     parts,
     records: ordered([...records.keys()]),
@@ -308,6 +334,13 @@ function matrix(change: Change = {}, config = singleUser) {
   return { judge, artifacts, digests, plan, digest, records };
 }
 
+test('the join needs both commands assigned to the worker with the last file', () => {
+  const joined = matrix({ chunked: true }).judge();
+  assert.equal(joined.status, 'verified');
+  assert.equal(joined.green.steps.length, 5);
+  assert.equal(matrix({ chunked: true, wrongPath: true }).judge().status, 'refused');
+});
+
 test('G checks a parted plan against the operation mode of its own base', () => {
   const change = { confirmation: teamConfirmation };
   assert.equal(matrix(change, team).judge().status, 'verified');
@@ -430,8 +463,8 @@ test('V admits the full selection and dispatches just its part without green', a
     new Map([['node', { executable: tool, args: [] }]]),
   );
   const command = await partCommand();
-  function prepare(confirmation?: Confirmation) {
-    const { plan, records } = matrix({ confirmation });
+  function prepare(confirmation?: Confirmation, chunked = false) {
+    const { plan, records } = matrix({ confirmation, chunked });
     const planFolder = join(root, plan.confirmation);
     const evidence = join(planFolder, 'evidence');
     mkdirSync(evidence, { recursive: true });
@@ -440,6 +473,7 @@ test('V admits the full selection and dispatches just its part without green', a
   }
   const plans = {
     full: prepare(),
+    chunked: prepare(undefined, true),
     legacy: prepare(approved),
     team: prepare(teamConfirmation),
   };
@@ -478,6 +512,7 @@ test('V admits the full selection and dispatches just its part without green', a
     [{ dirty: true }, 2, 'dirty_tree', []],
     [{ omitFormat: true }, 2, 'unbound_obligations', []],
     [{ plan: 'legacy' }, 2, 'plan_unreadable', []],
+    [{ plan: 'chunked' }, 2, 'ran', ['c', 'd']],
     [{}, 1, 'ran', first],
     [{}, 2, 'ran', second],
     [{ attempt: 3 }, 2, 'ran', second],
@@ -492,7 +527,7 @@ test('V admits the full selection and dispatches just its part without green', a
       ...plan,
       run: { ...run, attempt: 2 },
       parts,
-      binding: { ...binding, profile },
+      binding: { ...plan.binding, profile },
     });
     writeFileSync(join(planFolder, 'manifest.json'), text);
     const home = join(root, 'job-' + row);
@@ -518,7 +553,11 @@ test('V admits the full selection and dispatches just its part without green', a
       config: change.teamBase ? team : singleUser,
       group: subject.group,
       tree: subject.tree,
-      replan: change.replan ? { ...original, changed: ['other.ts'] } : original,
+      replan: change.replan
+        ? { ...original, changed: ['other.ts'] }
+        : change.plan === 'chunked'
+          ? chunked
+          : original,
       failedListing: change.failedListing,
       partChange: change.partChange,
       incomplete: change.omitFormat ?? false,
@@ -582,7 +621,11 @@ test('V admits the full selection and dispatches just its part without green', a
     assert.equal(starts, expected === 'ran' ? 1 : 0, name);
     assert.deepEqual(
       labels(job.submitted),
-      ['ran', 'dirty_tree', 'unbound_obligations'].includes(expected) ? all : [],
+      change.plan === 'chunked'
+        ? ordered([...first, 'c', 'd'])
+        : ['ran', 'dirty_tree', 'unbound_obligations'].includes(expected)
+          ? all
+          : [],
       name,
     );
     assert.deepEqual(
@@ -759,3 +802,131 @@ test('scheduleParts budgets fixed steps onto part 1 only when fixed obligations 
   assert.equal(part1CountWithout, part2CountWithout);
   assert.equal(withoutFixed.slowestMs, 50_000);
 });
+
+function queueTest(files: readonly string[], label: string) {
+  const report = '.temrax/reports/' + label + '.xml';
+  return testStep(files[0]!, {
+    label,
+    runner: 'node',
+    testKind: 'node',
+    members: files,
+    outputs: [report],
+    command: nodeTestCommand(files, report),
+  });
+}
+
+test('a split keeps a shared step in both groups and cannot fill a gap with a duplicate', () => {
+  const first = queueTest(['a', 'c'], 'node-1');
+  const last = queueTest(['b', 'd'], 'node-2');
+  const plan = basePlan({
+    ...common,
+    groups: [
+      { group: 'first', steps: [first] },
+      { group: 'both', steps: [first, last] },
+    ],
+  });
+  const obligations = plan.steps.map((step) => step.id);
+  const divide = (lists: string[][]) => executionParts(plan, obligations, lists, partRules);
+  const divided = divide(split)!;
+  for (const group of divided.execution.groups) {
+    const steps = divided.execution.steps.filter((step) => group.steps.includes(step.id));
+    assert.deepEqual(
+      ordered(steps.flatMap((step) => step.members)),
+      group.group === 'first' ? ['a', 'c'] : ['a', 'b', 'c', 'd'],
+    );
+  }
+  assert.equal(
+    divide([
+      ['a', 'b'],
+      ['b', 'd'],
+    ]),
+    null,
+  );
+  assert.equal(
+    divide([
+      ['a', 'b'],
+      ['c', 'e'],
+    ]),
+    null,
+  );
+  assert.equal(divide([['a', 'b'], ['c']]), null);
+});
+
+for (const count of [1_001, 1_000]) {
+  test(`the queue shares ${count} Node files without losing a step`, async (t) => {
+    const root = temporaryFolder(t, 'large-suite');
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args],
+        { cwd: root, encoding: 'utf8' },
+      ).trim();
+    const files = Array.from(
+      { length: count },
+      (_, i) => 'test/f' + String(i).padStart(4, '0') + '.test.mjs',
+    );
+    git('init', '-q', '-b', 'main');
+    mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+    writeFileSync(
+      join(root, 'scripts/ci/linux-times.json'),
+      JSON.stringify(Object.fromEntries(files.map((file) => [file, 10_000]))),
+    );
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    const suite =
+      count === 1_000
+        ? [queueTest(files, 'node')]
+        : [queueTest(files.slice(0, 1_000), 'node-1'), queueTest(files.slice(1_000), 'node-2')];
+    const plan = basePlan({
+      ...common,
+      base: git('rev-parse', 'HEAD'),
+      groups: [
+        { group: 'fixed', steps: fixed },
+        { group: 'node', steps: suite },
+      ],
+    });
+    const before = recordDigest(plan);
+    const obligations = plan.steps.map((step) => step.id);
+    const { execution, parts } = await scheduleParts(
+      { repository: root, git: gitPath() },
+      plan,
+      obligations,
+    );
+    assert.equal(parts.length, 8);
+    assert.equal(recordDigest(plan), before);
+    assert.deepEqual(
+      ordered(parts.flatMap((part) => part.obligations)),
+      execution.steps.map((s) => s.id),
+    );
+    const checks = plan.steps.filter((s) => s.fixed);
+    assert.deepEqual(
+      execution.steps.filter((s) => s.fixed),
+      checks,
+    );
+    for (const check of checks) assert.ok(parts[0]!.obligations.includes(check.id));
+    const tests = execution.steps.filter((s) => s.class === 'test');
+    assert.deepEqual(ordered(tests.flatMap((s) => s.members)), files);
+    assert.deepEqual(
+      execution.groups.find((g) => g.group === 'node')!.steps,
+      tests.map((s) => s.id),
+    );
+    assert.equal(new Set(tests.flatMap((s) => s.outputs)).size, tests.length);
+    const runner = nodeRunner({ root });
+    for (const step of tests) {
+      assert.equal(runner.qualify(step).outcome, 'qualified');
+      assert.ok(step.command.args.length <= 1_024);
+    }
+    const manifest = {
+      ...matrix().plan,
+      binding: { ...binding, basePlan: before },
+      executionPlan: recordDigest(execution),
+      obligations,
+      parts,
+    };
+    assert.ok(matchesParts(manifest, plan, execution, partRules));
+    assert.equal(
+      matchesParts({ ...manifest, parts: parts.slice(1) }, plan, execution, partRules),
+      false,
+    );
+  });
+}

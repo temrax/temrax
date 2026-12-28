@@ -44,11 +44,21 @@ function partCommand(members: readonly string[], report: string): StepCommand {
   };
 }
 
+// A base plan has at most 4,096 steps. The worker number alone names a report only
+// while there is one source command. The final source may be just one file.
+const maximumSourceIndex = 4_096;
+
+function partReport(path: string): boolean {
+  const match = /^\.temrax\/reports\/node-part-[1-8](?:-([1-9][0-9]{0,3}))?\.xml$/u.exec(path);
+  return match !== null && (match[1] === undefined || Number(match[1]) <= maximumSourceIndex);
+}
+
 /** Only a plain Node test may give a part. Every path remains a literal original member. */
 export function nodePartStep(
   step: StepBody,
   members: readonly string[],
   index: number,
+  sourceIndex?: number,
 ): StepBody | null {
   if (
     !isNodeTestStep(step) ||
@@ -59,12 +69,14 @@ export function nodePartStep(
     index < 1 ||
     index > 8 ||
     members.length === 0 ||
-    members.length >= step.members.length
+    (sourceIndex === undefined && members.length >= step.members.length) ||
+    (sourceIndex !== undefined &&
+      (!Number.isInteger(sourceIndex) || sourceIndex < 1 || sourceIndex > maximumSourceIndex))
   )
     return null;
   const allowed = new Set(step.members);
   if (!members.every((file) => allowed.has(file))) return null;
-  const label = 'node-part-' + index;
+  const label = 'node-part-' + index + (sourceIndex === undefined ? '' : '-' + sourceIndex);
   const report = '.temrax/reports/' + label + '.xml';
   const draft = {
     ...step,
@@ -89,8 +101,7 @@ export function isNodeTestStep(step: StepDraft): boolean {
   if (!step.members.every(isLiteralMember)) return false;
   const report = step.outputs[0]!;
   const expected =
-    /^\.temrax\/reports\/node-part-[1-8]\.xml$/u.test(report) &&
-    step.command.args[1] === '--test-concurrency=' + TEST_CONCURRENCY
+    partReport(report) && step.command.args[1] === '--test-concurrency=' + TEST_CONCURRENCY
       ? partCommand(step.members, report)
       : nodeTestCommand(step.members, report);
   return (
