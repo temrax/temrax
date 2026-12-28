@@ -169,6 +169,42 @@ function* goImportPaths(text: string): Iterable<string> {
   }
 }
 
+function* rustModuleStems(text: string, srcRoot: string, owner: string): Iterable<string> {
+  const groups: string[] = [];
+  let stem = srcRoot;
+  for (const line of text.split(/\r?\n/u)) {
+    const item = line.replace(/^\s*(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?/u, '');
+    const declaration = /^mod\s+([A-Za-z_]\w*)\s*;/u.exec(item);
+    if (declaration) {
+      yield posix.join(owner, declaration[1]!);
+      continue;
+    }
+    const use = /^use\s+crate\s*::/u.exec(item);
+    if (use) {
+      groups.length = 0;
+      stem = srcRoot;
+    } else if (!groups.length) continue;
+
+    // A comma starts a sibling at the nearest enclosing use group, even across lines.
+    const branch = item.slice(use?.[0].length ?? 0).replace(/\/\/.*$/u, '');
+    for (const part of branch.split(/([{},;])/u)) {
+      if (part === ';') break;
+      if (part === '{') groups.push(stem);
+      else if (part === '}') groups.pop();
+      else if (part === ',') stem = groups.at(-1) ?? srcRoot;
+      else {
+        const path = /^\s*([A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*)/u.exec(part);
+        if (!path) continue;
+        for (const name of path[1]!.split(/\s*::\s*/u)) {
+          if (name === 'self') continue;
+          stem = posix.join(stem, name);
+          yield stem;
+        }
+      }
+    }
+  }
+}
+
 function findRustSrcRoot(path: string, index: PathIndex): string {
   for (let dir = dirOf(path); ; dir = dirOf(dir)) {
     const candidate = dir ? `${dir}/Cargo.toml` : 'Cargo.toml';
@@ -359,26 +395,10 @@ export function directImportTargets(
     const base = posix.basename(path, '.rs');
     const isRootModule = base === 'mod' || base === 'lib' || base === 'main';
     const srcRoot = findRustSrcRoot(path, index);
-    for (const line of text.split(/\r?\n/u)) {
-      const modDecl = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z_]\w*)\s*;/u.exec(line);
-      if (modDecl) {
-        const name = modDecl[1]!;
-        const prefix = dir ? `${dir}/` : '';
-        const owner = isRootModule ? prefix : prefix + base + '/';
-        addExact(owner + name + '.rs');
-        addExact(owner + name + '/mod.rs');
-        continue;
-      }
-      const useCrate =
-        /^\s*(?:pub(?:\([^)]*\))?\s+)?use\s+crate::([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)/u.exec(line);
-      if (useCrate) {
-        const segments = useCrate[1]!.split('::');
-        for (let len = segments.length; len >= 1; len -= 1) {
-          const rel = segments.slice(0, len).join('/');
-          addExact(posix.join(srcRoot, rel + '.rs'));
-          addExact(posix.join(srcRoot, rel, 'mod.rs'));
-        }
-      }
+    const owner = isRootModule ? dir : posix.join(dir, base);
+    for (const stem of rustModuleStems(text, srcRoot, owner)) {
+      addExact(stem + '.rs');
+      addExact(stem + '/mod.rs');
     }
     return results;
   }
