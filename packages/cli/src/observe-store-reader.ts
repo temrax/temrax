@@ -2,14 +2,6 @@
 // `decisions`), built on `@temrax/verify/digest-store` so verification and observation share one
 // implementation of commit-chain, tree-history and bounded blob reading.
 import {
-  canonicalGovernanceText,
-  GovernanceRecordRefusal,
-  governanceRefs,
-  parseGovernanceRecord,
-  type GovernanceRecordKind,
-  type GovernanceRecords,
-} from '@temrax/schema/governance';
-import {
   parseVerifyRecord,
   VerifyRecordRefusal,
   type ContractHead,
@@ -23,7 +15,6 @@ import {
   contractStoreMessage,
   PublishedStoreRefusal,
   sha256,
-  storeMessage,
   VerifyRefusal,
   type ContractRevision,
   type GitRepository,
@@ -145,33 +136,4 @@ export async function readBatchedApprovals(
   return { tip, records, added };
 }
 
-export async function readBatchedGovernanceStore<K extends GovernanceRecordKind>(
-  target: GitRepository,
-  kind: K,
-): Promise<{
-  readonly tip: string | null;
-  readonly records: readonly { readonly digest: string; readonly record: GovernanceRecords[K] }[];
-  readonly added: ReadonlyMap<string, string>;
-}> {
-  const records: { readonly digest: string; readonly record: GovernanceRecords[K] }[] = [];
-  const { tip, added } = await readPublishedEntries(
-    target,
-    governanceRefs[kind],
-    storeMessage(kind),
-    'governance_store_broken',
-    (digest, text) => {
-      let record: GovernanceRecords[K];
-      try {
-        record = parseGovernanceRecord(text, kind);
-      } catch (error) {
-        if (error instanceof GovernanceRecordRefusal)
-          throw new PublishedStoreRefusal('record_unreadable', digest, error.code);
-        throw error;
-      }
-      if (canonicalGovernanceText(record) !== text)
-        throw new PublishedStoreRefusal('record_unreadable', digest, null);
-      records.push({ digest, record });
-    },
-  );
-  return { tip, records, added };
-}
+export { publishedReviewActivity as readBatchedGovernanceStore } from '@temrax/verify';

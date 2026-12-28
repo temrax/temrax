@@ -67,11 +67,11 @@ export function declaredFor(
   extra: readonly DeclaredAuthor[] = [],
 ): DeclaredAuthor[] {
   const authors = [...record.binding.authors, ...extra];
-  if (record.schemaVersion === 4) {
+  if ('contentKey' in record) {
     for (const other of records) {
       if (
         other === record ||
-        other.schemaVersion !== 4 ||
+        !('contentKey' in other) ||
         other.binding.repository !== record.binding.repository ||
         other.binding.pullRequest !== record.binding.pullRequest
       )

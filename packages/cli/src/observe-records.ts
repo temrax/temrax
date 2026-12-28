@@ -6,6 +6,7 @@ import { vcsAccountKind } from '@temrax/core/vcs';
 import { GitReadFailure, type DeliveryMerge, type storedRecords } from '@temrax/observer';
 import {
   governanceRefs,
+  VerdictLists,
   parseGovernanceRecord,
   type RoleResult,
   type Verdict,
@@ -24,6 +25,7 @@ import {
   recordLimit,
   roleResultSource,
   verdictSource,
+  storedVerdictSource,
   teamReviewLines,
 } from '@temrax/telemetry';
 import type { LandedPull } from './observe-github.ts';
@@ -150,6 +152,37 @@ function rememberGreen(bindings: Bindings, candidate: string, green: string | nu
   bindings.greens.set(candidate, digests);
 }
 
+// Individual observation gaps must not hide healthy siblings. Only compact
+// verdicts wait for other entries of this exact snapshot.
+async function* resolveLists(
+  records: ReturnType<typeof storedRecords> | NonNullable<Collection['preloadedDecisions']>,
+  lists: VerdictLists | null,
+): AsyncGenerator<{ digest: string; text: string | null; verdict?: Verdict }> {
+  const pending: { digest: string; text: string; resolve: () => Verdict }[] = [];
+  for await (const entry of records) {
+    const { digest, text } = entry;
+    if (!lists || text === null || !VerdictLists.shared(text)) {
+      yield entry;
+      continue;
+    }
+    try {
+      const resolve = lists.read(text);
+      if (resolve) pending.push({ digest, text, resolve });
+    } catch {
+      yield { digest, text: null };
+    }
+  }
+  for (const { digest, text, resolve } of pending) {
+    try {
+      yield { digest, text, verdict: resolve() };
+    } catch {
+      yield { digest, text: null };
+    }
+  }
+  const orphan = lists?.orphan();
+  if (orphan) yield { digest: orphan, text: null };
+}
+
 async function collectStore(
   collection: Collection,
   input: RecordInput,
@@ -174,7 +207,9 @@ async function collectStore(
       kind === 'gate-decision' && collection.preloadedDecisions !== undefined
         ? collection.preloadedDecisions
         : collection.storedRecords(input.repository, governanceRefs[kind]);
-    for await (const { digest, text } of records) {
+    const lists = kind === 'verdict' ? new VerdictLists() : null;
+    const compactSource = lists && storedVerdictSource(lists);
+    for await (const { digest, text, verdict } of resolveLists(records, lists)) {
       if (text === null) {
         if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
         refuse(collection, adapter, digest, 'invalid_record');
@@ -184,7 +219,7 @@ async function collectStore(
       const record = bytesOf(text);
       let parsed;
       try {
-        parsed = parseGovernanceRecord(text, kind);
+        parsed = verdict ?? parseGovernanceRecord(text, kind);
       } catch {
         if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
         // Let the versioned reader distinguish an unlisted format from bad bytes.
@@ -200,6 +235,7 @@ async function collectStore(
       const linesFor = (review: Verdict | RoleResult, delivery: string) => {
         const { role } = review.binding.assignment;
         const telemetry = { ...collection.telemetry, context: { delivery, role } };
+        if (verdict && compactSource) return readTelemetryRecord(compactSource, record, telemetry);
         return bindings.accounts
           ? teamReviewLines(text, review.kind, telemetry)
           : readTelemetryRecord(source, record, telemetry);
