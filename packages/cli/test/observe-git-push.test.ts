@@ -118,6 +118,30 @@ test('one history can hold a pull and two direct deliveries, even with an issue 
   assert.deepEqual(page.cost!.outcomes.map(({ id }) => id).sort(), expected.sort());
 });
 
+test('a newly selected default branch after the push leaves no local landing', async (t) => {
+  const {
+    world: { host, work, base, head },
+    branch,
+    invoke,
+  } = await gitHostSetup(t);
+  const state = {
+    defaultBranch: 'main',
+    targetTip: base,
+    branchName: branch,
+    branchTip: head,
+    confirmOutcome() {
+      state.defaultBranch = 'stable';
+      return { exit: 0, stdout: head + '\trefs/heads/main\n', stderr: '' };
+    },
+  };
+  const remote = makeFakeRemote(state);
+  const result = await invoke({ ...host, gitPush: () => remote.runner });
+  assert.equal(state.targetTip, head);
+  assert.equal(result.answer.outcome, 'merged');
+  assert.match(result.answer.message, /could not record/u);
+  assert.equal(git(work, ['for-each-ref', 'refs/temrax/decisions']), '');
+});
+
 test('a confirmed advance with an unavailable local store warns without asking for another push', async (t) => {
   const {
     world: { host, work, base, head },
