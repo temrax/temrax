@@ -27,6 +27,7 @@ import {
 import { checkOwnedFolder } from './folders.ts';
 import {
   checkedWindowsHelper,
+  FIRST_START_MS,
   keeperArguments,
   provision,
   retiredKeeper,
@@ -159,7 +160,7 @@ function native(exe: Helper, args: string[]) {
   const since = Date.now();
   const result = spawnSync(path, keeperArguments(path, args), {
     windowsHide: true,
-    timeout: 5000,
+    timeout: FIRST_START_MS,
     encoding: 'utf8',
   });
   return {
@@ -338,7 +339,7 @@ export function members(ticket: Ticket): readonly number[] {
   const { status, stdout } = spawnSync(
     helperOfArtifact(provision()).checked(),
     ['-I', '-S', '-B', '-c', MEMBERS, `Global\\Temrax.Job.${ticket.token}`],
-    { windowsHide: true, timeout: 5000, encoding: 'utf8' },
+    { windowsHide: true, timeout: FIRST_START_MS, encoding: 'utf8' },
   );
   return status === 0 ? (stdout.match(/[0-9]+/gu) ?? []).map(Number) : [];
 }

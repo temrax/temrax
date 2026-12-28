@@ -801,7 +801,7 @@ test('Part A — A14 unit: publishVersion 250ms [100,100,50] and fractional ceil
 });
 
 test(
-  'Part A — A1/A3/A4/A7/A11/A14 (Windows): EACCES, exact invalid-generation vs invalid-reservation, ordinary 5000ms call, keeper argv (2000/1800/100), and launch-failed after exe.checked() expiry',
+  'Part A — A1/A3/A4/A7/A11/A14 (Windows): EACCES, exact invalid-generation vs invalid-reservation, ordinary 15000ms call, keeper argv (2000/1800/100), and launch-failed after exe.checked() expiry',
   onWindows,
   async (t) => {
     const ended = async (ticket: Ticket) => {
@@ -828,7 +828,7 @@ test(
       };
     };
 
-    // A1 + A11: single EACCES -> 2 renames, 1 pause of 100 ms; ordinary Windows helper `birth` call gets 5,000 ms.
+    // A1 + A11: single EACCES -> 2 renames, 1 pause of 100 ms; both initial and ordinary Windows `birth` calls get 15,000 ms.
     {
       const s = slot();
       const { host, seen } = plantedHost(['EACCES']);
@@ -851,7 +851,7 @@ test(
       );
       assert.equal(ticket.generation, 1);
       assert.deepEqual(seen, { renames: 2, pauses: [100] });
-      assert.ok(timeouts.includes(5000), `expected ordinary 5000 ms call in ${timeouts}`);
+      assert.deepEqual(timeouts, [15_000, 15_000]);
       await ended(ticket);
     }
 

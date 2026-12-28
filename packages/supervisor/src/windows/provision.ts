@@ -64,8 +64,8 @@ function platformFiles(): Map<string, string> {
 }
 
 /**
- * How long the first start of a new copy may take. A scanner can send a program it has never seen
- * to be checked elsewhere before it lets it run, which takes longer than a start does otherwise.
+ * A scanner can delay the first start of a new copy or scan it again on a later call.
+ * Allow the same startup time for each synchronous call without retrying it.
  */
 export const FIRST_START_MS = 15_000;
 
