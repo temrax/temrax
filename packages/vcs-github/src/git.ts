@@ -201,6 +201,18 @@ export async function mergeTree(
   return answer.code === 1 ? { conflict: true } : { tree };
 }
 
+/** GitHub can retain a PR's opening base after the branch has moved. Only a real
+ * commit on the history of the checked tip can explain that difference. */
+export async function earlierBase(local: LocalRepository, recorded: string, tip: string) {
+  try {
+    await requireCommits(local, recorded, tip);
+    return (await runGit(local, ['merge-base', '--is-ancestor', recorded, tip])).code === 0;
+  } catch (error) {
+    if (error instanceof LocalGitFailure) return false;
+    throw error;
+  }
+}
+
 /** Never move main backwards. A diverged pair needs a separate server commit proof. */
 export async function checkAdvance(
   local: LocalRepository,

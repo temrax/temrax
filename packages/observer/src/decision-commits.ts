@@ -15,6 +15,7 @@ import {
   recordTimes,
   refName,
   type CommitNode,
+  type HostedProject,
 } from './local-git.ts';
 
 /** The local store of gate decision records (`governanceRefs['gate-decision']` of the schema). */
@@ -30,6 +31,14 @@ export interface MergeProof {
   readonly reviewed: boolean;
 }
 
+export interface DirectDecisionFacts {
+  readonly pullRequest: null;
+  readonly head: string;
+  readonly merge: MergeProof;
+  readonly project: HostedProject;
+  readonly target: string;
+}
+
 export interface GateDecisionFacts {
   readonly pullRequest: number;
   readonly head: string;
@@ -43,7 +52,7 @@ export interface GateDecisionFacts {
  * The exact reader of a gate decision record, given by the caller (the entry layer holds the
  * schema's governance reader), or `null` for a record it refuses.
  */
-export type DecisionReader = (text: string) => GateDecisionFacts | null;
+export type DecisionReader = (text: string) => GateDecisionFacts | DirectDecisionFacts | null;
 
 export interface StoredDecision extends GateDecisionFacts {
   /** SHA-256 of the record, its name in the store. */
@@ -52,7 +61,11 @@ export interface StoredDecision extends GateDecisionFacts {
   readonly decidedAt: string | null;
 }
 
+export type StoredDirectDecision = DirectDecisionFacts &
+  Pick<StoredDecision, 'digest' | 'decidedAt'>;
+
 export interface StoredDecisions {
+  readonly direct?: readonly StoredDirectDecision[];
   readonly decisions: readonly StoredDecision[];
   /** Records the reader refused (not named by their digest, or refused by the record reader). */
   readonly refused: number;
@@ -119,6 +132,7 @@ export async function readDecisions(
 ): Promise<StoredDecisions> {
   if (typeof read !== 'function') throw new TypeError('read must be a decision reader');
   const decisions: StoredDecision[] = [];
+  const direct: StoredDirectDecision[] = [];
   let refused = 0;
   try {
     const times = await recordTimes(repository, DECISION_STORE);
@@ -126,13 +140,15 @@ export async function readDecisions(
       // A record is read only under its own digest, by the exact reader of its kind.
       const decision = text === null ? null : read(text);
       if (decision === null || !fullId.test(decision.head)) refused += 1;
+      else if (decision.pullRequest === null)
+        direct.push({ ...decision, digest, decidedAt: times.get(digest) ?? null });
       else decisions.push({ ...decision, digest, decidedAt: times.get(digest) ?? null });
     }
   } catch (error) {
     if (error instanceof GitReadFailure) return { decisions: [], refused: 0 };
     throw error;
   }
-  return { decisions, refused };
+  return { decisions, refused, ...(direct.length ? { direct } : {}) };
 }
 
 /**

@@ -1030,7 +1030,9 @@ export function costModel(
           Date.parse(latest(landed.map((merge) => merge.mergedAt)) ?? '') <
           Date.parse(cutoff.setUpAt)
         ),
-      headless: landed.some((merge) => view.headless.has(merge.pullRequest)),
+      headless: landed.some(
+        (merge) => merge.pullRequest !== null && view.headless.has(merge.pullRequest),
+      ),
       missing: Object.fromEntries(missing),
       evidence: {
         verification: verificationOf(own),

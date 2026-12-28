@@ -42,7 +42,7 @@ import {
   readPullAnswer,
   type PlatformPull,
 } from './answers.ts';
-import { checkAdvance, commitShape, mergeTree, type LocalRepository } from './git.ts';
+import { checkAdvance, commitShape, earlierBase, mergeTree, type LocalRepository } from './git.ts';
 import { openInstallation, type GitHubAppOptions } from './installation.ts';
 
 export type GitHubRunner = GhRunner;
@@ -354,13 +354,14 @@ class GitHubAdapter implements Vcs {
       if (exit !== 0 && landed !== null)
         throw new PlatformUnavailable('the GitHub read failed', failure, retryAfter);
       if (exit !== 0 || !document) throw new AdapterRefusal('invalid_record');
-      const landing = landingRepository(
+      const landing = await landingRepository(
         document,
         request,
         landed,
         needsMerge,
         this.#target,
         `${this.owner}/${this.name}`,
+        kind === 'head' ? (recorded) => earlierBase(this.local, recorded, base) : null,
       );
       this.#target = landing.branch;
       return landing;

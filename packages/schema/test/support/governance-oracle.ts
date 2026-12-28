@@ -216,7 +216,8 @@ function versionOutcome(root: JsonNode, kind: string): GovernanceOracleOutcome |
   if (value.magnitude === 0n || value.negative) return 'invalid_document';
   if (value.magnitude === 1n) return 1;
   const review = kind === 'verdict' || kind === 'role-result';
-  if (value.magnitude === 2n && (review || kind === 'acceptance')) return 2;
+  if (value.magnitude === 2n && (review || kind === 'acceptance' || kind === 'gate-decision'))
+    return 2;
   if (value.magnitude === 4n && review) return 4;
   return value.magnitude === 3n && review ? 3 : 'unsupported_version';
 }
@@ -510,6 +511,37 @@ function shapesFor(version: 1 | 2 | 3 | 4): ReadonlyMap<string, Shape> {
     ],
   ]);
 }
+const directDecision = recordOf({
+  schemaVersion: anyValue,
+  kind: oneOf('gate-decision'),
+  decision: oneOf('merge'),
+  effectLevel: oneOf('required'),
+  subject: recordOf({
+    host: matching(/^(?:[a-z0-9][a-z0-9._-]*|\[[0-9a-f:]+\])$/u),
+    port: either(
+      nullValue,
+      textIn((port) => /^[1-9][0-9]{0,4}$/u.test(port) && Number(port) < 65536),
+    ),
+    path: textIn((path) =>
+      path
+        .split('/')
+        .every(
+          (p) => /^[\p{L}\p{N}_.~-]+$/u.test(p) && !p.startsWith('-') && p !== '.' && p !== '..',
+        ),
+    ),
+    target: textIn(
+      (branch) =>
+        /^[A-Za-z0-9._/-]{1,255}$/u.test(branch) &&
+        !branch.includes('..') &&
+        !branch.split('/').includes(''),
+    ),
+    base: objectId,
+    head: objectId,
+    tree: objectId,
+  }),
+  inputs: recordOf({ verify: digest }),
+});
+
 const shapes = { 1: shapesFor(1), 2: shapesFor(2), 3: shapesFor(3), 4: shapesFor(4) };
 
 // Rules, read on a plain copy once the shape holds.
@@ -692,6 +724,8 @@ function acceptanceRulesHold(plain: Plain): boolean {
 function gateDecisionRulesHold(plain: Plain): boolean {
   const record = plain as unknown as GateDecisionRecord;
   const { subject, inputs, required } = record;
+  if (!('pullRequest' in subject))
+    return subject.base !== subject.head && oneLength(subject.base, subject.head, subject.tree);
   const observing = record.effectLevel === 'observing';
   const would = record.decision === 'would-merge' || record.decision === 'would-block';
   const disclosed = record.disclosures.includes('observing-no-merge-guarantee');
@@ -746,7 +780,8 @@ export function governanceOracle(kind: string, text: string): GovernanceOracleOu
     return 'secret_value';
   const version = versionOutcome(decoded.root, kind);
   if (typeof version === 'string') return version;
-  const shape = shapes[version].get(kind);
+  const shape =
+    version === 2 && kind === 'gate-decision' ? directDecision : shapes[version].get(kind);
   const rule = rules.get(kind);
   if (shape === undefined || rule === undefined || !shape(decoded.root)) return 'invalid_document';
   if (!decoded.strings.every(isWellFormedUnicode)) return 'invalid_document';
