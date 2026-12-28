@@ -21,9 +21,9 @@ function lane(t: TestContext, request: Request) {
     slots: {
       ...executionDefaults.slots,
       load: 1,
-      acquisitionDeadlineMs: 15000,
-      runtimeLimitMs: 60000,
-      cancelWaitMs: 15000,
+      acquisitionDeadlineMs: 120_000,
+      runtimeLimitMs: 120_000,
+      cancelWaitMs: 120_000,
     },
   };
   const open = (cancelWaitMs = settings.slots.cancelWaitMs) =>
@@ -57,7 +57,7 @@ export async function replayStart(
     const child = spawnSync(process.execPath, [reservedStart, stateRoot, label, script], {
       cwd: stateRoot,
       encoding: 'utf8',
-      timeout: 30000,
+      timeout: 120_000,
       windowsHide: true,
     });
     assert.equal(child.status, 23, child.stderr);

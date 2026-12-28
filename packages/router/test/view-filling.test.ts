@@ -1093,15 +1093,30 @@ test('Claim 5 & 8 boundaries: case collisions, post-read secrets, tamper detecti
     (error: unknown) => error instanceof ViewRefusal && /tree too deep/u.test(error.message),
   );
 
-  // Import scanner rejects path traversal and scans 64 KiB adversarial lines in < 50 ms (B-18).
+  // Import scanner rejects path traversal and scans 64 KiB adversarial lines without backtracking (B-18).
   const idx = buildPathIndex(['src/a.ts', 'src/b.py', 'src/c.rs', 'src/d.cs', 'src/e.java']);
-  const hostile = `${'import '.repeat(4000)}"../../../../etc/passwd"\n`;
-  const start = performance.now();
-  for (const file of ['src/a.ts', 'src/b.py', 'src/c.rs', 'src/d.cs', 'src/e.java']) {
-    const hits = directImportTargets(file, hostile, idx);
-    assert.equal(hits.size, 0, file);
-  }
-  assert.ok(performance.now() - start < 100);
+  const countLookups = (repetitions: number) => {
+    let lookups = 0;
+    const counted = {
+      ...idx,
+      paths: {
+        has(candidate: string) {
+          lookups += 1;
+          return idx.paths.has(candidate);
+        },
+      } as ReadonlySet<string>,
+    };
+    const hostile = `${'import '.repeat(repetitions)}"../../../../etc/passwd"\n`;
+    for (const file of ['src/a.ts', 'src/b.py', 'src/c.rs', 'src/d.cs', 'src/e.java']) {
+      const hits = directImportTargets(file, hostile, counted);
+      assert.equal(hits.size, 0, file);
+    }
+    return lookups;
+  };
+  const small = countLookups(2000);
+  const large = countLookups(4000);
+  assert.equal(large, small, `lookup count scaled with adversarial prefix: ${small} -> ${large}`);
+  assert.ok(large <= 200, `unexpectedly high lookup count: ${large}`);
 });
 
 const security = { exclude: [], secretPatterns: [] };

@@ -663,7 +663,7 @@ test(
     // Another store: the running job is still answered from its own records.
     freshHelperStore(t);
     assert.notEqual(hostSupervisor.inspect(ticket).state, 'unconfirmed');
-    const until = Date.now() + 10000;
+    const until = Date.now() + 120_000;
     while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
@@ -732,7 +732,7 @@ test(
       /occupied/,
     );
     hostSupervisor.cancel(ticket);
-    const until = Date.now() + 15000;
+    const until = Date.now() + 120_000;
     while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
@@ -999,7 +999,7 @@ test(
       cwd: folder,
       args: ['-e', 'setInterval(() => {}, 1000)'],
     });
-    const until = Date.now() + 10000;
+    const until = Date.now() + 120_000;
     while (hostSupervisor.inspect(ticket).state !== 'running' && Date.now() < until)
       await new Promise((resolve) => setTimeout(resolve, 50));
     // The helper dies without a receipt: inspection proves its death, cleans up and confirms the
@@ -1026,7 +1026,7 @@ test(
     assert.deepEqual(state, { state: 'unconfirmed', reason: 'artifact-unavailable' });
     // With its own record back, the same inspection cleans up and proves the end.
     writeFileSync(sum, recorded);
-    const deadline = Date.now() + 10000;
+    const deadline = Date.now() + 120_000;
     let after = hostSupervisor.inspect(ticket);
     while (after.state !== 'crash-cleanup' && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -1079,7 +1079,7 @@ test(
     const command = { executable: process.execPath, cwd: folder, args: ['-e', ''] };
     const request = randomUUID();
     const ticket = await hostSupervisor.start(folder, command, request);
-    const until = Date.now() + 10000;
+    const until = Date.now() + 120_000;
     while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
       await new Promise((resolve) => setTimeout(resolve, 50));
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');

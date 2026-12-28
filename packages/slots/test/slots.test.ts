@@ -56,10 +56,10 @@ const pending = <T>(promise: Promise<T>) => {
   );
   return box;
 };
-const until = async (accepts: () => boolean, ms = 5000) => {
-  const deadline = Date.now() + ms;
+const until = async (accepts: () => boolean, ms = 120_000) => {
+  const deadline = performance.now() + ms;
   while (!accepts()) {
-    if (Date.now() > deadline) throw new Error('test-observation-deadline');
+    if (performance.now() > deadline) throw new Error('test-observation-deadline');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 };
@@ -530,12 +530,11 @@ test('an earlier contender blocks while it lives and waits, not after its own de
 });
 
 test('a contender past its deadline is refused even when room appeared while it slept', async (t) => {
-  // Read the empty file backend once so it identifies its lock owner before the deadline starts.
-  // The contender sleeps in `delay(min(pollMs, deadline - now))`, so its next read is the
-  // one after its wake. The test observes that sleep by the contender's own state reads (the read
-  // after its queue notice is the last one before the sleep), makes room while it sleeps, holds the
-  // read after its wake until the deadline has passed (a lower bound on the clock), and only then
-  // lets the contender read the freed state: a late wake with room is what the case is about.
+  // Freeze Date while the contender locks, reads and enters its sleep so host I/O stalls cannot
+  // consume the 1 s deadline before the sleep begins. Real setTimeout still drives the sleep
+  // `delay(min(pollMs, deadline - now))`; once the contender wakes into its blocked read, the test
+  // advances Date past the deadline and lets the read see the freed slot.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { api, root, effective } = open(t, { load: 1, acquisitionDeadlineMs: 1000 });
   const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe(), {
     lockWaitMs: 300,
@@ -570,15 +569,17 @@ test('a contender past its deadline is refused even when room appeared while it 
     sleepy.acquire(load, { ...label, queued: () => void (queued = true), signal: stop.signal }),
   );
   try {
-    await until(() => asleep || waiter.settled, 60000);
+    await until(() => asleep || waiter.settled, 120_000);
     assert.equal(waiter.settled, false, 'the contender reached its sleep before its deadline');
     await holder.release();
-    // The sleep ends at the deadline; the 10 s only end a wait a defect (a sleep of the whole poll
-    // interval) would leave hanging.
-    await until(() => woke, 10000);
+    // The sleep ends at the deadline; the 120 s guard only ends a wait a defect (a sleep of the
+    // whole poll interval) would leave hanging.
+    await until(() => woke, 120_000);
     const entry = (await api.status()).waiting[0];
     assert.ok(entry, 'the contender is in the queue');
-    await until(() => Date.now() > Date.parse(entry.deadline));
+    const advance = Math.max(1, Date.parse(entry.deadline) - Date.now() + 1);
+    t.mock.timers.tick(advance);
+    assert.ok(Date.now() > Date.parse(entry.deadline));
     wakeRead();
     await until(() => waiter.settled);
     assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
@@ -588,6 +589,7 @@ test('a contender past its deadline is refused even when room appeared while it 
     // hold it may have been given goes.
     wakeRead();
     stop.abort();
+    t.mock.timers.reset();
     await until(() => waiter.settled);
     await waiter.value?.release();
   }

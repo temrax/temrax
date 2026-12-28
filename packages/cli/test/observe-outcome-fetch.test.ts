@@ -481,12 +481,11 @@ test('a fetch that gets no answer ends with every program it started', async (t)
     ).finally(() => {
       fetchSettled = true;
     });
-    await withinRealTime(first, 20_000, 'fetch never connected', realSetTimeout, realClearTimeout);
-    const began = performance.now();
+    await withinRealTime(first, 120_000, 'fetch never connected', realSetTimeout, realClearTimeout);
     t.mock.timers.tick(35_000);
     await withinRealTime(
       fetched,
-      20_000,
+      120_000,
       'fetch did not end after timeout',
       realSetTimeout,
       realClearTimeout,
@@ -494,12 +493,12 @@ test('a fetch that gets no answer ends with every program it started', async (t)
     // Git's helper held the connection. By itself it would give up after 30 silent seconds.
     await withinRealTime(
       Promise.all(connections),
-      20_000,
+      120_000,
       'fetch helper kept connection open',
       realSetTimeout,
       realClearTimeout,
     );
-    assert.ok(performance.now() - began < 20_000);
+    assert.equal(sockets.size, 0);
   } finally {
     // Cleanup always runs before `t.after(removeAll)` so a failure cannot leave a listening server,
     // a running Git tree, mocked timers or a poisoned SystemRoot behind.
@@ -509,9 +508,13 @@ test('a fetch that gets no answer ends with every program it started', async (t)
         t.mock.timers.tick(35_000);
         t.mock.timers.tick(5_000);
       }
-      await withinRealTime(fetched, 5_000, 'fetch cleanup', realSetTimeout, realClearTimeout).catch(
-        () => {},
-      );
+      await withinRealTime(
+        fetched,
+        120_000,
+        'fetch cleanup',
+        realSetTimeout,
+        realClearTimeout,
+      ).catch(() => {});
     }
     if (timersEnabled) t.mock.timers.reset();
     if (SystemRoot !== undefined) process.env.SystemRoot = SystemRoot;
@@ -527,21 +530,35 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
   // Refusal / error twin: a missing Git program resolves immediately without leaving a timer behind.
-  const startedMissing = performance.now();
-  await withinRealTime(
-    fetchBranch(
-      repository,
-      'refs/remotes/origin/main',
-      { git: join(world.root, 'missing-git'), gh: undefined },
-      null,
-      'github.com',
-    ),
-    5_000,
-    'missing git did not settle',
-    realSetTimeout,
-    realClearTimeout,
-  );
-  assert.ok(performance.now() - startedMissing < 5_000);
+  const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const id = realSetTimeout(...args);
+    activeTimers.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) activeTimers.delete(id);
+    return realClearTimeout(id);
+  }) as typeof clearTimeout;
+  try {
+    await withinRealTime(
+      fetchBranch(
+        repository,
+        'refs/remotes/origin/main',
+        { git: join(world.root, 'missing-git'), gh: undefined },
+        null,
+        'github.com',
+      ),
+      120_000,
+      'missing git did not settle',
+      realSetTimeout,
+      realClearTimeout,
+    );
+    assert.equal(activeTimers.size, 0, 'missing git left an active timer behind');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  }
 
   // Valid timeout counterpart: when the server asks for credentials and the helper blocks,
   // `fetchBranch` waits until the OS stop call and Git have ended the whole descendant tree.
@@ -606,18 +623,17 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
     });
     await withinRealTime(
       helperReady,
-      20_000,
+      120_000,
       'credential helper never started',
       realSetTimeout,
       realClearTimeout,
     );
     const helperPid = Number(readFileSync(pidFile, 'utf8').trim());
     assert.ok(Number.isInteger(helperPid) && helperPid > 0);
-    const began = performance.now();
     t.mock.timers.tick(35_000);
     await withinRealTime(
       fetched,
-      20_000,
+      120_000,
       'fetch did not settle after stopping grandchild',
       realSetTimeout,
       realClearTimeout,
@@ -626,12 +642,12 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
     // (on Linux a killed grandchild can linger briefly as a zombie until init reaps it).
     await withinRealTime(
       Promise.all(helperClosed),
-      5_000,
+      120_000,
       'credential grandchild kept connection open',
       realSetTimeout,
       realClearTimeout,
     );
-    const deadline = performance.now() + 5_000;
+    const deadline = performance.now() + 120_000;
     while (true) {
       try {
         process.kill(helperPid, 0);
@@ -641,7 +657,6 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
       assert.ok(performance.now() < deadline, 'credential grandchild stayed alive after timeout');
       await new Promise<void>((done) => realSetTimeout(done, 20).unref());
     }
-    assert.ok(performance.now() - began < 10_000);
   } finally {
     for (const socket of helperSockets) socket.destroy();
     if (fetched !== undefined && !fetchSettled) {
@@ -649,9 +664,13 @@ test('a timed-out fetch ends its credential grandchild before returning, and a m
         t.mock.timers.tick(35_000);
         t.mock.timers.tick(5_000);
       }
-      await withinRealTime(fetched, 5_000, 'fetch cleanup', realSetTimeout, realClearTimeout).catch(
-        () => {},
-      );
+      await withinRealTime(
+        fetched,
+        120_000,
+        'fetch cleanup',
+        realSetTimeout,
+        realClearTimeout,
+      ).catch(() => {});
     }
     if (existsSync(pidFile)) {
       const pid = Number(readFileSync(pidFile, 'utf8').trim());

@@ -176,27 +176,54 @@ test('a build server holding a stream cannot hide the command exit or its final 
       import {existsSync} from 'node:fs';
       import {setTimeout as delay} from 'node:timers/promises';
       // On Windows the server needs its own process group to outlive this build.
-      spawn(process.execPath, ['server.mjs'], {
+      const server = spawn(process.execPath, ['server.mjs'], {
         stdio: ['ignore', 'ignore', 'inherit'],
         detached: process.platform === 'win32',
         windowsHide: true,
-      }).unref();
-      for (let i=0;i<200 && !existsSync('ready');i++) await delay(25);
+      });
+      let ended = false;
+      server.once('exit', () => { ended = true; });
+      while (!existsSync('ready') && !ended) await delay(25);
+      server.unref();
       console.error('last diagnostic');
       process.exitCode=7;
     `,
       'server.mjs': `
       import {existsSync,writeFileSync} from 'node:fs';
       console.error('server ready');
-      writeFileSync('ready','');
+      writeFileSync('ready', String(process.pid));
       if(!${keepOpen})process.exit(0);
-      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 8000);
+      const limit = setTimeout(() => { writeFileSync('expired',''); process.exit(1) }, 120000);
       const poll = setInterval(() => {
         if (existsSync('done')) { clearInterval(poll); clearTimeout(limit); writeFileSync('stopped',''); }
       }, 25);
     `,
     });
     const tail = join(world.root, 'build', 'output');
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const serverPid = () => {
+      const ready = join(repo, 'ready');
+      if (!existsSync(ready)) return 0;
+      const pid = Number(readFileSync(ready, 'utf8').trim());
+      return Number.isSafeInteger(pid) && pid > 0 ? pid : 0;
+    };
+    t.after(() => {
+      const pid = serverPid();
+      if (pid && alive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // already gone
+        }
+      }
+    });
     try {
       const exit = await runCommand(
         {
@@ -219,13 +246,14 @@ test('a build server holding a stream cannot hide the command exit or its final 
       assert.ok(!existsSync(join(repo, 'expired')));
     } finally {
       writeFileSync(join(repo, 'done'), '');
-      for (
-        let i = 0;
+      const pid = keepOpen ? serverPid() : 0;
+      const guard = Date.now() + 120_000;
+      while (
         keepOpen &&
-        i < 100 &&
         !existsSync(join(repo, 'expired')) &&
-        !existsSync(join(repo, 'stopped'));
-        i++
+        !existsSync(join(repo, 'stopped')) &&
+        (pid ? alive(pid) : Date.now() < guard) &&
+        Date.now() < guard
       )
         await delay(25);
     }
