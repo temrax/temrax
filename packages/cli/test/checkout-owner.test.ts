@@ -66,6 +66,7 @@ for (const scenario of [
   'slow start',
   'lock timeout',
   'owner timeout',
+  'owner check timeout',
   'invalid answer',
   'incomplete folder check',
   'policy block',
@@ -113,6 +114,21 @@ for (const scenario of [
               policyId: 'test',
               status: 'blocked',
             },
+          });
+        if (scenario === 'owner check timeout')
+          throw new HelperFailure({
+            outcome: 'helper_start_failed',
+            cause: {
+              call: 'owner-check',
+              executable: 'cscript.exe',
+              code: 'ETIMEDOUT',
+              errno: null,
+              status: null,
+              signal: 'SIGTERM',
+              detail: 'not owned by the user alone, or writable by others: C:\\helpers',
+            },
+            evidence: 'not_queried',
+            policy: null,
           });
         if (scenario === 'incomplete folder check')
           throw new HelperFailure({

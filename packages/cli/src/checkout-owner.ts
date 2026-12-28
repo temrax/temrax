@@ -432,7 +432,13 @@ export async function ownCheckout<T>(
       throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
     if (helper) {
       const { cause } = helper;
-      if (cause.call === 'owner-check' && cause.detail?.startsWith(OWNER_CHECK_REFUSED)) {
+      if (
+        cause.call === 'owner-check' &&
+        cause.code === null &&
+        cause.signal === null &&
+        cause.status === 1 &&
+        cause.detail?.startsWith(OWNER_CHECK_REFUSED)
+      ) {
         const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
         if (folder !== '')
           throw new CliRefusal(
