@@ -5,6 +5,7 @@ import {
   parseGovernanceRecord,
   type GateDecision,
   type Verdict,
+  type VerdictLists,
   type RoleResult,
 } from '@temrax/schema/governance';
 import type { GateDecisionPayload, GateReasonPayload } from '@temrax/schema/observer-event';
@@ -84,6 +85,24 @@ function reviewLines(review: Verdict | RoleResult, frame: RecordFrame) {
           },
     ),
   ];
+}
+
+/** Compact verdicts require a validated list in this same store read. The
+ * standalone source continues to refuse any unresolved reference. */
+export function storedVerdictSource(lists: VerdictLists) {
+  return recordSource(
+    'review-verdict',
+    '1',
+    (record, frame) => {
+      const resolve = lists.read(recordText(record, recordLimit));
+      checkRecord(resolve !== null);
+      return reviewLines(resolve(), frame);
+    },
+    (record) => {
+      const version = numberedVersion(record);
+      return version === '5' ? '1' : version;
+    },
+  );
 }
 
 export const verdictSource = reviewSource('verdict');

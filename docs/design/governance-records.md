@@ -18,9 +18,27 @@ judged and imported unit lists, plus the rules, order and profile digests. Each 
 path and two side fingerprints, at least one present. See [validity](verdict-record.md#validity)
 for comparison and legacy reconstruction. Role results retain their existing versions.
 
+### Version 5 verdicts
+
+The [version 5 schema](../../packages/schema/review-verdict-v5.schema.json) specifies the
+compact verdict and both shared objects. The stored verdict keeps the version 4 fields with
+two substitutions. `binding.view.pathsDigest`
+replaces `binding.view.paths` and `contentDigest` replaces `contentKey`. Each digest is the
+lowercase SHA-256 of a canonical UTF-8 blob in the same tree.
+
+- `review-paths` has exactly `kind`, `schemaVersion` (1) and the sorted, unique `paths` array.
+- `review-content` has exactly `kind`, `schemaVersion` (1) and the complete version 4 `contentKey`.
+  Two reviews of the same files under different rules, orders or profiles have different keys.
+
+The original `binding.view.sha256` still identifies the released view. The stored compact verdict
+digest identifies the round in review, gate and observation. Each blob and the complete inline
+verdict must fit the 8 MiB limit. `VerdictLists` applies the reader checks below to one snapshot
+and resolves both references before returning a verdict. An isolated compact record cannot
+establish a review. Deploy readers, including the pinned gate, before enabling version 5 writes.
+
 ## Reader
 
-`@temrax/schema/governance` holds the types, the schemas and one exact reader,
+`@temrax/schema/governance` holds the types, the schemas and the standalone reader,
 `parseGovernanceRecord(text, kind)`, with `kind` one of `verdict`, `role-result`, `acceptance`,
 `gate-decision` and `contract-choice` (the fifth kind, from the
 [published records](published-records.md)). It reads in the order of the verify records' reader:

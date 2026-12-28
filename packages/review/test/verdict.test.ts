@@ -181,6 +181,49 @@ test('a governance ref that collides with a configured ref refuses the write; th
   written(await writeVerdict(store, verdictInput(), config));
 });
 
+test('a compact verdict retains its stored name and conflicts with an earlier format in the same round', async () => {
+  const first = written(await writeVerdict(memoryStore(), verdictInput(), config));
+  assert.ok('contentKey' in first.record);
+  const record: Verdict = {
+    ...first.record,
+    schemaVersion: 5,
+    verdictLine: 'VERDICT: REQUEST_CHANGES',
+  };
+  const digest = governanceRecordDigest(record);
+  const row = { digest, record };
+  const subject = first.record.binding;
+  assert.deepEqual(await readVerdicts({ ...memoryStore(), list: async () => [row] }, subject), {
+    status: 'read',
+    verdicts: [row],
+  });
+  const prior = { digest: first.digest, record: first.record };
+  const records = [row, prior].sort((a, b) => a.digest.localeCompare(b.digest));
+  assert.deepEqual(
+    refusedAs(await readVerdicts({ ...memoryStore(), list: async () => records }, subject)),
+    {
+      code: 'round_conflict',
+      detail: { role: 'review', round: 1, digests: [digest, first.digest].sort() },
+    },
+  );
+  const store = memoryStore();
+  assert.deepEqual(
+    refusedAs(
+      await writeVerdict(
+        {
+          ...store,
+          async add(_, admit) {
+            admit?.([row]);
+            return assert.fail('a different verdict cannot enter the same round');
+          },
+        },
+        verdictInput(),
+        config,
+      ),
+    ),
+    { code: 'round_taken', detail: { digest } },
+  );
+});
+
 test('a second, different verdict in a taken round is refused; the same verdict again is idempotent', async () => {
   const store = memoryStore();
   const first = written(await writeVerdict(store, verdictInput(), config));

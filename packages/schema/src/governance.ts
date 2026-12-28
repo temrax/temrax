@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import roundGrantV1 from '../review-round-grant-v1.schema.json' with { type: 'json' };
+import verdictV5 from '../review-verdict-v5.schema.json' with { type: 'json' };
 import verdictV4 from '../review-verdict-v4.schema.json' with { type: 'json' };
 import verdictV3 from '../review-verdict-v3.schema.json' with { type: 'json' };
 import verdictV2 from '../review-verdict-v2.schema.json' with { type: 'json' };
@@ -27,6 +28,7 @@ import {
   type GovernanceRecords,
   type RecordTips,
   type ReviewBinding,
+  type ReviewContentKey,
   type ReviewerProfile,
   type RoundGrant,
   type RoleResult,
@@ -139,6 +141,15 @@ function canonicalValue(value: unknown): string {
  * space, the form of the verify records. A digest names exactly these bytes.
  */
 export function canonicalGovernanceText(record: GovernanceRecord): string {
+  if (record.kind === 'verdict' && record.schemaVersion === 5 && 'contentKey' in record) {
+    const { contentKey, ...fields } = record;
+    const { paths, ...view } = record.binding.view;
+    if ('pathsDigest' in view || 'contentDigest' in fields) throw refuse('invalid_document');
+    const list = canonicalValue({ kind: 'review-paths', schemaVersion: 1, paths });
+    const content = canonicalValue({ kind: 'review-content', schemaVersion: 1, contentKey });
+    const binding = { ...record.binding, view: { ...view, pathsDigest: digestOf(list) } };
+    return canonicalValue({ ...fields, binding, contentDigest: digestOf(content) });
+  }
   return canonicalValue(record);
 }
 
@@ -149,7 +160,6 @@ export function governanceRecordDigest(record: GovernanceRecord): string {
 
 function checkBinding(binding: ReviewBinding): void {
   invalidUnless(binding.base.length === binding.head.length);
-  invalidUnless(sortedUnique(binding.view.paths));
   invalidUnless(sortedUnique(binding.omissions.map((omission) => omission.item)));
   invalidUnless(
     sortedUnique(binding.authors.map((author) => key(author.kind, author.family, author.model))),
@@ -183,15 +193,20 @@ function checkProfile(profile: ReviewerProfile): void {
 function checkReviewRecord(record: Verdict | RoleResult): void {
   checkBinding(record.binding);
   checkProfile(record.profile);
-  if (record.schemaVersion === 4) {
-    const { judged, imports } = record.contentKey;
-    for (const list of [judged, imports]) {
-      invalidUnless(sortedUnique(list.map((unit) => unit.path)));
-      invalidUnless(list.every((unit) => unit.base !== null || unit.candidate !== null));
-    }
-    const paths = new Set(judged.map((unit) => unit.path));
-    invalidUnless(imports.every((unit) => !paths.has(unit.path)));
+  // Both shared objects are checked and frozen once per store snapshot.
+  if (record.schemaVersion !== 5) {
+    invalidUnless(sortedUnique(record.binding.view.paths));
+    if ('contentKey' in record) checkContent(record.contentKey);
   }
+}
+
+function checkContent({ judged, imports }: ReviewContentKey): void {
+  for (const list of [judged, imports]) {
+    invalidUnless(sortedUnique(list.map((unit) => unit.path)));
+    invalidUnless(list.every((unit) => unit.base !== null || unit.candidate !== null));
+  }
+  const paths = new Set(judged.map((unit) => unit.path));
+  invalidUnless(imports.every((unit) => !paths.has(unit.path)));
 }
 
 function checkAcceptance(acceptance: Acceptance): void {
@@ -280,6 +295,97 @@ export function parseGovernanceRecord<K extends GovernanceRecordKind>(
   invalidUnless(strings(record).every((value) => value.isWellFormed()));
   (semantics[kind] as (value: GovernanceRecords[K]) => void)(record);
   return record;
+}
+
+// The router's view hash still binds the released view. Two separate
+// addresses bind the paths and the complete original content projection.
+const validCompact = compileResultSchema(verdictV5);
+const sharedSchema = { $schema: verdictV5.$schema, $defs: verdictV5.$defs };
+const validList = compileResultSchema({ ...sharedSchema, $ref: '#/$defs/reviewPaths' });
+const validContent = compileResultSchema({ ...sharedSchema, $ref: '#/$defs/reviewContent' });
+
+const digestOf = (text: string) => createHash('sha256').update(text, 'utf8').digest('hex');
+
+/** One reader per immutable snapshot. Git orders blobs by digest, so a verdict
+ * may precede its list. No record escapes with an unresolved reference. */
+export class VerdictLists {
+  readonly #lists = new Map<string, { paths: readonly string[]; bytes: number }>();
+  readonly #used = new Set<string>();
+  readonly #content = new Map<string, { contentKey: ReviewContentKey; bytes: number }>();
+
+  static shared(text: string) {
+    return (
+      text.startsWith('{"kind":"review-paths",') ||
+      text.includes('"kind":"review-content"') ||
+      text.includes('"pathsDigest":')
+    );
+  }
+
+  /** Legacy verdicts use the ordinary reader. Only the new canonical entries
+   * need the second pass. A reference is never a substitute for its list. */
+  read(text: string): (() => Verdict) | null {
+    const bytes = Buffer.byteLength(text, 'utf8');
+    invalidUnless(bytes <= maximumRecordBytes);
+    const document = decodeJsonText(text, maximumRecordBytes, refuse);
+    const version = readSchemaVersion(document, [1, 5], refuse);
+    if (version === 1) {
+      // Both payloads contain only strings, arrays, nulls and objects. Rebuild
+      // the numeric envelope and compare with the exact stored bytes.
+      if (validList(document)) {
+        const { paths } = document as { paths: string[] };
+        invalidUnless(sortedUnique(paths) && paths.every((path) => path.isWellFormed()));
+        invalidUnless(canonicalValue({ kind: 'review-paths', schemaVersion: 1, paths }) === text);
+        this.#lists.set(digestOf(text), { paths: Object.freeze(paths), bytes });
+      } else {
+        invalidUnless(validContent(document));
+        const { contentKey } = document as { contentKey: ReviewContentKey };
+        invalidUnless(strings(contentKey).every((word) => word.isWellFormed()));
+        invalidUnless(
+          canonicalValue({ kind: 'review-content', schemaVersion: 1, contentKey }) === text,
+        );
+        checkContent(contentKey);
+        for (const list of [contentKey.judged, contentKey.imports]) {
+          for (const unit of list) Object.freeze(unit);
+          Object.freeze(list);
+        }
+        this.#content.set(digestOf(text), { contentKey: Object.freeze(contentKey), bytes });
+      }
+      return null;
+    }
+    invalidUnless(validCompact(document));
+    const original = JSON.parse(text);
+    invalidUnless(
+      strings(original).every((word) => word.isWellFormed()) && canonicalValue(original) === text,
+    );
+    const { contentDigest, ...value } = original;
+    const { sha256, pathsDigest } = value.binding.view;
+    this.#used.add(pathsDigest);
+    this.#used.add(contentDigest);
+    return () => {
+      const list = this.#lists.get(pathsDigest);
+      const content = this.#content.get(contentDigest);
+      if (!list || !content) throw refuse('invalid_document');
+      const { paths } = list;
+      const { contentKey } = content;
+      const record: Verdict = {
+        ...value,
+        contentKey,
+        binding: { ...value.binding, view: { sha256, paths } },
+      };
+      // The envelopes and digest fields make the combined stored size an upper
+      // bound. Only a record near the limit needs its inline size computed.
+      if (bytes + list.bytes + content.bytes > maximumRecordBytes)
+        invalidUnless(Buffer.byteLength(canonicalValue(record), 'utf8') <= maximumRecordBytes);
+      checkReviewRecord(record);
+      return record;
+    };
+  }
+
+  orphan(): string | undefined {
+    for (const entries of [this.#lists, this.#content])
+      for (const digest of entries.keys()) if (!this.#used.has(digest)) return digest;
+    return undefined;
+  }
 }
 
 const recordTipsSchema = compileResultSchema(recordTipsV1);

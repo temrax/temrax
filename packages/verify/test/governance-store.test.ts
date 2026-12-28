@@ -12,12 +12,16 @@ import {
   canonicalGovernanceText,
   governanceRecordDigest,
   governanceRefs,
+  GovernanceRecordRefusal,
+  VerdictLists,
   type Verdict,
 } from '@temrax/schema/governance';
 import {
+  canonicalJson,
   reviewHistory,
   gitGovernanceStore,
   readPublishedGovernanceStore,
+  publishedReviewActivity,
   sha256,
   storeMessage,
 } from '../src/index.ts';
@@ -310,3 +314,296 @@ test('interleaved reviews follow append order across pull requests', async (t) =
     expected,
   );
 });
+
+// Compute all three canonical Git blobs independently of the verdict writer.
+function sharedVerdict(round: number, change?: 'rules' | 'order' | 'profile') {
+  const original = JSON.parse(
+    readFileSync(new URL('../../telemetry/test/fixtures/verdict-v4.json', import.meta.url), 'utf8'),
+  );
+  original.binding.assignment.round = round;
+  const paths = ['src/a.ts', 'src/b.ts'];
+  const list = JSON.stringify({ kind: 'review-paths', paths, schemaVersion: 1 });
+  const pathsDigest = sha256(list);
+  const view = { sha256: original.binding.view.sha256, pathsDigest };
+  const { contentKey, ...rest } = original;
+  if (change) contentKey[change] = sha256('different ' + change);
+  const content = canonicalJson({ kind: 'review-content', contentKey, schemaVersion: 1 });
+  const compact = {
+    ...rest,
+    schemaVersion: 5,
+    contentDigest: sha256(content),
+    binding: { ...original.binding, view },
+  };
+  const text = canonicalJson(compact);
+  const record: Verdict = {
+    ...original,
+    schemaVersion: 5,
+    binding: { ...original.binding, view: { sha256: view.sha256, paths } },
+  };
+  return {
+    original: original as Verdict,
+    record,
+    text,
+    paths,
+    list,
+    content,
+    digest: sha256(text),
+  };
+}
+
+test('two reviews share one path list without changing digest or append order', async (t) => {
+  const { toy, store } = world(t);
+  const old = await store.add(verdict);
+  const first = sharedVerdict(2);
+  const second = sharedVerdict(3);
+  for (const texts of [[first.text, first.list, first.content], [second.text]]) {
+    await addToStore(
+      { ...toy, ref },
+      { texts, message: storeMessage('verdict'), broken: 'governance_store_broken' },
+    );
+  }
+  const rows = await store.list();
+  assert.deepEqual(
+    rows.map((row) => row.digest),
+    [old.digest, first.digest, second.digest].sort(),
+  );
+  const a = rows.find((row) => row.digest === first.digest)!;
+  const b = rows.find((row) => row.digest === second.digest)!;
+  assert.deepEqual(a.record.binding.view.paths, first.paths);
+  assert.equal(a.record.binding.view.paths, b.record.binding.view.paths);
+  assert.ok('contentKey' in a.record && 'contentKey' in b.record);
+  assert.equal(a.record.contentKey, b.record.contentKey);
+  assert.equal(governanceRecordDigest(a.record), first.digest);
+  assert.deepEqual((await readPublishedGovernanceStore(toy, 'verdict')).records, rows);
+  const activity = await publishedReviewActivity(toy, 'verdict');
+  assert.deepEqual(activity.records, rows);
+  assert.deepEqual(
+    [...activity.added.keys()].sort(),
+    rows.map((row) => row.digest),
+  );
+  assert.deepEqual(
+    (await reviewHistory(toy, 'verdict')).map((row) => row.digest),
+    [old.digest, first.digest, second.digest],
+  );
+});
+
+async function plantCompact(toy: ToyRepository, row: ReturnType<typeof sharedVerdict>) {
+  await addToStore(
+    { ...toy, ref },
+    {
+      texts: [row.text, row.list, row.content],
+      message: storeMessage('verdict'),
+      broken: 'governance_store_broken',
+    },
+  );
+}
+
+test('a confirmed history boundary never replaces reading both verdict references', async (t) => {
+  const { toy, store } = world(t);
+  const first = sharedVerdict(1);
+  await plantCompact(toy, first);
+  const prior = tipOf(toy);
+  const read = (confirmedTip: string | null) =>
+    readPublishedGovernanceStore(toy, 'verdict', { confirmedTip });
+  assert.deepEqual((await read(prior)).records, await store.list());
+  const next = sharedVerdict(2, 'order');
+  await addToStore(
+    { ...toy, ref },
+    {
+      texts: [next.text],
+      message: storeMessage('verdict'),
+      broken: 'governance_store_broken',
+    },
+  );
+  for (const tip of [prior, tipOf(toy)]) {
+    await assert.rejects(read(tip), { reason: 'record_unreadable', digest: next.digest });
+  }
+});
+
+test('the reader deployment refuses compact writes alongside v1 through v4', async (t) => {
+  const { toy, store } = world(t);
+  const first = sharedVerdict(5);
+  const versions: Verdict[] = [
+    inRound(1),
+    { ...inRound(2), schemaVersion: 2, team: { account: 'Builder' } },
+    { ...inRound(3), schemaVersion: 3, team: { account: 'builder[bot]' } },
+    sharedVerdict(4).original,
+  ];
+  for (const old of versions) await store.add(old);
+  const before = tipOf(toy);
+  await assert.rejects(
+    store.add(first.record),
+    refusedWith('record_unreadable', first.digest, 'unsupported_version'),
+  );
+  assert.equal(tipOf(toy), before);
+  await plantCompact(toy, first);
+  assert.equal(toy.run('rev-parse', ref + '^'), before);
+  assert.equal(toy.run('cat-file', 'blob', ref + ':' + first.digest), first.text);
+  assert.equal(toy.run('cat-file', 'blob', ref + ':' + sha256(first.list)), first.list);
+  assert.equal(toy.run('cat-file', 'blob', ref + ':' + sha256(first.content)), first.content);
+  const after = tipOf(toy);
+  await assert.rejects(
+    store.add(first.record),
+    refusedWith('record_unreadable', first.digest, 'unsupported_version'),
+  );
+  await plantCompact(toy, first);
+  assert.equal(tipOf(toy), after);
+  const next = sharedVerdict(6);
+  await plantCompact(toy, next);
+  assert.equal(toy.run('ls-tree', '--name-only', ref).split('\n').length, 8);
+  const expected = [...versions.map(expectedEntry), first, next];
+  const rows = await reviewHistory(toy, 'verdict');
+  assert.deepEqual(
+    rows,
+    expected.map(({ digest, record }) => ({ digest, record })),
+  );
+});
+
+test('identical paths and units cannot combine different rules, orders or profiles', async (t) => {
+  const { toy, store } = world(t);
+  const rows = [
+    sharedVerdict(1),
+    sharedVerdict(2, 'rules'),
+    sharedVerdict(3, 'order'),
+    sharedVerdict(4, 'profile'),
+  ];
+  assert.equal(new Set(rows.map((row) => row.content)).size, 4);
+  for (const row of rows) {
+    await plantCompact(toy, row);
+    assert.equal(governanceRecordDigest(row.record), row.digest);
+  }
+  const read = await store.list();
+  assert.equal(read.length, 4);
+  for (const row of rows)
+    assert.deepEqual(read.find((entry) => entry.digest === row.digest)?.record, row.record);
+});
+
+test('a version 4 retry sees the complete compact verdict that won the first attempt', async (t) => {
+  const { toy, store } = world(t);
+  const old = await store.add(verdict);
+  const competing = sharedVerdict(2);
+  const next = sharedVerdict(3).original;
+  const seen: string[][] = [];
+  const added = await store.add(next, (rows) => {
+    seen.push(rows.map((row) => row.digest));
+    if (seen.length === 1) {
+      const entries = [competing.list, competing.content, competing.text].map(
+        (text) => `100644 blob ${blobOf(toy, Buffer.from(text))}\t${sha256(text)}`,
+      );
+      plant(toy, entries.join('\n'));
+    } else {
+      assert.deepEqual(
+        rows.find((row) => row.digest === competing.digest)?.record,
+        competing.record,
+      );
+    }
+  });
+  assert.deepEqual(seen, [[old.digest], [old.digest, competing.digest].sort()]);
+  assert.equal(added.digest, expectedEntry(next).digest);
+  assert.equal((await store.list()).length, 3);
+});
+
+for (const missing of ['list', 'content'] as const)
+  test(`a competing write with missing ${missing} refuses the retry before admission`, async (t) => {
+    const { toy, store } = world(t);
+    await store.add(verdict);
+    const first = sharedVerdict(2);
+    let admissions = 0;
+    let competing: string | null = null;
+    await assert.rejects(
+      store.add(sharedVerdict(3).original, () => {
+        admissions++;
+        if (admissions === 1) {
+          plantText(toy, Buffer.from(first[missing === 'list' ? 'content' : 'list']));
+          plantText(toy, Buffer.from(first.text));
+          competing = tipOf(toy);
+        }
+      }),
+      { reason: 'record_unreadable', digest: first.digest },
+    );
+    assert.equal(admissions, 1);
+    assert.equal(tipOf(toy), competing);
+  });
+
+test('a list without a verdict is not an empty store', async (t) => {
+  const { toy, store } = world(t);
+  const { list } = sharedVerdict(1);
+  plantText(toy, Buffer.from(list));
+  await assert.rejects(store.list(), { reason: 'record_unreadable', digest: sha256(list) });
+});
+
+test('the complete verdict keeps the original byte limit even across three small blobs', () => {
+  const { text, content } = sharedVerdict(1);
+  function resolve(count: number) {
+    const paths = Array.from(
+      { length: count },
+      (_, index) => 'a'.repeat(955) + String(index).padStart(5, '0'),
+    );
+    const contentKey = {
+      ...JSON.parse(content).contentKey,
+      imports: [],
+      judged: paths.map((path) => ({ path, base: null, candidate: 'd'.repeat(64) })),
+    };
+    const list = canonicalJson({ kind: 'review-paths', paths, schemaVersion: 1 });
+    const key = canonicalJson({ kind: 'review-content', contentKey, schemaVersion: 1 });
+    const compact = JSON.parse(text);
+    compact.binding.view.pathsDigest = sha256(list);
+    compact.contentDigest = sha256(key);
+    const lists = new VerdictLists();
+    lists.read(list);
+    lists.read(key);
+    return lists.read(canonicalJson(compact))!();
+  }
+  assert.equal(resolve(4000).binding.view.paths.length, 4000);
+  assert.throws(() => resolve(4300), { code: 'invalid_document' });
+});
+
+test('all shared blobs must be canonical and obey the complete review schema', () => {
+  const { list, text, content } = sharedVerdict(1);
+  const reversed = list.replace('"src/a.ts","src/b.ts"', '"src/b.ts","src/a.ts"');
+  for (const invalid of [
+    reversed,
+    content.replace('"profile":', '"extra":'),
+    content + '\n',
+    list.replace('src/b.ts', 'src/a.ts'),
+    list.replace('src/b.ts', '../file'),
+    list.replace('src/a.ts', 'sk-' + 'a'.repeat(20)),
+    list.replace('src/a.ts', '\\ud800'),
+    list.replace('{"kind"', '{"__proto__":null,"kind"'),
+    list.replace('{"kind"', '{"kind":"review-paths","kind"'),
+    list.replace('{"kind"', '{"\\u006bind"'),
+    list + '\n',
+    text.replace('"schemaVersion":5', '"schemaVersion":5.00000000000000001'),
+    text.replace('"schemaVersion":5', '"schemaVersion":5,"schemaVersion":5'),
+    text.replace('"pathsDigest"', '"paths":[],"pathsDigest"'),
+    text.replace('"pathsDigest"', '"constructor":true,"pathsDigest"'),
+    text.replace('"round":1', '"round":0'),
+  ]) {
+    assert.notEqual(invalid, content);
+    assert.notEqual(invalid, text);
+    assert.notEqual(invalid, list);
+    assert.throws(() => new VerdictLists().read(invalid), GovernanceRecordRefusal);
+  }
+});
+
+for (const part of ['list', 'content'] as const)
+  for (const fault of ['missing', 'changed'] as const) {
+    test(`a ${fault} shared ${part} refuses the entire verdict store before another write`, async (t) => {
+      const { toy, store } = world(t);
+      await store.add(verdict);
+      const first = sharedVerdict(2);
+      plantText(toy, Buffer.from(first.text));
+      plantText(toy, Buffer.from(first[part === 'list' ? 'content' : 'list']));
+      if (fault === 'changed') {
+        const changed =
+          part === 'list'
+            ? first.list.replace('src/b.ts', 'src/c.ts')
+            : sharedVerdict(2, 'order').content;
+        plantText(toy, Buffer.from(changed), sha256(first[part]));
+      }
+      const before = tipOf(toy);
+      await assert.rejects(store.list(), { reason: 'record_unreadable' });
+      await assert.rejects(store.add(inRound(3)), { reason: 'record_unreadable' });
+      assert.equal(tipOf(toy), before);
+    });
+  }
