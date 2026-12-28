@@ -80,6 +80,21 @@ function defaultSchedule(callback: () => void, ms: number): () => void {
   return () => clearTimeout(timer);
 }
 
+function isStillQueued(status: SlotStatus, acquisition: string): boolean {
+  return (
+    !status.holds.some((hold) => hold.acquisition === acquisition) &&
+    status.waiting.some((entry) => entry.acquisition === acquisition)
+  );
+}
+
+async function readStatus(slots: Pick<Slots, 'status'>): Promise<SlotStatus | null> {
+  try {
+    return await slots.status();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Wraps `slots` so a queued `acquire` prints one notice through `show` if it is still waiting
  * after `delayMs`. Uncontested or brief waits stay silent, and notice failures never fail a run.
@@ -103,8 +118,11 @@ export function withSlotWaitNotice(
       };
       const emit = async (wait: QueuedWait) => {
         if (settled) return;
-        const status = await slots.status().catch(() => null);
+        const status = await readStatus(slots);
         if (settled) return;
+        // Admission is recorded in holds before resource leases complete, so status can already
+        // show this acquisition held (or dequeued) while acquire() has not settled yet.
+        if (status !== null && !isStillQueued(status, wait.acquisition)) return;
         try {
           show(formatSlotWaitNotice(status, wait));
         } catch {

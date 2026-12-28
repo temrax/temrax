@@ -441,8 +441,8 @@ test('withSlotWaitNotice suppresses notice on abort or race with in-flight statu
     assert.deepEqual(lines, []);
   }
 
-  // 3. Failing status() falls back cleanly, and a throwing show callback never breaks acquire.
-  {
+  // 3. Failing status() (async rejection or sync throw) falls back cleanly, and a throwing show callback never breaks acquire.
+  for (const mode of ['async', 'sync'] as const) {
     const scheduler = fakeScheduler();
     const shown: string[] = [];
     const pending = deferred<Hold>();
@@ -451,9 +451,14 @@ test('withSlotWaitNotice suppresses notice on abort or race with in-flight statu
         options.queued?.({ acquisition: '6'.repeat(32), window: true });
         return pending.promise;
       },
-      status: async () => {
-        throw new Error('state_unreadable');
-      },
+      status:
+        mode === 'async'
+          ? async () => {
+              throw new Error('state_unreadable');
+            }
+          : () => {
+              throw new Error('sync_unavailable');
+            },
       cancel: async () => ({ outcome: 'ended' }),
       reap: async () => ({ released: [], kept: [] }),
       operatorRelease: async () => ({ outcome: 'refused', reason: 'not_held' }),
@@ -470,11 +475,85 @@ test('withSlotWaitNotice suppresses notice on abort or race with in-flight statu
     await flushMicrotasks();
     scheduler.timers[0]!.fire();
     await flushMicrotasks();
-    assert.equal(shown.length, 1);
-    assert.match(shown[0]!, /^Waiting for the exclusive slot\. Nothing is wrong/u);
+    assert.equal(shown.length, 1, mode);
+    assert.match(shown[0]!, /^Waiting for the exclusive slot\. Nothing is wrong/u, mode);
     pending.resolve(fakeHold('6'.repeat(32), 'window'));
     const hold = await acquiring;
-    assert.equal(hold.acquisition, '6'.repeat(32));
+    assert.equal(hold.acquisition, '6'.repeat(32), mode);
+  }
+});
+
+test('withSlotWaitNotice suppresses notice once status shows own acquisition admitted or no longer queued', async () => {
+  // Slow resource lease: slots.ts commits admission to holds before awaiting resource lease.
+  {
+    const scheduler = fakeScheduler();
+    const lines: string[] = [];
+    const ownAcquisition = '9'.repeat(32);
+    const pending = deferred<Hold>();
+    const slots: Slots = {
+      acquire: async (_request, options) => {
+        options.queued?.({ acquisition: ownAcquisition, window: false });
+        return pending.promise;
+      },
+      status: async () => ({
+        revision: 4,
+        holds: [
+          holdView({
+            acquisition: ownAcquisition,
+            label: 'build',
+            holder: { pid: process.pid, created: 'boot:own' },
+          }),
+        ],
+        waiting: [],
+        reaped: [],
+      }),
+      cancel: async () => ({ outcome: 'ended' }),
+      reap: async () => ({ released: [], kept: [] }),
+      operatorRelease: async () => ({ outcome: 'refused', reason: 'not_held' }),
+    };
+    const wrapped = withSlotWaitNotice(slots, (line) => lines.push(line), {
+      schedule: scheduler.schedule,
+    });
+    const acquiring = wrapped.acquire({ request: 'load' }, { label: 'build' });
+    await flushMicrotasks();
+    scheduler.timers[0]!.fire();
+    await flushMicrotasks();
+    assert.deepEqual(lines, []);
+    pending.resolve(fakeHold(ownAcquisition));
+    await acquiring;
+  }
+
+  // Own acquisition already removed from waiting (e.g. dequeued/reaped while unsettled).
+  {
+    const scheduler = fakeScheduler();
+    const lines: string[] = [];
+    const ownAcquisition = 'f'.repeat(32);
+    const pending = deferred<Hold>();
+    const slots: Slots = {
+      acquire: async (_request, options) => {
+        options.queued?.({ acquisition: ownAcquisition, window: false });
+        return pending.promise;
+      },
+      status: async () => ({
+        revision: 5,
+        holds: [holdView({ acquisition: 'a'.repeat(32), label: 'verify' })],
+        waiting: [],
+        reaped: [],
+      }),
+      cancel: async () => ({ outcome: 'ended' }),
+      reap: async () => ({ released: [], kept: [] }),
+      operatorRelease: async () => ({ outcome: 'refused', reason: 'not_held' }),
+    };
+    const wrapped = withSlotWaitNotice(slots, (line) => lines.push(line), {
+      schedule: scheduler.schedule,
+    });
+    const acquiring = wrapped.acquire({ request: 'load' }, { label: 'build' });
+    await flushMicrotasks();
+    scheduler.timers[0]!.fire();
+    await flushMicrotasks();
+    assert.deepEqual(lines, []);
+    pending.resolve(fakeHold(ownAcquisition));
+    await acquiring;
   }
 });
 
@@ -500,7 +579,16 @@ test('withSlotWaitNotice works with real timers and isolates sequential acquisit
           acquiredAt: '2026-12-28T00:18:00.000Z',
         }),
       ],
-      waiting: [],
+      waiting: [
+        {
+          acquisition: '7'.repeat(32),
+          label: 'verify',
+          request: 'load',
+          arrival: 2,
+          deadline: '2026-12-28T04:18:00.000Z',
+          holderState: 'living',
+        },
+      ],
       reaped: [],
     }),
     cancel: async () => ({ outcome: 'ended' }),

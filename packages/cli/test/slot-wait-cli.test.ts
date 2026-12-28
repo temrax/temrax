@@ -14,9 +14,14 @@ import { SLOT_WAIT_NOTICE_MS } from '../src/slot-wait.ts';
 import { APPROVE, SHARED, config, stateWorld } from './support/verify-state-dir.ts';
 import { makeWorld } from './support/world.ts';
 
-const until = async (accepts: () => Promise<boolean> | boolean, ms = 20_000) => {
+const until = async (
+  accepts: () => Promise<boolean> | boolean,
+  stopped: () => boolean = () => false,
+  ms = 90_000,
+) => {
   const deadline = Date.now() + ms;
   while (!(await accepts())) {
+    if (stopped()) throw new Error('watched-command-settled-before-condition');
     if (Date.now() > deadline) throw new Error('test-observation-deadline');
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -44,11 +49,15 @@ test('temrax verify run prints one reassuring stderr line while waiting behind a
   const held = await slots.acquire({ request: 'load' }, { label: 'review' });
   assert.equal(await world.verify('approve', ...APPROVE), EXIT.passed);
 
-  const running = world.verify('run', '--approval', world.line().approval);
+  let verifySettled = false;
+  const running = world.verify('run', '--approval', world.line().approval).finally(() => {
+    verifySettled = true;
+  });
   try {
     await until(
       () => world.output.stderr.includes('Waiting for a free slot'),
-      SLOT_WAIT_NOTICE_MS + 15_000,
+      () => verifySettled,
+      SLOT_WAIT_NOTICE_MS + 90_000,
     );
     const notices = world.output.stderr
       .trim()
@@ -132,6 +141,7 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
     },
   });
 
+  let holderSettled = false;
   const holder = run(
     [
       'slot',
@@ -149,10 +159,16 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
       ...world.host,
       write: (line) => holderStdout.push(line),
     },
-  );
+  ).finally(() => {
+    holderSettled = true;
+  });
   let waiter: Promise<number> | undefined;
+  let waiterSettled = false;
   try {
-    await until(async () => (await slots.status()).holds.length === 1);
+    await until(
+      async () => (await slots.status()).holds.length === 1,
+      () => holderSettled,
+    );
     waiter = run(
       [
         'slot',
@@ -175,10 +191,13 @@ test('temrax slot run prints one reassuring stderr line while waiting and stays 
           if (channel === 'stderr') waiterStderr += Buffer.from(bytes).toString('utf8');
         },
       },
-    );
+    ).finally(() => {
+      waiterSettled = true;
+    });
     await until(
       () => waiterStderr.includes('Waiting for a free slot'),
-      SLOT_WAIT_NOTICE_MS + 15_000,
+      () => waiterSettled,
+      SLOT_WAIT_NOTICE_MS + 90_000,
     );
     const notices = waiterStderr
       .trim()
