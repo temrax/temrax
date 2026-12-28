@@ -276,25 +276,37 @@ async function readVerify(
   });
 }
 
-/** The verdicts and role results of the pull request; a reader's refusal refuses the gate. */
-async function readReviews(input: GateInput) {
+/** The verdicts, role results and acceptances read concurrently with deterministic refusal order. */
+async function readGovernanceInputs(input: GateInput) {
   const { git, subject } = input;
   const pull = { repository: subject.repository, pullRequest: subject.pullRequest };
-  const verdicts = await readVerdicts(gitGovernanceStore(git, 'verdict'), pull);
+  const [verdictsOutcome, resultsOutcome, acceptancesOutcome] = await Promise.allSettled([
+    readVerdicts(gitGovernanceStore(git, 'verdict'), pull),
+    readRoleResults(gitGovernanceStore(git, 'role-result'), pull),
+    fromStore('acceptances', () => gitGovernanceStore(git, 'acceptance').list()),
+  ]);
+  if (verdictsOutcome.status === 'rejected') throw verdictsOutcome.reason;
+  const verdicts = verdictsOutcome.value;
   if (verdicts.status !== 'read')
     throw new Refused('store_refused', {
       store: 'verdicts',
       code: verdicts.reason.code,
       detail: verdicts.reason.detail,
     });
-  const results = await readRoleResults(gitGovernanceStore(git, 'role-result'), pull);
+  if (resultsOutcome.status === 'rejected') throw resultsOutcome.reason;
+  const results = resultsOutcome.value;
   if (results.status !== 'read')
     throw new Refused('store_refused', {
       store: 'results',
       code: results.reason.code,
       detail: results.reason.detail,
     });
-  return { verdicts: verdicts.verdicts, results: results.results };
+  if (acceptancesOutcome.status === 'rejected') throw acceptancesOutcome.reason;
+  return {
+    verdicts: verdicts.verdicts,
+    results: results.results,
+    acceptances: acceptancesOutcome.value,
+  };
 }
 
 /** Each record with its validity against the subject and its read profile's standing. */
@@ -384,8 +396,11 @@ async function readAndJudge(input: GateInput) {
     };
   });
 
-  const reviews = await readReviews(input);
-  const stored = await fromStore('acceptances', () => gitGovernanceStore(git, 'acceptance').list());
+  const {
+    verdicts: rawVerdicts,
+    results: rawResults,
+    acceptances: stored,
+  } = await readGovernanceInputs(input);
   const acceptances: ReceivedAcceptance[] = stored.filter(
     (entry) => entry.record.repository === subject.repository,
   );
@@ -394,7 +409,7 @@ async function readAndJudge(input: GateInput) {
   const verdicts = await receive<Verdict>(
     input,
     config,
-    reviews.verdicts,
+    rawVerdicts,
     views,
     unknownValidity,
     contract,
@@ -418,7 +433,7 @@ async function readAndJudge(input: GateInput) {
   const results = await receive<RoleResult>(
     input,
     config,
-    reviews.results.filter((entry) => !isQa(entry)),
+    rawResults.filter((entry) => !isQa(entry)),
     views,
     unknownValidity,
     contract,
@@ -427,8 +442,7 @@ async function readAndJudge(input: GateInput) {
   if (requiredQa.length) {
     const order = await input.qaOrder?.(subject.pullRequest).catch(() => null);
     if (!order) qaOrderUnreadable = true;
-    else
-      results.push(...(await qaResults(git, subject, config, order, reviews.results.filter(isQa))));
+    else results.push(...(await qaResults(git, subject, config, order, rawResults.filter(isQa))));
   }
 
   const usable =

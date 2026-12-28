@@ -113,6 +113,7 @@ type SubjectOf =
       readonly pullRequest: number;
       readonly head: string;
       readonly contract: ContractHead;
+      readonly contractRevisions?: Awaited<ReturnType<typeof readPublishedContracts>>['revisions'];
     }
   | {
       readonly outcome: 'refused';
@@ -186,6 +187,8 @@ async function subjectOf(input: {
   // The chosen head from the published contract store at the configuration of B.
   const configuration = await readBase(target, input.base);
   let contract: ContractHead | undefined;
+  let contractRevisions:
+    Awaited<ReturnType<typeof readPublishedContracts>>['revisions'] | undefined;
   if (usesRepositoryHead(configuration.config, subject.contract)) {
     contract = repositoryHead();
   } else {
@@ -193,9 +196,11 @@ async function subjectOf(input: {
     if (contractRef === undefined)
       return { outcome: 'refused', reason: 'contract_unreadable', entry };
     try {
-      contract = (await readPublishedContracts({ ...target, ref: contractRef })).revisions.find(
-        (revision) => revision.digest === subject.contract,
-      )?.head;
+      ({ revisions: contractRevisions } = await readPublishedContracts({
+        ...target,
+        ref: contractRef,
+      }));
+      contract = contractRevisions.find((revision) => revision.digest === subject.contract)?.head;
     } catch (error) {
       if (error instanceof PublishedStoreRefusal)
         return {
@@ -243,6 +248,7 @@ async function subjectOf(input: {
     pullRequest: subject.pullRequest,
     head: subject.head,
     contract,
+    ...(contractRevisions === undefined ? {} : { contractRevisions }),
   };
 }
 
@@ -487,11 +493,15 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       !usesRepositoryHead(configuration.config, binding.contract)
     ) {
       let revisions: Awaited<ReturnType<typeof readPublishedContracts>>['revisions'];
-      try {
-        ({ revisions } = await readPublishedContracts({ ...target, ref: contractRef }));
-      } catch (error) {
-        if (!(error instanceof PublishedStoreRefusal)) throw error;
-        return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'contract_unreadable' });
+      if (resolved.contractRevisions !== undefined) {
+        revisions = resolved.contractRevisions;
+      } else {
+        try {
+          ({ revisions } = await readPublishedContracts({ ...target, ref: contractRef }));
+        } catch (error) {
+          if (!(error instanceof PublishedStoreRefusal)) throw error;
+          return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'contract_unreadable' });
+        }
       }
       for (const revision of revisions)
         if (revision.head.package === contract.package)

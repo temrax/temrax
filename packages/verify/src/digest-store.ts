@@ -11,8 +11,8 @@ import {
   commitContents,
   decodeText,
   gitText,
+  objectHeaders,
   objectIdPattern,
-  objectTypes,
   runGit,
   type GitRepository,
 } from './git.ts';
@@ -25,8 +25,19 @@ export interface DigestStore extends GitRepository {
 /** The refusal a store gives when its ref, tree or entries are not in the store's form. */
 export type BrokenStore = Extract<VerifyRefusalCode, `${string}_store_broken`>;
 
-/** One call of Git answers at most 256 MiB, and no stored record is larger than 8 MiB. */
+/**
+ * Byte budget for one `cat-file --batch` read of blobs or commits: stays safely below `git.ts`'s
+ * 256 MiB `maxBuffer` limit while packing thousands of ordinary records into one Git call.
+ */
+export const maxBytesPerRead = 192 * 1024 * 1024;
+/** Byte budget for one chunk of historical store trees so peak memory stays bounded. */
+export const maxTreeBytesPerRead = 64 * 1024 * 1024;
+/** Fallback record count when exact blob sizes are unavailable (`30 * 8 MiB = 240 MiB < 256 MiB`). */
 export const recordsPerRead = 30;
+/** Upper bound for one `cat-file --batch` header line (`<64-hex> blob <digits>\n`) + trailing `\n`. */
+const batchEntryOverhead = 96;
+/** Exact blob byte sizes learned during `readStoreEntries` / `readStoreSnapshot` for the same map. */
+const entryBlobSizes = new WeakMap<ReadonlyMap<string, string>, ReadonlyMap<string, number>>();
 
 const digestName = /^[0-9a-f]{64}$/u;
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
@@ -40,15 +51,16 @@ export function isDigestName(digest: string): boolean {
 }
 
 // `check-ref-format` reads nothing but the name: a store's ref, once found well formed, is not
-// checked again for the same store with the same repository, Git executable and ref.
-const wellFormed = new WeakMap<DigestStore, string>();
+// checked again for the same repository, Git executable and ref.
+const wellFormed = new Set<string>();
 
 export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
   const checked = [store.repository, store.git, store.ref].join('\0');
-  if (wellFormed.get(store) !== checked) {
+  if (!wellFormed.has(checked)) {
     const answer = await runGit(store, ['check-ref-format', store.ref]);
     if (answer.code !== 0) throw new VerifyRefusal(broken);
-    wellFormed.set(store, checked);
+    if (wellFormed.size >= 512) wellFormed.clear();
+    wellFormed.add(checked);
   }
   if (!store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
 }
@@ -116,9 +128,14 @@ export async function readStoreEntries(
 ): Promise<Map<string, string>> {
   const entries = await listStoreEntries(store, tip, broken);
   // The mode says blob; the object itself must be one (a forged tree can name a tag).
-  const types = await objectTypes(store, [...new Set(entries.values())]);
-  for (const object of entries.values())
-    if (types.get(object) !== 'blob') throw new VerifyRefusal(broken);
+  const headers = await objectHeaders(store, [...new Set(entries.values())]);
+  const sizes = new Map<string, number>();
+  for (const object of entries.values()) {
+    const info = headers.get(object);
+    if (info?.type !== 'blob') throw new VerifyRefusal(broken);
+    sizes.set(object, info.size);
+  }
+  entryBlobSizes.set(entries, sizes);
   return entries;
 }
 
@@ -188,21 +205,53 @@ async function readBatchSlice(
   return result;
 }
 
+function packByBytes(
+  ids: readonly string[],
+  sizes: ReadonlyMap<string, number>,
+  byteLimit: number,
+  unknownCost: number,
+): string[][] {
+  const batches: string[][] = [];
+  let index = 0;
+  while (index < ids.length) {
+    const part: string[] = [];
+    const seen = new Set<string>();
+    let bytes = 0;
+    while (index < ids.length) {
+      const id = ids[index]!;
+      const cost = seen.has(id) ? 0 : (sizes.get(id) ?? unknownCost) + batchEntryOverhead;
+      if (part.length > 0 && bytes + cost > byteLimit) break;
+      part.push(id);
+      seen.add(id);
+      bytes += cost;
+      index += 1;
+    }
+    batches.push(part);
+  }
+  return batches;
+}
+
 async function readBatchObjects(
   store: DigestStore,
   ids: readonly string[],
   expectedType: 'commit' | 'tree',
-  chunkSize: number,
+  fastCount: number,
   broken: BrokenStore,
   oidLength: number,
+  byteLimit: number = maxBytesPerRead,
 ): Promise<Map<string, Buffer>> {
   const result = new Map<string, Buffer>();
   if (ids.length === 0) return result;
   const unique = [...new Set(ids)];
   if (!unique.every((oid) => objectIdPattern.test(oid) && oid.length === oidLength))
     throw new VerifyRefusal(broken);
-  for (let start = 0; start < unique.length; start += chunkSize) {
-    const slice = unique.slice(start, start + chunkSize);
+  if (unique.length <= fastCount && byteLimit === maxBytesPerRead) {
+    return readBatchSlice(store, unique, expectedType, broken);
+  }
+  const headers = await objectHeaders(store, unique);
+  const sizes = new Map<string, number>();
+  for (const [oid, info] of headers) sizes.set(oid, info.size);
+  for (const slice of packByBytes(unique, sizes, byteLimit, 8 * 1024 * 1024)) {
     for (const [oid, bytes] of await readBatchSlice(store, slice, expectedType, broken))
       result.set(oid, bytes);
   }
@@ -280,6 +329,7 @@ async function checkTreesInBatches(
   oidLength: number,
   broken: BrokenStore,
   recordAdded: boolean,
+  preloadedTreeSizes?: ReadonlyMap<string, number>,
 ): Promise<Map<string, string>> {
   const hashBytes = oidLength / 2;
   const added = new Map<string, string>();
@@ -289,23 +339,40 @@ async function checkTreesInBatches(
       remainingChildren.set(parent, (remainingChildren.get(parent) ?? 0) + 1);
   // Only trees still needed to verify a descendant commit are retained across chunks (1 for linear history).
   const retainedTrees = new Map<string, ReadonlyMap<string, string>>();
-  // Process historical trees in bounded chunks from oldest to newest (reverse topo order) so every
-  // parent is verified before every child without holding all historical trees in memory at once.
-  for (let end = chain.length; end > 0; end -= treeBatchSize) {
-    const start = Math.max(0, end - treeBatchSize);
+  const allTreeIds = [...new Set(chain.map((c) => c.tree).filter((oid) => oid !== skipTreeOid))];
+  if (!allTreeIds.every((oid) => objectIdPattern.test(oid) && oid.length === oidLength))
+    throw new VerifyRefusal(broken);
+  const treeSizes = new Map<string, number>();
+  if (preloadedTreeSizes !== undefined) {
+    for (const [oid, size] of preloadedTreeSizes) treeSizes.set(oid, size);
+  } else if (allTreeIds.length > treeBatchSize) {
+    const headers = await objectHeaders(store, allTreeIds);
+    for (const [oid, info] of headers) treeSizes.set(oid, info.size);
+  }
+  // Process historical trees in byte-bounded chunks from oldest to newest (reverse topo order) so
+  // every parent is verified before every child without holding all historical trees in memory.
+  let end = chain.length;
+  while (end > 0) {
+    let start = end;
     const chunkTreeIds: string[] = [];
-    for (let i = start; i < end; i += 1) {
-      const oid = chain[i]!.tree;
-      if (oid !== skipTreeOid) chunkTreeIds.push(oid);
+    const seenTrees = new Set<string>();
+    let chunkBytes = 0;
+    while (start > 0) {
+      const oid = chain[start - 1]!.tree;
+      const isNew = oid !== skipTreeOid && !seenTrees.has(oid);
+      const cost = isNew ? (treeSizes.get(oid) ?? 0) + batchEntryOverhead : 0;
+      if (start < end && chunkBytes + cost > maxTreeBytesPerRead) break;
+      start -= 1;
+      if (isNew) {
+        seenTrees.add(oid);
+        chunkTreeIds.push(oid);
+        chunkBytes += cost;
+      }
     }
-    const chunkObjects = await readBatchObjects(
-      store,
-      chunkTreeIds,
-      'tree',
-      treeBatchSize,
-      broken,
-      oidLength,
-    );
+    const chunkObjects =
+      chunkTreeIds.length === 0
+        ? new Map<string, Buffer>()
+        : await readBatchSlice(store, chunkTreeIds, 'tree', broken);
     const chunkParsed = new Map<string, ReadonlyMap<string, string>>();
     if (skipTreeOid !== null) chunkParsed.set(skipTreeOid, tipEntries);
     for (const [oid, bytes] of chunkObjects) {
@@ -338,6 +405,7 @@ async function checkTreesInBatches(
       if (at === undefined) continue;
       for (const digest of current.keys()) if (!added.has(digest)) added.set(digest, at);
     }
+    end = start;
   }
   return added;
 }
@@ -540,10 +608,32 @@ export async function readStoreSnapshot(
     await readBatchObjects(store, [tipTreeOid], 'tree', 1, broken, tip.length)
   ).get(tipTreeOid)!;
   const entries = parseStoreTree(tipTreeBytes, hashBytes, broken);
-  // The mode says blob; the object itself must be one (a forged tree can name a tag).
-  const types = await objectTypes(store, [...new Set(entries.values())]);
-  for (const object of entries.values())
-    if (types.get(object) !== 'blob') throw new VerifyRefusal(broken);
+  // The mode says blob; the object itself must be one (a forged tree can name a tag). When the
+  // history exceeds `treeBatchSize`, also query historical tree sizes in the same `batch-check`.
+  const tipBlobOids = [...new Set(entries.values())];
+  const histTreeOids = [...new Set(chain.map((c) => c.tree).filter((oid) => oid !== tipTreeOid))];
+  const queryTreeSizes =
+    histTreeOids.length > treeBatchSize &&
+    histTreeOids.every((oid) => objectIdPattern.test(oid) && oid.length === tip.length);
+  const headerTargets = queryTreeSizes
+    ? [...new Set([...tipBlobOids, ...histTreeOids])]
+    : tipBlobOids;
+  const headers = await objectHeaders(store, headerTargets);
+  const sizes = new Map<string, number>();
+  for (const object of entries.values()) {
+    const info = headers.get(object);
+    if (info?.type !== 'blob') throw new VerifyRefusal(broken);
+    sizes.set(object, info.size);
+  }
+  entryBlobSizes.set(entries, sizes);
+  let preloadedTreeSizes: Map<string, number> | undefined;
+  if (queryTreeSizes) {
+    preloadedTreeSizes = new Map<string, number>();
+    for (const oid of histTreeOids) {
+      const info = headers.get(oid);
+      if (info !== undefined) preloadedTreeSizes.set(oid, info.size);
+    }
+  }
   const added = await checkTreesInBatches(
     store,
     entries,
@@ -552,23 +642,60 @@ export async function readStoreSnapshot(
     tip.length,
     broken,
     options.recordAdded === true,
+    preloadedTreeSizes,
   );
   return { tip, entries, added };
 }
 
 /**
- * Reads the raw bytes of `digests` from `entries` in bounded batches of `recordsPerRead` (`cat-file
- * --batch`), invoking `visit` in the caller's exact order. A refusal inside `visit` stops at once
- * before reading later batches.
+ * Reads the raw bytes of `digests` from `entries` in byte-bounded `cat-file --batch` calls (up to
+ * `byteLimit`, default 192 MiB < Git's 256 MiB buffer), invoking `visit` in the caller's exact
+ * order. Ordinary stores of 500–5,000 records fit in one call; large stores split cleanly without
+ * hitting `maxBuffer`, and a refusal inside `visit` stops at once before reading later batches.
  */
 export async function forEachStoreBlob(
   store: DigestStore,
   digests: readonly string[],
   entries: ReadonlyMap<string, string>,
   visit: (digest: string, bytes: Buffer) => void,
+  byteLimit: number = maxBytesPerRead,
 ): Promise<void> {
-  for (let from = 0; from < digests.length; from += recordsPerRead) {
-    const part = digests.slice(from, from + recordsPerRead);
+  if (digests.length === 0) return;
+  let sizes = entryBlobSizes.get(entries);
+  if (!sizes && (digests.length > recordsPerRead || byteLimit < maxBytesPerRead)) {
+    const oids = [...new Set(digests.map((digest) => entries.get(digest)!))];
+    const headers = await objectHeaders(store, oids);
+    const learned = new Map<string, number>();
+    for (const [oid, info] of headers) if (info.type === 'blob') learned.set(oid, info.size);
+    sizes = learned;
+  }
+  if (!sizes) {
+    for (let from = 0; from < digests.length; from += recordsPerRead) {
+      const part = digests.slice(from, from + recordsPerRead);
+      const contents = await blobContents(
+        store,
+        part.map((digest) => entries.get(digest)!),
+      );
+      for (const digest of part) visit(digest, contents.get(entries.get(digest)!)!);
+    }
+    return;
+  }
+  let index = 0;
+  while (index < digests.length) {
+    const part: string[] = [];
+    const seen = new Set<string>();
+    let bytes = 0;
+    while (index < digests.length) {
+      const digest = digests[index]!;
+      const oid = entries.get(digest)!;
+      const size = sizes.get(oid);
+      const cost = seen.has(oid) ? 0 : (size ?? 8 * 1024 * 1024) + batchEntryOverhead;
+      if (part.length > 0 && bytes + cost > byteLimit) break;
+      part.push(digest);
+      seen.add(oid);
+      bytes += cost;
+      index += 1;
+    }
     const contents = await blobContents(
       store,
       part.map((digest) => entries.get(digest)!),

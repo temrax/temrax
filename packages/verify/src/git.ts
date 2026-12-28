@@ -1586,23 +1586,38 @@ export async function fileBlob(
   return (await objectTypes(target, [match[1]!])).get(match[1]!) === 'blob' ? match[1]! : null;
 }
 
+/** The real type (never peeled) and byte size of each object, or `missing` with size `0`. */
+export async function objectHeaders(
+  target: GitRepository,
+  objects: readonly string[],
+): Promise<Map<string, { readonly type: string; readonly size: number }>> {
+  const headers = new Map<string, { readonly type: string; readonly size: number }>();
+  if (objects.length === 0) return headers;
+  const listing = await gitText(
+    target,
+    ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
+    Buffer.from(objects.join('\n') + '\n', 'utf8'),
+  );
+  for (const line of listing.split('\n').filter((text) => text.length > 0)) {
+    const [object, type, sizeText] = line.split(' ');
+    if (object === undefined || type === undefined) continue;
+    if (type === 'missing') {
+      headers.set(object, { type, size: 0 });
+      continue;
+    }
+    const size = Number(sizeText);
+    if (Number.isSafeInteger(size) && size >= 0) headers.set(object, { type, size });
+  }
+  return headers;
+}
+
 /** The real type of each object (never peeled), or `missing`. */
 export async function objectTypes(
   target: GitRepository,
   objects: readonly string[],
 ): Promise<Map<string, string>> {
-  const types = new Map<string, string>();
-  if (objects.length === 0) return types;
-  const listing = await gitText(
-    target,
-    ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
-    Buffer.from(objects.join('\n') + '\n', 'utf8'),
-  );
-  for (const line of listing.split('\n').filter((text) => text.length > 0)) {
-    const [object, type] = line.split(' ');
-    if (object !== undefined && type !== undefined) types.set(object, type);
-  }
-  return types;
+  const headers = await objectHeaders(target, objects);
+  return new Map([...headers].map(([object, info]) => [object, info.type]));
 }
 
 /**

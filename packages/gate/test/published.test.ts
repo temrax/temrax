@@ -586,3 +586,33 @@ test('a configuration of version 6 publishes the refs of version 5; version 4 pu
   assert.deepEqual(publishedRefs(configOf({ version: 6 })), publishedRefs(configOf()));
   assert.throws(() => publishedRefs(configOf({ version: 4 })));
 });
+
+test('concurrent store check keeps deterministic sorted-ref refusal and safe afterChoice reuse', async (t) => {
+  const { repository, contract } = await world(t);
+  // 1. Concurrent check with afterChoice reuses contracts when unchanged, and re-reads if contracts move.
+  const written = await writeContractChoice(repository.git, configOf(), {
+    repository: repositoryName,
+    pullRequest: 7,
+    head: repository.head,
+    contract,
+  });
+  assert.equal(written.status, 'written');
+  const checked = await checkPublishedRecords(repository.git, configOf(), repositoryName, {
+    afterChoice: written,
+  });
+  assert.equal(checked.status, 'checked');
+  // Break contracts after writeContractChoice: afterChoice must NOT mask the moved/broken ref.
+  plantInStoreForm(repository, contracts, 'temrax verdict', [canonicalText(contractHead())]);
+  refusedWith(
+    await checkPublishedRecords(repository.git, configOf(), repositoryName, {
+      afterChoice: written,
+    }),
+    'store_refused',
+    contracts,
+  );
+  // 2. When two stores are both broken simultaneously, sorted-ref order decides deterministically.
+  plantInStoreForm(repository, 'refs/temrax/approvals', 'temrax verdict', [
+    canonicalText(contractHead()),
+  ]);
+  refusedWith(await check(repository), 'store_refused', 'refs/temrax/approvals');
+});
