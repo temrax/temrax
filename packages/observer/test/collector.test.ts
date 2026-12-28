@@ -1,7 +1,7 @@
 // The collector as the journal's owner (record 0008 decision 2): import once, resume after every
 // crash point without loss or a second entry, disclose refused records, never wait.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
 import {
   copyFileSync,
@@ -371,6 +371,69 @@ test('an unreadable lock is never taken for stale', async (t) => {
   mkdirSync(lock);
   writeFileSync(join(lock, 'owner.json'), 'not an owner');
   assert.equal((await observer.collect()).status, 'lock_unreadable');
+});
+
+test('two processes racing acquireLock and release never see unreadable or strand collector.lock', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  await observer.collect();
+  const folder = observer.streamFolder();
+  const retired = join(folder, 'retired-locks');
+  const script = `
+    const { acquireLock } = await import(process.argv[1]);
+    const { folder, retired } = JSON.parse(process.argv[2]);
+    let acquired = 0;
+    let busy = 0;
+    for (let i = 0; i < 25; i++) {
+      const outcome = acquireLock(folder, { retired });
+      if (outcome.status === 'acquired') {
+        acquired++;
+        outcome.lease.guard();
+        outcome.lease.release();
+      } else if (outcome.status === 'busy') {
+        busy++;
+      } else {
+        throw new Error('unexpected lock status: ' + outcome.status);
+      }
+    }
+    process.stdout.write(JSON.stringify({ acquired, busy }) + '\\n');
+  `;
+  const runWorker = () =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          script,
+          import.meta.resolve('@temrax/observer'),
+          JSON.stringify({ folder, retired }),
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  const [first, second] = await Promise.all([runWorker(), runWorker()]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(second.code, 0, second.stderr);
+  const firstCounts = JSON.parse(first.stdout.trim()) as { acquired: number; busy: number };
+  const secondCounts = JSON.parse(second.stdout.trim()) as { acquired: number; busy: number };
+  assert.ok(firstCounts.acquired + secondCounts.acquired >= 25);
+  assert.equal(existsSync(join(folder, 'collector.lock')), false);
+  const leftovers = readdirSync(folder).filter((name) => name.startsWith('.collector-'));
+  assert.deepEqual(leftovers, []);
 });
 
 test('a lease taken over by another collector writes nothing', async (t) => {
