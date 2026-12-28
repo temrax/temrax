@@ -294,6 +294,7 @@ export {
   reviewHistory,
   gitGovernanceStore,
   readPublishedGovernanceStore,
+  publishedReviewActivity,
   storeMessage,
   type PublishedGovernanceStore,
 } from './governance-store.ts';

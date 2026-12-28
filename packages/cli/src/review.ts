@@ -489,7 +489,7 @@ export async function pastRounds(
       throw new CliRefusal('store_refused', 'the review history has a duplicate round');
     seen.set(key, null);
     let content: ReviewContent;
-    if (record.schemaVersion === 4) {
+    if ('contentKey' in record) {
       const { profile: _profile, ...rest } = record.contentKey;
       content = rest;
     } else {
@@ -506,7 +506,7 @@ export async function pastRounds(
     seen.set(key, { record, content });
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const replay =
-      record.schemaVersion === 4 && last
+      'contentKey' in record && last
         ? () => reopenedByCorrection(configAt, viewOf, contract, last, record, content)
         : null;
     rows.push({
@@ -517,7 +517,7 @@ export async function pastRounds(
       operation: work.operation,
       pullRequest,
       order: content.order,
-      legacy: record.schemaVersion !== 4,
+      legacy: !('contentKey' in record),
       judged: content.judged,
       replay,
     });
@@ -585,7 +585,7 @@ async function reopenedByCorrection(
   const { used } = record.profile;
   const { base } = next.binding;
   const replay =
-    record.kind === 'verdict' && record.schemaVersion === 4 && record.binding.base !== base;
+    record.kind === 'verdict' && 'contentKey' in record && record.binding.base !== base;
   if (!replay) {
     if (!isDeepStrictEqual(content.imports, current.imports)) return false;
     if (isDeepStrictEqual(used, next.profile.used)) return true;
@@ -776,7 +776,7 @@ async function planReview(
     authored !== null
       ? pull.base
       : validity?.status === 'effective' &&
-          (newest!.record.schemaVersion !== 4 || newest!.record.binding.base === pull.base)
+          (!('contentKey' in newest!.record) || newest!.record.binding.base === pull.base)
         ? newest!.record.binding.base
         : pair.base;
   if (base !== pair.base) {

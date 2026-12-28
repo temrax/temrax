@@ -19,6 +19,7 @@ export {
   localGateSource,
   roleResultSource,
   verdictSource,
+  storedVerdictSource,
   teamReviewLines,
 } from './governance-record.ts';
 export { queueBinding, queueGateSourceFor } from './queue-run.ts';

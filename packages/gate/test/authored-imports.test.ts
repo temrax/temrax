@@ -14,6 +14,8 @@ async function approved(
   candidate: Files,
   paths: string[],
   exclude: string[] = [],
+  schemaVersion: 4 | 5 = 4,
+  changed?: 'rules' | 'order' | 'profile',
 ) {
   const objects = memoryObjects();
   const role = 'review';
@@ -28,12 +30,13 @@ async function approved(
     });
   const original = await view(baseFiles, candidate);
   const prior = verdict({ role, base: original.base, head: original.candidate });
+  const key = contentKey(reviewContent(original, config, role, contract), prior.profile.used);
   const record: Verdict = {
     ...prior,
-    schemaVersion: 4,
+    schemaVersion,
     team: null,
     toolRevision: '1.0.0',
-    contentKey: contentKey(reviewContent(original, config, role, contract), prior.profile.used),
+    contentKey: changed ? { ...key, [changed]: 'f'.repeat(64) } : key,
   };
   return async (base: Files, head: Files, authored?: string[]) => {
     const review = await view(base, head);
@@ -52,6 +55,22 @@ async function approved(
     );
   };
 }
+
+test('both stored content formats retain credit and detect an edited import', async () => {
+  const base = { 'lib.ts': 'original' };
+  const head = { ...base, 'main.ts': "import './lib';" };
+  for (const version of [4, 5] as const) {
+    const check = await approved(base, head, ['main.ts'], [], version);
+    assert.equal((await check(base, head)).status, 'effective');
+    const changed = await check(base, { ...head, 'lib.ts': 'edited' });
+    assert.equal(changed.status, 'stale');
+    assert.ok(changed.delta.paths.includes('lib.ts'));
+    for (const field of ['rules', 'order', 'profile'] as const) {
+      const other = await approved(base, head, ['main.ts'], [], version, field);
+      assert.equal((await other(base, head)).status, 'stale', field);
+    }
+  }
+});
 
 test('author changes to a resolved import invalidate credit even when resolution moves elsewhere', async () => {
   const file = 'ui.ts';
