@@ -25,10 +25,18 @@ const NOREPLY_ADDRESS =
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
+const RAW_DIFF_HEADER =
+  /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([ACMRTUX][0-9]{0,3})$/;
 interface TreeEntry {
   readonly path: string;
   readonly mode: string;
   readonly objectId: string;
+}
+
+function parseRawDiffHeader(field: string): { readonly mode: string; readonly objectId: string } {
+  const match = RAW_DIFF_HEADER.exec(field);
+  if (!match) throw new HookBlocked('unexpected raw diff output');
+  return { mode: match[2]!, objectId: match[4]! };
 }
 
 export interface PushUpdate {
@@ -45,7 +53,7 @@ function parseRawEntries(output: string): TreeEntry[] {
   for (let index = 0; index < fields.length; index += 1) {
     const head = fields[index] ?? '';
     if (!head.startsWith(':')) continue;
-    const [, mode = '', , objectId = ''] = head.slice(1).split(' ');
+    const { mode, objectId } = parseRawDiffHeader(head);
     const entryPath = fields[index + 1];
     if (entryPath === undefined) throw new HookBlocked('unexpected raw diff output');
     entries.push({ path: entryPath, mode, objectId });
@@ -166,26 +174,12 @@ function readCommitMeta(commits: readonly string[]): ReadonlyMap<string, CommitM
   return meta;
 }
 
-/** Reads changed entries for all commits in one `git diff-tree --stdin` call. */
-function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, readonly TreeEntry[]> {
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const commit of commits) {
-    if (!OBJECT_ID.test(commit)) throw new HookBlocked('commit id not in its form');
-    if (!seen.has(commit)) {
-      seen.add(commit);
-      unique.push(commit);
-    }
-  }
-  const byCommit = new Map<string, TreeEntry[]>(unique.map((commit) => [commit, []]));
-  if (unique.length === 0) return byCommit;
-  const result = runProcess(
-    'git',
-    ['diff-tree', '--stdin', '-r', '--root', '-m', ...CHANGED_ENTRIES],
-    `${unique.join('\n')}\n`,
-  );
-  if (result.status !== 0) throw new HookBlocked(`git diff-tree failed (exit ${result.status})`);
-  const output = result.stdout.toString('utf8');
+/** Parses batched `git diff-tree --stdin -r --root -m --raw -z` output fail-closed. */
+export function parseBatchedDiffEntries(
+  commits: readonly string[],
+  output: string,
+): ReadonlyMap<string, readonly TreeEntry[]> {
+  const byCommit = new Map<string, TreeEntry[]>(commits.map((commit) => [commit, []]));
   if (output === '') return byCommit;
   const fields = output.split('\0');
   if (fields.at(-1) !== '') throw new HookBlocked('unexpected raw diff output');
@@ -199,7 +193,7 @@ function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, read
       continue;
     }
     if (current === undefined) throw new HookBlocked('unexpected raw diff output');
-    const [, mode = '', , objectId = ''] = field.slice(1).split(' ');
+    const { mode, objectId } = parseRawDiffHeader(field);
     const entryPath = fields[index + 1];
     if (entryPath === undefined || index + 1 >= fields.length - 1) {
       throw new HookBlocked('unexpected raw diff output');
@@ -208,6 +202,27 @@ function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, read
     index += 1;
   }
   return byCommit;
+}
+
+/** Reads changed entries for all commits in one `git diff-tree --stdin` call. */
+function readCommitEntries(commits: readonly string[]): ReadonlyMap<string, readonly TreeEntry[]> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  for (const commit of commits) {
+    if (!OBJECT_ID.test(commit)) throw new HookBlocked('commit id not in its form');
+    if (!seen.has(commit)) {
+      seen.add(commit);
+      unique.push(commit);
+    }
+  }
+  if (unique.length === 0) return new Map();
+  const result = runProcess(
+    'git',
+    ['diff-tree', '--stdin', '-r', '--root', '-m', ...CHANGED_ENTRIES],
+    `${unique.join('\n')}\n`,
+  );
+  if (result.status !== 0) throw new HookBlocked(`git diff-tree failed (exit ${result.status})`);
+  return parseBatchedDiffEntries(unique, result.stdout.toString('utf8'));
 }
 
 /** Collects blob OIDs for entries, checking non-submodule entries fail closed before batching. */

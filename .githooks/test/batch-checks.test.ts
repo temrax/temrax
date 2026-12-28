@@ -7,7 +7,13 @@ import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { checkHistory, checkPush, checkStagedChanges } from '../lib/checks.ts';
+import {
+  checkHistory,
+  checkPush,
+  checkStagedChanges,
+  parseBatchedDiffEntries,
+} from '../lib/checks.ts';
+import { HookBlocked } from '../lib/process.ts';
 import type { SearchList } from '../lib/search-list.ts';
 import { createSandbox, type Sandbox } from './sandbox.ts';
 
@@ -57,7 +63,8 @@ function countGitStarts<T>(fn: () => T): { readonly value: T; readonly gitStarts
   let gitStarts = 0;
   const original = child.spawnSync;
   child.spawnSync = ((command: string, ...rest: unknown[]) => {
-    if (path.basename(command).toLowerCase().startsWith('git')) gitStarts += 1;
+    const exe = path.basename(command).toLowerCase();
+    if (exe === 'git' || exe === 'git.exe') gitStarts += 1;
     return (original as (...args: unknown[]) => ReturnType<typeof original>)(command, ...rest);
   }) as typeof child.spawnSync;
   syncBuiltinESMExports();
@@ -290,4 +297,35 @@ test('checkPush on record refs keeps equal Git starts for 1 vs 40 store blobs an
 
   const wordInBlob = runCase(10, 4, 'word-in-blob');
   assert.ok(wordInBlob.value.some((f) => f.list === 'private list'));
+});
+
+test('parseBatchedDiffEntries blocks missing status field, bad header, unknown commit, or truncated pairs', () => {
+  const commit = 'a'.repeat(40);
+  const blob = 'b'.repeat(40);
+  const valid = `${commit}\0:000000 100644 ${ZERO_OID} ${blob} A\0file.txt\0`;
+  assert.deepEqual(parseBatchedDiffEntries([commit], valid).get(commit), [
+    { path: 'file.txt', mode: '100644', objectId: blob },
+  ]);
+  // Missing status field must fail closed.
+  assert.throws(
+    () =>
+      parseBatchedDiffEntries(
+        [commit],
+        `${commit}\0:000000 100644 ${ZERO_OID} ${blob}\0file.txt\0`,
+      ),
+    HookBlocked,
+  );
+  // Unknown commit header, extra field, or truncated NUL pair must fail closed.
+  assert.throws(
+    () =>
+      parseBatchedDiffEntries(
+        [commit],
+        `${'c'.repeat(40)}\0:000000 100644 ${ZERO_OID} ${blob} A\0file.txt\0`,
+      ),
+    HookBlocked,
+  );
+  assert.throws(
+    () => parseBatchedDiffEntries([commit], `${commit}\0:000000 100644 ${ZERO_OID} ${blob} A\0`),
+    HookBlocked,
+  );
 });
