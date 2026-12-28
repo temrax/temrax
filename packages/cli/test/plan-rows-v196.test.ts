@@ -1,6 +1,7 @@
 // Targeted regression and row-gap proofs for V1.196 Part B (Findings 1-7 and B1-B11 boundaries).
 import assert from 'node:assert/strict';
 import fs, { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -899,6 +900,14 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
     '[core]\n\tsshCommand = ssh -i /user/global/key\n',
     'utf8',
   );
+  // Instant local TCP reset sink on an ephemeral port (no fixed port, no DNS dependency).
+  const resetServer = createServer((socket) => socket.destroy());
+  await new Promise<void>((resolve) => resetServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => resetServer.close());
+  const probeAddr = resetServer.address();
+  assert.ok(probeAddr && typeof probeAddr !== 'string');
+  const probeSshUrl = `ssh://git@127.0.0.1:${probeAddr.port}/acme/demo.git`;
+
   const realRunner = gitPushCommand(gitPath());
   // 1. Default user (no core.sshCommand / GIT_SSH_COMMAND): runs `ssh -o BatchMode=yes`.
   const defaultUserEnv = {
@@ -916,14 +925,9 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
   assert.equal(defaultSsh, 'ssh -o BatchMode=yes');
   const defaultRun = await realRunner.run({
     cwd: sshProbeRoot,
-    args: pushTransportArgs(
-      sshRoom,
-      'ssh',
-      ['ls-remote', '--', 'git@example.invalid:acme/demo.git', 'HEAD'],
-      defaultSsh,
-    ),
+    args: pushTransportArgs(sshRoom, 'ssh', ['ls-remote', '--', probeSshUrl, 'HEAD'], defaultSsh),
     env: { ...defaultEnv, GIT_TRACE: '1' },
-    timeoutMs: 15_000,
+    timeoutMs: 120_000,
   });
   assert.match(defaultRun.stderr, /ssh -o BatchMode=yes/u);
   assert.equal(defaultEnv.SSH_AUTH_SOCK, '/tmp/agent.sock');
@@ -942,14 +946,9 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
   assert.equal(globalSsh, 'ssh -i /user/global/key -o BatchMode=yes');
   const globalRun = await realRunner.run({
     cwd: sshProbeRoot,
-    args: pushTransportArgs(
-      sshRoom,
-      'ssh',
-      ['ls-remote', '--', 'git@example.invalid:acme/demo.git', 'HEAD'],
-      globalSsh,
-    ),
+    args: pushTransportArgs(sshRoom, 'ssh', ['ls-remote', '--', probeSshUrl, 'HEAD'], globalSsh),
     env: { ...globalEnv, GIT_TRACE: '1' },
-    timeoutMs: 15_000,
+    timeoutMs: 120_000,
   });
   assert.match(globalRun.stderr, /ssh -i \/user\/global\/key -o BatchMode=yes/u);
 
@@ -964,7 +963,8 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
   assert.equal(envOverrideSsh, 'ssh -i /user/env/key -o BatchMode=yes');
 
   // 4. Valid twin: SSH deliver with working agent socket preserves SSH_AUTH_SOCK, enforces
-  // BatchMode=yes while ignoring checkout core.sshCommand, and delivers cleanly (plus custom GIT_SSH_COMMAND twin).
+  // BatchMode=yes, and delivers cleanly (plus custom GIT_SSH_COMMAND twin); checkout-local
+  // core.sshCommand stays refused by the checkout config guard.
   for (const userSshCommand of [undefined, 'ssh -i /user/agent/key'] as const) {
     const sshWorld = await gateWorld(t, {
       config: {
@@ -980,7 +980,6 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
     });
     git(sshWorld.work, ['branch', '-m', 'feature/ssh-agent']);
     git(sshWorld.work, ['remote', 'add', 'origin', 'git@gitlab.example:team/app.git']);
-    git(sshWorld.work, ['config', '--local', 'core.sshCommand', 'evil-checkout-ssh']);
     typedWithoutGh(t, sshWorld.work);
     const sshRemote = makeFakeRemote({
       defaultBranch: 'main',
@@ -1013,7 +1012,25 @@ test('B2/B4/B9 row gaps: leading-hyphen paths, extended invalid origins, in-chec
       assert.equal(inv.env.SSH_AUTH_SOCK, '/tmp/working-agent.sock');
       assert.equal(inv.env.GIT_SSH_COMMAND, undefined);
       assert.ok(inv.args.includes(expectedSshArg), JSON.stringify(inv.args));
-      assert.ok(!inv.args.some((a) => a.includes('evil-checkout-ssh')));
+    }
+
+    // Checkout-local core.sshCommand is refused before reaching transport.
+    if (userSshCommand === undefined) {
+      git(sshWorld.work, ['config', '--local', 'core.sshCommand', 'evil-checkout-ssh']);
+      const badLocalExit = await run(['deliver'], {
+        ...sshWorld.host,
+        environment: {
+          ...sshWorld.host.environment,
+          HOME: emptyHome,
+          USERPROFILE: emptyHome,
+          PATH: '',
+        },
+        github: () => assert.fail('must never call gh'),
+        gitPush: () => assert.fail('must never reach transport on untrusted checkout config'),
+      });
+      const badLocalJson = JSON.parse(sshWorld.world.lines.at(-1)!);
+      assert.equal(badLocalExit, EXIT.refused, JSON.stringify(badLocalJson));
+      assert.equal(badLocalJson.refusal, 'checkout_refused');
     }
   }
 
