@@ -138,9 +138,11 @@ export function judgeReports(
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
   const problems = [...index.problems];
   if (endedWithoutReport(index)) {
-    problems.unshift(
-      `The command ended with exit code ${index.exit} before writing any test report.`,
-    );
+    // A copy error cannot tell us whether the command wrote a report.
+    if (problems.every(isMissingGradleReportProblem))
+      problems.unshift(
+        `The command ended with exit code ${index.exit} before writing any test report.`,
+      );
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems };
   }
   const failed: string[] = [];

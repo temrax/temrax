@@ -38,6 +38,35 @@ function indexOf(bytes: Uint8Array): ReportIndex {
   };
 }
 
+test('a report copy problem is distinct from a build that wrote no report', () => {
+  const judge = (problems: string[]) =>
+    judgeReports(
+      {
+        ...indexOf(xml),
+        expected: [{ files: 'result.xml', optional: false, modules: [] }],
+        reports: [],
+        problems,
+      },
+      formats.reportReader('junit-xml')!,
+      () => assert.fail('no copy to read'),
+    );
+  for (const problem of [
+    'The report "result.xml" cannot be read: too large.',
+    '"target" cannot be read, so a report that lies there is missing.',
+  ]) {
+    assert.deepEqual(judge([problem]), {
+      passed: 0,
+      failed: [],
+      skipped: 0,
+      flaky: [],
+      problems: [problem],
+    });
+  }
+  assert.deepEqual(judge([]).problems, [
+    'The command ended with exit code 1 before writing any test report.',
+  ]);
+});
+
 test('one read supplies counts and the exact failed occurrence, source and message', () => {
   const reader = formats.reportReader('junit-xml')!;
   let calls = 0;
