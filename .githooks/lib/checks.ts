@@ -332,34 +332,79 @@ function catFileBatch(oids: readonly string[]): ReadonlyMap<string, BatchedObjec
   return parseCatFileBatch(unique, result.stdout);
 }
 
-/** Verifies every entry of a record-store tree in one batched `git cat-file --batch` call. */
-function areStoreEntries(entries: readonly string[]): boolean {
-  const parsed: { readonly oid: string; readonly digest: string }[] = [];
+/** Parses every entry of a record-store tree into `digest -> blob oid`, or `null` if malformed. */
+function parseStoreTreeEntries(entries: readonly string[]): ReadonlyMap<string, string> | null {
+  const parsed = new Map<string, string>();
   for (const entry of entries) {
     const match = STORE_ENTRY.exec(entry);
-    if (!match) return false;
-    parsed.push({ oid: match[1]!, digest: match[2]! });
+    if (!match) return null;
+    const oid = match[1]!;
+    const digest = match[2]!;
+    if (parsed.has(digest)) return null;
+    parsed.set(digest, oid);
   }
-  const blobs = catFileBatch(parsed.map((item) => item.oid));
-  return parsed.every((item) => {
-    const blob = blobs.get(item.oid);
-    if (!blob) throw new HookBlocked('unexpected git cat-file --batch output');
-    return createHash('sha256').update(blob.body).digest('hex') === item.digest;
-  });
+  return parsed;
 }
 
 /**
  * A commit of a record ref is in its store's form: a tree, at most one parent, the stores' fixed
  * identity as author and committer, exactly the store's message, and a tree of regular blobs, each
- * named by the SHA-256 of its bytes. Its content is scanned like every other commit's.
+ * named by the SHA-256 of its bytes. On an update of an existing record ref (`oldTip !== null`),
+ * `(digest, oid)` pairs already in `oldTip` (and pairs already hashed in an earlier commit of the
+ * same push) are reused without re-opening their blobs, so only newly added or changed blobs are
+ * opened and SHA-256-verified. On a brand-new record ref (`oldTip === null`), no prior tree is
+ * trusted and every unique blob in the push is hashed. Its content is scanned like every other
+ * commit's.
  */
 class RecordCommitCheck implements CommitCheck {
   private readonly ref: string;
   private readonly message: string;
+  private readonly oldTip: string | null;
+  private readonly verified = new Set<string>();
+  private seeded = false;
 
-  constructor(ref: string, message: string) {
+  constructor(ref: string, message: string, oldTip: string | null = null) {
     this.ref = ref;
     this.message = message;
+    this.oldTip = oldTip;
+  }
+
+  private seedFromOldTip(): void {
+    if (this.seeded) return;
+    this.seeded = true;
+    if (this.oldTip === null) return;
+    const lines = gitText(['ls-tree', '-z', '--full-tree', this.oldTip])
+      .split('\0')
+      .filter(Boolean);
+    const parsed = parseStoreTreeEntries(lines);
+    if (parsed === null) return;
+    for (const [digest, oid] of parsed) {
+      this.verified.add(`${digest}\0${oid}`);
+    }
+  }
+
+  private isInForm(commit: string): boolean {
+    this.seedFromOldTip();
+    const lines = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const entries = parseStoreTreeEntries(lines);
+    if (entries === null) return false;
+    const toVerify: [string, string][] = [];
+    for (const [digest, oid] of entries) {
+      if (!this.verified.has(`${digest}\0${oid}`)) toVerify.push([digest, oid]);
+    }
+    if (toVerify.length === 0) return true;
+    const blobs = catFileBatch(toVerify.map(([, oid]) => oid));
+    let allValid = true;
+    for (const [digest, oid] of toVerify) {
+      const blob = blobs.get(oid);
+      if (!blob) throw new HookBlocked('unexpected git cat-file --batch output');
+      if (createHash('sha256').update(blob.body).digest('hex') === digest) {
+        this.verified.add(`${digest}\0${oid}`);
+      } else {
+        allValid = false;
+      }
+    }
+    return allValid;
   }
 
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
@@ -369,8 +414,8 @@ class RecordCommitCheck implements CommitCheck {
     const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
     const named = (line: string | undefined, name: string, form: RegExp) =>
       line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
-    const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
-    const tree = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const hasParent = named(headers[1], 'parent', OBJECT_ID);
+    const people = hasParent ? headers.slice(2) : headers.slice(1);
     const inForm =
       end >= 0 &&
       raw.slice(end + 2) === `${this.message}\n` &&
@@ -378,7 +423,7 @@ class RecordCommitCheck implements CommitCheck {
       people.length === 2 &&
       named(people[0], 'author', STORE_SIGNATURE) &&
       named(people[1], 'committer', STORE_SIGNATURE) &&
-      areStoreEntries(tree);
+      this.isInForm(commit);
     if (inForm) return [];
     return [
       {
@@ -713,8 +758,9 @@ export function checkPush(searchList: SearchList, destination: string, input: st
     // The commits a record ref's update adds must be its whole chain down to the old tip (or to the
     // first commit), by the parents the raw commits name: a walk Git cuts short at a shallow
     // boundary would leave a commit unchecked.
+    const oldTip =
+      record !== null && !ZERO_OBJECT_ID.test(update.remoteObjectId) ? update.remoteObjectId : null;
     if (record !== null) {
-      const oldTip = ZERO_OBJECT_ID.test(update.remoteObjectId) ? null : update.remoteObjectId;
       if (!isWholeChain(range, update.localObjectId, oldTip)) {
         findings.push(pushRuleFinding('record-commit-form', update));
         continue;
@@ -722,7 +768,7 @@ export function checkPush(searchList: SearchList, destination: string, input: st
     }
     // A record ref's commits carry the stores' identity and message instead of a noreply address.
     const identity =
-      record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
+      record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message, oldTip);
     findings.push(...checkCommitRange(searchList, range, identity));
   }
   return findings;

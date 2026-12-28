@@ -605,7 +605,14 @@ export function recordsArguments(
   input: LauncherInput,
   prepared: Prepared,
   repositoryName: string,
+  confirmedTips?: ReadonlyMap<string, string>,
 ): string[] {
+  const confirmed =
+    confirmedTips === undefined
+      ? []
+      : [...confirmedTips.entries()]
+          .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+          .flatMap(([ref, commit]) => ['--confirmed-tip', `${ref}=${commit}`]);
   return [
     join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
     'gate',
@@ -621,6 +628,7 @@ export function recordsArguments(
     '--head',
     input.expectedHead,
     ...(input.contract === null ? [] : ['--contract', input.contract]),
+    ...confirmed,
     '--git',
     input.git,
   ];
@@ -861,16 +869,26 @@ export function publishRecords(
   try {
     // The pinned commit, which the tool checkout was checked to hold, names the command or not.
     const has = gitRun({ ...input, repository: prepared.tool }, [
+      '--no-replace-objects',
       'cat-file',
       '-e',
       `${prepared.pin.commit}:${RECORDS_COMMAND_PATH}`,
     ]);
     if (has.status !== 0) return { publication: { status: 'pin_unsupported' }, runs };
+    const recordsSource = gitRun({ ...input, repository: prepared.tool }, [
+      '--no-replace-objects',
+      'cat-file',
+      'blob',
+      `${prepared.pin.commit}:${RECORDS_COMMAND_PATH}`,
+    ]);
+    const passConfirmed =
+      recordsSource.status === 0 && recordsSource.stdout.includes("'--confirmed-tip'");
     checkHooks(input);
-    const argv = recordsArguments(input, prepared, repositoryName);
     let repeatedAfterPush = false;
     for (;;) {
       runs += 1;
+      const confirmed = passConfirmed ? remoteTips(input) : undefined;
+      const argv = recordsArguments(input, prepared, repositoryName, confirmed);
       let tips: readonly RecordTip[];
       try {
         tips = readRecordsAnswer(run(argv, prepared.tool, environment));
