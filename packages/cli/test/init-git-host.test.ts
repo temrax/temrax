@@ -14,7 +14,7 @@ import { git } from './support/gate-world.ts';
 import { commitAll } from './support/test-command.ts';
 import { makeHost } from './support/world.ts';
 
-function checkout(t: TestContext) {
+function checkout(t: TestContext, extraEnv: Readonly<Record<string, string>> = {}) {
   const { root, host, lines } = makeHost(t);
   const repo = join(root, 'cart');
   mkdirSync(repo);
@@ -27,6 +27,7 @@ function checkout(t: TestContext) {
   const shown: string[] = [];
   const client = {
     ...host,
+    environment: { ...host.environment, ...extraEnv },
     terminal: () => ({ show: (line: string) => shown.push(line), ask: async () => '' }),
     github: () => assert.fail('local setup needs no platform API'),
   };
@@ -556,16 +557,74 @@ test('plain setup on an HTTPS server with a custom CA honors Git certificate set
     assert.doesNotMatch(fresh.result.note, /not checked/iu);
   }
 
-  // 2. Repo-local URL-scoped http.<url>.sslCAInfo (without polluting global config) also checks main safely.
+  // 2a. Repo-local project-scoped relative http.<url>.sslCAInfo overrides a less-specific global host CA
+  //     and resolves relative paths against the repository root.
   {
+    const { cert: wrongCert } = ephemeralLoopbackCert();
     const { repo, root, origin, invoke } = checkout(t);
-    const caPath = join(root, 'local-ca.pem');
-    writeFileSync(caPath, cert, 'utf8');
-    git(repo, ['config', 'http.sslBackend', 'openssl']);
-    git(repo, ['config', `http.https://127.0.0.1:${port}.sslCAInfo`, caPath]);
+    const wrongCa = join(root, 'wrong-global-ca.pem');
+    writeFileSync(wrongCa, wrongCert, 'utf8');
+    writeFileSync(
+      join(root, 'home', '.gitconfig'),
+      `[http]\n\tsslBackend = openssl\n[http "https://127.0.0.1:${port}"]\n\tsslCAInfo = ${wrongCa.replaceAll('\\', '/')}\n`,
+      'utf8',
+    );
+    mkdirSync(join(repo, 'certs'));
+    writeFileSync(join(repo, 'certs', 'local-ca.pem'), cert, 'utf8');
+    git(repo, ['config', `http.${remoteUrl}.sslCAInfo`, 'certs/local-ca.pem']);
+    origin(remoteUrl);
+    const localMain = git(repo, ['rev-parse', 'HEAD']);
+    advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
+    const stale = await invoke('init');
+    assert.equal(stale.exit, EXIT.refused, JSON.stringify(stale.result));
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+
+    advertisedTip = localMain;
+    const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    assert.doesNotMatch(fresh.result.note, /not checked/iu);
+  }
+
+  // 2b. A more-specific global host-scoped CA still beats an unscoped repo-local http.sslCAInfo.
+  {
+    const { cert: wrongCert } = ephemeralLoopbackCert();
+    const { repo, root, origin, invoke } = checkout(t);
+    const goodCa = join(root, 'good-global-ca.pem');
+    writeFileSync(goodCa, cert, 'utf8');
+    writeFileSync(
+      join(root, 'home', '.gitconfig'),
+      `[http]\n\tsslBackend = openssl\n[http "https://127.0.0.1:${port}"]\n\tsslCAInfo = ${goodCa.replaceAll('\\', '/')}\n`,
+      'utf8',
+    );
+    const wrongLocal = join(repo, 'wrong-local.pem');
+    writeFileSync(wrongLocal, wrongCert, 'utf8');
+    git(repo, ['config', 'http.sslCAInfo', 'wrong-local.pem']);
     origin(remoteUrl);
     advertisedTip = git(repo, ['rev-parse', 'HEAD']);
     const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    assert.doesNotMatch(fresh.result.note, /not checked/iu);
+  }
+
+  // 2c. Environment-only trust via CURL_CA_BUNDLE (no .gitconfig CA, no repo CA) enforces base_changed and passes when fresh.
+  {
+    const caHost = checkout(t);
+    const caPath = join(caHost.root, 'env-curl-ca.pem');
+    writeFileSync(caPath, cert, 'utf8');
+    const envCase = checkout(t, { CURL_CA_BUNDLE: caPath });
+    envCase.origin(remoteUrl);
+    const localMain = git(envCase.repo, ['rev-parse', 'HEAD']);
+    advertisedTip = localMain === 'a'.repeat(40) ? 'b'.repeat(40) : 'a'.repeat(40);
+    const stale = await envCase.invoke('init');
+    assert.equal(stale.exit, EXIT.refused, JSON.stringify(stale.result));
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.equal(existsSync(join(envCase.repo, 'temrax.config.json')), false);
+
+    advertisedTip = localMain;
+    const fresh = await envCase.invoke('init');
     assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
     assert.equal(fresh.result.hostChecked, true);
     assert.doesNotMatch(fresh.result.note, /not checked/iu);
