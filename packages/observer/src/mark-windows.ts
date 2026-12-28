@@ -13,6 +13,7 @@ import {
   isDescendantInGraph,
   isShallow,
   knownCommits,
+  mainGraphReader,
   mergedTrees,
   offMainGraph,
   rangeGraph,
@@ -115,14 +116,20 @@ async function readAims(repository: string, input: MarkInput) {
   const onMainHeads: string[] = [];
   /** Recorded heads whose history is damaged. They say nothing, and the marks of the sessions still count. */
   const damaged = new Set<string>();
+  const readMainGraph = mainGraphReader(repository, input.main);
   if (knownHeads.length > 0) {
     try {
       for (const [id, node] of await offMainGraph(repository, knownHeads, input.main))
         offGraph.set(id, node);
     } catch (error) {
       if (!(error instanceof GitReadFailure)) throw error;
+      const knownOnMain = await readMainGraph();
       for (const head of knownHeads) {
-        if ((await isAncestor(repository, head, input.main)) === true) {
+        const onMainNow =
+          knownOnMain !== null
+            ? knownOnMain.has(head)
+            : (await isAncestor(repository, head, input.main)) === true;
+        if (onMainNow) {
           onMain.add(head);
           onMainHeads.push(head);
           continue;
@@ -155,10 +162,19 @@ async function readAims(repository: string, input: MarkInput) {
         );
       return merge ? [{ merge, item }] : [];
     });
+  const needMainCheck = knownHeads.some(
+    (head) => marked.has(head) && !onMain.has(head) && offGraph.has(head),
+  );
+  const knownOnMain = needMainCheck ? await readMainGraph() : null;
   for (const head of knownHeads) {
     if (!marked.has(head) || onMain.has(head)) continue;
     // `rev-list --not main` can stop early when main commit dates are out of order.
-    if (!offGraph.has(head) || (await isAncestor(repository, head, input.main)) === true) {
+    if (
+      !offGraph.has(head) ||
+      (knownOnMain !== null
+        ? knownOnMain.has(head)
+        : (await isAncestor(repository, head, input.main)) === true)
+    ) {
       onMain.add(head);
       onMainHeads.push(head);
     }
