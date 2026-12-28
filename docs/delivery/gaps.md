@@ -192,6 +192,22 @@ binding require a fresh grant after upgrading to 1.1.0.
   let you review that request. In [Claude Code](https://code.claude.com/docs/en/sandbox-setup),
   `sandbox.excludedCommands` can name a specific command. An exclusion applies
   again on a match. The trial did not test either client's interactive approval process.
+- **Client sandboxes on Linux.** On Ubuntu 24.04 (`ubicloud-standard-4`, with unprivileged
+  user namespaces enabled for Bubblewrap), Temrax 1.1.0 could not finish `init`, `doctor`,
+  either of two `verify` runs or `deliver` inside the default Codex workspace sandbox or the
+  Claude Code sandbox runtime. Both blocked writes under `~/.temrax`, and Codex also blocked
+  writing Git objects. Allowing writes to `~/.temrax` and `.git` cleared `doctor` only:
+  Claude Code's Bubblewrap runtime mounted `/dev/null` placeholders inside the checkout
+  (leaving `verify` and `deliver` with an unclean tree), and Codex's Bubblewrap runtime
+  mounted read-only empty `tmpfs` folders over `.git`, `.agents`, `.codex` and `.aws` inside
+  each writable root (blocking `.agents` during `init` and placing an empty `.git` inside
+  `~/.temrax`). The same five commands in a plain Linux shell passed, including rejection of
+  the failing test. With the updated CLI, the blocked commands report the sandbox restriction
+  without advising moving `owners` away, while a readable damaged verification record keeps its
+  own advice. Ask for permission to run just the affected `temrax` command outside the sandbox
+  (or add a specific command entry to `sandbox.excludedCommands` in Claude Code) rather than
+  disabling the sandbox globally. The trial did not test either client's interactive approval
+  process.
 - **Windows.** Application control can deny the runtime. An installation check
   cannot establish behavior under every policy. Windows arm64 is unsupported.
   An x64 runtime under emulation may still start without a refusal. On a fresh PC,
