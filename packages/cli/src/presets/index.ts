@@ -360,7 +360,9 @@ export function findProjects(
     const others = found.filter(({ folder, preset }) => folder === entry.folder && preset !== cpp);
     if (!others.length) return entry;
     const commands: Preset['commands'] = (project) => {
-      const answer = cpp.commands(project);
+      const answer = others.some(({ preset }) => preset === bazel)
+        ? cpp.commands({ ...project, bazelOwns: (path) => isBazelTest(path, project.read) })
+        : cpp.commands(project);
       if (
         typeof answer === 'string' ||
         answer.commands.length !== 1 ||
