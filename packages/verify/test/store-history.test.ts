@@ -1088,3 +1088,144 @@ test('byte-budgeted store reads handle 64/65 trees, 500/501 commits, and a singl
     'tight budget splits small record and 8 MiB record into separate batches',
   );
 });
+
+test('V1.281a: confirmedTip walks only new commits/trees, refuses shallow cuts, drops, transient drops, tampered trees, and preserves v1 record-tips compatibility', async (t) => {
+  const buildChain = (n: number) => {
+    const repo = initRepo(t, 'sha1');
+    let parent: string | null = null;
+    const entries: { name: string; oid: string }[] = [];
+    for (let i = 1; i <= n + 1; i += 1) {
+      const vText = verdictText(i).text;
+      const vDigest = sha256(vText);
+      const vOid = repo.run(['hash-object', '-w', '--no-filters', '--stdin'], vText);
+      entries.push({ name: vDigest, oid: vOid });
+      entries.sort((a, b) => (a.name < b.name ? -1 : 1));
+      const tree = rawTree(repo.run, entries);
+      const commit = repo.run(
+        ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', storeMessage('verdict')],
+        undefined,
+        storeIdentity,
+      );
+      if (i === n) repo.run(['update-ref', 'refs/temrax/confirmed', commit]);
+      parent = commit;
+    }
+    repo.run(['update-ref', governanceRefs.verdict, parent!]);
+    const confirmedTip = repo.run(['rev-parse', 'refs/temrax/confirmed']);
+    return { repo, confirmedTip, tip: parent!, entries };
+  };
+
+  // Equal history work at 10 vs 60 commits when confirmedTip is prevTip.
+  const small = buildChain(10);
+  const large = buildChain(60);
+  const smallMeasured = await countGitStarts(testGit, () =>
+    readStoreSnapshot(
+      { ...small.repo.repo, ref: governanceRefs.verdict },
+      storeMessage('verdict'),
+      'governance_store_broken',
+      { confirmedTip: small.confirmedTip },
+    ),
+  );
+  const largeMeasured = await countGitStarts(testGit, () =>
+    readStoreSnapshot(
+      { ...large.repo.repo, ref: governanceRefs.verdict },
+      storeMessage('verdict'),
+      'governance_store_broken',
+      { confirmedTip: large.confirmedTip },
+    ),
+  );
+  assert.equal(smallMeasured.result.entries.size, 11);
+  assert.equal(largeMeasured.result.entries.size, 61);
+  assert.equal(smallMeasured.starts.length, largeMeasured.starts.length);
+  const countBatchObjects = (
+    starts: readonly { readonly args: readonly string[]; readonly asked: readonly string[] }[],
+  ) => blobCatCalls(starts).reduce((sum, s) => sum + s.asked.length, 0);
+  // 2 commits (tip + confirmedTip) + 2 trees (tipTree + confirmedTree) = 4 objects regardless of N.
+  assert.equal(countBatchObjects(smallMeasured.starts), 4);
+  assert.equal(countBatchObjects(largeMeasured.starts), 4);
+
+  // Unchanged tip === confirmedTip reads 1 commit + 1 tree = 2 objects.
+  const unchanged = await countGitStarts(testGit, () =>
+    readStoreSnapshot(
+      { ...large.repo.repo, ref: governanceRefs.verdict },
+      storeMessage('verdict'),
+      'governance_store_broken',
+      { confirmedTip: large.tip },
+    ),
+  );
+  assert.equal(unchanged.result.entries.size, 61);
+  assert.equal(countBatchObjects(unchanged.starts), 2);
+
+  // Refusals in confirmedTip..tip: shallow cut, direct drop, transient drop-and-readd.
+  const brokenGov = (error: unknown) =>
+    error instanceof VerifyRefusal && error.code === 'governance_store_broken';
+  const store = { ...small.repo.repo, ref: governanceRefs.verdict };
+
+  // Shallow cut at tip hides parent confirmedTip.
+  const shallowFile = join(small.repo.dir, '.git', 'shallow');
+  writeFileSync(shallowFile, `${small.tip}\n`);
+  await assert.rejects(
+    readStoreSnapshot(store, storeMessage('verdict'), 'governance_store_broken', {
+      confirmedTip: small.confirmedTip,
+    }),
+    brokenGov,
+    'shallow cut between confirmedTip and tip must refuse',
+  );
+  rmSync(shallowFile);
+
+  // Direct drop from confirmedTip -> droppedTip.
+  const shrunkTree = rawTree(small.repo.run, small.entries.slice(1));
+  const droppedTip = small.repo.run(
+    ['commit-tree', shrunkTree, '-p', small.confirmedTip, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  small.repo.run(['update-ref', governanceRefs.verdict, droppedTip]);
+  await assert.rejects(
+    readStoreSnapshot(store, storeMessage('verdict'), 'governance_store_broken', {
+      confirmedTip: small.confirmedTip,
+    }),
+    brokenGov,
+    'direct entry drop after confirmedTip must refuse',
+  );
+
+  // Transient drop-and-readd: confirmedTip -> droppedTip -> readdedTip.
+  const fullTree = rawTree(small.repo.run, small.entries);
+  const readdedTip = small.repo.run(
+    ['commit-tree', fullTree, '-p', droppedTip, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  small.repo.run(['update-ref', governanceRefs.verdict, readdedTip]);
+  await assert.rejects(
+    readStoreSnapshot(store, storeMessage('verdict'), 'governance_store_broken', {
+      confirmedTip: small.confirmedTip,
+    }),
+    brokenGov,
+    'transient intermediate drop-and-readd after confirmedTip must refuse',
+  );
+
+  // Tampered loose tree on intermediate commit after confirmedTip is caught by hash check.
+  const goodNextTree = rawTree(small.repo.run, small.entries);
+  const goodC1 = small.repo.run(
+    ['commit-tree', shrunkTree, '-p', small.confirmedTip, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  const goodC2 = small.repo.run(
+    ['commit-tree', goodNextTree, '-p', goodC1, '-m', storeMessage('verdict')],
+    undefined,
+    storeIdentity,
+  );
+  small.repo.run(['update-ref', governanceRefs.verdict, goodC2]);
+  const shrunkLoose = loosePath(small.repo.dir, shrunkTree);
+  const fullLoose = loosePath(small.repo.dir, goodNextTree);
+  chmodSync(shrunkLoose, 0o666);
+  copyFileSync(fullLoose, shrunkLoose);
+  await assert.rejects(
+    readStoreSnapshot(store, storeMessage('verdict'), 'governance_store_broken', {
+      confirmedTip: small.confirmedTip,
+    }),
+    brokenGov,
+    'tampered loose intermediate tree must refuse',
+  );
+});

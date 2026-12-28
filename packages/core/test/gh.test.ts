@@ -272,15 +272,13 @@ test('ghCommand strips bounded --include headers cleanly and surfaces rate_limit
   assert.equal(JSON.stringify(noisy).includes('CANARY-STDERR'), false);
   assert.equal('stderr' in noisy, false);
 
-  // Refusals: oversized headers or oversized body settle as no answer (exit: null).
-  assert.equal(
-    (await runMode('bigHeaders').run(['api', 'graphql', '--include'], null, 256)).exit,
-    null,
-  );
-  assert.equal(
-    (await runMode('bigBody').run(['api', 'graphql', '--include'], null, 256)).exit,
-    null,
-  );
+  // Refusals: oversized headers or oversized body settle as no answer (exit: null, oversized: true).
+  const bigHeaders = await runMode('bigHeaders').run(['api', 'graphql', '--include'], null, 256);
+  assert.equal(bigHeaders.exit, null);
+  assert.equal(bigHeaders.oversized, true);
+  const bigBody = await runMode('bigBody').run(['api', 'graphql', '--include'], null, 256);
+  assert.equal(bigBody.exit, null);
+  assert.equal(bigBody.oversized, true);
 });
 
 test('V1.192 company: classifyGhResult separates proxy HTTP 407 and organization SSO 403 from auth, plain 403, and data', () => {

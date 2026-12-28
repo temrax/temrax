@@ -42,6 +42,8 @@ export type PreviousGroup =
         | 'ambiguous'
         | 'not_succeeded'
         | 'artifact_missing'
+        | 'artifact_ambiguous'
+        | 'artifact_expired'
         | 'artifact_unreadable'
         | 'manifest_mismatch';
     };
@@ -108,8 +110,10 @@ export async function previousGroupOutput(
   const named = (await collectHistoryArtifacts(api, { id: run.id, head: run.head })).filter(
     (artifact) => artifact.name === historyArtifactName(run.attempt),
   );
-  if (named.length !== 1) return { outcome: 'none', reason: 'artifact_missing' };
+  if (named.length === 0) return { outcome: 'none', reason: 'artifact_missing' };
+  if (named.length > 1) return { outcome: 'none', reason: 'artifact_ambiguous' };
   const content = named[0]!.content;
+  if (content === 'expired') return { outcome: 'none', reason: 'artifact_expired' };
   if (content === 'unreadable') return { outcome: 'none', reason: 'artifact_unreadable' };
   let manifest;
   try {

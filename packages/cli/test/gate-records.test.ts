@@ -39,27 +39,32 @@ function recordsArgs(world: GateWorld, extra: Readonly<Record<string, string>> =
   return ['gate', 'records', ...Object.entries(values).flat()];
 }
 
-/** A root commit of `tree` in the store form: the stores' identity and the verdict message. */
-function storeCommit(bare: string, tree: string): string {
-  return execFileSync(gitPath(), ['-C', bare, 'commit-tree', tree, '-m', 'temrax verdict'], {
-    encoding: 'utf8',
-    env: {
-      ...Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
-      ),
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-      GIT_AUTHOR_NAME: 'Temrax verify',
-      GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
-      GIT_COMMITTER_NAME: 'Temrax verify',
-      GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+/** A commit of `tree` in the store form: the stores' identity and the verdict message. */
+function storeCommit(bare: string, tree: string, parent?: string): string {
+  return execFileSync(
+    gitPath(),
+    ['-C', bare, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', 'temrax verdict'],
+    {
+      encoding: 'utf8',
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+        ),
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_AUTHOR_NAME: 'Temrax verify',
+        GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
+        GIT_COMMITTER_NAME: 'Temrax verify',
+        GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+      },
     },
-  }).trim();
+  ).trim();
 }
 
 test('no option of gate records skips a check: there is no force switch', async (t) => {
   assert.deepEqual(Object.keys(GATE_RECORDS_OPTIONS).sort(), [
     '--base',
+    '--confirmed-tip',
     '--contract',
     '--git',
     '--head',
@@ -241,4 +246,120 @@ test('a ref outside the list is never answered; a record its reader refuses refu
   git(world.bare, ['update-ref', 'refs/temrax/verdicts', storeCommit(world.bare, goodTree)]);
   assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
   assert.equal(world.last().counts['refs/temrax/verdicts'], 1);
+});
+
+test('V1.281a: --confirmed-tip verifies growth incrementally, refuses rewind/removal/invalid flags, and still enforces revoked approvers on unchanged refs', async (t) => {
+  const world = await gateWorld(t);
+  const v1 = canonicalGovernanceText(
+    verdict({ base: world.base, head: world.head, repository: NAME }),
+  );
+  const b1 = git(world.bare, ['hash-object', '-w', '--stdin'], v1);
+  const t1 = git(world.bare, ['mktree'], `100644 blob ${b1}\t${sha256(v1)}\n`);
+  const c1 = storeCommit(world.bare, t1);
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', c1]);
+  const contractsTip = world.tip('refs/temrax/contracts')!;
+
+  // Unchanged confirmed tips pass.
+  assert.equal(
+    await world.run([
+      ...recordsArgs(world),
+      '--confirmed-tip',
+      `refs/temrax/verdicts=${c1}`,
+      '--confirmed-tip',
+      `refs/temrax/contracts=${contractsTip}`,
+    ]),
+    EXIT.passed,
+  );
+  assert.equal(world.last().counts['refs/temrax/verdicts'], 1);
+
+  // Grown by one commit passes with c1 confirmed.
+  const v2 = canonicalGovernanceText(
+    verdict({ base: world.base, head: world.head, repository: NAME, round: 2 }),
+  );
+  const b2 = git(world.bare, ['hash-object', '-w', '--stdin'], v2);
+  const t2 = git(
+    world.bare,
+    ['mktree'],
+    [`100644 blob ${b1}\t${sha256(v1)}`, `100644 blob ${b2}\t${sha256(v2)}`]
+      .sort((a, b) => a.slice(a.indexOf('\t')).localeCompare(b.slice(b.indexOf('\t'))))
+      .join('\n') + '\n',
+  );
+  const c2 = storeCommit(world.bare, t2, c1);
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', c2]);
+  assert.equal(
+    await world.run([...recordsArgs(world), '--confirmed-tip', `refs/temrax/verdicts=${c1}`]),
+    EXIT.passed,
+  );
+  assert.equal(world.last().counts['refs/temrax/verdicts'], 2);
+
+  // Rewound local tip against confirmed c2 refuses.
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', c1]);
+  assert.equal(
+    await world.run([...recordsArgs(world), '--confirmed-tip', `refs/temrax/verdicts=${c2}`]),
+    EXIT.domainBlocked,
+  );
+  assert.equal(world.last().reason.code, 'store_refused');
+  assert.equal(world.last().reason.detail.growth, 'not_descendant');
+
+  // Removed local ref against confirmed c2 refuses.
+  git(world.bare, ['update-ref', '-d', 'refs/temrax/verdicts']);
+  assert.equal(
+    await world.run([...recordsArgs(world), '--confirmed-tip', `refs/temrax/verdicts=${c2}`]),
+    EXIT.domainBlocked,
+  );
+  assert.equal(world.last().reason.code, 'store_refused');
+  assert.equal(world.last().reason.detail.growth, 'tip_removed');
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', c2]);
+
+  // Malformed, duplicate, or unlisted --confirmed-tip refuses invalid_option.
+  for (const bad of [
+    ['--confirmed-tip', 'refs/temrax/verdicts'],
+    ['--confirmed-tip', `refs/temrax/verdicts=${c1.slice(0, 12)}`],
+    ['--confirmed-tip', `refs/temrax/acceptances=${c1}`],
+    [
+      '--confirmed-tip',
+      `refs/temrax/verdicts=${c1}`,
+      '--confirmed-tip',
+      `refs/temrax/verdicts=${c2}`,
+    ],
+  ]) {
+    assert.equal(await world.run([...recordsArgs(world), ...bad]), EXIT.refused);
+    assert.equal(world.last().refusal, 'invalid_option');
+  }
+
+  // Revoked approver on an UNCHANGED confirmed contract ref still blocks immediately.
+  const narrowing = {
+    ...contractHead({ risks: [], surfaces: [screens] }),
+    revision: 2,
+    previous: world.contract,
+    authorizer: { role: 'approver' as const, account: APPROVER },
+  };
+  const rev2Digest = await storeContract(
+    { repository: world.bare, git: gitPath(), ref: 'refs/temrax/contracts' },
+    narrowing,
+    [APPROVER],
+  );
+  const rev2File = join(world.world.root, 'rev2-confirmed.json');
+  writeFileSync(rev2File, canonicalText(narrowing));
+  const rev2Tip = world.tip('refs/temrax/contracts')!;
+  const newHead = world.commitOn(world.head, { 'src/a.ts': 'export const a = 4;\n' }, 'New head');
+  // Base revokes APPROVER from mergeGovernance.approvers.
+  const cfg = JSON.parse(git(world.bare, ['show', `${world.base}:temrax.config.json`]));
+  cfg.mergeGovernance = { approvers: ['other-approver'] };
+  const revokedBase = world.commitOn(
+    world.base,
+    { 'temrax.config.json': JSON.stringify(cfg, null, 2) + '\n' },
+    'Revoke approver',
+  );
+  assert.equal(
+    await world.run([
+      ...recordsArgs(world, { '--base': revokedBase, '--head': newHead, '--contract': rev2File }),
+      '--confirmed-tip',
+      `refs/temrax/contracts=${rev2Tip}`,
+    ]),
+    EXIT.domainBlocked,
+  );
+  assert.equal(world.last().reason.code, 'contract_chain_unauthorized');
+  assert.equal(world.last().reason.detail.revision, 2);
+  assert.ok(rev2Digest.length === 64);
 });
