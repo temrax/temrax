@@ -168,9 +168,9 @@ const blobCatCalls = (
 
 test('valid stores of 1, 30, 31 and 1,000 entries read cleanly with bounded Git starts and no cross-call cache', async (t) => {
   for (const [count, maxPubStarts, maxAuthStarts, maxBatchCalls] of [
-    [1, 10, 8, 4],
-    [30, 10, 8, 4],
-    [31, 10, 8, 4],
+    [1, 8, 8, 4],
+    [30, 8, 8, 4],
+    [31, 9, 9, 4],
     [1000, 15, 10, 5],
   ] as const) {
     const { repo, run } = initRepo(t, 'sha1');

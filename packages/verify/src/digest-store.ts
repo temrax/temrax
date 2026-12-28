@@ -613,7 +613,7 @@ export async function readStoreSnapshot(
   const tipBlobOids = [...new Set(entries.values())];
   const histTreeOids = [...new Set(chain.map((c) => c.tree).filter((oid) => oid !== tipTreeOid))];
   const queryTreeSizes =
-    histTreeOids.length > treeBatchSize &&
+    histTreeOids.length > 0 &&
     histTreeOids.every((oid) => objectIdPattern.test(oid) && oid.length === tip.length);
   const headerTargets = queryTreeSizes
     ? [...new Set([...tipBlobOids, ...histTreeOids])]
