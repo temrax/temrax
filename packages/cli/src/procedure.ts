@@ -241,13 +241,18 @@ with \`--author <family>\` if it asks who wrote, its files outside the checkout.
   ['out of changes and public messages.', 'out of changes and messages.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), planningProcedure);
 
-export const previousProcedures = [...earlierProcedures, versionOneOne];
-
-export const procedure = versionOneOne.replace(
+const sandboxProcedure = versionOneOne.replace(
   `Test a refusal and its valid counterpart. For a protective function, derive the expected
 answer independently. Make the smallest change needed. Run affected
 tests.`,
   `Test refusals and valid cases. For safeguards, derive expected results independently.
 Minimize changes. Run affected tests.
 If blocked, request permission for this \`temrax\` command alone outside the sandbox.`,
+);
+
+export const previousProcedures = [...earlierProcedures, versionOneOne, sandboxProcedure];
+
+export const procedure = sandboxProcedure.replace(
+  'For one user on GitHub, include its base.',
+  'For one user, include the current target branch.',
 );

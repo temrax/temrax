@@ -439,9 +439,11 @@ test('a project on another server is told so by every command that works from a 
       'Temrax works with repositories on github.com. This one is on git.example.invalid.',
     );
   }
+  // On a non-GitHub origin, init stays local (here refusing init_conflict on the existing custom
+  // review config rather than checkout_refused) with zero GitHub calls and zero credential leaks.
   const setup = await invoke('init');
-  assert.equal(setup.refusal, 'checkout_refused');
-  assert.match(setup.message, /not a GitHub repository/u);
+  assert.equal(setup.refusal, 'init_conflict');
+  assert.doesNotMatch(JSON.stringify(setup), /toy-user|toy-word|git\.example\.invalid/u);
   // Doctor looks at the folder it is started in, too.
   await run(
     [

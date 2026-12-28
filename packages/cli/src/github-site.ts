@@ -1,10 +1,13 @@
+import { spawnSync } from 'node:child_process';
 import { ConfigRefusal, operationSettings, type EffectiveConfig } from '@temrax/core/config';
 import { queueGateStage } from '@temrax/gate';
 import { isBranchName } from '@temrax/vcs-github';
 import {
   baseConfiguration,
   fileBlob,
+  gitEnvironment,
   githubRemote,
+  gitSettings,
   isGithubHost,
   refTips,
   resolveCommit,
@@ -55,6 +58,95 @@ export function singleUserOnly(
 async function hostAt(repo: GitRepository, commit: string) {
   if (!(await fileBlob(repo, commit, 'temrax.config.json'))) return undefined;
   return configuredHost((await baseConfiguration(repo, commit)).config);
+}
+
+async function rawPinnedHost(repo: GitRepository, commit: string): Promise<string | null> {
+  try {
+    if (!(await fileBlob(repo, commit, 'temrax.config.json'))) return null;
+    const { config } = await baseConfiguration(repo, commit);
+    if (
+      config.schemaVersion === 10 &&
+      config.githubHost !== undefined &&
+      config.githubHost !== publicHost
+    )
+      return config.githubHost;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Single owner for checking whether a repository already pins a GitHub Enterprise host
+ * (`githubHost`). When `origin/HEAD` resolves validly to a remote branch, its pin is decisive
+ * (preventing unrelated feature branches from hijacking non-GitHub checkouts). Otherwise checks
+ * `origin/main`, `main`, and fetched `refs/remotes/origin/*` tips (such as an Enterprise `trunk`
+ * checkout). Never reads HEAD or the working tree.
+ */
+export async function pinnedGithubHost(repo: GitRepository): Promise<string | null> {
+  return (await findPinnedOriginRef(repo))?.host ?? null;
+}
+
+async function findPinnedOriginRef(
+  repo: GitRepository,
+): Promise<{ readonly name: string; readonly commit: string; readonly host: string } | null> {
+  try {
+    const [originHead] = await refTips(repo, ['refs/remotes/origin/HEAD']);
+    if (originHead !== undefined) {
+      const [, commit, target] = originHead.split('\0');
+      const prefix = 'refs/remotes/origin/';
+      if (commit && target?.startsWith(prefix) && isBranchName(target.slice(prefix.length))) {
+        const host = await rawPinnedHost(repo, commit);
+        return host !== null ? { name: target.slice(prefix.length), commit, host } : null;
+      }
+    }
+  } catch {
+    // Fall through to remote/local main and fetched origin tips below.
+  }
+  const originMain = await resolveCommit(repo, 'refs/remotes/origin/main').catch(() => null);
+  if (originMain) {
+    const host = await rawPinnedHost(repo, originMain);
+    if (host !== null) return { name: 'main', commit: originMain, host };
+    // Never fall through to local refs/heads/main (which may be HEAD) when origin/main exists,
+    // while still checking other fetched refs/remotes/origin/* (such as an Enterprise trunk).
+  } else {
+    const localMain = await resolveCommit(repo, 'refs/heads/main').catch(() => null);
+    if (localMain) {
+      const host = await rawPinnedHost(repo, localMain);
+      if (host !== null) return { name: 'main', commit: localMain, host };
+    }
+  }
+  try {
+    const result = spawnSync(
+      repo.git,
+      [
+        ...gitSettings,
+        '-C',
+        repo.repository,
+        'for-each-ref',
+        '--format=%(refname)%00%(objectname)',
+        '--',
+        'refs/remotes/origin/',
+      ],
+      { env: gitEnvironment(), encoding: 'utf8', windowsHide: true, timeout: 10_000 },
+    );
+    if (result.status !== 0 || !result.stdout) return null;
+    const prefix = 'refs/remotes/origin/';
+    const seen = new Set<string>();
+    for (const raw of result.stdout.split(/\r?\n/u)) {
+      const [refName, tip] = raw.split('\0');
+      if (!refName || refName === 'refs/remotes/origin/HEAD' || !tip || seen.has(tip)) continue;
+      if (!refName.startsWith(prefix)) continue;
+      const branchName = refName.slice(prefix.length);
+      if (!branchName) continue;
+      seen.add(tip);
+      const host = await rawPinnedHost(repo, tip);
+      if (host !== null) return { name: branchName, commit: tip, host };
+    }
+  } catch {
+    // Non-Git or unreadable repositories have no Enterprise pin.
+  }
+  return null;
 }
 
 export async function checkQueueMirror(remote: string, git: string, base: string) {
@@ -115,6 +207,9 @@ async function defaultCommit(repo: GitRepository) {
   const commit =
     (await resolveCommit(repo, 'refs/remotes/origin/main')) ??
     (await resolveCommit(repo, 'refs/heads/main'));
+  if (commit && (await rawPinnedHost(repo, commit)) !== null) return { name: 'main', commit };
+  const pinned = await findPinnedOriginRef(repo);
+  if (pinned) return { name: pinned.name, commit: pinned.commit };
   return { name: 'main', commit };
 }
 
@@ -145,6 +240,10 @@ export async function githubSite(
         `Found ${remote.host} on origin. If you trust it, run temrax init --github-host ${remote.host}.`,
       );
     const expected = configured ?? init?.confirm ?? publicHost;
+    // Local observation on an unpinned non-GitHub host falls back to generic host identity.
+    if (purpose === 'local' && expected === publicHost && remote && remote.host !== publicHost) {
+      return { host: publicHost, name: null, hostBranch: undefined };
+    }
     // Explicit adapters also work with a local records repository without a remote.
     // A malformed or repeated origin must never silently select the public service.
     if (
