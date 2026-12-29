@@ -27,6 +27,14 @@ export interface NotRun {
   readonly reason: string;
 }
 
+/** Prefix used when a `notRun` entry names a filter rather than an entire folder. */
+export const FILTER_NOT_RUN_PREFIX = 'filters tests through ';
+
+/** A `notRun` entry naming a test filter that Temrax itself reads or passes on. */
+export function filteredTestsNotRun(folder: string, file: string, filter: string): NotRun {
+  return { folder, file, reason: `${FILTER_NOT_RUN_PREFIX}${filter}` };
+}
+
 /** The commands and the environment names they need, or a text that says why there are none. */
 export type PresetAnswer =
   | {

@@ -122,7 +122,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   and lists their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
   Verification runs every configured test command by default unless narrowed with `paths`; setup can still leave uncovered
   folders under `notRun`, a failing command stops later commands, and a matching local run can be
-  reused.
+  reused. Filters in the test tool's own settings can leave tests out that `notRun` does not name.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
   [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
   (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests

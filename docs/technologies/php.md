@@ -1,6 +1,6 @@
 # PHP (PHPUnit, Pest and Composer)
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus PHP on `PATH` outside the checkout with Composer dependencies installed (`vendor/`).
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus PHP (matching your project's PHPUnit or Pest requirement) on `PATH` outside the checkout with Composer dependencies installed (`vendor/`).
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -84,3 +84,6 @@ To reach **Verified**, report each criterion value on the test's last line via `
   `failOnRisky="true"` and `failOnIncomplete="true"` in the tracked `phpunit.xml(.dist)` on `main`.
 - **Non-Composer setups (PHAR or global `phpunit`):** Not auto-detected. Configure them directly
   with `--test-command` and `--test-reports`.
+- **Configuration filters:** Filters inside `phpunit.xml(.dist)` (such as `defaultTestSuite`,
+  `<exclude>`, or test groups) decide which tests PHPUnit runs; see
+  [Known gaps](../delivery/gaps.md) for static filter limits.

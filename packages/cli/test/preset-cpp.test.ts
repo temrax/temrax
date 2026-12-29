@@ -10,7 +10,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
+import { cmakeScripts, commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
 import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { makeRepository } from './support/test-command.ts';
@@ -1468,4 +1468,98 @@ test('V1.175: Conan refusal includes --build=missing and deciding off-by-default
       ...END,
     ],
   ]);
+});
+
+test('generated CTest helper script links to the full Temrax documentation URL', () => {
+  const answer = commands({
+    paths: ['CMakeLists.txt', 'tests/math_test.cpp'],
+    read: (p) =>
+      p === 'CMakeLists.txt'
+        ? `${TOP}enable_testing()\nadd_test(NAME math COMMAND math_test)\n`
+        : null,
+  });
+  assert.equal(typeof answer, 'object');
+  if (typeof answer === 'string') return;
+  const script =
+    cmakeScripts(answer.commands).find((file) => file.name.endsWith('temrax-ctest.cmake'))?.text ??
+    '';
+  assert.match(
+    script,
+    /https:\/\/github\.com\/temrax\/temrax\/blob\/main\/docs\/technologies\/cpp\.md/u,
+  );
+  assert.doesNotMatch(script, /\(docs\/technologies\/cpp\.md\)/u);
+});
+
+test('V1.362: CMake test preset filter is named in notRun, and an unfiltered preset stays quiet', () => {
+  const withFilter = commands(
+    project({
+      ...shop,
+      ...presetFile({
+        version: 3,
+        configurePresets: [{ name: 'default' }],
+        testPresets: [
+          {
+            name: 'default',
+            configurePreset: 'default',
+            filter: { exclude: { label: 'slow' } },
+          },
+        ],
+      }),
+      'extra_tests/CMakeLists.txt':
+        'cmake_minimum_required(VERSION 3.21)\nproject(extra CXX)\ninclude(CTest)\nadd_test(NAME extra COMMAND extra_test)\n',
+    }),
+  );
+  assert.ok(typeof withFilter !== 'string', String(withFilter));
+  assert.deepEqual(withFilter.notRun, [
+    {
+      folder: '.',
+      file: 'CMakePresets.json',
+      reason: 'filters tests through CMake test preset "default" (-LE slow)',
+    },
+    {
+      folder: 'extra_tests',
+      file: 'extra_tests/CMakeLists.txt',
+      reason:
+        'is a CMake project of its own that no CMakeLists.txt above adds with add_subdirectory',
+    },
+  ]);
+
+  const withIncludeFilter = commands(
+    project({
+      ...shop,
+      ...presetFile({
+        version: 3,
+        configurePresets: [{ name: 'unit' }],
+        testPresets: [
+          {
+            name: 'unit',
+            configurePreset: 'unit',
+            filter: { include: { name: '^unit_' } },
+          },
+        ],
+      }),
+    }),
+  );
+  assert.ok(typeof withIncludeFilter !== 'string', String(withIncludeFilter));
+  assert.deepEqual(withIncludeFilter.notRun, [
+    {
+      folder: '.',
+      file: 'CMakePresets.json',
+      reason: 'filters tests through CMake test preset "unit" (-R ^unit_)',
+    },
+  ]);
+
+  // Twin: single test preset without any filter emits no notRun entry.
+  const withoutFilter = commands(
+    project({
+      ...shop,
+      ...presetFile({
+        version: 3,
+        configurePresets: [{ name: 'default' }],
+        testPresets: [{ name: 'default', configurePreset: 'default' }],
+      }),
+    }),
+  );
+  assert.ok(typeof withoutFilter !== 'string', String(withoutFilter));
+  assert.equal(withoutFilter.notRun, undefined);
 });
