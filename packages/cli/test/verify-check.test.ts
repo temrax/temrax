@@ -14,7 +14,9 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { SlotRefusal, type Hold, type Slots } from '@temrax/slots';
+import { resolveConfig } from '@temrax/core/config';
+import { verifyExecutionSettings } from '@temrax/core/execution';
+import { openSlots, slotJobRoot, SlotRefusal, type Hold, type Slots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -556,9 +558,16 @@ test('verify check leaves unconfirmed hold locked without release() and blocks s
         slots: [0],
         deadline: Date.now() + 60_000,
         environment: {},
-        async run() {
+        async run(command) {
           runCalls += 1;
-          return { outcome: 'unconfirmed', reason: 'end_unconfirmed' };
+          if (runCalls === 1) return { outcome: 'unconfirmed', reason: 'end_unconfirmed' };
+          // Any unexpected second command executes for real so secondMarker catches continuation bugs.
+          execFileSync(command.executable, [...command.args], {
+            cwd: command.cwd,
+            env: { ...command.env },
+            windowsHide: true,
+          });
+          return { outcome: 'ended', exitCode: 0, output: 'complete', cancel: null };
         },
         async cancelRequested() {
           return false;
@@ -852,3 +861,263 @@ test('verify check handles built-in python adapter (missing tool refusal and pas
     assertNoDeliveryEvidence(repository, verify);
   }
 });
+
+test('verify check surfaces failing reasons on built-in node, fatal crashes, and working-tree .gitignore venvs', async (t) => {
+  // 1. Built-in node red run must expose failing test name, error reason, saved output, and terminal detail.
+  {
+    const { host, repository, verify, lastJson } = setupRepo(t, {
+      'package.json': JSON.stringify({
+        name: 'node-red-demo',
+        type: 'module',
+        scripts: { test: 'node --test' },
+      }),
+      'test/server.test.js': [
+        "import assert from 'node:assert/strict';",
+        "import test from 'node:test';",
+        "test('ok case', () => assert.equal(1, 1));",
+        "test('needs local server', () => { console.error('server port 8931 refused'); throw new Error('connect ECONNREFUSED 127.0.0.1:8931'); });",
+      ].join('\n'),
+    });
+    const shown: string[] = [];
+    const ttyHost = {
+      ...host,
+      terminal: () => ({
+        show: (text: string) => shown.push(text),
+        ask: async () => '',
+        secret: async () => '',
+      }),
+    };
+    assert.equal(await run(['init', '--repository', repository], host), EXIT.passed);
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository], ttyHost),
+      EXIT.domainBlocked,
+    );
+    const ans = lastJson();
+    assert.equal(ans.outcome, 'red');
+    assert.equal(ans.provesDelivery, false);
+    const cmd = (
+      ans.commands as {
+        status: string;
+        failed?: string[];
+        reasons?: { name: string; reason: string }[];
+        output?: string;
+        hint?: string;
+      }[]
+    )[0]!;
+    assert.equal(cmd.status, 'red');
+    assert.ok(cmd.failed?.some((f) => f.includes('needs local server')));
+    assert.ok(cmd.reasons?.some((r) => /ECONNREFUSED 127\.0\.0\.1:8931/u.test(r.reason)));
+    assert.match(cmd.hint ?? '', /"reasons"/u);
+    assert.match(shown.join('\n'), /ECONNREFUSED 127\.0\.0\.1:8931/u);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+
+  // 2. Crashed command (Fatal Python error buried above 25 framework frames) and missing-module collection error.
+  {
+    const { host, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/segfault-sim.mjs': [
+        'const frames = Array.from({ length: 25 }, (_, i) =>',
+        '  `  File "/repo/.venv/lib/python3.12/site-packages/_pytest/runner.py", line ${100 + i} in call`);',
+        'process.stderr.write([',
+        '  "tests/test_binds.py ......................Fatal Python error: Segmentation fault",',
+        '  "",',
+        '  "Current thread 0x1 (most recent call first):",',
+        '  "  File \\"/repo/hyprmod/binds/dialog.py\\", line 332 in __init__",',
+        '  "  File \\"/repo/tests/test_binds.py\\", line 799 in test_new_bind_defaults_to_key_mode",',
+        '  ...frames,',
+        '  "Extension modules: gi._gi, cairo._cairo, gi._gi_cairo (total: 3)",',
+        '].join("\\n") + "\\n");',
+        'process.exit(139);',
+      ].join('\n'),
+      'scripts/proto-missing.mjs': [
+        'process.stdout.write([',
+        '  "ERROR collecting tests/test_client.py",',
+        '  "tests/test_client.py:3: in <module>",',
+        '  "    from google.antigravity.proto import service_pb2",',
+        '  "E   ModuleNotFoundError: No module named \'google.antigravity.proto\'",',
+        '].join("\\n") + "\\n");',
+        'process.exit(2);',
+      ].join('\n'),
+      'temrax.config.json': JSON.stringify({
+        schemaVersion: 10,
+        evidence: {
+          verify: { effectLevel: 'required' },
+          stack: {
+            adapter: 'command',
+            commands: [
+              {
+                name: 'gtk-crash',
+                tool: 'node',
+                args: ['scripts/segfault-sim.mjs', '{reports}/a.xml'],
+                format: 'junit-xml',
+                reports: [{ files: '{reports}/a.xml' }],
+              },
+              {
+                name: 'proto-missing',
+                tool: 'node',
+                args: ['scripts/proto-missing.mjs', '{reports}/b.xml'],
+                format: 'junit-xml',
+                reports: [{ files: '{reports}/b.xml' }],
+              },
+            ],
+          },
+        },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      }),
+    });
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository], host),
+      EXIT.domainBlocked,
+    );
+    const cmds = lastJson().commands as {
+      name: string;
+      status: string;
+      output?: string;
+      hint?: string;
+    }[];
+    const byName = new Map(cmds.map((c) => [c.name, c]));
+    const crash = byName.get('gtk-crash');
+    const crashHint = crash?.hint ?? '';
+    assert.ok(crash?.output && existsSync(crash.output));
+    assert.match(crashHint, /crashed \(exit 139/u);
+    assert.match(crashHint, /Fatal Python error: Segmentation fault/u);
+    assert.match(crashHint, /hyprmod\/binds\/dialog\.py/u);
+    assert.match(crashHint, /gi\._gi/u);
+    assert.doesNotMatch(crashHint, /build stopped before the tests ran/iu);
+    const proto = byName.get('proto-missing');
+    assert.ok(proto?.output && existsSync(proto.output));
+    assert.match(
+      proto?.hint ?? '',
+      /ModuleNotFoundError: No module named 'google\.antigravity\.proto'/u,
+    );
+    assertNoDeliveryEvidence(repository, verify);
+  }
+
+  // 3. Built-in python with local .venv right after `temrax init` edited .gitignore (uncommitted .gitignore).
+  const pythonExe = findPytestPython();
+  if (pythonExe !== null) {
+    const { host, repository, verify, lastJson } = setupRepo(t, {
+      '.gitignore': '.venv/\n',
+      'pyproject.toml': '[project]\nname = "py-init-demo"\nversion = "0.1.0"\n',
+      'tests/test_ok.py': 'def test_add():\n    assert 2 + 2 == 4\n',
+    });
+    execFileSync(pythonExe, ['-m', 'venv', '--system-site-packages', join(repository, '.venv')], {
+      windowsHide: true,
+    });
+    assert.equal(await run(['init', '--repository', repository], host), EXIT.passed);
+    // `.gitignore` now has uncommitted edits from `init`; `verify check` must still resolve `.venv`.
+    const cleanEnv = { ...host.environment };
+    delete cleanEnv['TEMRAX_PYTHON'];
+    delete cleanEnv['VIRTUAL_ENV'];
+    const venvHost = { ...host, environment: cleanEnv };
+    assert.equal(await run(['verify', 'check', '--repository', repository], venvHost), EXIT.passed);
+    assert.equal(lastJson().outcome, 'passed');
+    assert.equal(lastJson().provesDelivery, false);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+});
+
+test(
+  'verify check stops on real Linux keeper death (end_unconfirmed) and never starts second command',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    const { host, root, home, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/orphan.mjs': [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });",
+        "writeFileSync(process.argv[2], `${process.pid}\\n${child.pid}`, 'utf8');",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'scripts/mark-second.mjs': [
+        "import { writeFileSync } from 'node:fs';",
+        "writeFileSync(process.argv[2], 'second-actually-ran', 'utf8');",
+        'writeFileSync(process.argv[3], \'<testsuite name="s"><testcase name="ok"/></testsuite>\', \'utf8\');',
+      ].join('\n'),
+    });
+    const leafFile = join(root, 'leaf.pid');
+    const secondMarker = join(root, 'second-started.txt');
+    const cfgText = JSON.stringify({
+      schemaVersion: 10,
+      execution: { slots: { load: 2 } },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'first-orphan',
+              tool: 'node',
+              args: ['scripts/orphan.mjs', leafFile, '{reports}/a.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/a.xml' }],
+            },
+            {
+              name: 'second-marker',
+              tool: 'node',
+              args: ['scripts/mark-second.mjs', secondMarker, '{reports}/b.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/b.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    });
+    writeFileSync(join(repository, 'temrax.config.json'), cfgText, 'utf8');
+
+    const execSettings = verifyExecutionSettings(resolveConfig({ project: cfgText }));
+    const stateRoot = placesOf(home).state;
+    const jobRoot = slotJobRoot(stateRoot, execSettings.slots.stateDir);
+    let killedKeeper = false;
+    const killer = setInterval(() => {
+      if (killedKeeper || !existsSync(leafFile) || !existsSync(jobRoot)) return;
+      for (const acq of readdirSync(jobRoot)) {
+        const keeperFile = join(jobRoot, acq, 'generation-1', 'keeper');
+        if (!existsSync(keeperFile)) continue;
+        const pid = Number(readFileSync(keeperFile, 'utf8').split('\n')[1]);
+        if (Number.isInteger(pid) && pid > 0) {
+          killedKeeper = true;
+          clearInterval(killer);
+          process.kill(pid, 'SIGKILL');
+          return;
+        }
+      }
+    }, 30);
+    killer.unref();
+
+    let exit: number;
+    try {
+      exit = await run(['verify', 'check', '--repository', repository], host);
+    } finally {
+      clearInterval(killer);
+      if (existsSync(leafFile)) {
+        for (const rawPid of readFileSync(leafFile, 'utf8').split(/\r?\n/u)) {
+          const pid = Number(rawPid.trim());
+          if (Number.isInteger(pid) && pid > 0) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+              // Already exited.
+            }
+          }
+        }
+      }
+    }
+
+    assert.equal(killedKeeper, true, 'must have killed real POSIX keeper');
+    assert.equal(exit, EXIT.domainBlocked);
+    const ans = lastJson();
+    assert.equal(ans.outcome, 'not_run');
+    assert.equal(ans.provesDelivery, false);
+    const cmds = ans.commands as { name: string; status: string; reason?: string }[];
+    assert.equal(cmds.length, 1);
+    assert.equal(cmds[0]?.name, 'first-orphan');
+    assert.equal(cmds[0]?.reason, 'end_unconfirmed');
+    assert.equal(existsSync(secondMarker), false, 'second command must never start');
+    const status = await openSlots({ stateRoot, settings: execSettings }).status();
+    assert.equal(status.holds.length, 1);
+    assert.equal(status.holds[0]?.running, true);
+    assertNoDeliveryEvidence(repository, verify);
+  },
+);

@@ -17,7 +17,8 @@ import { temraxCommand } from './cli-name.ts';
 import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
 import { commandStack } from './commands/adapter.ts';
 import { watchCommands, type CommandAnswer } from './commands/answer.ts';
-import { lastLinesBounded } from './commands/failure-text.ts';
+import { formatFailureReasons, lastLinesBounded, sanitizeLines } from './commands/failure-text.ts';
+import { reportReader } from './commands/formats/index.ts';
 import { indexPath } from './commands/judge.ts';
 import { below, moduleOf } from './commands/patterns.ts';
 import { resolveConfiguredCommand } from './commands/profile.ts';
@@ -177,6 +178,82 @@ function parseTools(host: Host, repoDir: string, options: ParsedOptions) {
   return tools;
 }
 
+const SIGNAL_NAMES: Readonly<Record<number, string>> = {
+  4: 'SIGILL',
+  6: 'SIGABRT',
+  7: 'SIGBUS',
+  8: 'SIGFPE',
+  9: 'SIGKILL',
+  11: 'SIGSEGV',
+};
+
+function diagnoseOutput(
+  name: string,
+  a: CommandAnswer | undefined,
+  plat: NodeJS.Platform,
+): string | null {
+  let text = '';
+  if (a?.output) {
+    try {
+      const raw = readFileSync(a.output);
+      const tail = raw.length > 64 * 1024 ? raw.subarray(raw.length - 64 * 1024) : raw;
+      text = new TextDecoder('utf-8', { fatal: false }).decode(tail);
+    } catch {
+      /* fall back to problems */
+    }
+  }
+  if (!text && a?.problems.length) text = a.problems.join('\n');
+  if (!text) return null;
+  const lines = sanitizeLines(text);
+  const fatalRe =
+    /(?:Fatal Python error:[^\n]*|Segmentation fault[^\n]*|Aborted[^\n]*|Bus error[^\n]*|panic:[^\n]*|thread '[^']*' panicked at[^\n]*)/iu;
+  const fatalIdx = lines.findIndex((l) => fatalRe.test(l));
+  const sig =
+    plat !== 'win32' && a?.exit !== null && a?.exit !== undefined && a.exit >= 129 && a.exit <= 192
+      ? SIGNAL_NAMES[a.exit - 128]
+      : undefined;
+  if (fatalIdx >= 0 || sig) {
+    const parts: string[] = [];
+    if (fatalIdx >= 0) {
+      const m = fatalRe.exec(lines[fatalIdx]!);
+      parts.push((m ? m[0] : lines[fatalIdx]!).trim());
+    }
+    const start = fatalIdx >= 0 ? fatalIdx + 1 : 0;
+    const frames: string[] = [];
+    for (let i = start; i < lines.length && frames.length < 2; i += 1) {
+      const t = lines[i]!.trim();
+      if (
+        /^File "/u.test(t) &&
+        !/site-packages[/\\](?:_pytest|pluggy)|<frozen |node:internal\//u.test(t)
+      )
+        frames.push(t);
+    }
+    parts.push(...frames);
+    const ext = lines.find((l) => /^Extension modules:/u.test(l.trim()))?.trim();
+    if (ext) parts.push(ext);
+    const why = parts.length ? `: ${parts.join(' · ').slice(0, 360)}` : '';
+    const code = `${a?.exit ?? '?'}${sig ? `, ${sig}` : ''}`;
+    return `Command "${name}" crashed (exit ${code})${why}. Full output under "output".`;
+  }
+  const errIdx = lines.findIndex((l) =>
+    /\b(?:ModuleNotFoundError|ImportError|ECONNREFUSED|ENOENT|Cannot open display|Failed to open display|command not found|not recognized as an internal or external command)\b|^ERROR collecting /iu.test(
+      l.trim(),
+    ),
+  );
+  if (errIdx >= 0) {
+    let headline = lines[errIdx]!.trim();
+    if (/^ERROR collecting /iu.test(headline)) {
+      const cause = lines
+        .slice(errIdx + 1, errIdx + 20)
+        .map((l) => l.trim())
+        .find((l) => /\b(?:ModuleNotFoundError|ImportError|SyntaxError|NameError):/u.test(l));
+      if (cause) headline = `${headline} — ${cause.replace(/^E\s+/u, '')}`;
+    }
+    return `Command "${name}" failed (exit ${a?.exit ?? '?'}): ${headline.slice(0, 240)}. Fix the cause or update temrax.config.json, then run "temrax verify check" again.`;
+  }
+  return null;
+}
+
 // 2. Outcome judging, setup hints, and terminal formatting
 function notRunHint(
   name: string,
@@ -188,8 +265,12 @@ function notRunHint(
   if (reason === 'interrupted') return `Command "${name}" was interrupted before it finished.`;
   if (reason === 'end_unconfirmed') return `Command "${name}" did not confirm end; rest skipped.`;
   if (reason === 'no_tests') return `Command "${name}" ran 0 tests. Check temrax.config.json.`;
-  if (reason === 'command_failed' && a?.exit && !a.problems.length)
-    return `Command "${name}" exited with code ${a.exit}. Check "output".`;
+  if (reason === 'command_failed') {
+    const diagnosed = diagnoseOutput(name, a, p);
+    if (diagnosed) return diagnosed;
+    if (a?.exit && !a.problems.length)
+      return `Command "${name}" exited with code ${a.exit}. Check "output".`;
+  }
   const k = a?.exit === 0 ? 'no_results' : 'red_evidence';
   const c1 = a ? runCure(k, [], [a], [], [], null, null, p) : null;
   const cure = c1 ?? (a ? runCure('no_results', [], [a], [], [], null, null, p) : null);
@@ -250,7 +331,8 @@ function formatLine(e: CheckResult): string {
   if (e.status !== 'red') return `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
   const head = `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`;
   const ls = (e.reasons?.[0]?.reason ?? '').split(/\r?\n/u).filter((l) => l.trim());
-  const re = /^\s*(?:error|panic|assertion|failed|exception)\b/iu;
+  const re =
+    /\b(?:ECONNREFUSED|ENOENT|ModuleNotFoundError|ImportError|AssertionError|TypeError|ReferenceError)\b|^\s*(?:error|panic|assertion|failed|exception)\b/iu;
   const line = (ls.find((l) => re.test(l)) ?? ls[0])?.trim();
   return line ? `${head}\n        ${line.slice(0, 160)}` : head;
 }
@@ -315,6 +397,7 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
         ...args,
         environment: x.profile.environment,
         state: x.places.root,
+        allowWorkingTreeIgnore: true,
       });
     } catch (e) {
       if (e instanceof vp.PlanStopped || e instanceof CliRefusal) {
@@ -351,7 +434,12 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
   const tools = new Map(x.profile.tools);
   if (stack === 'python' && !tools.has('python')) {
     try {
-      const o = { allowFlagHint: true, allowConda: true, head: x.head };
+      const o = {
+        allowFlagHint: true,
+        allowConda: true,
+        head: x.head,
+        allowWorkingTreeIgnore: true,
+      };
       const { environment: e, platform: p } = x.host;
       const py =
         pyEnv.resolveOptionalPythonEnvironment(x.repo, e, p, o) ??
@@ -389,17 +477,60 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
       const ev =
         c.outcome === 'ended' ? await adapter.evidence(step, entry.report!.path, c.exit) : null;
       const cases = ev?.outcome === 'answered' ? ev.output.cases : null;
+      const passedOk =
+        c.outcome === 'ended' &&
+        c.cancel === null &&
+        c.exit === 0 &&
+        Boolean(cases?.passed && !cases.failed);
+      let output: string | undefined;
+      if (!passedOk && buf.length > 0) {
+        try {
+          mkdirSync(x.outputDir, { recursive: true, mode: 0o700 });
+          const safe = step.label.replace(/[^A-Za-z0-9._-]+/gu, '-');
+          output = join(x.outputDir, `output-${safe}.log`);
+          writeFileSync(output, buf, { mode: 0o600 });
+        } catch {
+          output = undefined;
+        }
+      }
+      const failed: string[] = [];
+      let reasons: CommandAnswer['reasons'];
+      if (cases?.failed) {
+        try {
+          const reader = reportReader('junit-xml');
+          const rawMessages = new Map<number, string>();
+          const read = reader
+            ? reader(readFileSync(sub(x.reportRoot, entry.report!.path)), (idx, msg) =>
+                rawMessages.set(idx, msg),
+              )
+            : [];
+          const entries: { index: number; name: string; message: string }[] = [];
+          for (let i = 0; i < read.length; i += 1) {
+            if (read[i]!.outcome !== 'failed') continue;
+            const pos = failed.length;
+            if (pos < 20) failed.push(read[i]!.id);
+            const msg = rawMessages.get(i);
+            if (msg && pos < 20) entries.push({ index: pos, name: read[i]!.id, message: msg });
+          }
+          const formatted = formatFailureReasons(entries);
+          if (formatted.length > 0) reasons = formatted;
+        } catch {
+          /* fall back to saved output */
+        }
+      }
       const tail = lastLinesBounded(buf);
       const first =
         c.outcome === 'ended' && c.exit !== 0 ? `Ended with exit ${c.exit}.` : 'No passing tests.';
       const problems = cases?.failed ? [] : [first, ...(tail ? [tail] : [])];
-      const ans = {
+      const ans: CommandAnswer = {
         name: step.label,
         exit: c.exit,
-        failed: [],
+        failed,
+        ...(reasons ? { reasons } : {}),
         flaky: [],
         problems,
         stillRunning: [],
+        ...(output ? { output } : {}),
       };
       return judgeResult(step.label, c, cases, ans, ms, x.host.platform);
     };

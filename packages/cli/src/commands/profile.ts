@@ -213,6 +213,7 @@ export function resolveConfiguredCommand(input: {
   readonly skipped?: CommandSelection['skipped'];
   readonly tools?: Map<string, ToolCommand>;
   readonly pythonEnvironments?: Set<string>;
+  readonly allowWorkingTreeIgnore?: boolean;
 }): ToolCommand {
   const {
     host,
@@ -225,6 +226,7 @@ export function resolveConfiguredCommand(input: {
     skipped = [],
     tools,
     pythonEnvironments,
+    allowWorkingTreeIgnore = false,
   } = input;
   const { name, cwd = '.', tool, args = [], reports } = command;
   const own = below(cwd, tree);
@@ -241,6 +243,7 @@ export function resolveConfiguredCommand(input: {
       cwd,
       head,
       toolName: pythonTool,
+      allowWorkingTreeIgnore,
     });
     if (checked !== null) {
       start = checked.executable;
@@ -259,6 +262,7 @@ export function resolveConfiguredCommand(input: {
         cwd,
         head,
         toolName: pythonTool,
+        allowWorkingTreeIgnore,
       });
       throw new Error('unreachable');
     } else {
