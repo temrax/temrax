@@ -2,8 +2,8 @@
 // choice, prices) at a commit, from Git's own object ids, so a report can say which process a
 // delivery ran under and which deliveries changed it. The groups and their paths are settings.
 import { createHash } from 'node:crypto';
-import type { DeliveryMerge, Landing } from './deliveries.ts';
-import { fullId, GitReadFailure, processLog, treeFiles } from './local-git.ts';
+import type { DeliveryMerge, Landing, LineEntry } from './deliveries.ts';
+import { fullId, GitReadFailure, processLog, processPairs, treeFiles } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 /** A group name and the repository paths it covers: a file, or a folder with everything below. */
@@ -102,11 +102,40 @@ export interface ProcessRevision extends ProcessState {
 
 const HISTORY_MS = 5000;
 
+interface CommitStep {
+  readonly base: string;
+  readonly commit: string;
+}
+
+function lineSteps(
+  line: readonly LineEntry[],
+  base: string,
+  fromCommit: string,
+  toCommit: string,
+): readonly CommitStep[] | null {
+  const fromIndex = line.findIndex((entry) => entry.commit === fromCommit);
+  const toIndex = line.findIndex((entry) => entry.commit === toCommit);
+  if (fromIndex === -1 || toIndex < fromIndex) return null;
+  const steps: CommitStep[] = [];
+  let previous = base;
+  const start = base === fromCommit ? fromIndex + 1 : fromIndex;
+  for (let index = start; index <= toIndex; index++) {
+    const commit = line[index]!.commit;
+    steps.push({ base: previous, commit });
+    previous = commit;
+  }
+  return steps;
+}
+
 /** Every registered delivery is reported, including all five possible predecessors of
  * each change or mark. Older, unregistered landings cannot contribute a sample. */
 export async function readReportHistory(
   repository: string,
-  line: { merges: readonly DeliveryMerge[]; landings: readonly Landing[] },
+  line: {
+    merges: readonly DeliveryMerge[];
+    landings: readonly Landing[];
+    line?: readonly LineEntry[];
+  },
   groups: ProcessGroups,
   timeoutMs = HISTORY_MS,
 ) {
@@ -118,12 +147,21 @@ export async function readReportHistory(
   const deadline = performance.now() + timeoutMs;
   try {
     const base = first.base ?? first.commit;
-    history = await readRange(repository, { base, tip: last.commit }, groups, deadline);
+    const deliverySteps = line.line ? lineSteps(line.line, base, first.commit, last.commit) : null;
+    history =
+      deliverySteps !== null
+        ? await readSteps(repository, base, deliverySteps, groups, deadline)
+        : await readRange(repository, { base, tip: last.commit }, groups, deadline);
     // Later native or unregistered landings can still change the process. Spend only
     // the remaining budget on them and keep the delivery range if the extension fails.
     if (tip && tip.commit !== last.commit) {
-      const tail = { base: last.commit, tip: tip.commit };
-      const extra = await readRange(repository, tail, groups, deadline);
+      const tailSteps = line.line
+        ? lineSteps(line.line, last.commit, last.commit, tip.commit)
+        : null;
+      const extra =
+        tailSteps !== null
+          ? await readSteps(repository, last.commit, tailSteps, groups, deadline)
+          : await readRange(repository, { base: last.commit, tip: tip.commit }, groups, deadline);
       history = [...history, ...extra.slice(1)];
     }
     return { history, incomplete: false, timedOut: false };
@@ -142,6 +180,139 @@ export function readProcessHistory(
   return readRange(repository, range, groups, performance.now() + HISTORY_MS);
 }
 
+function makeBudget(deadline: number) {
+  return () => {
+    const ms = Math.ceil(deadline - performance.now());
+    if (ms <= 0) throw new GitReadFailure('process-history', null, true);
+    return ms;
+  };
+}
+
+async function seedBaseline(
+  repository: string,
+  base: string,
+  checked: ProcessGroups,
+  remaining: () => number,
+) {
+  const paths = Object.values(checked).flat();
+  const files = new Map<string, string>();
+  const tree = entries(await treeFiles(repository, base, remaining()));
+  for (const { path, id } of tree)
+    if (paths.some((prefix) => covers(prefix, path))) files.set(path, id);
+  const baseline: ProcessRevision = { ...stateOf(base, checked, tree), size: null };
+  return { files, paths, baseline };
+}
+
+function parseStepChanges(
+  fields: readonly string[],
+  startIndex: number,
+  files: Map<string, string>,
+  paths: readonly string[],
+  checked: ProcessGroups,
+  previousGroups: ProcessState['groups'],
+  commit: string,
+  invalid: () => GitReadFailure,
+) {
+  let index = startIndex;
+  let changed = 0;
+  let counted = 0;
+  let additions = 0;
+  let deletions = 0;
+  let binary = false;
+  let processChanged = false;
+  while (index < fields.length && !fields[index]!.startsWith('@')) {
+    const field = fields[index++]!.replace(/^\n/u, '');
+    if (field.startsWith(':')) {
+      // Without rename detection each raw change has exactly one NUL-delimited path.
+      const raw = /^:[0-7]{6} [0-7]{6} [a-f0-9]+ ([a-f0-9]+) ([ADMT])$/u.exec(field);
+      const path = fields[index++];
+      if (!raw || !fullId.test(raw[1]!) || !path) throw invalid();
+      changed++;
+      if (paths.some((prefix) => covers(prefix, path))) {
+        processChanged = true;
+        if (raw[2] === 'D') files.delete(path);
+        else files.set(path, raw[1]!);
+      }
+    } else {
+      const stats = /^(\d+|-)\t(\d+|-)\t/u.exec(field);
+      if (!stats) throw invalid();
+      counted++;
+      if (stats[1] === '-' || stats[2] === '-') binary = true;
+      else {
+        additions += Number(stats[1]);
+        deletions += Number(stats[2]);
+      }
+    }
+  }
+  if (changed !== counted || ![additions, deletions].every(Number.isSafeInteger)) throw invalid();
+  const state = processChanged
+    ? stateOf(
+        commit,
+        checked,
+        Array.from(files, ([path, id]) => ({ path, id })),
+      )
+    : Object.freeze({ commit, groups: previousGroups });
+  const revision: ProcessRevision = {
+    ...state,
+    size: {
+      files: changed,
+      additions: binary ? null : additions,
+      deletions: binary ? null : deletions,
+    },
+  };
+  return { revision, nextIndex: index };
+}
+
+async function readSteps(
+  repository: string,
+  base: string,
+  steps: readonly CommitStep[],
+  groups: ProcessGroups,
+  deadline: number,
+): Promise<readonly ProcessRevision[]> {
+  const checked = checkProcessGroups(groups);
+  if (
+    !fullId.test(base) ||
+    !steps.every((step) => fullId.test(step.base) && fullId.test(step.commit))
+  )
+    throw new TypeError('expected full commit ids');
+  const invalid = () => new GitReadFailure('process-history', null);
+  const remaining = makeBudget(deadline);
+  let previous = base;
+  for (const step of steps) {
+    if (step.base !== previous) throw invalid();
+    previous = step.commit;
+  }
+  const { files, paths, baseline } = await seedBaseline(repository, base, checked, remaining);
+  const revisions: ProcessRevision[] = [baseline];
+  if (steps.length === 0) {
+    remaining();
+    return revisions;
+  }
+  const fields = (await processPairs(repository, steps, remaining())).split('\0');
+  if (fields.pop() !== '') throw invalid();
+  let index = 0;
+  for (const step of steps) {
+    remaining();
+    if (fields[index++] !== `@${step.commit}`) throw invalid();
+    const { revision, nextIndex } = parseStepChanges(
+      fields,
+      index,
+      files,
+      paths,
+      checked,
+      revisions.at(-1)!.groups,
+      step.commit,
+      invalid,
+    );
+    index = nextIndex;
+    revisions.push(revision);
+  }
+  remaining();
+  if (index !== fields.length || revisions.length !== steps.length + 1) throw invalid();
+  return revisions;
+}
+
 async function readRange(
   repository: string,
   { base, tip }: { base: string; tip: string },
@@ -151,17 +322,9 @@ async function readRange(
   const checked = checkProcessGroups(groups);
   if (!fullId.test(base) || !fullId.test(tip)) throw new TypeError('expected full commit ids');
   const invalid = () => new GitReadFailure('process-history', null);
-  function remaining() {
-    const ms = Math.ceil(deadline - performance.now());
-    if (ms <= 0) throw new GitReadFailure('process-history', null, true);
-    return ms;
-  }
-  const paths = Object.values(checked).flat();
-  const files = new Map<string, string>();
-  const tree = entries(await treeFiles(repository, base, remaining()));
-  for (const { path, id } of tree)
-    if (paths.some((prefix) => covers(prefix, path))) files.set(path, id);
-  const revisions: ProcessRevision[] = [{ ...stateOf(base, checked, tree), size: null }];
+  const remaining = makeBudget(deadline);
+  const { files, paths, baseline } = await seedBaseline(repository, base, checked, remaining);
+  const revisions: ProcessRevision[] = [baseline];
   if (base === tip) {
     remaining();
     return revisions;
@@ -174,52 +337,18 @@ async function readRange(
     const header = /^@([a-f0-9]+) ([a-f0-9]+)(?: [a-f0-9]+)*$/u.exec(fields[index++]!);
     if (!header || !fullId.test(header[1]!) || header[2] !== revisions.at(-1)!.commit)
       throw invalid();
-    let changed = 0;
-    let counted = 0;
-    let additions = 0;
-    let deletions = 0;
-    let binary = false;
-    let processChanged = false;
-    while (index < fields.length && !fields[index]!.startsWith('@')) {
-      const field = fields[index++]!.replace(/^\n/u, '');
-      if (field.startsWith(':')) {
-        // Without rename detection each raw change has exactly one NUL-delimited path.
-        const raw = /^:[0-7]{6} [0-7]{6} [a-f0-9]+ ([a-f0-9]+) ([ADMT])$/u.exec(field);
-        const path = fields[index++];
-        if (!raw || !fullId.test(raw[1]!) || !path) throw invalid();
-        changed++;
-        if (paths.some((prefix) => covers(prefix, path))) {
-          processChanged = true;
-          if (raw[2] === 'D') files.delete(path);
-          else files.set(path, raw[1]!);
-        }
-      } else {
-        const stats = /^(\d+|-)\t(\d+|-)\t/u.exec(field);
-        if (!stats) throw invalid();
-        counted++;
-        if (stats[1] === '-' || stats[2] === '-') binary = true;
-        else {
-          additions += Number(stats[1]);
-          deletions += Number(stats[2]);
-        }
-      }
-    }
-    if (changed !== counted || ![additions, deletions].every(Number.isSafeInteger)) throw invalid();
-    const state = processChanged
-      ? stateOf(
-          header[1]!,
-          checked,
-          Array.from(files, ([path, id]) => ({ path, id })),
-        )
-      : Object.freeze({ commit: header[1]!, groups: revisions.at(-1)!.groups });
-    revisions.push({
-      ...state,
-      size: {
-        files: changed,
-        additions: binary ? null : additions,
-        deletions: binary ? null : deletions,
-      },
-    });
+    const { revision, nextIndex } = parseStepChanges(
+      fields,
+      index,
+      files,
+      paths,
+      checked,
+      revisions.at(-1)!.groups,
+      header[1]!,
+      invalid,
+    );
+    index = nextIndex;
+    revisions.push(revision);
   }
   remaining();
   if (revisions.at(-1)!.commit !== tip) throw invalid();
