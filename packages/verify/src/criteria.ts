@@ -43,16 +43,19 @@ export interface Reported {
   readonly problem: null | 'too_many' | 'unreadable_values';
   readonly names: readonly ReportedName[];
 }
-export type OpenReason =
-  | 'not_reported'
-  | 'line_not_added'
-  | 'named_twice'
-  | 'reserved_name'
-  | 'too_long'
-  | 'not_plain'
-  | 'secret'
-  | 'too_many'
-  | 'unreadable_values';
+const openReasons = [
+  'not_reported',
+  'line_not_added',
+  'named_twice',
+  'reserved_name',
+  'too_long',
+  'not_plain',
+  'secret',
+  'too_many',
+  'unreadable_values',
+] as const;
+export type OpenReason = (typeof openReasons)[number];
+const reasonCodes = new Set<string>(openReasons);
 export type Judged =
   | { readonly state: 'proven' }
   | { readonly state: 'open'; readonly reason: OpenReason }
@@ -168,7 +171,8 @@ function parseLine(raw: string): Statement | Problem | { none: string } | null {
   }
   if (action === 'open' || action === 'dropped') {
     if (!validField(body)) return unreadable(line);
-    return { id: id!, state: action, reason: body, text: null, in: null, expected: null };
+    const reason = reasonCodes.has(body) ? JSON.stringify(body) : body;
+    return { id: id!, state: action, reason, text: null, in: null, expected: null };
   }
   const split = rest.indexOf(' => ');
   if (split === -1 || (file !== undefined && !validProofPath(file))) return unreadable(line);
@@ -208,10 +212,15 @@ function revisionText(id: string, parents: readonly string[], bytes: Buffer) {
 async function history(target: GitRepository, main: string, head: string) {
   requireId(main);
   requireId(head);
-  const list = await gitText(target, ['rev-list', '--topo-order', '--parents', main, head]);
+  const shallow = (await gitText(target, ['rev-parse', '--is-shallow-repository'])).trim();
+  if (shallow !== 'true' && shallow !== 'false') throw new VerifyRefusal('git_failed');
+  // A complete repository lets Git exclude old main history before listing.
+  const range = shallow === 'true' ? [main, head] : [main + '..' + head];
+  const list = await gitText(target, ['rev-list', '--topo-order', '--parents', ...range]);
   const onMain = new Set([main]);
   const rows = [];
   for (const row of list.trim().split('\n')) {
+    if (!row) continue;
     const [id, ...parents] = row.split(' ');
     if (!id) throw new VerifyRefusal('git_failed');
     const feature = !onMain.delete(id);

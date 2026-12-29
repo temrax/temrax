@@ -177,14 +177,16 @@ test('use the first expectation and time through edits, withdrawal and reopening
   );
 });
 
-test('a base merge is not work, and a feature merge retains both sides in two Git starts', async (t) => {
+test('a base merge is not work, and a feature merge retains both sides in three Git starts', async (t) => {
   const { base, add, read, repo } = history(t);
   const main = repo.commit({ 'main.txt': 'hello' }, 'Criterion foreign: base => no');
   const mainTree = repo.run('rev-parse', main + '^{tree}');
   const tip = add([add([base], ask), main], 'Merge base', mainTree);
   const done = add([tip], 'Criterion second: word => yes', mainTree);
   const { result, starts } = await countGitStarts(repo.git, () => read(done, main));
-  assert.deepEqual(subcommands(starts), ['rev-list', 'cat-file']);
+  assert.deepEqual(subcommands(starts), ['rev-parse', 'rev-list', 'cat-file']);
+  assert.ok(starts[0]!.args.includes('--is-shallow-repository'));
+  assert.ok(starts[2]!.args.includes('--batch'));
   assert.deepEqual(
     result.criteria.map((c) => [c.id, c.named]),
     [
@@ -209,6 +211,61 @@ test('a base merge is not work, and a feature merge retains both sides in two Gi
     );
   }
 });
+test('a short branch reads the same two commits above a short and a long full history', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const messages = Array.from({ length: 1500 }, (_, i) =>
+    [
+      'commit refs/heads/long',
+      'mark :' + (i + 1),
+      'committer Example <example@example.invalid> 1700000000 +0000',
+      'data 3',
+      'old',
+      'from ' + (i ? ':' + i : base),
+      '',
+    ].join('\n'),
+  );
+  repo.feed(messages.join('\n') + '\ndone\n', 'fast-import', '--quiet');
+  const long = repo.run('rev-parse', 'long');
+  assert.equal(repo.run('rev-list', '--count', base + '..' + long), '1500');
+  for (const main of [base, long]) {
+    const head = add([main], ask);
+    const { result, starts } = await countGitStarts(repo.git, () => read(head, main));
+    assert.equal(result.complete, true);
+    assert.deepEqual(
+      result.criteria.map((c) => c.id),
+      ['amount'],
+    );
+    assert.deepEqual(starts.find((s) => s.args[0] === 'cat-file')?.asked, [head, main]);
+    assert.ok(starts.find((s) => s.args[0] === 'rev-list')?.args.includes(main + '..' + head));
+  }
+});
+
+test('reasons written by the author cannot masquerade as automatic open reasons', async (t) => {
+  const { base, add, read } = history(t);
+  const codes = [
+    'not_reported',
+    'line_not_added',
+    'named_twice',
+    'reserved_name',
+    'too_long',
+    'not_plain',
+    'secret',
+    'too_many',
+    'unreadable_values',
+  ];
+  const lines = codes.map((code, i) => 'Criterion c' + i + ' open: ' + code);
+  const head = add([base], [...lines, ask, update, 'Criterion spare open: no paper'].join('\n'));
+  const { criteria } = await read(head);
+  assert.deepEqual(
+    criteria.slice(0, codes.length).map((c) => c.reason),
+    codes.map((code) => '"' + code + '"'),
+  );
+  assert.equal(criteria.find((c) => c.id === 'amount')?.reason, 'named_twice');
+  assert.equal(criteria.find((c) => c.id === 'spare')?.reason, 'no paper');
+  const dropped = await read(add([head], 'Criterion spare dropped: not_reported'));
+  assert.equal(dropped.criteria.find((c) => c.id === 'spare')?.reason, '"not_reported"');
+});
+
 test('squash order cannot resolve a disagreement, but a new statement can', async (t) => {
   const { repo, base, add, read } = history(t);
   const changed = repo.commit({ 'guide.txt': 'written\n' }, 'work');
