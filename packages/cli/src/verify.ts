@@ -604,12 +604,21 @@ interface DirtyTreeStatus {
 function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
   const result = spawnSync(
     git,
-    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
+    [
+      '-C',
+      repository,
+      ...gitSettings,
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--ignore-submodules=dirty',
+    ],
     {
       env: gitEnvironment(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,
+      timeout: 10_000,
       windowsHide: true,
     },
   );
@@ -1702,10 +1711,16 @@ async function operateIn(
         ...(check ? { knownFailing: check } : {}),
       },
     });
-    const dirty =
-      verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
-        ? dirtyTreeStatus(request.git, request.repository)
-        : null;
+    const safeForStatus =
+      (verification.result.reason === 'dirty_tree' ||
+        verification.result.reason === 'stale_plan') &&
+      (
+        await untrustedConfigurationKeys({
+          repository: request.repository,
+          git: request.git,
+        }).catch(() => ['unreadable'])
+      ).length === 0;
+    const dirty = safeForStatus ? dirtyTreeStatus(request.git, request.repository) : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
     let imageChecks = 0;
     if (images) {

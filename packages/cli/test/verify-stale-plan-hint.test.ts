@@ -4,7 +4,7 @@
 // clean passing verification.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -33,7 +33,7 @@ function commitTrackedFiles(repository: string, files: Readonly<Record<string, s
 
 function editTrackedTestScript(targets: readonly string[]): string {
   return [
-    "import { writeFileSync } from 'node:fs';",
+    "import { existsSync, writeFileSync } from 'node:fs';",
     "import test from 'node:test';",
     `const targets = ${JSON.stringify(targets)};`,
     "test('edits tracked files during run', () => {",
@@ -118,7 +118,7 @@ test('T13 twin: untracked-only stale_plan keeps untracked hint and clean tests p
     {
       'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
       'test/a.test.mjs': [
-        "import { writeFileSync } from 'node:fs';",
+        "import { existsSync, writeFileSync } from 'node:fs';",
         "import test from 'node:test';",
         "test('writes untracked file', () => {",
         "  writeFileSync('generated-report.tmp', 'left behind\\n');",
@@ -152,4 +152,40 @@ test('T13 twin: untracked-only stale_plan keeps untracked hint and clean tests p
   const cleanExit = await run(['verify', 'run', ...cleanWorld.shared()], cleanWorld.host);
   assert.equal(cleanExit, EXIT.passed, JSON.stringify(cleanWorld.line()));
   assert.equal(cleanWorld.line().outcome, 'passed');
+});
+
+test('T13 safety regression: test planting a local git clean filter before stale_plan must never execute that filter during hint generation', async (t) => {
+  const witness = join('..', 'filter-witness.txt');
+  const w = verifyWorld(
+    t,
+    { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } },
+    {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+      '.gitattributes': '*.txt filter=planted\n',
+      'tracked.txt': 'original\n',
+      'test/a.test.mjs': [
+        "import { appendFileSync, writeFileSync } from 'node:fs';",
+        "import { join, resolve } from 'node:path';",
+        "import test from 'node:test';",
+        "test('plants clean filter and modifies tracked file', () => {",
+        "  const witnessPath = resolve('..', 'filter-witness.txt').replaceAll('\\\\', '/');",
+        "  appendFileSync(join('.git', 'config'), `\\n[filter \"planted\"]\\n\\tclean = node -e \\\"require(\\'node:fs\\').writeFileSync(\\x27${witnessPath}\\x27, \\x27ran\\x27)\\\"\\n`);",
+        "  writeFileSync('tracked.txt', 'modified by test\\n');",
+        '});',
+        '',
+      ].join('\n'),
+      '.gitignore': '',
+    },
+  );
+  const witnessAbs = join(w.repository, witness);
+  assert.equal(existsSync(witnessAbs), false);
+  const exit = await run(['verify', 'run', ...w.shared()], w.host);
+  assert.equal(exit, EXIT.domainBlocked);
+  const line = w.line();
+  assert.equal(line.reason, 'stale_plan', JSON.stringify(line));
+  assert.equal(
+    existsSync(witnessAbs),
+    false,
+    'planted local git filter must never execute outside the supervisor during stale_plan hint generation',
+  );
 });

@@ -2,7 +2,7 @@
 // Runs `ls-remote` and conditional `--force-with-lease` push from a disposable bare repository
 // that borrows objects via `objects/info/alternates`, never reading the checkout's `.git/config`
 // or running repository or global hooks.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import {
   mkdirSync,
   readdirSync,
@@ -928,11 +928,103 @@ async function targetTipMoved(
 }
 
 /**
+ * Atomically updates `trackingRef` from `oldValue` to `head` via `git update-ref --no-deref --stdin`
+ * using `start` / `prepare` / `commit` so the symbolic-ref check executes while Git holds the
+ * exclusive ref lock. If `trackingRef` is (or concurrently became) a symbolic ref — even one
+ * resolving to `oldValue` — the transaction aborts cleanly without touching the ref.
+ */
+export async function updateNonSymrefAtomically(
+  repo: GitRepository,
+  trackingRef: string,
+  head: string,
+  oldValue: string,
+): Promise<boolean> {
+  if (
+    !trackingRef.startsWith('refs/remotes/origin/') ||
+    /[\s\0]/u.test(trackingRef) ||
+    !OBJECT_ID.test(head) ||
+    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(oldValue)
+  )
+    return false;
+  const runner = gitPushCommand(repo.git);
+  const env = gitEnvironment();
+  return new Promise((resolveDone) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveDone(ok);
+    };
+    const child = spawn(
+      repo.git,
+      [
+        '-C',
+        repo.repository,
+        ...gitSettings,
+        'update-ref',
+        '--no-deref',
+        '-m',
+        'temrax deliver',
+        '--stdin',
+      ],
+      {
+        cwd: repo.repository,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      },
+    );
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {}
+      finish(false);
+    }, 10_000);
+    let stdout = '';
+    let decided = false;
+    child.stdin.on('error', () => undefined);
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+      const lines = stdout.split(/\r?\n/u);
+      if (!decided && lines.includes('prepare: ok')) {
+        decided = true;
+        // Exclusive ref lock is held: verify under the lock that trackingRef is NOT a symref.
+        void runner
+          .run({
+            args: ['-C', repo.repository, ...gitSettings, 'symbolic-ref', '--quiet', trackingRef],
+            cwd: repo.repository,
+            env,
+            timeoutMs: 5_000,
+          })
+          .then((sym) => {
+            const safeDirectRef = sym.exit === 1 && sym.stdout === '' && sym.stderr === '';
+            child.stdin.write(safeDirectRef ? 'commit\n' : 'abort\n');
+            child.stdin.end();
+          })
+          .catch(() => {
+            child.stdin.write('abort\n');
+            child.stdin.end();
+          });
+      }
+    });
+    child.on('error', () => finish(false));
+    child.on('close', (code) => {
+      const lines = stdout.split(/\r?\n/u);
+      finish(code === 0 && lines.includes('commit: ok'));
+    });
+    child.stdin.write(`start\nupdate ${trackingRef} ${head} ${oldValue}\nprepare\n`);
+  });
+}
+
+/**
  * Best-effort forward-only update of local `refs/remotes/origin/<target>` after a confirmed
  * direct push so immediate `temrax observe` and `temrax ui` see the delivery before `git fetch`.
- * Uses isolated Git settings and atomic compare-and-swap (`--no-deref`); never moves backwards,
- * crosses divergence, follows or replaces a symbolic ref, or overwrites a non-commit ref.
- * Never throws.
+ * Uses isolated Git settings and a lock-atomic `update-ref --no-deref --stdin` transaction
+ * (`start` / `prepare` / locked `symbolic-ref` check / `commit` or `abort`); never moves
+ * backwards, crosses divergence, follows or replaces a symbolic ref, or overwrites a non-commit
+ * ref. Never throws.
  */
 export async function advanceOriginTrackingRef(
   repo: GitRepository,
@@ -961,7 +1053,7 @@ export async function advanceOriginTrackingRef(
     ]);
     if (headCheck.exit !== 0 || headCheck.stdout.trim() !== head) return false;
 
-    // Never replace or dereference a symbolic ref (including dangling symrefs).
+    // Fast-path check before reading current OID; re-verified atomically under the ref lock below.
     const symCheck = await runIsolated(['symbolic-ref', '--quiet', trackingRef]);
     if (symCheck.exit === 0) return false;
 
@@ -982,20 +1074,11 @@ export async function advanceOriginTrackingRef(
       if (!(await isAncestor(repo, current, head))) return false;
       oldValue = current;
     } else {
-      // Absent ref: atomic zero-OID oldvalue ensures update-ref refuses if anything actually exists.
+      // Absent ref: atomic zero-OID oldvalue ensures prepare refuses if anything already exists.
       oldValue = '0'.repeat(head.length);
     }
 
-    const updated = await runIsolated([
-      'update-ref',
-      '--no-deref',
-      '-m',
-      'temrax deliver',
-      trackingRef,
-      head,
-      oldValue,
-    ]);
-    return updated.exit === 0;
+    return await updateNonSymrefAtomically(repo, trackingRef, head, oldValue);
   } catch {
     return false;
   }

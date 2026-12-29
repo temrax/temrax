@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
-import type { GitPushRunner } from '../src/git-push.ts';
+import { updateNonSymrefAtomically, type GitPushRunner } from '../src/git-push.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
@@ -282,6 +282,28 @@ test('M6 safety refusals: never rewinds, overwrites diverged/symbolic/non-commit
     tryRevParse(world.work, 'refs/remotes/origin/main'),
     blobOid,
     'non-commit refs/remotes/origin/main must never be overwritten',
+  );
+
+  // 6. Lock-atomic symref race regression: even when a symref resolves to oldValue (simulating a
+  //    concurrent symref replacement right before update-ref), updateNonSymrefAtomically aborts
+  //    under the held ref lock and leaves the symbolic ref untouched.
+  git(world.work, ['update-ref', '--no-deref', 'refs/remotes/origin/other', thirdCommit]);
+  git(world.work, ['symbolic-ref', 'refs/remotes/origin/main', 'refs/remotes/origin/other']);
+  const raceUpdated = await updateNonSymrefAtomically(
+    { repository: world.work, git: gitPath() },
+    'refs/remotes/origin/main',
+    fourthCommit,
+    thirdCommit,
+  );
+  assert.equal(
+    raceUpdated,
+    false,
+    'updateNonSymrefAtomically must abort on symref resolving to oldValue',
+  );
+  assert.equal(
+    git(world.work, ['symbolic-ref', 'refs/remotes/origin/main']),
+    'refs/remotes/origin/other',
+    'symbolic ref must remain intact after lock-atomic abort',
   );
   assert.equal(existsSync(join(infoDir, 'grafts')), true);
 });
