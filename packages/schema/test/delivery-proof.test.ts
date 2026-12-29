@@ -100,6 +100,8 @@ test('proven needs an observation, an open name may never have had an expectatio
     { ...open, reason: null },
     { ...open, by: 'test' },
     { ...open, text: 'no value' },
+    { ...open, state: 'dropped', text: 'the order total' },
+    { ...open, state: 'dropped', text: 'Criterion Total: 2', id: 'line-1234567x' },
     { ...item, changed: { in: null, expected: 'old', extra: true } },
     { ...item, expected: ['ghp', 'x'.repeat(36)].join('_') },
   ])

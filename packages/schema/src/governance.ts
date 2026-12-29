@@ -438,7 +438,9 @@ function checkCriterion(item: DeliveryProof['criteria'][number]) {
   if (item.expected === null) {
     invalidUnless(!proven && item.in === null && item.changed === null);
     // Only a withdrawn malformed line can have its text without an expectation.
-    invalidUnless(item.text === null || item.state === 'dropped');
+    invalidUnless(
+      item.text === null || (item.state === 'dropped' && /^line-[0-9a-f]{8}$/u.test(item.id)),
+    );
   } else {
     invalidUnless(item.text !== null && Array.from(item.text).length <= 200);
     if (proven) invalidUnless((item.by === 'file') === (item.in !== null));
