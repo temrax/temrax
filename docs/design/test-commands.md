@@ -271,6 +271,12 @@ After the command has ended, Temrax copies all reports to its private folder and
 with the path, the size and the SHA-256 of each. This index is the one report of the step. Its
 digest in the receipt binds every single report.
 
+For a command that exits successfully without a refusal, the index also records observations
+from passing cases in those same bytes and from the command's temporary proof file. Each
+name keeps up to two distinct values. The index marks withheld values, unreadable input and
+overflow. Older indexes have no such field. Only a green run supplies observations, through
+the original receipt of each test step. Observations do not change the run's verdict.
+
 The reading of a JUnit report from a project command is more tolerant about form than
 [the readers of the Node and Python runners](stack-runners.md) and as strict about results:
 
