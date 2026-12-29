@@ -49,7 +49,7 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ### Packages
 
-All 25 published packages move together on 2026-12-30. To update from 1.4.1, install
+All 25 published packages move together on 2026-12-29. To update from 1.4.1, install
 `temrax@1.5.0` in the same place. Keep your configuration and local records.
 
 ### Guarantees
