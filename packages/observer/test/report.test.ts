@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -568,6 +569,13 @@ test('a report never replaces an earlier one, and a time that is no UTC time nam
     readdirSync(join(root, '.temrax', 'observation', 'operational', 'reports')).sort(),
     ['20260201T000002000Z.json', '20260201T000002000Z.md'],
   );
+  // An existing JSON file alone refuses with EEXIST without leaving an orphan markdown file behind.
+  const orphan = { ...first, observedAt: '2026-02-01T00:00:03.000Z' };
+  const reports = join(root, '.temrax', 'observation', 'operational', 'reports');
+  writeFileSync(join(reports, '20260201T000003000Z.json'), '{"kept":true}\n');
+  assert.throws(() => writeReport(root, settings, orphan), { code: 'EEXIST' });
+  assert.equal(existsSync(join(reports, '20260201T000003000Z.md')), false);
+  assert.equal(readFileSync(join(reports, '20260201T000003000Z.json'), 'utf8'), '{"kept":true}\n');
 });
 
 function analysisOf(lines: readonly string[], expectedSources: readonly string[]) {
