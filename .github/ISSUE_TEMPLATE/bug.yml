@@ -1,10 +1,15 @@
 name: Bug report
 description: Report unexpected behavior in Temrax.
+labels:
+  - bug
 body:
   - type: markdown
     attributes:
       value: |
-        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new). Remove secrets, personal information and local paths from public examples.
+        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new).
+
+        This issue will be public. Remove personal information, local paths, private hostnames and repository names.
+        Never paste secrets, API keys, tokens, environment files, client session files or full logs.
   - type: input
     id: version
     attributes:
@@ -26,13 +31,29 @@ body:
       description: Claude Code, Codex or Antigravity, in the desktop app or on the command line. Write `none` if you ran Temrax yourself.
     validations:
       required: true
+  - type: input
+    id: tools
+    attributes:
+      label: Node.js and Git versions
+      description: Include the versions from `node --version` and `git --version`. For GitHub, add the version from `gh --version`.
+  - type: input
+    id: project
+    attributes:
+      label: Git host and project tools
+      description: Name the service, language, build tool and test runner. For example, GitLab with Python, uv and pytest. Leave out the repository URL.
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Include the relevant component and commands.
+      description: Include the relevant component and commands. For installation, tool or sandbox problems, summarize the relevant check from `npx temrax doctor`.
     validations:
       required: true
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: JSON line from Temrax, if available
+      description: Keep only `refusal`, `reason` and `message` when present. Remove sensitive details from the values before posting.
+      render: json
   - type: textarea
     id: result
     attributes:
