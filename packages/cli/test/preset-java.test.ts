@@ -1642,7 +1642,7 @@ test('Android preset resolves binary Kotlin Plugin<Project> convention plugins i
     'modules/jvm-core/build.gradle.kts': 'plugins { alias(libs.plugins.kotlin.jvm) }\n',
     'modules/jvm-core/src/test/kotlin/CoreTest.kt': 'class CoreTest',
   });
-  const args = fileNavigator.args;
+  const args = fileNavigator.args ?? [];
   assert.ok(args.includes('testDebugUnitTest'), JSON.stringify(args));
   assert.ok(args.includes(':modules:jvm-core:test'), JSON.stringify(args));
   assert.ok(!args.includes(':modules:database:test'), JSON.stringify(args));
@@ -1682,6 +1682,6 @@ test('Android preset resolves binary Kotlin Plugin<Project> convention plugins i
     'core/build.gradle.kts': 'plugins { alias(libs.plugins.acme.android.library) }\n',
     'core/src/test/kotlin/CoreTest.kt': 'class CoreTest',
   });
-  assert.ok(niaLib.args.includes('testDebugUnitTest'), JSON.stringify(niaLib.args));
+  assert.ok((niaLib.args ?? []).includes('testDebugUnitTest'), JSON.stringify(niaLib.args));
   assert.ok(niaLib.environment.includes('ANDROID_HOME'));
 });

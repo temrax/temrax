@@ -659,10 +659,10 @@ test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally boun
   });
   assert.equal(maxwell.commands.length, 1);
   assert.ok(
-    maxwell.commands[0]!.args.includes('-Dgpg.skip=true'),
+    (maxwell.commands[0]!.args ?? []).includes('-Dgpg.skip=true'),
     JSON.stringify(maxwell.commands[0]!.args),
   );
-  assert.deepEqual(maxwell.commands[0]!.args.slice(-2), ['clean', 'verify']);
+  assert.deepEqual((maxwell.commands[0]!.args ?? []).slice(-2), ['clean', 'verify']);
 
   // Valid twin A: maven-gpg-plugin inside a non-default release profile does not add -Dgpg.skip=true.
   const releaseProfile = answerOf({
@@ -672,7 +672,7 @@ test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally boun
     'src/test/java/com/example/AppTest.java': it,
   });
   assert.equal(releaseProfile.commands.length, 1);
-  assert.ok(!releaseProfile.commands[0]!.args.includes('-Dgpg.skip=true'));
+  assert.ok(!(releaseProfile.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
 
   // Valid twin B: maven-gpg-plugin only inside <pluginManagement> does not add -Dgpg.skip=true.
   const managedOnly = answerOf({
@@ -682,7 +682,7 @@ test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally boun
     'src/test/java/com/example/AppTest.java': it,
   });
   assert.equal(managedOnly.commands.length, 1);
-  assert.ok(!managedOnly.commands[0]!.args.includes('-Dgpg.skip=true'));
+  assert.ok(!(managedOnly.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
 
   // Valid twin C: maven-gpg-plugin bound only to deploy (after verify) does not add -Dgpg.skip=true.
   const deployOnly = answerOf({
@@ -690,5 +690,5 @@ test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally boun
     'src/test/java/com/example/AppTest.java': it,
   });
   assert.equal(deployOnly.commands.length, 1);
-  assert.ok(!deployOnly.commands[0]!.args.includes('-Dgpg.skip=true'));
+  assert.ok(!(deployOnly.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
 });
