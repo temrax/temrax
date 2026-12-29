@@ -307,22 +307,29 @@ export interface Applied {
   readonly main: string | null;
   readonly inEffect: boolean;
   readonly next:
-    | { readonly kind: 'setup'; readonly files: readonly string[] }
+    | {
+        readonly kind: 'setup';
+        readonly files: readonly string[];
+        readonly knowsCriteria?: boolean;
+      }
     | { readonly kind: 'wait'; readonly reason: Exclude<Reading['state'], 'read'> }
     | {
         readonly kind: 'pr';
         readonly branch: string;
         readonly isReviewed: boolean;
         readonly needsQa: boolean;
+        readonly knowsCriteria?: boolean;
       };
 }
 
+const CRITERION_NONE = ' -m "Criterion none: only Temrax settings"';
+
 // The commands work in PowerShell, cmd and a POSIX shell alike. A commit names its files, so what somebody
 // has staged beside them stays out.
-const delivery = (branch: string, needsQa: boolean) => [
+const delivery = (branch: string, needsQa: boolean, knowsCriteria: boolean) => [
   `git switch -c ${branch}`,
   'git add temrax.config.json',
-  'git commit -m "Set who reviews changes" temrax.config.json',
+  `git commit -m "Set who reviews changes"${knowsCriteria ? CRITERION_NONE : ''} temrax.config.json`,
   `git push -u origin ${branch}`,
   'gh pr create --fill',
   ...(needsQa ? ['temrax qa'] : []),
@@ -330,9 +337,13 @@ const delivery = (branch: string, needsQa: boolean) => [
 ];
 
 // The first setup goes to the main branch directly: `temrax deliver` reads its rules from there.
-const setup = (files: readonly string[]) => {
+const setup = (files: readonly string[], knowsCriteria: boolean) => {
   const words = files.flatMap((path) => shellWord(path) ?? []).join(' ');
-  return [`git add ${words}`, `git commit -m "Set up Temrax" ${words}`, 'git push'];
+  return [
+    `git add ${words}`,
+    `git commit -m "Set up Temrax"${knowsCriteria ? CRITERION_NONE : ''} ${words}`,
+    'git push',
+  ];
 };
 
 function deliveryLines({ main, inEffect, next }: Applied): string[] {
@@ -354,9 +365,10 @@ function deliveryLines({ main, inEffect, next }: Applied): string[] {
     next.kind === 'setup'
       ? `Not in effect yet. To bring all files of temrax init to ${place}, from that branch and in the top folder of the project:`
       : `Not in effect yet. To bring the file to ${place}, in the top folder of the project:`,
-    ...(next.kind === 'setup' ? setup(next.files) : delivery(next.branch, next.needsQa)).map(
-      (line) => `  ${line}`,
-    ),
+    ...(next.kind === 'setup'
+      ? setup(next.files, next.knowsCriteria ?? false)
+      : delivery(next.branch, next.needsQa, next.knowsCriteria ?? false)
+    ).map((line) => `  ${line}`),
     ...(next.kind === 'pr' && next.isReviewed
       ? [
           `The rules on ${place} ask for a review of this change before temrax deliver merges it (assignment_missing).`,

@@ -12,6 +12,9 @@ on a live GitHub Enterprise server).
 | GitLab, Bitbucket, Gitea, self-hosted HTTPS/SSH | `npx temrax init`                      | Yes                     | Conditional fast-forward Git push (no `gh`) | No (`github.com` only)      |
 | Local path or `file://` origin                  | `npx temrax init`                      | Yes                     | No (`checkout_refused`: HTTPS or SSH only)  | No                          |
 
+The table describes default delivery. If you [reserve the merge](configuration-contract.md#reserve-the-merge-for-the-owner),
+Temrax checks your change and leaves the final step to you on the server.
+
 ## GitLab, Bitbucket, Gitea, and self-hosted Git
 
 ### Prerequisites
@@ -21,7 +24,7 @@ on a live GitHub Enterprise server).
 - A single `origin` remote using `https://` or SSH (`ssh://`, `git@host:group/repo.git`, or
   `git@host:/srv/git/repo.git`) with **no password in the URL**.
 - Non-interactive Git authentication already working for `origin` (a Git credential helper for
-  HTTPS or an SSH key/agent for SSH) and permission to fast-forward the default branch.
+  HTTPS or an SSH key/agent for SSH) and, for default delivery, permission to fast-forward the default branch.
 - **No `gh` installation is needed.** Temrax never contacts GitHub or any other host API on this
   path.
 
@@ -84,9 +87,9 @@ start (`Verifying the change. This can take as long as the tests.` or
 `Delivering the change. This can take as long as the tests.`) and repeat every 55 seconds while the
 tests run, keeping stdout to one JSON line.
 
-Pushing your branch before `deliver` is required (`branch_unpushed` otherwise). Because Temrax
-executes its final push from an isolated disposable bare repository with checkout hooks disabled,
-pushing your branch first ensures your local Git hooks and any remote branch checks have already
+Pushing your branch before `deliver` is required (`branch_unpushed` otherwise). In the default mode Temrax
+executes its final push from an isolated disposable bare repository with checkout hooks disabled.
+Pushing your branch first ensures your local Git hooks and any remote branch checks have already
 run on that exact commit.
 
 ### 3. Deliver the verified commit
@@ -102,7 +105,11 @@ default branch, runs the test commands configured on the remote default branch a
 commit, and refuses to push if any test fails (`red_evidence`, exit `1`)
 or if uncommitted files sit in the checkout (`dirty_tree`, exit `1`).
 
-When verification passes, Temrax pushes once from a disposable bare repository outside the checkout
+With `operation.merge` set to `"owner"`, Temrax confirms both remote tips and shows the target,
+base and checked commit. It leaves the target unchanged. Merge on your server after comparing
+those values.
+
+By default, after verification Temrax pushes once from a disposable bare repository outside the checkout
 with compare-and-swap (`--force-with-lease`) pinned to the verified base commit and confirms the
 remote default branch tip afterwards. On success it exits `0` with `outcome: "merged"`,
 `transport: "git-push"`, and a message stating the verified test count, commits, and limit:
@@ -167,8 +174,8 @@ your GitHub Enterprise host, and run:
 npx temrax deliver
 ```
 
-Temrax verifies the merge commit locally and merges the pull request through `gh` on the pinned
-Enterprise host. Local inspection works the same way (`npx temrax observe` and `npx temrax ui`).
+Temrax verifies the merge locally and uses `gh` on the pinned Enterprise host.
+If you reserved the merge, follow the pull request link to finish there. Local inspection works the same way (`npx temrax observe` and `npx temrax ui`).
 
 ## What does not work yet
 

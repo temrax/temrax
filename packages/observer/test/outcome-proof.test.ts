@@ -20,7 +20,7 @@ const merge = (commit: string, mergedAt = since): DeliveryMerge => ({
   pullRequest: 7,
 });
 const record = (by: 'test' | 'file' | 'check', reviewed = false): ProofRecord => ({
-  subject: { head: 'head', tree: 'tree' },
+  subject: { base: 'base', head: 'head', tree: 'tree' },
   verify: 'result',
   review: reviewed ? { request: true } : null,
   unreadable: 0,

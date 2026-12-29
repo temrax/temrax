@@ -102,8 +102,8 @@ One job checks the batch. Its `claims` map the test IDs to decision positions.
 Identical bytes, expectation and capture share one judgement. An unchanged
 successful batch can reuse the recorded result. For identical pictures and claims,
 at most one repetition after a failing answer is allowed: two failing answers stand
-until a picture or claim changes, while a passing second answer merges and `deliver`
-reports both attempts with the reason from the first. Changing the checkout commit,
+until a picture or claim changes. A passing second answer lets delivery continue under
+the project's merge settings. `deliver` reports both attempts with the reason from the first. Changing the checkout commit,
 base, request order, ID, name, bytes, expectation or capture requires a new check.
 The evidence includes private images. Apply the same retention rules as for other
 sensitive test reports.

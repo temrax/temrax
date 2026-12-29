@@ -1,7 +1,7 @@
 // A default branch whose rules keep the landing for GitHub: the tests run, the gate decides, nothing is
 // sent, and the answer says what is left to do. The expected command and record are written by hand.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -9,7 +9,16 @@ import { deliverProject } from '../src/deliver.ts';
 import { observe } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
 import { accountHome } from './support/account-home.ts';
-import { decided, deliver, pullRule, settings, typed } from './support/deliver-protected.ts';
+import {
+  decided,
+  deliver,
+  mergePolicy,
+  pullRule,
+  settings,
+  typed,
+} from './support/deliver-protected.ts';
+import { VERIFIED_PROJECT } from './support/claim-7.ts';
+import { commit, countedStock, deliveries, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { typedIn } from './support/typed-in.ts';
@@ -188,4 +197,69 @@ test('the command takes the first way to merge that is allowed, and there may be
     assert.doesNotMatch(JSON.stringify(at.world.last()), /--admin|--auto/u);
   }
   assert.deepEqual(at.service.advances(), []);
+});
+
+test('only the target decides who merges a writable branch', async (t) => {
+  for (const owner of [true, false]) {
+    const at = await setup(t, 'pass', false, {
+      configText: mergePolicy(owner ? 'owner' : 'default'),
+      files: VERIFIED_PROJECT,
+    });
+    const { work } = at.world;
+    writeFileSync(join(work, 'temrax.config.json'), mergePolicy(owner ? 'default' : 'owner'));
+    const head = commit(work, stock, measured(countedStock));
+    const { deliver } = deliveries(at);
+    const { exit, answer } = await deliver();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.outcome, owner ? 'verified' : 'merged');
+    assert.equal(at.service.advances().length, owner ? 0 : 1);
+    assert.deepEqual(at.service.enqueues(), []);
+    if (!owner) continue;
+    assert.equal(answer.proof.state, 'proven');
+    assert.match(answer.message, /1 of 1 criterion, checked by a test/u);
+    assert.equal(answer.target, 'main');
+    assert.equal(answer.head, head);
+    assert.equal(answer.base, at.row.base);
+    assert.ok(answer.hint.includes('https://github.com/' + NAME + '/pull/7'));
+    assert.match(answer.hint, /operation\.merge/u);
+    assert.equal(answer.next.merge, null);
+    assert.equal(answer.next.collect, null);
+    const { gh, repo } = at.target;
+    const alone = [
+      'gate',
+      '--vcs',
+      'github',
+      '--gh',
+      gh,
+      '--git',
+      repo.git,
+      '--repository',
+      work,
+      '--repository-name',
+      NAME,
+      '--pull-request',
+      '7',
+      '--green',
+      answer.green,
+    ];
+    assert.equal(await run(alone, at.hostFor([at.row])), EXIT.passed);
+    assert.equal(at.world.last().next.merge, null);
+    assert.deepEqual(at.service.advances(), []);
+    assert.deepEqual(at.service.enqueues(), []);
+  }
+});
+
+test('owner handover still requires passing tests and the required review', async (t) => {
+  for (const review of [false, true]) {
+    const at = await setup(t, 'pass', false, {
+      configText: mergePolicy('owner', review),
+      files: VERIFIED_PROJECT,
+    });
+    commit(at.world.work, stock, measured(countedStock + (review ? '' : ' throw Error("red");')));
+    const { exit, answer } = await deliveries(at).deliver();
+    assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+    assert.equal(answer.outcome, 'blocked');
+    assert.deepEqual(at.service.advances(), []);
+    assert.deepEqual(at.service.enqueues(), []);
+  }
 });
