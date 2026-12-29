@@ -8,10 +8,13 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -34,6 +37,7 @@ import { UnreadableReport } from './formats/types.ts';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
 import { searchFiles, trackedAmong } from './report-files.ts';
+import { Observations } from './values.ts';
 
 export interface RunnableCommand {
   readonly name: string;
@@ -206,10 +210,68 @@ function invocation(file: string, args: readonly string[]) {
   };
 }
 
+const maximumProofBytes = 1024 * 1024;
+
+/** A project may replace its output. Never follow a link or allocate from an unchecked size. */
+function collectProof(path: string, values: Observations): void {
+  const before = lstatSync(path);
+  if (!before.isFile() || before.nlink !== 1 || before.size > maximumProofBytes)
+    return values.unreadable();
+  const file = openSync(
+    path,
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const opened = fstatSync(file);
+    if (
+      !opened.isFile() ||
+      opened.ino !== before.ino ||
+      opened.dev !== before.dev ||
+      opened.size !== before.size
+    )
+      return values.unreadable();
+    const bytes = Buffer.alloc(opened.size);
+    if (readSync(file, bytes) !== bytes.length || fstatSync(file).size !== bytes.length)
+      return values.unreadable();
+    values.lines(bytes);
+  } finally {
+    closeSync(file);
+  }
+}
+
+function finishProof(
+  own: string,
+  destination: string,
+  proof: string,
+  values: Observations,
+  exit?: number,
+): void {
+  try {
+    if (realpathSync.native(own) !== destination) return values.unreadable();
+    try {
+      if (exit === 0) collectProof(proof, values);
+    } finally {
+      if (realpathSync.native(own) === destination) rmSync(proof, { force: true });
+      else values.unreadable();
+    }
+  } catch {
+    // The run still owns a replacement (for example a directory) until normal cleanup.
+    values.unreadable();
+  }
+}
+
+function mayReportValues(format: string, bytes: Buffer): boolean {
+  if (format === 'go-json') return bytes.includes('"attr"');
+  return (
+    format === 'junit-xml' && (bytes.includes('<property') || bytes.includes('<!-- duration_ms '))
+  );
+}
+
 function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
+  proof: string,
   log: number,
   output: number | null,
 ): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
@@ -219,7 +281,7 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images') },
+      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images'), TEMRAX_PROOF: proof },
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
       stdio: ['ignore', output ?? log, log],
       windowsHide: true,
@@ -247,6 +309,8 @@ export async function runCommand(
   const own = report.replace(/\.json$/u, '');
   const fresh = join(own, 'new');
   const copies = join(own, 'copies');
+  const proof = join(own, 'proof');
+  const values = new Observations();
   const startedAt = Date.now();
   const finish = (rest: Partial<ReportIndex>, ran?: Awaited<ReturnType<typeof start>>): number => {
     const index: ReportIndex = {
@@ -266,6 +330,7 @@ export async function runCommand(
       expected: [],
       reports: [],
       ...rest,
+      ...(ran?.exit === 0 && !rest.refusal ? { values: values.result() } : {}),
     };
     writeFileSync(report, JSON.stringify(index), { flag: 'wx' });
     // A refused report cannot become a red test that a retry might turn green.
@@ -356,11 +421,17 @@ export async function runCommand(
 
   const log = openSync(join(own, 'output'), 'ax');
   const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
-  let ran: Awaited<ReturnType<typeof start>>;
+  let ran: Awaited<ReturnType<typeof start>> | undefined;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    ran = await start(command, folder, fresh, log, output);
+    const destination = realpathSync.native(own);
+    writeFileSync(proof, '', { flag: 'wx', mode: 0o600 });
+    try {
+      ran = await start(command, folder, fresh, proof, log, output);
+    } finally {
+      finishProof(own, destination, proof, values, ran?.exit);
+    }
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
@@ -373,8 +444,8 @@ export async function runCommand(
       ? worktreeCaseCheck({ repository: root, git: command.git })
       : null;
   if (check === 'unreadable') return finish({ refusal: cures.unknownWorktrees }, ran);
-  // Only a nested checkout needs the extra reading. Keep source paths out of the stored index.
-  const reader = check ? reportReader(command.format) : null;
+  // A nested checkout and the observations share one reading of the hashed bytes.
+  const reader = reportReader(command.format);
   const reports: CopiedReport[] = [];
   const problems: string[] = [];
   const add = (path: string, bytes: Uint8Array) =>
@@ -401,13 +472,21 @@ export async function runCommand(
       const bytes = readFileSync(file);
       if (path !== STDOUT_REPORT)
         writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
-      if (reader) {
+      const collect = ran.exit === 0 && mayReportValues(command.format, bytes);
+      if (reader && (check || collect)) {
         const sources = new Set<string>();
         try {
-          reader(bytes, undefined, sources);
+          const cases = reader(
+            bytes,
+            undefined,
+            check ? sources : undefined,
+            collect ? 'command' : undefined,
+          );
+          if (collect) values.cases(cases);
         } catch (error) {
           // The judge diagnoses unreadable copies. Their partial results never count.
           if (!(error instanceof UnreadableReport)) throw error;
+          if (collect) values.unreadable();
           sources.clear();
         }
         const match = check?.(folder, sources);
