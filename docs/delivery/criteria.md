@@ -8,8 +8,9 @@ report the values they observed on the delivered commit. Temrax compares both va
 
 Write one line per requested result into a commit message on your branch—ideally in the first,
 empty commit before changing code. Take the expected value from the user's request, not from your
-code. Then let the test that checks that result report the value it measured, under the same name,
-as its last line after its assertions.
+code. Write the short value itself, not a sentence: Temrax compares it as text. Then let the test
+that checks that result report the value it measured, under the same name, as its last line after
+its assertions.
 
 Temrax reads all commits on the branch that are not yet on the default branch. A criterion named
 after files already changed still counts and is marked as named later.
