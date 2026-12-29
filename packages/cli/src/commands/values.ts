@@ -29,15 +29,17 @@ export interface StepValues {
   readonly reported: Reported | null;
 }
 
-function withheld(value: string): ReportedName['withheld'] {
-  if (value.includes('&quot;') || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value)) return 'not_plain';
+function withheld(value: string, fromTestName = false): ReportedName['withheld'] {
+  if (hasFixedSecret([value])) return 'secret';
+  if ((fromTestName && value.includes('&quot;')) || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value))
+    return 'not_plain';
   value = value.trim();
   if (
     value.length > 2 * maximumCharacters ||
     (value.length > maximumCharacters && Array.from(value).length > maximumCharacters)
   )
     return 'too_long';
-  return hasFixedSecret([value]) ? 'secret' : null;
+  return null;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -99,10 +101,10 @@ export class Observations {
   private problem: Reported['problem'] = null;
 
   unreadable(): void {
-    this.problem ??= 'unreadable_values';
+    this.problem = 'unreadable_values';
   }
 
-  private add(name: string, raw: string): void {
+  private add(name: string, raw: string, fromTestName = false): void {
     if (!criterionName.test(name)) return;
     if (hasFixedSecret([name])) return this.unreadable();
     let entry = this.entries.get(name);
@@ -115,8 +117,9 @@ export class Observations {
       this.entries.set(name, entry);
     }
     const value = raw.trim();
-    const reason = withheld(raw);
-    if (reason) entry.withheld ??= reason;
+    const reason = withheld(raw, fromTestName);
+    if (reason === 'secret') entry.withheld = reason;
+    else if (reason) entry.withheld ??= reason;
     else if (entry.seen.length < maximumDistinct && !entry.seen.includes(value))
       entry.seen.push(value);
   }
@@ -124,7 +127,8 @@ export class Observations {
   cases(cases: readonly ReportCase[]): void {
     for (const entry of cases) {
       if (entry.outcome !== 'passed') continue;
-      for (const [name, value] of entry.values ?? []) this.add(name, value);
+      for (const [index, [name, value]] of (entry.values ?? []).entries())
+        this.add(name, value, entry.valueFromName && index === 0);
     }
   }
 
@@ -144,10 +148,16 @@ export class Observations {
         continue;
       }
       start = end + 1;
-      if (!line.trim()) continue;
+      if (!line) continue;
       const equal = line.indexOf('=');
-      const name = line.slice(0, equal).trim();
-      if (equal < 1 || !criterionName.test(name) || /[\r\0]/u.test(line)) {
+      const rawName = line.slice(0, equal);
+      const name = rawName.trim();
+      if (
+        equal < 1 ||
+        /[^a-z0-9_ -]/u.test(rawName) ||
+        !criterionName.test(name) ||
+        /[\r\0]/u.test(line)
+      ) {
         this.unreadable();
         continue;
       }
@@ -188,7 +198,7 @@ function storedValues(step: string, bytes: Uint8Array): StepValues {
       return unknown;
     }
     const collected = new Observations();
-    collected.cases(junitXml(bytes, undefined, undefined, true));
+    collected.cases(junitXml(bytes, undefined, undefined, 'built-in'));
     return { step, command: null, reported: collected.result() };
   } catch {
     return unknown;
