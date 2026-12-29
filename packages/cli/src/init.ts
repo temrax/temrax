@@ -107,7 +107,6 @@ import { cmakeScripts, CTEST_SCRIPT } from './presets/cpp.ts';
 import { findProjects, inFolder, notingNotRun, type TestsNotRun } from './presets/index.ts';
 import { goSetupNotes } from './presets/go.ts';
 import { javascriptExternalNote } from './presets/javascript.ts';
-import { PLAYWRIGHT_BROWSER_NOTE } from './presets/javascript.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
@@ -1367,12 +1366,7 @@ async function stackSettings(
       const existing = { ...saved, presetNotes: extraNotes };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
         if (options.flag('--json'))
-          return {
-            ...existing,
-            presetNotes: [...new Set([...extraNotes, ...presetNotes])],
-            notCovered: setup.withoutTests ?? [],
-            notRun,
-          };
+          return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],
@@ -1887,10 +1881,7 @@ export async function init(
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
   const jsonNotes = presetNotes.filter(
-    (note) =>
-      note === PYTHON_FILES_NOTE ||
-      note === PLAYWRIGHT_BROWSER_NOTE ||
-      note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
   );
   host.write(
     JSON.stringify({

@@ -1,10 +1,10 @@
 // V1.357: Real JavaScript projects (react-hook-form, vercel/swr, moment/luxon, radashi-org/radashi).
-// Tests each of the five ordered mechanisms with its refusal/valid twin:
+// Tests each of the ordered mechanisms with its refusal/valid twin:
 //   1. pnpm 11 verify-deps-before-run disabled in runCommand child env for pnpm tools only
 //   2. TZ forwarded in stepEnvironment on POSIX and Windows (with Claim 8 ambiguity check)
-//   3. Separate test:build scripts moved to notRun when unit tests exist (kept if sole test script)
-//   4. pnpm Playwright uses --use-stderr (not --silent) and init prints one browser-tests note
-//   5. Root deno.json refusal clarifies passing the real test command when deno.json is only for publishing
+//   3. pnpm Playwright uses --use-stderr (not --silent) and init prints one browser-tests note
+//   4. isTargetCovered proves equality only after stripping non-selecting flags (no silent omissions)
+//   5. Root deno.json refusal and AVA/tap/node --test fallback wording
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -25,6 +25,7 @@ import { indexPath } from '../src/commands/judge.ts';
 import { runCommand, type RunnableCommand } from '../src/commands/run-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands as jsCommands } from '../src/presets/javascript.ts';
+import { commandWords } from '../src/commands/command-line.ts';
 import { stepEnvironment } from '../src/verify-plan.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
@@ -174,77 +175,8 @@ test('V1.357 M3: stepEnvironment forwards TZ like LANG and preserves ambiguity/s
   );
 });
 
-test('V1.357 M2a: vercel/swr layout moves test:build to notRun while keeping Jest and Playwright', () => {
-  const files: Record<string, string> = {
-    'package.json': JSON.stringify({
-      name: 'swr',
-      packageManager: 'pnpm@10.33.0',
-      scripts: {
-        build: 'bunchee',
-        test: 'jest',
-        'test:build': 'jest --config jest.config.build.js',
-        'test:e2e': 'playwright test -c test/e2e/playwright.config.ts',
-      },
-      devDependencies: {
-        jest: '30.2.0',
-        '@playwright/test': '1.57.0',
-      },
-    }),
-    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
-    'jest.config.js': 'module.exports = {};\n',
-    'jest.config.build.js': 'module.exports = {};\n',
-    'test/e2e/playwright.config.ts':
-      "export default { webServer: { command: 'pnpm dev:e2e', port: 3000 } };\n",
-    'test/use-swr.test.tsx': 'test("ok", () => {});\n',
-    'test/e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
-  };
-  const plan = jsCommands({
-    paths: Object.keys(files).sort(),
-    read: (path) => files[path] ?? null,
-  });
-  if (typeof plan === 'string') assert.fail(plan);
-
-  assert.deepEqual(
-    plan.commands.map((cmd) => cmd.name),
-    ['jest', 'playwright'],
-  );
-  assert.ok(
-    plan.notRun?.some(
-      (entry) => entry.file === 'package.json' && entry.reason.includes('"test:build"'),
-    ),
-    `expected test:build in notRun, got: ${JSON.stringify(plan.notRun)}`,
-  );
-});
-
-test('V1.357 M2a twin: test:build stays planned when it is the only test script', () => {
-  const files: Record<string, string> = {
-    'package.json': JSON.stringify({
-      name: 'build-only-pkg',
-      scripts: {
-        'test:build': 'mocha build-tests/*.test.js',
-      },
-      devDependencies: {
-        mocha: '11.0.0',
-      },
-    }),
-    'package-lock.json': '{"lockfileVersion":3}\n',
-    'build-tests/output.test.js': 'it("ok", () => {});\n',
-  };
-  const plan = jsCommands({
-    paths: Object.keys(files).sort(),
-    read: (path) => files[path] ?? null,
-  });
-  if (typeof plan === 'string') assert.fail(plan);
-  assert.equal(plan.commands.length, 1);
-  assert.ok(
-    plan.commands[0]!.args?.some((arg) => arg === 'test:build' || arg.includes('build-tests')),
-    `expected test:build command to stay planned when sole script, got: ${JSON.stringify(plan.commands[0])}`,
-  );
-  assert.equal(plan.notRun?.some((entry) => entry.reason.includes('"test:build"')) ?? false, false);
-});
-
-test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright and prints one init browser-tests note', async (t) => {
-  const files: Record<string, string> = {
+test('V1.357 M2b: browser suite beside unit tests goes to notRun with working init command, while solo Playwright runs with pnpm --use-stderr', async (t) => {
+  const mixedFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'react-hook-form',
       scripts: {
@@ -264,14 +196,103 @@ test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright a
     'app/e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
   };
 
-  const plan = jsCommands({
-    paths: Object.keys(files).sort(),
-    read: (path) => files[path] ?? null,
+  // 1. Unit tests + Playwright browser suite -> configures ONLY unit tests and prints one notRun line
+  //    with the finished `temrax init ...` command to include both.
+  const mixedPlan = jsCommands({
+    paths: Object.keys(mixedFiles).sort(),
+    read: (path) => mixedFiles[path] ?? null,
   });
-  if (typeof plan === 'string') assert.fail(plan);
+  if (typeof mixedPlan === 'string') assert.fail(mixedPlan);
+  assert.deepEqual(
+    mixedPlan.commands.map((cmd) => cmd.name),
+    ['jest'],
+  );
+  assert.equal(mixedPlan.notRun?.length, 1, JSON.stringify(mixedPlan.notRun));
+  const pwNotRun = mixedPlan.notRun![0]!;
+  assert.match(pwNotRun.reason, /"e2e"/u);
+  assert.match(pwNotRun.reason, /pnpm --use-stderr run e2e/u);
+  const initCmdMatch = /to include both, run: temrax (init .+)$/u.exec(pwNotRun.reason);
+  assert.ok(initCmdMatch, `expected ready temrax init command, got: ${pwNotRun.reason}`);
 
-  const pw = plan.commands.find((cmd) => cmd.name === 'playwright');
-  assert.ok(pw, 'expected Playwright command to stay included by default');
+  // 2. Typing the printed `temrax init ...` command as it stands configures BOTH unit + Playwright.
+  const makeGitRepo = (name: string, files: Record<string, string>) => {
+    const world = makeWorld(t, {});
+    const initRepo = join(world.home, name);
+    for (const [rel, body] of Object.entries(files)) {
+      const dest = join(initRepo, ...rel.split('/'));
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(dest, body, 'utf8');
+    }
+    execFileSync(gitPath(), ['init', '-b', 'main'], { cwd: initRepo, stdio: 'ignore' });
+    execFileSync(gitPath(), ['config', 'user.name', 'Test'], { cwd: initRepo, stdio: 'ignore' });
+    execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], {
+      cwd: initRepo,
+      stdio: 'ignore',
+    });
+    execFileSync(gitPath(), ['add', '-A'], { cwd: initRepo, stdio: 'ignore' });
+    execFileSync(gitPath(), ['commit', '-m', 'Initial'], { cwd: initRepo, stdio: 'ignore' });
+    return { world, initRepo };
+  };
+
+  const { world: combinedWorld, initRepo: combinedRepo } = makeGitRepo('rhf-both', mixedFiles);
+  const printedArgv = commandWords(initCmdMatch[1]!);
+  assert.ok(
+    printedArgv && printedArgv[0] === 'init',
+    `could not parse printed args: ${initCmdMatch[1]}`,
+  );
+  const combinedExit = await run(
+    [...printedArgv, '--repository', combinedRepo],
+    combinedWorld.host,
+  );
+  assert.equal(combinedExit, EXIT.passed, combinedWorld.lines.at(-1));
+  const combinedCfg = JSON.parse(
+    readFileSync(join(combinedRepo, 'temrax.config.json'), 'utf8'),
+  ) as {
+    evidence: {
+      stack: {
+        commands: { tool: string; args: string[]; format: string; reports: unknown }[];
+        environment?: string[];
+      };
+    };
+  };
+  assert.equal(combinedCfg.evidence.stack.commands.length, 2);
+  assert.equal(combinedCfg.evidence.stack.commands[0]!.format, 'jest-json');
+  assert.equal(combinedCfg.evidence.stack.commands[1]!.format, 'junit-xml');
+  assert.equal(combinedCfg.evidence.stack.commands[1]!.reports, 'stdout');
+  assert.ok(combinedCfg.evidence.stack.commands[1]!.args.includes('--use-stderr'));
+  assert.ok(combinedCfg.evidence.stack.environment?.includes('PLAYWRIGHT_BROWSERS_PATH'));
+
+  // 3. Already set-up projects keep every saved command (including Playwright) on repeat `temrax init`.
+  const repeatExit = await run(['init', '--repository', combinedRepo], combinedWorld.host);
+  assert.equal(repeatExit, EXIT.passed, combinedWorld.lines.at(-1));
+  const afterRepeatCfg = JSON.parse(
+    readFileSync(join(combinedRepo, 'temrax.config.json'), 'utf8'),
+  ) as {
+    evidence: { stack: { commands: unknown[] } };
+  };
+  assert.equal(afterRepeatCfg.evidence.stack.commands.length, 2);
+
+  // 4. Solo Playwright twin (no unit suite) stays configured automatically with pnpm --use-stderr
+  //    so failing runs surface errors in diagnostics and passing runs keep stdout JUnit XML pure.
+  const soloPwFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'solo-playwright',
+      scripts: { 'test:e2e': 'playwright test' },
+      devDependencies: { '@playwright/test': '1.61.1' },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'playwright.config.ts':
+      "export default { webServer: { command: 'pnpm start', port: 3000 } };\n",
+    'e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const soloPlan = jsCommands({
+    paths: Object.keys(soloPwFiles).sort(),
+    read: (path) => soloPwFiles[path] ?? null,
+  });
+  if (typeof soloPlan === 'string') assert.fail(soloPlan);
+  assert.equal(soloPlan.commands.length, 1);
+  const pw = soloPlan.commands[0]!;
+  assert.equal(pw.name, 'playwright');
   assert.equal(pw.tool, 'pnpm');
   assert.equal(pw.reports, 'stdout');
   assert.ok(
@@ -293,7 +314,7 @@ test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright a
   const reportFile = join(reportRoot, ...indexPath(pw.name).split('/'));
   mkdirSync(dirname(reportFile), { recursive: true });
   const keptDir = join(errDir, 'kept');
-  const pwWorld = makeWorld(t, { candidateFiles: files });
+  const pwWorld = makeWorld(t, { candidateFiles: soloPwFiles });
   const pwCmd: RunnableCommand = {
     name: pw.name,
     cwd: pw.cwd ?? '.',
@@ -336,117 +357,10 @@ test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright a
   const pwPassOut = readFileSync(join(reportRoot, 'pw-pass', 'copies', '0'), 'utf8');
   assert.match(pwPassOut, /<testsuite name="pw"/u);
   assert.ok(!pwPassOut.includes('banner on stderr'), 'stderr banner must not enter stdout XML');
-
-  const browserNote = plan.notes?.find((note) => /Browser tests.*Playwright/u.test(note));
-  assert.ok(
-    browserNote,
-    `expected one-line browser tests note, got: ${JSON.stringify(plan.notes)}`,
-  );
-  assert.match(browserNote, /browsers/u);
-  assert.match(browserNote, /--test-command/u);
-  assert.ok(!browserNote.includes('\n'), 'browser tests note must be a single line');
-
-  // Verify `temrax init` surfaces the browser-tests note in both terminal output and JSON notes.
-  const shown: string[] = [];
-  const world = makeWorld(t, {});
-  const initRepo = join(world.home, 'rhf-init');
-  for (const [rel, body] of Object.entries(files)) {
-    const dest = join(initRepo, ...rel.split('/'));
-    mkdirSync(dirname(dest), { recursive: true });
-    writeFileSync(dest, body, 'utf8');
-  }
-  execFileSync(gitPath(), ['init', '-b', 'main'], { cwd: initRepo, stdio: 'ignore' });
-  execFileSync(gitPath(), ['config', 'user.name', 'Test'], { cwd: initRepo, stdio: 'ignore' });
-  execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], {
-    cwd: initRepo,
-    stdio: 'ignore',
-  });
-  execFileSync(gitPath(), ['add', '-A'], { cwd: initRepo, stdio: 'ignore' });
-  execFileSync(gitPath(), ['commit', '-m', 'Initial'], { cwd: initRepo, stdio: 'ignore' });
-  const exit = await run(['init', '--repository', initRepo], {
-    ...world.host,
-    terminal: () => ({
-      show: (text: string) => {
-        shown.push(text);
-      },
-      ask: async () => '',
-    }),
-  });
-  assert.equal(exit, EXIT.passed, world.lines.at(-1));
-  const json = JSON.parse(world.lines.at(-1)!) as { notes?: string[] };
-  assert.ok(
-    json.notes?.some((note) => /Browser tests.*Playwright/u.test(note)),
-    `expected browser tests note in init JSON, got: ${JSON.stringify(json.notes)}`,
-  );
-  assert.ok(
-    shown.some((text) => /Browser tests.*Playwright/u.test(text)),
-    `expected browser tests note in init terminal output, got: ${JSON.stringify(shown)}`,
-  );
-
-  // Repeated `temrax init --json` on unchanged saved commands retains the browser-tests note.
-  const repeatExit = await run(['init', '--json', '--repository', initRepo], world.host);
-  assert.equal(repeatExit, EXIT.passed, world.lines.at(-1));
-  const repeatJson = JSON.parse(world.lines.at(-1)!) as { notes?: string[] };
-  assert.ok(
-    repeatJson.notes?.some((note) => /Browser tests.*Playwright/u.test(note)),
-    `expected browser tests note on repeated init --json, got: ${JSON.stringify(repeatJson.notes)}`,
-  );
 });
 
-test('V1.357 accounting: sole test:build under parent build, multiple build variants, and distinct node --test selections stay planned', () => {
-  // 1. Dep-only Mocha + build:check calling test:build must not skip the sole test:build script.
-  const parentBuildFiles: Record<string, string> = {
-    'package.json': JSON.stringify({
-      name: 'parent-build-only',
-      scripts: {
-        build: 'tsc',
-        'test:build': 'mocha checks/build.test.mjs',
-        'build:check': 'npm run build && npm run test:build',
-      },
-      devDependencies: { mocha: '11.0.0' },
-    }),
-    'package-lock.json': '{"lockfileVersion":3}\n',
-    'checks/build.test.mjs': 'it("ok", () => {});\n',
-  };
-  const parentBuildPlan = jsCommands({
-    paths: Object.keys(parentBuildFiles).sort(),
-    read: (path) => parentBuildFiles[path] ?? null,
-  });
-  if (typeof parentBuildPlan === 'string') assert.fail(parentBuildPlan);
-  assert.ok(
-    parentBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build')),
-    `expected sole test:build planned despite build:check, got: ${JSON.stringify(parentBuildPlan.commands)}`,
-  );
-
-  // 2. Two test:build:* variants with no unit tests must both stay planned (first must not hide second).
-  const multiBuildFiles: Record<string, string> = {
-    'package.json': JSON.stringify({
-      name: 'multi-build-only',
-      scripts: {
-        'test:build:cjs': 'mocha checks/cjs.test.cjs',
-        'test:build:esm': 'mocha checks/esm.test.mjs',
-      },
-      devDependencies: { mocha: '11.0.0' },
-    }),
-    'package-lock.json': '{"lockfileVersion":3}\n',
-    'checks/cjs.test.cjs': 'it("cjs", () => {});\n',
-    'checks/esm.test.mjs': 'it("esm", () => {});\n',
-  };
-  const multiBuildPlan = jsCommands({
-    paths: Object.keys(multiBuildFiles).sort(),
-    read: (path) => multiBuildFiles[path] ?? null,
-  });
-  if (typeof multiBuildPlan === 'string') assert.fail(multiBuildPlan);
-  assert.ok(
-    multiBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build:cjs')),
-    `expected test:build:cjs planned, got: ${JSON.stringify(multiBuildPlan.commands)}`,
-  );
-  assert.ok(
-    multiBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build:esm')),
-    `expected test:build:esm planned, got: ${JSON.stringify(multiBuildPlan.commands)}`,
-  );
-
-  // 3. Distinct node --test positional selections must never silently drop the second script.
+test('V1.357 accounting: distinct selections (node positionals, shards, vitest configs) stay covered or named while identical selections deduplicate', () => {
+  // 1. Distinct node --test positional selections must never silently drop the second script.
   const nodeSplitFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'node-two-suites',
@@ -472,6 +386,89 @@ test('V1.357 accounting: sole test:build under parent build, multiple build vari
   assert.ok(
     allArgs.some((args) => args.includes('test/b.mjs')),
     `expected test/b.mjs planned, got: ${JSON.stringify(allArgs)}`,
+  );
+
+  // 4. Sharded node --test scripts must never treat shard 2/2 as covered by shard 1/2.
+  const shardFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'node-sharded',
+      scripts: {
+        test: 'node --test --test-shard=1/2',
+        'test:second': 'node --test --test-shard=2/2',
+      },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/a.test.mjs': 'import test from "node:test"; test("a", () => {});\n',
+  };
+  const shardPlan = jsCommands({
+    paths: Object.keys(shardFiles).sort(),
+    read: (path) => shardFiles[path] ?? null,
+  });
+  if (typeof shardPlan === 'string') assert.fail(shardPlan);
+  const shardArgs = shardPlan.commands.map((cmd) => (cmd.args ?? []).join(' '));
+  assert.ok(
+    shardArgs.some((args) => args.includes('run test ') || args.includes('--test-shard=1/2')),
+    `expected shard 1/2 planned, got: ${JSON.stringify(shardArgs)}`,
+  );
+  assert.ok(
+    shardArgs.some(
+      (args) => args.includes('run test:second ') || args.includes('--test-shard=2/2'),
+    ),
+    `expected shard 2/2 planned, got: ${JSON.stringify(shardArgs)}`,
+  );
+
+  // 5. Vitest --project shortcut must not treat the same project name under a different --config as covered.
+  const vitestCfgFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'vitest-two-configs',
+      scripts: {
+        test: 'vitest run --project unit --config configs/node.ts',
+        'test:dom': 'vitest run --project unit --config configs/dom.ts',
+      },
+      devDependencies: { vitest: '3.2.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'configs/node.ts': 'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
+    'configs/dom.ts': 'export default { test: { projects: [{ test: { name: "unit" } }] } };\n',
+    'test/a.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+  };
+  const vitestCfgPlan = jsCommands({
+    paths: Object.keys(vitestCfgFiles).sort(),
+    read: (path) => vitestCfgFiles[path] ?? null,
+  });
+  if (typeof vitestCfgPlan === 'string') assert.fail(vitestCfgPlan);
+  const vitestArgs = vitestCfgPlan.commands.map((cmd) => (cmd.args ?? []).join(' '));
+  assert.ok(
+    vitestArgs.some((args) => args.includes('test')),
+    `expected root test planned, got: ${JSON.stringify(vitestArgs)}`,
+  );
+  assert.ok(
+    vitestArgs.some((args) => args.includes('test:dom')),
+    `expected test:dom under configs/dom.ts planned, got: ${JSON.stringify(vitestArgs)}`,
+  );
+
+  // 4. Valid twin: identical selection differing only by non-selecting flags (--coverage) still deduplicates.
+  const dedupFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'vitest-same-selection',
+      scripts: {
+        test: 'vitest run',
+        'test:cov': 'vitest run --coverage',
+      },
+      devDependencies: { vitest: '3.2.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/a.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+  };
+  const dedupPlan = jsCommands({
+    paths: Object.keys(dedupFiles).sort(),
+    read: (path) => dedupFiles[path] ?? null,
+  });
+  if (typeof dedupPlan === 'string') assert.fail(dedupPlan);
+  assert.equal(dedupPlan.commands.length, 1);
+  assert.equal(
+    dedupPlan.notRun?.some((entry) => entry.reason.includes('"test:cov"')) ?? false,
+    false,
   );
 });
 
