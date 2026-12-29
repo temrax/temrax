@@ -2071,6 +2071,172 @@ export function vitestNestedBrowserConfig(
   return null;
 }
 
+interface VitestConfigSummary {
+  readonly includes: readonly string[] | null;
+  readonly environment: string | null;
+  readonly hasExclude: boolean;
+  readonly hasProjects: boolean;
+  readonly mergedBase: string | null;
+}
+
+function resolveRelativeJsConfig(
+  fromFile: string,
+  specifier: string,
+  paths: readonly string[],
+): string | null {
+  const dir = posix.dirname(fromFile);
+  const raw = posix.normalize(dir === '.' ? specifier : `${dir}/${specifier}`);
+  if (raw === '.' || raw === '..' || raw.startsWith('../')) return null;
+  if (paths.includes(raw)) return raw;
+  const stem = raw.replace(/\.(?:[cm]?js)$/u, '');
+  const extensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
+  for (const base of stem === raw ? [raw] : [raw, stem]) {
+    for (const ext of extensions) {
+      const candidate = `${base}.${ext}`;
+      if (paths.includes(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+function vitestMergedBaseConfig(
+  configPath: string,
+  stripped: string,
+  paths: readonly string[],
+): string | null {
+  const mergeMatch = /\bmergeConfig\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(stripped);
+  if (!mergeMatch) return null;
+  const ident = mergeMatch[1]!;
+  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const importMatch =
+    new RegExp(`\\bimport\\s+${escaped}\\s+from\\s+['"](\\.\\.?/[^'"]+)['"]`, 'u').exec(stripped) ??
+    new RegExp(
+      `\\b(?:const|let|var)\\s+${escaped}\\s*=\\s*require\\(\\s*['"](\\.\\.?/[^'"]+)['"]\\s*\\)`,
+      'u',
+    ).exec(stripped);
+  if (!importMatch) return null;
+  const resolved = resolveRelativeJsConfig(configPath, importMatch[1]!, paths);
+  return resolved && resolved !== configPath ? resolved : null;
+}
+
+function extractVitestTestProps(stripped: string): Map<string, string> | null {
+  const anchors = [
+    ...stripped.matchAll(/\bdefineConfig\s*\(\s*\{/gu),
+    ...stripped.matchAll(/\bexport\s+default\s*\{/gu),
+    ...stripped.matchAll(/\bmergeConfig\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*\{/gu),
+  ];
+  for (let index = anchors.length - 1; index >= 0; index -= 1) {
+    const match = anchors[index]!;
+    const openBrace = match.index + match[0].length - 1;
+    const body = extractBalancedDelim(stripped, openBrace, '{', '}');
+    if (body === null) continue;
+    const outer = extractTopLevelProps(`{${body}}`);
+    const rawTest = outer?.get('test');
+    if (!rawTest || !rawTest.startsWith('{') || !rawTest.endsWith('}')) continue;
+    const testProps = extractTopLevelProps(rawTest);
+    if (testProps) return testProps;
+  }
+  return null;
+}
+
+function parseStaticStringArray(raw: string | undefined): readonly string[] | null {
+  if (!raw || !raw.startsWith('[') || !raw.endsWith(']')) return null;
+  const items = splitTopLevelItems(raw.slice(1, -1));
+  if (!items || items.length === 0) return null;
+  const values: string[] = [];
+  for (const item of items) {
+    const quoted = /^(['"])([^'"]+)\1$/u.exec(item);
+    if (!quoted) return null;
+    values.push(quoted[2]!);
+  }
+  return values;
+}
+
+function vitestConfigSummary(
+  configPath: string,
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): VitestConfigSummary | null {
+  const text = read(configPath);
+  if (text === null) return null;
+  const stripped = stripJsComments(text);
+  const mergedBase = vitestMergedBaseConfig(configPath, stripped, paths);
+  const testProps = extractVitestTestProps(stripped);
+  if (!testProps) {
+    return mergedBase
+      ? { includes: null, environment: null, hasExclude: false, hasProjects: false, mergedBase }
+      : null;
+  }
+  const hasProjects = testProps.has('projects') || testProps.has('workspace');
+  const hasExclude = testProps.has('exclude');
+  const rawEnv = testProps.get('environment');
+  let environment: string | null = null;
+  if (rawEnv !== undefined) {
+    const envQuoted = /^(['"])([^'"]+)\1$/u.exec(rawEnv);
+    environment = envQuoted ? envQuoted[2]! : '__dynamic__';
+  }
+  const includes = parseStaticStringArray(testProps.get('include'));
+  return { includes, environment, hasExclude, hasProjects, mergedBase };
+}
+
+function normalizeGlobPattern(pattern: string): string {
+  return pattern.replace(/^\.\//u, '');
+}
+
+/** Whether `supersetPath` extends `basePath` via `mergeConfig` in the same test environment. */
+export function vitestConfigExtends(
+  supersetPath: string,
+  basePath: string,
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): boolean {
+  if (supersetPath === basePath) return false;
+  const sup = vitestConfigSummary(supersetPath, paths, read);
+  const base = vitestConfigSummary(basePath, paths, read);
+  if (!sup || !base || sup.mergedBase !== basePath) return false;
+  if (sup.hasProjects || base.hasProjects || sup.hasExclude) return false;
+  if (sup.environment === '__dynamic__' || base.environment === '__dynamic__') return false;
+  return sup.environment === null || sup.environment === (base.environment ?? 'node');
+}
+
+/** Whether `existingPath` statically covers every test matched by `candidatePath` in the same environment. */
+export function vitestConfigCovers(
+  existingPath: string,
+  candidatePath: string,
+  paths: readonly string[],
+  read: (path: string) => string | null,
+): boolean {
+  if (existingPath === candidatePath) return true;
+  if (vitestConfigExtends(existingPath, candidatePath, paths, read)) return true;
+  const existing = vitestConfigSummary(existingPath, paths, read);
+  const candidate = vitestConfigSummary(candidatePath, paths, read);
+  if (!existing || !candidate) return false;
+  if (existing.hasProjects || candidate.hasProjects || candidate.mergedBase !== null) return false;
+  if (existing.hasExclude) return false;
+  const base = existing.mergedBase ? vitestConfigSummary(existing.mergedBase, paths, read) : null;
+  if (base && (base.hasProjects || base.hasExclude)) return false;
+  const existingEnv = existing.environment ?? base?.environment ?? 'node';
+  const candidateEnv = candidate.environment ?? 'node';
+  if (
+    existingEnv === '__dynamic__' ||
+    candidateEnv === '__dynamic__' ||
+    existingEnv !== candidateEnv
+  )
+    return false;
+  if (!candidate.includes || candidate.includes.length === 0) return false;
+  const existingIncludes = [...(existing.includes ?? []), ...(base?.includes ?? [])].map(
+    normalizeGlobPattern,
+  );
+  if (existingIncludes.length === 0) return false;
+  return candidate.includes.every((pattern) => {
+    const norm = normalizeGlobPattern(pattern);
+    return existingIncludes.some(
+      (covered) =>
+        covered === norm || (!/[*?[\]{}]/u.test(norm) && globToRegExp(covered).test(norm)),
+    );
+  });
+}
+
 const RUNNER_FLAG_EXAMPLES: Readonly<Record<TestRunner | 'deno', string>> = {
   jest: '--test-command "npx --no-install jest --ci --no-cache --no-watchman --bail=0 --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json"',
   vitest:

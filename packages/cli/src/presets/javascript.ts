@@ -45,6 +45,8 @@ import {
   targetBuildsScope,
   vitestBrowserConfigState,
   vitestBrowserProvider,
+  vitestConfigCovers,
+  vitestConfigExtends,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
   vitestModeArg,
@@ -590,6 +592,27 @@ function resolveExplicitConfigPath(scope: string, cfg: string): string | null {
   return normalized;
 }
 
+function effectiveVitestConfigPath(
+  scope: string,
+  args: readonly string[],
+  explicitField: string | undefined,
+  paths: readonly string[],
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+): string | null {
+  const explicit = explicitField ?? configArgFrom(args);
+  if (explicit) return resolveExplicitConfigPath(scope, explicit);
+  const fallback =
+    scope === '.'
+      ? findConfigFile(paths, '.', /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u)
+      : (memberMap.get(scope)?.vitestConfig ??
+        findConfigFile(
+          paths,
+          scope,
+          /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u,
+        ));
+  return fallback ? resolveExplicitConfigPath(scope, fallback) : null;
+}
+
 function missingExplicitConfig(
   paths: readonly string[],
   read: PresetProject['read'],
@@ -697,9 +720,39 @@ function isTargetCovered(
       }
     }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
-    return cfg
-      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-      : !changesScope && !configArgFrom(existingArgs);
+    if (
+      cfg
+        ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+        : !changesScope && !configArgFrom(existingArgs)
+    ) {
+      return true;
+    }
+    if (
+      runner === 'vitest' &&
+      !changesScope &&
+      !existing.projects &&
+      existing.scope === scope &&
+      !hasRunnerPositionals(args) &&
+      projects.length === 0 &&
+      vitestProjectArgs(existingArgs).length === 0
+    ) {
+      const existingVitestCfg = effectiveVitestConfigPath(
+        existing.scope,
+        existingArgs,
+        existing.config,
+        paths,
+        memberMap,
+      );
+      const targetVitestCfg = effectiveVitestConfigPath(scope, args, undefined, paths, memberMap);
+      if (
+        existingVitestCfg &&
+        targetVitestCfg &&
+        vitestConfigCovers(existingVitestCfg, targetVitestCfg, paths, read)
+      ) {
+        return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -1152,9 +1205,52 @@ function scanExtraScripts(
             }
             break;
           }
-          const upgradeIndex = target.coverage
+          let upgradeIndex = target.coverage
             ? planned.findIndex((entry) => sameTestSelection(entry, target))
             : -1;
+          const isSpecialVitestKey =
+            /^test[:_-](?:e2e|browser|visual|dts|types?)(?:[:_-]|$)/iu.test(key);
+          if (
+            upgradeIndex < 0 &&
+            target.runner === 'vitest' &&
+            !isSpecialVitestKey &&
+            !hasSuiteFilter(target.args ?? []) &&
+            !hasRunnerPositionals(target.args ?? []) &&
+            vitestProjectArgs(target.args ?? []).length === 0
+          ) {
+            const targetVitestCfg = effectiveVitestConfigPath(
+              target.scope,
+              target.args ?? [],
+              target.config,
+              paths,
+              memberMap,
+            );
+            if (targetVitestCfg) {
+              upgradeIndex = planned.findIndex((entry) => {
+                if (
+                  entry.runner !== 'vitest' ||
+                  entry.scope !== target.scope ||
+                  entry.projects ||
+                  (entry.wrapped && !target.wrapped) ||
+                  hasSuiteFilter(entry.args ?? []) ||
+                  hasRunnerPositionals(entry.args ?? []) ||
+                  vitestProjectArgs(entry.args ?? []).length > 0
+                ) {
+                  return false;
+                }
+                const entryCfg = effectiveVitestConfigPath(
+                  entry.scope,
+                  entry.args ?? [],
+                  entry.config,
+                  paths,
+                  memberMap,
+                );
+                return (
+                  entryCfg !== null && vitestConfigExtends(targetVitestCfg, entryCfg, paths, read)
+                );
+              });
+            }
+          }
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
           if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);

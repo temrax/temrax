@@ -5237,3 +5237,137 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     'test:e2e',
   ]);
 });
+
+test('JavaScript preset deduplicates subset and mergeConfig Vitest configurations without dropping distinct suites', () => {
+  // 1. SubBoost/subboost shape: no root "test" script; default vitest.config.ts covers
+  //    vitest.core.config.ts, and vitest.coverage.ts extends vitest.config.ts via mergeConfig
+  //    with coverage thresholds -> emit only test:coverage once (not 3 overlapping runs).
+  const subboost = planPure({
+    'package.json': JSON.stringify({
+      name: 'subboost',
+      private: true,
+      workspaces: ['packages/*', 'local'],
+      scripts: {
+        'test:unit': 'vitest run',
+        'test:core': 'vitest run --config vitest.core.config.ts',
+        'test:coverage': 'vitest run --config vitest.coverage.ts --coverage',
+      },
+      devDependencies: { vitest: '5.0.5', '@vitest/coverage-v8': '5.0.5' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    environment: "node",\n' +
+      '    include: [\n' +
+      '      "packages/core/src/**/*.test.ts",\n' +
+      '      "packages/ui/src/**/*.test.ts",\n' +
+      '      "local/**/*.test.ts",\n' +
+      '    ],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.core.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    include: ["packages/core/src/**/*.test.ts"],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.coverage.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(\n' +
+      '  baseConfig,\n' +
+      '  defineConfig({\n' +
+      '    test: {\n' +
+      '      include: ["test/**/*.test.ts"],\n' +
+      '      coverage: {\n' +
+      '        include: ["packages/**/*.ts"],\n' +
+      '        exclude: ["**/*.test.ts"],\n' +
+      '        thresholds: { lines: 97 },\n' +
+      '      },\n' +
+      '    },\n' +
+      '  }),\n' +
+      ');\n',
+    'packages/core/package.json': JSON.stringify({ name: '@subboost/core' }),
+    'packages/core/src/a.test.ts': '',
+    'packages/ui/package.json': JSON.stringify({ name: '@subboost/ui' }),
+    'packages/ui/src/b.test.ts': '',
+    'local/package.json': JSON.stringify({ name: '@subboost/local' }),
+    'local/c.test.ts': '',
+    'test/extra.test.ts': '',
+  });
+  assert.ok(typeof subboost !== 'string', String(subboost));
+  assert.deepEqual(subboost.commands.map(scriptKeyOfCommand), ['test:coverage']);
+  assert.equal(subboost.notRun, undefined, JSON.stringify(subboost.notRun));
+
+  // 2. Negative twin A: disjoint Vitest include globs both run.
+  const disjoint = planPure({
+    'package.json': JSON.stringify({
+      name: 'disjoint-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.extra.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/unit/**/*.test.ts"] } });\n',
+    'vitest.extra.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/integration/**/*.test.ts"] } });\n',
+    'src/unit/a.test.ts': '',
+    'src/integration/b.test.ts': '',
+  });
+  assert.ok(typeof disjoint !== 'string', String(disjoint));
+  assert.deepEqual(disjoint.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  // 3. Negative twin B: same include under a different test environment both run.
+  const diffEnv = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-env-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:dom': 'vitest run --config vitest.dom.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { environment: "node", include: ["src/**/*.test.ts"] } });\n',
+    'vitest.dom.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { environment: "jsdom", include: ["src/**/*.test.ts"] } });\n',
+    'src/a.test.ts': '',
+  });
+  assert.ok(typeof diffEnv !== 'string', String(diffEnv));
+  assert.deepEqual(diffEnv.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:dom']);
+
+  // 4. Negative twin C: a test:e2e script using mergeConfig does not replace the unit test script.
+  const e2eMerge = planPure({
+    'package.json': JSON.stringify({
+      name: 'e2e-merge-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'vitest run --config vitest.e2e.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.e2e.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(baseConfig, defineConfig({ test: { include: ["e2e/**/*.test.ts"] } }));\n',
+    'src/a.test.ts': '',
+    'e2e/b.test.ts': '',
+  });
+  assert.ok(typeof e2eMerge !== 'string', String(e2eMerge));
+  assert.deepEqual(e2eMerge.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
+});
