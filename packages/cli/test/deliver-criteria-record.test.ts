@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseDeliveryProof } from '@temrax/schema/governance';
@@ -15,6 +16,46 @@ function recorded(work: string) {
   const ref = 'refs/temrax/proofs';
   const name = git(work, ['ls-tree', '--name-only', ref]);
   return parseDeliveryProof(git(work, ['show', ref + ':' + name]));
+}
+
+for (const busy of [true, false]) {
+  test('a merge answers once when gate cleanup ' + (busy ? 'throws' : 'succeeds'), async (t) => {
+    const at = await setup(t);
+    const { work, world } = at.world;
+    commit(work, stock, report);
+    const { deliver } = deliveries(at);
+    const before = world.lines.length;
+    const remove = fs.rmSync;
+    const failure = Object.assign(new Error('gate checkout is busy'), { code: 'EBUSY' });
+    try {
+      if (busy) {
+        fs.rmSync = new Proxy(remove, {
+          apply(fn, self, args) {
+            if (
+              typeof args[0] === 'string' &&
+              args[0].includes(join('gate', 'checkouts')) &&
+              at.service.advances().length
+            )
+              throw failure;
+            return Reflect.apply(fn, self, args);
+          },
+        });
+        syncBuiltinESMExports();
+        await assert.rejects(deliver(), (error) => error === failure);
+      } else {
+        assert.equal((await deliver()).exit, 0);
+      }
+    } finally {
+      fs.rmSync = remove;
+      syncBuiltinESMExports();
+    }
+    assert.equal(at.service.advances().length, 1);
+    assert.equal(world.lines.length, before + 1);
+    const answer = at.world.last();
+    assert.equal(answer.outcome, 'merged');
+    assert.equal(answer.proof.state, 'verified');
+    assert.equal(recorded(work).subject.head, answer.head);
+  });
 }
 
 test('a file and test prove a request on the landed tree when main moved without impact', async (t) => {

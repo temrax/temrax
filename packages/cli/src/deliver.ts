@@ -1598,31 +1598,40 @@ async function verifyAndDeliver(
   };
   await refresh?.publish();
   const expected = refresh ? { ...pull, fixedBase: true } : pull;
-  const exit = await gateVerified(answering, repo, name, gh, expected, green, {
-    binding: images.binding,
-    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) => {
-      if (freshPull.base !== dutiesBase) {
-        duties = deliveryDuties(freshConfig, await changedPaths(repo, freshPull.base, freshMerge));
-        dutiesBase = freshPull.base;
-      }
-      return imageDelivery(
-        host,
-        target,
-        { base: freshPull.base, head: freshPull.head, number: freshPull.id },
-        (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
-        freshConfig,
-        green,
-        commandsOf(evidenceSettings(freshConfig).stack).length > 0,
-        {
-          merge: freshMerge,
-          ...(knownOrder === undefined ? {} : { order: knownOrder }),
-        },
-      );
-    },
-    onUpdate: (updated) => {
-      currentImageChecks = updated.imageChecks;
-    },
-  });
-  if (gateAnswer) host.write(JSON.stringify(await withGateProof(gateAnswer, finish, duties)));
-  return exit;
+  try {
+    return await gateVerified(answering, repo, name, gh, expected, green, {
+      binding: images.binding,
+      recheck: async (freshPull, freshConfig, freshMerge, knownOrder) => {
+        if (freshPull.base !== dutiesBase) {
+          duties = deliveryDuties(
+            freshConfig,
+            await changedPaths(repo, freshPull.base, freshMerge),
+          );
+          dutiesBase = freshPull.base;
+        }
+        return imageDelivery(
+          host,
+          target,
+          { base: freshPull.base, head: freshPull.head, number: freshPull.id },
+          (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
+          freshConfig,
+          green,
+          commandsOf(evidenceSettings(freshConfig).stack).length > 0,
+          {
+            merge: freshMerge,
+            ...(knownOrder === undefined ? {} : { order: knownOrder }),
+          },
+        );
+      },
+      onUpdate: (updated) => {
+        currentImageChecks = updated.imageChecks;
+      },
+    });
+  } finally {
+    if (gateAnswer) {
+      const answer = gateAnswer;
+      const result = await withGateProof(answer, finish, duties).catch(() => answer);
+      host.write(JSON.stringify(result));
+    }
+  }
 }
