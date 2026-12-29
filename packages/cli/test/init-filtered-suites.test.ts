@@ -18,7 +18,8 @@ for (const filtered of [true, false]) {
           devDependencies: { vitest: '3.2.4', '@playwright/test': '1.61.1' },
         }),
         'package-lock.json': '{"lockfileVersion":3,"packages":{}}',
-        'playwright.config.ts': "export default {testDir:'./browser'};\n",
+        'playwright.config.ts':
+          "export default {testDir:'./browser',webServer:{command:'npm run dev',port:3000}};\n",
         'cart.test.js': "import {it} from 'vitest';it('cart',()=>{});\n",
         'browser/smoke.spec.ts':
           "import {test} from '@playwright/test';test('smoke',async()=>{});\n",

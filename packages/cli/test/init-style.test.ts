@@ -374,7 +374,8 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
       'package-lock.json':
         '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
       'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
-      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'playwright.config.ts':
+        'export default { testDir: "./e2e", webServer: { command: "npm run dev", port: 3000 } };\n',
       'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
       '.prettierrc':
         JSON.stringify(
@@ -564,7 +565,8 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
       'package-lock.json':
         '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
       'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
-      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'playwright.config.ts':
+        'export default { testDir: "./e2e", webServer: { command: "npm run dev", port: 3000 } };\n',
       'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
       '.prettierrc': '{}\n',
       '.editorconfig': 'root = true\n[*.{json,yml,yaml}]\nindent_style = space\nindent_size = 4\n',
@@ -591,7 +593,8 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
       'package-lock.json':
         '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
       'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
-      'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+      'playwright.config.ts':
+        'export default { testDir: "./e2e", webServer: { command: "npm run dev", port: 3000 } };\n',
       'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
       '.editorconfig': 'root = true\n[*]\nindent_size = 4\n',
     });

@@ -52,14 +52,18 @@ test('Playwright aliases keep nested configs', () => {
         devDependencies: { vitest: '4.0.0', '@playwright/test': '1.50.0' },
       }),
       'package-lock.json': NPM_LOCK_V3,
-      'browser/pw.ts': 'export default {};',
+      'browser/pw.ts': "export default { webServer: { command: 'npm run dev', port: 3000 } };",
       'browser/home.spec.ts': "import { test } from '@playwright/test';",
     };
     const result = planPure(files);
     assert.equal(result.commands.length, 2);
     assert.deepEqual(result.commands[1]!.args!.slice(0, 4), ['--silent', 'run', key, '--']);
     assert.equal(result.commands[1]!.reports, 'stdout');
-    const both = planPure({ ...files, 'playwright.config.ts': 'export default {};' });
+    const both = planPure({
+      ...files,
+      'playwright.config.ts':
+        "export default { webServer: { command: 'npm run dev', port: 3000 } };",
+    });
     assert.deepEqual(
       both.commands.map((c) => c.tool),
       ['npm', 'npx', 'npm'],
@@ -168,7 +172,8 @@ test('Only a scheduled Playwright alias can replace the default browser run', ()
         devDependencies: { '@playwright/test': '1.50.0' },
       }),
       'package-lock.json': NPM_LOCK_V3,
-      'playwright.config.ts': "export default {testDir:'./e2e'};",
+      'playwright.config.ts':
+        "export default {testDir:'./e2e',webServer:{command:'npm run dev',port:3000}};",
       'tests/cart.test.ts': "test('cart', () => {});",
       'e2e/home.spec.ts': "import { test } from '@playwright/test';",
     });

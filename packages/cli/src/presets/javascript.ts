@@ -393,6 +393,68 @@ function playwrightAlias(key: string, value: string) {
   return parsed.kind === 'runner' && parsed.runner === 'playwright' ? parsed : null;
 }
 
+function playwrightConfigFileOf(
+  target: PlannedTarget,
+  rootPlaywrightConfig: string | undefined,
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+): string | null {
+  if (target.runner !== 'playwright') return null;
+  const cfgArg = configArgFrom(target.args ?? []);
+  if (cfgArg) return target.scope === '.' ? cfgArg : `${target.scope}/${cfgArg}`;
+  if (target.config) {
+    return target.scope === '.' ? target.config : `${target.scope}/${target.config}`;
+  }
+  if (target.scope === '.') return rootPlaywrightConfig ?? null;
+  const memberCfg = memberMap.get(target.scope)?.playwrightConfig;
+  return memberCfg ? `${target.scope}/${memberCfg}` : null;
+}
+
+function hasEffectivePlaywrightWebServer(stripped: string): boolean {
+  for (const match of stripped.matchAll(
+    /(?:['"]webServer['"]\s*:|\bwebServer\s*:|\bwebServer\s*[,}])/gu,
+  )) {
+    const token = match[0];
+    if (!token.endsWith(':')) return true;
+    const after = stripped.slice(match.index! + token.length).trimStart();
+    if (/^(?:undefined\b|null\b|false\b|\[\s*\]|\{\s*\})/u.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+function hasEffectivePlaywrightBaseUrl(stripped: string): boolean {
+  for (const match of stripped.matchAll(/(?:['"]baseURL['"]|\bbaseURL)\s*:/gu)) {
+    const after = stripped.slice(match.index! + match[0].length).trimStart();
+    if (/^(?:undefined\b|null\b|false\b|''|""|``)/u.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+function playwrightMissingServerKind(
+  target: PlannedTarget,
+  rootPlaywrightConfig: string | undefined,
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+  read: PresetProject['read'],
+): 'remote' | 'local-base-url' | 'no-server' | null {
+  if (target.runner !== 'playwright') return null;
+  const rel = playwrightConfigFileOf(target, rootPlaywrightConfig, memberMap);
+  if (!rel) return 'no-server';
+  const content = read(rel);
+  if (content === null) return null;
+  const stripped = stripJsComments(content);
+  if (hasEffectivePlaywrightWebServer(stripped)) return null;
+  if (
+    /(?:['"]baseURL['"]|\bbaseURL)\s*:[^\n;]*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::|\/|['"`]))[a-zA-Z0-9.-]+/u.test(
+      stripped,
+    )
+  ) {
+    return 'remote';
+  }
+  if (hasEffectivePlaywrightBaseUrl(stripped)) return 'local-base-url';
+  return 'no-server';
+}
+
 function separatePlaywrightScript(
   member: WorkspaceMember,
   rootScripts: Readonly<Record<string, string>>,
@@ -600,6 +662,7 @@ function scanExtraScripts(
   read: PresetProject['read'],
   root: Manifest | null,
   memberMap: ReadonlyMap<string, WorkspaceMember>,
+  rootPlaywrightConfig: string | undefined,
   skippedMemberPlaywright: ReadonlySet<string>,
   skippedRootScripts: ReadonlySet<string>,
   rootHasVitestBrowserProject: boolean,
@@ -892,26 +955,25 @@ function scanExtraScripts(
           });
           continue;
         }
-        const playwrightHasRemoteBaseUrl = (target: PlannedTarget) => {
-          if (target.runner !== 'playwright') return false;
-          const cfgArg = configArgFrom(target.args ?? []);
-          if (!cfgArg) return false;
-          const rel = target.scope === '.' ? cfgArg : `${target.scope}/${cfgArg}`;
-          const content = read(rel);
-          if (content === null) return false;
-          const stripped = stripJsComments(content);
-          if (/\bwebServer\s*:/u.test(stripped)) return false;
-          return /\bbaseURL\s*:[^\n;]*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::|\/|['"`]))[a-zA-Z0-9.-]+/u.test(
-            stripped,
+        if (
+          hasUnitTests &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.runner === 'playwright')
+        ) {
+          const kinds = resolved.map((target) =>
+            playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, read),
           );
-        };
-        if (hasUnitTests && resolved.length > 0 && resolved.every(playwrightHasRemoteBaseUrl)) {
-          notRun.push({
-            folder: scope,
-            file: manifestPath(scope),
-            reason: `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`,
-          });
-          continue;
+          if (kinds.every((kind) => kind !== null)) {
+            const allRemote = kinds.every((kind) => kind === 'remote');
+            notRun.push({
+              folder: scope,
+              file: manifestPath(scope),
+              reason: allRemote
+                ? `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`
+                : `runs Playwright without a webServer in its separate "${key}" script, so Temrax does not start an external server`,
+            });
+            continue;
+          }
         }
         if (
           hasUnitTests &&
@@ -2400,8 +2462,40 @@ function planCommands(
           scope: '.',
           ...(rootPlaywrightConfig ? { config: rootPlaywrightConfig } : {}),
         };
-    if (aliasRunsDefault && !rootHasPlaywrightE2e) pendingBrowser = browser;
-    else planned.push(browser);
+    const hasOtherUnitTests =
+      planned.some((entry) => entry.runner !== 'playwright') ||
+      [...memberOwnScripts.values()].some((targets) =>
+        targets.some((target) => target.runner !== 'playwright'),
+      );
+    const missingServer = hasOtherUnitTests
+      ? playwrightMissingServerKind(browser, rootPlaywrightConfig, memberMap, read)
+      : null;
+    if (missingServer !== null) {
+      if (useE2eScript) {
+        notRun.push({
+          folder: '.',
+          file: 'package.json',
+          reason:
+            missingServer === 'remote'
+              ? 'runs Playwright against a remote URL in its separate "test:e2e" script, not in offline unit tests'
+              : 'runs Playwright without a webServer in its separate "test:e2e" script, so Temrax does not start an external server',
+        });
+        skippedRootScripts.add('test:e2e');
+      } else if (!aliasRunsDefault) {
+        notRun.push({
+          folder: '.',
+          file: rootPlaywrightConfig ?? 'package.json',
+          reason:
+            missingServer === 'remote'
+              ? 'configures Playwright against a remote URL, not in offline unit tests'
+              : 'configures Playwright without a webServer, so Temrax does not start an external server',
+        });
+      }
+    } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
+      pendingBrowser = browser;
+    } else {
+      planned.push(browser);
+    }
   }
   const rootPlaywrightCfgArg =
     singleRoot?.runner === 'playwright' ? configArgFrom(singleRoot.args ?? []) : null;
@@ -2616,6 +2710,7 @@ function planCommands(
       read,
       root,
       memberMap,
+      rootPlaywrightConfig,
       skippedMemberPlaywright,
       skippedRootScripts,
       rootVitestInfo.hasBrowserProject,
@@ -2809,6 +2904,27 @@ function planCommands(
     );
   }
 
+  // Solo Playwright targets whose config declares a baseURL without an effective webServer
+  // cannot run without an external server started outside Temrax; move them to notRun.
+  let droppedPlaywrightNoServer = false;
+  for (let i = planned.length - 1; i >= 0; i -= 1) {
+    const target = planned[i]!;
+    if (target.runner !== 'playwright') continue;
+    const kind = playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, read);
+    if (kind !== 'remote' && kind !== 'local-base-url') continue;
+    const cfg = playwrightConfigFileOf(target, rootPlaywrightConfig, memberMap);
+    planned.splice(i, 1);
+    droppedPlaywrightNoServer = true;
+    notRun.push({
+      folder: target.scope,
+      file: cfg ?? manifestPath(target.scope),
+      reason:
+        kind === 'remote'
+          ? 'configures Playwright against a remote URL without a webServer'
+          : 'configures Playwright with a baseURL but no webServer, so Temrax does not start an external server',
+    });
+  }
+
   const hasUnitTests = planned.some((target) => target.runner !== 'playwright');
   const declaredUnsupported = UNSUPPORTED_RUNNERS.filter((name) => allDeps.has(name));
   if (declaredUnsupported.length > 0) {
@@ -2934,6 +3050,9 @@ function planCommands(
   }
   const nested = rawNested.filter((entry) => !coveredNested.has(entry.folder));
   if (!result.length) {
+    if (droppedPlaywrightNoServer) {
+      return { commands: [], environment: [], keepAdapter: false, notRun };
+    }
     if (!isRealTestScript(rawTestScript)) {
       if (depth === 0 && nested.length > 0) {
         return planNestedSubprojects(
