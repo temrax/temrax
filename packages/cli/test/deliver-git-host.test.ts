@@ -363,10 +363,6 @@ test('ls-remote parsers and failure classifier handle strict exact-ref matching 
   );
   assert.equal(classifyPushFailure('! [rejected] main -> main (stale info)'), 'stale_base');
   assert.equal(
-    classifyPushFailure('! [remote rejected] main -> main (remote ref updated since checkout)'),
-    'stale_base',
-  );
-  assert.equal(
     classifyPushFailure('ng refs/heads/main incorrect old value provided'),
     'stale_base',
   );

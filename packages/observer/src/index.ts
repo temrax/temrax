@@ -206,4 +206,4 @@ export {
   outcomeLevels,
   type OutcomeLevels,
 } from './report.ts';
-export { outcomeLine, undecidableLine, type OutcomeLineContext } from './outcome-line.ts';
+export { outcomeLine, undecidableLine } from './outcome-line.ts';
