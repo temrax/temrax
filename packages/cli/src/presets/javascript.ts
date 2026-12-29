@@ -3031,7 +3031,8 @@ function planCommands(
       if (browserConfig) {
         return (
           `Vitest configuration "${browserConfig}" enables browser tests, which need a browser that Temrax does not install. ` +
-          'Name the unit test command with --project, for example --test-command "npx --no-install vitest run --project <name> --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml".'
+          'Name the unit test command with --project, for example --test-command "npx --no-install vitest run --project <name> --reporter=junit --outputFile={reports}/vitest.xml" --test-reports "{reports}/vitest.xml". ' +
+          'If all tests run in a browser and the browser is installed on this machine, omit --project, keep any --mode or --config flags from your test script, and add --test-environment PLAYWRIGHT_BROWSERS_PATH.'
         );
       }
     }

@@ -103,8 +103,10 @@ Keep local SDK paths and build products out of Git.
 - Dart or Flutter folders without `*_test.dart` files return no command so they do not block mixed
   repositories.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert the result first and report the measured value (never a literal) as
+the test's last line via `TEMRAX_PROOF`:
+`if (Platform.environment['TEMRAX_PROOF'] case final p?) File(p).writeAsStringSync('balance-after=$x\n', mode: FileMode.append);`
+— see [Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
 
 ## Device integration tests and environment
 

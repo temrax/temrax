@@ -69,8 +69,12 @@ const goSetup =
 const jsSetup =
   "At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');";
 const context = 'Vitest 3.2+ with { annotate } from the test context: ';
+const vitestFallback =
+  'If { annotate } is unavailable (for example, a custom test wrapper), Node tests can write to TEMRAX_PROOF instead:';
+const vitestBrowserNote =
+  'In browser-sandboxed tests without Node file access, mark the criterion open with `Criterion <name> open: <reason>`.';
 const olderVitest =
-  'For older or unknown Vitest versions, use a project test command with TEMRAX_PROOF.';
+  'For older or unknown Vitest versions, or when { annotate } is unavailable (for example, a custom test wrapper), Node tests can use a project test command with TEMRAX_PROOF (in browser-sandboxed tests without Node file access, mark the criterion open).';
 const file =
   "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'total-with-tax=' + total.toFixed(2) + '\\n');";
 
@@ -86,7 +90,7 @@ test('the examples follow the project commands, including a Vitest report writte
   assert.deepEqual(own('node', ['--test', '--test-reporter=junit']), [node]);
   assert.deepEqual(
     own('npm', ['run', 'test', '--', '--reporter=junit', '--outputFile={reports}/vitest.xml']),
-    [jsSetup, file],
+    [jsSetup, file, vitestBrowserNote],
   );
   assert.deepEqual(own('npm', ['run', 'test', '--', '--json'], 'jest-json'), [jsSetup, file]);
   assert.deepEqual(own('go', ['test', '-json'], 'go-json'), [
@@ -164,15 +168,21 @@ test('only a pinned Vitest release with a test context annotation gets that exam
     )
       .next[0]!.split('\n')
       .slice(1);
-  const annotation = [context + "await annotate(String(count), 'units');"];
-  assert.deepEqual(example('npx', 'vitest@3.2.0', 'run'), annotation);
-  assert.deepEqual(example('pnpm', 'dlx', 'vitest@4.0.1'), annotation);
-  assert.deepEqual(example('npm', 'exec', 'vitest@3.10.0'), annotation);
   const measured = [
     jsSetup,
     "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'units=' + String(count) + '\\n');",
+    vitestBrowserNote,
   ];
+  const annotation = [
+    context + "await annotate(String(count), 'units');",
+    vitestFallback,
+    ...measured,
+  ];
+  assert.deepEqual(example('npx', 'vitest@3.2.0', 'run'), annotation);
+  assert.deepEqual(example('pnpm', 'dlx', 'vitest@4.0.1'), annotation);
+  assert.deepEqual(example('npm', 'exec', 'vitest@3.10.0'), annotation);
   assert.deepEqual(example('vitest', 'run'), measured);
+  assert.deepEqual(example('npx', '--no-install', 'vitest', 'run', '--reporter=junit'), measured);
   for (const version of ['3.1.9', '2.9.0', '3.2.0-beta.1', 'latest', '^3.0.0']) {
     assert.deepEqual(example('npx', 'vitest@' + version), measured);
   }
@@ -186,6 +196,37 @@ test('a second reporter beside Jest adds no second instruction for the same file
   ];
   const advice = criteriaStop(gaps, { adapter: 'command', commands }).next[0]!;
   assert.deepEqual(advice.split('\n').slice(1), [jsSetup, file]);
+
+  const vitestAndPlaywright = [
+    command({ tool: 'npx', args: ['playwright', 'test'], format: 'junit-xml' }),
+    command({ name: 'unit', tool: 'npx', args: ['vitest@3.2.0', 'run'], format: 'junit-xml' }),
+    command({ name: 'legacy', tool: 'npx', args: ['jest', '--json'], format: 'jest-json' }),
+  ];
+  const combined = criteriaStop(gaps, { adapter: 'command', commands: vitestAndPlaywright })
+    .next[0]!;
+  assert.deepEqual(combined.split('\n').slice(1), [
+    context + vitest,
+    vitestFallback,
+    jsSetup,
+    file,
+    vitestBrowserNote,
+  ]);
+
+  const unpinnedVitestAndJest = [
+    command({ tool: 'npx', args: ['playwright', 'test'], format: 'junit-xml' }),
+    command({
+      name: 'unit',
+      tool: 'npx',
+      args: ['--no-install', 'vitest', 'run'],
+      format: 'junit-xml',
+    }),
+    command({ name: 'legacy', tool: 'npx', args: ['jest', '--json'], format: 'jest-json' }),
+  ];
+  const combinedUnpinned = criteriaStop(gaps, {
+    adapter: 'command',
+    commands: unpinnedVitestAndJest,
+  }).next[0]!;
+  assert.deepEqual(combinedUnpinned.split('\n').slice(1), [jsSetup, file, vitestBrowserNote]);
 });
 test('repairing a file alone needs no unrelated example', () => {
   const stop = criteriaStop(

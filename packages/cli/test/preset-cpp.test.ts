@@ -10,7 +10,7 @@ import { commandWords } from '../src/commands/command-line.ts';
 import { junitXml } from '../src/commands/formats/junit-xml.ts';
 import { expectedReports, judgeReports } from '../src/commands/judge.ts';
 import { EXIT } from '../src/outcome.ts';
-import { commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
+import { cmakeScripts, commands, CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import { testOptions } from '../src/presets/cmake-options.ts';
 import { javascriptExternalNote } from '../src/presets/javascript-project.ts';
 import { makeRepository } from './support/test-command.ts';
@@ -1468,6 +1468,26 @@ test('V1.175: Conan refusal includes --build=missing and deciding off-by-default
       ...END,
     ],
   ]);
+});
+
+test('generated CTest helper script links to the full Temrax documentation URL', () => {
+  const answer = commands({
+    paths: ['CMakeLists.txt', 'tests/math_test.cpp'],
+    read: (p) =>
+      p === 'CMakeLists.txt'
+        ? `${TOP}enable_testing()\nadd_test(NAME math COMMAND math_test)\n`
+        : null,
+  });
+  assert.equal(typeof answer, 'object');
+  if (typeof answer === 'string') return;
+  const script =
+    cmakeScripts(answer.commands).find((file) => file.name.endsWith('temrax-ctest.cmake'))?.text ??
+    '';
+  assert.match(
+    script,
+    /https:\/\/github\.com\/temrax\/temrax\/blob\/main\/docs\/technologies\/cpp\.md/u,
+  );
+  assert.doesNotMatch(script, /\(docs\/technologies\/cpp\.md\)/u);
 });
 
 test('V1.362: CMake test preset filter is named in notRun, and an unfiltered preset stays quiet', () => {

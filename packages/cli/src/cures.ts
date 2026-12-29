@@ -917,16 +917,22 @@ function toolExample(
   const measured = measuredValue(expected);
   const node = `await t.test('${name}=' + ${measured.js}, () => {});`;
   const vitest = `Vitest 3.2+ with { annotate } from the test context: await annotate(${measured.js}, '${name}');`;
+  const vitestFallback =
+    'If { annotate } is unavailable (for example, a custom test wrapper), Node tests can write to TEMRAX_PROOF instead:';
+  const vitestBrowserNote =
+    'In browser-sandboxed tests without Node file access, mark the criterion open with `Criterion <name> open: <reason>`.';
   const python = PYTEST_REPORTING + '\n' + `record_property("${name}", ${measured.python})`;
   const file =
     JS_REPORTING +
     '\n' +
     `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + ${measured.js} + '\\n');`;
+  const vitestFile = [file, vitestBrowserNote].join('\n');
+  const vitestWithFallback = [vitest, vitestFallback, file, vitestBrowserNote].join('\n');
   if (stack.adapter === 'node')
     return [
       'node --test: ' + node,
       vitest,
-      'For older or unknown Vitest versions, use a project test command with TEMRAX_PROOF.',
+      'For older or unknown Vitest versions, or when { annotate } is unavailable (for example, a custom test wrapper), Node tests can use a project test command with TEMRAX_PROOF (in browser-sandboxed tests without Node file access, mark the criterion open).',
     ].join('\n');
   if (stack.adapter === 'python') return python;
   const all = stack.commands ?? [];
@@ -937,13 +943,19 @@ function toolExample(
     if (format === 'go-json') return GO_REPORTING + '\n' + `t.Attr("${name}", ${measured.go})`;
     if (format === 'jest-json') return file;
     if ([tool, ...args].some((arg) => arg.includes('vitest')))
-      return hasAnnotations(tool, args) ? vitest : file;
+      return hasAnnotations(tool, args) ? vitestWithFallback : vitestFile;
     if (args.some((arg) => arg === '--junitxml' || arg.startsWith('--junitxml='))) return python;
     if (args.includes('--test-reporter=junit')) return node;
     return generic;
   });
   const distinct = new Set(lines);
-  if (distinct.has(file)) distinct.delete(generic);
+  if (distinct.has(vitestWithFallback)) {
+    distinct.delete(vitestFile);
+    distinct.delete(file);
+  }
+  if (distinct.has(vitestFile)) distinct.delete(file);
+  if (distinct.has(file) || distinct.has(vitestFile) || distinct.has(vitestWithFallback))
+    distinct.delete(generic);
   return [...distinct].join('\n');
 }
 
