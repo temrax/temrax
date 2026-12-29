@@ -7,6 +7,11 @@ import type { Result } from '@temrax/schema';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, USAGE } from '../src/cli.ts';
+import { DOCTOR_OPTIONS } from '../src/doctor.ts';
+import { vcsDoctorRequest } from '../src/doctor-vcs.ts';
+import { verifyDoctorRequest } from '../src/doctor-verify.ts';
+import { parseTeamOptions, TEAM_OPTIONS } from '../src/init-team.ts';
+import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { resultExit } from '../src/route.ts';
@@ -222,6 +227,72 @@ test('options are an allow-list: positional, unknown and repeated options are re
     assert.equal(lastLine(world.lines).refusal, 'invalid_option');
   }
   assert.ok(!existsSync(join(placesOf(world.home).state, 'ui')));
+});
+
+test('setup refusals give a next step without echoing supplied values', async (t) => {
+  const { host, lines, repository, base } = makeWorld(t);
+  const hidden = 'PRIVATE_INPUT';
+  const cases: [string[], string, RegExp][] = [
+    [['init', '--repository', hidden], 'invalid_option', /Use .*absolute path/u],
+    [['init', '--repository', hidden, '--repository', hidden], 'invalid_option', /Keep only one/u],
+    [['init', '--repository', '--json'], 'invalid_option', /Put the value .*after --repository/u],
+    [
+      ['doctor', '--vcs', 'local', '--repository', repository],
+      'missing_option',
+      /Add --pull-request /u,
+    ],
+    [['init', '--queue'], 'invalid_option', /--team --queue --owner @org\/team/u],
+    [['init', '--owner', hidden], 'invalid_option', /Add --team/u],
+    [['doctor', '--verify-base', hidden], 'missing_option', /Add --verify-repository /u],
+    [
+      ['doctor', '--verify-repository', repository, '--verify-base', hidden],
+      'invalid_option',
+      /git rev-parse --verify/u,
+    ],
+    [
+      ['doctor', '--repository', hidden],
+      'invalid_option',
+      /--vcs local --repository .* --pull-request /u,
+    ],
+    [
+      ['doctor', '--repository-name', hidden],
+      'invalid_option',
+      /--vcs github --gh .* --repository-name /u,
+    ],
+  ];
+  const missing: string[][] = [];
+  for (const [argv, code, step] of cases) {
+    assert.equal(await run(argv, host), 3);
+    const { refusal, message } = lastLine(lines);
+    assert.equal(refusal, code);
+    assert.ok(typeof message === 'string' && !message.includes(hidden));
+    if (!step.test(message)) missing.push(argv);
+  }
+  assert.deepEqual(missing, []);
+
+  const doctor = (...args: string[]) => parseOptions(args, DOCTOR_OPTIONS);
+  const verify = doctor(
+    '--verify-repository',
+    repository,
+    '--verify-base',
+    base,
+    '--git',
+    gitPath(),
+  );
+  assert.equal(verifyDoctorRequest(host, verify)?.base, base);
+  const local = doctor('--vcs', 'local', '--repository', repository, '--pull-request', '1');
+  assert.ok(vcsDoctorRequest(host, local));
+  const github = doctor(
+    '--vcs',
+    'github',
+    '--gh',
+    join(repository, 'gh'),
+    '--repository-name',
+    'org/project',
+  );
+  assert.ok(vcsDoctorRequest(host, github));
+  const team = parseOptions(['--team', '--queue', '--owner', '@org/team'], TEAM_OPTIONS);
+  assert.equal(parseTeamOptions(team)?.mode, 'workflow-queue');
 });
 
 test('a refusal never repeats a positional value', async (t) => {

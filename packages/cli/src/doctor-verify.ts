@@ -60,11 +60,17 @@ export function verifyDoctorRequest(
   const base = options.value('--verify-base') ?? null;
   if (repository === undefined) {
     if (base !== null)
-      throw new CliRefusal('missing_option', 'option --verify-base needs --verify-repository');
+      throw new CliRefusal(
+        'missing_option',
+        'option --verify-base needs --verify-repository. Add --verify-repository followed by the full path to the checkout.',
+      );
     return null;
   }
   if (base !== null && !OBJECT_ID.test(base))
-    throw new CliRefusal('invalid_option', 'option --verify-base takes a full object ID');
+    throw new CliRefusal(
+      'invalid_option',
+      'option --verify-base takes a full object ID. Run git rev-parse --verify "main^{commit}" in the checkout, replacing main with your base ref, and pass the resulting ID.',
+    );
   return {
     candidate: {
       repository: hostPath(host, repository, '--verify-repository'),
