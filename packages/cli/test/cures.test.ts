@@ -896,3 +896,14 @@ test('V1.338 (L6): deliveryMergedMessage and deliveryGitHostMergedMessage count 
     '1 test passed on commit 6c09133. Pull request #1 is merged into main.',
   );
 });
+
+test('a Gradle quality task can fail after all slugify tests pass', () => {
+  const check = { ...command([], '/state/output'), name: 'gradle-check' };
+  const hint = runCure('red_evidence', [], [check])!;
+  assert.match(hint, /tests (?:all )?passed.*(?:quality|lint|style) check/iu);
+  assert.doesNotMatch(hint, /failed before/u);
+  assert.equal(
+    runCure('red_evidence', [], [{ ...check, failed: ['slug'] }]),
+    cures.redTestOfCommand,
+  );
+});

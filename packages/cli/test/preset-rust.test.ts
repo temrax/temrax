@@ -1349,3 +1349,82 @@ test('V1.299: Rust --manifest-path carries unconditional workspace-member path f
   ]);
   assert.equal(stableClient.notRun, undefined);
 });
+
+test('rust-url keeps its custom WPT binary out of nextest without losing the check', () => {
+  const manifest =
+    pkg('url') + '[[test]]\nname = "url_wpt"\npath = "tests/wpt.rs"\nharness = false # custom main';
+  const crates = {
+    'Cargo.toml': '[workspace]\nmembers = ["url", "idna"]',
+    'Cargo.lock': '',
+    'url/Cargo.toml': manifest,
+    'url/src/lib.rs': '#[test] fn parse() {}',
+    'url/tests/wpt.rs': 'fn main() {}',
+    'idna/Cargo.toml': pkg('idna'),
+    'idna/src/lib.rs': '#[test] fn decode() {}',
+  };
+  const plan = setup(crates);
+  if (typeof plan === 'string') assert.fail(plan);
+  const normal = plan.commands.find(({ args }) => args?.includes('idna/Cargo.toml'));
+  assert.equal(normal?.format, 'junit-xml');
+  assert.ok(!normal?.args?.includes('-E'));
+  const url = plan.commands.filter(({ args }) => args?.includes('url/Cargo.toml'));
+  const regular = url.find(({ args }) => args?.[0] === 'nextest');
+  assert.equal(regular?.format, 'junit-xml');
+  assert.ok(regular?.args?.includes('not (kind(test) and binary(=url_wpt))'));
+  const custom = url.find(({ args }) => args?.[0] === 'test');
+  assert.equal(custom?.format, 'exit-code');
+  assert.equal(custom?.reports, 'stdout');
+  assert.deepEqual(custom?.args, [
+    'test',
+    '--frozen',
+    '--manifest-path',
+    'url/Cargo.toml',
+    '--test',
+    'url_wpt',
+  ]);
+
+  const standard = setup({ ...crates, 'url/Cargo.toml': manifest.replace('false', 'true') });
+  if (typeof standard === 'string') assert.fail(standard);
+  assert.equal(standard.commands.length, 2);
+  assert.ok(standard.commands.every(({ args }) => args?.[0] === 'nextest' && !args.includes('-E')));
+});
+
+test('a custom-only crate needs no nextest profile and skips disabled features', async (t) => {
+  const result = await init(t, {
+    'Cargo.toml':
+      pkg('web') +
+      [
+        '[[test]]',
+        'name = "web"',
+        'harness = false',
+        '[[test]]',
+        'name = "extra"',
+        'harness = false',
+        'required-features = ["extra"]',
+        '[features]',
+        'extra = []',
+      ].join('\n'),
+    'tests/web.rs': 'fn main() {}',
+    'tests/extra.rs': 'fn main() {}',
+  });
+  const commands = result.evidence.stack.commands;
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].tool, 'cargo');
+  assert.deepEqual(commands[0].args, ['test', '--offline', '--test', 'web']);
+  assert.equal(commands[0].format, 'exit-code');
+  assert.equal(commands[0].reports, 'stdout');
+});
+
+test('a custom root target does not broaden the nextest workspace selection', () => {
+  const plan = setup({
+    ...workspace,
+    'Cargo.toml':
+      pkg('shop') + '[[test]]\nname = "wpt"\nharness = false\n' + workspace['Cargo.toml'],
+    'tests/wpt.rs': 'fn main() {}',
+  });
+  if (typeof plan === 'string') assert.fail(plan);
+  const root = plan.commands.find(({ args }) => args?.includes('-E'))!;
+  assert.ok(root.args?.includes('package(=shop) and not (kind(test) and binary(=wpt))'));
+  const custom = plan.commands.find(({ args }) => args?.[0] === 'test');
+  assert.deepEqual(custom?.args, ['test', '--frozen', '--package', 'shop', '--test', 'wpt']);
+});

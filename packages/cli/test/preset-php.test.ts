@@ -438,3 +438,25 @@ test('real PHPUnit 11.5.58 and Pest 3.8.7 JUnit XML reports are judged accuratel
   assert.equal(pestRed.passed, 1);
   assert.deepEqual(pestRed.failed, ['Tests.Unit.MathTest adds positive numbers']);
 });
+
+test('Hyde and Filament setups name the Node choice and how to select PHP tests', async (t) => {
+  for (const scripts of [{}, { test: 'echo "Error: no test specified" && exit 1' }]) {
+    const mixed = initProject(t, {
+      'composer.json': JSON.stringify({ name: 'example/site' }),
+      'package.json': JSON.stringify({ scripts }),
+      'src/Site.php': '<?php',
+    });
+    const { exit, answer } = await mixed.init('--json');
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.stack, 'node');
+    assert.match(String(answer.hint), /Node.*PHP.*--test-command.*phpunit.*--test-reports/iu);
+  }
+});
+
+test('PHPUnit beside a frontend manifest explains how to include Node tests', async (t) => {
+  const mixed = initProject(t, { ...basePhpunitFiles, 'package.json': '{}' });
+  const { exit, answer } = await mixed.init('--json');
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(mixed.stack().commands?.[0]?.tool, 'php');
+  assert.match(String(answer.hint), /PHP.*Node.*--test-command.*--test-reports/iu);
+});
