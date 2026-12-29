@@ -26,7 +26,25 @@ import { json } from '../../router/test/support/openai.ts';
 import { APPROVE, FINDING, LUNA } from './support/review-answers.ts';
 import { ORDER, REVIEWED, reviewCheckout } from './support/review-checkout.ts';
 import { API_MODEL, CONFIG, NAME, OPENAI_KEY, PULL } from './support/review-platform.ts';
+import { store } from './support/timing-pull.ts';
 import { gitPath, MODEL } from './support/world.ts';
+
+test('a newer verdict tells the reviewer to update before starting a job', async (t) => {
+  const c = reviewCheckout(t);
+  const read = () => c.review(null, 'status', '--author', 'claude');
+  const before = await read();
+  assert.notEqual(before.line.refusal, 'store_refused');
+  const unknown = JSON.stringify({ kind: 'verdict', schemaVersion: 999, data: 'PRIVATE_INPUT' });
+  store(c.work, 'verdicts', [unknown]);
+  const { exit, line } = await read();
+  assert.deepEqual([exit, line.refusal, c.api.requests], [EXIT.refused, 'store_refused', 0]);
+  assert.match(line.message, /newer Temrax wrote .*update Temrax/u);
+  assert.doesNotMatch(line.message, /PRIVATE_INPUT|invalid|missing/iu);
+  store(c.work, 'verdicts', ['{']);
+  const damaged = await read();
+  assert.equal(damaged.line.refusal, 'store_refused');
+  assert.doesNotMatch(damaged.line.message, /newer Temrax|update Temrax/iu);
+});
 
 test('a review that was paid is answered, also when nothing can be read about the next role', async (t) => {
   const roles = ['alpha', 'beta'];

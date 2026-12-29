@@ -20,7 +20,7 @@ import {
   reviewSettings,
 } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
-import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
+import { GovernanceStoreRefusal, type StoredGovernanceRecord } from '@temrax/core/governance-store';
 import {
   AdapterRefusal,
   matchesReviewAccount,
@@ -131,7 +131,7 @@ import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import { changeAuthors, namedAuthors } from './change-authors.ts';
 import { clientsFor, findClient, missingClient } from './clients.ts';
-import { baseCure } from './cures.ts';
+import { baseCure, NEWER_RECORD } from './cures.ts';
 import { checkoutPull, project } from './deliver.ts';
 import { failedCheck } from './probe-message.ts';
 import type { ClientSettings } from './providers.ts';
@@ -455,8 +455,16 @@ async function pullRecords(target: PullTarget, historyCache?: HistoryCache) {
   const kind = kindOf(target);
   let history = historyCache?.get(kind) ?? null;
   if (history === null) {
-    history = await reviewHistory(repo, kind).catch(() => null);
-    if (!history) throw new CliRefusal('store_refused', 'cannot read the review history');
+    try {
+      history = await reviewHistory(repo, kind);
+    } catch (error) {
+      const newer =
+        error instanceof GovernanceStoreRefusal && error.refusal === 'unsupported_version';
+      throw new CliRefusal(
+        'store_refused',
+        newer ? NEWER_RECORD : 'cannot read the review history',
+      );
+    }
     historyCache?.set(kind, history);
   }
   const read = recordsForPull(history, pullRequest);
@@ -1506,7 +1514,12 @@ async function firstReview(
       pullRequest: request.target.number,
     });
     if (read.status !== 'read')
-      throw new CliRefusal('store_refused', `the record store was refused: ${read.reason.code}`);
+      throw new CliRefusal(
+        'store_refused',
+        read.reason.detail['refusal'] === 'unsupported_version'
+          ? NEWER_RECORD
+          : `the record store was refused: ${read.reason.code}`,
+      );
     verdicts = read.verdicts;
   }
   const firstFamily = new Set(

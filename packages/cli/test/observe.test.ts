@@ -618,6 +618,21 @@ test('a Claude project folder two worktrees could name: the recorded folder of e
   assert.equal(report.deliveries[0]!.cost.valued, 3);
 });
 
+test('a newer journal line calls for an update while damaged input does not', async (t) => {
+  for (const future of [false, true]) {
+    const world = makeWorld(t);
+    const project = observed(world, V2);
+    const journal = join(project.store, '.temrax', 'observation', 'operational', 'journal');
+    mkdirSync(journal, { recursive: true });
+    const text = JSON.stringify({ schemaVersion: future ? 999 : 1, data: 'PRIVATE_INPUT' });
+    writeFileSync(join(journal, '0000000000000000.jsonl'), text + '\n');
+    assert.equal(await run(args(project), world.host), EXIT.passed);
+    const { stderr } = world.output;
+    assert.equal(/newer Temrax wrote .*update Temrax/u.test(stderr), future, stderr);
+    assert.doesNotMatch(stderr, /PRIVATE_INPUT/u);
+  }
+});
+
 test('a journal the collector cannot continue exits 1 and still reports what it can read', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);

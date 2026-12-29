@@ -14,6 +14,8 @@ import { isMissingGradleReportProblem } from './commands/judge.ts';
 import type { RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
 
+export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax to read it.';
+
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
 const OWN_COMMAND =
