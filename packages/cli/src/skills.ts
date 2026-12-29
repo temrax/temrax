@@ -250,15 +250,17 @@ const ship = ship140.replace(
   `On GitHub, \`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
 Give the command as long as the tests take, even when it is quiet. Read the outcome.
 A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.`,
-  `Name each requested result in the first, empty commit (\`${criterionLine}\`) and let the test report
-the measured value under the same name as its last line. \`temrax deliver\` evaluates the checks
-required for this change and can reuse matching results, comparing named criteria against reported
-values. Give the command as long as the tests take, even when it is quiet. Read the outcome:
-\`"outcome": "verified"\` means local checks passed and nothing merged yet; \`"outcome": "enqueued"\`
-is still waiting in the queue. Confirm that the pull request has merged before reporting delivery.
-If delivery asks for a review, write the user's request word for word into a file outside the
-checkout and pass it with \`temrax review run --request-file <file>\` (it goes to the reviewer's
-provider under the same data release).`,
+  `In the first, empty commit, put each requested result on its own line below the title
+(\`${criterionLine}\`, where \`<value>\` is short—what the test prints, not a sentence).
+Let the test report the measured value under that name as its last line (\`temrax deliver\` shows
+the line for your tool). \`temrax deliver\` evaluates the checks required for this change and can
+reuse matching results, comparing named criteria against reported values. Give the command as long
+as the tests take, even when it is quiet. Read the outcome: \`"outcome": "verified"\` means local
+checks passed and nothing merged yet; \`"outcome": "enqueued"\` is still waiting in the queue.
+Confirm that the pull request has merged before reporting delivery. If delivery asks for a review,
+write the user's request word for word into a file outside the checkout and pass it with
+\`temrax review run --request-file <file>\` (it goes to the reviewer's provider under the same data
+release).`,
 );
 
 const previousShipCurrentBeforeImage = ship140.replace(
