@@ -638,6 +638,14 @@ function dirtyTreeHint(status: DirtyTreeStatus): string {
   return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
 }
 
+function staleTrackedHint(paths: readonly string[], duringRun: boolean): string {
+  const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return duringRun
+    ? `Tests changed tracked files while running: ${shown.join(', ')}${more}. Run "git status" to inspect the edits, commit and push what belongs to your change (or discard unwanted changes), then run the same command again.`
+    : `Tracked files changed after planning: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
+}
+
 function runView(
   verification: Verification,
   planned: PlannedChange,
@@ -717,8 +725,12 @@ async function causeView(
   const { reason, candidate } = verification.result;
   // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
-  // tracked or staged changed, and keep stale_plan behavior unchanged.
+  // tracked or staged changed; for stale_plan with tracked/staged edits, name up to three files.
   const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
+  const staleTracked =
+    reason === 'stale_plan' && (dirty?.trackedOrStaged.length ?? 0) > 0
+      ? dirty!.trackedOrStaged
+      : null;
   if (reason === 'no_results' && run?.outcome === 'executed' && !verification.gitFailed) {
     const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
     if (blocked?.reason === 'other_worktree')
@@ -728,31 +740,33 @@ async function causeView(
   }
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
-    : // A command that leaves files behind makes its own plan stale.
-      onlyUntrackedDirty || reason === 'stale_plan'
-      ? await untrackedCure(planned.candidate, candidate)
-      : runCure(
-          reason,
-          launchers
-            .filter(({ outcome }) => outcome !== 'bound')
-            .map((entry) => entry.package ?? entry.tool),
-          answer.commands,
-          red.failures,
-          run?.outcome === 'executed' ? run.unread : [],
-          (await timeWasUp(verification, places.evidence))
-            ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-            : null,
-          reason === 'no_results'
-            ? await unmatchedPytestCase(
-                verification,
-                basePlan.steps,
-                places.evidence,
-                planned.reportRoot,
-              )
-            : null,
-          process.platform,
-          commands.firstFailed,
-        );
+    : staleTracked !== null
+      ? staleTrackedHint(staleTracked, run?.outcome === 'executed')
+      : // A command that leaves files behind makes its own plan stale.
+        onlyUntrackedDirty || reason === 'stale_plan'
+        ? await untrackedCure(planned.candidate, candidate)
+        : runCure(
+            reason,
+            launchers
+              .filter(({ outcome }) => outcome !== 'bound')
+              .map((entry) => entry.package ?? entry.tool),
+            answer.commands,
+            red.failures,
+            run?.outcome === 'executed' ? run.unread : [],
+            (await timeWasUp(verification, places.evidence))
+              ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+              : null,
+            reason === 'no_results'
+              ? await unmatchedPytestCase(
+                  verification,
+                  basePlan.steps,
+                  places.evidence,
+                  planned.reportRoot,
+                )
+              : null,
+            process.platform,
+            commands.firstFailed,
+          );
   return {
     ...(cure === null
       ? {}
@@ -1689,7 +1703,7 @@ async function operateIn(
       },
     });
     const dirty =
-      verification.result.reason === 'dirty_tree'
+      verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
         ? dirtyTreeStatus(request.git, request.repository)
         : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);

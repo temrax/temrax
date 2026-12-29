@@ -16,7 +16,13 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { fileURLToPath } from 'node:url';
 import { disposableFolder } from '@temrax/supervisor/host';
 import { isBranchName } from '@temrax/vcs-github';
-import { commonDirectory, gitEnvironment, gitSettings, type GitRepository } from '@temrax/verify';
+import {
+  commonDirectory,
+  gitEnvironment,
+  gitSettings,
+  isAncestor,
+  type GitRepository,
+} from '@temrax/verify';
 import type { Host } from './host.ts';
 import { CliRefusal } from './outcome.ts';
 
@@ -919,4 +925,78 @@ async function targetTipMoved(
     current.targetTip !== update.base &&
     current.targetTip !== update.head
   );
+}
+
+/**
+ * Best-effort forward-only update of local `refs/remotes/origin/<target>` after a confirmed
+ * direct push so immediate `temrax observe` and `temrax ui` see the delivery before `git fetch`.
+ * Uses isolated Git settings and atomic compare-and-swap (`--no-deref`); never moves backwards,
+ * crosses divergence, follows or replaces a symbolic ref, or overwrites a non-commit ref.
+ * Never throws.
+ */
+export async function advanceOriginTrackingRef(
+  repo: GitRepository,
+  target: string,
+  head: string,
+): Promise<boolean> {
+  try {
+    if (!isBranchName(target) || !OBJECT_ID.test(head)) return false;
+    const trackingRef = `refs/remotes/origin/${target}`;
+    const runner = gitPushCommand(repo.git);
+    const env = gitEnvironment();
+    const runIsolated = (args: readonly string[]) =>
+      runner.run({
+        args: ['-C', repo.repository, ...gitSettings, ...args],
+        cwd: repo.repository,
+        env,
+        timeoutMs: 10_000,
+      });
+
+    const headCheck = await runIsolated([
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      '--end-of-options',
+      `${head}^{commit}`,
+    ]);
+    if (headCheck.exit !== 0 || headCheck.stdout.trim() !== head) return false;
+
+    // Never replace or dereference a symbolic ref (including dangling symrefs).
+    const symCheck = await runIsolated(['symbolic-ref', '--quiet', trackingRef]);
+    if (symCheck.exit === 0) return false;
+
+    const currentCheck = await runIsolated(['show-ref', '--verify', '--hash', trackingRef]);
+    let oldValue: string;
+    if (currentCheck.exit === 0) {
+      const current = currentCheck.stdout.trim();
+      if (!OBJECT_ID.test(current)) return false;
+      if (current === head) return true;
+      const currentCommit = await runIsolated([
+        'rev-parse',
+        '--verify',
+        '--quiet',
+        '--end-of-options',
+        `${current}^{commit}`,
+      ]);
+      if (currentCommit.exit !== 0 || currentCommit.stdout.trim() !== current) return false;
+      if (!(await isAncestor(repo, current, head))) return false;
+      oldValue = current;
+    } else {
+      // Absent ref: atomic zero-OID oldvalue ensures update-ref refuses if anything actually exists.
+      oldValue = '0'.repeat(head.length);
+    }
+
+    const updated = await runIsolated([
+      'update-ref',
+      '--no-deref',
+      '-m',
+      'temrax deliver',
+      trackingRef,
+      head,
+      oldValue,
+    ]);
+    return updated.exit === 0;
+  } catch {
+    return false;
+  }
 }
