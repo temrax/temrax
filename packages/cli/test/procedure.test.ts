@@ -61,6 +61,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
       'Criterion empty-order: an order without items is refused with this message => Order is empty',
     ),
   );
+  assert.ok(skill.includes('Copy a message or number the user gave exactly as written.'));
   assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
   assert.match(
     ship,

@@ -8,8 +8,8 @@ report the values they observed on the delivered commit. Temrax compares both va
 
 Write one line per requested result into a commit message on your branch—ideally in the first,
 empty commit before changing code. Two statements need two lines. Take the expected value from the
-user's request, not from your code, and ask for something a test can measure (for example, the
-refusal message or code rather than `refused`:
+user's request, not from your code, and copy a message or number the user gave exactly as written.
+Ask for something a test can measure (for example, the refusal message or code rather than `refused`:
 `Criterion empty-order: an order without items is refused with this message => Order is empty`).
 Write the short value itself, not a sentence: Temrax compares it as text. Then let the test that
 checks that result report the value it measured, under the same name, as its last line after its
