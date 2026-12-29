@@ -118,6 +118,15 @@ sudo add-apt-repository ppa:git-core/ppa
 sudo apt update && sudo apt install git
 ```
 
+## Criteria and Verified
+
+> No commit of this branch names the results the user asked for … Nothing was tested or merged yet.
+> The tests are green, but a reported value differs from the expected one … Nothing was merged.
+
+Follow the numbered steps in `next` for a one-time criteria stop, or fix the code, test, or expected
+value when a reported value differs. For how a merged change reaches **Verified**, see
+[Criteria and Verified](criteria.md).
+
 ## Another stop
 
 `npx temrax doctor` checks the tools on your computer.
