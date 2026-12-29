@@ -67,7 +67,11 @@ const OUTSIDE_DATA_TEST_NAME = /(?:_test\.(?:sql|ya?ml)|^test[-_].*\.sql)$/iu;
 
 const JS_EXT = /\.[cm]?[jt]sx?$/u;
 const JS_SCRIPT_EXT = /\.[cm]?[jt]s$/u;
-const JS_TEST_NAME = /\.(?:spec|test)\.[cm]?[jt]sx?$/u;
+const JS_TEST_NAME = /\.(?:spec|test)(?:-d)?\.[cm]?[jt]sx?$/u;
+const SHELL_INTEGRATION_TEST =
+  /(?:^|\/)(?:integration|e2e|smoke|acceptance)(?:[-_][^/]*\.(?:sh|bash)|(?:[-_][^/]*)?\/run\.(?:sh|bash))$/iu;
+const JS_CHECK_TEST_NAME = /_check\.[cm]?[jt]s$/u;
+const ZIG_TEST_DECL = /(?:^|\n)[ \t]*test\s+(?:"[^"]*"|\{)/u;
 const JS_TEST_DECLARATION =
   /(?<![.\w$])(?:test|it|describe|suite|context|specify)\s*(?:\.\w+\s*)*\(/u;
 const JS_HELPER_DIR_SEGMENT = /^(?:utils?|helpers?|support)$/iu;
@@ -272,6 +276,7 @@ const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
   '.t': 'Perl',
   '.exs': 'Elixir',
   '.ex': 'Elixir',
+  '.zig': 'Zig',
 };
 
 function hasJsTestDeclaration(path: string, read: (path: string) => string | null): boolean {
@@ -361,7 +366,13 @@ function explicitTestTechnology(
   read: (path: string) => string | null,
 ): string | null {
   const base = posix.basename(path);
-  const namedJsTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
+  const namedJsTest =
+    JS_TEST_NAME.test(base) ||
+    (JS_SCRIPT_EXT.test(base) &&
+      (isNodeTestFile(base) ||
+        (/^test_[^/]+\.[cm]?[jt]s$/u.test(base) &&
+          !HELPER_BASENAME.test(base) &&
+          !OUTSIDE_HELPER_STEM.test(base))));
   if (namedJsTest) return 'JavaScript';
   if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base)) {
     if (hasJsTestDeclaration(path, read) || hasJsTestImport(path, read)) return 'JavaScript';
@@ -392,7 +403,14 @@ function explicitTestTechnology(
   if (/_test\.rs$/u.test(base)) return 'Rust';
   if (/_test\.dart$/u.test(base)) return 'Dart or Flutter';
   if (/(?:Test|Tests)\.swift$/u.test(base)) return 'Swift';
-  if (/^(?:test_.*|.*_test)\.(?:sh|bash)$/u.test(base)) return 'Shell';
+  if (
+    /^(?:test[-_].+|.+[-_]test)\.(?:sh|bash)$/u.test(base) &&
+    !/^test[-_](?:utils?|helpers?|support|data|settings|config|base|common|env|mocks?)\.(?:sh|bash)$/iu.test(
+      base,
+    )
+  ) {
+    return 'Shell';
+  }
   if (
     /^(?:test|test[-_].*|.*[-_]test)\.ps1$/u.test(base) &&
     !/^test[-_](?:utils?|helpers?|support|data|settings|config|base|common|env|mocks?)\.ps1$/iu.test(
@@ -409,6 +427,28 @@ function explicitTestTechnology(
   )
     return 'Other';
   return null;
+}
+
+function isStandaloneShellTestScript(path: string, read: (path: string) => string | null): boolean {
+  if (/(?:^|\/)\.[^/]+\//u.test(path)) return false;
+  const text = read(path);
+  if (text === null) return false;
+  const body = text
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^\s*#.*$/u, '').trim())
+    .filter(Boolean)
+    .join('\n');
+  if (body.length === 0) return false;
+  const hasAssertion =
+    /\b(?:assert[_a-z0-9]*|fail(?:ed)?|pass(?:ed)?|grep|diff|cmp)\b|\bcurl\s+[^|\n]*-(?:[A-Za-z]*f|-fail)|\b(?:exit|return)\s+[1-9]\d*\b/iu.test(
+      body,
+    );
+  if (!hasAssertion) return false;
+  const delegatesToRunner =
+    /\b(?:go\s+test|pytest|cargo\s+(?:test|nextest)|dotnet\s+test|mvn\s+test|gradlew?\b|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|yarn\s+test|bun\s+test|phpunit|rspec|jest|vitest|mocha)\b/iu.test(
+      body,
+    );
+  return !delegatesToRunner || /\bassert[_a-z0-9]*\b/iu.test(body);
 }
 
 function hasLuaProject(paths: readonly string[]): boolean {
@@ -1214,6 +1254,101 @@ export function accountForRepositoryTests({
     }
   }
 
+  // 1i. Zig inline unit tests under a tracked `build.zig` project.
+  const zigFolders = [
+    ...new Set(
+      paths
+        .filter((path) => !SUITE_IGNORED.test(path) && posix.basename(path) === 'build.zig')
+        .map((path) => posix.dirname(path)),
+    ),
+  ].sort();
+  for (const zigFolder of zigFolders) {
+    const zigSample = paths.find(
+      (path) =>
+        !SUITE_IGNORED.test(path) &&
+        path.endsWith('.zig') &&
+        isWithin(posix.dirname(path), zigFolder) &&
+        ZIG_TEST_DECL.test(read(path) ?? ''),
+    );
+    if (!zigSample) continue;
+    if (isFileCovered(zigSample, 'Zig', observed, [...notRun, ...added], refusedPresets, ctx)) {
+      continue;
+    }
+    emit(
+      {
+        technology: 'Zig',
+        folder: zigFolder,
+        file: zigSample,
+        reason: 'has Zig tests that Temrax does not run automatically',
+      },
+      zigSample,
+    );
+    for (const candidate of paths) {
+      if (candidate.endsWith('.zig') && isWithin(posix.dirname(candidate), zigFolder)) {
+        claimedFiles.add(candidate);
+      }
+    }
+  }
+
+  // 1j. Workspace-declared `examples/*` JS/TS packages with a real test script and tracked test
+  //     files (skipped by `workspaceFolders` by default).
+  const seenExampleWorkspaces = new Set<string>();
+  for (const obs of observed) {
+    if (obs.technology !== 'JavaScript' || obs.commands.length === 0) continue;
+    const ws = ctx.jsWorkspaces(obs.folder);
+    for (const memberDir of [...ws.members].sort()) {
+      if (seenExampleWorkspaces.has(memberDir)) continue;
+      const relMember = obs.folder === '.' ? memberDir : memberDir.slice(obs.folder.length + 1);
+      if (!/^examples?(?:\/|$)/u.test(relMember)) continue;
+      seenExampleWorkspaces.add(memberDir);
+      const pkgPath = `${memberDir}/package.json`;
+      const pkgText = read(pkgPath);
+      if (pkgText === null) continue;
+      let testScript: unknown;
+      try {
+        const parsed = JSON.parse(pkgText) as { scripts?: Record<string, unknown> };
+        testScript = parsed?.scripts?.['test'];
+      } catch {
+        continue;
+      }
+      if (
+        typeof testScript !== 'string' ||
+        testScript.trim().length === 0 ||
+        /no test specified/iu.test(testScript)
+      ) {
+        continue;
+      }
+      const sampleTest = paths.find(
+        (candidate) =>
+          isWithin(posix.dirname(candidate), memberDir) &&
+          !/(?:^|\/)(?:node_modules|dist|build|out|\.next|\.nuxt)\//u.test(candidate) &&
+          JS_TEST_NAME.test(candidate),
+      );
+      if (!sampleTest) continue;
+      if (
+        isFileCovered(
+          sampleTest,
+          'JavaScript',
+          observed,
+          [...notRun, ...added],
+          refusedPresets,
+          ctx,
+        )
+      ) {
+        continue;
+      }
+      emit(
+        {
+          technology: 'JavaScript',
+          folder: memberDir,
+          file: pkgPath,
+          reason: 'is a workspace package under examples/ with tests that Temrax skips by default',
+        },
+        pkgPath,
+      );
+    }
+  }
+
   const GITHUB_EXCLUDED_SUBDIR = /^\.github\/(?:workflows|ISSUE_TEMPLATE|PULL_REQUEST_TEMPLATE)\//u;
   const GITHUB_INNER_IGNORED =
     /(?:^|\/)(?:node_modules|vendor|_vendored|third_party|testdata|fixtures|examples?|samples?|docs|templates|__snapshots__|__fixtures__|__mocks__|bin|obj|target|build|dist|out)\//iu;
@@ -1255,8 +1390,13 @@ export function accountForRepositoryTests({
     const base = posix.basename(path);
     if (OUTSIDE_HELPER_STEM.test(base) || OUTSIDE_DATA_TEST_NAME.test(base)) continue;
     const explicitTech = explicitTestTechnology(path, read);
-    if (explicitTech !== null && explicitTech !== 'Shell') {
-      if (explicitTech === 'PowerShell' && /(?:^|\/)\.[^/]+\//u.test(path)) continue;
+    if (explicitTech !== null) {
+      if (explicitTech === 'Shell' && !isStandaloneShellTestScript(path, read)) {
+        continue;
+      }
+      if (explicitTech === 'PowerShell' && /(?:^|\/)\.[^/]+\//u.test(path)) {
+        continue;
+      }
       if (explicitTech === 'PHP' && /(?:^|\/)src\//u.test(path)) continue;
       outsideExplicit.push({ path, technology: explicitTech });
     }
@@ -1280,9 +1420,16 @@ export function accountForRepositoryTests({
     }[] = [];
     for (const path of remaining) {
       const explicitTech = explicitTestTechnology(path, read);
-      const tech = explicitTech ?? fileTechnology(path, read, allowUnknownExtension);
+      const testDirExplicit =
+        explicitTech ??
+        (SHELL_INTEGRATION_TEST.test(path)
+          ? 'Shell'
+          : JS_CHECK_TEST_NAME.test(posix.basename(path))
+            ? 'JavaScript'
+            : null);
+      const tech = testDirExplicit ?? fileTechnology(path, read, allowUnknownExtension);
       if (tech === null) continue;
-      candidates.push({ path, technology: tech, explicit: explicitTech !== null });
+      candidates.push({ path, technology: tech, explicit: testDirExplicit !== null });
     }
     if (candidates.length === 0) continue;
 

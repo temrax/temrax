@@ -436,19 +436,115 @@ function hasEffectivePlaywrightBaseUrl(stripped: string): boolean {
   return false;
 }
 
+function unbuiltPlaywrightWebServerBinary(
+  stripped: string,
+  scope: string,
+  paths: readonly string[],
+): string | null {
+  if (!hasEffectivePlaywrightWebServer(stripped)) return null;
+  const wsMatch = /(?:['"]webServer['"]|\bwebServer)\s*:/gu.exec(stripped);
+  if (!wsMatch) return null;
+  const afterWs = stripped.slice(wsMatch.index + wsMatch[0].length);
+  for (const match of afterWs.matchAll(
+    /(?:['"]command['"]|\bcommand)\s*:\s*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`)/gu,
+  )) {
+    const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+    const tokens = raw.split(/\s+/u);
+    const first = tokens.find((tok) => tok.length > 0 && !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(tok));
+    if (!first || (!first.startsWith('../') && !first.startsWith('./'))) continue;
+    const resolved = posix.normalize(scope === '.' ? first : `${scope}/${first}`);
+    if (resolved.startsWith('../') || !paths.includes(resolved)) {
+      return first;
+    }
+  }
+  return null;
+}
+
+function playwrightSpecsHardcodeLocalhost(
+  stripped: string,
+  scope: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+): boolean {
+  const testDirRaw = /(?:['"]testDir['"]|\btestDir)\s*:\s*['"`]([^'"`\r\n]+)['"`]/u.exec(
+    stripped,
+  )?.[1];
+  const baseDir = testDirRaw
+    ? posix.normalize(scope === '.' ? testDirRaw : `${scope}/${testDirRaw}`).replace(/\/$/u, '')
+    : scope;
+  const prefix = baseDir === '.' ? '' : `${baseDir}/`;
+  for (const file of paths) {
+    if (prefix && !file.startsWith(prefix)) continue;
+    if (!/\.(?:spec|test)\.[cm]?[jt]sx?$/u.test(file) || /(?:^|\/)node_modules\//u.test(file)) {
+      continue;
+    }
+    const text = read(file);
+    if (text === null) continue;
+    if (
+      /(?:['"`])https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/u.test(stripJsComments(text))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function playwrightWebServerUsesViteBackendProxy(
+  stripped: string,
+  scope: string,
+  paths: readonly string[],
+  read: PresetProject['read'],
+): boolean {
+  if (!hasEffectivePlaywrightWebServer(stripped)) return false;
+  const wsMatch = /(?:['"]webServer['"]|\bwebServer)\s*:/gu.exec(stripped);
+  if (!wsMatch) return false;
+  const afterWs = stripped.slice(wsMatch.index + wsMatch[0].length);
+  const commands = [
+    ...afterWs.matchAll(
+      /(?:['"]command['"]|\bcommand)\s*:\s*(?:'([^'\r\n]+)'|"([^"\r\n]+)"|`([^`\r\n]+)`)/gu,
+    ),
+  ].map((m) => (m[1] ?? m[2] ?? m[3] ?? '').trim());
+  const runsViteDev = commands.some(
+    (cmd) =>
+      /\b(?:vite|dev)\b/iu.test(cmd) &&
+      !/\b(?:go\s+run|cargo\s+run|python\d*|java\b|dotnet\s+run|docker)\b/iu.test(cmd),
+  );
+  if (!runsViteDev) return false;
+  const viteConfig = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs']
+    .map((ext) => (scope === '.' ? `vite.config.${ext}` : `${scope}/vite.config.${ext}`))
+    .find((candidate) => paths.includes(candidate));
+  if (!viteConfig) return false;
+  const viteText = read(viteConfig);
+  if (viteText === null) return false;
+  const viteStripped = stripJsComments(viteText);
+  return (
+    /\bproxy\s*:\s*\{/u.test(viteStripped) &&
+    /['"`]https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0):\d+/u.test(viteStripped)
+  );
+}
+
 function playwrightMissingServerKind(
   target: PlannedTarget,
   rootPlaywrightConfig: string | undefined,
   memberMap: ReadonlyMap<string, WorkspaceMember>,
+  paths: readonly string[],
   read: PresetProject['read'],
-): 'remote' | 'local-base-url' | 'no-server' | null {
+): 'remote' | 'local-base-url' | 'unbuilt-server' | 'proxy-backend' | 'no-server' | null {
   if (target.runner !== 'playwright') return null;
   const rel = playwrightConfigFileOf(target, rootPlaywrightConfig, memberMap);
   if (!rel) return 'no-server';
   const content = read(rel);
   if (content === null) return null;
   const stripped = stripJsComments(content);
-  if (hasEffectivePlaywrightWebServer(stripped)) return null;
+  if (hasEffectivePlaywrightWebServer(stripped)) {
+    if (unbuiltPlaywrightWebServerBinary(stripped, target.scope, paths) !== null) {
+      return 'unbuilt-server';
+    }
+    if (playwrightWebServerUsesViteBackendProxy(stripped, target.scope, paths, read)) {
+      return 'proxy-backend';
+    }
+    return null;
+  }
   if (
     /(?:['"]baseURL['"]|\bbaseURL)\s*:[^\n;]*['"`]https?:\/\/(?!(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::|\/|['"`]))[a-zA-Z0-9.-]+/u.test(
       stripped,
@@ -457,6 +553,9 @@ function playwrightMissingServerKind(
     return 'remote';
   }
   if (hasEffectivePlaywrightBaseUrl(stripped)) return 'local-base-url';
+  if (playwrightSpecsHardcodeLocalhost(stripped, target.scope, paths, read)) {
+    return 'local-base-url';
+  }
   return 'no-server';
 }
 
@@ -1065,6 +1164,22 @@ function scanExtraScripts(
           });
           continue;
         }
+        const isSeparateVitestTypecheck =
+          hasUnitTests &&
+          resolved.length > 0 &&
+          resolved.every(
+            (target) =>
+              target.runner === 'vitest' &&
+              (target.args ?? []).some((arg) => /^--typecheck(?:\.only)?(?:=true)?$/u.test(arg)),
+          );
+        if (isSeparateVitestTypecheck) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs type tests in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
@@ -1126,16 +1241,22 @@ function scanExtraScripts(
           resolved.every((target) => target.runner === 'playwright')
         ) {
           const kinds = resolved.map((target) =>
-            playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, read),
+            playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, paths, read),
           );
           if (kinds.every((kind) => kind !== null)) {
             const allRemote = kinds.every((kind) => kind === 'remote');
+            const anyUnbuilt = kinds.some((kind) => kind === 'unbuilt-server');
+            const anyProxy = kinds.some((kind) => kind === 'proxy-backend');
             notRun.push({
               folder: scope,
               file: manifestPath(scope),
               reason: allRemote
                 ? `runs Playwright against a remote URL in its separate "${key}" script, not in offline unit tests`
-                : `runs Playwright without a webServer in its separate "${key}" script, so Temrax does not start an external server`,
+                : anyUnbuilt
+                  ? `configures Playwright webServer with an unbuilt local executable in its separate "${key}" script`
+                  : anyProxy
+                    ? `configures Playwright webServer behind a Vite proxy to an external local backend in its separate "${key}" script`
+                    : `runs Playwright without a webServer in its separate "${key}" script, so Temrax does not start an external server`,
             });
             continue;
           }
@@ -2143,6 +2264,20 @@ function planCommands(
       });
       continue;
     }
+    if (
+      resolved.length > 0 &&
+      resolved.every((target) => target.runner === 'jest' && !target.args?.length) &&
+      !member.deps.has('jest') &&
+      !rootDeps.has('jest') &&
+      memberJsTestFiles(paths, member.folder).length === 0
+    ) {
+      notRun.push({
+        folder: member.folder,
+        file: manifestPath(member.folder),
+        reason: 'declares a bare "jest" test script without a jest dependency or test files',
+      });
+      continue;
+    }
     memberOwnScripts.set(member.folder, resolved);
   }
 
@@ -2385,13 +2520,21 @@ function planCommands(
         !hasPlanned('jest', '.') && !rootHasJest && jestMembers.length > 0 && !rootSelectsScope;
       if (memberOnlyJest) {
         // A filtered member script cannot stand in for the project's full suite.
+        const isUnfilteredMemberJest = (target: PlannedTarget) => {
+          if (target.runner !== 'jest') return false;
+          const args = target.args ?? [];
+          return (
+            !hasSuiteFilter(args) &&
+            !hasRunnerPositionals(args) &&
+            !args.some((arg) =>
+              /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
+                splitFlag(arg)[0],
+              ),
+            )
+          );
+        };
         jestProjects = jestMembers
-          .filter(
-            (member) =>
-              !memberOwnScripts
-                .get(member.folder)
-                ?.some((target) => target.runner === 'jest' && testSelection(target) === ''),
-          )
+          .filter((member) => !memberOwnScripts.get(member.folder)?.some(isUnfilteredMemberJest))
           .map((member) => member.folder);
         if (jestProjects.length)
           planned.push({ runner: 'jest', scope: '.', projects: jestProjects });
@@ -2506,7 +2649,7 @@ function planCommands(
         targets.some((target) => target.runner !== 'playwright'),
       );
     const missingServer = hasOtherUnitTests
-      ? playwrightMissingServerKind(browser, rootPlaywrightConfig, memberMap, read)
+      ? playwrightMissingServerKind(browser, rootPlaywrightConfig, memberMap, paths, read)
       : null;
     if (missingServer !== null) {
       if (useE2eScript) {
@@ -2516,7 +2659,11 @@ function planCommands(
           reason:
             missingServer === 'remote'
               ? 'runs Playwright against a remote URL in its separate "test:e2e" script, not in offline unit tests'
-              : 'runs Playwright without a webServer in its separate "test:e2e" script, so Temrax does not start an external server',
+              : missingServer === 'unbuilt-server'
+                ? 'configures Playwright webServer with an unbuilt local executable in its separate "test:e2e" script'
+                : missingServer === 'proxy-backend'
+                  ? 'configures Playwright webServer behind a Vite proxy to an external local backend in its separate "test:e2e" script'
+                  : 'runs Playwright without a webServer in its separate "test:e2e" script, so Temrax does not start an external server',
         });
         skippedRootScripts.add('test:e2e');
       } else if (!aliasRunsDefault) {
@@ -2526,7 +2673,11 @@ function planCommands(
           reason:
             missingServer === 'remote'
               ? 'configures Playwright against a remote URL, not in offline unit tests'
-              : 'configures Playwright without a webServer, so Temrax does not start an external server',
+              : missingServer === 'unbuilt-server'
+                ? 'configures Playwright webServer with an unbuilt local executable, so Temrax does not run it automatically'
+                : missingServer === 'proxy-backend'
+                  ? 'configures Playwright webServer behind a Vite proxy to an external local backend, so Temrax does not start that backend'
+                  : 'configures Playwright without a webServer, so Temrax does not start an external server',
         });
       }
     } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
@@ -2943,13 +3094,21 @@ function planCommands(
   }
 
   // Solo Playwright targets whose config declares a baseURL without an effective webServer
-  // cannot run without an external server started outside Temrax; move them to notRun.
+  // (or references an unbuilt local webServer executable / localhost spec URLs) cannot run
+  // without an external server started outside Temrax; move them to notRun.
   let droppedPlaywrightNoServer = false;
   for (let i = planned.length - 1; i >= 0; i -= 1) {
     const target = planned[i]!;
     if (target.runner !== 'playwright') continue;
-    const kind = playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, read);
-    if (kind !== 'remote' && kind !== 'local-base-url') continue;
+    const kind = playwrightMissingServerKind(target, rootPlaywrightConfig, memberMap, paths, read);
+    if (
+      kind !== 'remote' &&
+      kind !== 'local-base-url' &&
+      kind !== 'unbuilt-server' &&
+      kind !== 'proxy-backend'
+    ) {
+      continue;
+    }
     const cfg = playwrightConfigFileOf(target, rootPlaywrightConfig, memberMap);
     planned.splice(i, 1);
     droppedPlaywrightNoServer = true;
@@ -2959,7 +3118,11 @@ function planCommands(
       reason:
         kind === 'remote'
           ? 'configures Playwright against a remote URL without a webServer'
-          : 'configures Playwright with a baseURL but no webServer, so Temrax does not start an external server',
+          : kind === 'unbuilt-server'
+            ? 'configures Playwright webServer with an unbuilt local executable, so Temrax does not run it automatically'
+            : kind === 'proxy-backend'
+              ? 'configures Playwright webServer behind a Vite proxy to an external local backend, so Temrax does not start that backend'
+              : 'configures Playwright with a baseURL but no webServer, so Temrax does not start an external server',
     });
   }
 
