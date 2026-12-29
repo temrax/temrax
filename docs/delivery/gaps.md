@@ -3,7 +3,7 @@
 Read these limits alongside the [guarantees](guarantees.md). The
 [release notes](../../CHANGELOG.md) describe each published version.
 
-## Known limits of 1.4.1
+## Known limits of 1.4.0
 
 - **Git hosts.** One user can deliver directly on other supported HTTPS or SSH Git hosts.
   The GitHub integration supports `github.com` and, for one user, `*.ghe.com` and
@@ -137,7 +137,7 @@ binding require a fresh grant after upgrading to 1.1.0.
   [real-world project trials](real-projects.md).
 - **Team workflow setup and doctor limits (`T1.3 A`, `#616`).** [Required workflow check on GitHub](team.md)
   covers setup via `temrax init --team` and live verification via `temrax doctor` `team.check`.
-  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.4.1;
+  Known limits for later: `temrax deliver` under `teamCheck` (`T1.3 B`) is not in 1.4.0;
   `temrax init --team` can emit repository ID `0` if repository metadata is unreadable and does not
   preserve custom hand-formatting of `temrax.config.json`; `temrax doctor` `team.check` reports
   `unreadable` for non-admin members who cannot view bypass actors, flags an exception on any
