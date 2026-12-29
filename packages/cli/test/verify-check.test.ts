@@ -18,7 +18,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot, SlotRefusal, type Hold, type Slots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
-import { runCommand } from '../src/commands/run-command.ts';
+import { nestedRepositoryOf, runCommand } from '../src/commands/run-command.ts';
 import { parseOptions } from '../src/options.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
@@ -1489,6 +1489,248 @@ test('verify check rechecks HEAD + index after acquire, on reused holds, and ins
     );
     assert.equal(readFileSync(join(repository, 'out2', 'kept2.xml'), 'utf8'), 'edited-during-cmd1');
     assert.equal(existsSync(join(repository, 'out2', 'gen2.xml')), false);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+
+  // 4. Nested repositories (staged submodule, untracked nested clone, nested worktree, index gitlink without `.git`): cleanup inside any of them refuses and leaves child files byte-for-byte intact; cleanup beside them still passes.
+  {
+    const { host, root, home, repository, verify, lastJson } = setupRepo(t, {
+      'scripts/write-out.mjs': [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "mkdirSync('out', { recursive: true });",
+        "writeFileSync('out/generated.xml', '<testsuite name=\"s\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+      ].join('\n'),
+    });
+    const headCommit = git(repository, ['rev-parse', 'HEAD']).trim();
+
+    // (a) Staged submodule (`160000` in index, absent from HEAD) with uncommitted child edit.
+    const vendorDir = join(repository, 'vendor');
+    const stagedChild = join(vendorDir, 'reports', 'junit.xml');
+    mkdirSync(join(stagedChild, '..'), { recursive: true });
+    git(vendorDir, ['init']);
+    writeFileSync(
+      stagedChild,
+      '<testsuite name="vendor"><testcase name="committed"/></testsuite>\n',
+      'utf8',
+    );
+    git(vendorDir, ['add', 'reports/junit.xml']);
+    git(vendorDir, ['commit', '-m', 'init vendor']);
+    git(repository, ['add', 'vendor']);
+    const stagedBytes =
+      '<testsuite name="vendor"><testcase name="uncommitted-child-edit"/></testsuite>\n';
+    writeFileSync(stagedChild, stagedBytes, 'utf8');
+
+    // (b) Untracked nested clone (`.git` directory, not in HEAD or index).
+    const cloneDir = join(repository, 'nested-clone');
+    const cloneChild = join(cloneDir, 'reports', 'junit.xml');
+    mkdirSync(join(cloneChild, '..'), { recursive: true });
+    git(cloneDir, ['init']);
+    const cloneBytes = '<testsuite name="clone"><testcase name="local-edit"/></testsuite>\n';
+    writeFileSync(cloneChild, cloneBytes, 'utf8');
+
+    // (c) Nested worktree (`.git` file pointing to an external repository, not in HEAD or index).
+    const outerRepo = join(root, 'outer-worktree-origin');
+    mkdirSync(outerRepo, { recursive: true });
+    git(outerRepo, ['init']);
+    writeFileSync(join(outerRepo, 'README.md'), 'outer\n', 'utf8');
+    git(outerRepo, ['add', 'README.md']);
+    git(outerRepo, ['commit', '-m', 'init outer']);
+    const wtDir = join(repository, 'nested-wt');
+    git(outerRepo, ['worktree', 'add', '-b', 'nested-branch', wtDir]);
+    const wtChild = join(wtDir, 'reports', 'junit.xml');
+    mkdirSync(join(wtChild, '..'), { recursive: true });
+    const wtBytes = '<testsuite name="wt"><testcase name="wt-edit"/></testsuite>\n';
+    writeFileSync(wtChild, wtBytes, 'utf8');
+
+    // (d) Gitlink in index (`160000`) whose `.git` entry is missing on disk.
+    const noGitDir = join(repository, 'vendor-nogit');
+    const noGitChild = join(noGitDir, 'reports', 'junit.xml');
+    mkdirSync(join(noGitChild, '..'), { recursive: true });
+    const noGitBytes = '<testsuite name="nogit"><testcase name="orphan-gitlink"/></testsuite>\n';
+    writeFileSync(noGitChild, noGitBytes, 'utf8');
+    git(repository, ['update-index', '--add', '--cacheinfo', `160000,${headCommit},vendor-nogit`]);
+
+    const cases = [
+      {
+        name: 'staged-submodule',
+        folder: 'vendor',
+        pattern: 'vendor/reports/*.xml',
+        file: stagedChild,
+        bytes: stagedBytes,
+      },
+      {
+        name: 'untracked-clone',
+        folder: 'nested-clone',
+        pattern: 'nested-clone/reports/*.xml',
+        file: cloneChild,
+        bytes: cloneBytes,
+      },
+      {
+        name: 'nested-worktree',
+        folder: 'nested-wt',
+        pattern: 'nested-wt/reports/*.xml',
+        file: wtChild,
+        bytes: wtBytes,
+      },
+      {
+        name: 'gitlink-without-dotgit',
+        folder: 'vendor-nogit',
+        pattern: 'vendor-nogit/reports/*.xml',
+        file: noGitChild,
+        bytes: noGitBytes,
+      },
+    ] as const;
+
+    const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+    const gitBin = gitExecutable(host, opts);
+
+    for (const c of cases) {
+      const cfgText = JSON.stringify({
+        schemaVersion: 10,
+        evidence: {
+          verify: { effectLevel: 'required' },
+          stack: {
+            adapter: 'command',
+            commands: [
+              {
+                name: c.name,
+                tool: 'node',
+                args: ['scripts/write-out.mjs'],
+                format: 'junit-xml',
+                reports: [{ files: c.pattern }],
+              },
+            ],
+          },
+        },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      });
+      writeFileSync(join(repository, 'temrax.config.json'), cfgText, 'utf8');
+      const execCfg = verifyExecutionSettings(resolveConfig({ project: cfgText }));
+      const realSlots = openSlots({ stateRoot: placesOf(home).state, settings: execCfg });
+      let dispatches = 0;
+      const countingSlots: Slots = {
+        ...realSlots,
+        async acquire(request, options) {
+          const hold = await realSlots.acquire(request, options);
+          return {
+            ...hold,
+            async run(command, runOptions) {
+              dispatches += 1;
+              return hold.run(command, runOptions);
+            },
+          };
+        },
+      };
+      assert.equal(
+        await verifyCheck(host, opts, { slots: countingSlots }),
+        EXIT.domainBlocked,
+        c.name,
+      );
+      const ans = lastJson();
+      assert.equal(ans.outcome, 'not_run', c.name);
+      assert.equal(ans.provesDelivery, false, c.name);
+      const cmd = (
+        ans.commands as { name: string; status: string; reason?: string; hint?: string }[]
+      )[0]!;
+      assert.equal(cmd.name, c.name);
+      assert.equal(cmd.status, 'not_run', c.name);
+      assert.equal(cmd.reason, 'report_tracked', c.name);
+      assert.match(cmd.hint ?? '', new RegExp(`another repository "${c.folder}"`, 'u'), c.name);
+      assert.equal(dispatches, 0, `${c.name}: must never dispatch`);
+      assert.equal(readFileSync(c.file, 'utf8'), c.bytes, `${c.name}: child file must survive`);
+
+      // Direct deletion-time guard inside run-command (`protectIndex: true`).
+      const directReport = join(placesOf(home).state, `direct-nested-${c.name}`, 'index.json');
+      mkdirSync(join(directReport, '..'), { recursive: true });
+      const directExit = await runCommand(
+        {
+          name: c.name,
+          cwd: '.',
+          start: host.node,
+          file: null,
+          args: ['scripts/write-out.mjs'],
+          format: 'junit-xml',
+          reports: [{ files: c.pattern }],
+          git: gitBin,
+          protectIndex: true,
+        },
+        directReport,
+        repository,
+      );
+      assert.equal(directExit, 0, c.name);
+      const directIndex = JSON.parse(readFileSync(directReport, 'utf8')) as {
+        refusal: string | null;
+      };
+      assert.match(
+        directIndex.refusal ?? '',
+        new RegExp(`belongs to another repository "${c.folder}"`, 'u'),
+        c.name,
+      );
+      assert.equal(readFileSync(c.file, 'utf8'), c.bytes, `${c.name}: direct guard must preserve`);
+    }
+
+    // Valid counterpart: with all four nested repositories present, cleanup of an ordinary old report beside them still runs and passes.
+    const staleOutside = join(repository, 'out', 'stale.xml');
+    mkdirSync(join(staleOutside, '..'), { recursive: true });
+    writeFileSync(staleOutside, '<testsuite name="old"><testcase name="stale"/></testsuite>\n');
+    const outsideCfg = JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'outside-cleanup',
+              tool: 'node',
+              args: ['scripts/write-out.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    });
+    writeFileSync(join(repository, 'temrax.config.json'), outsideCfg, 'utf8');
+    const execCfg = verifyExecutionSettings(resolveConfig({ project: outsideCfg }));
+    const realSlots = openSlots({ stateRoot: placesOf(home).state, settings: execCfg });
+    let dispatches = 0;
+    const countingSlots: Slots = {
+      ...realSlots,
+      async acquire(request, options) {
+        const hold = await realSlots.acquire(request, options);
+        return {
+          ...hold,
+          async run(command, runOptions) {
+            dispatches += 1;
+            return hold.run(command, runOptions);
+          },
+        };
+      },
+    };
+    assert.equal(await verifyCheck(host, opts, { slots: countingSlots }), EXIT.passed);
+    assert.equal(lastJson().outcome, 'passed');
+    assert.equal(dispatches, 1);
+    assert.equal(existsSync(staleOutside), false);
+    for (const c of cases) assert.equal(readFileSync(c.file, 'utf8'), c.bytes, c.name);
+    // Unreadable folder along the path refuses and each folder is probed at most once.
+    const cache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
+    let probes = 0;
+    const probe = (file: string) => {
+      probes += 1;
+      const err = new Error('denied') as NodeJS.ErrnoException;
+      err.code = file.includes('locked') ? 'EACCES' : 'ENOENT';
+      throw err;
+    };
+    assert.equal(nestedRepositoryOf(repository, 'a/b/one.xml', [], cache, probe), null);
+    assert.equal(probes, 2);
+    assert.equal(nestedRepositoryOf(repository, 'a/b/two.xml', [], cache, probe), null);
+    assert.equal(probes, 2, 'cached folders must not be probed again');
+    assert.deepEqual(nestedRepositoryOf(repository, 'locked/sub/a.xml', [], cache, probe), {
+      kind: 'unreadable',
+      path: 'locked',
+    });
     assertNoDeliveryEvidence(repository, verify);
   }
 });

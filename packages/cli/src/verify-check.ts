@@ -1,7 +1,6 @@
 // `temrax verify check` (V1.296): runs configured test commands once on the checkout as it stands,
 // sharing `createSlotStepRunner`, command resolution, report binding, cleanup patterns, and
 // report judging with `verify run`. Proves nothing for a delivery and writes zero delivery records.
-import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -33,7 +32,7 @@ import { indexPath } from './commands/judge.ts';
 import { below, moduleOf } from './commands/patterns.ts';
 import { resolveConfiguredCommand } from './commands/profile.ts';
 import { searchFiles, trackedAmong } from './commands/report-files.ts';
-import { cleanupPatternsOf } from './commands/run-command.ts';
+import { cleanupPatternsOf, indexedEntries, nestedRepositoryOf } from './commands/run-command.ts';
 import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
 import { cures, runCure } from './cures.ts';
 import { refusedBy } from './git-version.ts';
@@ -121,20 +120,31 @@ const blocked = (name: string, reason: string, hint: string, durationMs = 0): Ta
 });
 const sub = (root: string, rel: string) => (rel === '.' ? root : join(root, ...rel.split('/')));
 
-// 1. Working-tree config, tools, and HEAD + staged paths
-async function trackedAndStaged(repo: vc.GitRepository, head: string) {
-  const fromHead = await vc.treePaths(repo, head);
-  const o = { encoding: 'utf8' as const, env: vc.gitEnvironment(), maxBuffer: 64 * 1024 * 1024 };
-  let stdout: string;
+// 1. Working-tree config, tools, and HEAD + staged entries
+interface TrackedState {
+  readonly paths: readonly string[];
+  readonly links: readonly vc.TrackedEntry[];
+}
+
+async function trackedAndStaged(repo: vc.GitRepository, head: string): Promise<TrackedState> {
+  const fromHead = await vc.trackedEntries(repo, head);
+  let staged: readonly vc.TrackedEntry[];
   try {
-    stdout = execFileSync(repo.git, ['-C', repo.repository, 'ls-files', '-z'], {
-      ...o,
-      windowsHide: true,
-    });
+    staged = indexedEntries(repo.repository, repo.git);
   } catch {
     refuse('source_unavailable', 'Git index could not be read.');
   }
-  return [...new Set([...fromHead, ...stdout!.split('\0').filter(Boolean)])].sort();
+  const paths = [
+    ...new Set([
+      ...fromHead.filter((e) => e.mode !== '040000').map((e) => e.path),
+      ...staged!.map((e) => e.path),
+    ]),
+  ].sort();
+  const links = [
+    ...fromHead.filter((e) => e.mode === '160000'),
+    ...staged!.filter((e) => e.mode === '160000'),
+  ];
+  return { paths, links };
 }
 
 function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
@@ -305,8 +315,11 @@ function notRunHint(
   if (reason === 'interrupted') return `Command "${name}" was interrupted before it finished.`;
   if (reason === 'end_unconfirmed')
     return `Command "${name}" may still have a running process, so Temrax stopped before running the remaining commands; run "temrax doctor" to inspect the held slot before trying again.`;
-  if (reason === 'report_tracked' && a?.problems.length)
+  if (reason === 'report_tracked' && a?.problems.length) {
+    if (/belongs to (?:submodule|another repository)/u.test(a.problems[0]!))
+      return `${a.problems[0]} Keep reports outside other repositories or write reports to "{reports}", then run "temrax verify check" again.`;
     return `${a.problems[0]} Narrow the report pattern in temrax.config.json or write reports to "{reports}", or inspect the file and untrack it only if it is a disposable generated report, then run "temrax verify check" again.`;
+  }
   if (reason === 'no_tests') return `Command "${name}" ran 0 tests. Check temrax.config.json.`;
   if (reason === 'command_failed') {
     const diagnosed = diagnoseOutput(name, a, p);
@@ -344,7 +357,9 @@ function judgeResult(
     res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
-  const trackedProblem = (a?.problems ?? []).some((x) => /Git tracks the file/u.test(x));
+  const trackedProblem = (a?.problems ?? []).some((x) =>
+    /Git tracks the file|belongs to (?:submodule|another repository)/u.test(x),
+  );
   const zero = (a?.problems ?? []).some((x) => /name no test\.|No test ran:/u.test(x));
   let reason = trackedProblem
     ? 'report_tracked'
@@ -368,7 +383,10 @@ function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusa
     hint = `${raw ?? cures.notOnPath(cmd.tool)} Or update "${cmd.name}" in temrax.config.json.`;
   else if (stop === 'report_tracked') {
     const trackedPath = String(d['path'] ?? '');
-    hint = `Temrax did not run "${cmd.name}" because Git tracks ${JSON.stringify(trackedPath)}, which matches its report cleanup pattern (${String(d['files'] ?? '')}). Narrow the report pattern in temrax.config.json or write reports to "{reports}", or inspect the file and untrack it only if it is a disposable generated report, then run "temrax verify check" again.`;
+    const nestedRepo = typeof d['repository'] === 'string' ? d['repository'] : null;
+    hint = nestedRepo
+      ? `Temrax did not run "${cmd.name}" because ${JSON.stringify(trackedPath)} belongs to another repository "${nestedRepo}", which matches its report cleanup pattern (${String(d['files'] ?? '')}). Keep reports outside other repositories or write reports to "{reports}", then run "temrax verify check" again.`
+      : `Temrax did not run "${cmd.name}" because Git tracks ${JSON.stringify(trackedPath)}, which matches its report cleanup pattern (${String(d['files'] ?? '')}). Narrow the report pattern in temrax.config.json or write reports to "{reports}", or inspect the file and untrack it only if it is a disposable generated report, then run "temrax verify check" again.`;
   } else if (stop === 'folder_missing')
     hint = `Folder "${String(d['folder'] ?? cmd.cwd ?? '.')}" has no tracked files.`;
   return blocked(cmd.name, stop, hint);
@@ -395,12 +413,13 @@ function pickSelected<T>(items: readonly T[], names: readonly string[], label: (
   return items.filter((item) => names.includes(label(item)));
 }
 
-async function checkCleanupSafe(repoDir: string, cmd: TestCommandConfig, tree: readonly string[]) {
+async function checkCleanupSafe(repoDir: string, cmd: TestCommandConfig, state: TrackedState) {
   const cwd = cmd.cwd ?? '.';
   const prefix = cwd === '.' ? '' : `${cwd.replace(/\/+$/u, '')}/`;
   const repoRel = (path: string) => `${prefix}${path}`;
-  const own = below(cwd, tree);
+  const own = below(cwd, state.paths);
   const folder = sub(repoDir, cwd);
+  const repoCache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
   for (const files of cleanupPatternsOf(cmd.reports)) {
     const direct = own.find((path) => moduleOf(files, path) !== null);
     if (direct)
@@ -411,6 +430,22 @@ async function checkCleanupSafe(repoDir: string, cmd: TestCommandConfig, tree: r
       });
     const { files: onDisk, unreadable } = await searchFiles(folder, files);
     if (unreadable.length) refuse('source_unavailable', `"${unreadable[0]}" cannot be read.`);
+    for (const path of onDisk) {
+      const full = repoRel(path);
+      const nested = nestedRepositoryOf(repoDir, full, state.links, repoCache);
+      if (nested?.kind === 'unreadable')
+        refuse(
+          'source_unavailable',
+          `"${nested.path}" cannot be read, so another repository may lie there.`,
+        );
+      if (nested?.kind === 'repo')
+        throw new vp.PlanStopped('report_tracked', {
+          command: cmd.name,
+          files,
+          path: full,
+          repository: nested.path,
+        });
+    }
     const [hit] = trackedAmong(onDisk, own);
     if (hit)
       throw new vp.PlanStopped('report_tracked', {
@@ -443,7 +478,7 @@ function makeTarget(
 
 async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
   const cmds = pickSelected(commandsOf(x.cfg.settings.stack), x.selected, (c) => c.name);
-  const tree = await trackedAndStaged(x.repo, x.head);
+  const state = await trackedAndStaged(x.repo, x.head);
   const evHead = {
     protocol: 'temrax-stack' as const,
     version: 2 as const,
@@ -454,8 +489,8 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
   for (const command of cmds) {
     let tool: vc.ToolCommand;
     try {
-      await checkCleanupSafe(x.repo.repository, command, tree);
-      const args = { host: x.host, candidate: x.repo, command, head: x.head, tree };
+      await checkCleanupSafe(x.repo.repository, command, state);
+      const args = { host: x.host, candidate: x.repo, command, head: x.head, tree: state.paths };
       tool = resolveConfiguredCommand({
         ...args,
         environment: x.profile.environment,
@@ -479,8 +514,8 @@ async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
             'head_unresolved',
             'Create at least one commit before "temrax verify check".',
           ).preflight!;
-        const currentTree = await trackedAndStaged(x.repo, currentHead);
-        await checkCleanupSafe(x.repo.repository, command, currentTree);
+        const currentState = await trackedAndStaged(x.repo, currentHead);
+        await checkCleanupSafe(x.repo.repository, command, currentState);
         return null;
       } catch (e) {
         if (e instanceof vp.PlanStopped || e instanceof CliRefusal)

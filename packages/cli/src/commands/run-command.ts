@@ -23,8 +23,10 @@ import type { ReportPlace } from '@temrax/schema/config';
 import {
   containingSubmodule,
   gitEnvironment,
+  gitSettings,
   trackedEntries,
   worktreeCaseCheck,
+  type TrackedEntry,
 } from '@temrax/verify';
 import { cures } from '../cures.ts';
 import { reportReader } from './formats/index.ts';
@@ -48,14 +50,60 @@ export interface RunnableCommand {
   readonly protectIndex?: boolean;
 }
 
-function indexedPaths(root: string, git: string): readonly string[] {
-  const stdout = execFileSync(git, ['-C', root, 'ls-files', '-z'], {
+export type NestedRepoCheck =
+  | { readonly kind: 'repo'; readonly path: string }
+  | { readonly kind: 'unreadable'; readonly path: string };
+
+/**
+ * Checks whether a checkout-relative `path` lies inside another repository: below a gitlink
+ * in `links` (HEAD or index, even when `.git` is missing) or below any folder between `root`
+ * and the file holding a `.git` entry. Probes each folder at most once; unreadable folders refuse.
+ */
+export function nestedRepositoryOf(
+  root: string,
+  path: string,
+  links: readonly TrackedEntry[],
+  cache: Map<string, 'clean' | 'repo' | 'unreadable'>,
+  probe: (file: string) => unknown = lstatSync,
+): NestedRepoCheck | null {
+  const child = containingSubmodule(links, path);
+  if (child !== undefined) return { kind: 'repo', path: child };
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    const rel = parts.slice(0, i).join('/');
+    let state = cache.get(rel);
+    if (state === undefined) {
+      try {
+        probe(join(root, ...parts.slice(0, i), '.git'));
+        state = 'repo';
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        state = code === 'ENOENT' || code === 'ENOTDIR' ? 'clean' : 'unreadable';
+      }
+      cache.set(rel, state);
+    }
+    if (state === 'repo') return { kind: 'repo', path: rel };
+    if (state === 'unreadable') return { kind: 'unreadable', path: rel };
+  }
+  return null;
+}
+
+export function indexedEntries(root: string, git: string): readonly TrackedEntry[] {
+  const stdout = execFileSync(git, [...gitSettings, 'ls-files', '--stage', '-z'], {
+    cwd: root,
     encoding: 'utf8',
     env: gitEnvironment(),
     maxBuffer: 64 * 1024 * 1024,
     windowsHide: true,
   });
-  return stdout.split('\0').filter(Boolean);
+  const entries: TrackedEntry[] = [];
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    const match = /^([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) [0-3]\t(.+)$/su.exec(record);
+    if (!match) throw new Error('unexpected git ls-files --stage output');
+    entries.push({ mode: match[1]!, object: match[2]!, path: match[3]! });
+  }
+  return entries;
 }
 
 const REPORT_FLAG = '--report=';
@@ -264,19 +312,35 @@ export async function runCommand(
   let cleanupTracked = tracked;
   if (command.protectIndex && old.size > 0) {
     let currentEntries: typeof entries;
-    let staged: readonly string[];
+    let staged: readonly TrackedEntry[];
     try {
       currentEntries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
-      staged = indexedPaths(root, command.git);
+      staged = indexedEntries(root, command.git);
     } catch {
       return refuse('Git state could not be read before cleaning reports.');
+    }
+    const cleanupLinks = [
+      ...links,
+      ...currentEntries.filter((e) => e.mode === '160000'),
+      ...staged.filter((e) => e.mode === '160000'),
+    ];
+    const repoCache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
+    for (const path of old) {
+      const full = command.cwd === '.' ? path : command.cwd + '/' + path;
+      const nested = nestedRepositoryOf(root, full, cleanupLinks, repoCache);
+      if (nested?.kind === 'unreadable')
+        return refuse(`"${nested.path}" cannot be read, so another repository may lie there.`);
+      if (nested?.kind === 'repo')
+        return refuse(
+          `The old report "${path}" belongs to another repository "${nested.path}". Keep reports outside other repositories.`,
+        );
     }
     cleanupTracked = below(
       command.cwd,
       [
         ...new Set([
           ...currentEntries.filter((e) => e.mode !== '040000').map((e) => e.path),
-          ...staged,
+          ...staged.map((e) => e.path),
         ]),
       ].sort(),
     );
