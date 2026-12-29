@@ -30,7 +30,11 @@ for (const [manager, lock, contents] of [
     assert.equal(file?.tool, manager);
     assert.equal(stream?.tool, manager);
     assert.equal(stream.reports, 'stdout');
-    assert.deepEqual(stream.args?.slice(0, 3), ['--silent', 'run', 'test:e2e']);
+    assert.deepEqual(stream.args?.slice(0, 3), [
+      manager === 'pnpm' ? '--use-stderr' : '--silent',
+      'run',
+      'test:e2e',
+    ]);
     assert.deepEqual(file.reports, [{ files: '{reports}/vitest.xml' }]);
     assert.deepEqual(file.args, [
       'run',

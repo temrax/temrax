@@ -89,6 +89,9 @@ export { javascriptExternalNote } from './javascript-project.ts';
 export const title = 'JavaScript';
 export const markers = ['package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'rush.json'];
 
+export const PLAYWRIGHT_BROWSER_NOTE =
+  'Browser tests (Playwright) are included; install their browsers and have any needed app server ready, or pass --test-command and --test-reports to set up only unit tests.';
+
 const copyFolder = /(?:^|\/)(?:__fixtures__|dist)\//u;
 
 export function isCopiedMarker(path: string): boolean {
@@ -222,8 +225,10 @@ function emitTarget(
 
   if (target.scriptKey && !directFallback) {
     // Only Playwright writes XML to stdout. A manager banner would corrupt it.
+    // On pnpm, --use-stderr diverts pnpm banners and errors to stderr without silencing failures.
     // For file reports, --silent would also hide errors such as ERR_PNPM_UNSUPPORTED_ENGINE.
-    const suppressBanner = target.runner === 'playwright' ? ['--silent'] : [];
+    const suppressBanner =
+      target.runner === 'playwright' ? [pm === 'pnpm' ? '--use-stderr' : '--silent'] : [];
     const flags = reportFlags(target, file, name);
     if (
       UNSAFE_FOR_SCRIPTS.test(target.scriptKey) ||
@@ -919,7 +924,7 @@ function scanExtraScripts(
   // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts, and unfiltered
   // scripts before `--grep`/`--fgrep` subsets, so broad suites are planned before narrowed ones.
   const secondaryPriority = (key: string, value: string) => {
-    const group = /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
+    const group = /^test[:_-](?:e2e|browser|build|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
       ? 2
       : 0;
     const narrowed = /(?:^|\s)(?:--grep|--fgrep|-g|-f)(?:=|\s)/u.test(value) ? 1 : 0;
@@ -1058,6 +1063,20 @@ function scanExtraScripts(
           folder: scope,
           file: manifestPath(scope),
           reason: `has a separate "${key}" script that requires build steps in "${parentBuildScript}"`,
+        });
+        continue;
+      }
+      const hasDedicatedUnitTests = planned.some(
+        (entry) =>
+          entry.runner !== 'playwright' &&
+          (entry.scriptKey !== undefined || entry.config !== undefined) &&
+          (scope === '.' || entry.scope === scope),
+      );
+      if (hasDedicatedUnitTests && /^test[:_-]build(?:[:_-]|$)/iu.test(key)) {
+        notRun.push({
+          folder: scope,
+          file: manifestPath(scope),
+          reason: `tests built output in its separate "${key}" script, not in unit tests`,
         });
         continue;
       }
@@ -3423,6 +3442,9 @@ function planCommands(
             : !target.args?.length
           : !target.args?.length && !target.addRun && rootPlaywrightStatic),
     );
+  const browserNotes = planned.some((target) => target.runner === 'playwright')
+    ? [PLAYWRIGHT_BROWSER_NOTE]
+    : [];
   return {
     commands: result,
     environment,
@@ -3431,6 +3453,7 @@ function planCommands(
       !disablePnpmVersionManage &&
       fitsLegacy &&
       !needsDockerHost,
+    ...(browserNotes.length ? { notes: browserNotes } : {}),
     ...(notRun.length ? { notRun } : {}),
   };
 }
@@ -4060,6 +4083,7 @@ function planNestedSubprojects(
 ): PresetAnswer {
   const adopted: PresetCommand[] = [];
   const environment: string[] = [];
+  const notes: string[] = [];
   const usedNames = new Set<string>();
   let coveredTestFiles = 0;
   const skipped: NestedProject[] = [];
@@ -4106,6 +4130,9 @@ function planNestedSubprojects(
     for (const name of subAnswer.environment) {
       if (!environment.includes(name)) environment.push(name);
     }
+    for (const note of subAnswer.notes ?? []) {
+      if (!notes.includes(note)) notes.push(note);
+    }
     for (const command of subAnswer.commands) {
       const cwd = command.cwd ? posix.join(entry.folder, command.cwd) : entry.folder;
       const name = usedNames.has(command.name)
@@ -4145,6 +4172,7 @@ function planNestedSubprojects(
       commands: adopted,
       environment,
       keepAdapter: false,
+      ...(notes.length ? { notes } : {}),
       ...(notRun.length ? { notRun } : {}),
     };
   }

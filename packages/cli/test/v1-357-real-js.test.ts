@@ -1,0 +1,392 @@
+// V1.357: Real JavaScript projects (react-hook-form, vercel/swr, moment/luxon, radashi-org/radashi).
+// Tests each of the five ordered mechanisms with its refusal/valid twin:
+//   1. pnpm 11 verify-deps-before-run disabled in runCommand child env for pnpm tools only
+//   2. TZ forwarded in stepEnvironment on POSIX and Windows (with Claim 8 ambiguity check)
+//   3. Separate test:build scripts moved to notRun when unit tests exist (kept if sole test script)
+//   4. pnpm Playwright uses --use-stderr (not --silent) and init prints one browser-tests note
+//   5. Root deno.json refusal clarifies passing the real test command when deno.json is only for publishing
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { run } from '../src/cli.ts';
+import { watchCommands } from '../src/commands/answer.ts';
+import { indexPath } from '../src/commands/judge.ts';
+import { runCommand, type RunnableCommand } from '../src/commands/run-command.ts';
+import { EXIT } from '../src/outcome.ts';
+import { commands as jsCommands } from '../src/presets/javascript.ts';
+import { stepEnvironment } from '../src/verify-plan.ts';
+import { gitPath, makeWorld } from './support/world.ts';
+
+function fakePnpmTool(dir: string, name: string): string {
+  if (process.platform === 'win32') {
+    const file = join(dir, `${name}.cmd`);
+    writeFileSync(
+      file,
+      [
+        '@echo off',
+        `set "VAL=%pnpm_config_verify_deps_before_run%"`,
+        `if "%VAL%"=="" set "VAL=unset"`,
+        `if "%~1"=="--silent" exit /b 1`,
+        `if "%~1"=="--use-stderr" (echo ERR_PNPM_FAIL browser missing 1>&2 & exit /b 1)`,
+        `echo ^<testsuite name="env" tests="1" failures="0"^>^<testcase name="verify-deps=%VAL%"/^>^</testsuite^>`,
+      ].join('\r\n') + '\r\n',
+    );
+    return file;
+  }
+  const file = join(dir, name);
+  writeFileSync(
+    file,
+    [
+      '#!/bin/sh',
+      'val="${pnpm_config_verify_deps_before_run:-unset}"',
+      'if [ "$1" = "--silent" ]; then exit 1; fi',
+      'if [ "$1" = "--use-stderr" ]; then printf "ERR_PNPM_FAIL browser missing\\n" >&2; exit 1; fi',
+      'printf \'<testsuite name="env" tests="1" failures="0"><testcase name="verify-deps=%s"/></testsuite>\\n\' "$val"',
+    ].join('\n') + '\n',
+  );
+  chmodSync(file, 0o755);
+  return file;
+}
+
+test('V1.357 M1: runCommand disables pnpm verify-deps-before-run for pnpm commands only', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'temrax-v1357-pnpm-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const repo = join(dir, 'repo');
+  const reports = join(dir, 'reports');
+  const world = makeWorld(t, {
+    candidateFiles: { 'package.json': '{"name":"react-hook-form"}\n' },
+  });
+  void repo;
+  const pnpmBin = fakePnpmTool(dir, 'pnpm');
+  const otherBin = fakePnpmTool(dir, 'other-runner');
+
+  const pnpmReport = join(reports, 'pnpm.json');
+  const pnpmCmd: RunnableCommand = {
+    name: 'jest',
+    cwd: '.',
+    start: pnpmBin,
+    file: pnpmBin,
+    args: ['run', 'test'],
+    format: 'junit-xml',
+    reports: 'stdout',
+    git: gitPath(),
+  };
+  const pnpmExit = await runCommand(pnpmCmd, pnpmReport, world.repository);
+  assert.equal(pnpmExit, 0);
+  const pnpmOut = readFileSync(join(reports, 'pnpm', 'copies', '0'), 'utf8');
+  assert.match(pnpmOut, /verify-deps=false/u);
+
+  // Twin: non-pnpm commands do not receive pnpm_config_verify_deps_before_run.
+  const otherReport = join(reports, 'other.json');
+  const otherCmd: RunnableCommand = {
+    name: 'unit',
+    cwd: '.',
+    start: otherBin,
+    file: otherBin,
+    args: [],
+    format: 'junit-xml',
+    reports: 'stdout',
+    git: gitPath(),
+  };
+  const otherExit = await runCommand(otherCmd, otherReport, world.repository);
+  assert.equal(otherExit, 0);
+  const otherOut = readFileSync(join(reports, 'other', 'copies', '0'), 'utf8');
+  assert.match(otherOut, /verify-deps=unset/u);
+});
+
+test('V1.357 M3: stepEnvironment forwards TZ like LANG and preserves ambiguity/scrubbing rules', () => {
+  assert.deepEqual(
+    stepEnvironment('linux', {
+      PATH: '/usr/bin',
+      LANG: 'en_US.UTF-8',
+      TZ: 'America/New_York',
+      API_SECRET: 'must-stay-out',
+    }),
+    {
+      LANG: 'en_US.UTF-8',
+      PATH: '/usr/bin',
+      TZ: 'America/New_York',
+    },
+  );
+  // POSIX compares exact spelling: lowercase tz is not forwarded.
+  assert.deepEqual(stepEnvironment('linux', { PATH: '/usr/bin', tz: 'America/New_York' }), {
+    PATH: '/usr/bin',
+  });
+  // Windows forwards TZ under its canonical spelling and refuses conflicting spellings (Claim 8).
+  assert.deepEqual(stepEnvironment('win32', { PATH: 'C:\\bin', tz: 'America/New_York' }), {
+    PATH: 'C:\\bin',
+    TZ: 'America/New_York',
+  });
+  assert.equal(
+    stepEnvironment('win32', { PATH: 'C:\\bin', TZ: 'America/New_York', tz: 'UTC' }),
+    null,
+  );
+});
+
+test('V1.357 M2a: vercel/swr layout moves test:build to notRun while keeping Jest and Playwright', () => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'swr',
+      packageManager: 'pnpm@10.33.0',
+      scripts: {
+        build: 'bunchee',
+        test: 'jest',
+        'test:build': 'jest --config jest.config.build.js',
+        'test:e2e': 'playwright test -c test/e2e/playwright.config.ts',
+      },
+      devDependencies: {
+        jest: '30.2.0',
+        '@playwright/test': '1.57.0',
+      },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'jest.config.js': 'module.exports = {};\n',
+    'jest.config.build.js': 'module.exports = {};\n',
+    'test/e2e/playwright.config.ts':
+      "export default { webServer: { command: 'pnpm dev:e2e', port: 3000 } };\n",
+    'test/use-swr.test.tsx': 'test("ok", () => {});\n',
+    'test/e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const plan = jsCommands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof plan === 'string') assert.fail(plan);
+
+  assert.deepEqual(
+    plan.commands.map((cmd) => cmd.name),
+    ['jest', 'playwright'],
+  );
+  assert.ok(
+    plan.notRun?.some(
+      (entry) => entry.file === 'package.json' && entry.reason.includes('"test:build"'),
+    ),
+    `expected test:build in notRun, got: ${JSON.stringify(plan.notRun)}`,
+  );
+});
+
+test('V1.357 M2a twin: test:build stays planned when it is the only test script', () => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'build-only-pkg',
+      scripts: {
+        'test:build': 'mocha build-tests/*.test.js',
+      },
+      devDependencies: {
+        mocha: '11.0.0',
+      },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'build-tests/output.test.js': 'it("ok", () => {});\n',
+  };
+  const plan = jsCommands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof plan === 'string') assert.fail(plan);
+  assert.equal(plan.commands.length, 1);
+  assert.ok(
+    plan.commands[0]!.args?.some((arg) => arg === 'test:build' || arg.includes('build-tests')),
+    `expected test:build command to stay planned when sole script, got: ${JSON.stringify(plan.commands[0])}`,
+  );
+  assert.equal(plan.notRun?.some((entry) => entry.reason.includes('"test:build"')) ?? false, false);
+});
+
+test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright and prints one init browser-tests note', async (t) => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'react-hook-form',
+      scripts: {
+        test: 'jest --config ./scripts/jest/jest.config.js',
+        e2e: 'playwright test',
+      },
+      devDependencies: {
+        jest: '30.4.2',
+        '@playwright/test': '1.61.1',
+      },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'scripts/jest/jest.config.js': 'module.exports = {};\n',
+    'playwright.config.ts':
+      "export default { webServer: { command: 'pnpm start', port: 3000 } };\n",
+    'src/__tests__/useForm.test.tsx': 'test("ok", () => {});\n',
+    'app/e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+
+  const plan = jsCommands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof plan === 'string') assert.fail(plan);
+
+  const pw = plan.commands.find((cmd) => cmd.name === 'playwright');
+  assert.ok(pw, 'expected Playwright command to stay included by default');
+  assert.equal(pw.tool, 'pnpm');
+  assert.equal(pw.reports, 'stdout');
+  assert.ok(
+    pw.args?.includes('--use-stderr'),
+    `expected --use-stderr in pnpm Playwright args, got: ${JSON.stringify(pw.args)}`,
+  );
+  assert.ok(
+    !pw.args?.includes('--silent'),
+    `expected no --silent in pnpm Playwright args, got: ${JSON.stringify(pw.args)}`,
+  );
+
+  // Failing Playwright command emitted by the preset surfaces its stderr error instead of silence.
+  const errDir = mkdtempSync(join(tmpdir(), 'temrax-v1357-pw-err-'));
+  t.after(() => rmSync(errDir, { recursive: true, force: true }));
+  const pnpmBin = fakePnpmTool(errDir, 'pnpm');
+  const rawReportRoot = join(errDir, 'reports');
+  mkdirSync(rawReportRoot, { recursive: true });
+  const reportRoot = realpathSync.native(rawReportRoot);
+  const reportFile = join(reportRoot, ...indexPath(pw.name).split('/'));
+  mkdirSync(dirname(reportFile), { recursive: true });
+  const keptDir = join(errDir, 'kept');
+  const pwWorld = makeWorld(t, { candidateFiles: files });
+  const pwCmd: RunnableCommand = {
+    name: pw.name,
+    cwd: pw.cwd ?? '.',
+    start: pnpmBin,
+    file: pnpmBin,
+    args: pw.args ?? [],
+    format: pw.format,
+    reports: pw.reports,
+    git: gitPath(),
+  };
+  const pwExit = await runCommand(pwCmd, reportFile, pwWorld.repository);
+  assert.equal(pwExit, 1);
+  const diag = watchCommands(
+    reportRoot,
+    [{ name: pw.name, format: pw.format }],
+    () => undefined,
+    () => null,
+  );
+  try {
+    const pwAnswer = diag.answer({ folder: keptDir, passed: new Set() }).commands?.[0];
+    assert.ok(pwAnswer, 'expected diagnostics for failing Playwright command');
+    assert.ok(pwAnswer.output, 'expected saved output file instead of silence');
+    assert.match(readFileSync(pwAnswer.output, 'utf8'), /ERR_PNPM_FAIL browser missing/u);
+    assert.ok(
+      pwAnswer.problems.some((problem) => /ERR_PNPM_FAIL browser missing/u.test(problem)),
+      `expected failing error in problems, got: ${JSON.stringify(pwAnswer.problems)}`,
+    );
+  } finally {
+    diag[Symbol.dispose]();
+  }
+
+  const browserNote = plan.notes?.find((note) => /Browser tests.*Playwright/u.test(note));
+  assert.ok(
+    browserNote,
+    `expected one-line browser tests note, got: ${JSON.stringify(plan.notes)}`,
+  );
+  assert.match(browserNote, /browsers/u);
+  assert.match(browserNote, /--test-command/u);
+  assert.ok(!browserNote.includes('\n'), 'browser tests note must be a single line');
+
+  // Verify `temrax init` surfaces the browser-tests note in both terminal output and JSON notes.
+  const shown: string[] = [];
+  const world = makeWorld(t, {});
+  const initRepo = join(world.home, 'rhf-init');
+  for (const [rel, body] of Object.entries(files)) {
+    const dest = join(initRepo, ...rel.split('/'));
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, body, 'utf8');
+  }
+  execFileSync(gitPath(), ['init', '-b', 'main'], { cwd: initRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['config', 'user.name', 'Test'], { cwd: initRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['config', 'user.email', 'test@example.invalid'], {
+    cwd: initRepo,
+    stdio: 'ignore',
+  });
+  execFileSync(gitPath(), ['add', '-A'], { cwd: initRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Initial'], { cwd: initRepo, stdio: 'ignore' });
+  const exit = await run(['init', '--repository', initRepo], {
+    ...world.host,
+    terminal: () => ({
+      show: (text: string) => {
+        shown.push(text);
+      },
+      ask: async () => '',
+    }),
+  });
+  assert.equal(exit, EXIT.passed, world.lines.at(-1));
+  const json = JSON.parse(world.lines.at(-1)!) as { notes?: string[] };
+  assert.ok(
+    json.notes?.some((note) => /Browser tests.*Playwright/u.test(note)),
+    `expected browser tests note in init JSON, got: ${JSON.stringify(json.notes)}`,
+  );
+  assert.ok(
+    shown.some((text) => /Browser tests.*Playwright/u.test(text)),
+    `expected browser tests note in init terminal output, got: ${JSON.stringify(shown)}`,
+  );
+});
+
+test('V1.357 M2b twin: unit-tests-only project does not emit browser-tests note', () => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'luxon-like',
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/date.test.js': 'test("ok", () => {});\n',
+  };
+  const plan = jsCommands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof plan === 'string') assert.fail(plan);
+  assert.equal(plan.notes?.some((note) => /Playwright/u.test(note)) ?? false, false);
+});
+
+test('V1.357 T4: radashi layout with publishing deno.json explains passing the actual test command', () => {
+  const files: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'radashi',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '2.1.9' },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'vitest.config.ts': 'export default {};\n',
+    'deno.json': JSON.stringify({
+      name: '@radashi-org/radashi',
+      exports: './src/mod.ts',
+      publish: { include: ['src'] },
+    }),
+    'src/tests/array.test.ts': 'import { test } from "vitest";\n',
+  };
+  const plan = jsCommands({
+    paths: Object.keys(files).sort(),
+    read: (path) => files[path] ?? null,
+  });
+  if (typeof plan !== 'string')
+    assert.fail(`expected refusal string, got: ${JSON.stringify(plan)}`);
+  assert.match(plan, /Found Deno configuration \(deno\.json\)/u);
+  assert.match(plan, /publishing/u);
+  assert.match(plan, /actual test command/u);
+  assert.match(plan, /Deno tests/u);
+
+  // Twin: without root deno.json, the same Radashi layout plans Vitest cleanly.
+  const withoutDeno = { ...files };
+  delete withoutDeno['deno.json'];
+  const validPlan = jsCommands({
+    paths: Object.keys(withoutDeno).sort(),
+    read: (path) => withoutDeno[path] ?? null,
+  });
+  if (typeof validPlan === 'string') assert.fail(validPlan);
+  assert.equal(validPlan.commands.length, 1);
+  assert.equal(validPlan.commands[0]!.tool, 'pnpm');
+  assert.deepEqual(validPlan.commands[0]!.reports, [{ files: '{reports}/vitest.xml' }]);
+});

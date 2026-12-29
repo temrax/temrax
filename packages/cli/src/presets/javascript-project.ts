@@ -2518,7 +2518,7 @@ export function inspectNestedProjects(
     if (IGNORED_DIR.test(dir)) continue;
     if (/(?:^|\/)deno\.jsonc?$/u.test(entry) && !/(?:^|\/)(?:tests?|__tests__)\//u.test(entry)) {
       if (dir === '.') {
-        rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}.`;
+        rootDenoRefusal ??= `Found Deno configuration (${entry}). Temrax has no preset for Deno yet. Name its test command, for example ${RUNNER_FLAG_EXAMPLES.deno}. If ${entry} is only for publishing, pass your actual test command and report path instead (include Deno tests if you run them).`;
       } else if (!denoFiles.has(dir)) {
         denoFiles.set(dir, entry);
       }
