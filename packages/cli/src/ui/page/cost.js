@@ -63,7 +63,7 @@ function keyFigures(figures, all) {
               ),
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
-            : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified.`,
+            : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified${verified > priced ? ` (including ${verified - priced} with no recorded cost, so this can sit below Direct)` : ''}.`,
           amount === null ? null : outside(`Another ${amount} went into ${UNBOUND}.`),
           unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
@@ -140,14 +140,14 @@ function keyFigures(figures, all) {
 
 function setupPanel({ outcomes }, figures) {
   const rows = setupsOf(outcomes);
-  const peak = largest(rows.map((row) => row.size ?? 0n));
   const cells = (row, allIn) => [
     [
       allIn,
       row.unsure === 0 ? null : sub(`not fully known for ${row.unsure} of ${row.outcomes.length}`),
+      unpricedUsage(row) && isSetup(row.implementer) ? sub('Unranked · unpriced usage') : null,
     ],
     each(row, row.direct),
-    figure(row.time, row.landed, lasted),
+    verifiedMedian(row),
     String(row.verified),
     String(row.landed),
     row.total.valued === 0 ? unknown() : money(row.total),
@@ -155,19 +155,20 @@ function setupPanel({ outcomes }, figures) {
   return tablePanel({
     id: 'setups',
     title: 'Which setup delivers',
-    lead: 'Model and effort of the implementer, the cheapest verified outcome first. An outcome counts for the setup with more than half of its implementer cost. All amounts are recorded cost.',
+    lead: 'Within each review level, the lowest recorded all-in cost per verified outcome comes first. Unpriced usage prevents a cost rank. Shared means more than one implementer setup worked on the change.',
     columns: [
       ['Implementer'],
       ['All-in cost per verified outcome (USD)'],
       ['Direct (USD)', true],
-      ['Median time to land', true],
+      ['Median time to land a verified change', true],
       ['Verified', true],
       ['Landed', true],
       ['Total cost (USD)', true],
     ],
-    groups: [
-      setupRows(
-        rows,
+    groups: setupGroups(rows, (group) => {
+      const peak = largest(group.map((row) => row.size ?? 0n));
+      return setupRows(
+        group,
         (row, index) => {
           const allIn = each(row, row.allIn);
           const drawn =
@@ -176,8 +177,8 @@ function setupPanel({ outcomes }, figures) {
         },
         `fewer than ${MINIMUM} verified outcomes`,
         (sum) => [...cells(sum, tooFew()).slice(0, 1), '', '', ...cells(sum, null).slice(3)],
-      ),
-    ],
+      );
+    }),
     foot:
       rows.length < 2
         ? null
@@ -301,7 +302,7 @@ function costPanels(shown) {
 addArea({
   id: 'cost',
   title: 'Cost per verified outcome',
-  lead: 'Dollar amounts are API equivalents, calculated from the recorded tokens at list prices, and no invoice.',
+  lead: 'Dollar amounts are API equivalents, calculated from the recorded tokens at list prices, not an invoice.',
   table: 'Select a row to see the cost of each role and the evidence for this change.',
   columns: COST_COLUMNS,
   inside: costInside,
