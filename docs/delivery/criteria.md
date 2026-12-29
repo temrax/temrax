@@ -139,29 +139,38 @@ against the request the agent provided; Temrax compares the reported values itse
 
 ## Reporting values from tests
 
-Put the line for your tool as the last line of the test, after its assertions, using the same name
-as the `Criterion` line in your commit. Report what the test measured, never the expected text
-itself (for a number report the computed number; for a refusal or text report the measured text,
-for example `await annotate(error.message, 'empty-order');`,
+After the assertions, report each measured result under the name on its `Criterion` line.
+For a refusal, report the message you observed. Examples include
 `await t.test('empty-order=' + error.message, () => {});`,
-`record_property("empty-order", str(error.value))`, or
-`t.Attr("empty-order", err.Error())`). A value written into the test by hand as a literal does not
-count as proof and leaves the criterion open (limit: Temrax does not find a fixed value that goes
-through a variable). Temrax reads only passed tests of a passing run, compares
-values as exact text (`107.7` is not `107.70`), and withholds values over 200 characters,
-multi-line values, or secrets.
+`record_property("empty-order", str(error.value))`, `t.Attr("empty-order", err.Error())`
+and, with Vitest 3.2 or later, `await annotate(error.message, 'empty-order');`.
+
+Temrax reads passed tests of a passing run and compares values as exact text (`107.7` differs
+from `107.70`). It withholds values over 200 characters, multi-line values and secrets.
+A literal expected value leaves the criterion open, including two literal lines in one write.
+Temrax looks for common spellings in the source. If a test input also contains `'item-count=2'`,
+make the measured write explicit, for example `'item-count=' + count + '\n'`. Temrax can miss
+a fixed value passed through a variable.
+
+- In pytest, add `record_property` to the test parameters and call it once per name.
+  If warnings under `xunit2` fail the test, set `junit_family` to `xunit1` in your existing pytest configuration.
+- In Vitest 3.2 or later, take `{ annotate }` from the test context. For an older or unknown
+  version, use a project test command and the file example below.
+- For the JavaScript file example (including Jest), add
+  `import * as fs from 'node:fs';` at the top of the file or `const fs = require('node:fs');` in CommonJS.
+- With Go before 1.25, append a line per result to the file named by `TEMRAX_PROOF` when set.
 
 Playwright with the simple setup cannot report values yet.
 
 <!-- prettier-ignore -->
 | Tool | One line at the end of the test |
 | --- | --- |
-| Vitest (`async ({ annotate }) =>`) | `await annotate(String(x), 'balance-after');` |
+| Vitest 3.2+ (`async ({ annotate }) =>`) | `await annotate(String(x), 'balance-after');` |
 | `node --test` (built-in adapter and project command; `async (t) =>`) | `await t.test('balance-after=' + x, () => {});` |
 | pytest (built-in adapter and project command; fixture parameter `def test_...(record_property):`) | `record_property("balance-after", x)` |
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
-| Jest, Mocha, Bun | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
+| Jest, Mocha, Bun, older or unknown Vitest (project command) | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
 | Python `unittest` (without pytest) | `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()` |
 | Maven, older Gradle, JUnit 4, TestNG (Java) | `if (System.getenv("TEMRAX_PROOF") != null) Files.writeString(Path.of(System.getenv("TEMRAX_PROOF")), "balance-after=" + x + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);` |
 | Maven, older Gradle, JUnit 4, TestNG (Kotlin) | `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }` |
