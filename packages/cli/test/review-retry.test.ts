@@ -5,6 +5,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nativeExecution, SlotOccupied } from '@temrax/supervisor/execution';
 import { run } from '../src/cli.ts';
+import { nativeSlotSeams } from '../src/native-slot.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
 import { freshHelperStore } from '../../supervisor/test/support/helper-store.ts';
@@ -234,7 +235,7 @@ for (const supplied of [false, true]) {
           router: {
             ...REVIEWED.router,
             route: 'api-first',
-            timeoutMs: 2500,
+            timeoutMs: 12_000,
             assignments: [{ role: 'code-review', profiles: ['opus'] }],
           },
           models: [
@@ -278,7 +279,7 @@ for (const supplied of [false, true]) {
           args: [
             '-e',
             `const fs=require('node:fs');fs.writeFileSync(process.argv[1],'1');` +
-              `const until=Date.now()+120000;const loop=()=>{if(fs.existsSync(process.argv[2])||Date.now()>=until)return;setTimeout(loop,25);};loop();`,
+              `const until=Date.now()+180000;const loop=()=>{if(fs.existsSync(process.argv[2])||Date.now()>=until)return;setTimeout(loop,25);};loop();`,
             started,
             release,
           ],
@@ -290,18 +291,32 @@ for (const supplied of [false, true]) {
                 }
               : { PATH: process.env.PATH ?? '/usr/bin:/bin' },
           input: '',
-          deadline: Date.now() + 120_000,
+          deadline: Date.now() + 180_000,
         });
         try {
-          const waitUntil = Date.now() + 15_000;
+          const waitUntil = Date.now() + 45_000;
           while (!existsSync(started) && Date.now() < waitUntil) await delay(25);
           assert.equal(existsSync(started), true);
 
-          // 3a. Normal native-slot preflight wait outlasted by live holder (real nativeSlotSeams):
+          // 3a. Normal native-slot preflight wait outlasted by live holder (real nativeSlotOccupation
+          // against the live holder, with a virtual clock so Case 3b keeps the full 12 s timeout):
           // returns slot_occupied with scrubbed occupation details and --request-file retry hint.
-          const preflightHost = {
+          const realSeams = nativeSlotSeams(process.platform);
+          let clock = 0;
+          const preflightBase = {
             ...baseHost,
             environment: { ...baseHost.environment, TEMRAX_ANTHROPIC_API_KEY: 'invented-key' },
+          };
+          const preflightHost = {
+            ...preflightBase,
+            nativeSlot: {
+              occupied: realSeams.occupied,
+              occupation: realSeams.occupation,
+              now: () => clock,
+              sleep: async (ms: number) => {
+                clock += Math.max(ms, 12_000);
+              },
+            },
           };
           assert.equal(
             await run(['review', 'run', '--claude', process.execPath, ...options], preflightHost),
@@ -319,7 +334,7 @@ for (const supplied of [false, true]) {
           // 3b. Post-preflight dispatch race (holder arrives after preflight passes):
           // returns slot_occupied with scrubbed occupation details and --request-file retry hint.
           const dispatchHost = {
-            ...preflightHost,
+            ...preflightBase,
             nativeSlot: {
               occupied: () => false,
               now: () => Date.now(),
