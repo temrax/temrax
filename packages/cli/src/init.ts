@@ -110,7 +110,12 @@ import { javascriptExternalNote } from './presets/javascript.ts';
 import { PYTHON_FILES_NOTE } from './presets/python.ts';
 import { unittestScripts, UNITTEST_SCRIPT } from './presets/python-unittest.ts';
 import { readManifest, scriptsOf } from './presets/javascript-project.ts';
-import { profile as NEXTEST_PROFILE, nextestNote, nextestProfiles } from './presets/rust.ts';
+import {
+  declarations as cargoDeclarations,
+  profile as NEXTEST_PROFILE,
+  nextestNote,
+  nextestProfiles,
+} from './presets/rust.ts';
 import {
   buildTeamWorkflow,
   checkExistingTeamCompatibility,
@@ -895,16 +900,15 @@ function phpAndNodeChoice(
   commands: readonly TestCommandConfig[],
 ) {
   if (!paths.includes('composer.json') || !paths.includes('package.json')) return null;
-  const here = commands.filter(({ cwd }) => !cwd || cwd === '.');
-  const php = here.some(({ tool }) => tool === 'php');
+  const php = commands.some(({ tool }) => tool === 'php' || tool === 'composer');
   const node =
-    stack === 'node' || here.some(({ tool }) => /^(?:node|npm|npx|pnpm|yarn|bun)$/u.test(tool));
+    stack === 'node' || commands.some(({ tool }) => /^(?:node|npm|npx|pnpm|yarn|bun)$/u.test(tool));
   const found = 'Found package.json and composer.json.';
   if (php && node) return found + ' Setup includes both Node and PHP commands.';
   if (!php && !node) return null;
   const choice = php
-    ? 'Setup selected PHP and no Node command. To include Node tests, use the command for your runner.'
-    : 'Setup selected Node and no PHP command. To include PHP tests, use the command for your runner.';
+    ? 'Setup selected PHP. To include Node tests, use the command for your runner.'
+    : 'Setup selected Node. To include PHP tests, use the command for your runner.';
   return [
     found,
     choice,
@@ -1070,6 +1074,19 @@ function retainedPython(observed: readonly Observation[], setup: CommandSetup) {
   };
 }
 
+const RUST_HARNESS_NOTE =
+  'Nextest cannot list a harness = false target without a compatible test listing, so keep your other suites and run this target as a separate check with --test-command "cargo test --offline -p PACKAGE --test NAME" --test-format exit-code --test-reports stdout (replace PACKAGE and NAME with the crate and target names).';
+
+function usesCustomHarness(manifest: string | null) {
+  let testTarget = false;
+  if (!manifest) return false;
+  for (const line of cargoDeclarations(manifest) ?? []) {
+    if (line.startsWith('[')) testTarget = /^\[\[\s*test\s*\]\]$/u.test(line);
+    if (testTarget && /^harness\s*=\s*false$/u.test(line)) return true;
+  }
+  return false;
+}
+
 /** The commands of the presets, and the tests they see but do not start. */
 function recognized(root: string, paths: readonly string[], adapter: 'node' | 'python' | null) {
   const notRun: TestsNotRun[] = [];
@@ -1087,6 +1104,7 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       return null;
     }
   };
+  let customHarness = false;
   const inferred = new Set<TestsNotRun>();
   const tracked = notingNotRun(findProjects(paths, readMarker), notRun, inferred).map(
     (entry): FoundProject => ({
@@ -1094,6 +1112,13 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       preset: {
         ...entry.preset,
         commands: (project) => {
+          if (entry.preset.title === 'Rust') {
+            customHarness ||= project.paths.some(
+              (path) =>
+                posix.basename(path) === 'Cargo.toml' &&
+                usesCustomHarness(readMarker(posix.join(entry.folder, path))),
+            );
+          }
           const answer = entry.preset.commands(project);
           observed.push({ project: entry, answer });
           return answer;
@@ -1116,7 +1141,7 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       setup: result.setup,
       ...(result.setup ? { observed } : {}),
       notCovered: result.notCovered,
-      notes: result.notes,
+      notes: customHarness ? [...(result.notes ?? []), RUST_HARNESS_NOTE] : result.notes,
       // A refusal can explain an inferred gap, but a selected suite still needs its own filter notice.
       notRun: [
         ...notRun.filter((item) => !inferred.has(item) || !coveredByExtra(item)),
@@ -1157,6 +1182,7 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
     // Without any other test, tailor the guidance to the recognized technology rather than another language.
     if (!(error instanceof CliRefusal) || error.code !== 'stack_unknown') throw error;
     if (observed.length > 0) {
+      if (customHarness) throw new SetupRefusal(error.code, RUST_HARNESS_NOTE, notRun);
       const places = observed.map(({ project }) => placeOf(project)).join(', ');
       const withoutTests = observed.flatMap(({ project, answer }) =>
         typeof answer === 'string'
@@ -1876,6 +1902,7 @@ export async function init(
       ? 'Temrax cannot reproduce this Node test script, so give the full command and report with --test-command and --test-reports.'
       : problem;
   const mixedChoice = phpAndNodeChoice(files.paths, stack, configured);
+  const harnessNotes = presetNotes.filter((note) => note === RUST_HARNESS_NOTE);
   const pendingChecks =
     changes.length === 0 && saved.checks?.length && hint
       ? 'Resolve the required checks before verification.'
@@ -1920,7 +1947,9 @@ export async function init(
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
-      ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
+      ...(jsonNotes.length + harnessNotes.length > 0
+        ? { notes: [...jsonNotes, ...harnessNotes] }
+        : {}),
       ...(topHint || mixedChoice ? { hint: [topHint, mixedChoice].filter(Boolean).join(' ') } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
