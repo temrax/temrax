@@ -664,3 +664,39 @@ test('V1.239 (1): build-stop hint sanitizes control chars, redacts secrets, boun
     /^The build stopped before the tests ran\. The end of the file under "output" shows what it printed\./u,
   );
 });
+
+test('V1.362: build-stop hint puts local environment prerequisite before branch repair, and failing tests omit it', async (t) => {
+  const buildStop = await commandWorld(
+    t,
+    plan({ exit: 1, complain: 'Unsupported class file major version 69\n' }),
+    own,
+  ).verify();
+  assert.equal(buildStop.exit, EXIT.domainBlocked);
+  assert.equal(buildStop.line.reason, 'red_evidence');
+  assert.match(buildStop.line.hint, /^The build stopped before the tests ran\./u);
+  const localFirst = buildStop.line.hint.indexOf(
+    'If this computer lacks what the project asks for, install it and run Temrax again (no commit needed).',
+  );
+  const branchRepair = buildStop.line.hint.indexOf('Otherwise repair the cause on your branch');
+  assert.ok(localFirst >= 0, buildStop.line.hint);
+  assert.ok(branchRepair > localFirst, buildStop.line.hint);
+
+  // Silent build-stop also carries the same order.
+  const silentStop = await commandWorld(t, plan({ exit: 1 }), own).verify();
+  assert.equal(silentStop.line.reason, 'red_evidence');
+  assert.match(
+    silentStop.line.hint,
+    /If this computer lacks what the project asks for, install it and run Temrax again \(no commit needed\)\. Otherwise repair the cause on your branch/u,
+  );
+
+  // Twin: a failing test report keeps cures.redTestOfSilentCommand and does not mention local prerequisites.
+  const failingTest = await commandWorld(
+    t,
+    plan({ exit: 1, write: { 'target/a.xml': FAILED } }),
+    own,
+  ).verify();
+  assert.equal(failingTest.exit, EXIT.domainBlocked);
+  assert.equal(failingTest.line.reason, 'red_evidence');
+  assert.equal(failingTest.line.hint, cures.redTestOfSilentCommand);
+  assert.doesNotMatch(failingTest.line.hint, /If this computer lacks|no commit needed/u);
+});

@@ -1237,9 +1237,9 @@ export function accountForRepositoryTests({
     },
   };
 
-  // 1g. PHPUnit `<groups><exclude>` on planned PHP commands.
+  // 1g. PHPUnit `<groups><exclude>` and `defaultTestSuite` filters on planned PHP commands.
   for (const groupEntry of findExcludedPhpUnitGroups(observed, ctx)) {
-    emit(groupEntry, undefined, `PHP\0groups\0${groupEntry.file}`);
+    emit(groupEntry, undefined, `PHP\0${groupEntry.file}\0${groupEntry.reason}`);
   }
 
   // 1h. Nested `package.json` with a real test script inside `tests?/` (skipped by `passedOver`).
