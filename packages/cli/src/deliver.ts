@@ -81,6 +81,12 @@ import { resolvePythonEnvironment } from './python-env.ts';
 import { gitExecutable } from './settings.ts';
 import { checkedBase, installedAdapter, PlanStopped, stepEnvironment } from './verify-plan.ts';
 import { verifyMerge } from './verify.ts';
+import {
+  prepareProof,
+  withGateProof,
+  type DeliveryAnswer,
+  type PreparedProof,
+} from './delivery-proof.ts';
 import type { OwnedPlaces } from './verify-plan.ts';
 import {
   branchGit,
@@ -919,6 +925,12 @@ function writeBlockedVerification(
   return EXIT.domainBlocked;
 }
 
+function missingBaseMessage(repo: GitRepository, target: string, host: string) {
+  if (readCheckedGit(repo, ['rev-parse', '--is-shallow-repository'])?.trim() === 'true')
+    return 'This clone holds only part of the branch history. Run "git fetch --unshallow", then "temrax deliver" again.';
+  return targetBranchMovedMessage(target, host);
+}
+
 /**
  * Single-user delivery to any non-GitHub Git host (GitLab, Bitbucket, Gitea, self-hosted).
  * Verifies the exact commit locally, requires that the commit is already pushed to the user's
@@ -998,7 +1010,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (localTarget === null)
     throw new CliRefusal(
       'base_changed',
-      targetBranchMovedMessage(remote.target, origin.displayHost),
+      missingBaseMessage(repo, remote.target, origin.displayHost),
     );
 
   let unusable: string | null = null;
@@ -1064,7 +1076,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (!(await isAncestor(repo, remote.targetTip, head)))
     throw new CliRefusal(
       'base_changed',
-      targetBranchMovedMessage(remote.target, origin.displayHost),
+      missingBaseMessage(repo, remote.target, origin.displayHost),
     );
 
   const checkedPython =
@@ -1075,6 +1087,16 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
     checkedPython !== undefined && checkedPython.projectEnvironment === undefined
       ? checkedPython.executable
       : undefined;
+  const proof = await prepareProof(host, {
+    repo,
+    config,
+    base: remote.targetTip,
+    head,
+    site: origin.displayHost,
+    repository: origin.path,
+    branch,
+  });
+  if (!proof) return EXIT.domainBlocked;
   host.terminal?.()?.show(cures.deliveryStartNotice);
 
   let original: string | null = null;
@@ -1083,7 +1105,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   let line = '{}';
   const verification = await verifyMerge(
     host,
-    repo,
+    { ...repo, reusable: proof.reusable },
     remote.targetTip,
     repositoryHead(),
     python,
@@ -1116,6 +1138,8 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (verifiedCandidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
 
+  const finish = await proof.compare(green, head);
+  if (!finish) return EXIT.domainBlocked;
   const tree = await treeOf(repo, head);
   const push = await pushConditionally(host, repo, origin, {
     target: remote.target,
@@ -1179,14 +1203,22 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
     warning =
       ' The push succeeded, but Temrax could not record it for local observation. Do not push again.';
   }
+  const recorded = await finish({
+    subject: { base: remote.targetTip, head, tree },
+    review: null,
+    landed: true,
+    decisionStored: warning === '',
+  });
   const message =
+    (recorded.sentence ? recorded.sentence + ' ' : '') +
     deliveryGitHostMergedMessage({
       cases: verifiedCases,
       head,
       base: remote.targetTip,
       target: remote.target,
       host: origin.displayHost,
-    }) + warning;
+    }) +
+    warning;
   host.write(
     JSON.stringify({
       message,
@@ -1194,6 +1226,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       exit: EXIT.passed,
       outcome: 'merged',
       transport: 'git-push',
+      proof: recorded.proof,
       host: origin.displayHost,
       target: remote.target,
       base: remote.targetTip,
@@ -1317,6 +1350,16 @@ async function decide(
     checkedPython !== undefined && checkedPython.projectEnvironment === undefined
       ? checkedPython.executable
       : undefined;
+  const proof = await prepareProof(host, {
+    repo,
+    config: configuration.config,
+    base: pull.base,
+    head,
+    site: target.githubHost,
+    repository: target.name.toLowerCase(),
+    branch: target.branch,
+  });
+  if (!proof) return EXIT.domainBlocked;
   let noticed = false;
   const showStartNotice = () => {
     if (noticed) return;
@@ -1353,6 +1396,7 @@ async function decide(
           { ...target, head: refresh.head },
           {
             pull: updated,
+            proof,
             base: pull.base,
             configuration,
             python,
@@ -1376,7 +1420,7 @@ async function decide(
   }
   configured(configuration.config, pull.number, pull.main);
   showStartNotice();
-  return verifyAndDeliver(host, target, { pull, base, configuration, merged, python });
+  return verifyAndDeliver(host, target, { pull, base, configuration, merged, python, proof });
 }
 
 async function verifyAndDeliver(
@@ -1388,8 +1432,10 @@ async function verifyAndDeliver(
     configuration,
     merged,
     python,
+    proof,
     refresh,
   }: {
+    proof: PreparedProof;
     pull: Awaited<ReturnType<typeof checkoutPull>>;
     base: string;
     configuration: BaseConfiguration;
@@ -1407,7 +1453,7 @@ async function verifyAndDeliver(
   let line = '{}';
   const verification = await verifyMerge(
     host,
-    refresh ? { ...repo, places: refresh.places } : repo,
+    { ...repo, ...(refresh && { places: refresh.places }), reusable: proof.reusable },
     base,
     repositoryHead(),
     python,
@@ -1468,6 +1514,8 @@ async function verifyAndDeliver(
   }
   if ((verification ? verification.result.candidate : originalCandidate) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
+  const finish = await proof.compare(green, head, refresh ? localMergeHint : undefined);
+  if (!finish) return EXIT.domainBlocked;
   let verifiedCases: VerifiedCases | null = originalCases;
   if (verifiedCases === null && verification?.execution?.outcome === 'executed') {
     let passed = 0;
@@ -1501,12 +1549,14 @@ async function verifyAndDeliver(
     return EXIT.domainBlocked;
   }
   const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
-  const duties = deliveryDuties(configuration.config, changed);
+  let duties = deliveryDuties(configuration.config, changed);
+  let dutiesBase = pull.base;
   let currentImageChecks = images.imageChecks;
+  let gateAnswer: DeliveryAnswer | undefined;
   const answering: Host = {
     ...host,
     write: (answer) => {
-      const parsed = JSON.parse(answer) as Record<string, unknown>;
+      const parsed = JSON.parse(answer) as DeliveryAnswer;
       const imageBlocked =
         parsed['outcome'] === 'blocked' &&
         typeof parsed['reason'] === 'string' &&
@@ -1536,41 +1586,52 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
-      const cure =
-        parsed['decision'] != null
-          ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
-          : null;
-      host.write(
-        JSON.stringify({
-          ...(message === undefined ? {} : { message }),
-          ...parsed,
-          ...(rawReport === undefined ? {} : { report }),
-          ...extra,
-          ...(cure === null ? {} : { hint: cure }),
-        }),
-      );
+      const cure = parsed.decision != null ? gateCure(parsed.decision, duties) : null;
+      gateAnswer = {
+        ...(message === undefined ? {} : { message }),
+        ...parsed,
+        ...(rawReport === undefined ? {} : { report }),
+        ...extra,
+        ...(cure === null ? {} : { hint: cure }),
+      };
     },
   };
   await refresh?.publish();
   const expected = refresh ? { ...pull, fixedBase: true } : pull;
-  return gateVerified(answering, repo, name, gh, expected, green, {
-    binding: images.binding,
-    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) =>
-      imageDelivery(
-        host,
-        target,
-        { base: freshPull.base, head: freshPull.head, number: freshPull.id },
-        (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
-        freshConfig,
-        green,
-        commandsOf(evidenceSettings(freshConfig).stack).length > 0,
-        {
-          merge: freshMerge,
-          ...(knownOrder === undefined ? {} : { order: knownOrder }),
-        },
-      ),
-    onUpdate: (updated) => {
-      currentImageChecks = updated.imageChecks;
-    },
-  });
+  try {
+    return await gateVerified(answering, repo, name, gh, expected, green, {
+      binding: images.binding,
+      recheck: async (freshPull, freshConfig, freshMerge, knownOrder) => {
+        if (freshPull.base !== dutiesBase) {
+          duties = deliveryDuties(
+            freshConfig,
+            await changedPaths(repo, freshPull.base, freshMerge),
+          );
+          dutiesBase = freshPull.base;
+        }
+        return imageDelivery(
+          host,
+          target,
+          { base: freshPull.base, head: freshPull.head, number: freshPull.id },
+          (await mergeBase(repo, freshPull.base, freshPull.head).catch(() => null)) ?? '',
+          freshConfig,
+          green,
+          commandsOf(evidenceSettings(freshConfig).stack).length > 0,
+          {
+            merge: freshMerge,
+            ...(knownOrder === undefined ? {} : { order: knownOrder }),
+          },
+        );
+      },
+      onUpdate: (updated) => {
+        currentImageChecks = updated.imageChecks;
+      },
+    });
+  } finally {
+    if (gateAnswer) {
+      const answer = gateAnswer;
+      const result = await withGateProof(answer, finish, duties).catch(() => answer);
+      host.write(JSON.stringify(result));
+    }
+  }
 }

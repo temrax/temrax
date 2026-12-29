@@ -103,6 +103,9 @@ Keep local SDK paths and build products out of Git.
 - Dart or Flutter folders without `*_test.dart` files return no command so they do not block mixed
   repositories.
 
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+
 ## Device integration tests and environment
 
 - Flutter tests under `integration_test/` require a connected device or emulator and do not run

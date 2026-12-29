@@ -83,3 +83,6 @@ Why sbt 2.x uses `--server` and `testFull`:
 - On Linux and macOS, a tracked `./sbt` script must be executable (`git update-index --chmod=+x sbt`).
 - On Windows, official `sbt.bat` supports `--batch`, `--no-colors` and `--supershell=false`. Older
   Windows `sbt.bat` launchers do not accept `--server` (used only for sbt 2.x).
+
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

@@ -247,13 +247,17 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
     let idle =
       Math.max(...['skipped', 'disabled', 'skip', 'ignored'].map((name) => total(suite, name))) -
       own.filter((entry) => entry.outcome === 'skipped').length;
-    // Skipped cases the file counts but does not mark: they did not run, so they never pass.
-    for (const entry of own.reverse())
-      if (idle > 0 && entry.outcome === 'passed') {
+    if (idle <= 0) return;
+    // The total tells us how many cases to skip, but not which values came from a pass.
+    for (const entry of own.reverse()) {
+      if (entry.outcome !== 'passed') continue;
+      delete entry.values;
+      delete entry.valueFromName;
+      if (idle > 0) {
         entry.outcome = 'skipped';
-        delete entry.values;
         idle -= 1;
       }
+    }
   };
   read(root);
   // A red file stays red, whatever its totals say.

@@ -176,3 +176,6 @@ Visual Studio.
 
 With Ninja, start Temrax from the developer prompt too. Debug builds also start `mspdbsrv.exe`, which
 stays as well. Set `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` to `Embedded` in the preset to avoid it.
+
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

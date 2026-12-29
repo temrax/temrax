@@ -54,6 +54,9 @@ keep Elixir visible in `notRun`.
 - Elixir folders without `*_test.exs` files return no command so they do not block mixed
   repositories.
 
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+
 ## Environment and limits
 
 - Pass `MIX_HOME` and `HEX_HOME` through `--test-environment` so Mix and Hex keep caches outside the

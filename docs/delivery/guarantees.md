@@ -12,8 +12,9 @@ host, review profile or approval process.
   default branch and the repository's merge settings allow it to move the branch (`CREATION`,
   `DELETION`, and `NON_FAST_FORWARD` rules do not stop it; other rules such as `PULL_REQUEST` or
   incompatible merge settings such as squash-only multi-commit branches do). Elsewhere it lands
-  nothing (`verified`, `hand-over`): it tests and judges the commit and names the command for the
-  merge on GitHub (`next.merge`, which can also be `null`). GitHub's rules and whoever runs the
+  nothing (JSON `"outcome": "verified"`, `hand-over`): local checks passed and Temrax names the
+  command for the merge on GitHub (`next.merge`, which can also be `null`), but nothing has landed
+  yet. This frozen JSON hand-over code is distinct from a landed **Verified** outcome. GitHub's rules and whoever runs the
   command decide then, and a base that moves in between is not tested again. This catches mistakes
   in that path. The caller controls local tools and credentials. Someone with push rights can use a
   substitute tool or merge outside Temrax. Local success gives no server enforcement.
@@ -23,7 +24,8 @@ host, review profile or approval process.
   queue gate for plain Node.js and Python projects.
 - **Team.** The gate binds approvals to eligible accounts and the relevant work.
   Credentials can move between sessions. Two accounts cannot prove two people,
-  separate machines or separate sessions. Team review records are signed developer attestations
+  separate machines or separate sessions. Team review records are recorded statements tied to the
+  developer's GitHub account, not cryptographically signed
   (see [security and trust boundaries](../architecture/adr/0009-security-and-trust-boundaries.md)).
   Records fabricated outside the commands are outside that guarantee. The first
   [live team merge with an app](gaps.md#team-and-review) remains unproven.
@@ -48,7 +50,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 <!-- prettier-ignore -->
 | Area | Kind | What to rely on | Evidence |
 | --- | --- | --- | --- |
-| Merge gate | Mechanics | Before merging or queuing a pull request, Temrax checks that every required test command passed on the exact merge tree, that any required code review approved that same commit, and that any required human approval is recorded. See the contract limits below. | [Gate decisions](../../packages/gate/test/bench-table.test.ts) |
+| Merge gate | Mechanics | Before merging or queuing a pull request, Temrax checks that every required test command passed on the exact merge tree, that no reported criterion value disagreed with the expected value, that any required code review approved that same commit and its criteria, and that any required human approval is recorded. See the contract limits below. | [Gate decisions](../../packages/gate/test/bench-table.test.ts) |
 | Verification plan | Mechanics | A stale or unbound verification plan cannot start, and mandatory or risk-based checks cannot be deselected. | [Admission](../../packages/verify/test/claims-2-11-oracle.test.ts) |
 | Result reuse | Mechanics | Reusing an earlier passing run requires matching files, inputs, tools, host, and policy. A similar file name or an earlier green alone is never enough; a repeated `deliver` can skip tests only when nothing changed since the passing run ended. Before a landing a newer failure on the same files stops it, from whichever worktree of the clone; one on other files does not. | [Input changes](../../packages/verify/test/claim-3-oracle.test.ts) |
 | Test selection | Mechanics | Test selection keeps mandatory checks. An unrecognized file or mapping cannot justify running zero tests. | [Selection](../../packages/verify/test/claim-4-oracle.test.ts) |
@@ -64,7 +66,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Python stack | Trial | Python and pytest exercise the shared verification core on a second stack; other layouts need their own checks. | [Real runner](../../packages/runner-pytest/test/real-pytest.test.ts) |
 | Client trials | Trial | Assisted client runs and installation runs cover specific deliveries; interruption, resumption, and STOP have separate offline tests. | [Clients and replay](client-runs.md), [installation runs](#installation-runs) |
 | Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
-| Order fidelity | Text rule | Keep the owner's acceptance criteria intact; weakening one requires approval, and counts alone do not prove every criterion was met. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
+| Order fidelity | Mechanics + text rule | For each named criterion, Temrax compares the expected text against the value reported by tests (or a newly added file line) on the delivered commit; a differing value blocks delivery like a failing test. Without review, the building agent still chooses what to name and report. In a single-user project with review enabled and `--request-file` supplied, a second model compares the criteria and test code against that request (Temrax compares the reported values itself), and changing any criterion invalidates an earlier approval. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
 | Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
 | Privacy | Mechanics | Observer records exclude prompts and answers, and team exports admit only listed fields. Local reports still need host protection. | [Privacy cases](../../packages/observer/test/claim-20-oracle.test.ts) |
@@ -76,10 +78,16 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
   its checks and a second review. A team uses an authorized contract. With one
   user, omitting the contract selects repository scope with no risk tags or
   surfaces. The gate cannot infer a missing declaration.
-- **Review question (text rule).** The caller supplies the brief. Temrax appends
-  scope and records the prompt hash. A required review establishes that an eligible
-  reviewer answered that request on the bound view. The gate cannot tell whether
-  the caller asked the right question.
+- **Review question (text rule).** The caller supplies the brief—in a single-user project with
+  criteria, the user's request word for word via `temrax review run --request-file <file>` outside
+  the checkout (never committed). The reviewer sees the criteria and test code, not observed
+  values (Temrax compares those itself). Temrax binds the criteria digest and whether the request
+  was included into the approval key, and tracks the request hash locally so passing a different
+  file to `temrax review run` triggers a fresh review; the gate does not read the request file and
+  cannot detect unsubmitted edits, and a review without `--request-file` cannot establish
+  completeness against the user's words. A required review establishes that an eligible reviewer
+  answered that request on the bound view; Temrax cannot prove that the caller copied the user's
+  conversation unchanged.
 - **Weaker review modes (mechanics).** The gate discloses
   **same-family review** when the explicit single-family mode counts a different
   model in the author's family for the first review. A counted **non-strict read review**
@@ -89,6 +97,16 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
   requested point relies on instructions. A supervised job's process end has
   separate evidence. [Client probes](router-evidence.md) cover only the tested
   builds, tools and launchers.
+- **What `Verified` means (mechanics).** A landed change is **Verified** only when at least one
+  criterion was named and not dropped, every active criterion was proven on the delivered commit,
+  no unreadable criterion line remains open, every required check and review passed on that exact
+  head and tree (with every counted single-user review having read `--request-file`), and both
+  local records (gate decision and `delivery-proof`) were written. A differing reported value
+  stops delivery (`Not verified`). A landed change whose checks passed without full proof—including
+  `open`, `none`, or a review without `--request-file`—shows as **Checks passed, proof open** and
+  never counts as **Verified**. Any dropped criterion, changed expected value, or result proven by
+  a file line instead of a test appears in the same sentence as the word **Verified**. See
+  [Criteria and Verified](criteria.md).
 
 ## Platform evidence
 
@@ -161,6 +179,11 @@ was 1 min 14.5 s.
   and missed the answer format. `temrax review run` now adds the format and the
   default limit is 30 minutes. [Turn on review](../../packages/cli/README.md#turn-on-review)
   describes the steps.
+
+Temrax proves that the delivered version reported the stated result, not that the agent reported
+honestly or stated every requirement. With single-user review enabled and `--request-file`
+supplied, a second model compared the criteria and test code against the request the agent
+provided; Temrax compares the reported values itself.
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified

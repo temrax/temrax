@@ -410,8 +410,9 @@ test('join delta (rows 06, 17, 20): graft-immune commitShape, GH_TOKEN vs SSO/pr
     '.agents/skills/temrax-ship/SKILL.md',
   ] as const;
   const currentShip = new Map(skillFiles.map((entry) => [entry.name, entry.text]));
+  const ship140 = new Map(skillFiles.map((entry) => [entry.name, entry.previous[0]!]));
   const preV111 = (name: string) =>
-    currentShip
+    ship140
       .get(name)!
       .replace(
         '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
