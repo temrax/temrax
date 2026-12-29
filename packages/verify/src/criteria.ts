@@ -202,27 +202,23 @@ function revisionText(id: string, parents: readonly string[], bytes: Buffer) {
   };
 }
 
-/** Walk both sides to catch a cut on main that would make its own ancestors
- * look like feature commits. Only the right side contributes statements or work. */
+/** Walk children before parents. A cut can hide on the common side, even
+ * behind a merge. Keep only main..head and apparent roots for the batch.
+ * The raw parent headers tell us whether each root is genuine. */
 async function history(target: GitRepository, main: string, head: string) {
   requireId(main);
   requireId(head);
-  const list = await gitText(target, [
-    'rev-list',
-    '--topo-order',
-    '--reverse',
-    '--parents',
-    '--left-right',
-    main + '...' + head,
-  ]);
-  const rows = list
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((row) => {
-      const [id, ...parents] = row.slice(1).split(' ');
-      return { id: id!, parents, feature: row.startsWith('>') };
-    });
+  const list = await gitText(target, ['rev-list', '--topo-order', '--parents', main, head]);
+  const onMain = new Set([main]);
+  const rows = [];
+  for (const row of list.trim().split('\n')) {
+    const [id, ...parents] = row.split(' ');
+    if (!id) throw new VerifyRefusal('git_failed');
+    const feature = !onMain.delete(id);
+    if (!feature) for (const parent of parents) onMain.add(parent);
+    if (feature || parents.length === 0) rows.push({ id, parents, feature });
+  }
+  rows.reverse();
   const raw = await commitContents(
     target,
     rows.flatMap(({ id, parents }) => [id, ...parents]),
