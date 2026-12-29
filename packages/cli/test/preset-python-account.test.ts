@@ -31,6 +31,35 @@ function select(files: Files) {
   return account(files).answer;
 }
 
+test('plain pip keeps only pytest selections that the built-in listing can read', () => {
+  for (const [options, keep] of [
+    ['-ra --strict-markers', true],
+    ['-m "not slow"', true],
+    ['-k fast', false],
+    ['-m "slow or fast"', false],
+    ['--doctest-modules', false],
+    ['--doctest-glob=*.md', false],
+    ['--cov', false],
+    ['--cov=example', false],
+    ['--cov-report=term', true],
+  ] as const) {
+    const answer = select({
+      'pytest.ini': `[pytest]\naddopts = ${options}\n`,
+      'tests/test_sum.py': 'def test_fast(): pass\n',
+    });
+    assert.ok(typeof answer !== 'string', options);
+    assert.equal(answer.keepAdapter, keep, options);
+  }
+
+  const mixed = select({
+    'pyproject.toml': '[project]\nname = "sample"\n',
+    'pytest.ini': '[pytest]\naddopts = -m "not slow"\n',
+    'tests/test_sum.py': 'def test_fast(): pass\n',
+  });
+  assert.ok(typeof mixed !== 'string');
+  assert.equal(mixed.keepAdapter, false);
+});
+
 test('unittest accounts for nested locked projects before returning', () => {
   const files = {
     ...uv,

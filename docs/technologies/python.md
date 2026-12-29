@@ -19,6 +19,11 @@ a uv or Poetry environment without pytest it runs the project's own `python -m u
 | **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `setup.cfg`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -B -m pytest --rootdir=. --junitxml=<report>`)                              |
 | **Mixed-language or `tox.ini`/nested-ignore Python repository**                                    | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` (with `-o cache_dir={reports}/pytest-cache`) alongside other commands  |
 
+For a new pip or venv setup, Temrax uses the pytest command with a JUnit report when `addopts`
+enables coverage (`--cov`), collects doctests or filters individual tests with a selector such
+as `-k`. A single negative marker such as `-m "not slow"` can still use the Python adapter when
+there is only one pytest configuration file.
+
 On repeat setup, an existing Python adapter keeps running pytest at the repository root.
 Check the setup notes for commands left out of that configuration, including other languages
 such as Ruby. The `notCovered` list identifies their project folders.
