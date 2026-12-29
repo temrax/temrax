@@ -11,6 +11,7 @@ import {
   OWN_LAUNCHER_REFUSAL,
   VITEST_CONFIG,
   findConfigFile,
+  findUnbuiltCompiledTarget,
   isRealTestScript,
   scriptsOf,
   splitFlag,
@@ -905,6 +906,8 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
     input;
   if (!pm || members.length === 0) return null;
   const rootScripts = scriptsOf(root);
+  const rawTest = rootScripts['test'];
+  if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return null;
   const ctx: ScriptContext = {
     members,
     rootScripts,
@@ -913,6 +916,7 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
     paths,
     read,
   };
+  const memberMap = new Map(members.map((member) => [member.folder, member]));
 
   interface MemberPlan {
     readonly member: WorkspaceMember;
@@ -934,7 +938,10 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
       resolved.every(
         (target) =>
           target.runner !== 'playwright' &&
-          runnerDeclared(target.runner, allowedDeps, paths, members),
+          runnerDeclared(target.runner, allowedDeps, paths, members) &&
+          !hasUntrackedPositionalTarget(target, paths) &&
+          findUnbuiltCompiledTarget(target, pm, paths, read, root, memberMap, [], new Set()) ===
+            null,
       )
     ) {
       runnable.push({ member, targets: resolved });
@@ -985,7 +992,7 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
     }
     const target = plan.targets[0]!;
     const emitted = emitTarget(target, plan.member, used);
-    if (typeof emitted === 'string') {
+    if (typeof emitted === 'string' || 'value' in formatCommandOptions([emitted])) {
       unexpanded.push(plan.member.folder);
       continue;
     }
@@ -1047,7 +1054,10 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
 
 // Builder 5: Clean sibling unit/node test script in root `package.json` (when root `test` is refused
 // and no wrapped env unit was detected).
-function buildSiblingUnitScriptAdvice(input: RefusalAdviceInput): string | null {
+function buildSiblingUnitScriptAdvice(
+  input: RefusalAdviceInput,
+  dedicatedOnly: boolean,
+): string | null {
   const { paths, root, members, rootDeps, pm, emitTarget, vitestConfigBrowserProvider } = input;
   if (!pm || !root) return null;
   const scripts = scriptsOf(root);
@@ -1061,7 +1071,7 @@ function buildSiblingUnitScriptAdvice(input: RefusalAdviceInput): string | null 
     if (key === 'test') continue;
     const isDedicated = DEDICATED_UNIT_SCRIPT.test(key);
     const isSiblingSuite =
-      !isDedicated && SIBLING_UNIT_KEY.test(key) && !SIBLING_SKIP_KEY.test(key);
+      !dedicatedOnly && !isDedicated && SIBLING_UNIT_KEY.test(key) && !SIBLING_SKIP_KEY.test(key);
     if (!isDedicated && !isSiblingSuite) continue;
     if (hasUnsafeLifecycleHook(key, scripts)) continue;
     const value = scripts[key]!;
@@ -1134,16 +1144,26 @@ export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
   if (chainAdvice) return chainAdvice;
   if (sawWrappedUnit) return GENERIC_EXAMPLE;
 
-  // 4. Runnable workspace member scripts (Lerna, dynamic Turbo filter, `vp run`, `echo` root, etc.).
-  const workspaceAdvice = buildWorkspaceMemberAdvice(input);
-  if (workspaceAdvice) return workspaceAdvice;
-
-  // 5. Clean sibling unit/node script in root `package.json` (when root `test` is refused).
+  // 4. Dedicated root unit/node script when root `test` is refused (e.g. `test-node` in vscode,
+  //    `test:node` in style-dictionary, `test:unit` in odota/web).
   if (
     input.refusal === OWN_LAUNCHER_REFUSAL ||
     /does not match the detected test runner|Temrax has no preset for /u.test(input.refusal)
   ) {
-    const sibling = buildSiblingUnitScriptAdvice(input);
+    const dedicated = buildSiblingUnitScriptAdvice(input, true);
+    if (dedicated) return dedicated;
+  }
+
+  // 5. Runnable workspace member scripts (Lerna, dynamic Turbo filter, `vp run`, `echo` root, etc.).
+  const workspaceAdvice = buildWorkspaceMemberAdvice(input);
+  if (workspaceAdvice) return workspaceAdvice;
+
+  // 6. Clean non-dedicated sibling `test:*` script in root `package.json` (e.g. claude-mem).
+  if (
+    input.refusal === OWN_LAUNCHER_REFUSAL ||
+    /does not match the detected test runner|Temrax has no preset for /u.test(input.refusal)
+  ) {
+    const sibling = buildSiblingUnitScriptAdvice(input, false);
     if (sibling) return sibling;
   }
 

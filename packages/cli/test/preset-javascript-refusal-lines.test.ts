@@ -635,4 +635,76 @@ test('V1.300: sibling unit/node scripts emit exact working lines and broken bare
   const ngRefused = await angular.init();
   assert.equal(ngRefused.exit, EXIT.refused);
   assert.doesNotMatch(String(ngRefused.answer.message), /--test-command "/u);
+
+  // 5. Shell-unsafe member (`node --test test/**/*.test.ts`) is skipped rather than poisoning
+  //    clean sibling workspace members (earendil-works/pi shape).
+  const piShape = project(t, {
+    'package.json': JSON.stringify({
+      name: 'pi-shape',
+      workspaces: ['apps/*', 'packages/*'],
+      scripts: { test: 'node scripts/test-all.mjs' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'apps/p2/package.json': JSON.stringify({
+      name: 'p2',
+      scripts: { test: 'node --test test/**/*.test.ts' },
+    }),
+    'apps/p2/test/a.test.ts': '',
+    'packages/agent/package.json': JSON.stringify({
+      name: '@pi/agent',
+      scripts: { test: 'vitest --run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'packages/agent/index.test.ts': '',
+  });
+  const piRefused = await piShape.init();
+  assert.equal(piRefused.exit, EXIT.refused);
+  const piMsg = String(piRefused.answer.message);
+  assert.match(piMsg, /--workspace=packages\/agent run test -- --reporter=junit/u);
+  const piApplied = await piShape.init(...extractCopyableFlags(piMsg));
+  assert.equal(piApplied.exit, EXIT.passed, JSON.stringify(piApplied.answer));
+
+  // 6. Workspace members with unbuilt compiled targets (`out/*.test.js`) are never emitted;
+  //    live-server wrappers (`start-server-and-test`) do not emit unserved workspace tests.
+  const unbuiltMember = project(t, {
+    'package.json': JSON.stringify({
+      name: 'unbuilt-member-shape',
+      packageManager: 'pnpm@10.0.0',
+      scripts: { test: 'node -e "process.exit(1)"' },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/ext/package.json': JSON.stringify({
+      name: 'ext',
+      scripts: { test: "pnpm exec mocha --ui tdd 'out/*.test.js'" },
+    }),
+    'packages/ext/src/index.ts': '',
+  });
+  const unbuiltRefused = await unbuiltMember.init();
+  assert.equal(unbuiltRefused.exit, EXIT.refused);
+  assert.doesNotMatch(String(unbuiltRefused.answer.message), /--test-command "/u);
+
+  const liveServerWs = project(t, {
+    'package.json': JSON.stringify({
+      name: 'live-server-ws-shape',
+      packageManager: 'pnpm@10.0.0',
+      scripts: {
+        test: 'pnpm --filter=v4 build && start-server-and-test v4:dev http://localhost:4000 test:dev',
+        'test:dev': 'turbo run test',
+      },
+      devDependencies: { turbo: '2.0.0', vitest: '3.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/tests/package.json': JSON.stringify({
+      name: 'tests',
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '3.0.0' },
+    }),
+    'packages/tests/app.test.ts': '',
+  });
+  const liveRefused = await liveServerWs.init();
+  assert.equal(liveRefused.exit, EXIT.refused);
+  assert.doesNotMatch(String(liveRefused.answer.message), /--test-command "/u);
 });
