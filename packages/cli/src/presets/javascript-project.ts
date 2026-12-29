@@ -2122,7 +2122,7 @@ function parseStaticMergeConfig(
   stripped: string,
   paths: readonly string[],
 ): { readonly base: string; readonly outerObject: string } | null {
-  const mergeMatch = /\bmergeConfig\s*\(/u.exec(stripped);
+  const mergeMatch = /\bexport\s+default\s+mergeConfig\s*\(/u.exec(stripped);
   if (!mergeMatch) return null;
   const openParen = mergeMatch.index + mergeMatch[0].length - 1;
   const callBody = extractBalancedDelim(stripped, openParen, '(', ')');
