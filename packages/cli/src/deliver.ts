@@ -822,11 +822,29 @@ async function nonGithubOrigin(host: Host, root: string): Promise<PushOrigin | n
   // Never steal a configured GitHub Enterprise checkout from the GitHub path.
   if ((await pinnedGithubHost(repo)) !== null) return null;
   if (parsed.kind === 'refused') {
+    const top = readCheckedGit(repo, ['rev-parse', '--show-toplevel']);
+    if (top === null) throw new CliRefusal('checkout_refused', await checkoutRefusalMessage(repo));
+    try {
+      if (realpathSync.native(top.trim()) !== realpathSync.native(root))
+        throw new CliRefusal(
+          'checkout_refused',
+          'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+        );
+    } catch (error) {
+      if (error instanceof CliRefusal) throw error;
+      throw new CliRefusal(
+        'checkout_refused',
+        'Run "temrax deliver" from the root folder of your Git repository, not a subfolder.',
+      );
+    }
+    const untrusted = await untrustedConfigurationKeys(repo);
+    if (untrusted.length > 0)
+      throw new CliRefusal('checkout_refused', cures.gitSettings(untrusted));
     throw new CliRefusal(
       'checkout_refused',
       parsed.reason === 'credentials_in_url'
         ? 'The "origin" remote contains a password in its URL. Remove the password from "origin" and use a Git credential helper or SSH, then run "temrax deliver" again.'
-        : 'Temrax delivers over HTTPS or SSH only. Change the "origin" remote to an https:// or SSH address, then run "temrax deliver" again.',
+        : 'This delivery target is not supported in this version: Temrax delivers over HTTPS or SSH only. Nothing was changed. Change the "origin" remote to an https:// or SSH address, or run "temrax verify run" locally.',
     );
   }
   return parsed.origin;

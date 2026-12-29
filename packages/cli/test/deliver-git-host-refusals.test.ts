@@ -2,19 +2,21 @@
 // Parser, transport, Requirements 1-4, and pre-origin checks live in deliver-git-host.test.ts.
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import teamProject from '../../core/test/fixtures/team-project.json' with { type: 'json' };
 import { projectText, type ConfigOptions } from '../../gate/test/support/world.ts';
 import { run } from '../src/cli.ts';
 import { branchProtectedMessage } from '../src/cures.ts';
+import { deliver, project } from '../src/deliver.ts';
 import type { GitPushRunner } from '../src/git-push.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote, runRealGit } from './support/git-host.ts';
 import { typedIn } from './support/typed-in.ts';
-import { gitPath } from './support/world.ts';
+import { gitPath, makeHost } from './support/world.ts';
 
 test('real Git bare remote end-to-end (main checkout and linked worktree): isolates checkout hooks/config, verifies CAS push, and refuses mid-race move', async (t) => {
   const { world, branch, invoke } = await gitHostSetup(t, {
@@ -631,4 +633,163 @@ test('refusal twins: red tests, dirty tree, untrusted config, governance rules, 
     assert.equal(failedRes.answer.refusal, 'push_failed', label);
     assert.equal(failedRemote.pushInvocations.length, 1, label);
   }
+});
+
+test('V1.239 (3): deliver with a local bare or unsupported origin says this target is not supported in this version and nothing was changed', async (t) => {
+  const { root, host, lines } = makeHost(t);
+  const bare = join(root, 'secret-upstream-bare.git');
+  const work = join(root, 'checkout');
+  let currentCwd = work;
+  t.mock.method(process, 'cwd', () => currentCwd);
+  mkdirSync(bare, { recursive: true });
+  git(bare, ['init', '--bare', '--quiet', '--initial-branch', 'main']);
+
+  const commitFiles = (
+    folder: string,
+    files: Readonly<Record<string, string>>,
+    message = 'init',
+  ) => {
+    for (const [rel, content] of Object.entries(files)) {
+      const file = join(folder, ...rel.split('/'));
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+    git(folder, ['add', '.']);
+    git(folder, ['commit', '--quiet', '--message', message]);
+  };
+
+  // Seed upstream bare main, clone locally, run `temrax init`, push main, and branch with a change.
+  const seed = join(root, 'seed');
+  mkdirSync(seed, { recursive: true });
+  git(seed, ['init', '--quiet', '--initial-branch', 'main']);
+  commitFiles(seed, {
+    'package.json': JSON.stringify({
+      name: 'local-bare-sample',
+      scripts: { test: 'node --test "test/**/*.test.js"' },
+    }),
+    'test/a.test.js': 'import test from "node:test"; test("ok", () => {});\n',
+  });
+  git(seed, ['remote', 'add', 'origin', bare]);
+  git(seed, ['push', '--quiet', 'origin', 'main']);
+
+  git(root, ['clone', '--quiet', bare, work]);
+  git(work, ['config', 'user.name', 'Test User']);
+  git(work, ['config', 'user.email', 'test@example.invalid']);
+
+  currentCwd = work;
+
+  const initExit = await run(['init'], host);
+  assert.equal(initExit, EXIT.passed, lines.at(-1));
+  const initAnswer = JSON.parse(lines.at(-1)!);
+  assert.match(initAnswer.note, /Single-user deliver requires an HTTPS or SSH origin/u);
+
+  git(work, ['add', '.']);
+  git(work, ['commit', '--quiet', '--message', 'Setup temrax']);
+  git(work, ['push', '--quiet', 'origin', 'main']);
+  const bareMainBefore = git(bare, ['rev-parse', 'refs/heads/main']).trim();
+
+  git(work, ['switch', '--quiet', '--create', 'topic']);
+  commitFiles(
+    work,
+    { 'test/b.test.js': 'import test from "node:test"; test("b", () => {});\n' },
+    'Add second test',
+  );
+  git(work, ['push', '--quiet', 'origin', 'topic']);
+  const bareTopicBefore = git(bare, ['rev-parse', 'refs/heads/topic']).trim();
+
+  const targets = [
+    ['absolute path', bare],
+    ['relative path', '../secret-upstream-bare.git'],
+    ['plain relative path', 'secret-upstream-bare.git'],
+    ['Windows drive path', 'C:\\secret-upstream-bare\\repo.git'],
+    ['file URL', pathToFileURL(bare).href],
+    ['plaintext http URL', 'http://acme-host/org/secret-upstream-bare.git'],
+  ] as const;
+
+  for (const [label, remoteUrl] of targets) {
+    git(work, ['remote', 'set-url', 'origin', remoteUrl]);
+    const deliverExit = await run(['deliver'], host);
+    assert.equal(deliverExit, EXIT.refused, label);
+    const answer = JSON.parse(lines.at(-1)!);
+    assert.equal(answer.command, 'deliver', label);
+    assert.equal(answer.refusal, 'checkout_refused', label);
+    assert.match(answer.message, /not supported in this version/u, label);
+    assert.match(answer.message, /HTTPS or SSH only/u, label);
+    assert.match(answer.message, /Nothing was changed\./u, label);
+    assert.ok(!answer.message.includes('secret-upstream-bare'), label);
+    assert.ok(!answer.message.includes(root), label);
+    assert.equal(git(bare, ['rev-parse', 'refs/heads/main']).trim(), bareMainBefore, label);
+    assert.equal(git(bare, ['rev-parse', 'refs/heads/topic']).trim(), bareTopicBefore, label);
+  }
+
+  // Priority twin 1: untrusted local Git configuration still refuses with gitSettings even with a local bare origin.
+  git(work, ['remote', 'set-url', 'origin', bare]);
+  git(work, ['config', '--local', 'core.sshCommand', 'false']);
+  await assert.rejects(
+    deliver([], host),
+    (error: unknown) =>
+      ((error as { code?: string }).code === 'checkout_refused' &&
+        /core\.sshcommand/iu.test((error as Error).message)) ||
+      (error as { code?: string }).code === 'missing_gh',
+  );
+  await assert.rejects(project(host, work, gitPath()), {
+    code: 'checkout_refused',
+    message: /core\.sshcommand/iu,
+  });
+  git(work, ['config', '--local', '--unset-all', 'core.sshCommand']);
+
+  // Priority twin 2: running from a subfolder does not trigger the local-origin refusal.
+  const sub = join(work, 'test');
+  currentCwd = sub;
+  await assert.rejects(
+    deliver([], host),
+    (error: unknown) =>
+      ((error as { code?: string }).code === 'checkout_refused' &&
+        /subfolder/u.test((error as Error).message)) ||
+      (error as { code?: string }).code === 'missing_gh',
+  );
+  await assert.rejects(project(host, sub, gitPath()), {
+    code: 'checkout_refused',
+    message: /subfolder/u,
+  });
+  currentCwd = work;
+
+  // Counterpart twin: remote SCP-style non-GitHub origin takes the git-host delivery branch (not local-origin refusal).
+  git(work, ['remote', 'set-url', 'origin', 'git@acme-host:org/repo.git']);
+  let remoteQueries = 0;
+  const scpHost = {
+    ...host,
+    gitPush: () => ({
+      run: async ({ args }: { readonly args: readonly string[] }) => {
+        remoteQueries += 1;
+        if (args.includes('ls-remote') && args.includes('--symref')) {
+          return {
+            exit: 0,
+            stdout: `ref: refs/heads/main\tHEAD\n${bareMainBefore}\tHEAD\n`,
+            stderr: '',
+          };
+        }
+        if (args.includes('ls-remote')) {
+          return {
+            exit: 0,
+            stdout: `${bareMainBefore}\trefs/heads/main\n`,
+            stderr: '',
+          };
+        }
+        assert.fail(`unexpected gitPush args: ${args.join(' ')}`);
+      },
+    }),
+  };
+  const scpExit = await run(['deliver'], scpHost);
+  assert.equal(scpExit, EXIT.refused);
+  const scpAnswer = JSON.parse(lines.at(-1)!);
+  assert.equal(scpAnswer.refusal, 'branch_unpushed');
+  assert.ok(remoteQueries > 0);
+  assert.match(scpAnswer.message, /git push -u origin topic/u);
+  assert.doesNotMatch(scpAnswer.message, /not supported in this version/u);
+  assert.ok(!scpAnswer.message.includes('acme-host'));
+  await assert.rejects(project(host, work, gitPath()), {
+    code: 'checkout_refused',
+    message: /not a GitHub repository.*temrax verify run/u,
+  });
 });
