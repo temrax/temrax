@@ -93,8 +93,15 @@ export async function markCaller(host: Host, argv: readonly string[]): Promise<v
   await markSession(host, (at === -1 ? undefined : argv[at + 1]) ?? '.');
 }
 
+const OBSERVE_SESSION_HELP =
+  'temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]\nNote the role of the calling session for this checkout (such as architect, implementer, advisor or helper).';
+
 /** `temrax observe session`: the calling session names its role, which no command could know. */
 export async function nameSession(argv: readonly string[], host: Host): Promise<ExitCode> {
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    host.write(OBSERVE_SESSION_HELP);
+    return EXIT.passed;
+  }
   const options = parseOptions(argv, {
     '--role': 'value',
     '--pull-request': 'value',

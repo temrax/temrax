@@ -29,10 +29,11 @@ Read these limits alongside the [guarantees](guarantees.md). The
   in an ignored folder without a leading dot. Temrax rejects test evidence when it identifies
   a counted test file inside a nested linked worktree. Some reports omit source paths.
   Put delivery worktrees beside the project folder (`git worktree add ../<name> -b <branch>`).
-- **macOS and Windows as measured.**
-  - **Linux:** in our pre-release first-verification trial across 137 lived-in open-source
-    repositories, 103 started a command (57 reached a build or test tool, 25 lacked a tool, 6 hit
-    an incompatible version, 17 passed outright).
+- **Platform trials.**
+  - **Linux:** of 137 open-source projects in our [first verification trial](../../CHANGELOG.md#110),
+    100 showed a command starting. We inferred three more starts from timeouts. In all,
+    57 reached a build or test tool and 17 passed. We saw missing tools in 25 projects
+    and an incompatible version in 6.
   - **macOS (Apple Silicon):** in our hosted macOS trial across 20 repositories, 11 started a
     command compared with 15 on Linux (the 4-project gap was missing Go, PHP, and `uv` on the Mac
     image; once installed, all 4 started). Hosted runs used administrator accounts with system
@@ -47,9 +48,9 @@ Read these limits alongside the [guarantees](guarantees.md). The
 
 A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
 A computed path or an unrecognized alias can leave even a protected dependency out of the key.
-Known limits for later (`#609`): a base-only edit to `review.second.tags` alone is not compared
-inside `sameRequiredPaths`, and round-grant records written before `review.required`/`qa.required`
-binding require a fresh grant after upgrading to 1.1.0.
+A change to `review.second.tags` alone on the base escapes the comparison in
+`sameRequiredPaths` (`#609`). If a round grant predates the binding of `review.required` and
+`qa.required`, request a fresh grant.
 
 ## Supported projects
 
@@ -380,12 +381,13 @@ binding require a fresh grant after upgrading to 1.1.0.
   can briefly make its record unreadable. On macOS, inspecting an interrupted generation during
   recovery can retire a live service and leave its end unconfirmed.
 - On Windows, [helper loss](windows-job-containment.md) can yield crash cleanup
-  without a normal end receipt. A scanner holding a lock file can make slot
-  state temporarily unreadable; helper publishing retries across antivirus locks up to 5 s within
-  the job deadline (known limits for later: `verify`/`deliver` reservation-held messages do not yet
-  repeat the antivirus-scanner sentence shown by `doctor`, `doctor` still prints generic
-  held-launcher advice on a held reservation, and macOS code-signature failures do not auto-retry
-  within one run). On Windows, if an older version of Temrax reports `occupied` during
+  without a normal end receipt. A scanner holding a lock file can make slot state temporarily
+  unreadable. Temrax retries publishing the helper for up to 5 s within the job deadline.
+  When Temrax checks the copied helper, the helper has 15 s to start. If a reservation is
+  held, `verify` and `deliver` omit the advice about antivirus scanners that `doctor` gives.
+  On a held reservation, `doctor` still
+  prints generic held-launcher advice. On macOS, code-signature failures do not auto-retry
+  within one run. On Windows, if an older version of Temrax reports `occupied` during
   a review, a QA run or `temrax route` after a newer version has run, update every installation of
   Temrax on that computer.
 - A refused PostgreSQL container lease can leave a hold until recovery or
@@ -397,13 +399,14 @@ binding require a fresh grant after upgrading to 1.1.0.
 We measured Temrax on six real monorepos (21,745 to 65,612 tracked files, up to 174,260 commits,
 on Windows and Linux) and ran a full end-to-end delivery on a 25,015-file repository.
 
-- **What works today:** Clean single-user repositories up to about 25,000 tracked files deliver
-  end-to-end (`temrax init`, `verify run`, `deliver` to merge; about 37 s for verification and
-  73 s for delivery on Windows with a fast test command). `temrax init` indexes `.NET` project
+- **Measured delivery:** On the 25,015-file repository we ran `temrax init`, `verify run` and
+  `deliver` through to merge in single-user mode. With a fast test command on Windows,
+  verification took about 37 s and delivery about 73 s. `temrax init` indexes `.NET` project
   trees instead of rescanning all paths per project, lists all refusals largest-first, and
   follows or reports tracked `.claude/skills` links.
 - **More than 64 test commands:** Automatic setup stops above 64 test commands and asks for
   explicit `--test-command` / `--test-reports`.
+- **Review history.** Reading 5,000 stored reviews took about 26 seconds in our Windows test.
 - **Review and QA on large repositories:** `temrax review run`, `temrax qa`, and `temrax route`
   stream Git tree metadata, fetch blobs selectively, and fill up to 50,000 entries and 64 MiB by
   priority (changed files, direct imports across JavaScript/TypeScript, Python, Go, Java, Kotlin,

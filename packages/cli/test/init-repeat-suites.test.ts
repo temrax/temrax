@@ -85,7 +85,8 @@ const browser = {
     devDependencies: { jest: '29.7.0', '@playwright/test': '1.61.1' },
     jest: { testMatch: ['**/*.test.js'] },
   }),
-  'playwright.config.ts': 'export default {testDir:"./e2e"};\n',
+  'playwright.config.ts':
+    'export default {testDir:"./e2e",webServer:{command:"npm run dev",port:3000}};\n',
   'e2e/cart.spec.ts': 'import {test} from "@playwright/test"; test("cart",async()=>{});\n',
 };
 const integration = {

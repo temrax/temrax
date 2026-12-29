@@ -20,9 +20,12 @@ import type { ObservationSettings, OutsideReading, TelemetryFile } from '@temrax
 import {
   analyze,
   ARCHITECT_SOURCE,
+  classifySharedTime,
   observationInstant,
   buildReport,
+  pseudonym,
   readJournal,
+  readSharedSessionScopes,
   teamFacts,
   teamGap,
   teamRefusal,
@@ -33,6 +36,7 @@ import {
   type AnalysisInput,
   type CollectStatus,
   type ObservationReport,
+  type SharedSessionScope,
   type UsageMeasurement,
   collect,
   openDestination,
@@ -51,6 +55,7 @@ import {
   sessionMemory,
   type OpenCommits,
   outcomeLine,
+  undecidableLine,
   pullHeads,
   readDecisionCommits,
   readDecisions,
@@ -81,6 +86,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type DirectCommitIndex,
   type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
@@ -90,6 +96,7 @@ import {
   governanceRefs,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
+import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   teamAccount,
   readObserverEvent,
@@ -131,12 +138,13 @@ import {
 } from '@temrax/telemetry';
 import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { Host } from './host.ts';
-import { githubSite } from './github-site.ts';
+import { githubSite, pinnedGithubHost } from './github-site.ts';
+import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-push.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
-import { fetchMain } from './collection.ts';
+import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
 import { temraxCommand } from './cli-name.ts';
 import { hostPath, gitExecutable } from './settings.ts';
 import { imageTimes, qaTimes, reviewTimes, timingGap } from './observe-timing.ts';
@@ -797,6 +805,10 @@ interface Collected {
   readonly openRuns: TestRun[];
   /** Whether a session file was not read, since nobody used it after the project got Temrax. */
   leftOut: boolean;
+  /** Undecidable usage responses of multi-project sessions kept out of the journal. */
+  undecidable?: number;
+  /** Minimal timestamps of excluded shared-session usages, for pre-branch doubt checks. */
+  readonly excludedUsages?: Map<string, string[]>;
 }
 
 function tally(collected: Collected, adapter: string): SourceTally {
@@ -822,8 +834,121 @@ type SessionReading = {
   lines: number;
   outside: number;
   members: string[];
+  undecidable?: number;
+  excludedSession?: string;
+  excludedTimes?: string[];
 };
 type SessionMemory = Awaited<ReturnType<typeof sessionMemory<SessionReading>>>;
+
+interface SharedClientFilter {
+  readonly scopes: ReadonlyMap<string, SharedSessionScope>;
+  readonly storedIds: ReadonlySet<string>;
+}
+
+const inSharedInterval = (
+  at: string,
+  interval: { readonly start: string | null; readonly end: string },
+) =>
+  (interval.start === null || observationInstant(at) >= observationInstant(interval.start)) &&
+  observationInstant(at) < observationInstant(interval.end);
+
+function filterSharedEvents(
+  rawLines: readonly string[],
+  scope: SharedSessionScope,
+  allowFirstBeforeBegun: boolean,
+  storedIds: ReadonlySet<string>,
+): {
+  readonly lines: readonly string[];
+  readonly undecidable: number;
+  readonly excludedTimes: readonly string[];
+} {
+  const admittedOwn =
+    allowFirstBeforeBegun && scope.firstOwnBeforeBegun
+      ? [{ start: null, end: scope.firstOwnBeforeBegun.end }, ...scope.own]
+      : scope.own;
+  const parsed = rawLines.map((line) => ({ line, event: readObserverEvent(line) }));
+  const spansById = new Map<string, ObserverEvent[]>();
+  for (const { event } of parsed) {
+    if (event.kind !== 'time_span') continue;
+    const own = spansById.get(event.payload.span) ?? [];
+    own.push(event);
+    spansById.set(event.payload.span, own);
+  }
+  const keptSpans = new Set<string>();
+  for (const [span, edges] of spansById) {
+    let spanStart: string | null = null;
+    let spanEnd: string | null = null;
+    for (const edge of edges) {
+      if (edge.kind !== 'time_span' || edge.occurredAt === null) continue;
+      if (edge.payload.edge === 'start') {
+        if (
+          spanStart === null ||
+          observationInstant(edge.occurredAt) < observationInstant(spanStart)
+        )
+          spanStart = edge.occurredAt;
+      } else if (
+        spanEnd === null ||
+        observationInstant(edge.occurredAt) > observationInstant(spanEnd)
+      ) {
+        spanEnd = edge.occurredAt;
+      }
+    }
+    const overlaps =
+      spanStart !== null && spanEnd !== null
+        ? observationInstant(spanStart) === observationInstant(spanEnd)
+          ? admittedOwn.some((interval) => inSharedInterval(spanStart, interval))
+          : admittedOwn.some(
+              (interval) =>
+                (interval.start === null ||
+                  observationInstant(spanEnd) > observationInstant(interval.start)) &&
+                observationInstant(spanStart) < observationInstant(interval.end),
+            )
+        : (spanStart !== null &&
+            admittedOwn.some((interval) => inSharedInterval(spanStart, interval))) ||
+          (spanEnd !== null && admittedOwn.some((interval) => inSharedInterval(spanEnd, interval)));
+    if (overlaps) keptSpans.add(span);
+  }
+  const kept: string[] = [];
+  let undecidable = 0;
+  let earliestExcluded: string | null = null;
+  const gapWitnesses: (string | null)[] = scope.preBegunGaps.map(() => null);
+  const noteExcluded = (at: string | null) => {
+    if (at === null) return;
+    if (earliestExcluded === null || observationInstant(at) < observationInstant(earliestExcluded))
+      earliestExcluded = at;
+    for (let i = 0; i < scope.preBegunGaps.length; i++) {
+      if (gapWitnesses[i] !== null) continue;
+      if (inSharedInterval(at, scope.preBegunGaps[i]!)) gapWitnesses[i] = at;
+    }
+  };
+  for (const { line, event } of parsed) {
+    if (event.kind === 'usage') {
+      if (
+        event.occurredAt !== null &&
+        admittedOwn.some((interval) => inSharedInterval(event.occurredAt!, interval))
+      ) {
+        kept.push(line);
+        continue;
+      }
+      noteExcluded(event.occurredAt);
+      if (
+        classifySharedTime(event.occurredAt, scope) !== 'foreign' &&
+        !storedIds.has(event.eventId)
+      )
+        undecidable += 1;
+    } else if (event.kind === 'time_span') {
+      if (keptSpans.has(event.payload.span)) kept.push(line);
+    } else if (event.kind === 'gap') {
+      if (admittedOwn.length > 0) kept.push(line);
+    } else {
+      kept.push(line);
+    }
+  }
+  const excludedTimes = [
+    ...new Set([earliestExcluded, ...gapWitnesses].filter((at): at is string => at !== null)),
+  ];
+  return { lines: kept, undecidable, excludedTimes };
+}
 
 // Keep only placement and cross-file facts beside the journal. Usage and
 // amounts always come from the journal, including when all files are skipped.
@@ -832,6 +957,7 @@ function sessionReader(
   telemetry: { stream: ObservationStream; observedAt: string; readable: Set<string> },
   worktrees: readonly string[],
   memory: SessionMemory,
+  shared?: SharedClientFilter,
 ) {
   const context = { ...telemetry, context: {}, readable: new Set<string>() };
   const rollouts = createCodexRolloutReading(context);
@@ -848,6 +974,7 @@ function sessionReader(
       save: (a: RolloutFacts) => void,
     ) => readonly string[],
     routed = false,
+    sharedKey?: () => { readonly scopeId: string; readonly sessionId: string } | null,
   ) {
     let record;
     const counts = tally(collected, adapter);
@@ -860,6 +987,13 @@ function sessionReader(
       const location = saved?.location ?? {};
       const worktree = locate(record, location);
       if (worktree === undefined) return;
+      const sharedInfo = sharedKey?.();
+      const sharedScope =
+        shared && sharedInfo
+          ? shared.scopes.get(pseudonym('session', sharedInfo.scopeId))
+          : undefined;
+      const storedSession =
+        sharedInfo && sharedScope ? pseudonym('session', sharedInfo.sessionId) : undefined;
       let value = saved;
       if (value) {
         if (value.activity) rollouts.reuse(value.activity);
@@ -871,7 +1005,7 @@ function sessionReader(
         let lines = 0,
           outside = 0,
           activity: RolloutFacts | undefined;
-        const events = decode(
+        const rawEvents = decode(
           record,
           (names) => {
             lines++;
@@ -882,6 +1016,11 @@ function sessionReader(
             activity = a;
           },
         );
+        const filtered =
+          sharedScope && !routed
+            ? filterSharedEvents(rawEvents, sharedScope, worktree !== null, shared!.storedIds)
+            : null;
+        const events = filtered ? filtered.lines : rawEvents;
         const starts = new Map<string, { session: string; since: string; observation: string }>();
         for (const line of events) {
           collected.lines.push(line);
@@ -902,6 +1041,10 @@ function sessionReader(
           outside,
           members: [...members],
           readable: [...context.readable],
+          ...(filtered && filtered.undecidable > 0 ? { undecidable: filtered.undecidable } : {}),
+          ...(filtered && filtered.excludedTimes.length > 0 && storedSession
+            ? { excludedSession: storedSession, excludedTimes: [...filtered.excludedTimes] }
+            : {}),
         };
       }
       if (stamp && stamp === record.stamp()) memory.set(key, value);
@@ -910,6 +1053,13 @@ function sessionReader(
       counts.outside += value.outside;
       for (const member of value.members) counts.outsideMembers.add(member);
       for (const id of value.readable) telemetry.readable.add(id);
+      if (value.undecidable)
+        collected.undecidable = (collected.undecidable ?? 0) + value.undecidable;
+      if (value.excludedSession && value.excludedTimes?.length && collected.excludedUsages) {
+        const list = collected.excludedUsages.get(value.excludedSession) ?? [];
+        list.push(...value.excludedTimes);
+        collected.excludedUsages.set(value.excludedSession, list);
+      }
       for (const { session, since, observation } of value.starts) {
         if (worktree !== null) collected.sessions.push({ session, worktree, since });
         collected.filePlaces.push({ session, worktree, observation });
@@ -1055,8 +1205,9 @@ export function readClients(
   /** Sessions that ended before are left out, in ms since the epoch. */
   since: number,
   alive: SignOfLife,
+  shared?: SharedClientFilter,
 ) {
-  const reader = sessionReader(collected, telemetry, worktrees, memory);
+  const reader = sessionReader(collected, telemetry, worktrees, memory, shared);
   const { context, rollouts, placed } = reader;
   let files = 0;
   const reading = () => {
@@ -1094,6 +1245,7 @@ export function readClients(
       () => null,
       (record, outside) => readTelemetryRecord(source, record, context, outside),
       session !== null && collected.workers.has(session),
+      () => (session === null ? null : { scopeId: session, sessionId: session }),
     );
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
@@ -1171,16 +1323,16 @@ export function readClients(
           tally(collected, claude).refused += 1;
           continue;
         }
+        const sessionId = claudeSession(folder, found.path);
         reader.source(
           claude,
           request.claudeProjects,
           found.path,
-          (record, where) =>
-            placed(where, () =>
-              placeOf(transcriptFolder(record), claudeSession(folder, found.path)),
-            ),
+          (record, where) => placed(where, () => placeOf(transcriptFolder(record), sessionId)),
           (record, outside) =>
             readTelemetryRecord(claudeTranscriptSource, record, context, outside),
+          false,
+          () => (sessionId === null ? null : { scopeId: sessionId, sessionId }),
         );
       }
     }
@@ -1192,7 +1344,8 @@ export function readClients(
   type Rollout = { folder: string; path: string };
   const waiting = new Map<string, Rollout[]>();
   let firstStart = Infinity;
-  const readRollout = (folder: string, path: string, helpersOnly: boolean) =>
+  const readRollout = (folder: string, path: string, helpersOnly: boolean) => {
+    let rolloutScope: { readonly scopeId: string; readonly sessionId: string } | null = null;
     reader.source(
       codex,
       folder,
@@ -1219,12 +1372,20 @@ export function readClients(
         const here =
           worktree === undefined && isMarked(called ? caller : session) ? null : worktree;
         if (here === undefined) return;
+        const scopeId = called ? caller : session;
+        rolloutScope =
+          session !== null && scopeId !== null && scopeId !== undefined
+            ? { scopeId, sessionId: session }
+            : null;
         threads.add(session);
         firstStart = Math.min(firstStart, where.at ?? -Infinity);
         return here;
       },
       (record, outside, save) => rollouts.read(record, outside, save),
+      false,
+      () => rolloutScope,
     );
+  };
   const early: Rollout[] = [];
   for (const folder of request.codexFolders) {
     // A home without archived sessions holds nothing there; a folder that is a link is refused.
@@ -1407,6 +1568,7 @@ async function readResults(
   request: ObserveRequest,
   kind: ResultKind,
   merges: readonly DeliveryMerge[],
+  mainCommits: ReadonlySet<string>,
   collected: Collected,
   telemetry: Omit<ReadingContext, 'context'>,
   places: ResultPlaces,
@@ -1417,7 +1579,12 @@ async function readResults(
   open: OpenCommits,
   verifyHints?: VerifyResultMemory,
   checkCommits: typeof checkKnownCommits = checkKnownCommits,
-): Promise<{ readonly awaiting: number; readonly known: number }> {
+): Promise<{
+  readonly awaiting: number;
+  readonly known: number;
+  readonly verifiedOnMain: boolean;
+  readonly failedVerifyHeads: readonly string[];
+}> {
   let records: (ResultReading & {
     record: { bytes: Uint8Array };
     digest: string;
@@ -1572,6 +1739,8 @@ async function readResults(
           decided: commits.decided,
         });
   let awaiting = 0;
+  let verifiedOnMain = false;
+  const failedVerifyHeads: string[] = [];
   for (const {
     record,
     digest,
@@ -1601,6 +1770,10 @@ async function readResults(
     // A contradictory binding cannot give the accompanying probes a delivery either.
     const delivery = work && resolved !== work.delivery ? null : resolved;
     if ((candidate !== null || qa !== undefined) && resolved === null) {
+      if (verify && candidate !== null && mainCommits.has(candidate)) {
+        if (tested?.reason === null) verifiedOnMain = true;
+        else if (tested !== undefined) failedVerifyHeads.push(candidate);
+      }
       awaiting += 1;
       unstored(collected, path);
       places.set(digest, 'awaiting');
@@ -1630,7 +1803,7 @@ async function readResults(
       verifyHints!.set(path, { identity, status: 'settled', events: emittedLines });
     if (verify && delivery) witnesses.steps(record, delivery);
   }
-  return { awaiting, known: skippedKnown };
+  return { awaiting, known: skippedKnown, verifiedOnMain, failedVerifyHeads };
 }
 
 // A source file read but left for a later run: the oldest of them names how stale the store is.
@@ -1903,29 +2076,97 @@ async function emitOperation(argv: readonly string[], host: Host): Promise<ExitC
   return EXIT.passed;
 }
 
+async function nonGithubFetchOrigin(
+  host: Pick<Host, 'home'>,
+  repository: string,
+  git: string,
+): Promise<PushOrigin | null> {
+  const address = readSingleOriginUrl(repository, git);
+  if (address === null) return null;
+  const parsed = parsePushOrigin(address, (alias) => resolveSshConfigHost(host.home, alias));
+  if (parsed.kind === 'push') return parsed.origin;
+  if (parsed.kind === 'refused' && parsed.reason === 'credentials_in_url')
+    throw new CliRefusal(
+      'checkout_refused',
+      'The "origin" remote contains a password in its URL. Remove the password from "origin" and use a Git credential helper or SSH, then run "temrax observe --fetch" again.',
+    );
+  return null;
+}
+
+async function hasUnrecordedApprovalOnMain(
+  repository: string,
+  mainCommits: ReadonlySet<string>,
+  failedVerifyHeads: ReadonlySet<string>,
+): Promise<boolean> {
+  try {
+    for await (const entry of storedRecords(repository, 'refs/temrax/approvals')) {
+      if (entry.text === null) continue;
+      try {
+        const record = parseVerifyRecord(entry.text, 'plan-scaffold');
+        if (mainCommits.has(record.binding.head) && !failedVerifyHeads.has(record.binding.head))
+          return true;
+      } catch (error) {
+        if (!(error instanceof VerifyRecordRefusal)) throw error;
+      }
+    }
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+  }
+  return false;
+}
+
 /** The project a call is about: its settings, its places, and its deliveries as Git holds them. */
 async function readProject(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  clock: () => Date = () => new Date(),
 ) {
   const ci = ciChoice(options);
+  let fetchNote: string | null = null;
   if (options.flag('--fetch')) {
     const programs = {
       git: observationGit(host, options, base.repository),
       gh: githubProgram(host, options, base.repository),
     };
-    const site = await githubSite(
-      { repository: base.repository, git: programs.git },
-      options.value('--github-repository') ? 'api' : 'checkout',
-    );
-    await fetchMain(base.repository, base.main, programs, site.name, site.host);
+    const explicitGithub = options.value('--github-repository') !== undefined;
+    const repo = { repository: base.repository, git: programs.git };
+    const nonGithub =
+      !explicitGithub && (await pinnedGithubHost(repo)) === null
+        ? await nonGithubFetchOrigin(host, base.repository, programs.git)
+        : null;
+    if (nonGithub !== null) {
+      const fetched = await fetchGitHostMain(
+        host,
+        base.repository,
+        base.main,
+        programs.git,
+        nonGithub,
+      );
+      if (!fetched) {
+        const branch = base.main.replace(/^refs\/remotes\/origin\//u, '');
+        fetchNote = `Could not fetch ${branch} from ${nonGithub.displayHost}. Run "git fetch origin" and then "${temraxCommand('observe')}" instead.`;
+      }
+    } else {
+      const site = await githubSite(repo, explicitGithub ? 'api' : 'checkout');
+      await fetchMain(base.repository, base.main, programs, site.name, site.host);
+    }
   }
-  const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
-    host,
-    options,
-    base,
-  );
+  let settingsBundle;
+  try {
+    settingsBundle = await observeSettings(host, options, base);
+  } catch (error) {
+    if (
+      fetchNote !== null &&
+      error instanceof CliRefusal &&
+      error.code === 'repository_unreadable'
+    ) {
+      const Refusal = error instanceof NotSetUp ? NotSetUp : CliRefusal;
+      throw new Refusal(error.code, `${fetchNote} ${error.message}`);
+    }
+    throw error;
+  }
+  const { config, settings, assignmentRoles, allowRequestedLine } = settingsBundle;
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -1936,7 +2177,7 @@ async function readProject(
     observationNamespace(settings).variablePrefix,
   );
   createOwnRoot(host, request);
-  const observedAt = new Date().toISOString();
+  const observedAt = clock().toISOString();
   const {
     decisions,
     direct,
@@ -1955,11 +2196,13 @@ async function readProject(
     );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
-    if (error instanceof GitReadFailure)
+    if (error instanceof GitReadFailure) {
+      const baseMessage = 'Git could not read the repository or its main line.';
       throw unreadableProject(
         request.repository,
-        'Git could not read the repository or its main line.',
+        fetchNote !== null ? `${fetchNote} ${baseMessage}` : baseMessage,
       );
+    }
     throw error;
   }
   // Nobody has to have fetched one, so a failure costs the heads and not the collection.
@@ -2009,6 +2252,7 @@ async function readProject(
     worktrees,
     deliveries,
     team: operationSettings(config).mode === 'team',
+    fetchNote,
   };
 }
 type Project = Awaited<ReturnType<typeof readProject>>;
@@ -2037,6 +2281,8 @@ export interface JournalView {
   readonly headless: ReadonlySet<number>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
+  /** Commits on the main line without Temrax and without a pull request since the first recorded delivery. */
+  readonly directCommits?: number;
   /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
   readonly leftOut?: boolean;
@@ -2094,6 +2340,46 @@ async function readStored(
   return { privateRead, selected: selectStream(lines, stream, readEntry) };
 }
 
+/**
+ * Counts commits on the main line after the first recorded delivery that came without Temrax and
+ * without a pull request, using the cumulative index built during `readMainLine` and the evidence
+ * set collected during `analyze` (zero extra Git reads, zero traversal of the main line, and zero
+ * extra journal scans).
+ */
+export function directCommitsSinceFirstDelivery(
+  index: DirectCommitIndex,
+  deliveries: readonly {
+    readonly delivery: string;
+    readonly merges: readonly { readonly commit: string; readonly decision?: unknown }[];
+  }[],
+  analysis: Pick<Analysis, 'deliveries'>,
+  recordedDeliveryIds: ReadonlySet<string> = new Set(),
+): number {
+  if (index.totalUnnamed === 0) return 0;
+  const byDelivery = new Map(analysis.deliveries.map((item) => [item.delivery, item]));
+  let earliestUnnamed = Infinity;
+  for (const { delivery, merges } of deliveries) {
+    if (merges.length === 0) continue;
+    const item = byDelivery.get(delivery);
+    const hasRecord =
+      merges.some((merge) => merge.decision !== undefined) ||
+      recordedDeliveryIds.has(delivery) ||
+      (item !== undefined &&
+        (item.judgement.checked ||
+          item.cost.valued > 0 ||
+          Object.values(item.cost.gaps).some((count) => (count ?? 0) > 0)));
+    if (!hasRecord) continue;
+    for (const merge of merges) {
+      const before = index.unnamedThrough.get(merge.commit);
+      if (before !== undefined && before < earliestUnnamed) earliestUnnamed = before;
+    }
+  }
+  return earliestUnnamed === Infinity ? 0 : index.totalUnnamed - earliestUnnamed;
+}
+
+export const directCommitsSentence = (count: number): string =>
+  `At least ${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+
 function viewOf(
   project: Project,
   selected: ReturnType<typeof selectStream>,
@@ -2109,6 +2395,10 @@ function viewOf(
   },
   leftOut = false,
   timedOut: readonly string[] = [],
+  shared?: {
+    readonly sessions: ReadonlyMap<string, SharedSessionScope>;
+    readonly undecidable: number;
+  },
 ): JournalView {
   const { request, predicate, observedAt } = project;
   const dateMerge = journalLandingClock(selected.lines, readEntry);
@@ -2122,6 +2412,7 @@ function viewOf(
     : currentCostNames(selected.lines, readEntry, project.merges.formerNames);
   const lines = [...endAtLanding(costs.lines, deliveries, readEntry), ...refused.lines];
   const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
+  const recordedDeliveryIds = new Set<string>();
   const analysis = analyze(
     {
       singleUser: !project.team,
@@ -2132,9 +2423,13 @@ function viewOf(
       predicate,
       catalog: bundledCatalog,
       expectedSources: request.expected,
+      ...(shared && shared.sessions.size > 0
+        ? { sharedSessions: shared.sessions, undecidableSharedUsage: shared.undecidable }
+        : {}),
     },
     measurements,
     readEntry,
+    recordedDeliveryIds,
   );
   const report = buildReport(
     {
@@ -2149,6 +2444,14 @@ function viewOf(
   );
   const { decisions, config } = project;
   const unfetched = unfetchedOf(project);
+  for (const event of runs?.events ?? [])
+    if (event.context.delivery !== undefined) recordedDeliveryIds.add(event.context.delivery);
+  const directCommits = directCommitsSinceFirstDelivery(
+    project.merges.directCommitsIndex,
+    deliveries,
+    analysis,
+    recordedDeliveryIds,
+  );
   return {
     report,
     ...(costs.unresolved
@@ -2169,6 +2472,7 @@ function viewOf(
     refused: refused.changes,
     headless: headlessOf(project),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
+    ...(directCommits > 0 ? { directCommits } : {}),
     setup,
     leftOut,
     ...(timedOut.length > 0 ? { timedOut } : {}),
@@ -2201,14 +2505,17 @@ export interface ObserveRun {
 export async function observe(
   argv: readonly string[],
   host: Host,
-  optionsOverride?: { readonly checkCommits?: typeof checkKnownCommits },
+  optionsOverride?: {
+    readonly checkCommits?: typeof checkKnownCommits;
+    readonly clock?: () => Date;
+  },
 ): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = await observeBase(host, options, currentCheckout('observe'));
-  const project = await readProject(host, options, base);
+  const project = await readProject(host, options, base, optionsOverride?.clock);
   const { exit, line, sentence, view } = await collectProject(
     host,
     options,
@@ -2221,8 +2528,13 @@ export async function observe(
       : null;
   host.write(JSON.stringify(origin ? { ...line, origin } : line));
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
+  if (project.fetchNote !== null) host.output('stderr', Buffer.from(`${project.fetchNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
+  const undecidable = view ? undecidableLine(view.report) : null;
+  if (undecidable !== null) host.output('stderr', Buffer.from(`${undecidable}\n`));
+  if (view?.directCommits)
+    host.output('stderr', Buffer.from(`${directCommitsSentence(view.directCommits)}\n`));
   return exit;
 }
 
@@ -2358,12 +2670,80 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           const readEntry = entryReader(new Map());
           const { selected } = await readStored(destination, request.stream, account, readEntry);
           const setup = await projectSetup(project, options, []);
-          return viewOf(project, selected, [], null, null, readEntry, setup);
+          const roots = new Map<string, string | null>();
+          for (const worktree of project.worktrees) {
+            const key = hookWorktree(request.platform, worktree, realpathSync.native);
+            if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
+          }
+          const { sessions } = readMarks(host);
+          const here =
+            sessions.length === 0
+              ? new Set<string>()
+              : await knownCommits(request.repository, [
+                  ...new Set(sessions.map(({ head }) => head)),
+                ]);
+          const placedMarks = sessions.map((mark) => {
+            const { project: markProject, head, worktree } = mark;
+            const own = markProject
+              ? namesProject(JSON.stringify(markProject), request.project)
+              : here.has(head) || (worktree !== null && roots.has(worktree));
+            const made = mark.schemaVersion === 1 ? true : mark.made;
+            return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
+          });
+          const sharedSessions = placedMarks.some((mark) => mark.elsewhere)
+            ? await readSharedSessionScopes(request.repository, {
+                marks: placedMarks,
+                merges: project.merges.merges,
+                main: request.main,
+                heads: [...project.merges.heads, ...project.named],
+                line: project.merges.line,
+                roots,
+              })
+            : new Map<string, SharedSessionScope>();
+          return viewOf(
+            project,
+            selected,
+            [],
+            null,
+            null,
+            readEntry,
+            setup,
+            undefined,
+            false,
+            [],
+            sharedSessions.size > 0 ? { sessions: sharedSessions, undecidable: 0 } : undefined,
+          );
         },
         state: () => readCollectionState(request.root, settings, request.stream),
       };
     },
   };
+}
+
+const REPORT_COLLISION_LIMIT = 1000;
+
+function writeUniqueReport<R extends Parameters<typeof writeReport>[2]>(
+  root: string,
+  settings: Parameters<typeof writeReport>[1],
+  report: R,
+  outcomes: Parameters<typeof writeReport>[3],
+): { readonly written: ReturnType<typeof writeReport>; readonly report: R } {
+  let current = report;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return { written: writeReport(root, settings, current, outcomes), report: current };
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException | null)?.code !== 'EEXIST' ||
+        attempt + 1 >= REPORT_COLLISION_LIMIT
+      )
+        throw error;
+      current = {
+        ...current,
+        observedAt: new Date(Date.parse(current.observedAt) + 1).toISOString(),
+      };
+    }
+  }
 }
 
 async function collectProject(
@@ -2403,6 +2783,8 @@ async function collectProject(
     open: [],
     openRuns: [],
     leftOut: false,
+    undecidable: 0,
+    excludedUsages: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
@@ -2445,21 +2827,6 @@ async function collectProject(
   };
   const destination = openDestination(layout, settings.destination);
   const seen = new Map<string, JournalEntry>();
-  const readings = await sessionMemory<SessionReading>(
-    layout,
-    account === null ? null : destination,
-    seen,
-    [
-      // Earlier readings left marked sessions in worktree subfolders unplaced.
-      'worktree-subfolders',
-      request.repository,
-      request.project,
-      request.projectFolders,
-      worktrees,
-      [...marked].sort(),
-      settings,
-    ],
-  );
   const verifyHints =
     request.verifyEvidence.length > 0
       ? undefined
@@ -2585,12 +2952,21 @@ async function collectProject(
     workTimes: (job: string) => workTimes(host, job),
     covered: coveredResults(jobRecordFiles),
   };
+  const mainCommits = new Set(merges.line.map((entry) => entry.commit));
+  let verifiedOnMain = false;
+  const failedVerifyHeads = new Set<string>();
   for (const kind of resultSources.map((source) => source(input))) {
     if (kind.roots.length === 0 && kind.adapter !== routerResultSource.adapter) continue;
-    const { awaiting: count, known: skipped } = await readResults(
+    const {
+      awaiting: count,
+      known: skipped,
+      verifiedOnMain: foundOnMain,
+      failedVerifyHeads: failedHeads,
+    } = await readResults(
       request,
       kind,
       merges.merges,
+      mainCommits,
       collected,
       telemetry,
       resultPlaces,
@@ -2603,7 +2979,43 @@ async function collectProject(
     );
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
     verifyKnown += skipped;
+    if (foundOnMain) verifiedOnMain = true;
+    for (const head of failedHeads) failedVerifyHeads.add(head);
   }
+  const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
+  const sharedScopes = marks.some((mark) => mark.elsewhere)
+    ? await readSharedSessionScopes(request.repository, {
+        marks,
+        merges: merges.merges,
+        main: request.main,
+        heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
+        line: merges.line,
+        roots,
+        ...(refusals.length > 0 ? { refused: refusals, commits: openOnes } : {}),
+      })
+    : new Map<string, SharedSessionScope>();
+  const readings = await sessionMemory<SessionReading>(
+    layout,
+    account === null ? null : destination,
+    seen,
+    [
+      // Earlier readings left marked sessions in worktree subfolders unplaced.
+      'worktree-subfolders',
+      request.repository,
+      request.project,
+      request.projectFolders,
+      worktrees,
+      [...marked].sort(),
+      [...sharedScopes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      settings,
+    ],
+  );
+  if (sharedScopes.size > 0 && seen.size === 0 && account !== null)
+    await readJournal(destination, { account: local.privateAccount, seen }).catch(() => null);
+  const storedIds =
+    sharedScopes.size > 0
+      ? new Set([...seen.values()].map((entry) => entry.event.eventId))
+      : new Set<string>();
   // Only the results tell us which conversations have their usage counted by
   // a job. Keep the established event order, with sessions before results.
   const following = collected.lines.splice(clientPosition);
@@ -2617,6 +3029,7 @@ async function collectProject(
     readings,
     since,
     alive,
+    sharedScopes.size > 0 ? { scopes: sharedScopes, storedIds } : undefined,
   );
   for (const line of following) collected.lines.push(line);
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
@@ -2673,7 +3086,6 @@ async function collectProject(
     collected.lines.push(JSON.stringify(change));
   }
 
-  const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
   const events = collected.lines
     .map((line) => JSON.parse(line))
     .filter(
@@ -2756,6 +3168,9 @@ async function collectProject(
               lines: linesOf(refusals, collected.open),
             },
           }),
+      ...(collected.excludedUsages && collected.excludedUsages.size > 0
+        ? { excludedUsages: collected.excludedUsages }
+        : {}),
     },
     workResults: collected.workResults,
     readable,
@@ -2804,6 +3219,11 @@ async function collectProject(
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
+  const expandedSharedScopes = new Map(sharedScopes);
+  for (const [helper, caller] of collected.helpers) {
+    const scope = sharedScopes.get(pseudonym('session', caller));
+    if (scope !== undefined) expandedSharedScopes.set(pseudonym('session', helper), scope);
+  }
   const view = viewOf(
     project,
     selected,
@@ -2815,6 +3235,9 @@ async function collectProject(
     { changes: refusals, lines: collection.refusedLines ?? [] },
     collected.leftOut,
     timedOutSources,
+    expandedSharedScopes.size > 0
+      ? { sessions: expandedSharedScopes, undecidable: collected.undecidable ?? 0 }
+      : undefined,
   );
   const { report: current, analysis, measurements } = view;
   const report =
@@ -2824,7 +3247,11 @@ async function collectProject(
         ? reportVersion3(current)
         : current;
   const levels = outcomeLevels(analysis);
-  const written = writeReport(request.root, local, report, levels);
+  const { written, report: writtenReport } = writeUniqueReport(request.root, local, report, levels);
+  const reportAt = writtenReport.observedAt;
+  const finalCurrent =
+    reportAt === current.observedAt ? current : { ...current, observedAt: reportAt };
+  const finalView = finalCurrent === current ? view : { ...view, report: finalCurrent };
   let companion;
   if (account && accounts) {
     const facts = teamFacts(account, stream, selected.lines, measurements, readEntry);
@@ -2862,7 +3289,7 @@ async function collectProject(
     const { events } = analysisEvents(selected.lines, undefined, undefined, readEntry);
     companion = await writeTeamReport(
       layout,
-      { ...scope, deliveries: withQueueDecisions(deliveries, events) },
+      { ...scope, observedAt: reportAt, deliveries: withQueueDecisions(deliveries, events) },
       account,
       accounts,
       incomplete ? [] : facts.map((event) => JSON.stringify(event)),
@@ -2872,7 +3299,7 @@ async function collectProject(
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).
   const staleness = {
-    collectedAt: observedAt,
+    collectedAt: reportAt,
     previousCollection: previous,
     pendingInbox: readCollectionState(request.root, local, request.stream).pendingInbox,
     oldestUnstored:
@@ -2887,10 +3314,19 @@ async function collectProject(
     collect: collection.status,
     emitted,
     ...(sessionsRead.reused ? { reusedSessions: sessionsRead.reused } : {}),
+    ...((finalCurrent.figures.undecidableSharedUsage ?? 0) > 0
+      ? { undecidableSharedUsage: finalCurrent.figures.undecidableSharedUsage }
+      : {}),
     appended: collection.appended,
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
+    ...(view.directCommits
+      ? {
+          directCommits: view.directCommits,
+          directCommitsNote: directCommitsSentence(view.directCommits),
+        }
+      : {}),
     gaps: report.gaps.length,
     report: fullReportPath(written.markdown),
     reportJson: fullReportPath(written.json),
@@ -2905,8 +3341,24 @@ async function collectProject(
     // The caller selects a delivery and the project controls the switch (REQ-OBS-019).
     ...(!allowRequestedLine || request.measurementLine === null
       ? {}
-      : { measurementLine: measurementLine(report, request.measurementLine) }),
+      : { measurementLine: measurementLine(writtenReport, request.measurementLine) }),
   };
-  const sentence = outcomeLine(current, levels);
-  return { exit, status: collection.status, line, sentence, view };
+  const noMergedChanges = finalCurrent.deliveries.every((item) =>
+    item.reasons.includes('merge_unknown'),
+  );
+  const nonGithubHost =
+    noMergedChanges &&
+    request.githubHost === 'github.com' &&
+    request.github === null &&
+    (await hostedOrigin(request.repository, options.value('--git'))) !== null;
+  const unrecordedDirectDeliveries =
+    nonGithubHost &&
+    (verifiedOnMain ||
+      (await hasUnrecordedApprovalOnMain(request.repository, mainCommits, failedVerifyHeads)));
+  const sentence = outcomeLine(
+    finalCurrent,
+    levels,
+    unrecordedDirectDeliveries ? { unrecordedDirectDeliveries: true } : undefined,
+  );
+  return { exit, status: collection.status, line, sentence, view: finalView };
 }

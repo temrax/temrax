@@ -16,7 +16,8 @@ for (const [manager, lock, contents] of [
       }),
       [lock]: contents,
       'vitest.config.ts': 'export default {};\n',
-      'playwright.config.ts': 'export default {};\n',
+      'playwright.config.ts':
+        "export default { webServer: { command: 'npm run dev', port: 3000 } };\n",
     };
     const plan = commands({
       paths: Object.keys(files).sort(),

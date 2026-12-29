@@ -68,6 +68,14 @@ const OUTSIDE_DATA_TEST_NAME = /(?:_test\.(?:sql|ya?ml)|^test[-_].*\.sql)$/iu;
 const JS_EXT = /\.[cm]?[jt]sx?$/u;
 const JS_SCRIPT_EXT = /\.[cm]?[jt]s$/u;
 const JS_TEST_NAME = /\.(?:spec|test)\.[cm]?[jt]sx?$/u;
+const JS_TEST_DECLARATION = /\b(?:test|it|describe|suite|context|specify)\s*(?:\.\w+\s*)*\(/u;
+const JS_TEST_IMPORT =
+  /(?:^|[\s;])(?:import\b[^;\n]*?\bfrom\s*|import\s*|require\s*\(\s*)['"](?:node:test|vitest|@jest\/globals|mocha|ava|tap|uvu|tape|qunit|@playwright\/test)['"]/mu;
+const JS_HELPER_MODULE =
+  /(?:^|[\s;])(?:export\s+(?:default\s+|async\s+)?(?:function|const|let|var|class|type|interface)\b|module\.exports\b|exports\.\w+\s*=)/mu;
+const TOWNCRIER_DIR = /(?:^|\/)changelog\.d\//iu;
+const GHERKIN_HEADER =
+  /^\s*(?:#\s*language\s*:|(?:Feature|Ability|Business Need|Rule|Scenario|Scenario Outline|Scenario Template|Background|Funktion|Funktionalität|Fonctionnalité|Característica|Funzionalità|Funktionalitet|Funcionalidade|Функция|機能|功能)\s*:)/imu;
 const PLAYWRIGHT_CONFIG = /(?:^|\/)playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
 const PLAYWRIGHT_FOLDER_SPEC = /(?:^|\/)playwright\/.*\.(?:spec|test)\.[cm]?[jt]sx?$/u;
 const PLAYWRIGHT_IMPORT =
@@ -264,19 +272,96 @@ const EXTENSION_TECHNOLOGY: Readonly<Record<string, string>> = {
   '.ex': 'Elixir',
 };
 
+function hasJsTestDeclaration(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return false;
+  return JS_TEST_DECLARATION.test(stripJsComments(text));
+}
+
+function isJsHelperOnly(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return false;
+  const code = stripJsComments(text);
+  if (JS_TEST_DECLARATION.test(code) || JS_TEST_IMPORT.test(code)) return false;
+  return JS_HELPER_MODULE.test(code);
+}
+
+function phpBraceEnd(code: string, openBrace: number): number {
+  let depth = 0;
+  for (let i = openBrace; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return code.length;
+}
+
+function isPhpTraitOnly(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null) return false;
+  // Preserve character offsets so raw PHPDoc `@test` annotations align with comment-stripped class bodies.
+  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|#(?!\[)[^\n]*/gu, (match) =>
+    match.replace(/[^\n]/gu, ' '),
+  );
+  if (!/^\s*trait\s+[A-Za-z_]\w*\b/mu.test(code)) return false;
+  const classes = [
+    ...code.matchAll(
+      /(?:^|[;{}\]])\s*(?:(?:final|abstract|readonly)\s+)*class\s+(?!(?:extends|implements)\b)([A-Za-z_]\w*)([^{;]*)\{/gmu,
+    ),
+  ];
+  if (classes.length === 0) return true;
+  const stem = posix.basename(path, posix.extname(path));
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  if (!new RegExp(`^\\s*trait\\s+${escaped}\\b`, 'mu').test(code)) return false;
+  for (const match of classes) {
+    const name = match[1]!;
+    const header = match[2]!;
+    const openBrace = match.index! + match[0].length - 1;
+    const closeBrace = phpBraceEnd(code, openBrace);
+    const body = code.slice(openBrace + 1, closeBrace);
+    const rawBody = text.slice(openBrace + 1, closeBrace);
+    if (
+      name === stem ||
+      /Test$/u.test(name) ||
+      /\bextends\s+[\\A-Za-z0-9_]*(?:TestCase|Test)\b/u.test(header) ||
+      /\bfunction\s+test[A-Za-z0-9_]*\s*\(/iu.test(body) ||
+      /#\[[^\]]*\bTest\b/u.test(body) ||
+      /\*\s*@test\b/iu.test(rawBody)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isGherkinFeature(path: string, read: (path: string) => string | null): boolean {
+  if (TOWNCRIER_DIR.test(path)) return false;
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return true;
+  return GHERKIN_HEADER.test(text);
+}
+
 /**
  * Filenames that unmistakably name a test file in their language (used to prioritize sample files
  * and to catch foreign-language test files placed inside an already-covered `test/` folder).
  */
-function explicitTestTechnology(path: string): string | null {
+function explicitTestTechnology(
+  path: string,
+  read: (path: string) => string | null,
+): string | null {
   const base = posix.basename(path);
-  if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base))
-    return 'JavaScript';
+  const namedJsTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
+  if (namedJsTest) return 'JavaScript';
+  if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base)) {
+    if (hasJsTestDeclaration(path, read)) return 'JavaScript';
+    return HELPER_BASENAME.test(base) || isJsHelperOnly(path, read) ? null : 'JavaScript';
+  }
   if (HELPER_BASENAME.test(base)) return null;
   if (isDefaultPythonFile(base)) return 'Python';
   if (/_test\.go$/u.test(base)) return 'Go';
-  if (JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base)))
-    return 'JavaScript';
   if (
     /(?:(?:Test|Tests|IT)\.(?:java|kt|kts|groovy)|Spec\.(?:kt|groovy))$/u.test(base) ||
     (/^Test[A-Z0-9_].*\.java$/u.test(base) &&
@@ -287,7 +372,7 @@ function explicitTestTechnology(path: string): string | null {
     return 'Java or Kotlin';
   if (/(?:Test|Tests|Spec|Suite)\.scala$/u.test(base)) return 'Scala';
   if (/(?:Test|Tests|Spec)\.(?:cs|fs|vb)$/u.test(base)) return '.NET';
-  if (/^.+Tests?\.php$/u.test(base)) return 'PHP';
+  if (/^.+Tests?\.php$/u.test(base)) return isPhpTraitOnly(path, read) ? null : 'PHP';
   if (/(?:_test|_spec)\.rb$/u.test(base)) return 'Ruby';
   if (/_test\.rs$/u.test(base)) return 'Rust';
   if (/_test\.dart$/u.test(base)) return 'Dart or Flutter';
@@ -393,7 +478,7 @@ export function standaloneSuiteTitles(paths: readonly string[]): readonly string
     else if (/_spec\.lua$/u.test(path) || (/_spec\.yaml$/u.test(path) && luaProject)) add('Lua');
     else if (/_spec\.sh$/u.test(path)) add('ShellSpec');
     else if (/\.robot$/u.test(path)) add('Robot Framework');
-    else if (/\.feature$/u.test(path)) add('Gherkin');
+    else if (/\.feature$/u.test(path) && !TOWNCRIER_DIR.test(path)) add('Gherkin');
     else if (/_test\.exs$/u.test(path)) add('Elixir');
     else if (
       CYPRESS_FILE.test(path) ||
@@ -662,20 +747,19 @@ function fileTechnology(
   read: (path: string) => string | null,
   allowUnknownExtension: boolean,
 ): string | null {
-  const explicit = explicitTestTechnology(path);
+  const explicit = explicitTestTechnology(path, read);
   if (explicit !== null) return explicit;
   const base = posix.basename(path);
-  if (
-    base.startsWith('.') ||
-    NON_CODE_FILE.test(base) ||
-    HELPER_BASENAME.test(base) ||
-    NON_TEST_BASENAME.test(base)
-  ) {
+  if (base.startsWith('.') || NON_CODE_FILE.test(base) || NON_TEST_BASENAME.test(base)) {
     return null;
   }
+  if (JS_EXT.test(base) && hasJsTestDeclaration(path, read)) return 'JavaScript';
+  if (HELPER_BASENAME.test(base)) return null;
   const ext = posix.extname(base).toLowerCase();
   if (ext.length > 0) {
     if (NON_TEST_EXT.has(ext)) return null;
+    if (ext === '.php' && isPhpTraitOnly(path, read)) return null;
+    if (JS_EXT.test(base) && isJsHelperOnly(path, read)) return null;
     return EXTENSION_TECHNOLOGY[ext] ?? (allowUnknownExtension ? 'Other' : null);
   }
   return shebangTechnology(path, read);
@@ -759,6 +843,7 @@ export function accountForRepositoryTests({
       match: (path) => /\.feature$/u.test(path),
       reason: 'has Gherkin feature tests (Temrax has no preset for Gherkin yet)',
       toolPattern: /\b(?:cucumber|behave|behat|godog|gherkin)\b/iu,
+      extraCheck: (path) => isGherkinFeature(path, read),
     },
   ];
 
@@ -1131,7 +1216,7 @@ export function accountForRepositoryTests({
       ) {
         const base = posix.basename(path);
         if (!OUTSIDE_HELPER_STEM.test(base) && !OUTSIDE_DATA_TEST_NAME.test(base)) {
-          const explicitTech = explicitTestTechnology(path);
+          const explicitTech = explicitTestTechnology(path, read);
           if (
             explicitTech !== null &&
             explicitTech !== 'Shell' &&
@@ -1154,7 +1239,7 @@ export function accountForRepositoryTests({
     if (claimedFiles.has(path)) continue;
     const base = posix.basename(path);
     if (OUTSIDE_HELPER_STEM.test(base) || OUTSIDE_DATA_TEST_NAME.test(base)) continue;
-    const explicitTech = explicitTestTechnology(path);
+    const explicitTech = explicitTestTechnology(path, read);
     if (explicitTech !== null && explicitTech !== 'Shell') {
       if (explicitTech === 'PowerShell' && /(?:^|\/)\.[^/]+\//u.test(path)) continue;
       if (explicitTech === 'PHP' && /(?:^|\/)src\//u.test(path)) continue;
@@ -1179,7 +1264,7 @@ export function accountForRepositoryTests({
       readonly explicit: boolean;
     }[] = [];
     for (const path of remaining) {
-      const explicitTech = explicitTestTechnology(path);
+      const explicitTech = explicitTestTechnology(path, read);
       const tech = explicitTech ?? fileTechnology(path, read, allowUnknownExtension);
       if (tech === null) continue;
       candidates.push({ path, technology: tech, explicit: explicitTech !== null });

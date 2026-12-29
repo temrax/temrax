@@ -1458,6 +1458,10 @@ async function operateIn(
     }
   } catch (error) {
     if (error instanceof PlanStopped) {
+      const planHint =
+        error.stop === 'unsupported_submodule' && typeof error.detail['hint'] === 'string'
+          ? error.detail['hint']
+          : undefined;
       host.write(
         JSON.stringify({
           ...head,
@@ -1466,6 +1470,7 @@ async function operateIn(
           stage: 'plan',
           reason: error.stop,
           ...(error.skippedCommands.length ? { skippedCommands: error.skippedCommands } : {}),
+          ...(planHint === undefined ? {} : { hint: planHint }),
           detail: { hint: baseCure(error.stop, error.detail) ?? undefined, ...error.detail },
         }),
       );

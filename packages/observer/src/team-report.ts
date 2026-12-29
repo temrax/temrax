@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   readTeamReport,
@@ -169,6 +169,8 @@ function render(report: TeamReport) {
   ].join('\n');
 }
 
+const TEAM_REPORT_COLLISION_LIMIT = 1000;
+
 export async function writeTeamReport(
   layout: StreamLayout,
   scope: TeamScope,
@@ -182,10 +184,38 @@ export async function writeTeamReport(
   const report = teamReport(journal, scope);
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
-  const name = report.observedAt.replace(/[-:.]/gu, '') + '.team';
-  const options = { flag: 'wx', mode: 0o600 };
-  writeFileSync(join(folder, name + '.json'), JSON.stringify(report, null, 2) + '\n', options);
-  writeFileSync(join(folder, name + '.md'), render(report), options);
+  const options = { flag: 'wx', mode: 0o600 } as const;
+  let written = report;
+  let name = '';
+  for (let attempt = 0; ; attempt++) {
+    name = written.observedAt.replace(/[-:.]/gu, '') + '.team';
+    const jsonPath = join(folder, name + '.json');
+    const mdPath = join(folder, name + '.md');
+    let createdJson = false;
+    try {
+      writeFileSync(jsonPath, JSON.stringify(written, null, 2) + '\n', options);
+      createdJson = true;
+      writeFileSync(mdPath, render(written), options);
+      break;
+    } catch (error) {
+      if (createdJson) {
+        try {
+          rmSync(jsonPath, { force: true });
+        } catch {
+          // Best-effort cleanup of the JSON file this call just created.
+        }
+      }
+      if (
+        (error as NodeJS.ErrnoException | null)?.code !== 'EEXIST' ||
+        attempt + 1 >= TEAM_REPORT_COLLISION_LIMIT
+      )
+        throw error;
+      written = {
+        ...written,
+        observedAt: new Date(Date.parse(written.observedAt) + 1).toISOString(),
+      };
+    }
+  }
   const path = [...levels, name].join('/');
   return {
     teamReport: path + '.md',

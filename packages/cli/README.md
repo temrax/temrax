@@ -214,6 +214,8 @@ them. A setting in the installed files keeps them from starting by themselves: t
 read, and `agents/openai.yaml` for Codex. Antigravity 1.6.3 was seen to follow the field as well: it
 does not offer the commands to the model and starts them when the user calls them. A client that
 reads neither has the rule in the description of the command. A small, clear order needs no plan.
+For a larger request, see
+[Plan a larger request](https://github.com/temrax/temrax/blob/main/docs/delivery/plan-a-larger-request.md).
 
 Successful setup writes one JSON result to standard output. In an interactive terminal
 it also ends with a short next step on standard error. Review the setup files before
@@ -1370,7 +1372,8 @@ commit that is checked out, or from `--verify-base`. The detail begins with one 
 the team stands, then lists each finding with its cause and the next step (for example, when
 `check_missing` fires under `workflow-pr`: "Error: a workflow is required, but the check temrax is
 not, so GitHub does not require an up-to-date branch. A pull request behind main can land on a state
-that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.2.0.
+that was never tested."). With `teamCheck`, open a pull request on GitHub.
+`temrax deliver` does not automate this workflow.
 
 | `state`                         | What it means                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -1521,10 +1524,10 @@ use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir
 From a clean project root in Bash, after fetching `origin/main` and committing a change:
 
 ```sh
-npx temrax@1.2.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 ```
 
-Use the installed `temrax` command directly before release or when `temrax` is already on `PATH`.
+If `temrax` is already on `PATH`, you can omit `npx`.
 
 ```text
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]

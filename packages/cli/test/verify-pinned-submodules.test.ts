@@ -196,3 +196,95 @@ test('verification counts the clean project and refuses reuse after a nested cha
   assert.deepEqual(p.w.line().detail.submodules, ['libs/engine/src/units']);
   assert.equal(p.w.line().green, undefined);
 });
+
+test('escaping submodule symlink puts its hint at the top level in verify plan, verify run, and deliver', async (t) => {
+  const p = project(t);
+  const setSubmoduleLink = (target: string, label: string) => {
+    const tmp = join(p.w.root, 'link-value.txt');
+    writeFileSync(tmp, target);
+    const blob = git(p.leaf, ['hash-object', '-w', '--', tmp]);
+    git(p.leaf, ['update-index', '--add', '--cacheinfo', `120000,${blob},escape-link`]);
+    git(p.leaf, ['checkout', '--', 'escape-link']);
+    git(p.leaf, ['commit', '-qm', label]);
+    git(p.child, ['add', 'src/units']);
+    git(p.child, ['commit', '-qm', `Pin ${label}`]);
+    git(p.root, ['add', 'libs/engine']);
+    git(p.root, ['commit', '-qm', `Root ${label}`]);
+    return git(p.root, ['rev-parse', 'HEAD']);
+  };
+
+  // Pin an escaping symlink on a single-user base with required verification/gate, then commit a change on a branch.
+  commit(
+    p.root,
+    'temrax.config.json',
+    JSON.stringify(
+      {
+        schemaVersion: 10,
+        operation: { mode: 'single-user' },
+        evidence: { verify: { effectLevel: 'required' } },
+        mergeGovernance: { gate: { effectLevel: 'required' } },
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  const escapingBase = setSubmoduleLink('../outside', 'escaping symlink');
+  git(p.root, ['remote', 'add', 'origin', 'ssh://git@git.example:2222/team/demo.git']);
+  git(p.root, ['switch', '--quiet', '-c', 'fix/sub']);
+  const escapingHead = commit(p.root, 'project.ts', 'export const answer = 43;\n');
+
+  for (const op of ['plan', 'run'] as const) {
+    const args = p.w.shared().map((s) => (s === p.w.base ? escapingBase : s));
+    const exit = await run(['verify', op, ...args], p.w.host);
+    const answer = p.w.line();
+    assert.equal(exit, EXIT.domainBlocked, `${op}: ${JSON.stringify(answer)}`);
+    assert.equal(answer.reason, 'unsupported_submodule', op);
+    assert.equal(answer.hint, answer.detail.hint, `${op}: ${JSON.stringify(answer)}`);
+    assert.match(
+      String(answer.hint),
+      /libs\/engine\/src\/units.*Use links that stay in the submodule\./u,
+      op,
+    );
+  }
+
+  // `temrax deliver` on a non-GitHub host forwards the same top-level hint.
+  const deliverHost = {
+    ...p.w.host,
+    gitPush: () => ({
+      async run() {
+        return {
+          exit: 0,
+          stdout: `ref: refs/heads/main\tHEAD\n${escapingBase}\tHEAD\n${escapingHead}\trefs/heads/fix/sub\n`,
+          stderr: '',
+        };
+      },
+    }),
+  };
+  const before = process.cwd();
+  let deliverExit: number;
+  try {
+    process.chdir(p.root);
+    deliverExit = await run(['deliver'], deliverHost);
+  } finally {
+    process.chdir(before);
+  }
+  const delivered = p.w.line();
+  assert.equal(deliverExit, EXIT.domainBlocked, JSON.stringify(delivered));
+  assert.equal(delivered.outcome, 'blocked');
+  assert.equal(delivered.stage, 'plan');
+  assert.equal(delivered.reason, 'unsupported_submodule');
+  assert.equal(delivered.hint, delivered.detail.hint, JSON.stringify(delivered));
+  assert.match(
+    String(delivered.hint),
+    /libs\/engine\/src\/units.*Use links that stay in the submodule\./u,
+  );
+
+  // Valid counterpart: replacing the escaping link with an in-submodule link plans cleanly with no hint.
+  const cleanBase = setSubmoduleLink('data.txt', 'internal symlink');
+  commit(p.root, 'project.ts', 'export const answer = 44;\n');
+  const cleanArgs = p.w.shared().map((s) => (s === p.w.base ? cleanBase : s));
+  const cleanExit = await run(['verify', 'plan', ...cleanArgs], p.w.host);
+  const cleanAnswer = p.w.line();
+  assert.equal(cleanExit, EXIT.passed, JSON.stringify(cleanAnswer));
+  assert.equal(cleanAnswer.hint, undefined, JSON.stringify(cleanAnswer));
+});

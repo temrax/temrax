@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -11,8 +12,16 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { ObservationReport } from '@temrax/observer';
-import { ROUTED_WORKER } from '@temrax/telemetry';
+import {
+  analyze,
+  readJournal,
+  streamLayout,
+  fileDestination,
+  defaultPredicate,
+  type ObservationReport,
+} from '@temrax/observer';
+import { bundledCatalog } from '@temrax/pricing';
+import { attributeUsage, ROUTED_WORKER } from '@temrax/telemetry';
 import { fixtureObject } from '../../telemetry/test/support.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -1027,4 +1036,398 @@ test('a change keeps the work after the refusal of the one that stands on it', a
     ],
   );
   assert.equal(costsOf(lastReport()).none, 0);
+});
+
+test('a multi-project Antigravity conversation counts only this project and reports undecidable turns without USD', async (t) => {
+  const { world, repository } = project(t, 'tests', false, true);
+  git(repository, null, 'remote', 'add', 'origin', 'https://github.com/toy-org/toy-repo.git');
+  const { change, squash } = changes(world, repository);
+  // A second project on the same computer where the same conversation also works.
+  const other = join(world.root, 'other-project');
+  mkdirSync(other);
+  git(other, null, 'init', '--quiet', '--initial-branch=main');
+  git(other, null, 'remote', 'add', 'origin', 'https://github.com/other-org/other-repo.git');
+  commit(other, '2030-01-02T08:00:00Z', 'other.txt', 'Other project');
+
+  // Main of this project moves at 10:00 so delivery 21's branch starts at 10:00.
+  commit(repository, '2030-01-02T10:00:00Z', 'base.txt', 'Move main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const first = change('first', '2030-01-02T10:10:00Z', 'refs/remotes/origin/main');
+  squash(first, '2030-01-02T10:40:00Z', 21);
+
+  const shared = '0a1b2c3d-0000-4000-8000-0000000000a1';
+  const localOnly = '0a1b2c3d-0000-4000-8000-0000000000a2';
+  const markAgy = (folder: string, at: string, id = shared) =>
+    markCaller(
+      {
+        ...world.host,
+        environment: { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: id },
+        now: () => new Date(`2030-01-02T${at}Z`),
+      },
+      ['qa', '--repository', folder],
+    );
+  await markAgy(other, '09:00:00');
+  await markAgy(first, '10:30:00');
+  await markAgy(other, '11:30:00');
+
+  // Transcript with 200 foreign turns before 09:00, 2 undecidable turns before branch start (10:00),
+  // 1 own turn for PR #21 (10:20), 3 foreign turns before 11:30, and 2 undecidable turns after 11:30.
+  const step = (index: number, at: string, input: number, output: number) => ({
+    step_index: index,
+    source: 'MODEL',
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    created_at: `2030-01-02T${at}Z`,
+    model: 'gemini-4-neon-high',
+    input_tokens: input,
+    cache_read_tokens: 0,
+    output_tokens: output,
+  });
+  const sharedSteps = [
+    ...Array.from({ length: 200 }, (_, i) =>
+      step(
+        i,
+        `08:${String(Math.floor(i / 4)).padStart(2, '0')}:${String((i % 4) * 15).padStart(2, '0')}`,
+        200_000,
+        20_000,
+      ),
+    ),
+    step(200, '09:30:00', 100_000, 10_000),
+    step(201, '09:40:00', 100_000, 10_000),
+    step(202, '10:20:00', 100_000, 10_000),
+    step(203, '11:10:00', 100_000, 10_000),
+    step(204, '11:15:00', 100_000, 10_000),
+    step(205, '11:20:00', 100_000, 10_000),
+    step(206, '11:45:00', 100_000, 10_000),
+    step(207, '11:50:00', 100_000, 10_000),
+  ];
+  const transcriptPath = (id: string) =>
+    join(
+      world.home,
+      '.gemini',
+      'antigravity',
+      'brain',
+      id,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+  put(transcriptPath(shared), sharedSteps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+
+  const observeOnce = async () => {
+    const stderrBefore = world.output.stderr.length;
+    const { exit, line } = await typed(t, world, repository);
+    assert.equal(exit, EXIT.passed);
+    const report: ObservationReport = JSON.parse(readFileSync(line.reportJson, 'utf8'));
+    const markdown = readFileSync(line.report, 'utf8');
+    const stderr = world.output.stderr.slice(stderrBefore);
+    return { line, report, markdown, stderr };
+  };
+
+  const firstRun = await observeOnce();
+  const pr21 = firstRun.report.deliveries.find((d) => d.delivery === '21');
+  assert.ok(pr21);
+  // 100,000 input at 3.75 USD max + 10,000 output at 15 USD per million = 0.525 USD.
+  assert.equal(pr21.costByPart.worker?.valued, 1);
+  assert.equal(Number(pr21.costByPart.worker?.maxUsd).toFixed(3), '0.525');
+  // Pre-branch undecidable work at 09:30/09:40 still warns that early reading may be missing.
+  assert.equal(pr21.coverage.gapEvents['attribution/missing_source'], 1);
+  // Neither the 203 proven-foreign turns nor the 4 undecidable turns enter unattributed USD.
+  assert.equal(firstRun.report.figures.unattributed.valued, 0);
+  assert.equal(firstRun.report.figures.unattributed.maxUsd, null);
+  assert.equal(firstRun.report.figures.undecidableSharedUsage, 4);
+  assert.equal(firstRun.line.undecidableSharedUsage, 4);
+  assert.ok(
+    firstRun.report.gaps.some(
+      (g) => g.id === 'shared_session_usage_undecidable' && g.records === 4,
+    ),
+  );
+  assert.match(firstRun.markdown, /shared_session_usage_undecidable.*4/u);
+  assert.match(firstRun.stderr, /4 responses from sessions used in other projects/u);
+
+  // Only the 1 own usage entered the journal, never the 207 foreign/undecidable ones.
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const journal = await readJournal(
+    fileDestination(streamLayout(store, { namespace: 'observation' }, 'operational')),
+  );
+  const agyUsages = journal.entries.filter(
+    ({ event }) => event.source.adapter === 'antigravity-transcript' && event.kind === 'usage',
+  );
+  assert.equal(agyUsages.length, 1);
+
+  // Second run hits session memory and keeps the exact same count without appending.
+  const secondRun = await observeOnce();
+  assert.equal(secondRun.line.reusedSessions, 1);
+  assert.equal(secondRun.line.appended, 0);
+  assert.equal(secondRun.report.figures.undecidableSharedUsage, 4);
+
+  // UI excludes all foreign and undecidable turns from `unbound` and shows the single count.
+  assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), EXIT.passed);
+  const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const pageData = dataOf(html);
+  assert.deepEqual(pageData.cost?.unbound, []);
+  assert.equal(pageData.cost?.undecidableSharedUsage, 4);
+
+  // When a later delivery lands in this project, previously undecidable turns (11:45, 11:50) bind to it.
+  git(repository, null, 'reset', '--quiet', '--hard', 'refs/remotes/origin/main');
+  commit(repository, '2030-01-02T11:40:00Z', 'second-base.txt', 'Prepare second');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const second = change('second', '2030-01-02T11:42:00Z', 'refs/remotes/origin/main');
+  await markAgy(second, '11:55:00');
+  squash(second, '2030-01-02T11:58:00Z', 22);
+  const afterSecond = await observeOnce();
+  const pr22 = afterSecond.report.deliveries.find((d) => d.delivery === '22');
+  assert.equal(pr22?.costByPart.worker?.valued, 2);
+  assert.equal(Number(pr22?.costByPart.worker?.maxUsd).toFixed(3), '1.050');
+  assert.equal(afterSecond.report.figures.unattributed.valued, 0);
+  assert.equal(afterSecond.report.figures.undecidableSharedUsage, 2);
+
+  // Single-project counterpart: an Antigravity conversation marked only here keeps real unattributed USD.
+  await markAgy(first, '10:31:00', localOnly);
+  put(
+    transcriptPath(localOnly),
+    [step(0, '10:25:00', 100_000, 10_000), step(1, '12:10:00', 100_000, 10_000)]
+      .map((s) => JSON.stringify(s))
+      .join('\n') + '\n',
+  );
+  const withSingle = await observeOnce();
+  assert.equal(withSingle.report.figures.unattributed.valued, 1);
+  assert.equal(Number(withSingle.report.figures.unattributed.maxUsd).toFixed(3), '0.525');
+  assert.equal(withSingle.report.figures.undecidableSharedUsage, 2);
+});
+
+test('multi-project Claude Code and Codex sessions follow the same rule as Antigravity', async (t) => {
+  const { world, repository } = project(t, 'tests', false, true);
+  git(repository, null, 'remote', 'add', 'origin', 'https://github.com/toy-org/toy-repo.git');
+  const { change, squash } = changes(world, repository);
+  const other = join(world.root, 'other-project');
+  mkdirSync(other);
+  git(other, null, 'init', '--quiet', '--initial-branch=main');
+  git(other, null, 'remote', 'add', 'origin', 'https://github.com/other-org/other-repo.git');
+  commit(other, '2030-01-02T08:00:00Z', 'other.txt', 'Other project');
+
+  commit(repository, '2030-01-02T10:00:00Z', 'base.txt', 'Move main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const branch = change('both', '2030-01-02T10:10:00Z', 'refs/remotes/origin/main');
+  squash(branch, '2030-01-02T10:40:00Z', 31);
+
+  const claudeId = '1f2e3d4c-0000-4000-8000-0000000000c1';
+  const codexId = '01a2c3d4-0000-7000-8000-0000000000c2';
+  const markEnv = (env: Record<string, string>, folder: string, at: string) =>
+    markCaller(
+      {
+        ...world.host,
+        environment: { ...world.host.environment, ...env },
+        now: () => new Date(`2030-01-02T${at}Z`),
+      },
+      ['qa', '--repository', folder],
+    );
+
+  // Claude Code session: foreign at 08:30 (before 09:00 mark), own at 10:20 (PR #31), undecidable at 11:10.
+  await markEnv({ CLAUDE_CODE_SESSION_ID: claudeId }, other, '09:00:00');
+  await markEnv({ CLAUDE_CODE_SESSION_ID: claudeId }, branch, '10:30:00');
+  sessionElsewhere(world, { '08:30': 4 * OUTPUT, '10:20': OUTPUT, '11:10': 2 * OUTPUT }, claudeId);
+
+  // Codex session: foreign at 08:40 (before 09:00 mark), own at 10:22 (PR #31), undecidable at 11:15.
+  await markEnv({ CODEX_THREAD_ID: codexId }, other, '09:00:00');
+  await markEnv({ CODEX_THREAD_ID: codexId }, branch, '10:30:00');
+  const [meta, ...rest] = readFileSync(
+    new URL('../../telemetry/test/fixtures/codex-rollout-0.171.0.jsonl', import.meta.url),
+    'utf8',
+  )
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  Object.assign(meta.payload, { id: codexId, session_id: codexId, cwd: world.root });
+  const tokenLine = rest.find(
+    (entry) =>
+      entry.type === 'event_msg' &&
+      entry.payload?.type === 'token_count' &&
+      entry.payload?.info !== null,
+  );
+  const turnCtx = rest.find((entry) => entry.type === 'turn_context');
+  turnCtx.payload.model = 'gpt-6.1-sol';
+  const cumulative = (stepIndex: number, at: string) => ({
+    ...structuredClone(tokenLine),
+    timestamp: `2030-01-02T${at}Z`,
+    payload: {
+      ...structuredClone(tokenLine.payload),
+      info: {
+        ...structuredClone(tokenLine.payload.info),
+        total_token_usage: {
+          input_tokens: 0,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: stepIndex * OUTPUT,
+          reasoning_output_tokens: 0,
+          total_tokens: stepIndex * OUTPUT,
+        },
+        last_token_usage: {
+          input_tokens: 0,
+          cached_input_tokens: 0,
+          cache_write_input_tokens: 0,
+          output_tokens: OUTPUT,
+          reasoning_output_tokens: 0,
+          total_tokens: OUTPUT,
+        },
+      },
+    },
+  });
+  put(
+    join(world.home, '.codex', 'sessions', `rollout-2030-01-02T08-00-00-${codexId}.jsonl`),
+    [
+      { ...meta, timestamp: '2030-01-02T08:00:00Z' },
+      { ...turnCtx, timestamp: '2030-01-02T08:00:01Z' },
+      cumulative(1, '08:40:00'),
+      cumulative(2, '10:22:00'),
+      cumulative(3, '11:15:00'),
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join('\n') + '\n',
+  );
+
+  const { report } = await reported(t, world, repository);
+  const pr31 = report.deliveries.find((d) => d.delivery === '31');
+  assert.equal(pr31?.costByPart.worker?.valued, 2);
+  // Claude 100k output at 0.50 USD/M (0.05) + Codex gpt-6.1-sol 100k output at 10 USD/M (1.00).
+  assert.equal(Number(pr31?.costByPart.worker?.maxUsd).toFixed(2), (priceOf(1) + 1).toFixed(2));
+  assert.equal(report.figures.unattributed.valued, 0);
+  assert.equal(report.figures.unattributed.maxUsd, null);
+  assert.equal(report.figures.undecidableSharedUsage, 2);
+});
+
+test('an existing 1.4.0 journal keeps every delivery cost to the cent while leaving shared foreign and undecidable turns out of unattributed cost', async (t) => {
+  const { world, repository } = project(t, 'tests', false, true);
+  git(repository, null, 'remote', 'add', 'origin', 'https://github.com/toy-org/toy-repo.git');
+  const { change, squash } = changes(world, repository);
+  const other = join(world.root, 'other-project');
+  mkdirSync(other);
+  git(other, null, 'init', '--quiet', '--initial-branch=main');
+  git(other, null, 'remote', 'add', 'origin', 'https://github.com/other-org/other-repo.git');
+  commit(other, '2030-01-02T08:00:00Z', 'other.txt', 'Other project');
+
+  commit(repository, '2030-01-02T10:00:00Z', 'base.txt', 'Move main');
+  git(repository, null, 'update-ref', 'refs/remotes/origin/main', 'main');
+  const first = change('first', '2030-01-02T10:10:00Z', 'refs/remotes/origin/main');
+  squash(first, '2030-01-02T10:40:00Z', 41);
+  const second = change('second', '2030-01-02T11:00:00Z', 'refs/remotes/origin/main');
+  squash(second, '2030-01-02T11:40:00Z', 42);
+
+  const shared = '0a1b2c3d-0000-4000-8000-0000000000d1';
+  const markAgy = (folder: string, at: string) =>
+    markCaller(
+      {
+        ...world.host,
+        environment: { ...world.host.environment, ANTIGRAVITY_CONVERSATION_ID: shared },
+        now: () => new Date(`2030-01-02T${at}Z`),
+      },
+      ['qa', '--repository', folder],
+    );
+  await markAgy(first, '10:30:00');
+  await markAgy(second, '11:30:00');
+
+  const step = (index: number, at: string, input: number, output: number) => ({
+    step_index: index,
+    source: 'MODEL',
+    type: 'PLANNER_RESPONSE',
+    status: 'DONE',
+    created_at: `2030-01-02T${at}Z`,
+    model: 'gemini-4-neon-high',
+    input_tokens: input,
+    cache_read_tokens: 0,
+    output_tokens: output,
+  });
+  const initialSteps = [
+    // 50 foreign turns before 09:00 (still stored in the pre-upgrade 1.4.0 journal)
+    ...Array.from({ length: 50 }, (_, i) =>
+      step(i, `08:${String(i).padStart(2, '0')}:00`, 200_000, 20_000),
+    ),
+    // 2 undecidable turns before branch start (10:00)
+    step(50, '09:30:00', 100_000, 10_000),
+    step(51, '09:45:00', 100_000, 10_000),
+    // Delivery 41 own work
+    step(52, '10:20:00', 100_000, 10_000),
+    // Delivery 42 own work
+    step(53, '11:20:00', 200_000, 20_000),
+    // 1 undecidable turn after last mark
+    step(54, '12:10:00', 100_000, 10_000),
+  ];
+  const transcript = join(
+    world.home,
+    '.gemini',
+    'antigravity',
+    'brain',
+    shared,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl',
+  );
+  put(transcript, initialSteps.map((s) => JSON.stringify(s)).join('\n') + '\n');
+
+  // Step 1: Collect before any foreign mark exists -> writes ALL 55 turns into journal segments (1.4.0 state).
+  const before = await reported(t, world, repository);
+  assert.equal(before.report.figures.unattributed.valued, 53);
+  const [place] = readdirSync(join(placesOf(world.home).state, 'observation'));
+  const store = join(placesOf(world.home).state, 'observation', place!);
+  const journalDir = join(store, '.temrax', 'observation', 'operational', 'journal');
+  const snapshotSegments = () =>
+    new Map(
+      readdirSync(journalDir)
+        .filter((name) => name.endsWith('.jsonl'))
+        .sort()
+        .map((name) => [name, readFileSync(join(journalDir, name), 'utf8')] as const),
+    );
+  const segments140 = snapshotSegments();
+  const lines140 = [...segments140.values()].flatMap((text) => text.trim().split('\n'));
+  // Baseline 1.4.0 analysis on this exact journal (no sharedSessions option):
+  const baseDeliveries = before.report.deliveries.map((d) => ({
+    delivery: d.delivery,
+    merges: [],
+  }));
+  const analysis140 = analyze({
+    journalLines: lines140,
+    attribution: attributeUsage(lines140),
+    deliveries: baseDeliveries,
+    predicate: defaultPredicate,
+    catalog: bundledCatalog,
+    expectedSources: [],
+  });
+  const cost140 = new Map(
+    before.report.deliveries.map((d) => [d.delivery, [d.cost.minUsd, d.cost.maxUsd] as const]),
+  );
+  assert.ok(Number(analysis140.unattributed.maxNano ?? 0n) > 0);
+
+  // Step 2: Now the foreign mark at 09:00 proves this conversation worked in another project.
+  await markAgy(other, '09:00:00');
+  const upgraded = await reported(t, world, repository);
+  // Existing 1.4.0 journal segments are never rewritten.
+  const segmentsAfterUpgrade = snapshotSegments();
+  for (const [name, content] of segments140) assert.equal(segmentsAfterUpgrade.get(name), content);
+  // Every delivery keeps its exact cost to the cent.
+  for (const delivery of upgraded.report.deliveries) {
+    assert.deepEqual([delivery.cost.minUsd, delivery.cost.maxUsd], cost140.get(delivery.delivery));
+  }
+  assert.equal(upgraded.report.figures.unattributed.valued, 0);
+  assert.equal(upgraded.report.figures.unattributed.maxUsd, null);
+  // Deduplicated against the transcript on disk: 3 undecidable turns (09:30, 09:45, 12:10), not 6.
+  assert.equal(upgraded.report.figures.undecidableSharedUsage, 3);
+
+  // Step 3: Appending 1 new undecidable turn to the transcript raises the count to 4 without storing it.
+  put(
+    transcript,
+    [...initialSteps, step(55, '12:20:00', 100_000, 10_000)]
+      .map((s) => JSON.stringify(s))
+      .join('\n') + '\n',
+  );
+  const afterNewTurn = await reported(t, world, repository);
+  assert.deepEqual(snapshotSegments(), segmentsAfterUpgrade);
+  assert.equal(afterNewTurn.report.figures.unattributed.valued, 0);
+  assert.equal(afterNewTurn.report.figures.undecidableSharedUsage, 4);
+
+  assert.equal(await run(['ui', '--no-open', '--repository', repository], world.host), EXIT.passed);
+  const html = readFileSync(JSON.parse(world.lines.at(-1)!).page, 'utf8');
+  const pageData = dataOf(html);
+  assert.deepEqual(pageData.cost?.unbound, []);
+  assert.equal(pageData.cost?.undecidableSharedUsage, 4);
 });

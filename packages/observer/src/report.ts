@@ -4,7 +4,7 @@
 // method, the count of valued usages and its gaps; an unknown amount is `null`, never zero. The
 // report holds identifiers and counts only: no path, no client session id, no free text.
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ObservationSettings } from '@temrax/core/observation';
 import {
@@ -204,7 +204,8 @@ export type GapId =
   | 'router_results_awaiting_binding'
   | 'sessions_unplaced'
   | 'merges_unregistered'
-  | 'source_refused';
+  | 'source_refused'
+  | 'shared_session_usage_undecidable';
 
 export interface ObservationReport {
   readonly timing: TimingReport;
@@ -226,6 +227,8 @@ export interface ObservationReport {
     readonly fullCostPerSuccessfulDelivery: FigureView;
     readonly unattributed: UnattributedView;
     readonly supersededAttempts: number;
+    /** Responses from sessions also marked in other projects that could not be assigned here. */
+    readonly undecidableSharedUsage?: number;
   };
   readonly deliveries: readonly DeliveryView[];
   readonly processComparisons: ProcessComparisons;
@@ -592,6 +595,8 @@ export function buildReport(given: ReportInput, readEntry?: EntryReader): Observ
     'unattributed_usage',
     unattributed.valued + Object.values(unattributed.gaps).reduce((sum, n) => sum + n, 0),
   );
+  const undecidableSharedUsage = analysis.undecidableSharedUsage ?? 0;
+  add('shared_session_usage_undecidable', undecidableSharedUsage);
   const unbound = new Map<string, number>();
   for (const event of events)
     if (event.kind === 'gap' && event.context.delivery === undefined)
@@ -636,6 +641,7 @@ export function buildReport(given: ReportInput, readEntry?: EntryReader): Observ
         gapEvents: unboundGaps,
       },
       supersededAttempts: analysis.supersededAttempts,
+      ...(undecidableSharedUsage > 0 ? { undecidableSharedUsage } : {}),
     },
     deliveries,
     processComparisons: compareProcesses(analysis, deliveries, boundaries),
@@ -737,6 +743,12 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
   out.push(
     `- \`unattributed\`: ${amountText(figures.unattributed)} · gap events without delivery ${gapList(figures.unattributed.gapEvents)}`,
   );
+  if ((figures.undecidableSharedUsage ?? 0) > 0) {
+    const count = figures.undecidableSharedUsage!;
+    out.push(
+      `- \`shared_session_usage_undecidable\`: ${count} ${count === 1 ? 'response' : 'responses'} from sessions used in other projects could not be assigned to this project (excluded from cost)`,
+    );
+  }
   out.push(`- \`superseded_attempts\`: ${figures.supersededAttempts}`);
   out.push('', '## `deliveries`', '');
   if (report.deliveries.length === 0) out.push('none');
@@ -829,8 +841,9 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
     }
   }
   out.push('', '## `gaps`', '');
-  if (report.gaps.length === 0) out.push('none');
-  for (const gap of report.gaps)
+  const listedGaps = report.gaps.filter((gap) => gap.id !== 'shared_session_usage_undecidable');
+  if (listedGaps.length === 0) out.push('none');
+  for (const gap of listedGaps)
     out.push(
       `- \`${gap.id}\`${gap.adapter === undefined ? '' : ` \`${gap.adapter}\``}${gap.key === undefined ? '' : ` \`${gap.key}\``}: ${gap.records}`,
     );
@@ -860,11 +873,22 @@ export function writeReport(
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
   const name = STAMP(report.observedAt);
-  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes), {
+  const markdown = join(folder, `${name}.md`);
+  const json = join(folder, `${name}.json`);
+  writeFileSync(markdown, renderReport(report, outcomes), {
     flag: 'wx',
     mode: 0o600,
   });
-  writeFileSync(join(folder, `${name}.json`), reportJson(report), { flag: 'wx', mode: 0o600 });
+  try {
+    writeFileSync(json, reportJson(report), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    try {
+      rmSync(markdown, { force: true });
+    } catch {
+      // Best-effort cleanup of the markdown file this call just created.
+    }
+    throw error;
+  }
   const relative = [...levels, name].join('/');
   return { markdown: `${relative}.md`, json: `${relative}.json` };
 }

@@ -284,3 +284,178 @@ test('readDecisions distinguishes genuine absent store from a timed-out read, an
   assert.equal(failedCheck.known.size, 0);
   assert.deepEqual([...failedCheck.unchecked].sort(), [base, absentSha].sort());
 });
+
+test('readReportHistory follows the landed line across fast-forward merges of main and multi-commit branches', async (t) => {
+  const repo = toy(t);
+  repo.write('2026-01-01T00:00:00Z', 'README.md', 'seed\n', 'seed');
+  const base = head(repo.repository);
+  const treeOf = (commit: string) =>
+    git(repo.repository, null, 'rev-parse', `${commit}^{tree}`).trim();
+  const decisions = [];
+
+  // Branch A and branch B both start from base.
+  const wtA = repo.worktree('a', 'toy/a', '2026-01-01T01:00:00Z');
+  const wtB = repo.worktree('b', 'toy/b', '2026-01-01T01:00:00Z');
+
+  // Delivery A: 2 files, +4/-0 (changes rules group).
+  repo.commitIn(wtA, '2026-01-01T01:01:00Z', 'rules/a', 'one\ntwo\nthree\n', 'add rules a');
+  repo.commitIn(wtA, '2026-01-01T01:02:00Z', 'a.txt', 'alpha\n', 'add a');
+  const commitA = head(wtA);
+  git(repo.repository, null, 'merge', '--ff-only', 'toy/a');
+  decisions.push({
+    digest: '1'.repeat(64),
+    head: commitA,
+    pullRequest: 1,
+    decidedAt: '2026-01-01T01:03:00.000Z',
+    merge: { base, tree: treeOf(commitA), verify: 'a'.repeat(64), reviewed: false },
+  });
+
+  // Delivery B: 2 files, +3/-0 (changes prices group), merges main into branch (so commitA is parent 2),
+  // then fast-forwards main onto the merge commit.
+  repo.commitIn(wtB, '2026-01-01T01:04:00Z', 'prices.json', '{"a":1}\n', 'add prices');
+  repo.commitIn(wtB, '2026-01-01T01:05:00Z', 'b.txt', 'beta1\nbeta2\n', 'add b');
+  git(wtB, '2026-01-01T01:06:00Z', 'merge', '--no-edit', 'main');
+  const commitB = head(wtB);
+  git(repo.repository, null, 'merge', '--ff-only', 'toy/b');
+  decisions.push({
+    digest: '2'.repeat(64),
+    head: commitB,
+    pullRequest: 2,
+    decidedAt: '2026-01-01T01:07:00.000Z',
+    merge: { base: commitA, tree: treeOf(commitB), verify: 'b'.repeat(64), reviewed: false },
+  });
+
+  // Delivery C: 2-commit fast-forward branch (combined diff against commitB: 2 files, +8/-1).
+  const wtC = repo.worktree('c', 'toy/c', '2026-01-01T01:08:00Z');
+  repo.commitIn(wtC, '2026-01-01T01:09:00Z', 'c.txt', '1\n2\n3\n4\n5\n', 'add c');
+  repo.commitIn(wtC, '2026-01-01T01:10:00Z', 'rules/a', 'one\ntwo\nfour\nfive\n', 'edit rules a');
+  repo.commitIn(wtC, '2026-01-01T01:11:00Z', 'c.txt', '1\n2\n3\n4\n5\n6\n', 'amend c');
+  const commitC = head(wtC);
+  git(repo.repository, null, 'merge', '--ff-only', 'toy/c');
+  decisions.push({
+    digest: '3'.repeat(64),
+    head: commitC,
+    pullRequest: 3,
+    decidedAt: '2026-01-01T01:12:00.000Z',
+    merge: { base: commitB, tree: treeOf(commitC), verify: 'c'.repeat(64), reviewed: false },
+  });
+
+  // Delivery D: empty commit fast-forward (0 files, +0/-0).
+  git(repo.repository, '2026-01-01T01:13:00Z', 'commit', '--allow-empty', '-m', 'empty delivery');
+  const commitD = head(repo.repository);
+  decisions.push({
+    digest: '4'.repeat(64),
+    head: commitD,
+    pullRequest: 4,
+    decidedAt: '2026-01-01T01:14:00.000Z',
+    merge: { base: commitC, tree: treeOf(commitD), verify: 'd'.repeat(64), reviewed: false },
+  });
+
+  // Delivery E: binary file + rule deletion (2 files, binary -> additions/deletions null, rules group -> null).
+  const wtE = repo.worktree('e', 'toy/e', '2026-01-01T01:15:00Z');
+  repo.commitIn(wtE, '2026-01-01T01:16:00Z', 'pic.bin', 'binary\0bytes', 'add binary');
+  git(wtE, null, 'rm', 'rules/a');
+  git(wtE, '2026-01-01T01:17:00Z', 'commit', '-m', 'drop rules a');
+  const commitE = head(wtE);
+  git(repo.repository, null, 'merge', '--ff-only', 'toy/e');
+  decisions.push({
+    digest: '5'.repeat(64),
+    head: commitE,
+    pullRequest: 5,
+    decidedAt: '2026-01-01T01:18:00.000Z',
+    merge: { base: commitD, tree: treeOf(commitE), verify: 'e'.repeat(64), reviewed: false },
+  });
+
+  // Also check empty commit as the very last delivery (no tail after it).
+  git(repo.repository, '2026-01-01T01:18:30Z', 'commit', '--allow-empty', '-m', 'empty last');
+  const commitF = head(repo.repository);
+  decisions.push({
+    digest: '6'.repeat(64),
+    head: commitF,
+    pullRequest: 6,
+    decidedAt: '2026-01-01T01:18:45.000Z',
+    merge: { base: commitE, tree: treeOf(commitF), verify: 'f'.repeat(64), reviewed: false },
+  });
+  git(repo.repository, null, 'update-ref', MAIN, commitF);
+  const emptyEndLine = await readMainLine(
+    repo.repository,
+    { main: MAIN, idPattern: null },
+    decisions,
+  );
+  const emptyEndResult = await readReportHistory(repo.repository, emptyEndLine, groups);
+  assert.equal(emptyEndResult.incomplete, false);
+  assert.equal(emptyEndResult.timedOut, false);
+  assert.deepEqual(emptyEndResult.history.at(-1)?.commit, commitF);
+  assert.deepEqual(emptyEndResult.history.at(-1)?.size, { files: 0, additions: 0, deletions: 0 });
+
+  // Tail unregistered merge after the last delivery (changes roles group).
+  const wtTail = repo.worktree('tail', 'toy/tail', '2026-01-01T01:19:00Z');
+  repo.commitIn(wtTail, '2026-01-01T01:20:00Z', 'roles/rev', 'reviewer\n', 'add role');
+  git(
+    repo.repository,
+    '2026-01-01T01:21:00Z',
+    'merge',
+    '--no-ff',
+    'toy/tail',
+    '-m',
+    'unregistered tail',
+  );
+  const commitTail = head(repo.repository);
+
+  git(repo.repository, null, 'update-ref', MAIN, commitTail);
+  const mainLine = await readMainLine(repo.repository, { main: MAIN, idPattern: null }, decisions);
+  const result = await readReportHistory(repo.repository, mainLine, groups);
+
+  assert.equal(result.incomplete, false);
+  assert.equal(result.timedOut, false);
+  assert.deepEqual(
+    result.history.map((item) => item.commit),
+    [base, commitA, commitB, commitC, commitD, commitE, commitF, commitTail],
+  );
+  assert.deepEqual(
+    result.history.map((item) => item.size),
+    [
+      null,
+      { files: 2, additions: 4, deletions: 0 },
+      { files: 2, additions: 3, deletions: 0 },
+      { files: 2, additions: 8, deletions: 1 },
+      { files: 0, additions: 0, deletions: 0 },
+      { files: 2, additions: null, deletions: null },
+      { files: 0, additions: 0, deletions: 0 },
+      { files: 1, additions: 1, deletions: 0 },
+    ],
+  );
+  for (const item of result.history) {
+    assert.deepEqual(
+      item.groups,
+      (await readProcessState(repo.repository, item.commit, groups)).groups,
+    );
+  }
+
+  // Refusal twins: unknown commit fails closed (incomplete, no fabricated state); non-hex id throws TypeError.
+  const missingSha = 'e'.repeat(40);
+  const brokenLine = {
+    ...mainLine,
+    line: mainLine.line.map((entry, idx) =>
+      idx === mainLine.line.length - 2 ? { ...entry, commit: missingSha } : entry,
+    ),
+    merges: mainLine.merges.map((merge, idx) =>
+      idx === mainLine.merges.length - 1 ? { ...merge, commit: missingSha } : merge,
+    ),
+  };
+  const failed = await readReportHistory(repo.repository, brokenLine, groups);
+  assert.equal(failed.incomplete, true);
+  assert.equal(failed.timedOut, false);
+  assert.equal(failed.history.length, 0);
+
+  const injectedLine = {
+    ...mainLine,
+    line: mainLine.line.map((entry, idx) =>
+      idx === mainLine.line.length - 2 ? { ...entry, commit: '--all' } : entry,
+    ),
+    merges: mainLine.merges.map((merge, idx) =>
+      idx === mainLine.merges.length - 1 ? { ...merge, commit: '--all' } : merge,
+    ),
+  };
+  await assert.rejects(readReportHistory(repo.repository, injectedLine, groups), TypeError);
+});

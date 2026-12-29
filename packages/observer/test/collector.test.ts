@@ -1,9 +1,9 @@
 // The collector as the journal's owner (record 0008 decision 2): import once, resume after every
 // crash point without loss or a second entry, disclose refused records, never wait.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { test } from 'node:test';
-import {
+import fs, {
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -14,7 +14,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
+import { basename, join } from 'node:path';
 import { plantLink } from '../../core/test/support/link-target.ts';
 import {
   acquireLock,
@@ -371,6 +372,201 @@ test('an unreadable lock is never taken for stale', async (t) => {
   mkdirSync(lock);
   writeFileSync(join(lock, 'owner.json'), 'not an owner');
   assert.equal((await observer.collect()).status, 'lock_unreadable');
+});
+
+test('two processes racing acquireLock and release never see unreadable or strand collector.lock', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  await observer.collect();
+  const folder = observer.streamFolder();
+  const retired = join(folder, 'retired-locks');
+  const script = `
+    const { acquireLock } = await import(process.argv[1]);
+    const { folder, retired } = JSON.parse(process.argv[2]);
+    let acquired = 0;
+    let busy = 0;
+    for (let i = 0; i < 25; i++) {
+      const outcome = acquireLock(folder, { retired });
+      if (outcome.status === 'acquired') {
+        acquired++;
+        outcome.lease.guard();
+        outcome.lease.release();
+      } else if (outcome.status === 'busy') {
+        busy++;
+      } else {
+        throw new Error('unexpected lock status: ' + outcome.status);
+      }
+    }
+    process.stdout.write(JSON.stringify({ acquired, busy }) + '\\n');
+  `;
+  const runWorker = () =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          script,
+          import.meta.resolve('@temrax/observer'),
+          JSON.stringify({ folder, retired }),
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+      );
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+  const [first, second] = await Promise.all([runWorker(), runWorker()]);
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(second.code, 0, second.stderr);
+  const firstCounts = JSON.parse(first.stdout.trim()) as { acquired: number; busy: number };
+  const secondCounts = JSON.parse(second.stdout.trim()) as { acquired: number; busy: number };
+  assert.equal(firstCounts.acquired + firstCounts.busy, 25);
+  assert.equal(secondCounts.acquired + secondCounts.busy, 25);
+  assert.equal(existsSync(join(folder, 'collector.lock')), false);
+  const leftovers = readdirSync(folder).filter((name) => name.startsWith('.collector-'));
+  assert.deepEqual(leftovers, []);
+  const fresh = acquireLock(folder, { retired });
+  assert.equal(fresh.status, 'acquired');
+  fresh.lease.guard();
+  fresh.lease.release();
+  assert.equal(existsSync(join(folder, 'collector.lock')), false);
+  assert.deepEqual(
+    readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+    [],
+  );
+});
+
+test('lock handoff serializes release and stale retirement so a fresh live successor is never lost', (t) => {
+  const pauseAt = (
+    matches: (from: string, to: string) => boolean,
+    onPause: () => void,
+  ): (() => boolean) => {
+    const original = fs.renameSync;
+    let paused = false;
+    t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+      if (!paused && matches(String(from), String(to))) {
+        paused = true;
+        onPause();
+      }
+      return original(from, to);
+    });
+    syncBuiltinESMExports();
+    return () => paused;
+  };
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  // Direction 1: releasing collector pauses right before moving collector.lock off the live path.
+  // A contender arriving mid-release gets busy instead of retiring and installing a successor that
+  // the resuming release would delete.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    let contender: ReturnType<typeof acquireLock> | undefined;
+    const hit = pauseAt(
+      (from, to) =>
+        from === join(folder, 'collector.lock') && basename(to).startsWith('.collector-release-'),
+      () => {
+        contender = take(600_001);
+      },
+    );
+    first.lease.release();
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.equal(hit(), true);
+    assert.equal(contender?.status, 'busy');
+    const next = take(600_002);
+    assert.equal(next.status, 'acquired');
+    next.lease.guard();
+    next.lease.release();
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+      [],
+    );
+  }
+
+  // Direction 2: contender retiring an expired lock pauses right before renaming to retired-locks.
+  // Neither the old owner's release nor a fresh acquirer can replace collector.lock during the
+  // handoff, so no fresh live successor can ever be moved under the old token.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    let interloper: ReturnType<typeof acquireLock> | undefined;
+    const hit = pauseAt(
+      (from, to) => from === join(folder, 'collector.lock') && to.startsWith(retired),
+      () => {
+        first.lease.release();
+        interloper = take(600_001);
+      },
+    );
+    const second = take(600_001);
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.equal(hit(), true);
+    assert.equal(interloper?.status, 'busy');
+    assert.equal(second.status, 'acquired');
+    second.lease.guard();
+    second.lease.release();
+    assert.deepEqual(
+      readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+      [],
+    );
+  }
+
+  // Direction 3: retiring a dead handoff guard keeps its token tombstone in place permanently
+  // (like retired-locks) so a delayed second contender cannot move a new live guard onto the same
+  // token path even if the dead guard's mtime was minutes old.
+  {
+    const folder = world(t, { repository: false });
+    const retired = join(folder, 'retired-locks');
+    mkdirSync(retired);
+    const take = (ms: number) =>
+      acquireLock(folder, { retired, now: new Date(1_893_456_000_000 + ms) });
+    const first = take(0);
+    assert.equal(first.status, 'acquired');
+    const handoff = join(folder, '.collector-handoff');
+    const token = 'a'.repeat(32);
+    const oldTime = new Date(Date.now() - 120_000);
+    mkdirSync(handoff);
+    writeFileSync(
+      join(handoff, 'owner.json'),
+      JSON.stringify({ pid: 2147483646, startedAt: oldTime.toISOString(), token }),
+      { flag: 'wx' },
+    );
+    fs.utimesSync(handoff, oldTime, oldTime);
+    first.lease.release();
+    const tombstone = join(folder, `.collector-handoff-dead-${token}`);
+    assert.equal(existsSync(tombstone), true);
+    assert.equal(existsSync(handoff), false);
+    const next = take(600_001);
+    assert.equal(next.status, 'acquired');
+    next.lease.guard();
+    next.lease.release();
+    assert.equal(existsSync(tombstone), true);
+  }
 });
 
 test('a lease taken over by another collector writes nothing', async (t) => {
