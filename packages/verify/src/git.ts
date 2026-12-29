@@ -265,7 +265,7 @@ function joinedOperand(tail: string) {
 }
 
 function startsNewLine(operand: string) {
-  return /^(?:['"`](?:\\r)?\\n|(?:os\.EOL|PHP_EOL|Environment\.NewLine|std::endl)\b|System\.lineSeparator\(\))/u.test(
+  return /^(?:['"`](?:\\r)?\\n|(?:(?:os\.)?EOL|os\.linesep|PHP_EOL|Environment\.NewLine|(?:std::)?endl)\b|(?:System\.)?lineSeparator\s*\(\s*\))/u.test(
     operand,
   );
 }
@@ -286,7 +286,11 @@ function fixedOperand(tail: string, expected: string, bare: boolean) {
 
   const endsOperand = (rest: string) => {
     const next = rest.trimStart();
-    if (list && next.startsWith(',')) return startsNewLine(next.slice(1).trimStart());
+    if (list && next.startsWith(',')) {
+      const argument = next.slice(1).trimStart();
+      // Python print options are separate from the positional values.
+      return /^(?:sep|end|file|flush)\s*=(?!=)/u.test(argument) || startsNewLine(argument);
+    }
     return endsValue(next);
   };
   for (const quote of quotes) {
