@@ -4383,8 +4383,9 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
     assert.doesNotMatch(String(res.answer.message), forbidden, depName);
   }
 
-  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script, or
-  //    with a config filename containing `mocha`, and no `test/` or Mocha config: must stay generic.
+  // 2. Non-Mocha `test` script (`web-test-runner`) with secondary `test:node` Mocha script:
+  //    never emit broken bare `npx --no-install mocha`; emit the exact `test:node` script with
+  //    explicit disclosure that `test` is omitted.
   const styleDict = project(t, {
     'package.json': JSON.stringify({
       name: 'style-dictionary-shape',
@@ -4401,7 +4402,7 @@ test('V1.175: avoid broken bare Mocha examples on workspace member refusals, mis
   assert.equal(styleDictRes.exit, EXIT.refused);
   assert.match(
     String(styleDictRes.answer.message),
-    /Name its test command with --test-command and --test-reports\./u,
+    /--test-command "npm run test:node -- --reporter xunit --reporter-options output=\{reports\}\/mocha-test-node\.xml" --test-reports "\{reports\}\/mocha-test-node\.xml"\. This runs only "test:node"; "test" is not part of it\./u,
   );
   assert.doesNotMatch(String(styleDictRes.answer.message), /npx --no-install mocha/u);
 
