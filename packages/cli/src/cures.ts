@@ -843,7 +843,9 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
   message.push(
     incomplete
       ? 'This is the only stop for missing history on this branch on this computer.'
-      : 'This is the only stop for criteria on this branch on this computer.',
+      : missing
+        ? 'This is the only stop for unnamed results on this branch on this computer.'
+        : 'This is the only stop for criteria on this branch on this computer.',
   );
   for (const path of new Set(files.map((item) => item.path)))
     next.push(

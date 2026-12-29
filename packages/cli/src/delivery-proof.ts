@@ -55,9 +55,9 @@ function configuredRefs(config: EffectiveConfig) {
 
 // Neither an amend nor a new checkout of the same branch should repeat the stop.
 function reminder(host: Host, { site, repository, branch }: Branch) {
-  return (operation: 'save' | 'clear', kind: 'criteria' | 'history' = 'criteria') => {
+  return (operation: 'save' | 'clear', kind: 'criteria' | 'history' | 'naming' = 'criteria') => {
     const key = [site, repository, branch];
-    if (kind === 'history') key.push(kind);
+    if (kind !== 'criteria') key.push(kind);
     const name = createHash('sha256').update(JSON.stringify(key)).digest('hex');
     try {
       let folder = realHome(host.home);
@@ -168,7 +168,7 @@ export async function prepareProof(host: Host, project: Project) {
       gaps.tests.length ||
       gaps.files.length ||
       gaps.unreadable.length) &&
-    note('save', gaps.incomplete ? 'history' : 'criteria')
+    note('save', gaps.incomplete ? 'history' : missing ? 'naming' : 'criteria')
   ) {
     return block(host, criteriaStop(gaps, stack));
   }
@@ -254,6 +254,7 @@ async function recordProof(
   if (landed) {
     note('clear');
     note('clear', 'history');
+    note('clear', 'naming');
   }
   const criteria = await finalResults(repo, subject, reading, results, reserved);
   const proof: DeliveryProof = {
