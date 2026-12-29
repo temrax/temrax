@@ -4,6 +4,7 @@ import { withFolderChecks } from '@temrax/supervisor/host';
 import { team } from './commands/team.ts';
 import { qa } from './qa.ts';
 import { image } from './commands/image.ts';
+import { GO_REPORTING, JS_REPORTING, PYTEST_REPORTING } from './cures.ts';
 import { deliver } from './deliver.ts';
 import { doctor } from './doctor.ts';
 import { gateCommand } from './gate.ts';
@@ -51,12 +52,18 @@ Verify the pushed branch of this checkout and land it: the ready pull request on
 
 Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
   Criterion <name>: <request> => <value>
-Let the test that observes the result report the value it measured, as its last line, under the same name:
+Assert each result first. At the end of the test, report the value you measured under the same name.
   node --test   await t.test('<name>=' + value, () => {});
-  Vitest        await annotate(String(value), '<name>');
+  Vitest 3.2+   await annotate(String(value), '<name>');  (take { annotate } from the test context)
   pytest        record_property("<name>", str(value))
-  Go            t.Attr("<name>", fmt.Sprint(value))
+  Go 1.25+      t.Attr("<name>", fmt.Sprint(value))
   other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
+
+${PYTEST_REPORTING}
+${GO_REPORTING}
+For Jest or an older or unknown Vitest version, use a project test command.
+${JS_REPORTING}
+  if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '<name>=' + value + '\\n');
 Copy a message or number the user gave exactly as written. Never report the expected text itself.`,
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   agents:
