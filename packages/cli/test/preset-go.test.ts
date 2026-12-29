@@ -826,3 +826,67 @@ test('Go skips outputless Example functions, names OR/registration build tags, i
     assert.ok(!twin.commands[0]?.args?.includes('-tags'), makefile);
   }
 });
+
+test('V1.299: Go splits excluded-suite package lists to stay within schema arg limits and refuses cleanly past command limit', async (t) => {
+  // grpc/grpc-go shape: 70 sibling unit packages beside nested internal/xds/test/e2e.
+  const files: Record<string, string> = {
+    'go.mod': 'module example.com/grpc\n',
+    'internal/xds/test/e2e/e2e_test.go': goTest,
+    'internal/xds/unit_test.go': goTest,
+  };
+  const expectedPkgs: string[] = [];
+  for (let i = 1; i <= 70; i += 1) {
+    const name = `pkg${String(i).padStart(2, '0')}`;
+    files[`${name}/unit_test.go`] = goTest;
+    expectedPkgs.push(`./${name}/...`);
+  }
+
+  const answer = setupFiles(files);
+  assert.ok(typeof answer !== 'string', String(answer));
+  assert.ok(answer.commands.length >= 2 && answer.commands.length <= 64);
+  for (const cmd of answer.commands) {
+    assert.ok((cmd.args?.length ?? 0) <= 64, `${cmd.name} exceeded 64 args: ${cmd.args?.length}`);
+  }
+  const allPatterns = answer.commands.flatMap((cmd) => (cmd.args ?? []).slice(6));
+  for (const pkg of expectedPkgs) {
+    assert.ok(allPatterns.includes(pkg), `missing ${pkg}`);
+  }
+  assert.ok(!allPatterns.some((pattern) => pattern.includes('internal/xds/test/e2e')));
+  assert.ok(answer.notRun?.some((entry) => entry.folder === 'internal/xds/test/e2e'));
+
+  // End-to-end `temrax init` succeeds (never fails with misleading `--test-command` invalid_option).
+  const { root, host, lines } = makeHost(t);
+  const dir = makeRepository(root, files);
+  assert.equal(await run(['init', '--repository', dir], host), 0, lines.join('\n'));
+  const output = JSON.parse(lines.at(-1)!);
+  assert.equal(output.exit, 0);
+  assert.ok(output.commands.length >= 2);
+  for (const cmd of output.commands) {
+    assert.ok(cmd.args.length <= 64);
+  }
+
+  // Refusal twin: more than 64 commands needed across modules refuses explicitly instead of failing schema validation.
+  const huge: Record<string, string> = {
+    'go.mod': 'module example.com/root\n',
+  };
+  for (let i = 1; i <= 65; i += 1) {
+    const mod = `mod${String(i).padStart(2, '0')}`;
+    huge[`${mod}/go.mod`] = `module example.com/${mod}\n`;
+    huge[`${mod}/unit_test.go`] = goTest;
+  }
+  const tooMany = setupFiles(huge);
+  assert.equal(typeof tooMany, 'string');
+  assert.match(String(tooMany), /--test-command/u);
+  assert.match(String(tooMany), /go-json/u);
+
+  const { root: root2, host: host2, lines: lines2 } = makeHost(t);
+  const hugeDir = makeRepository(root2, huge);
+  assert.equal(
+    await run(['init', '--repository', hugeDir], host2),
+    EXIT.refused,
+    lines2.join('\n'),
+  );
+  const refused = JSON.parse(lines2.at(-1)!);
+  assert.notEqual(refused.refusal, 'invalid_option');
+  assert.match(String(refused.message), /at most 64/u);
+});
