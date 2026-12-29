@@ -8,6 +8,8 @@ export interface ReportCase {
   readonly outcome: 'passed' | 'failed' | 'skipped';
   /** The project's own tool ran the case again before it passed. */
   readonly flaky?: boolean;
+  /** Only requested while collecting observations from a report. */
+  readonly values?: readonly (readonly [name: string, value: string])[];
 }
 
 /**
@@ -21,6 +23,7 @@ export type ReportReader = (
   bytes: Uint8Array,
   onFailure?: FailureMessageSink,
   sources?: Set<string>,
+  collectValues?: boolean,
 ) => readonly ReportCase[];
 
 export class UnreadableReport extends Error {
@@ -41,10 +44,15 @@ export type ReportReading =
 
 /** Delay publication until the whole report, including its summary, has been accepted. */
 export function reportFormat(decode: ReportReader): ReportReader {
-  return (bytes, receive, sources) => {
-    if (!receive) return decode(bytes, undefined, sources);
+  return (bytes, receive, sources, collectValues) => {
+    if (!receive) return decode(bytes, undefined, sources, collectValues);
     const pending = new Map<number, string>();
-    const cases = decode(bytes, (index, message) => pending.set(index, message), sources);
+    const cases = decode(
+      bytes,
+      (index, message) => pending.set(index, message),
+      sources,
+      collectValues,
+    );
     for (const [index, message] of pending)
       if (cases[index]?.outcome === 'failed') receive(index, message);
     return cases;

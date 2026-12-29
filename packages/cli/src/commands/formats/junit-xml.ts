@@ -105,7 +105,26 @@ function caseOf(
   };
 }
 
-export const junitXml = reportFormat((bytes, onFailure, sources) => {
+function caseValues(element: XmlElement): [string, string][] {
+  const values: [string, string][] = [];
+  if (element.attributes.get('classname') === 'test') {
+    const name = element.attributes.get('name') ?? '';
+    const equal = name.indexOf('=');
+    if (equal > 0) values.push([name.slice(0, equal), name.slice(equal + 1)]);
+  }
+  for (const group of element.children) {
+    if (group.name !== 'properties') continue;
+    for (const entry of group.children) {
+      if (entry.name !== 'property') continue;
+      const name = entry.attributes.get('name');
+      const value = entry.attributes.get('value');
+      if (name !== undefined && value !== undefined) values.push([name, value]);
+    }
+  }
+  return values;
+}
+
+export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) => {
   const root = readXml(bytes);
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
@@ -138,6 +157,10 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
       else if (child.name === 'testcase') {
         const { testCase, message } = caseOf(child, onFailure !== undefined);
         const index = cases.length;
+        if (collectValues && testCase.outcome === 'passed') {
+          const values = caseValues(child);
+          if (values.length) testCase.values = values;
+        }
         cases.push(testCase);
         if (message !== null) onFailure?.(index, message);
         // Node gives the file itself. Vitest repeats its relative path as suite and class.
@@ -182,6 +205,7 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
     for (const entry of own.reverse())
       if (idle > 0 && entry.outcome === 'passed') {
         entry.outcome = 'skipped';
+        delete entry.values;
         idle -= 1;
       }
   };

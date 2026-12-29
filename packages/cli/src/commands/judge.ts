@@ -7,6 +7,7 @@ import type { ReportPlace } from '@temrax/schema/config';
 import { commandReportFolder as reportFolder } from '@temrax/verify';
 import { readReport } from './formats/index.ts';
 import type { ReportReader } from './formats/types.ts';
+import { isReported, type Reported } from './values.ts';
 import { MODULE, moduleOf } from './patterns.ts';
 
 /** Display-only callback receiving each failed occurrence's 0-based index in `failed`, name, bounded message and optional source. */
@@ -51,6 +52,7 @@ export interface ReportIndex {
   };
   readonly expected: 'stdout' | readonly ExpectedReports[];
   readonly reports: readonly CopiedReport[];
+  readonly values?: Reported;
 }
 
 export interface Judgement {
@@ -93,6 +95,8 @@ export function readIndex(bytes: Uint8Array, command: string): ReportIndex | nul
   const valid =
     value.schemaVersion === 1 &&
     value.kind === 'command-reports' &&
+    (!Object.hasOwn(value, 'values') ||
+      (value.exit === 0 && value.refusal === null && isReported(value.values))) &&
     value.command === command &&
     (value.refusal === null || isText(value.refusal)) &&
     isList(value.problems, isText) &&
