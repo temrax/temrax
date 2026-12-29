@@ -1237,8 +1237,6 @@ function projectCommands(
   // locked uv/Poetry environment where pytest is not declared or imported anywhere.
   if ((hasTests || hasUncollectedTests) && !pytestDeclared && !hasPytestImport) {
     if (hasManagePy) {
-      if (location === 'nested')
-        return 'Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports.';
       const prefix =
         manager === 'uv'
           ? 'uv run --offline --no-sync python'
@@ -1247,7 +1245,10 @@ function projectCommands(
             : manager === 'hatch'
               ? 'hatch run python'
               : 'python';
-      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports.`;
+      const example = `temrax init --test-command "${prefix} -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"`;
+      if (location === 'nested')
+        return `Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest-django).`;
+      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports, for example \`${example}\`.`;
     }
     // Keep the existing nested lock-only preset for plain pytest functions without a manifest.
     const plainFunctions =
@@ -1285,9 +1286,11 @@ function projectCommands(
         };
       }
       const label = manager === 'uv' ? 'uv' : 'Poetry';
+      const prefix = manager === 'uv' ? 'uv run --offline --no-sync python' : 'poetry run python';
+      const example = `temrax init --test-command "${prefix} -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"`;
       if (location === 'nested')
-        return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
-      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies, or name its test command with --test-command and --test-reports.`;
+        return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest).`;
+      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies (then run \`${example}\`), or name its test command with --test-command and --test-reports.`;
     }
     if (unittestOnly) {
       const cliMainTests = collectedTests.filter((path) => {
@@ -1296,7 +1299,7 @@ function projectCommands(
       });
       if (cliMainTests.length > 0) {
         const names = cliMainTests.slice(0, 3).join(', ');
-        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Commit a wrapper script (such as test.sh) that runs the suite with its required arguments and writes JUnit XML into "$1/junit.xml", then run \`temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"\`, or name the test command with --test-command and --test-reports.`;
       }
     }
   }

@@ -611,8 +611,37 @@ const MESON_ADVICE =
   'Install the development libraries requested by Meson and include any setup options needed to enable the tests. ' +
   scriptLine('{reports}/build', '{reports}/build/meson-logs/testlog.junit.xml');
 const BAZEL_ADVICE = `Bazel keeps its reports behind the link bazel-testlogs, outside the checkout. Commit a script such as test.sh that runs bazel test, copies each test.xml from there into the folder it is given, with its path, stops the server with bazel shutdown and ends with the exit code of bazel test. ${scriptLine('{reports}', '{reports}/**/*.xml')}`;
-const GYP_ADVICE =
-  'Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports.';
+function gypAdvice(paths: readonly string[]): string {
+  const runner = paths.find((path) => path === 'tools/test.py') ?? null;
+  const named =
+    runner !== null
+      ? `Commit a wrapper script (such as test.sh) that builds and runs ${runner} with JUnit XML output into "$1/junit.xml".`
+      : 'Commit a wrapper script (such as test.sh) that builds the project, runs its tests, and writes JUnit XML into "$1/junit.xml".';
+  return `Name the command that builds the project and runs its tests with --test-command, and the JUnit reports it writes with --test-reports. ${named} ${scriptLine('{reports}', '{reports}/junit.xml')}`;
+}
+
+function firstCmakeTestTarget(
+  project: CppProject,
+  paths: readonly string[],
+  code: string,
+): string | null {
+  const candidates: string[] = [];
+  let dir = posix.dirname(code);
+  while (dir !== '.' && dir !== '') {
+    candidates.push(`${dir}/CMakeLists.txt`);
+    const parent = posix.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  candidates.push('CMakeLists.txt');
+  for (const cmake of candidates) {
+    if (!paths.includes(cmake)) continue;
+    const text = project.read(cmake) ?? '';
+    const match = /\badd_executable\s*\(\s*([A-Za-z0-9_.-]+)/iu.exec(text);
+    if (match?.[1] && !match[1].startsWith('$')) return match[1];
+  }
+  return null;
+}
 
 const mesonFile = /(?:^|\/)meson\.build$/u;
 const mesonTest = /^[ \t]*test\s*\(/mu;
@@ -636,7 +665,7 @@ function otherBuild({ read, bazelOwns }: CppProject, paths: readonly string[]): 
   if (bazel !== undefined) return { file: bazel, tool: 'Bazel', advice: BAZEL_ADVICE };
   const code = paths.find((path) => testCode.test(path));
   const isGyp = paths.some((path) => gypRoot.test(path));
-  return isGyp && code !== undefined ? { file: code, tool: 'gyp', advice: GYP_ADVICE } : null;
+  return isGyp && code !== undefined ? { file: code, tool: 'gyp', advice: gypAdvice(paths) } : null;
 }
 
 const refusalOf = ({ file, tool, advice }: OtherBuild) =>
@@ -649,9 +678,15 @@ function withoutCTest(project: CppProject, paths: readonly string[]): PresetAnsw
   if (other !== null) return refusalOf(other);
   const code = paths.find((path) => testCode.test(path));
   if (code === undefined) return nothingToTest;
-  return paths.includes('CMakeLists.txt')
-    ? `Found test code such as ${code}, but no test is registered with CTest. Find the test executable target in add_executable. Enable testing with include(CTest) in the top-level CMakeLists.txt. For a target named checks, put add_test(NAME checks COMMAND checks) after its definition, or use gtest_discover_tests for GoogleTest. Then run temrax init again. Or name another test command with --test-command and its reports with --test-reports.`
-    : `Found test code such as ${code}, but no meson.build registers a test. ${NAME_IT}`;
+  if (!paths.includes('CMakeLists.txt'))
+    return `Found test code such as ${code}, but no meson.build registers a test. ${NAME_IT}`;
+  const target = firstCmakeTestTarget(project, paths, code);
+  const foundTarget = target === null ? '' : ` (such as ${target} here)`;
+  return (
+    `Found test code such as ${code}, but no test is registered with CTest. Find the test executable target in add_executable${foundTarget}. ` +
+    'Enable testing with include(CTest) in the top-level CMakeLists.txt. For a target named checks, put add_test(NAME checks COMMAND checks) after its definition, ' +
+    'or use gtest_discover_tests for GoogleTest. Then run temrax init again, or run `temrax init --test-command "ctest --output-junit {reports}/ctest.xml" --test-reports "{reports}/ctest.xml"` once CTest runs it.'
+  );
 }
 
 /** The CMake projects below a root that has none, as if each of them stood alone. */
