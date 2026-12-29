@@ -41,6 +41,7 @@ const ignoredPath =
 const nonExampleIgnoredPath =
   /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
+const exampleSubpackageManifest = /^(examples?)\/(.+)\/(?:pyproject\.toml|setup\.py)$/u;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
 export const isDefaultPythonFile = compilePythonFileMatcher(DEFAULT_PYTHON_FILES);
@@ -1432,6 +1433,8 @@ function projectCommands(
 
   // V1.148: bare pytest is only right when nothing shows that the project keeps suites apart.
   let suiteExtraArgs: readonly string[] = [];
+  let narrowedPaths: readonly string[] = [];
+  let narrowedIgnores: readonly string[] = [];
   let effectiveTestFiles = collectedTests.length;
   if (hasTests) {
     const suiteSplit = inspectPythonSuiteSplit({
@@ -1452,12 +1455,13 @@ function projectCommands(
     if (suiteSplit.kind === 'refuse') return suiteSplit.message;
     if (suiteSplit.kind === 'narrow') {
       suiteExtraArgs = suiteSplit.extraArgs;
+      narrowedPaths = suiteSplit.narrowedPaths;
+      narrowedIgnores = suiteSplit.narrowedIgnores;
       for (const entry of suiteSplit.notRun) addNotRun(entry);
       effectiveTestFiles = collectedTests.filter(
         (rel) =>
-          (suiteSplit.narrowedPaths.length === 0 ||
-            isWithinAnyPrefix(rel, suiteSplit.narrowedPaths)) &&
-          !isWithinAnyPrefix(rel, suiteSplit.narrowedIgnores),
+          (narrowedPaths.length === 0 || isWithinAnyPrefix(rel, narrowedPaths)) &&
+          !isWithinAnyPrefix(rel, narrowedIgnores),
       ).length;
     }
   }
@@ -1470,6 +1474,84 @@ function projectCommands(
       selection.includesPath(folder) ||
       ownPaths.some((path) => path.startsWith(folderPrefix) && selection.includesPath(path));
     if (walkedByRoot) nestedIgnoreArgs.push(`--ignore=${folder}`);
+  }
+
+  // Separate installable Python packages under example(s)/ are skipped from ownPaths,
+  // but bare pytest still recurses into them unless testpaths/norecursedirs or --ignore stops it.
+  if (hasTests) {
+    const walkedByPytest = (path: string) =>
+      !nonExampleIgnoredPath.test(path) &&
+      /\.py$/iu.test(path) &&
+      !/(?:^|\/)(?:conftest|__init__)\.py$/u.test(path) &&
+      matchesPythonFile(path) &&
+      selection.includesPath(path) &&
+      (narrowedPaths.length === 0 || isWithinAnyPrefix(path, narrowedPaths)) &&
+      !isWithinAnyPrefix(path, narrowedIgnores) &&
+      !isWithinAnyPrefix(path, nestedLockDirs);
+
+    const examplePackages = new Map<
+      string,
+      { readonly topDir: string; readonly manifest: string }
+    >();
+    for (const path of paths) {
+      if (nonExampleIgnoredPath.test(path)) continue;
+      const match = exampleSubpackageManifest.exec(path);
+      if (!match) continue;
+      const topDir = match[1]!;
+      const folder = `${topDir}/${match[2]!}`;
+      if (!examplePackages.has(folder)) examplePackages.set(folder, { topDir, manifest: path });
+    }
+    const outermostExamplePkgs: {
+      readonly folder: string;
+      readonly topDir: string;
+      readonly manifest: string;
+    }[] = [];
+    for (const [folder, info] of [...examplePackages.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (outermostExamplePkgs.some((parent) => folder.startsWith(`${parent.folder}/`))) continue;
+      const prefix = `${folder}/`;
+      if (paths.some((path) => path.startsWith(prefix) && walkedByPytest(path))) {
+        outermostExamplePkgs.push({ folder, ...info });
+      }
+    }
+    const byTopDir = new Map<string, typeof outermostExamplePkgs>();
+    for (const pkg of outermostExamplePkgs) {
+      const list = byTopDir.get(pkg.topDir) ?? [];
+      list.push(pkg);
+      byTopDir.set(pkg.topDir, list);
+    }
+    for (const [topDir, pkgs] of [...byTopDir.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const pkgFolders = pkgs.map((pkg) => pkg.folder);
+      const topPrefix = `${topDir}/`;
+      const hasOtherWalkedTests = paths.some(
+        (path) =>
+          path.startsWith(topPrefix) &&
+          walkedByPytest(path) &&
+          !isWithinAnyPrefix(path, pkgFolders),
+      );
+      if (!hasOtherWalkedTests) {
+        if (!nestedIgnoreArgs.includes(`--ignore=${topDir}`)) {
+          nestedIgnoreArgs.push(`--ignore=${topDir}`);
+        }
+        addNotRun({
+          folder: topDir,
+          file: pkgs[0]!.manifest,
+          reason: `contains separate Python packages under ${topDir}/ that the root pytest command does not run`,
+        });
+      } else {
+        for (const pkg of pkgs) {
+          if (!nestedIgnoreArgs.includes(`--ignore=${pkg.folder}`)) {
+            nestedIgnoreArgs.push(`--ignore=${pkg.folder}`);
+          }
+          addNotRun({
+            folder: pkg.folder,
+            file: pkg.manifest,
+            reason: `is a separate Python package under ${topDir}/ that the root pytest command does not run`,
+          });
+        }
+      }
+    }
   }
 
   const left = notRun.length > 0 ? { notRun } : {};

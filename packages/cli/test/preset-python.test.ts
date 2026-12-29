@@ -2205,3 +2205,54 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
   const runtimeRes = await runtimeOnly.init();
   assert.equal(runtimeRes.exit, EXIT.passed, JSON.stringify(runtimeRes.answer));
 });
+
+test('Python preset ignores separate subpackages under example/ when root pytest has no testpaths', async (t) => {
+  // synthetic-data-generator shape: root pyproject.toml has no testpaths, while example/ holds
+  // separate installable extension packages with their own pyproject.toml and tests/test_*.py.
+  const sdg = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'example/extension/dummycache/pyproject.toml': '[project]\nname = "dummycache"\n',
+    'example/extension/dummycache/tests/test_cacher.py':
+      'import dummycache\ndef test_cache():\n    assert dummycache\n',
+    'example/extension/dummymodel/pyproject.toml': '[project]\nname = "dummymodel"\n',
+    'example/extension/dummymodel/tests/test_model.py':
+      'import dummymodel\ndef test_model():\n    assert dummymodel\n',
+  });
+  const sdgRes = await sdg.init();
+  assert.equal(sdgRes.exit, EXIT.passed, JSON.stringify(sdgRes.answer));
+  assert.equal(sdgRes.answer.stack, 'command', JSON.stringify(sdgRes.answer));
+  const cmds = sdg.stack().commands!;
+  assert.equal(cmds.length, 1);
+  assert.ok(cmds[0]!.args!.includes('--ignore=example'), JSON.stringify(cmds[0]!.args));
+  assert.ok(
+    (sdgRes.answer.notRun as { folder: string; reason: string }[] | undefined)?.some(
+      (entry) => entry.folder === 'example' && entry.reason.includes('separate Python package'),
+    ),
+    JSON.stringify(sdgRes.answer.notRun),
+  );
+
+  // Valid twin A: when root pyproject.toml already restricts testpaths = ["tests"], bare stack: "python" stays.
+  const withTestpaths = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'example/extension/dummycache/pyproject.toml': '[project]\nname = "dummycache"\n',
+    'example/extension/dummycache/tests/test_cacher.py': 'def test_cache():\n    assert True\n',
+  });
+  const tpRes = await withTestpaths.init();
+  assert.equal(tpRes.exit, EXIT.passed, JSON.stringify(tpRes.answer));
+  assert.equal(tpRes.answer.stack, 'python', JSON.stringify(tpRes.answer));
+
+  // Valid twin B: plain example tests without their own pyproject.toml/setup.py keep bare stack: "python".
+  const plainExamples = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "pyparsing"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/tiny/tests/test_tiny.py': 'def test_tiny():\n    assert True\n',
+  });
+  const exRes = await plainExamples.init();
+  assert.equal(exRes.exit, EXIT.passed, JSON.stringify(exRes.answer));
+  assert.equal(exRes.answer.stack, 'python', JSON.stringify(exRes.answer));
+});
