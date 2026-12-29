@@ -4,6 +4,7 @@
 // pytest with a setup note. Tests that pytest would not collect are named under `notRun`, and
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import {
   argStart,
   HATCH_PYTEST_ARGS,
@@ -41,6 +42,9 @@ const ignoredPath =
 const nonExampleIgnoredPath =
   /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
+const exampleSubpackageManifest = /^(examples?)\/(.+)\/(?:pyproject\.toml|setup\.py)$/u;
+const pythonPackageSection =
+  /^\s*\[(?:project|build-system|tool\.(?:poetry|flit|hatch\.build|setuptools|maturin|pdm))(?:\.|\])/mu;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
 export const isDefaultPythonFile = compilePythonFileMatcher(DEFAULT_PYTHON_FILES);
@@ -64,7 +68,10 @@ const unsupportedManagerFiles = [
   ['pixi.toml', 'Pixi'],
 ] as const;
 
-const requirementsFile = /(?:^|\/)requirements(?:[-_.][^/]*)?\.txt$/u;
+const requirementsFile =
+  /(?:^|\/)(?:requirements(?:[-_.][^/]*)?|(?:dev|test)[-_.]requirements(?:[-_.][^/]*)?)\.txt$/iu;
+const devOrTestRequirementsFile =
+  /^(?:requirements[-_.](?:dev|test)[^/]*|(?:dev|test)[-_.]requirements[^/]*)\.txt$/iu;
 const pytestConfigFiles = new Set([
   'pytest.toml',
   '.pytest.toml',
@@ -170,6 +177,21 @@ export const PYTHON_FILES_NOTE =
 
 const unittestNote = (line: string, source: string, folder = '.') =>
   `The tests run as "${line}" in ${source} does. ${posix.join(folder, UNITTEST_SCRIPT)} starts them and writes the report. Commit it with the configuration.`;
+
+function pytestInitLine(manager: PythonManager, folder?: string): string | null {
+  if (folder && folder !== '.' && shellWord(folder) === null) return null;
+  return `temrax init ${pytestExample(manager, [], folder)}`;
+}
+
+function wrapperInitLine(folder?: string): string | null {
+  let place = '';
+  if (folder && folder !== '.') {
+    const word = shellWord(folder);
+    if (word === null) return null;
+    place = ` --test-folder ${word}`;
+  }
+  return `temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"${place}`;
+}
 
 /** What each manager needs to find its environment. */
 const ENVIRONMENT = {
@@ -986,10 +1008,50 @@ function needsMainCliSetup(text: string): boolean {
   return mainCliArgPattern.test(body.join('\n'));
 }
 
+const reqIncludeLine = /^(?:-r|--requirement(?:=|\s+))\s*(\S+)/u;
+
+function inspectRequirementsPytest(
+  startPath: string,
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+  visited: Set<string>,
+): { readonly hasPytest: boolean; readonly hasUnresolvedInclude: boolean } {
+  if (visited.has(startPath)) return { hasPytest: false, hasUnresolvedInclude: false };
+  visited.add(startPath);
+  const text = read(startPath);
+  if (text === null) return { hasPytest: false, hasUnresolvedInclude: true };
+  let hasUnresolvedInclude = false;
+  const dir = posix.dirname(startPath);
+  for (const line of text.split(/\r\n|\n|\r/u)) {
+    const clean = stripTomlComment(line).trim();
+    if (!clean) continue;
+    const includeMatch = reqIncludeLine.exec(clean);
+    if (includeMatch) {
+      const target = includeMatch[1]!.replace(/^["']|["']$/gu, '');
+      const joined = posix.normalize(dir === '.' ? target : posix.join(dir, target));
+      if (!joined || joined === '..' || joined.startsWith('../') || !tracked.has(joined)) {
+        hasUnresolvedInclude = true;
+        continue;
+      }
+      const nested = inspectRequirementsPytest(joined, tracked, read, visited);
+      if (nested.hasPytest) return { hasPytest: true, hasUnresolvedInclude: false };
+      if (nested.hasUnresolvedInclude) hasUnresolvedInclude = true;
+      continue;
+    }
+    if (pytestMentionPattern.test(clean)) return { hasPytest: true, hasUnresolvedInclude: false };
+  }
+  return { hasPytest: false, hasUnresolvedInclude };
+}
+
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
+  const pathSet = new Set(paths);
   for (const path of paths) {
     if (pytestConfigFiles.has(path) || path.endsWith('/conftest.py')) return true;
-    if (manifestFiles.has(path) || requirementsFile.test(path)) {
+    if (requirementsFile.test(path)) {
+      if (inspectRequirementsPytest(path, pathSet, read, new Set()).hasPytest) return true;
+      continue;
+    }
+    if (manifestFiles.has(path)) {
       const text = read(path);
       if (text === null || !pytestMentionPattern.test(text)) continue;
       if (path === 'poetry.lock' || path === 'uv.lock') {
@@ -1237,8 +1299,6 @@ function projectCommands(
   // locked uv/Poetry environment where pytest is not declared or imported anywhere.
   if ((hasTests || hasUncollectedTests) && !pytestDeclared && !hasPytestImport) {
     if (hasManagePy) {
-      if (location === 'nested')
-        return 'Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports.';
       const prefix =
         manager === 'uv'
           ? 'uv run --offline --no-sync python'
@@ -1247,7 +1307,12 @@ function projectCommands(
             : manager === 'hatch'
               ? 'hatch run python'
               : 'python';
-      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports.`;
+      const example = pytestInitLine(manager, repository?.folder);
+      if (location === 'nested')
+        return example !== null
+          ? `Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest-django).`
+          : 'Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports.';
+      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports${example !== null ? `, for example \`${example}\`` : ''}.`;
     }
     // Keep the existing nested lock-only preset for plain pytest functions without a manifest.
     const plainFunctions =
@@ -1285,9 +1350,12 @@ function projectCommands(
         };
       }
       const label = manager === 'uv' ? 'uv' : 'Poetry';
+      const example = pytestInitLine(manager, repository?.folder);
       if (location === 'nested')
-        return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
-      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies, or name its test command with --test-command and --test-reports.`;
+        return example !== null
+          ? `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest).`
+          : `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
+      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies${example !== null ? ` (then run \`${example}\`)` : ''}, or name its test command with --test-command and --test-reports.`;
     }
     if (unittestOnly) {
       const cliMainTests = collectedTests.filter((path) => {
@@ -1296,7 +1364,31 @@ function projectCommands(
       });
       if (cliMainTests.length > 0) {
         const names = cliMainTests.slice(0, 3).join(', ');
-        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+        const example = wrapperInitLine(repository?.folder);
+        return example !== null
+          ? `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Commit a wrapper script (such as test.sh) that runs the suite with its required arguments and writes JUnit XML into "$1/junit.xml", then run \`${example}\`, or name the test command with --test-command and --test-reports.`
+          : `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+      }
+      const localPathSet = new Set(localPaths);
+      const testReqFile = localPaths
+        .filter((path) => {
+          if (path.includes('/') || !devOrTestRequirementsFile.test(path)) return false;
+          const text = read(path);
+          if (
+            text === null ||
+            !text.split(/\r?\n/u).some((line) => stripTomlComment(line).trim().length > 0)
+          ) {
+            return false;
+          }
+          const inspected = inspectRequirementsPytest(path, localPathSet, read, new Set());
+          return !inspected.hasPytest && !inspected.hasUnresolvedInclude;
+        })
+        .sort()[0];
+      if (testReqFile !== undefined) {
+        if (location === 'nested') {
+          return `Found unittest tests beside ${testReqFile} without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+        }
+        return `Found unittest tests beside ${testReqFile} without pytest declared, so bare pytest cannot run them. Add pytest to ${testReqFile}, or name the test command with --test-command and --test-reports.`;
       }
     }
   }
@@ -1413,6 +1505,8 @@ function projectCommands(
 
   // V1.148: bare pytest is only right when nothing shows that the project keeps suites apart.
   let suiteExtraArgs: readonly string[] = [];
+  let narrowedPaths: readonly string[] = [];
+  let narrowedIgnores: readonly string[] = [];
   let effectiveTestFiles = collectedTests.length;
   if (hasTests) {
     const suiteSplit = inspectPythonSuiteSplit({
@@ -1433,12 +1527,13 @@ function projectCommands(
     if (suiteSplit.kind === 'refuse') return suiteSplit.message;
     if (suiteSplit.kind === 'narrow') {
       suiteExtraArgs = suiteSplit.extraArgs;
+      narrowedPaths = suiteSplit.narrowedPaths;
+      narrowedIgnores = suiteSplit.narrowedIgnores;
       for (const entry of suiteSplit.notRun) addNotRun(entry);
       effectiveTestFiles = collectedTests.filter(
         (rel) =>
-          (suiteSplit.narrowedPaths.length === 0 ||
-            isWithinAnyPrefix(rel, suiteSplit.narrowedPaths)) &&
-          !isWithinAnyPrefix(rel, suiteSplit.narrowedIgnores),
+          (narrowedPaths.length === 0 || isWithinAnyPrefix(rel, narrowedPaths)) &&
+          !isWithinAnyPrefix(rel, narrowedIgnores),
       ).length;
     }
   }
@@ -1451,6 +1546,96 @@ function projectCommands(
       selection.includesPath(folder) ||
       ownPaths.some((path) => path.startsWith(folderPrefix) && selection.includesPath(path));
     if (walkedByRoot) nestedIgnoreArgs.push(`--ignore=${folder}`);
+  }
+
+  // Separate installable Python packages under example(s)/ are skipped from ownPaths,
+  // but bare pytest still recurses into them unless testpaths/norecursedirs or --ignore stops it.
+  if (hasTests) {
+    const walkedByPytest = (path: string) =>
+      !nonExampleIgnoredPath.test(path) &&
+      /\.py$/iu.test(path) &&
+      !/(?:^|\/)(?:conftest|__init__)\.py$/u.test(path) &&
+      matchesPythonFile(path) &&
+      selection.includesPath(path) &&
+      !selection.explicitlySelected(path) &&
+      (narrowedPaths.length === 0 || isWithinAnyPrefix(path, narrowedPaths)) &&
+      !isWithinAnyPrefix(path, narrowedIgnores) &&
+      !isWithinAnyPrefix(path, nestedLockDirs);
+
+    const examplePackages = new Map<
+      string,
+      { readonly topDir: string; readonly manifest: string }
+    >();
+    for (const path of paths) {
+      if (nonExampleIgnoredPath.test(path)) continue;
+      const match = exampleSubpackageManifest.exec(path);
+      if (!match) continue;
+      if (path.endsWith('/pyproject.toml')) {
+        const text = read(path);
+        const clean =
+          text === null
+            ? ''
+            : text
+                .split(/\r?\n/u)
+                .map((line) => stripTomlComment(line))
+                .join('\n');
+        if (!pythonPackageSection.test(clean)) continue;
+      }
+      const topDir = match[1]!;
+      const folder = `${topDir}/${match[2]!}`;
+      if (!examplePackages.has(folder)) examplePackages.set(folder, { topDir, manifest: path });
+    }
+    const outermostExamplePkgs: {
+      readonly folder: string;
+      readonly topDir: string;
+      readonly manifest: string;
+    }[] = [];
+    for (const [folder, info] of [...examplePackages.entries()].sort(([a], [b]) =>
+      a.localeCompare(b),
+    )) {
+      if (outermostExamplePkgs.some((parent) => folder.startsWith(`${parent.folder}/`))) continue;
+      const prefix = `${folder}/`;
+      if (paths.some((path) => path.startsWith(prefix) && walkedByPytest(path))) {
+        outermostExamplePkgs.push({ folder, ...info });
+      }
+    }
+    const byTopDir = new Map<string, typeof outermostExamplePkgs>();
+    for (const pkg of outermostExamplePkgs) {
+      const list = byTopDir.get(pkg.topDir) ?? [];
+      list.push(pkg);
+      byTopDir.set(pkg.topDir, list);
+    }
+    for (const [topDir, pkgs] of [...byTopDir.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+      const pkgFolders = pkgs.map((pkg) => pkg.folder);
+      const topPrefix = `${topDir}/`;
+      const hasOtherWalkedTests = paths.some(
+        (path) =>
+          path.startsWith(topPrefix) &&
+          walkedByPytest(path) &&
+          !isWithinAnyPrefix(path, pkgFolders),
+      );
+      if (!hasOtherWalkedTests) {
+        if (!nestedIgnoreArgs.includes(`--ignore=${topDir}`)) {
+          nestedIgnoreArgs.push(`--ignore=${topDir}`);
+        }
+        addNotRun({
+          folder: topDir,
+          file: pkgs[0]!.manifest,
+          reason: `contains separate Python packages under ${topDir}/ that the root pytest command does not run`,
+        });
+      } else {
+        for (const pkg of pkgs) {
+          if (!nestedIgnoreArgs.includes(`--ignore=${pkg.folder}`)) {
+            nestedIgnoreArgs.push(`--ignore=${pkg.folder}`);
+          }
+          addNotRun({
+            folder: pkg.folder,
+            file: pkg.manifest,
+            reason: `is a separate Python package under ${topDir}/ that the root pytest command does not run`,
+          });
+        }
+      }
+    }
   }
 
   const left = notRun.length > 0 ? { notRun } : {};

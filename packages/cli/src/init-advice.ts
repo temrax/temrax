@@ -19,7 +19,7 @@ export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   '.NET':
     'If "dotnet test" discovers your tests and supports the TRX logger, run temrax init --test-command "dotnet test --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx". For a standalone test program, configure it to write JUnit XML and pair its command with that report path instead.',
   'Java or Kotlin':
-    'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports.',
+    'If the build skips tests, enable them in Maven or Gradle and run "temrax init" again. For a custom test task, pass it with --test-command and give its JUnit XML files with --test-reports, for example: temrax init --test-command "mvn --batch-mode --no-transfer-progress -DskipTests=false test" --test-reports "**/target/surefire-reports/TEST-*.xml" --test-environment JAVA_HOME --test-environment MAVEN_USER_HOME.',
   Rust: 'Name the test command, for example: temrax init --test-command "cargo nextest run --frozen --profile ci --no-tests fail" --test-reports "target/nextest/ci/junit.xml".',
   JavaScript:
     'Name the test command, for example: temrax init --test-command "npx --no-install jest --ci --json --outputFile={reports}/jest.json" --test-format jest-json --test-reports "{reports}/jest.json".',

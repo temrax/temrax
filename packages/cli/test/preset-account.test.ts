@@ -2209,3 +2209,122 @@ test('account ignores PHP traits, Towncrier changelog.d/*.feature, and helper-on
     [['JavaScript', 'src/test', 'src/test/integrationCheck.ts']],
   );
 });
+
+test('repository test account merges base Vitest include arrays through mergeConfig without false notRun', () => {
+  // SubBoost/subboost shape: vitest.coverage.ts uses mergeConfig(baseConfig, defineConfig({ test: { include: ["test/**/*.test.ts"] } }))
+  // so both baseConfig's includes (packages/core, local) AND test/ are covered, while an unmatched folder is still reported.
+  const merged = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'subboost',
+      private: true,
+      workspaces: ['packages/*', 'local'],
+      scripts: {
+        'test:unit': 'vitest run',
+        'test:core': 'vitest run --config vitest.core.config.ts',
+        'test:coverage': 'vitest run --config vitest.coverage.ts --coverage',
+      },
+      devDependencies: { vitest: '5.0.5', '@vitest/coverage-v8': '5.0.5' },
+    }),
+    'package-lock.json': JSON.stringify({ name: 'subboost', lockfileVersion: 3, packages: {} }),
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    environment: "node",\n' +
+      '    include: ["packages/core/src/**/*.test.ts", "local/**/*.test.ts"],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.core.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["packages/core/src/**/*.test.ts"] } });\n',
+    'vitest.coverage.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(\n' +
+      '  baseConfig,\n' +
+      '  defineConfig({\n' +
+      '    test: {\n' +
+      '      include: ["test/**/*.test.ts"],\n' +
+      '      coverage: { thresholds: { lines: 97 } },\n' +
+      '    },\n' +
+      '  }),\n' +
+      ');\n',
+    'packages/core/package.json': JSON.stringify({ name: '@subboost/core' }),
+    'packages/core/src/a.test.ts': 'import { test } from "vitest";\ntest("a", () => {});\n',
+    'local/package.json': JSON.stringify({ name: '@subboost/local' }),
+    'local/b.test.ts': 'import { test } from "vitest";\ntest("b", () => {});\n',
+    'test/c.test.ts': 'import { test } from "vitest";\ntest("c", () => {});\n',
+    'other/unmatched.test.ts': 'import { test } from "vitest";\ntest("u", () => {});\n',
+  });
+  assert.deepEqual(
+    merged.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'other', 'other/unmatched.test.ts']],
+  );
+
+  // Negative twin A (devpush shape): post-merge mutation (`const config = mergeConfig(...); config.test = { ... }; export default config`)
+  // must NOT inherit baseConfig's exclude into the mutated integration config.
+  const mutatedMerge = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'devpush-shape',
+      scripts: {
+        test: 'vitest run',
+        'test:integration': 'vitest run --config vitest.integration.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': JSON.stringify({
+      name: 'devpush-shape',
+      lockfileVersion: 3,
+      packages: {},
+    }),
+    'vite.config.ts':
+      'export default { test: { include: ["src/**/*.test.ts"], exclude: ["src/**/*.integration.test.ts"] } };\n',
+    'vitest.integration.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vite.config";\n' +
+      'const config = mergeConfig(baseConfig, defineConfig({ test: { include: ["src/**/*.integration.test.ts"] } }));\n' +
+      'config.test = { ...config.test, exclude: ["**/node_modules/**"], include: ["src/**/*.integration.test.ts"] };\n' +
+      'export default config;\n',
+    'src/unit.test.ts': 'import { test } from "vitest";\ntest("u", () => {});\n',
+    'src/db.integration.test.ts': 'import { test } from "vitest";\ntest("i", () => {});\n',
+  });
+  assert.deepEqual(mutatedMerge.notRun, []);
+
+  // Negative twin B (firecrawl shape): `export default mergeConfig(base, { test: { exclude: outside } })`
+  // inherits base `include` so real uncovered tests ARE reported, while RegExp `.test(...)` in
+  // `__tests__/.../lib.ts` and scripts under `__tests__/.../utils/` stay recognized as helpers.
+  const noOverrideInclude = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'firecrawl-shape',
+      scripts: { test: 'vitest run --config vitest.core.config.ts' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': JSON.stringify({
+      name: 'firecrawl-shape',
+      lockfileVersion: 3,
+      packages: {},
+    }),
+    'vitest.config.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.core.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'const outside = ["src/__tests__/e2e/**"];\n' +
+      'export default mergeConfig(baseConfig, defineConfig({ test: { exclude: outside } }));\n',
+    'src/app.test.ts': 'import { test } from "vitest";\ntest("a", () => {});\n',
+    'src/__tests__/snips/lib.ts':
+      'export const isLocal = (u: string) => /^http:\\/\\/localhost/.test(u);\n',
+    'src/__tests__/snips/utils/collect-mocks.js':
+      'const fs = require("node:fs");\nfs.readdirSync(".");\n',
+    'src/__tests__/utils/namespace.ts': 'import * as v from "vitest";\nv.test("ns", () => {});\n',
+    'extra/real.test.ts': 'import { test } from "vitest";\ntest("r", () => {});\n',
+  });
+  assert.deepEqual(
+    noOverrideInclude.notRun
+      .map(({ technology, folder, file }) => [technology, folder, file])
+      .sort(),
+    [
+      ['JavaScript', 'extra', 'extra/real.test.ts'],
+      ['JavaScript', 'src/__tests__/utils', 'src/__tests__/utils/namespace.ts'],
+    ],
+  );
+});

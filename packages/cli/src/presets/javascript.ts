@@ -3,10 +3,12 @@
 // flags. Config-only setups and plain npm/pnpm projects keep direct commands and the version 7
 // Node adapter byte for byte. Unhandled runners, scripts, or filters are refused by name.
 import { posix } from 'node:path';
+import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import { isNodeTestFile } from './account-coverage.ts';
+import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
 import {
   GENERIC_EXAMPLE,
   IGNORED_DIR,
@@ -44,6 +46,8 @@ import {
   targetBuildsScope,
   vitestBrowserConfigState,
   vitestBrowserProvider,
+  vitestConfigCovers,
+  vitestConfigExtends,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
   vitestModeArg,
@@ -541,8 +545,19 @@ function testSelection({ runner, args = [] }: PlannedTarget): string {
       selection.push(...args.slice(index));
       break;
     }
-    if (runner === 'jest' && /^(?:--ci|--runInBand|-i|--coverage(?:=true)?)$/u.test(arg)) continue;
-    if (runner === 'vitest' && /^(?:--run|--watch=false|--coverage(?:=true)?)$/u.test(arg))
+    if (
+      runner === 'jest' &&
+      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+        arg,
+      )
+    )
+      continue;
+    if (
+      runner === 'vitest' &&
+      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+        arg,
+      )
+    )
       continue;
     const [name, value] = splitFlag(arg);
     const flag = suiteFlag(name);
@@ -554,6 +569,77 @@ function testSelection({ runner, args = [] }: PlannedTarget): string {
     }
   }
   return selection.join('\0');
+}
+
+const STANDARD_CONFIG_ENV_VAR =
+  /^(?:CI|NODE_ENV|DEBUG|TZ|HOME|PATH|USER|FORCE_COLOR|NO_COLOR|TERM|GITHUB_ACTIONS|VITEST(?:_[A-Z0-9_]+)?|JEST(?:_[A-Z0-9_]+)?)$/u;
+
+function configReadsCustomEnv(configText: string | null): boolean {
+  if (configText === null) return false;
+  const clean = stripJsComments(configText);
+  for (const match of clean.matchAll(
+    /\bprocess\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])/gu,
+  )) {
+    const name = match[1] ?? match[2];
+    if (!name || STANDARD_CONFIG_ENV_VAR.test(name)) continue;
+    const after = clean.slice(match.index! + match[0].length);
+    // An env read guarded by an inline fallback (`??` / `||`) is an optional setting, not a required prerequisite.
+    if (/^\s*(?:\?\?|\|\|)/u.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+function resolveExplicitConfigPath(scope: string, cfg: string): string | null {
+  const trimmed = cfg.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('/') ||
+    /^[A-Za-z]:[\\/]/u.test(trimmed) ||
+    trimmed.includes('${')
+  ) {
+    return null;
+  }
+  const normalized = posix.normalize(scope === '.' ? trimmed : `${scope}/${trimmed}`);
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) return null;
+  return normalized;
+}
+
+function effectiveVitestConfigPath(
+  scope: string,
+  args: readonly string[],
+  explicitField: string | undefined,
+  paths: readonly string[],
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+): string | null {
+  const explicit = explicitField ?? configArgFrom(args);
+  if (explicit) return resolveExplicitConfigPath(scope, explicit);
+  const fallback =
+    scope === '.'
+      ? findConfigFile(paths, '.', /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u)
+      : (memberMap.get(scope)?.vitestConfig ??
+        findConfigFile(
+          paths,
+          scope,
+          /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u,
+        ));
+  return fallback ? resolveExplicitConfigPath(scope, fallback) : null;
+}
+
+function missingExplicitConfig(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+  cfg: string,
+): string | null {
+  const resolvedPath = resolveExplicitConfigPath(scope, cfg);
+  if (!resolvedPath) return null;
+  if (read(resolvedPath) !== null) return null;
+  if (paths.some((entry) => entry === resolvedPath || entry.startsWith(`${resolvedPath}/`))) {
+    return null;
+  }
+  return resolvedPath;
 }
 
 function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): boolean {
@@ -644,13 +730,43 @@ function isTargetCovered(
           ),
         );
       if (existingRestricts) {
-        return existingArgs.join('\0') === args.join('\0');
+        return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
       }
     }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
-    return cfg
-      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-      : !changesScope && !configArgFrom(existingArgs);
+    if (
+      cfg
+        ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+        : !changesScope && !configArgFrom(existingArgs)
+    ) {
+      return true;
+    }
+    if (
+      runner === 'vitest' &&
+      !changesScope &&
+      !existing.projects &&
+      existing.scope === scope &&
+      !hasRunnerPositionals(args) &&
+      projects.length === 0 &&
+      vitestProjectArgs(existingArgs).length === 0
+    ) {
+      const existingVitestCfg = effectiveVitestConfigPath(
+        existing.scope,
+        existingArgs,
+        existing.config,
+        paths,
+        memberMap,
+      );
+      const targetVitestCfg = effectiveVitestConfigPath(scope, args, undefined, paths, memberMap);
+      if (
+        existingVitestCfg &&
+        targetVitestCfg &&
+        vitestConfigCovers(existingVitestCfg, targetVitestCfg, paths, read)
+      ) {
+        return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -900,6 +1016,54 @@ function scanExtraScripts(
                 : undefined;
           return Boolean(cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? []));
         });
+        const hasScopeTrackedJsTests = (targetScope: string) =>
+          targetScope === '.'
+            ? paths.some(
+                (entry) => !/(?:^|\/)node_modules\//u.test(entry) && JS_TEST_FILE.test(entry),
+              )
+            : memberJsTestFiles(paths, targetScope).length > 0;
+        const missingConfigs =
+          hasUnitTests && resolved.length > 0
+            ? resolved.map((target) => {
+                if (
+                  target.runner !== 'jest' &&
+                  target.runner !== 'vitest' &&
+                  target.runner !== 'playwright'
+                ) {
+                  return null;
+                }
+                const explicitCfg = configArgFrom(target.args ?? []);
+                if (!explicitCfg || !hasScopeTrackedJsTests(target.scope)) return null;
+                return missingExplicitConfig(paths, read, target.scope, explicitCfg);
+              })
+            : [];
+        if (missingConfigs.length > 0 && missingConfigs.every((entry) => entry !== null)) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `references missing config "${missingConfigs[0]!}" in its separate "${key}" script`,
+          });
+          continue;
+        }
+        const selectsEnvGatedE2e =
+          hasScopeUnitTests &&
+          /^test[:_-]e2e(?:[:_-]|$)/iu.test(key) &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.runner === 'vitest' || target.runner === 'jest') &&
+          resolved.some((target) => {
+            const explicitCfg = configArgFrom(target.args ?? []);
+            if (!explicitCfg) return false;
+            const cfgPath = resolveExplicitConfigPath(target.scope, explicitCfg);
+            return cfgPath !== null && configReadsCustomEnv(read(cfgPath));
+          });
+        if (selectsEnvGatedE2e) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
@@ -1055,9 +1219,52 @@ function scanExtraScripts(
             }
             break;
           }
-          const upgradeIndex = target.coverage
+          let upgradeIndex = target.coverage
             ? planned.findIndex((entry) => sameTestSelection(entry, target))
             : -1;
+          const isSpecialVitestKey =
+            /^test[:_-](?:e2e|browser|visual|dts|types?)(?:[:_-]|$)/iu.test(key);
+          if (
+            upgradeIndex < 0 &&
+            target.runner === 'vitest' &&
+            !isSpecialVitestKey &&
+            !hasSuiteFilter(target.args ?? []) &&
+            !hasRunnerPositionals(target.args ?? []) &&
+            vitestProjectArgs(target.args ?? []).length === 0
+          ) {
+            const targetVitestCfg = effectiveVitestConfigPath(
+              target.scope,
+              target.args ?? [],
+              target.config,
+              paths,
+              memberMap,
+            );
+            if (targetVitestCfg) {
+              upgradeIndex = planned.findIndex((entry) => {
+                if (
+                  entry.runner !== 'vitest' ||
+                  entry.scope !== target.scope ||
+                  entry.projects ||
+                  (entry.wrapped && !target.wrapped) ||
+                  hasSuiteFilter(entry.args ?? []) ||
+                  hasRunnerPositionals(entry.args ?? []) ||
+                  vitestProjectArgs(entry.args ?? []).length > 0
+                ) {
+                  return false;
+                }
+                const entryCfg = effectiveVitestConfigPath(
+                  entry.scope,
+                  entry.args ?? [],
+                  entry.config,
+                  paths,
+                  memberMap,
+                );
+                return (
+                  entryCfg !== null && vitestConfigExtends(targetVitestCfg, entryCfg, paths, read)
+                );
+              });
+            }
+          }
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
           if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);
@@ -1211,7 +1418,6 @@ function scanExtraScripts(
   return added;
 }
 
-const DEDICATED_UNIT_SCRIPT = /^(?:test[:_-]?(?:unit|src)|js-test-unit|unit)$/iu;
 const LIVE_SERVER_WRAPPER = /\b(?:start-server-and-test|wait-on|concurrently)\b/u;
 
 function vitestConfigBrowserProvider(
@@ -1248,18 +1454,6 @@ function formatOmittedSteps(items: readonly string[]): string {
   return `${items.slice(0, 5).join(', ')}, and ${items.length - 5} other steps`;
 }
 
-function hasUnsafeLifecycleHook(key: string, scripts: Readonly<Record<string, string>>): boolean {
-  return [`pre${key}`, `post${key}`].some((hook) => isRealTestScript(scripts[hook]));
-}
-
-function runnerDeclaredAtRoot(runner: TestRunner, rootDeps: ReadonlySet<string>): boolean {
-  if (runner === 'node' || runner === 'bun') return true;
-  if (runner === 'vitest') return rootDeps.has('vitest') || rootDeps.has('vite-plus');
-  if (runner === 'jest') return rootDeps.has('jest');
-  if (runner === 'mocha') return rootDeps.has('mocha');
-  return rootDeps.has('@playwright/test');
-}
-
 function pnpmConfigArgsOf(
   pm: PackageManager | null,
   disablePnpmVersionManage: boolean,
@@ -1270,213 +1464,6 @@ function pnpmConfigArgsOf(
     ...(disablePnpmVersionManage ? ['--config.manage-package-manager-versions=false'] : []),
     ...(disablePnpmDepsVerify ? ['--config.verify-deps-before-run=false'] : []),
   ];
-}
-
-// The outer word is for the shell. Inside it, init parses the argument list again.
-function printedTestOptions(target: PresetCommand): { options: string } | { value: string } {
-  const args = [target.tool, ...(target.args ?? [])];
-  const line = args
-    .map((arg) => (arg === '' || /[\s&;()]/u.test(arg) ? `'${arg}'` : arg))
-    .join(' ');
-  const read = commandWords(line);
-  const command = shellWord(line);
-  if (!command || read?.length !== args.length || args.some((arg, i) => arg !== read[i])) {
-    return { value: args.find((arg) => /[$%!`"'\\\r\n]/u.test(arg)) ?? line };
-  }
-  const format = target.format === 'junit-xml' ? '' : ` --test-format ${target.format}`;
-  const report = target.reports === 'stdout' ? 'stdout' : target.reports[0]!.files;
-  const reports = shellWord(report);
-  if (!reports) return { value: report };
-  const cwd = target.cwd && target.cwd !== '.' ? shellWord(target.cwd) : '';
-  if (cwd === null) return { value: target.cwd! };
-  const folder = cwd ? ` --test-folder ${cwd}` : '';
-  return { options: `--test-command ${command}${format} --test-reports ${reports}${folder}` };
-}
-
-function extractUnitScriptAdvice(
-  paths: readonly string[],
-  read: PresetProject['read'],
-  root: Manifest | null,
-  rootDeps: ReadonlySet<string>,
-  pm: PackageManager | null,
-  pnpmConfigArgs: readonly string[],
-): string | null {
-  if (!pm || !root) return null;
-  const scripts = scriptsOf(root);
-  const rawTest = scripts['test'];
-  if (!isRealTestScript(rawTest) || LIVE_SERVER_WRAPPER.test(rawTest)) return null;
-
-  const visited = new Set<string>();
-  let sawWrappedUnit = false;
-
-  const toCleanUnitTarget = (
-    linkText: string,
-    scriptKey: string | undefined,
-  ): PlannedTarget | null => {
-    const parsed = inspectScriptLink(linkText);
-    if (
-      parsed.kind !== 'runner' ||
-      parsed.runner === 'playwright' ||
-      parsed.conflict ||
-      hasDanglingValueFlag(parsed.args) ||
-      (scriptKey && isArglessHelperScript(scriptKey, parsed.runner, parsed.args)) ||
-      !runnerDeclaredAtRoot(parsed.runner, rootDeps)
-    ) {
-      return null;
-    }
-    return {
-      runner: parsed.runner,
-      scope: '.',
-      ...(scriptKey ? { scriptKey } : {}),
-      args: parsed.args,
-      addRun: parsed.addRun,
-      nodePositional: parsed.nodePositional,
-      wrapped: parsed.wrapped,
-      coverage: parsed.coverage,
-    };
-  };
-
-  const hookLabels = (name: string, which: 'pre' | 'post') => {
-    const hook = `${which}${name}`;
-    return isRealTestScript(scripts[hook]) ? [`"${hook}"`] : [];
-  };
-
-  const findNamedUnit = (
-    key: string,
-    value: string,
-    depth: number,
-  ): { readonly target: PlannedTarget; readonly omitted: string[] } | null => {
-    if (depth > 3 || visited.has(key)) return null;
-    visited.add(key);
-    const links = splitAndChain(value);
-    if (!links) return null;
-    if (
-      key !== 'test' &&
-      DEDICATED_UNIT_SCRIPT.test(key) &&
-      links.length === 1 &&
-      !hasUnsafeLifecycleHook(key, scripts)
-    ) {
-      const target = toCleanUnitTarget(links[0]!, key);
-      if (target) return { target, omitted: [] };
-    }
-    for (let index = 0; index < links.length; index += 1) {
-      const raw = links[index]!;
-      const hop = followScriptHop(raw, key, scripts);
-      if (hop) {
-        if (hop.extra.some((arg) => arg !== '-s' && arg !== '--silent')) continue;
-        const found = findNamedUnit(hop.key, hop.value, depth + 1);
-        if (found) {
-          const before = [
-            ...hookLabels(key, 'pre'),
-            ...links.slice(0, index).flatMap((link) => describeOmittedLink(link, key, scripts)),
-          ];
-          const after = [
-            ...links.slice(index + 1).flatMap((link) => describeOmittedLink(link, key, scripts)),
-            ...hookLabels(key, 'post'),
-          ];
-          return { target: found.target, omitted: [...before, ...found.omitted, ...after] };
-        }
-        continue;
-      }
-      const wrappedHop = followWrappedScriptHop(raw, key, scripts);
-      if (wrappedHop) {
-        if (hasUnitRunnerInScript(wrappedHop.value, wrappedHop.key, scripts)) {
-          sawWrappedUnit = true;
-        }
-        continue;
-      }
-      const parsed = inspectScriptLink(raw);
-      if (parsed.kind === 'run-all') {
-        const expanded = expandRunAll(parsed.rest, key, scripts);
-        if (!expanded) continue;
-        if (parsed.wrapped) {
-          if (
-            expanded.some(
-              (name) =>
-                Boolean(scripts[name]) && hasUnitRunnerInScript(scripts[name]!, name, scripts),
-            )
-          ) {
-            sawWrappedUnit = true;
-          }
-          continue;
-        }
-        for (let item = 0; item < expanded.length; item += 1) {
-          const name = expanded[item]!;
-          const sub = scripts[name];
-          if (!sub) continue;
-          const found = findNamedUnit(name, sub, depth + 1);
-          if (found) {
-            const before = [
-              ...hookLabels(key, 'pre'),
-              ...links.slice(0, index).flatMap((link) => describeOmittedLink(link, key, scripts)),
-              ...expanded.slice(0, item).map((sibling) => `"${sibling}"`),
-            ];
-            const after = [
-              ...expanded.slice(item + 1).map((sibling) => `"${sibling}"`),
-              ...links.slice(index + 1).flatMap((link) => describeOmittedLink(link, key, scripts)),
-              ...hookLabels(key, 'post'),
-            ];
-            return { target: found.target, omitted: [...before, ...found.omitted, ...after] };
-          }
-        }
-      }
-    }
-    return null;
-  };
-
-  let match = findNamedUnit('test', rawTest, 0);
-  if (!match) {
-    const testLinks = splitAndChain(rawTest);
-    if (testLinks && testLinks.length > 1) {
-      const firstTarget = toCleanUnitTarget(testLinks[0]!, undefined);
-      if (firstTarget) {
-        if (firstTarget.wrapped) {
-          sawWrappedUnit = true;
-        } else {
-          match = {
-            target: firstTarget,
-            omitted: [
-              ...hookLabels('test', 'pre'),
-              ...testLinks.slice(1).flatMap((link) => describeOmittedLink(link, 'test', scripts)),
-              ...hookLabels('test', 'post'),
-            ],
-          };
-        }
-      }
-    }
-  }
-  if (!match) return sawWrappedUnit ? GENERIC_EXAMPLE : null;
-
-  const { target: chosen, omitted } = match;
-  const emitted = emitTarget(
-    chosen,
-    pm,
-    pnpmConfigArgs,
-    undefined,
-    rootDeps,
-    paths.includes('pnpm-workspace.yaml'),
-    new Set(),
-    false,
-    0,
-  );
-  if (typeof emitted === 'string') return null;
-  const printed = printedTestOptions(emitted);
-  const browserProvider =
-    chosen.runner === 'vitest' ? vitestConfigBrowserProvider(paths, read, chosen.args ?? []) : null;
-  const envPart =
-    browserProvider === 'playwright' ? ' --test-environment PLAYWRIGHT_BROWSERS_PATH' : '';
-  const uniqueOmitted = [...new Set(omitted)];
-  const scopePart =
-    uniqueOmitted.length > 0
-      ? ` This runs only ${chosen.scriptKey ? `"${chosen.scriptKey}"` : 'the first step of "test"'}; ${formatOmittedSteps(uniqueOmitted)} ${uniqueOmitted.length === 1 ? 'is' : 'are'} not part of it.`
-      : '';
-  const browserPart =
-    browserProvider === 'other'
-      ? ' Its Vitest config enables browser mode with another provider, so that browser must be installed.'
-      : '';
-  if ('value' in printed)
-    return `Name the test command and reports for ${JSON.stringify(printed.value)} in the project settings.${scopePart}${browserPart}`;
-  return `Name its test command, for example ${printed.options}${envPart}.${scopePart}${browserPart}`;
 }
 
 function splitShellSegments(script: string): string[] {
@@ -1527,8 +1514,9 @@ function inspectRawMochaScript(rawTest: string | undefined): {
   readonly dropsSelection: boolean;
 } {
   if (!isRealTestScript(rawTest)) return { runsMocha: false, dropsSelection: false };
+  const normalized = rawTest.replace(/\\\r?\n/gu, ' ');
   let runsMocha = false;
-  for (const segment of splitShellSegments(rawTest)) {
+  for (const segment of splitShellSegments(normalized)) {
     const words = commandWords(segment);
     if (!words) {
       if (/\bmocha\b/u.test(segment)) return { runsMocha: true, dropsSelection: true };
@@ -1565,6 +1553,12 @@ function inspectRawMochaScript(rawTest: string | undefined): {
       if (unwrapped) rest = unwrapped;
     }
     const head = rest[0] ?? '';
+    if (
+      head === 'node' &&
+      rest.slice(1).some((arg) => /(?:^|\/)mocha(?:\.[cm]?js)?$/u.test(arg.replaceAll('\\', '/')))
+    ) {
+      return { runsMocha: true, dropsSelection: true };
+    }
     if (head !== 'mocha' && !/(?:^|\/)mocha(?:\.js)?$/u.test(head.replaceAll('\\', '/'))) continue;
     runsMocha = true;
     if (envWrapped) return { runsMocha: true, dropsSelection: true };
@@ -1807,6 +1801,7 @@ function detectAdviceRunner(
   const rootScriptsMap = scriptsOf(root);
   const rawTest = rootScriptsMap['test'];
   if (isRealTestScript(rawTest) && LIVE_SERVER_WRAPPER.test(rawTest)) return 'generic';
+  if (isRealTestScript(rawTest) && /\bng\s+test\b/u.test(rawTest)) return 'generic';
   const namesMemberManifest = members.some(
     (member) =>
       refusal.includes(` in "${member.folder}/package.json"`) ||
@@ -1814,7 +1809,8 @@ function detectAdviceRunner(
   );
   if (
     members.length > 0 &&
-    ((isRealTestScript(rawTest) && /\b(?:turbo|lage)\b/u.test(rawTest)) || namesMemberManifest)
+    ((isRealTestScript(rawTest) && /\b(?:turbo|lage|vp\s+run)\b|^\s*echo\b/u.test(rawTest)) ||
+      namesMemberManifest)
   ) {
     return 'generic';
   }
@@ -1918,9 +1914,33 @@ export function commands(project: PresetProject): PresetAnswer {
     });
   }
   const customAdvice =
-    answer === OWN_LAUNCHER_REFUSAL || /Plug'n'Play/u.test(answer)
+    /Plug'n'Play/u.test(answer) || !pm
       ? null
-      : extractUnitScriptAdvice(paths, read, root, rootDeps, pm, pnpmConfigArgs);
+      : buildRefusalAdvice({
+          refusal: answer,
+          paths,
+          read,
+          root,
+          members,
+          rootDeps,
+          pm,
+          pnpmConfigArgs,
+          emitTarget: (target, member, used) =>
+            emitTarget(
+              target,
+              pm,
+              pnpmConfigArgs,
+              member,
+              rootDeps,
+              paths.includes('pnpm-workspace.yaml'),
+              used,
+              false,
+              0,
+            ),
+          formatOmittedSteps,
+          describeOmittedLink,
+          vitestConfigBrowserProvider: (args) => vitestConfigBrowserProvider(paths, read, args),
+        });
   const runner = detectAdviceRunner(answer, paths, read, root, members, rootDeps, pm);
   if (
     !customAdvice &&
@@ -3174,6 +3194,7 @@ function planCommands(
     rootPlaywrightConfigs.length <= 1 &&
     (rootPlaywrightConfigs.length === 0 ||
       isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
+  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
   const fitsLegacy =
     !rootExpanded &&
     !addedExtra &&
@@ -3187,8 +3208,12 @@ function planCommands(
         (target.scriptKey === undefined || target.scriptKey === 'test') &&
         /^(?:node|playwright)$/u.test(target.runner) &&
         !target.wrapped &&
-        (target.runner === 'node' ||
-          (!target.args?.length && !target.addRun && rootPlaywrightStatic)),
+        (target.runner === 'node'
+          ? target.scriptKey === 'test'
+            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
+              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
+            : !target.args?.length
+          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
     );
   return {
     commands: result,
