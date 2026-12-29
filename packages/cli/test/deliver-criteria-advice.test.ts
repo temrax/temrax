@@ -62,25 +62,39 @@ const gaps: CriteriaGaps = {
 const node = "await t.test('total-with-tax=' + total.toFixed(2), () => {});";
 const vitest = "await annotate(total.toFixed(2), 'total-with-tax');";
 const python = 'record_property("total-with-tax", f"{total:.2f}")';
+const pythonSetup =
+  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family to xunit1 in your existing pytest configuration.';
+const goSetup =
+  'Use t.Attr with Go 1.25+. With older Go, append one line per name to the file named by TEMRAX_PROOF when set.';
+const jsSetup =
+  "At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');";
+const context = 'Vitest 3.2+ with { annotate } from the test context: ';
+const olderVitest =
+  'For older or unknown Vitest versions, use a project test command with TEMRAX_PROOF.';
+const file =
+  "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'total-with-tax=' + total.toFixed(2) + '\\n');";
 
 test('the examples follow the project commands, including a Vitest report written by npm', () => {
   const example = (stack: StackConfig) => criteriaStop(gaps, stack).next[0]!.split('\n').slice(1);
   const own = (tool: string, args: string[], format = 'junit-xml') =>
     example({ adapter: 'command', commands: [command({ tool, args, format })] });
-  assert.deepEqual(example({ adapter: 'node' }), ['node --test: ' + node, 'Vitest: ' + vitest]);
+  assert.deepEqual(example({ adapter: 'node' }), [
+    'node --test: ' + node,
+    context + vitest,
+    olderVitest,
+  ]);
   assert.deepEqual(own('node', ['--test', '--test-reporter=junit']), [node]);
   assert.deepEqual(
     own('npm', ['run', 'test', '--', '--reporter=junit', '--outputFile={reports}/vitest.xml']),
-    [vitest],
+    [jsSetup, file],
   );
-  assert.deepEqual(own('npm', ['run', 'test', '--', '--json'], 'jest-json'), [
-    "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'total-with-tax=' + total.toFixed(2) + '\\n');",
-  ]);
+  assert.deepEqual(own('npm', ['run', 'test', '--', '--json'], 'jest-json'), [jsSetup, file]);
   assert.deepEqual(own('go', ['test', '-json'], 'go-json'), [
+    goSetup,
     't.Attr("total-with-tax", fmt.Sprintf("%.2f", total))',
   ]);
-  assert.deepEqual(example({ adapter: 'python' }), [python]);
-  assert.deepEqual(own('pytest', ['--junitxml=tests.xml']), [python]);
+  assert.deepEqual(example({ adapter: 'python' }), [pythonSetup, python]);
+  assert.deepEqual(own('pytest', ['--junitxml=tests.xml']), [pythonSetup, python]);
   assert.deepEqual(own('tool', []), [
     'If the environment variable TEMRAX_PROOF is set, append one line to the file it names: total-with-tax= followed by the value the test measured.',
   ]);
@@ -109,7 +123,11 @@ test('report a measured message or count without copying the requested text into
     const stop = criteriaStop({ ...gaps, tests }, stack, true);
     assert.ok(stop.message.includes('empty-order (expected ' + JSON.stringify(expected) + ')'));
     const advice = stop.next[0]!;
-    assert.ok(advice.includes('Report what the test measured, never the expected text itself.'));
+    assert.ok(
+      advice.startsWith(
+        'Assert the result in the test, then report what the test measured, never the expected text itself.',
+      ),
+    );
     assert.ok(!advice.includes(expected));
     return advice.split('\n').slice(1);
   };
@@ -119,21 +137,56 @@ test('report a measured message or count without copying the requested text into
   } as const;
   assert.deepEqual(report({ adapter: 'node' }), [
     "node --test: await t.test('empty-order=' + error.message, () => {});",
-    "Vitest: await annotate(error.message, 'empty-order');",
+    context + "await annotate(error.message, 'empty-order');",
+    olderVitest,
   ]);
   assert.deepEqual(report({ adapter: 'python' }), [
+    pythonSetup,
     'record_property("empty-order", str(error.value))',
   ]);
-  assert.deepEqual(report(go), ['t.Attr("empty-order", err.Error())']);
-  assert.deepEqual(report(go, '-12'), ['t.Attr("empty-order", fmt.Sprint(count))']);
+  assert.deepEqual(report(go), [goSetup, 't.Attr("empty-order", err.Error())']);
+  assert.deepEqual(report(go, '-12'), [goSetup, 't.Attr("empty-order", fmt.Sprint(count))']);
   assert.deepEqual(report({ adapter: 'python' }, '12'), [
+    pythonSetup,
     'record_property("empty-order", str(count))',
   ]);
   assert.deepEqual(report({ adapter: 'command', commands: [command({ format: 'jest-json' })] }), [
+    jsSetup,
     "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'empty-order=' + error.message + '\\n');",
   ]);
 });
 
+test('only a pinned Vitest release with a test context annotation gets that example', () => {
+  const example = (tool: string, ...args: string[]) =>
+    criteriaStop(
+      { ...gaps, tests: [{ id: 'units', expected: '44' }] },
+      { adapter: 'command', commands: [command({ tool, args, format: 'junit-xml' })] },
+    )
+      .next[0]!.split('\n')
+      .slice(1);
+  const annotation = [context + "await annotate(String(count), 'units');"];
+  assert.deepEqual(example('npx', 'vitest@3.2.0', 'run'), annotation);
+  assert.deepEqual(example('pnpm', 'dlx', 'vitest@4.0.1'), annotation);
+  assert.deepEqual(example('npm', 'exec', 'vitest@3.10.0'), annotation);
+  const measured = [
+    jsSetup,
+    "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'units=' + String(count) + '\\n');",
+  ];
+  assert.deepEqual(example('vitest', 'run'), measured);
+  for (const version of ['3.1.9', '2.9.0', '3.2.0-beta.1', 'latest', '^3.0.0']) {
+    assert.deepEqual(example('npx', 'vitest@' + version), measured);
+  }
+  assert.deepEqual(example('npm', 'run', 'vitest@3.2.0'), measured);
+});
+
+test('a second reporter beside Jest adds no second instruction for the same file', () => {
+  const commands = [
+    command({ tool: 'npx', args: ['playwright', 'test'], format: 'junit-xml' }),
+    command({ name: 'unit', tool: 'npx', args: ['jest', '--json'], format: 'jest-json' }),
+  ];
+  const advice = criteriaStop(gaps, { adapter: 'command', commands }).next[0]!;
+  assert.deepEqual(advice.split('\n').slice(1), [jsSetup, file]);
+});
 test('repairing a file alone needs no unrelated example', () => {
   const stop = criteriaStop(
     { ...gaps, tests: [], files: [{ id: 'install-doc', path: 'docs/setup.md' }] },
