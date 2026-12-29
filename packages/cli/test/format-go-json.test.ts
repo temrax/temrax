@@ -26,24 +26,44 @@ const finish = line('pass');
 const fresh = start + run + done + finish;
 
 const attr = line('attr', 'TestSum');
+const output = (Output: string) =>
+  JSON.stringify({ Action: 'output', Package: 'shop', Test: 'TestSum', Output }) + '\n';
 const stock = '{"Action":"attr","Package":"shop","Test":"TestSum","Key":"stock","Value":"2"}\n';
 
 test('Go attributes leave the running test and its result unchanged', () => {
   // Go omits Key and Value when they are empty and echoes attributes as output.
-  const frame = (Output: string) =>
-    JSON.stringify({ Action: 'output', Package: 'shop', Test: 'TestSum', Output }) + '\n';
-  const prefix = start + run + stock + frame('=== ATTR  TestSum stock 2\n') + attr;
+  const prefix = start + run + stock + output('=== ATTR  TestSum stock 2\n') + attr;
   assert.deepEqual(read(prefix + done + finish), [{ id: 'shop/TestSum', outcome: 'passed' }]);
   assert.deepEqual(read(prefix + line('skip', 'TestSum') + finish), [
     { id: 'shop/TestSum', outcome: 'skipped' },
   ]);
-  const failed = prefix + frame('wrong total\n') + line('fail', 'TestSum') + line('fail');
+  const failed = prefix + output('wrong total\n') + line('fail', 'TestSum') + line('fail');
   const messages: string[] = [];
   assert.deepEqual(
     goJson(Buffer.from(failed), (_, message) => messages.push(message)),
     [{ id: 'shop/TestSum', outcome: 'failed' }],
   );
   assert.deepEqual(messages, ['wrong total']);
+});
+
+test('a split Go attribute echo consumes no failure space and a lookalike stays visible', () => {
+  const value = 'x'.repeat(1500);
+  const echo = '=== ATTR  TestSum stock ' + value + '\n';
+  const split =
+    stock.replace('"2"', JSON.stringify(value)) +
+    output(echo.slice(0, 1024)) +
+    output(echo.slice(1024));
+  const message = '=== ATTR  TestSum wrong total';
+  const failed =
+    start +
+    run +
+    split.repeat(18) +
+    output(message + '\n') +
+    line('fail', 'TestSum') +
+    line('fail');
+  const messages: string[] = [];
+  goJson(Buffer.from(failed), (_, text) => messages.push(text));
+  assert.deepEqual(messages, [message]);
 });
 
 test('Go attributes require a running test and cannot replace its result or mask unknown actions', () => {
