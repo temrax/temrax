@@ -18,7 +18,21 @@ function refused(text: string, code: string): void {
 
 test('claim 8: the frozen router-only example remains readable and future versions refuse', () => {
   assert.deepEqual(parseConfig(example), JSON.parse(example));
-  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 11'), 'unsupported_version');
+  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 12'), 'unsupported_version');
+});
+
+test('only a single-user project from version 11 can choose who merges', () => {
+  const text = (schemaVersion: number, mode: string, merge?: string) =>
+    JSON.stringify({ schemaVersion, operation: { mode, merge } });
+  for (const merge of ['owner', 'default']) {
+    const valid = text(11, 'single-user', merge);
+    assert.deepEqual(parseConfig(valid), JSON.parse(valid));
+    refused(text(10, 'single-user', merge), 'invalid_document');
+    refused(text(11, 'team', merge), 'invalid_document');
+  }
+  refused(text(11, 'single-user', 'auto'), 'invalid_document');
+  for (const valid of [text(10, 'single-user'), text(11, 'single-user'), text(11, 'team')])
+    assert.deepEqual(parseConfig(valid), JSON.parse(valid));
 });
 
 test('claim 8: a unique key is accepted and every decoded duplicate is refused', () => {

@@ -7,7 +7,11 @@ host, review profile or approval process.
 
 ## Choose the enforcement point
 
-- **One user, no merge queue.** `temrax deliver` passes the checked revision to
+- **One user, owner decides.** [Reserve the merge](configuration-contract.md#reserve-the-merge-for-the-owner)
+  to keep the final decision. Temrax checks the change and leaves the target and queue
+  untouched. The handover gives you the pull request link on GitHub or the checked
+  commits on another server. It supplies no merge or collection command.
+- **One user, default delivery without a merge queue.** `temrax deliver` passes the checked revision to
   the local gate and lands only that commit (`merged`, `fast-forward`), where the rules of the
   default branch and the repository's merge settings allow it to move the branch (`CREATION`,
   `DELETION`, and `NON_FAST_FORWARD` rules do not stop it; other rules such as `PULL_REQUEST` or
@@ -18,7 +22,7 @@ host, review profile or approval process.
   command decide then, and a base that moves in between is not tested again. This catches mistakes
   in that path. The caller controls local tools and credentials. Someone with push rights can use a
   substitute tool or merge outside Temrax. Local success gives no server enforcement.
-- **Required merge queue.** Protect the branch and let `temrax deliver` queue the verified commit
+- **Required merge queue, default delivery.** Protect the branch and let `temrax deliver` queue the verified commit
   (`enqueued`), with your own CI running required tests on `merge_group`. See
   [Temrax with your merge queue](your-merge-queue.md). Temrax also includes an optional server
   queue gate for plain Node.js and Python projects.

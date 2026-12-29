@@ -22,14 +22,35 @@ Keep older readers and fixtures.
 | 8 | [QA plans for protected paths](../design/review-command.md#planning-qa) |
 | 9 | [API budget policy](../../packages/router/README.md#limits-and-budgets) |
 | 10 | [Test commands of the project](../design/test-commands.md), [agents that work in a client](../../packages/cli/README.md#all-agents-of-a-project), [reviewers for each author](../../packages/cli/README.md#temrax-agents-review), and `review.rounds` up to 50 |
+| 11 | [Reserve the merge for the owner](#reserve-the-merge-for-the-owner) in a single-user project |
 
 The router works on its own. Every object is closed. Refuse unknown sections,
 keys and versions, duplicate keys at any depth, `__proto__` and `constructor`
 before merging any layers.
 
-In version 10, top-level `teamCheck` (`workflow-pr` or `workflow-queue`) enables the
+From version 10, top-level `teamCheck` (`workflow-pr` or `workflow-queue`) enables the
 [required GitHub workflow check](../design/test-commands.md#required-workflow) with
 `operation.mode: "single-user"`.
+
+## Reserve the merge for the owner
+
+To check changes and decide yourself when to merge, edit `temrax.config.json` on the
+target branch. Set `schemaVersion` to `11` and keep the other settings. The operation
+entry should read `"operation": { "mode": "single-user", "merge": "owner" }`.
+
+The target branch decides. A setting added in a pull request takes effect only after
+it lands. Versions 1 through 10 and team mode reject `operation.merge`. In version 11,
+omit the field or set it to `"default"` to use the usual delivery path.
+
+After the required checks and reviews pass, Temrax leaves the target unchanged, even
+when you run delivery again. On GitHub, open the pull request link and decide whether
+to merge there. Temrax leaves the queue untouched. On other Git servers, compare the
+target, base and checked commit with the values on your server before merging there.
+If either branch moved, run `temrax deliver` again.
+
+A handover counts as zero deliveries. After you merge on GitHub, a matching squash,
+merge commit or rebase can count once. Temrax needs evidence tying the landing to
+the checked change and base. A different base cannot inherit the earlier result.
 
 ## Layers and trust
 
@@ -37,7 +58,7 @@ The loader applies package defaults (1), protected project configuration (3), th
 
 The loader requires an explicit source: a trusted installation directory or a repository plus full immutable base commit. It reads only `temrax.config.json`; the Git source reads the blob at that commit, never the working tree. There is no candidate source or implicit cwd search. The trusted launcher is responsible for selecting the installation/base; a caller-supplied label alone is not proof of trust. Run overrides may change only router route, assignments, budget and timeout. They cannot change security, credentials, model definitions, effect levels or stages. Defaults grant no credential, model or read permission. Filesystem and Git reads have explicit injectable seams.
 
-In version 10, top-level `githubHost` pins a single-user repository's confirmed GitHub Enterprise
+From version 10, top-level `githubHost` pins a single-user repository's confirmed GitHub Enterprise
 host (`*.ghe.com` or GHES 3.21+) from the default branch only.
 
 ## Secrets and stages

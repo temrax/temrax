@@ -45,7 +45,8 @@ dotnet restore
 
 > GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".
 
-Temrax reads and merges your pull request through `gh`. [Install it](https://cli.github.com), then:
+Temrax uses `gh` to read your pull request even when you reserve the merge for yourself.
+[Install it](https://cli.github.com), then:
 
 ```sh
 gh auth login

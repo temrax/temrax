@@ -8,6 +8,7 @@ import schemaV7 from '../config-v7.schema.json' with { type: 'json' };
 import schemaV8 from '../config-v8.schema.json' with { type: 'json' };
 import schemaV9 from '../config-v9.schema.json' with { type: 'json' };
 import schemaV10 from '../config-v10.schema.json' with { type: 'json' };
+import schemaV11 from '../config-v11.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -48,6 +49,7 @@ const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [8, compileResultSchema(schemaV8)],
   [9, compileResultSchema(schemaV9)],
   [10, compileResultSchema(schemaV10)],
+  [11, compileResultSchema(schemaV11)],
 ]);
 const supportedVersions = [...schemas.keys()];
 const maximumConfigLength = 1024 * 1024;
@@ -406,6 +408,8 @@ function checkGovernance(layer: Exclude<ConfigLayer, { schemaVersion: 1 | 2 | 3 
   if (fromVersion10(layer) && layer.teamCheck !== undefined && layer.githubHost !== undefined)
     throw new ConfigRefusal('team_check_host');
   if (layer.operation?.mode !== 'team') return;
+  if (layer.schemaVersion === 11 && layer.operation.merge !== undefined)
+    throw new ConfigRefusal('invalid_document');
   if (fromVersion10(layer) && layer.teamCheck !== undefined)
     throw new ConfigRefusal('team_check_mode_conflict');
   const levels = [
@@ -429,7 +433,7 @@ export function parseConfig(text: string): ConfigLayer {
   const document = decodeJsonText(text, maximumConfigLength, refuse);
   const version = readSchemaVersion(document, supportedVersions, refuse);
   if (
-    version === 10 &&
+    version >= 10 &&
     typeof document === 'object' &&
     document &&
     'teamCheck' in document &&

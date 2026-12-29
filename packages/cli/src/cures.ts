@@ -290,6 +290,22 @@ export const cures = {
     `Temrax cannot read what lies in the checkout: ${someOf(paths)}. Give yourself the right to read it, or move it out of the checkout.`,
   queueRequired:
     'This landing needs the merge queue of the default branch. Team mode always does: set one up on GitHub. For a single user start again, since a queue has just been turned on.',
+  changedLandingBase:
+    'The target branch moved after the checks. This merge is not verified against the new base.',
+  ownerMerge: (
+    target: string,
+    base: string,
+    head: string,
+    how: string,
+    asks: HandOver['asks'] = [],
+  ) =>
+    [
+      'Nothing has landed yet. This project reserves the merge for its owner (operation.merge in temrax.config.json).',
+      'Temrax checked ' + head + ' against ' + target + ' at ' + base + '.',
+      ...(asks.length ? ['The branch requires ' + demanded(asks) + '.'] : []),
+      'If either commit changes, this verification no longer applies. Run temrax deliver again.',
+      how,
+    ].join(' '),
   verified: (change: Verified) => {
     const { repository, id, target, base, head, merge, folder } = change;
     const deliver = temraxCommand('deliver');
@@ -783,6 +799,7 @@ export function proofReasons(proof: DeliveryProof, incomplete = false) {
 }
 
 export interface ProofStatus {
+  readonly owner?: boolean;
   readonly stored: boolean;
   readonly legacy: boolean;
   readonly landed: boolean;
@@ -799,17 +816,18 @@ export function mixedProof(proof: DeliveryProof): boolean {
 export function proofSentence(
   proof: DeliveryProof,
   state: 'verified' | 'proven' | 'open',
-  { stored, legacy, landed, incomplete, models }: ProofStatus,
+  { stored, legacy, landed, incomplete, models, owner }: ProofStatus,
 ) {
   if (legacy) return '';
   if (!stored) return 'Checks passed, proof open: Temrax could not store the proof.';
   const { count, checked, notes } = proofParts(proof);
   const suffix = notes.length ? '; ' + notes.join('; ') : '';
-  if (state === 'verified') {
+  if (state === 'verified' || (state === 'proven' && owner)) {
+    const label = landed ? 'Verified' : 'Proven on this commit';
     const reviewers = models?.join(' and ');
     if (reviewers && mixedProof(proof))
-      return `Verified: ${count}, reviewed by ${reviewers}: ${checked}${suffix}.`;
-    return `Verified: ${count}, ${checked}${reviewers ? ' and by ' + reviewers : ''}${suffix}.`;
+      return `${label}: ${count}, reviewed by ${reviewers}: ${checked}${suffix}.`;
+    return `${label}: ${count}, ${checked}${reviewers ? ' and by ' + reviewers : ''}${suffix}.`;
   }
   if (state === 'proven') return `${count} proven on this commit${suffix}. Nothing has landed yet.`;
   const unnamed = proof.criteria.every((item) => item.state === 'dropped');

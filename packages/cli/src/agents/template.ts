@@ -7,7 +7,7 @@ import { IMAGE_ROLE, LONG_EFFORTS, LONG_REVIEW_MS } from './hints.ts';
 import type { Setup } from './matrix.ts';
 import { usualKeyName } from '../keys.ts';
 
-export type ConfigFile = Omit<Extract<ConfigLayer, { schemaVersion: 10 }>, 'schemaVersion'> & {
+export type ConfigFile = Omit<Extract<ConfigLayer, { schemaVersion: 11 }>, 'schemaVersion'> & {
   readonly schemaVersion: number;
 };
 type ModelProfile = NonNullable<ConfigFile['models']>[number];

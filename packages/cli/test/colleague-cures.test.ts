@@ -57,9 +57,9 @@ function uiData(htmlPath: string): {
 }
 
 test('verify run tells colleagues to upgrade Temrax when base temrax.config.json has a newer schemaVersion', async (t) => {
-  const world = repoWithFiles(t, 'v11-verify', {
+  const world = repoWithFiles(t, 'v12-verify', {
     'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }) + '\n',
-    'temrax.config.json': JSON.stringify({ schemaVersion: 11 }) + '\n',
+    'temrax.config.json': JSON.stringify({ schemaVersion: 12 }) + '\n',
   });
   const base = git(world.folder, ['rev-parse', 'HEAD']);
   commitAll(world.folder, { 'src/a.js': 'export const a = 1;\n' });
@@ -76,13 +76,13 @@ test('verify run tells colleagues to upgrade Temrax when base temrax.config.json
 });
 
 test('observe and ui explain unsupported_version for both project and --config-dir configs without misleading invalid_document', async (t) => {
-  // 1. Project config on main with schemaVersion 11 -> both observe and ui tell user to upgrade.
-  const projectV11 = repoWithFiles(t, 'v11-observe', {
+  // 1. Project config on main with schemaVersion 12 -> both observe and ui tell user to upgrade.
+  const projectV12 = repoWithFiles(t, 'v12-observe', {
     'package.json': '{"name":"app"}\n',
-    'temrax.config.json': JSON.stringify({ schemaVersion: 11 }) + '\n',
+    'temrax.config.json': JSON.stringify({ schemaVersion: 12 }) + '\n',
   });
-  const emptyClaude = join(projectV11.root, 'claude-empty');
-  const emptyCodex = join(projectV11.root, 'codex-empty');
+  const emptyClaude = join(projectV12.root, 'claude-empty');
+  const emptyCodex = join(projectV12.root, 'codex-empty');
   mkdirSync(emptyClaude, { recursive: true });
   mkdirSync(emptyCodex, { recursive: true });
   const isolated = [
@@ -94,20 +94,20 @@ test('observe and ui explain unsupported_version for both project and --config-d
     emptyCodex,
   ];
   assert.equal(
-    await run(['observe', '--repository', projectV11.folder, ...isolated], projectV11.host),
+    await run(['observe', '--repository', projectV12.folder, ...isolated], projectV12.host),
     EXIT.refused,
   );
-  const obsLine = projectV11.answer();
+  const obsLine = projectV12.answer();
   assert.equal(obsLine.refusal, 'config_refused');
   assert.match(obsLine.message, /unsupported_version \(project\)/u);
   assert.match(obsLine.message, /Upgrade Temrax/u);
   assert.match(obsLine.message, /temrax\.config\.json/u);
 
   assert.equal(
-    await run(['ui', '--repository', projectV11.folder, ...isolated, '--no-open'], projectV11.host),
+    await run(['ui', '--repository', projectV12.folder, ...isolated, '--no-open'], projectV12.host),
     EXIT.passed,
   );
-  const uiLine = projectV11.answer();
+  const uiLine = projectV12.answer();
   assert.deepEqual([uiLine.journal, uiLine.code], ['unreadable', 'config_refused']);
   const pageData = uiData(uiLine.page);
   assert.equal(pageData.journal.state, 'unreadable');
@@ -115,21 +115,21 @@ test('observe and ui explain unsupported_version for both project and --config-d
   assert.match(pageData.journal.message ?? '', /unsupported_version \(project\)/u);
   assert.match(pageData.journal.message ?? '', /Upgrade Temrax/u);
 
-  // 2. Installation config (--config-dir) with schemaVersion 11 -> names --config-dir, not default branch.
-  const installDir = join(projectV11.root, 'install-cfg');
+  // 2. Installation config (--config-dir) with schemaVersion 12 -> names --config-dir, not default branch.
+  const installDir = join(projectV12.root, 'install-cfg');
   mkdirSync(installDir, { recursive: true });
   writeFileSync(
     join(installDir, 'temrax.config.json'),
-    JSON.stringify({ schemaVersion: 11 }) + '\n',
+    JSON.stringify({ schemaVersion: 12 }) + '\n',
   );
   assert.equal(
     await run(
-      ['observe', '--repository', projectV11.folder, ...isolated, '--config-dir', installDir],
-      projectV11.host,
+      ['observe', '--repository', projectV12.folder, ...isolated, '--config-dir', installDir],
+      projectV12.host,
     ),
     EXIT.refused,
   );
-  const instLine = projectV11.answer();
+  const instLine = projectV12.answer();
   assert.equal(instLine.refusal, 'config_refused');
   assert.match(instLine.message, /unsupported_version/u);
   assert.match(instLine.message, /Upgrade Temrax/u);
@@ -153,49 +153,49 @@ test('observe and ui explain unsupported_version for both project and --config-d
 });
 
 test('init refuses unsupported schemaVersion with upgrade advice across recognized, unknown, and --test-command repos', async (t) => {
-  const v11Text =
-    JSON.stringify({ schemaVersion: 11, operation: { mode: 'single-user' } }, null, 2) + '\n';
+  const v12Text =
+    JSON.stringify({ schemaVersion: 12, operation: { mode: 'single-user' } }, null, 2) + '\n';
 
-  // 1. Recognized Node repo with schemaVersion 11.
-  const nodeV11 = repoWithFiles(t, 'init-node-v11', {
+  // 1. Recognized Node repo with schemaVersion 12.
+  const nodeV12 = repoWithFiles(t, 'init-node-v12', {
     'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }) + '\n',
-    'temrax.config.json': v11Text,
+    'temrax.config.json': v12Text,
   });
-  assert.equal(await run(['init', '--repository', nodeV11.folder], nodeV11.host), EXIT.refused);
-  assert.equal(nodeV11.answer().refusal, 'init_conflict');
-  assert.match(nodeV11.answer().message, /schemaVersion/u);
-  assert.match(nodeV11.answer().message, /upgrade Temrax/iu);
-  assert.doesNotMatch(nodeV11.answer().message, /delete the file and run temrax init/u);
-  assert.equal(readFileSync(join(nodeV11.folder, 'temrax.config.json'), 'utf8'), v11Text);
+  assert.equal(await run(['init', '--repository', nodeV12.folder], nodeV12.host), EXIT.refused);
+  assert.equal(nodeV12.answer().refusal, 'init_conflict');
+  assert.match(nodeV12.answer().message, /schemaVersion/u);
+  assert.match(nodeV12.answer().message, /upgrade Temrax/iu);
+  assert.doesNotMatch(nodeV12.answer().message, /delete the file and run temrax init/u);
+  assert.equal(readFileSync(join(nodeV12.folder, 'temrax.config.json'), 'utf8'), v12Text);
 
-  // 2. Unknown future stack (e.g., Zig) with schemaVersion 11 -> init_conflict (NOT false stack_unknown).
-  const zigV11 = repoWithFiles(t, 'init-zig-v11', {
+  // 2. Unknown future stack (e.g., Zig) with schemaVersion 12 -> init_conflict (NOT false stack_unknown).
+  const zigV12 = repoWithFiles(t, 'init-zig-v12', {
     'build.zig': 'pub fn build() void {}\n',
-    'temrax.config.json': v11Text,
+    'temrax.config.json': v12Text,
   });
-  assert.equal(await run(['init', '--repository', zigV11.folder], zigV11.host), EXIT.refused);
-  assert.equal(zigV11.answer().refusal, 'init_conflict');
-  assert.match(zigV11.answer().message, /upgrade Temrax/iu);
-  assert.equal(readFileSync(join(zigV11.folder, 'temrax.config.json'), 'utf8'), v11Text);
+  assert.equal(await run(['init', '--repository', zigV12.folder], zigV12.host), EXIT.refused);
+  assert.equal(zigV12.answer().refusal, 'init_conflict');
+  assert.match(zigV12.answer().message, /upgrade Temrax/iu);
+  assert.equal(readFileSync(join(zigV12.folder, 'temrax.config.json'), 'utf8'), v12Text);
 
-  // 3. Explicit --test-command on schemaVersion 11 -> still warns to upgrade instead of deleting.
+  // 3. Explicit --test-command on schemaVersion 12 -> still warns to upgrade instead of deleting.
   assert.equal(
     await run(
       [
         'init',
         '--repository',
-        zigV11.folder,
+        zigV12.folder,
         '--test-command',
         'zig build test',
         '--test-reports',
         '{reports}/zig.xml',
       ],
-      zigV11.host,
+      zigV12.host,
     ),
     EXIT.refused,
   );
-  assert.equal(zigV11.answer().refusal, 'init_conflict');
-  assert.match(zigV11.answer().message, /upgrade Temrax/iu);
+  assert.equal(zigV12.answer().refusal, 'init_conflict');
+  assert.match(zigV12.answer().message, /upgrade Temrax/iu);
 
   // 4. Negative counterpart: supported schemaVersion 5 missing required fields stays generic init_conflict.
   const v5Bad = repoWithFiles(t, 'init-v5-bad', {

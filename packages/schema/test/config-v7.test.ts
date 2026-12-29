@@ -62,7 +62,7 @@ test('version 6 stays frozen and version 7 changes only work, releases and the m
 
 test('claim 8: a complete layer reads, each new field alone is refused in version 6', () => {
   assert.deepEqual(parseConfig(json(document)), document);
-  refused(json({ ...document, schemaVersion: 11 }), 'unsupported_version');
+  refused(json({ ...document, schemaVersion: 12 }), 'unsupported_version');
   refused(json({ schemaVersion: 6, work: {} }));
   refused(json({ schemaVersion: 6, observation: { measurementLine: false } }));
   refused(

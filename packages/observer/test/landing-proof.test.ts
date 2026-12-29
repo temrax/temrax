@@ -400,7 +400,7 @@ for (const { branchEmpty, landedEmpty } of [
       if (landedEmpty) replay(rev('main^{tree}'), 'Criterion stock: remaining => 2');
       replay(rev('feature~1^{tree}'), 'Update stock');
       replay(rev('feature^{tree}'), 'Update tax');
-      const { merges, witnessedHeads } = await read();
+      const { merges, witnessedHeads, rewrites } = await read();
       assert.equal(merges.length, 1);
       const landing = merges[0]!;
       assert.equal(landing.commit, rev('main'));
@@ -414,6 +414,18 @@ for (const { branchEmpty, landedEmpty } of [
       assert.deepEqual(
         observer.landingProof(landing, { ...local, heads: new Map([[landing.commit, head]]) }),
         { state: 'verified', record },
+      );
+      // GitHub can confirm the last parent without confirming an unchanged base.
+      assert.equal(rewrites.get(landing.commit)?.parent, rev('main^'));
+      assert.deepEqual(
+        observer.landingProof(landing, {
+          ...local,
+          heads: new Map([[landing.commit, head]]),
+          rewrites,
+        }),
+        landedEmpty
+          ? { state: 'open', reason: 'other_base', record: null }
+          : { state: 'verified', record },
       );
     },
   );

@@ -11,7 +11,7 @@ import { withQueueDecisions } from './queue-decisions.ts';
 
 /** Only the facts the observer needs. The caller reads and retains the complete local record. */
 export interface ProofRecord {
-  readonly subject: { readonly tree: string; readonly head: string };
+  readonly subject: { readonly base: string; readonly tree: string; readonly head: string };
   readonly verify: string;
   readonly review: { readonly request: boolean } | null;
   readonly unreadable: number;
@@ -25,6 +25,7 @@ export type OpenLanding =
   | 'no_criteria'
   | 'criteria_open'
   | 'review_without_request'
+  | 'other_base'
   | 'other_head'
   | 'head_unknown'
   | 'no_record'
@@ -41,6 +42,8 @@ export interface ProofFacts<P extends ProofRecord = ProofRecord> {
   readonly since: string | null;
   /** Witnessed heads keyed by the landed commit. */
   readonly heads: ReadonlyMap<string, string>;
+  /** For platform witnesses, which commits precede the last and first rewritten work. */
+  readonly rewrites?: ReadonlyMap<string, { parent: string; base: string }>;
 }
 
 function missing(record: ProofRecord): OpenLanding | null {
@@ -57,8 +60,18 @@ export function landingProof<P extends ProofRecord>(
   facts: ProofFacts<P>,
 ): LandingProof<P> | null {
   const { commit, decision, tree } = merge;
+  const head = decision?.head === commit ? commit : facts.heads.get(commit);
+  // A manual squash can keep both the branch head and its tree after the base moved.
+  const base = decision?.base ?? merge.base;
+  if (head && base) {
+    const rewrite = facts.rewrites?.get(commit);
+    if (rewrite && rewrite.base !== base)
+      return { state: 'open', reason: 'other_base', record: null };
+    const matching = facts.proofs.filter((record) => record.subject.head === head);
+    if (matching.length && matching.every((record) => record.subject.base !== base))
+      return { state: 'open', reason: 'other_base', record: null };
+  }
   if (!decision) return null;
-  const head = decision.head === commit ? commit : facts.heads.get(commit);
   let verified: P | null = null;
   let otherHead = false;
   let sameHead = false;
@@ -69,6 +82,7 @@ export function landingProof<P extends ProofRecord>(
       continue;
     }
     sameHead = true;
+    if (record.subject.base !== decision.base) continue;
     if (decision.verify !== null && record.verify !== decision.verify) continue;
     const reason = missing(record);
     if (reason !== null) return { state: 'open', reason, record };
@@ -134,6 +148,7 @@ export function proofsByLanding<P extends ProofRecord>(
   const result = new Map<string, LandingProof<P>>();
   if (facts.since === null && !facts.proofs.length) return result;
   const byTree = Map.groupBy(facts.proofs, (record) => record.subject.tree);
+  const byHead = Map.groupBy(facts.proofs, (record) => record.subject.head);
   // Use the same deduplicated journal entries as the analysis. Queue decisions need no usage or timing calculations.
   const undecided = deliveries.some((item) =>
     item.merges.some((merge) => !merge.decision && merge.pullRequest !== null),
@@ -143,7 +158,9 @@ export function proofsByLanding<P extends ProofRecord>(
     : deliveries;
   for (const { merges } of decided)
     for (const merge of merges) {
-      const proof = landingProof(merge, { ...facts, proofs: byTree.get(merge.tree) ?? [] });
+      const head = facts.heads.get(merge.commit);
+      const records = !merge.decision && head ? byHead.get(head) : byTree.get(merge.tree);
+      const proof = landingProof(merge, { ...facts, proofs: records ?? [] });
       if (proof !== null) result.set(merge.commit, proof);
     }
   return result;

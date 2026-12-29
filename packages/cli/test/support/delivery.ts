@@ -249,6 +249,7 @@ export async function setup(
       Object.assign(result.data.repository.defaultBranchRef, remote.rules);
       Object.assign(result.data.repository, remote.merges);
       result.data.repository.pullRequest.baseRefOid = row.base;
+      if (queue) Object.assign(result.data.repository.pullRequest, { isMergeQueueEnabled: true });
       if (tip !== base && git(work, ['merge-base', tip, row.head]) !== tip) {
         const tree = git(work, ['merge-tree', '--write-tree', tip, row.head]);
         const oid = git(work, [

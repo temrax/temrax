@@ -40,7 +40,7 @@ For host prerequisites, common first-hour stops, and removal, see
 - `verify` plans, approves and runs the verification of a checkout against its base.
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
-- `gate` decides a pull request, reports the decision and merges it when the gate allows;
+- `gate` reports its decision and merges when allowed unless the project reserves the merge for its owner.
   `gate accept` records an approver's acceptance at a terminal; `gate records` writes the
   operator's contract choice and checks the records a merge queue run is to judge from.
 - `host` marks this host as personal for the subscription of named providers, or removes the mark.
@@ -338,6 +338,15 @@ includes it) and confirms the exact merge tree and both parents. If the base aff
 tests or GitHub still records an older base, include the default branch and deliver again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
+
+### Keep the final merge for yourself
+
+Set `schemaVersion` to `11` and `operation.merge` to `"owner"` on the target branch of a
+single-user project. Keep your other settings. After checks and required reviews pass,
+`deliver` and the GitHub gate leave the target and queue unchanged, even on a second run.
+Use the pull request link to merge on GitHub. On another Git server, check the target,
+base and tested commit before merging there. If either tip moved, run delivery again.
+Omit the field or use `"default"` for the usual behavior below.
 
 ### A protected default branch
 
