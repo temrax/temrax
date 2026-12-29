@@ -10,6 +10,81 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.4.1
+
+- On Windows, two `temrax observe` runs can start together. One can report
+  `busy` while the other finishes and saves its results.
+- When setup has more skipped tests than it can list, it shows more of the
+  affected technologies before repeating one.
+- In Windows administrator terminals, verification prepares the new job
+  folder for your account. An empty folder left by a failed setup could
+  previously block the next attempt.
+- On GitLab, Gitea and other supported Git servers, `temrax observe --fetch`
+  can fetch the main branch over HTTPS or SSH.
+- The cost page separates work in sessions marked for several projects.
+  Responses it cannot assign are reported separately without a charge.
+
+### Packages
+
+All 25 published packages move together on 2026-12-29. To update from 1.4.0, install
+`temrax@1.4.1` in the same place. Keep your configuration and local records.
+Setup leaves existing commands in place. To replace a mistaken test command,
+move `temrax.config.json` to a safe place, run `temrax init` again and restore
+any custom settings from the saved copy.
+
+### Guarantees
+
+**Verification, delivery and observation (mechanics)**
+
+- When two observation reports share a timestamp, Temrax writes the second
+  report to a separate file. Releasing an old collector lock leaves a new
+  collector's lock in place.
+- Setup distinguishes helper files from tests in more projects. It recognises
+  additional Go build tags and Maven suite filters. It uses Hatch when the
+  default environment declares pytest and flags Playwright suites that need
+  a separately started server in more configurations.
+- Outside GitHub, setup names the branch if it can read the remote tip and
+  the local tip differs. Setup, verification and delivery make it easier to
+  spot links in submodules that point outside the project. When setup rejects
+  a nested JavaScript test command, it shows which scripts called it.
+- When the Windows helper folder fails its ownership or access check, Temrax
+  names that folder. The [planning guide](docs/delivery/plan-a-larger-request.md)
+  shows how to divide a larger request into changes that can ship separately.
+- On other Git servers, delivery can recognise a concurrent push when a
+  rejected update and a second check both show that the main branch moved.
+  The message tells you how to update your branch and try again.
+- If preparing a new empty job folder fails before reservation, Temrax tries
+  to remove it. Existing unsafe folders and jobs with an uncertain end still
+  block reuse. An adapter error during planning points to the failed step.
+- For older direct deliveries outside GitHub, Temrax explains when a missing
+  merge decision prevents counting. It can count new deliveries normally.
+- After you merge the main branch into a topic and deliver by fast-forward,
+  the cost page uses the correct changes for both adjacent deliveries.
+  It also shows a minimum count of direct commits on the main branch since
+  the first recorded delivery.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+A busy collector can still ask you to try again. Cost estimates depend on the
+session data and project marks available on this computer.
+
+Temrax uses the local Git history to identify direct commits. A direct commit
+whose title looks like a pull request, such as `Fix the cache (#27)`, is
+not counted as a direct commit.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery requires Git 2.38 or later, or 2.41
+when line endings differ between the checkout and the commit. Other Git servers
+use HTTPS or SSH.
+
+### Gaps
+
+An incomplete history can leave a delivery or its cost out of a report.
+See [known limits](docs/delivery/gaps.md).
+
 ## 1.4.0
 
 - In projects with a long history, Temrax can skip repeated work when it starts
