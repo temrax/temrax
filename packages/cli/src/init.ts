@@ -73,6 +73,7 @@ import {
   dotnetMtpHint,
   generalCommandHint,
   hintForTechnology,
+  ignoredDetails,
   ignoredFiles,
   ignoredNote,
   submoduleAdvice,
@@ -1880,9 +1881,24 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
-  const jsonNotes = presetNotes.filter(
-    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
-  );
+  const reports = reportsInCheckout(commands);
+  const advice = [
+    ignored.length > 0 ? ignoredNote(ignored, needed) : null,
+    externalNote,
+    rustNote,
+    upgradeSetupNote,
+    pythonVenvNote,
+    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    changes.length > 0 && reports.length > 0
+      ? `Git has to ignore the test reports: ${reports.join(', ')}.`
+      : null,
+  ].flatMap((note) => (typeof note === 'string' && note ? note.split('\n') : []));
+  const jsonNotes = [
+    ...presetNotes.filter(
+      (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+    ),
+    ...advice,
+  ];
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1938,7 +1954,6 @@ export async function init(
   );
   if (full) return EXIT.passed;
   // Keep stdout as a single JSON result, including when piped to another tool.
-  const reports = reportsInCheckout(commands);
   const alreadyListed =
     coverageNote &&
     coverageNote.missing.length > 0 &&
@@ -1995,18 +2010,12 @@ export async function init(
         ? [`Temrax did not install ${names.join(', ')}: ${found.reason}.`]
         : [];
     }),
-    ...(externalNote ? [externalNote] : []),
-    ...(rustNote ? [rustNote] : []),
-    ...(upgradeSetupNote ? [upgradeSetupNote] : []),
-    ...(pythonVenvNote ? [pythonVenvNote] : []),
-    ...nonExecutableWrapperNotes(host, root, configured, files.committed),
+    ...ignoredDetails(ignored),
+    ...advice,
     ...(scripts.length > 0
       ? [
           `Only a change to ${scripts.join(', ')} itself needs its own pull request. If the script loads further files, add them under "wrapper" in temrax.config.json.`,
         ]
-      : []),
-    ...(changes.length > 0 && reports.length > 0
-      ? [`Git has to ignore the test reports: ${reports.join(', ')}.`]
       : []),
     ...(otherExtensions.length > 0
       ? [`Temrax added its part to ${otherExtensions.join(', ')}. Everything else in there stays.`]
@@ -2018,7 +2027,6 @@ export async function init(
         ]),
     ...(submoduleAdviceNote ? [submoduleAdviceNote] : []),
     ...toolNotes(tools, typeof ignoring === 'string' ? ignoring : null),
-    ...(ignored.length > 0 ? [ignoredNote(ignored, needed)] : []),
     ...(setupNote ? [setupNote] : []),
     ...(licenceGateNote ? [licenceGateNote] : []),
     ...(!other && changed.includes(agents.name)
