@@ -263,6 +263,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
       optionalProfileModules: analysis.optionalProfileModules,
       customTestDirs: analysis.customTestDirs,
       customKotlinDirs: analysis.customKotlinDirs,
+      skipGpg: analysis.skipGpg,
       refusal: null as string | null,
       runs: analysis.runs,
     };
@@ -304,6 +305,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
     customKotlinDirs: analysis.customKotlinDirs,
     refusal: null as string | null,
     failsafeOnly: analysis.failsafeOnly,
+    skipGpg: analysis.skipGpg,
     runs: analysis.runs || (found && analysis.notRun.length === 0),
   };
 }
@@ -486,6 +488,7 @@ export function commands(project: PresetProject): PresetAnswer {
     excludedModules,
     gradleSplits = [],
     failsafeOnly,
+    skipGpg = false,
     optionalProfileModules,
     customTestDirs,
     customKotlinDirs,
@@ -539,7 +542,9 @@ export function commands(project: PresetProject): PresetAnswer {
   const mainArgs =
     tool === gradle && gradleSplits.length > 0
       ? [...tool.args, ...gradleSplits.flatMap((split) => ['-x', split.taskPath])]
-      : tool.args;
+      : tool === maven && skipGpg
+        ? [...tool.args.slice(0, -2), '-Dgpg.skip=true', ...tool.args.slice(-2)]
+        : tool.args;
   const taken = new Set<string>([tool.name]);
   const extraCommands: PresetCommand[] =
     tool === gradle

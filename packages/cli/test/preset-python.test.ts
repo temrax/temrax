@@ -2167,3 +2167,128 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
   const confirmedRes = await compatConfirmed.init();
   assert.equal(confirmedRes.exit, EXIT.passed, JSON.stringify(confirmedRes.answer));
 });
+
+test('Python preset refuses unittest-only pip suites when dev/test requirements omit pytest', async (t) => {
+  // swiftGuard shape: src/swiftguard declares explicit requirements-dev.txt / requirements-test.txt
+  // without pytest, and all tests use stdlib unittest.
+  const swiftGuard = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements.txt': 'PySide6>=6.12\n',
+    'requirements-dev.txt': '-r requirements.txt\n-r requirements-test.txt\nmypy>=2.4,<3\n',
+    'requirements-test.txt': 'ruff>=0.14,<1\ncoverage>=7.13,<8\nhypothesis>=6.148,<7\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const sgRes = await swiftGuard.init();
+  assert.equal(sgRes.exit, EXIT.refused, JSON.stringify(sgRes.answer));
+  assert.match(String(sgRes.answer.message), /requirements-dev\.txt|requirements-test\.txt/u);
+  assert.match(String(sgRes.answer.message), /without pytest declared/u);
+
+  // Valid twin A: when requirements-test.txt declares pytest, setup succeeds normally.
+  const withPytest = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements.txt': 'PySide6>=6.12\n',
+    'requirements-test.txt': 'pytest>=8.3,<9\ncoverage>=7.13,<8\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const withPytestRes = await withPytest.init();
+  assert.equal(withPytestRes.exit, EXIT.passed, JSON.stringify(withPytestRes.answer));
+
+  // Valid twin B: a pip unittest suite with only runtime requirements.txt (no test/dev requirements
+  // file) keeps running through pytest with the unittest setup note.
+  const runtimeOnly = project(t, {
+    'requirements.txt': 'requests>=2.32\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const runtimeRes = await runtimeOnly.init();
+  assert.equal(runtimeRes.exit, EXIT.passed, JSON.stringify(runtimeRes.answer));
+
+  // Valid twin C: requirements-test.txt including a nested requirements file that declares pytest passes.
+  const includedPytest = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements-test.txt': '-r ci/helpers.txt\n',
+    'ci/helpers.txt': 'pytest>=8.3\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const incRes = await includedPytest.init();
+  assert.equal(incRes.exit, EXIT.passed, JSON.stringify(incRes.answer));
+});
+
+test('Python preset ignores separate subpackages under example/ when root pytest has no testpaths', async (t) => {
+  // synthetic-data-generator shape: root pyproject.toml has no testpaths, while example/ holds
+  // separate installable extension packages with their own pyproject.toml and tests/test_*.py.
+  const sdg = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'example/extension/dummycache/pyproject.toml': '[project]\nname = "dummycache"\n',
+    'example/extension/dummycache/tests/test_cacher.py':
+      'import dummycache\ndef test_cache():\n    assert dummycache\n',
+    'example/extension/dummymodel/pyproject.toml': '[project]\nname = "dummymodel"\n',
+    'example/extension/dummymodel/tests/test_model.py':
+      'import dummymodel\ndef test_model():\n    assert dummymodel\n',
+  });
+  const sdgRes = await sdg.init();
+  assert.equal(sdgRes.exit, EXIT.passed, JSON.stringify(sdgRes.answer));
+  assert.equal(sdgRes.answer.stack, 'command', JSON.stringify(sdgRes.answer));
+  const cmds = sdg.stack().commands!;
+  assert.equal(cmds.length, 1);
+  assert.ok(cmds[0]!.args!.includes('--ignore=example'), JSON.stringify(cmds[0]!.args));
+  assert.ok(
+    (sdgRes.answer.notRun as { folder: string; reason: string }[] | undefined)?.some(
+      (entry) => entry.folder === 'example' && entry.reason.includes('separate Python package'),
+    ),
+    JSON.stringify(sdgRes.answer.notRun),
+  );
+
+  // Valid twin A: when root pyproject.toml already restricts testpaths = ["tests"], bare stack: "python" stays.
+  const withTestpaths = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "sdgx"\n[project.optional-dependencies]\ntest = ["pytest"]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'example/extension/dummycache/pyproject.toml': '[project]\nname = "dummycache"\n',
+    'example/extension/dummycache/tests/test_cacher.py': 'def test_cache():\n    assert True\n',
+  });
+  const tpRes = await withTestpaths.init();
+  assert.equal(tpRes.exit, EXIT.passed, JSON.stringify(tpRes.answer));
+  assert.equal(tpRes.answer.stack, 'python', JSON.stringify(tpRes.answer));
+
+  // Valid twin B: plain example tests without their own pyproject.toml/setup.py keep bare stack: "python".
+  const plainExamples = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "pyparsing"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/tiny/tests/test_tiny.py': 'def test_tiny():\n    assert True\n',
+  });
+  const exRes = await plainExamples.init();
+  assert.equal(exRes.exit, EXIT.passed, JSON.stringify(exRes.answer));
+  assert.equal(exRes.answer.stack, 'python', JSON.stringify(exRes.answer));
+
+  // Valid twin C: a tool-only pyproject.toml (e.g. [tool.ruff] only) under examples/ is not a package.
+  const linterOnlyExample = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/plug/pyproject.toml': '[tool.ruff]\nline-length = 80\n',
+    'examples/plug/test_sample.py': 'def test_sample():\n    assert True\n',
+  });
+  const lintExRes = await linterOnlyExample.init();
+  assert.equal(lintExRes.exit, EXIT.passed, JSON.stringify(lintExRes.answer));
+  assert.equal(lintExRes.answer.stack, 'python', JSON.stringify(lintExRes.answer));
+
+  // Valid twin D: when root testpaths expressly selects examples/, do not inject --ignore=examples.
+  const explicitExamples = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n' +
+      '[tool.pytest.ini_options]\ntestpaths = ["tests", "examples"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/plug/pyproject.toml': '[project]\nname = "plug"\n',
+    'examples/plug/test_sample.py': 'def test_sample():\n    assert True\n',
+  });
+  const explicitExRes = await explicitExamples.init();
+  assert.equal(explicitExRes.exit, EXIT.passed, JSON.stringify(explicitExRes.answer));
+  assert.equal(explicitExRes.answer.stack, 'python', JSON.stringify(explicitExRes.answer));
+});

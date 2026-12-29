@@ -90,12 +90,25 @@ function fake(onKill: 'closes' | 'never'): Fake {
 }
 
 const cancels = (f: Fake) => f.sent().split('"type":"cancel"').length - 1;
+const whenCancelled = (f: Fake): Promise<void> =>
+  cancels(f) >= 1
+    ? Promise.resolve()
+    : new Promise((resolve) => {
+        const onData = () => {
+          if (cancels(f) >= 1) {
+            f.stdin.off('data', onData);
+            resolve();
+          }
+        };
+        f.stdin.on('data', onData);
+      });
 const timers = () => process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length;
 
 interface Row {
   readonly name: string;
   readonly onKill: 'closes' | 'never';
   readonly limitMs?: number;
+  readonly graceMs?: number;
   // What happens around the request, in order, after it is sent.
   readonly script: (f: Fake, abort: () => void) => Promise<void>;
   readonly expected: {
@@ -127,6 +140,7 @@ const ROWS: readonly Row[] = [
   {
     name: 'aborted, the bridge confirms its stop within the grace period',
     onKill: 'never',
+    graceMs: 500,
     script: async (f, abort) => {
       abort();
       await delay(5);
@@ -137,6 +151,7 @@ const ROWS: readonly Row[] = [
   {
     name: 'aborted, the bridge answers its result within the grace period',
     onKill: 'never',
+    graceMs: 500,
     script: async (f, abort) => {
       abort();
       await delay(5);
@@ -167,8 +182,9 @@ const ROWS: readonly Row[] = [
     name: 'its own limit, the bridge answers within the grace period',
     onKill: 'never',
     limitMs: 20,
+    graceMs: 500,
     script: async (f) => {
-      await delay(30);
+      await whenCancelled(f);
       answer(f, { result: 'stopped' }, 0);
     },
     expected: { settles: 'answer', cancels: 1, kills: 0, released: false },
@@ -234,7 +250,11 @@ for (const row of ROWS)
       framed({ id: ID, type: 'request', operation: 'records' }),
       ID,
       controller.signal,
-      { ...TIMING, limitMs: row.limitMs ?? TIMING.limitMs },
+      {
+        ...TIMING,
+        limitMs: row.limitMs ?? TIMING.limitMs,
+        graceMs: row.graceMs ?? TIMING.graceMs,
+      },
     );
     const settled = request.then(
       (value) => ({ settles: 'answer' as const, value }),

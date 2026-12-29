@@ -1202,3 +1202,150 @@ test('hasActiveNightlyFeature evaluates cfg_attr(not(test), feature(...)) as ina
     true,
   );
 });
+
+test('V1.299: Rust --manifest-path carries unconditional workspace-member path features without guessing optional or external deps', () => {
+  // crossbeam-rs/crossbeam shape: root crate unconditionally depends on workspace member `utils`
+  // with `features = ["atomic"]`, while `utils` declares `default = ["std"]` and `atomic = ["atomic-maybe-uninit"]`.
+  const crossbeam = setup({
+    'Cargo.toml':
+      pkg('crossbeam') +
+      '[workspace]\nmembers = [".", "utils"]\nresolver = "2"\n' +
+      '[dependencies]\n' +
+      'utils = { version = "0.8.18", path = "utils", default-features = false, features = ["atomic", "std"] }\n',
+    'src/lib.rs': '#[test] fn root_ok() {}\n',
+    'utils/Cargo.toml':
+      pkg('utils') +
+      '[features]\ndefault = ["std"]\nstd = []\natomic = ["atomic-maybe-uninit"]\n' +
+      '[dependencies]\natomic-maybe-uninit = { version = "0.3", optional = true }\n',
+    'utils/src/lib.rs': '#[test] fn utils_ok() {}\n',
+  });
+  assert.ok(typeof crossbeam !== 'string', String(crossbeam));
+  const utilsCmd = crossbeam.commands.find((c) => c.args?.includes('utils/Cargo.toml'));
+  assert.ok(utilsCmd, JSON.stringify(crossbeam.commands));
+  // `std` is already in default, so only non-default `atomic` is forwarded.
+  assert.deepEqual(utilsCmd.args?.slice(-4), [
+    '--manifest-path',
+    'utils/Cargo.toml',
+    '--features',
+    'atomic',
+  ]);
+  const rootCmd = crossbeam.commands.find((c) => c.args?.includes('Cargo.toml'));
+  assert.ok(rootCmd && !rootCmd.args?.includes('--features'));
+
+  // Negative/refusal twins: optional dep, crates.io dep without `path`, non-member outsider,
+  // or undeclared feature must NOT add `--features` and must keep gated tests in `notRun`.
+  const baseUtils = {
+    'utils/Cargo.toml': pkg('utils') + '[features]\ndefault = ["std"]\nstd = []\natomic = []\n',
+    'utils/src/lib.rs': '#[test] fn base() {}\n#[test]\n#[cfg(feature = "atomic")]\nfn atom() {}\n',
+  };
+  for (const [label, extra] of [
+    [
+      'optional dependency',
+      {
+        'Cargo.toml':
+          pkg('root') +
+          '[workspace]\nmembers = [".", "utils"]\n' +
+          '[dependencies]\nutils = { path = "utils", optional = true, features = ["atomic"] }\n',
+        'src/lib.rs': '#[test] fn ok() {}\n',
+      },
+    ],
+    [
+      'crates.io namesake without path',
+      {
+        'Cargo.toml':
+          pkg('root') +
+          '[workspace]\nmembers = [".", "utils"]\n' +
+          '[dependencies]\nutils = { version = "0.8", features = ["atomic"] }\n',
+        'src/lib.rs': '#[test] fn ok() {}\n',
+      },
+    ],
+    [
+      'outsider manifest outside workspace members',
+      {
+        'Cargo.toml': '[workspace]\nmembers = ["utils"]\n',
+        'outside/Cargo.toml':
+          pkg('outside') + '[dependencies]\nutils = { path = "../utils", features = ["atomic"] }\n',
+      },
+    ],
+    [
+      'undeclared feature name',
+      {
+        'Cargo.toml':
+          pkg('root') +
+          '[workspace]\nmembers = [".", "utils"]\n' +
+          '[dependencies]\nutils = { path = "utils", features = ["ghost"] }\n',
+        'src/lib.rs': '#[test] fn ok() {}\n',
+      },
+    ],
+  ] as const) {
+    const res = setup({ ...baseUtils, ...extra });
+    assert.ok(typeof res !== 'string', `${label}: ${String(res)}`);
+    const cmd = res.commands.find((c) => c.args?.includes('utils/Cargo.toml'));
+    assert.ok(cmd && !cmd.args?.includes('--features'), `${label}: ${JSON.stringify(cmd?.args)}`);
+    assert.ok(
+      res.notRun?.some((e) => e.folder === 'utils' && e.reason.includes('atomic')),
+      `${label}: ${JSON.stringify(res.notRun)}`,
+    );
+  }
+
+  // Root selected via `--workspace ... -E package(=...)` must NOT append `--features`
+  // because `--workspace` already unifies features and rejects member-only `--features`.
+  const defaultOther = setup({
+    'Cargo.toml':
+      pkg('root') +
+      '[workspace]\nmembers = [".", "sub"]\ndefault-members = ["sub"]\n' +
+      '[features]\nfast = []\n',
+    'src/lib.rs': '#[test] fn root_ok() {}\n',
+    'sub/Cargo.toml': pkg('sub') + '[dependencies]\nroot = { path = "..", features = ["fast"] }\n',
+    'sub/src/lib.rs': '#[test] fn sub_ok() {}\n',
+  });
+  assert.ok(typeof defaultOther !== 'string', String(defaultOther));
+  const wsRootCmd = defaultOther.commands.find((c) => c.args?.includes('--workspace'));
+  assert.ok(wsRootCmd && !wsRootCmd.args?.includes('--features'), JSON.stringify(wsRootCmd?.args));
+
+  // Source-only nightly sibling member (`#![feature(portable_simd)]` in lib.rs, no nightly toolchain):
+  // client is omitted as nightly and must NOT leak `--features fast` to `utils`.
+  const sourceNightlyBase = {
+    'Cargo.toml': '[workspace]\nmembers = ["client", "utils"]\nresolver = "2"\n',
+    'client/Cargo.toml':
+      pkg('client') + '[dependencies]\nutils = { path = "../utils", features = ["fast"] }\n',
+    'utils/Cargo.toml': pkg('utils') + '[features]\nfast = []\n',
+    'utils/src/lib.rs':
+      '#[test] fn base() {}\n#[test]\n#[cfg(feature = "fast")]\nfn fast_test() {}\n',
+  };
+  const nightlyClient = setup({
+    ...sourceNightlyBase,
+    'client/src/lib.rs': '#![feature(portable_simd)]\n#[test] fn simd_ok() {}\n',
+  });
+  assert.ok(typeof nightlyClient !== 'string', String(nightlyClient));
+  assert.equal(nightlyClient.commands.length, 1);
+  assert.deepEqual(nightlyClient.commands[0]!.args?.slice(-2), [
+    '--manifest-path',
+    'utils/Cargo.toml',
+  ]);
+  assert.ok(!nightlyClient.commands[0]!.args?.includes('--features'));
+  assert.ok(
+    nightlyClient.notRun?.some((e) => e.folder === 'utils' && e.reason.includes('fast')),
+    JSON.stringify(nightlyClient.notRun),
+  );
+  assert.ok(
+    nightlyClient.notRun?.some((e) => e.folder === 'client' && e.reason.includes('nightly')),
+    JSON.stringify(nightlyClient.notRun),
+  );
+
+  // Valid stable twin: removing `#![feature(portable_simd)]` keeps both commands and forwards `--features fast`.
+  const stableClient = setup({
+    ...sourceNightlyBase,
+    'client/src/lib.rs': '#[test] fn plain_ok() {}\n',
+  });
+  assert.ok(typeof stableClient !== 'string', String(stableClient));
+  assert.equal(stableClient.commands.length, 2);
+  const stableUtils = stableClient.commands.find((c) => c.args?.includes('utils/Cargo.toml'));
+  assert.deepEqual(stableUtils?.args?.slice(-4), [
+    '--manifest-path',
+    'utils/Cargo.toml',
+    '--features',
+    'fast',
+  ]);
+  assert.equal(stableClient.notRun, undefined);
+});

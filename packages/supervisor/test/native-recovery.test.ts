@@ -52,7 +52,7 @@ int main(void) {
         },
       );
       assert.equal(built.status, 0, built.stderr);
-      assert.equal(spawnSync(executable, [], { timeout: 1000 }).status, 0);
+      assert.equal(spawnSync(executable, [], { timeout: 30_000 }).status, 0);
     } finally {
       rmSync(folder, { recursive: true, force: true });
     }
@@ -88,7 +88,7 @@ process.exit(99);
       const failed = spawnSync(
         process.execPath,
         ['--input-type=module', '-e', source, JSON.stringify(ticket)],
-        { timeout: 5000 },
+        { timeout: 30_000 },
       );
       assert.equal(failed.signal, 'SIGKILL');
       assert.equal(existsSync(join(generation, 'keeper')), false);

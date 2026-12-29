@@ -28,7 +28,12 @@ test('each tool download retries transfer failures before the digest check', () 
           '}',
           'if ($LASTEXITCODE -ne 0) { exit 1 }',
         ]);
-        assert.match(lines[index + 4]!, /^if \(\(Get-FileHash -Algorithm SHA256 /u);
+        assert.equal(
+          lines[index - 3],
+          'if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {',
+        );
+        assert.equal(lines[index + 4], '}');
+        assert.match(lines[index + 5]!, /^if \(\(Get-FileHash -Algorithm SHA256 /u);
       } else {
         assert.match(
           command,

@@ -68,7 +68,9 @@ const OUTSIDE_DATA_TEST_NAME = /(?:_test\.(?:sql|ya?ml)|^test[-_].*\.sql)$/iu;
 const JS_EXT = /\.[cm]?[jt]sx?$/u;
 const JS_SCRIPT_EXT = /\.[cm]?[jt]s$/u;
 const JS_TEST_NAME = /\.(?:spec|test)\.[cm]?[jt]sx?$/u;
-const JS_TEST_DECLARATION = /\b(?:test|it|describe|suite|context|specify)\s*(?:\.\w+\s*)*\(/u;
+const JS_TEST_DECLARATION =
+  /(?<![.\w$])(?:test|it|describe|suite|context|specify)\s*(?:\.\w+\s*)*\(/u;
+const JS_HELPER_DIR_SEGMENT = /^(?:utils?|helpers?|support)$/iu;
 const JS_TEST_IMPORT =
   /(?:^|[\s;])(?:import\b[^;\n]*?\bfrom\s*|import\s*|require\s*\(\s*)['"](?:node:test|vitest|@jest\/globals|mocha|ava|tap|uvu|tape|qunit|@playwright\/test)['"]/mu;
 const JS_HELPER_MODULE =
@@ -278,6 +280,12 @@ function hasJsTestDeclaration(path: string, read: (path: string) => string | nul
   return JS_TEST_DECLARATION.test(stripJsComments(text));
 }
 
+function hasJsTestImport(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return false;
+  return JS_TEST_IMPORT.test(stripJsComments(text));
+}
+
 function isJsHelperOnly(path: string, read: (path: string) => string | null): boolean {
   const text = read(path);
   if (text === null || text.trim().length === 0) return false;
@@ -356,8 +364,15 @@ function explicitTestTechnology(
   const namedJsTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
   if (namedJsTest) return 'JavaScript';
   if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base)) {
-    if (hasJsTestDeclaration(path, read)) return 'JavaScript';
-    return HELPER_BASENAME.test(base) || isJsHelperOnly(path, read) ? null : 'JavaScript';
+    if (hasJsTestDeclaration(path, read) || hasJsTestImport(path, read)) return 'JavaScript';
+    const underTests = path.slice(path.lastIndexOf('__tests__/') + '__tests__/'.length);
+    const inHelperDir = underTests
+      .split('/')
+      .slice(0, -1)
+      .some((segment) => JS_HELPER_DIR_SEGMENT.test(segment));
+    return HELPER_BASENAME.test(base) || inHelperDir || isJsHelperOnly(path, read)
+      ? null
+      : 'JavaScript';
   }
   if (HELPER_BASENAME.test(base)) return null;
   if (isDefaultPythonFile(base)) return 'Python';
