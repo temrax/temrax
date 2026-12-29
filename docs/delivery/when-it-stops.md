@@ -135,15 +135,16 @@ pattern with a specific folder, for example `{reports}/*.xml`.
   (`git update-index --chmod=+x gradlew`). On Windows, tracked `mvnw.cmd` and `gradlew.bat` must
   use lowercase names in Git.
 - **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (one-time stops per branch,
-  exit `1`):** Naming and reporting each have their own stop—at most once each per branch on this
-  computer: once for unnamed results before tests (`Nothing was tested or merged yet.`), and once
-  for named criteria that are unreadable, missing from the commit, or unreported after passing
-  tests (`The tests passed. Nothing was merged yet.`, before push, gate, or paid image checks). A
-  shallow-clone fetch hint (`git fetch --unshallow`) has its own separate one-time stop and does
-  not use up either criteria stop; landing clears all three notes. Follow the numbered steps in
-  `next` (see [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the
-  next call, Temrax skips the stop that already fired, reuses a green run when no files changed,
-  and can still refuse for other reasons.
+  exit `1`):** Naming and reporting each have their own stop—at most two stops total per branch on
+  this computer, never the same gap twice and never a third: once for unnamed results before tests
+  (`Nothing was tested or merged yet.`), and once for named criteria that are unreadable, missing
+  from the commit, or unreported after passing tests (`The tests passed. Nothing was merged yet.`,
+  before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
+  part of the first stop together with any other visible gap—not a third stop (each stop saves every
+  gap it showed, and landing clears the saved notes). Follow the numbered steps in `next` (see
+  [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
+  Temrax skips every gap already shown, reuses a green run when no files changed, and can still
+  refuse for other reasons.
 - **`result_differs` (exit `1`):** `The tests are green, but a reported value differs from the
 expected one: ... Nothing was merged.` (When both are the same finite number written differently,
   Temrax appends `Same number, written differently: report it as in the criterion.`) Fails
