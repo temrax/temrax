@@ -29,6 +29,7 @@ import {
   helperFailureOf,
   helperRecordOf,
   hostSupervisor,
+  prepareJobFolder,
   settleFailedLaunch,
   runEnvironment,
   identityProbe,
@@ -701,7 +702,15 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       // Positive evidence that the launch has not begun, for a reap after this process ends: the
       // marker exists before the reservation and goes right before the supervisor is called.
       const marker = unstarted(acquisition, generation);
-      mkdirSync(jobDirectory(acquisition), { recursive: true, mode: 0o700 });
+      try {
+        prepareJobFolder(jobDirectory(acquisition));
+      } catch (error) {
+        if (error instanceof HelperFailure)
+          throw new SlotRefusal(error.record.outcome, error.record);
+        throw new SlotRefusal('state_unreadable');
+      }
+      const launchBudget = deadline - Date.now();
+      if (launchBudget <= 0) throw new SlotRefusal('deadline_passed');
       writeFileSync(marker, '', { mode: 0o600 });
       const withdraw = () =>
         update((state) => {
@@ -758,7 +767,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
             : Object.keys(extra).length > 0
               ? { env: runEnvironment(extra) }
               : {}),
-          timeoutMs: Math.min(2147483647, remaining),
+          timeoutMs: Math.min(2147483647, launchBudget),
           capture: {
             output(channel, bytes) {
               if (bytes.length > 0) outputAt = Date.now();

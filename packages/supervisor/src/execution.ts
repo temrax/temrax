@@ -5,6 +5,7 @@ import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { canonicalPath } from './posix/state.ts';
+import { prepareJobFolder } from './job-folder.ts';
 import { HelperFailure, helperFailureOf, helperRecordOf, settleFailedLaunch } from './helper.ts';
 import type { HelperFailureRecord } from './helper.ts';
 import type { Ticket, State } from './windows/index.ts';
@@ -138,7 +139,8 @@ export function executionWith(
     // Set once the job's end is confirmed: from then on nothing cancels or revises that proof.
     let endConfirmed = false;
     try {
-      mkdirSync(slot, { recursive: true, mode: 0o700 });
+      if (supervisor === windows) prepareJobFolder(slot);
+      else mkdirSync(slot, { recursive: true, mode: 0o700 });
       const executionSlot =
         process.platform === 'win32' ? resolve(slot) : canonicalPath(resolve(slot));
       try {

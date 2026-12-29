@@ -5,7 +5,8 @@ import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   HelperFailure,
@@ -14,7 +15,7 @@ import {
   type State,
 } from '@temrax/supervisor/host';
 import { fileSlotBackend } from '../src/file-backend.ts';
-import { openSlotsWith } from '../src/slots.ts';
+import { openSlotsWith, slotJobRoot } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { realProbe } from './support/probe.ts';
 import { settings, stateRoot } from './support/world.ts';
@@ -343,3 +344,38 @@ test('a caller whose identity the helper cannot give is refused with the helper 
     return true;
   });
 });
+
+test(
+  'Windows checks an existing job folder before writing the unstarted marker',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const root = stateRoot(t);
+    const config = settings({ load: 1 });
+    let started = false;
+    const supervisor = failingSupervisor(
+      () => {
+        started = true;
+        return new Error('unexpected start');
+      },
+      { state: 'launch-failed' },
+    );
+    const api = openSlotsWith(
+      { stateRoot: root, settings: config },
+      { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+    );
+    const hold = await api.acquire({ request: 'load' }, label);
+    const path = join(slotJobRoot(root, config.slots.stateDir), hold.acquisition);
+    mkdirSync(path, { recursive: true });
+    const tool = join(process.env.SystemRoot!, 'System32', 'icacls.exe');
+    execFileSync(tool, [path, '/grant', '*S-1-1-0:(W)'], { windowsHide: true });
+    await assert.rejects(hold.run(run), (error) => {
+      assert.ok(error instanceof SlotRefusal);
+      assert.equal(error.code, 'helper_start_failed');
+      assert.equal(error.helper?.cause.call, 'owner-check');
+      return true;
+    });
+    assert.equal(started, false);
+    assert.deepEqual(readdirSync(path), []);
+    await hold.release();
+  },
+);
