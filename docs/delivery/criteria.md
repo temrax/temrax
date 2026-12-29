@@ -59,8 +59,9 @@ notes for that branch):
   tests (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
   command name, named criterion absent from every file of the commit, or an `in <file>` line that is
   not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green run
-  reports no value for a requested criterion, stopping before push, gate, or paid image checks and
-  showing the reporting line for your tool).
+  reports no value for a requested criterion, or when the test writes the expected text itself as a
+  literal instead of reporting a measured value: `The test writes the expected text itself for: <names>.`,
+  stopping before push, gate, or paid image checks and showing the reporting line for your tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
 and you add a criterion without reporting its value, the separate criteria stop still fires once; if
@@ -123,9 +124,10 @@ merge-queue workflows that verify reviews with criteria must fetch full Git hist
 (`fetch-depth: 0`), not a shallow clone.
 
 **Limit.** Temrax proves that the delivered version reported the stated result, not that the agent
-reported honestly or stated every requirement. With single-user review enabled and
-`--request-file` supplied, a second model compared the criteria and test code against the request
-the agent provided; Temrax compares the reported values itself.
+reported honestly or stated every requirement. A value written into the test by hand does not count
+as proof; limit: Temrax does not detect a fixed value that goes through a variable. With single-user
+review enabled and `--request-file` supplied, a second model compared the criteria and test code
+against the request the agent provided; Temrax compares the reported values itself.
 
 ## Reporting values from tests
 
@@ -135,7 +137,9 @@ itself (for a number report the computed number; for a refusal or text report th
 for example `await annotate(error.message, 'empty-order');`,
 `await t.test('empty-order=' + error.message, () => {});`,
 `record_property("empty-order", str(error.value))`, or
-`t.Attr("empty-order", err.Error())`). Temrax reads only passed tests of a passing run, compares
+`t.Attr("empty-order", err.Error())`). A value written into the test by hand as a literal does not
+count as proof and leaves the criterion open (limit: Temrax does not find a fixed value that goes
+through a variable). Temrax reads only passed tests of a passing run, compares
 values as exact text (`107.7` is not `107.70`), and withholds values over 200 characters,
 multi-line values, or secrets.
 
