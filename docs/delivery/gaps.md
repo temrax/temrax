@@ -389,6 +389,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- **Merge queue.** Work done while the change waited in the merge queue is not counted.
 - **A push to main without `temrax deliver`.** When such a push brings a branch that had merged main, the first
   parents of main lead along that branch. A collection that sees the project for the first time then does not
   show the changes that landed before. A journal that holds them keeps their cost, but not their result

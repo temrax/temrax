@@ -179,11 +179,12 @@ export function processView(
   events: readonly ObserverEvent[],
   sizeClass: SizeClass | null | undefined,
 ) {
-  const { roles, size, atStart, atMerge, mergedAt, startedAt } = item.processFacts;
+  const { roles, size, atStart, atMerge, mergedAt, startedAt, confirmedAt } = item.processFacts;
+  const landedAt = confirmedAt ?? mergedAt;
   const { reviewRounds, findings, conflictingRounds, conflictingCounts } = reviews(events);
   const spans = events.filter((event): event is Span => event.kind === 'time_span');
   const start = startedAt === null ? null : Date.parse(startedAt);
-  const elapsed = times(spans, start, mergedAt);
+  const elapsed = times(spans, start, landedAt);
   const ci = ciTime(spans);
   // The older time section retains the per-span sum for version 2 readers.
   const { ci: _sum, ...otherPhases } = item.secondsByPhase;
@@ -198,6 +199,12 @@ export function processView(
     amendments: amendments(events),
     size,
     sizeClass: sizeClass ?? null,
+    ...(confirmedAt && { landedAt: confirmedAt }),
+    ...(confirmedAt &&
+      mergedAt &&
+      Date.parse(confirmedAt) > Date.parse(mergedAt) && {
+        landingNote: 'Work done while the change waited in the merge queue is not counted.',
+      }),
     ...elapsed,
     ciSeconds: ci.seconds,
     atStart,
@@ -225,7 +232,7 @@ export function processView(
   }
   if (view.startToMergeSeconds === null)
     gaps.startToMergeSeconds =
-      mergedAt === null ? 'merge_unknown' : start === null ? 'start_unknown' : 'start_after_merge';
+      landedAt === null ? 'merge_unknown' : start === null ? 'start_unknown' : 'start_after_merge';
   if (view.readyToMergeSeconds === null) {
     gaps.readyToMergeSeconds = 'ready_interval_unknown';
     gaps.targetBasis = gaps.aboveTarget = 'ready_interval_unknown';

@@ -133,7 +133,11 @@ export interface Outcome {
   readonly direct: boolean;
   readonly reasons: readonly string[];
   /** When it landed, or `null` for work that is still open. */
+  /** Original endpoint for sorting, filtering and attribution. */
   readonly landedAt: string | null;
+  /** GitHub's time for the displayed landing and duration. */
+  readonly confirmedAt?: string;
+  readonly landingNote?: string;
   readonly estimatedLanding?: true;
   /** When its last delivery was refused, for a change that is in this state. */
   readonly refusedAt: string | null;
@@ -834,6 +838,8 @@ function missingOf({ coverage }: DeliveryAnalysis, unpaid: ReadonlySet<string>) 
 
 function processOf(process: ProcessView | undefined) {
   return {
+    ...(process?.landedAt && { confirmedAt: process.landedAt }),
+    ...(process?.landingNote && { landingNote: process.landingNote }),
     startToLandedSeconds: process?.startToMergeSeconds ?? null,
     secondsByPhase: process?.secondsByPhase ?? {},
     secondsWaited: process?.waitSecondsByReason ?? {},

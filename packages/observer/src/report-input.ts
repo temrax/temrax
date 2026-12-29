@@ -297,9 +297,10 @@ export function copyHistory(value: unknown): readonly ProcessRevision[] {
 }
 
 function copyProcessFacts(value: unknown, where: string): ProcessFacts {
-  const facts = object(
+  const facts = objectWithOptional(
     value,
     ['roles', 'startedAt', 'mergedAt', 'comparisonAt', 'size', 'atStart', 'atMerge'],
+    ['confirmedAt'],
     where,
   );
   return {
@@ -318,6 +319,9 @@ function copyProcessFacts(value: unknown, where: string): ProcessFacts {
     ),
     startedAt: facts.startedAt === null ? null : text(facts.startedAt, TIMESTAMP, where),
     mergedAt: facts.mergedAt === null ? null : text(facts.mergedAt, TIMESTAMP, where),
+    ...(Object.hasOwn(facts, 'confirmedAt') && {
+      confirmedAt: text(facts.confirmedAt, TIMESTAMP, where),
+    }),
     comparisonAt: facts.comparisonAt === null ? null : text(facts.comparisonAt, TIMESTAMP, where),
     size: facts.size === null ? null : copySize(facts.size, where),
     atStart: copyState(facts.atStart, where),

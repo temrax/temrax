@@ -1,20 +1,18 @@
-// A fast-forward keeps the pull request's commit. Its local decision is an estimate
-// until the platform records that exact landing. Never date another pull by this event.
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import type { DeliveryMerge } from './deliveries.ts';
 import { sha256 } from './digest.ts';
 import { readEvents } from './event-content.ts';
 import type { EntryReader } from './journal.ts';
 
-export function landingClock(events: readonly ObserverEvent[]) {
+/** Only a record for this pull request, delivery and merge commit can date its landing. */
+export function confirmedLanding(events: readonly ObserverEvent[]) {
   const arrivals = new Map(
     events
       .filter((event) => event.source.adapter === 'github-pull' && event.kind === 'merge')
       .map((event) => [event.eventId, event]),
   );
-  return (merge: DeliveryMerge): DeliveryMerge => {
+  return (merge: DeliveryMerge): string | undefined => {
     const { delivery, pullRequest, commit } = merge;
-    if (merge.decision?.head !== commit) return merge;
     const digest = sha256(`${pullRequest}\n${commit}`);
     const record = arrivals.get(sha256(['github-pull', digest, 'merge', 'landing'].join('\n')));
     if (
@@ -24,7 +22,18 @@ export function landingClock(events: readonly ObserverEvent[]) {
       record.payload.commit === commit &&
       record.occurredAt
     )
-      return { ...merge, decisionAt: merge.mergedAt, mergedAt: record.occurredAt };
+      return record.occurredAt;
+    return undefined;
+  };
+}
+
+// Only a fast-forward uses the platform clock for attribution. Until then the gate time is an estimate.
+export function landingClock(events: readonly ObserverEvent[]) {
+  const confirmed = confirmedLanding(events);
+  return (merge: DeliveryMerge): DeliveryMerge => {
+    if (merge.decision?.head !== merge.commit) return merge;
+    const at = confirmed(merge);
+    if (at) return { ...merge, decisionAt: merge.mergedAt, mergedAt: at };
     return { ...merge, estimated: true };
   };
 }
