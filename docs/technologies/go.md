@@ -57,9 +57,10 @@ npx temrax init --test-command "go -C orders test -json -count=1 -run=. -skip= -
 
 ## Build tags and excluded folders
 
-- **Custom build tags:** Tests guarded by a custom build tag such as `//go:build integration` are
-  listed under `notRun` rather than skipped silently. To include them, specify a test command with
-  `-tags integration`.
+- **Custom build tags:** Setup lists tests guarded by `//go:build integration` under `notRun`.
+  It can miss conditions with parentheses. For example, `//go:build (linux || darwin) && integration`
+  requires the tag on Linux and macOS, but setup does not list the omission. To include those tests
+  on either system, specify a test command with `-tags integration`.
 - **Untracked `//go:embed` stubs and `Makefile` `GOFLAGS`:** If a package embeds generated files
   that are not checked into Git behind a build tag (for example `//go:build !noweb` alongside a
   `//go:build noweb` stub), or a module's `Makefile` / `GNUmakefile` exports one unconditional

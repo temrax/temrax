@@ -6,10 +6,11 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 
 ## Setup
 
-Temrax runs the Maven or Gradle test tasks configured in `temrax.config.json` (by default running
-the whole suite on every change; projects can narrow commands with declared paths) and reads the JUnit
-XML reports both tools write by themselves. JUnit 4, JUnit 5 and TestNG work the same way, with
-nothing extra to install. (Temrax ignores repo-local binaries on `PATH` other than tracked
+By default, Temrax runs the configured suite using the Maven or Gradle test tasks in
+`temrax.config.json`. Build filters can leave out tests. Projects can narrow commands with
+declared paths. Temrax reads the JUnit XML reports both tools write by themselves. JUnit 4,
+JUnit 5 and TestNG work the same way, with nothing extra to install.
+(Temrax ignores repo-local binaries on `PATH` other than tracked
 `mvnw`/`gradlew` wrappers, so an installed `mvn` or `gradle` must live outside the checkout.)
 
 `npx temrax init` recognizes `pom.xml`, `settings.gradle(.kts)` and `build.gradle(.kts)` and writes

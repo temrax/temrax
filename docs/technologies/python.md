@@ -61,8 +61,7 @@ such as Ruby. The `notCovered` list identifies their project folders.
   `tox.ini`, `noxfile.py`, `justfile`, and `.github/workflows/*.yml` as text only:
   - When the project's own build or workflow file declares a single plain narrow command (for
     example a unit directory, `--ignore=...`, or `-m "..."`, or `./tests/` beside `--doctest-glob`),
-    `temrax init` emits that narrow command and lists every excluded suite, filter, or doctest set
-    under `notRun`.
+    `temrax init` emits that narrow command and lists the exclusions it recognizes under `notRun`.
   - When suites are kept apart without a single plain narrow command — or CI runs a custom wrapper
     script such as `scripts/run_tests.sh` instead of bare `pytest` — `temrax init` refuses (or
     lists the Python part under `notRun` beside a larger covered technology) and prints the

@@ -14,9 +14,10 @@ Run `npx temrax init` on your default branch, commit and land the setup files, t
 ## Setup
 
 Temrax builds and tests C and C++ projects that use CMake 3.21 or newer and register their tests
-with CTest, reading the JUnit XML report CTest writes. By default it runs the whole suite on every
-change (projects can narrow commands with declared paths). GoogleTest, Catch2 and plain test programs
-work the same way. Ubuntu 20.04, Debian 11 and Amazon Linux 2 ship older CMake versions. Meson,
+with CTest, reading the JUnit XML report CTest writes. By default it runs the configured suite.
+A CTest filter can leave out tests. Projects can narrow commands with declared paths.
+GoogleTest, Catch2 and plain test programs work the same way. Ubuntu 20.04, Debian 11 and
+Amazon Linux 2 ship older CMake versions. Meson,
 Bazel, gyp and plain Makefiles have no automatic preset yet; [Other builds](#other-builds) shows how
 to configure them.
 
