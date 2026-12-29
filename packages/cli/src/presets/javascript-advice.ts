@@ -33,6 +33,7 @@ import {
   hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
+  nodePositionalArgs,
   resolveScript,
   splitAndChain,
 } from './javascript-scripts.ts';
@@ -241,7 +242,13 @@ function inspectShellWrapper(
     };
   }
   if (/^bun\s+test\b/u.test(body)) return { runner: 'bun', addRun: false };
-  if (/^node\b.*\s--test\b/u.test(body)) return { runner: 'node', addRun: false };
+  if (/^node\b.*\s--test\b/u.test(body)) {
+    const bodyWords = commandWords(body);
+    if (!bodyWords || bodyWords[0] !== 'node') return null;
+    const bodyArgs = bodyWords.slice(1);
+    if (bodyArgs.includes('--') || nodePositionalArgs(bodyArgs).length > 0) return null;
+    return { runner: 'node', addRun: false };
+  }
   return null;
 }
 
@@ -393,6 +400,7 @@ export function inspectForwardingLauncherLink(
   // Do not drop env vars standing in front of an inline link.
   if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]!) || words[0] === 'cross-env') return null;
   let scriptArg: string | null = null;
+  let scriptIdx = -1;
   if (words[0] === 'node' || words[0] === 'bun') {
     let i = 1;
     if (words[0] === 'bun' && words[1] === 'run') i = 2;
@@ -401,23 +409,44 @@ export function inspectForwardingLauncherLink(
       i += 1;
     }
     scriptArg = words[i] ?? null;
+    scriptIdx = i;
   } else if (words[0] === 'bash' || words[0] === 'sh') {
     scriptArg = words[1] ?? null;
+    scriptIdx = 1;
   } else if (words[0]!.includes('/')) {
     scriptArg = words[0]!;
+    scriptIdx = 0;
   }
   if (!scriptArg) return null;
+  const trailingArgs = scriptIdx >= 0 ? words.slice(scriptIdx + 1) : [];
+  if (
+    trailingArgs.some((arg) =>
+      /^(?:--reporter(?:=|$)|-R$|--outputFile(?:=|$)|--test-reporter(?:-destination)?(?:=|$)|--watch(?:All)?(?:=|$))/u.test(
+        arg,
+      ),
+    )
+  ) {
+    return null;
+  }
   const resolved = resolveTrackedScript(scriptArg, scope, paths);
   if (!resolved) return null;
   const text = read(resolved);
   if (!text || text.length > MAX_WRAPPER_BYTES) return null;
+  let forwarded: ForwardedLauncher | null = null;
   if (resolved.endsWith('.sh') || /^#!.*\b(?:ba|da|z|a|k)?sh\b/u.test(text)) {
-    return inspectShellWrapper(text, allowedDeps);
+    forwarded = inspectShellWrapper(text, allowedDeps);
+  } else if (/\.[cm]?[jt]sx?$/iu.test(resolved)) {
+    forwarded = inspectJsWrapper(text, resolved, paths, read, allowedDeps);
   }
-  if (/\.[cm]?[jt]sx?$/iu.test(resolved)) {
-    return inspectJsWrapper(text, resolved, paths, read, allowedDeps);
+  if (!forwarded) return null;
+  // Node ignores trailing `--test-reporter` flags when positional test files or `--` precede them.
+  if (
+    forwarded.runner === 'node' &&
+    (trailingArgs.includes('--') || nodePositionalArgs(trailingArgs).length > 0)
+  ) {
+    return null;
   }
-  return null;
+  return forwarded;
 }
 
 // Builder 1: Direct `./node_modules/<runner>/...` or conflicting reporter/watch flag in root `test`.

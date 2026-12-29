@@ -250,12 +250,54 @@ test('V1.300: tracked thin forwarding launchers (JS, shell exec, yargs) emit exa
           "spawn(process.execPath, ['node_modules/vitest/dist/cli.js', '--run', ...process.argv.slice(2)]);\n",
       },
     ],
+    [
+      'shell wrapper forwarding after positional node --test file',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'sh scripts/run.sh' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'scripts/run.sh': '#!/bin/sh\nexec node --test sample.test.js "$@"\n',
+        'sample.test.js': "import test from 'node:test';\ntest('ok', () => {});\n",
+      },
+    ],
+    [
+      'script invoking node --test shell wrapper with positional file argument',
+      {
+        'package.json': JSON.stringify({
+          scripts: { test: 'sh scripts/run.sh sample.test.js' },
+        }),
+        'package-lock.json': NPM_LOCK_V3,
+        'scripts/run.sh': '#!/bin/sh\nexec node --test "$@"\n',
+        'sample.test.js': "import test from 'node:test';\ntest('ok', () => {});\n",
+      },
+    ],
   ] as const) {
     const p = project(t, files);
     const res = await p.init();
     assert.equal(res.exit, EXIT.refused, label);
     assert.doesNotMatch(String(res.answer.message), /--test-command "/u, label);
   }
+
+  // 6. Valid twin for shell `exec node --test "$@"` without positional file arguments.
+  const nodeShellValid = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'sh scripts/run.sh' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'scripts/run.sh': '#!/bin/sh\nexec node --test "$@"\n',
+    'sample.test.js': "import test from 'node:test';\ntest('ok', () => {});\n",
+  });
+  const nodeShellRefused = await nodeShellValid.init();
+  assert.equal(nodeShellRefused.exit, EXIT.refused);
+  const nodeShellMsg = String(nodeShellRefused.answer.message);
+  assert.match(nodeShellMsg, /launcher of your own/u);
+  assert.match(
+    nodeShellMsg,
+    /--test-command "npm run test -- --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml" --test-reports "\{reports\}\/node\.xml"/u,
+  );
+  const nodeShellApplied = await nodeShellValid.init(...extractCopyableFlags(nodeShellMsg));
+  assert.equal(nodeShellApplied.exit, EXIT.passed, JSON.stringify(nodeShellApplied.answer));
 });
 
 test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and riteway shapes and round-trips through init', async (t) => {
