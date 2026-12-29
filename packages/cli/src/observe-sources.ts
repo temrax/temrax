@@ -19,6 +19,7 @@ import type { AttemptBilling, WorkTimes } from '@temrax/telemetry';
 import type { TestRun } from './observe-refused.ts';
 
 export interface ResultReading {
+  readonly newerVersion?: boolean;
   readonly candidate: string | null;
   readonly sources: readonly [TelemetrySource, ...TelemetrySource[]];
   readonly review?: { job: string; base: string; head: string; attempts: number } | undefined;
@@ -163,7 +164,12 @@ const verifyResults = (input: ResultSourceInput): ResultKind => ({
       };
     } catch (error) {
       if (error instanceof VerifyResultRefusal || error instanceof TypeError)
-        return { candidate: null, sources: [liveVerifyResultSource] };
+        return {
+          candidate: null,
+          sources: [liveVerifyResultSource],
+          newerVersion:
+            error instanceof VerifyResultRefusal && error.code === 'unsupported_version',
+        };
       throw error;
     }
   },

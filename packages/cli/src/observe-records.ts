@@ -6,6 +6,7 @@ import { vcsAccountKind } from '@temrax/core/vcs';
 import { GitReadFailure, type DeliveryMerge, type storedRecords } from '@temrax/observer';
 import {
   governanceRefs,
+  GovernanceRecordRefusal,
   VerdictLists,
   parseGovernanceRecord,
   type RoleResult,
@@ -41,6 +42,7 @@ interface RecordInput {
   readonly verifyEvidence: readonly string[];
 }
 interface Collection {
+  newerRecord?(): void;
   readonly lines: string[];
   readonly storedRecords: typeof storedRecords;
   readonly preloadedDecisions?: readonly {
@@ -66,7 +68,7 @@ function refuse(
   collection: Collection,
   adapter: string,
   identity: string,
-  reason: 'invalid_record' | 'missing_source',
+  reason: 'invalid_record' | 'missing_source' | 'unknown_format_version',
   delivery?: string,
 ) {
   collection.tally(adapter).refused++;
@@ -157,7 +159,12 @@ function rememberGreen(bindings: Bindings, candidate: string, green: string | nu
 async function* resolveLists(
   records: ReturnType<typeof storedRecords> | NonNullable<Collection['preloadedDecisions']>,
   lists: VerdictLists | null,
-): AsyncGenerator<{ digest: string; text: string | null; verdict?: Verdict }> {
+): AsyncGenerator<{
+  digest: string;
+  text: string | null;
+  verdict?: Verdict;
+  newerVersion?: boolean;
+}> {
   const pending: { digest: string; text: string; resolve: () => Verdict }[] = [];
   for await (const entry of records) {
     const { digest, text } = entry;
@@ -168,8 +175,13 @@ async function* resolveLists(
     try {
       const resolve = lists.read(text);
       if (resolve) pending.push({ digest, text, resolve });
-    } catch {
-      yield { digest, text: null };
+    } catch (error) {
+      yield {
+        digest,
+        text: null,
+        newerVersion:
+          error instanceof GovernanceRecordRefusal && error.code === 'unsupported_version',
+      };
     }
   }
   for (const { digest, text, resolve } of pending) {
@@ -209,10 +221,16 @@ async function collectStore(
         : collection.storedRecords(input.repository, governanceRefs[kind]);
     const lists = kind === 'verdict' ? new VerdictLists() : null;
     const compactSource = lists && storedVerdictSource(lists);
-    for await (const { digest, text, verdict } of resolveLists(records, lists)) {
+    for await (const { digest, text, verdict, newerVersion } of resolveLists(records, lists)) {
       if (text === null) {
         if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
-        refuse(collection, adapter, digest, 'invalid_record');
+        if (newerVersion) collection.newerRecord?.();
+        refuse(
+          collection,
+          adapter,
+          digest,
+          newerVersion ? 'unknown_format_version' : 'invalid_record',
+        );
         continue;
       }
       counts.read++;
@@ -220,7 +238,9 @@ async function collectStore(
       let parsed;
       try {
         parsed = verdict ?? parseGovernanceRecord(text, kind);
-      } catch {
+      } catch (error) {
+        if (error instanceof GovernanceRecordRefusal && error.code === 'unsupported_version')
+          collection.newerRecord?.();
         if (kind !== 'gate-decision') bindings.runs.unread.add(kind);
         // Let the versioned reader distinguish an unlisted format from bad bytes.
         collection.lines.push(
