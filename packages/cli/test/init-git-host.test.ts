@@ -53,10 +53,7 @@ test('plain setup on another host says what works and leaves the same files as e
     assert.match(text, /main.*not checked/iu);
     assert.doesNotMatch(text, /merges without another question/u);
   }
-  assert.match(
-    readFileSync(join(repo, 'AGENTS.md'), 'utf8'),
-    /For one user, include the current target branch/u,
-  );
+  assert.match(readFileSync(join(repo, 'AGENTS.md'), 'utf8'), /One user: include target branch\./u);
   assert.match(
     readFileSync(join(repo, '.agents/skills/temrax-ship/SKILL.md'), 'utf8'),
     /On GitHub.*--github-repository/su,
