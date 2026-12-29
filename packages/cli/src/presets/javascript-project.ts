@@ -7,6 +7,7 @@ import { dotnetSetupNotes } from './dotnet.ts';
 import { environmentSetupNotes } from './environment-notes.ts';
 import { goSetupNotes } from './go.ts';
 import { javaSetupNotes } from './java-gradle-settings.ts';
+import { secondLanguageJsNotes } from './second-language-js.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
@@ -31,7 +32,7 @@ export interface ScriptFilter {
 }
 
 export interface TaskRunnerSpec {
-  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun';
+  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun' | 'lerna' | 'vp';
   readonly tasks: readonly string[];
   readonly filters: readonly ScriptFilter[];
   readonly passthrough: readonly string[];
@@ -56,6 +57,7 @@ export interface PlannedTarget {
 export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
+  readonly rootDeps?: ReadonlySet<string>;
   readonly turboRootTasks: ReadonlySet<string>;
   readonly turboTaskDependsOn?: ReadonlyMap<string, readonly string[]>;
   readonly pm?: PackageManager;
@@ -2741,6 +2743,7 @@ export function javascriptExternalNote(
   lines.push(...javaSetupNotes(configured, paths, read));
   lines.push(...dotnetSetupNotes(configured));
   lines.push(...goSetupNotes(configured, paths, read));
+  lines.push(...secondLanguageJsNotes(configured, paths, read));
   lines.push(...cmakeSetupNotes(configured, paths));
   return lines.length > 0 ? lines.join('\n') : null;
 }

@@ -1532,7 +1532,13 @@ export function commands(
     project.paths,
     new Set(candidates.map((file) => posix.dirname(file))),
   );
-  const commands: PresetCommand[] = [];
+  const pending: {
+    readonly file: string;
+    readonly folder: string;
+    readonly target: string;
+    readonly native: boolean;
+    readonly testFiles: number;
+  }[] = [];
   const notRun: NotRun[] = [];
   const unclear: {
     readonly folder: string;
@@ -1542,7 +1548,6 @@ export function commands(
     readonly reason: string;
     readonly message: string;
   }[] = [];
-  let clearTestFiles = 0;
 
   for (const file of candidates) {
     const folder = posix.dirname(file);
@@ -1608,7 +1613,7 @@ export function commands(
       }
       if (/[{};\\]/u.test(file)) throw new Unclear('project path');
       for (const target of test.targets)
-        commands.push(testCommand('dotnet-' + (commands.length + 1), file, target, test.native));
+        pending.push({ file, folder, target, native: test.native, testFiles });
       for (const { target, why } of test.skippedByHost) {
         notRun.push({
           folder,
@@ -1623,7 +1628,6 @@ export function commands(
           reason: `leaves out target framework "${skipped}" (for ${osLabel} only; this setup was made on ${hostOsLabel})`,
         });
       }
-      clearTestFiles += testFiles;
     } catch (error) {
       if (!(error instanceof Unclear || error instanceof UnreadableReport)) throw error;
       const message =
@@ -1639,6 +1643,30 @@ export function commands(
         message,
       });
     }
+  }
+
+  const hasCrossPlatform = pending.some((entry) => !windowsOnlyTarget.test(entry.target));
+  const runnable =
+    !index.isWindows && hasCrossPlatform
+      ? pending.filter((entry) => {
+          if (!windowsOnlyTarget.test(entry.target)) return true;
+          notRun.push({
+            folder: entry.folder,
+            file: entry.file,
+            reason: `leaves out target framework "${entry.target}" (requires Windows; this setup was made on ${hostOsLabel})`,
+          });
+          return false;
+        })
+      : pending;
+  const commands = runnable.map((entry, idx) =>
+    testCommand('dotnet-' + (idx + 1), entry.file, entry.target, entry.native),
+  );
+  const countedFiles = new Set<string>();
+  let clearTestFiles = 0;
+  for (const entry of runnable) {
+    if (countedFiles.has(entry.file)) continue;
+    countedFiles.add(entry.file);
+    clearTestFiles += entry.testFiles;
   }
 
   if (unclear.length > 0) {
