@@ -3,19 +3,23 @@
 // ever becomes an automatic setup guess. Every emitted line passes cross-shell quoting validation
 // and `temrax init` multi-command option parity (`--test-command`, `--test-reports`, `--test-format`,
 // `--test-folder`).
-import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
+import {
+  inspectForwardingLauncherLink,
+  parseDirectNodeModulesRunner,
+} from './javascript-dispatch.ts';
 import {
   GENERIC_EXAMPLE,
   OWN_LAUNCHER_REFUSAL,
   VITEST_CONFIG,
+  dependenciesOf,
   findConfigFile,
   findUnbuiltCompiledTarget,
   isRealTestScript,
+  readManifest,
   scriptsOf,
   splitFlag,
-  stripJsComments,
   vitestBrowserProvider,
   type Manifest,
   type PackageManager,
@@ -33,14 +37,13 @@ import {
   hasUnitRunnerInScript,
   inspectScriptLink,
   isArglessHelperScript,
-  nodePositionalArgs,
   resolveScript,
   splitAndChain,
+  stripCoverageWrapper,
 } from './javascript-scripts.ts';
 import type { PresetCommand, PresetProject } from './types.ts';
 
 const MAX_COPYABLE_WORKSPACE_COMMANDS = 6;
-const MAX_WRAPPER_BYTES = 32_768;
 
 const DEDICATED_UNIT_SCRIPT = /^(?:test[:_-]?(?:unit|src|node)|js-test-unit|unit)$/iu;
 const SIBLING_SKIP_KEY =
@@ -187,267 +190,7 @@ export function formatCommandOptions(
   return { options: tokens.join(' ') };
 }
 
-interface ForwardedLauncher {
-  readonly runner: TestRunner;
-  readonly addRun: boolean;
-}
-
-function resolveTrackedScript(
-  rawPath: string,
-  scope: string,
-  paths: readonly string[],
-): string | null {
-  const clean = rawPath.replaceAll('\\', '/').replace(/^\.\//u, '');
-  if (!clean || clean.startsWith('/')) return null;
-  const normalized = posix.normalize(scope === '.' ? clean : `${scope}/${clean}`);
-  if (normalized === '..' || normalized.startsWith('../')) return null;
-  return paths.includes(normalized) ? normalized : null;
-}
-
-function inspectShellWrapper(
-  text: string,
-  allowedDeps: ReadonlySet<string>,
-): ForwardedLauncher | null {
-  const lines = text
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith('#'));
-  const execLines = lines.filter((line) => /^exec\s+/u.test(line));
-  if (execLines.length !== 1) return null;
-  const match = /^exec\s+(.+?)\s+"\$@"\s*$/u.exec(execLines[0]!);
-  if (!match) return null;
-  const body = match[1]!.trim();
-  if (/[|&;<>`]/u.test(body)) return null;
-  // Detect conflicting reporter/watch/output flags already fixed in the exec line.
-  if (
-    /(?:^|\s)(?:--reporter(?:=|\s|$)|-R(?:\s|$)|--outputFile(?:=|\s|$)|--test-reporter(?:=|\s|$)|--watch(?:All)?(?:=|\s|$))/u.test(
-      body,
-    )
-  ) {
-    return null;
-  }
-  // Check the head command (allowing `"$(dirname "$0")/../node_modules/.bin/<runner>"` or plain runner).
-  const normalizedBody = body.replace(/\$\(\s*dirname\s+["']?\$0["']?\s*\)/gu, '.');
-  const binMatch =
-    /^(?:["'][^"']*\/node_modules\/\.bin\/(jest|vitest|mocha)["']|(?:\S*\/)?node_modules\/\.bin\/(jest|vitest|mocha)|(jest|vitest|mocha))\b(.*)$/u.exec(
-      normalizedBody,
-    );
-  if (binMatch) {
-    const runner = (binMatch[1] ?? binMatch[2] ?? binMatch[3]) as 'jest' | 'vitest' | 'mocha';
-    if (!allowedDeps.has(runner)) return null;
-    const rest = binMatch[4] ?? '';
-    return {
-      runner,
-      addRun: runner === 'vitest' && !/(?:^|\s)(?:run|--run)(?:\s|$)/u.test(rest),
-    };
-  }
-  if (/^bun\s+test\b/u.test(body)) return { runner: 'bun', addRun: false };
-  if (/^node\b.*\s--test\b/u.test(body)) {
-    const bodyWords = commandWords(body);
-    if (!bodyWords || bodyWords[0] !== 'node') return null;
-    const bodyArgs = bodyWords.slice(1);
-    if (bodyArgs.includes('--') || nodePositionalArgs(bodyArgs).length > 0) return null;
-    return { runner: 'node', addRun: false };
-  }
-  return null;
-}
-
-function hasLoopAroundSpawn(stripped: string): boolean {
-  const spawnPattern = /\b(?:Bun\.spawn(?:Sync)?|spawnSync|spawn|execFileSync|execFile)\s*\(/gu;
-  const spawns = [...stripped.matchAll(spawnPattern)];
-  if (spawns.length !== 1) return true;
-  const spawnIdx = spawns[0]!.index!;
-  // Check if any `for (...) {` or `while (...) {` block encloses `spawnIdx`.
-  const loopPattern = /\b(?:for|while)\s*\(/gu;
-  for (const match of stripped.matchAll(loopPattern)) {
-    const start = match.index!;
-    if (start > spawnIdx) break;
-    // Walk past the (...) condition and then match the {...} block if braced.
-    let i = start + match[0].length;
-    let parens = 1;
-    while (i < stripped.length && parens > 0) {
-      if (stripped[i] === '(') parens += 1;
-      else if (stripped[i] === ')') parens -= 1;
-      i += 1;
-    }
-    while (i < stripped.length && /\s/u.test(stripped[i]!)) i += 1;
-    if (stripped[i] !== '{') continue;
-    let depth = 1;
-    i += 1;
-    while (i < stripped.length && depth > 0) {
-      if (stripped[i] === '{') depth += 1;
-      else if (stripped[i] === '}') depth -= 1;
-      if (i === spawnIdx && depth > 0) return true;
-      i += 1;
-    }
-  }
-  // Reject if the spawn sits inside a named helper function called more than once (multi-phase runner).
-  const fnPattern = /\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gu;
-  for (const match of stripped.matchAll(fnPattern)) {
-    const fnName = match[1]!;
-    const start = match.index!;
-    if (start > spawnIdx) break;
-    const openBrace = stripped.indexOf('{', start + match[0].length);
-    if (openBrace === -1 || openBrace > spawnIdx) continue;
-    let depth = 1;
-    let i = openBrace + 1;
-    let containsSpawn = false;
-    while (i < stripped.length && depth > 0) {
-      if (stripped[i] === '{') depth += 1;
-      else if (stripped[i] === '}') depth -= 1;
-      if (i === spawnIdx && depth > 0) containsSpawn = true;
-      i += 1;
-    }
-    if (containsSpawn) {
-      const calls = [...stripped.matchAll(new RegExp(`\\b${fnName}\\s*\\(`, 'gu'))];
-      // Declaration + 1 call = 2 occurrences; >= 3 means called multiple times.
-      if (calls.length >= 3) return true;
-    }
-  }
-  return false;
-}
-
-function inspectJsWrapper(
-  text: string,
-  resolvedPath: string,
-  paths: readonly string[],
-  read: PresetProject['read'],
-  allowedDeps: ReadonlySet<string>,
-): ForwardedLauncher | null {
-  const stripped = stripJsComments(text);
-  if (hasLoopAroundSpawn(stripped)) return null;
-  // Require explicit CLI argument forwarding.
-  const directArgv = /\.\.\.\s*process\.argv\.slice\(\s*2\s*\)/u.test(stripped);
-  const aliasMatch =
-    /\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*process\.argv\.slice\(\s*2\s*\)/u.exec(
-      stripped,
-    );
-  const aliasedArgv =
-    aliasMatch !== null && new RegExp(`\\.\\.\\.\\s*${aliasMatch[1]}\\b`, 'u').test(stripped);
-  const yargsForward =
-    /['"]unknown-options-as-args['"]\s*:\s*true/u.test(stripped) &&
-    /\.\.\.\s*argv\._\b/u.test(stripped);
-  if (!directArgv && !aliasedArgv && !yargsForward) return null;
-
-  // Reject wrappers that unconditionally hardcode a reporter or outputFile.
-  if (
-    /['"]--(?:reporter|outputFile|test-reporter|watch)(?:=|['"])/u.test(stripped) &&
-    !yargsForward
-  ) {
-    return null;
-  }
-
-  // Detect directly referenced runner entrypoints.
-  if (
-    allowedDeps.has('vitest') &&
-    (/(?:vitest\/vitest\.mjs|vitest\/dist\/cli\.js)/u.test(stripped) ||
-      (/require\.resolve\(\s*['"]vitest\/package\.json['"]\s*\)/u.test(stripped) &&
-        /['"]vitest\.mjs['"]/u.test(stripped)))
-  ) {
-    const alreadyRun = /['"](?:run|--run)['"]/u.test(stripped);
-    return { runner: 'vitest', addRun: !alreadyRun };
-  }
-  if (allowedDeps.has('jest') && /(?:jest\/bin\/jest|jest-cli\/bin\/jest)/u.test(stripped)) {
-    return { runner: 'jest', addRun: false };
-  }
-  if (allowedDeps.has('mocha') && /mocha\/bin\/mocha/u.test(stripped)) {
-    return { runner: 'mocha', addRun: false };
-  }
-
-  // Follow one tracked local JS shim (e.g. `./scripts/jest/jest.js` -> `require('jest-cli/bin/jest')`).
-  const shimMatches = stripped.matchAll(/['"](\.\/[^'"\r\n]+\.[cm]?js)['"]/gu);
-  for (const match of shimMatches) {
-    const candidate =
-      resolveTrackedScript(match[1]!, '.', paths) ??
-      resolveTrackedScript(match[1]!, posix.dirname(resolvedPath), paths);
-    if (!candidate) continue;
-    const shimText = read(candidate);
-    if (!shimText || shimText.length > 4096) continue;
-    const shimClean = stripJsComments(shimText);
-    if (
-      allowedDeps.has('jest') &&
-      /\brequire\(\s*['"](?:jest-cli\/bin\/jest|jest\/bin\/jest)['"]\s*\)/u.test(shimClean)
-    ) {
-      return { runner: 'jest', addRun: false };
-    }
-    if (
-      allowedDeps.has('vitest') &&
-      /\b(?:require|import)\(\s*['"](?:vitest\/vitest\.mjs|vitest\/dist\/cli\.js)['"]\s*\)/u.test(
-        shimClean,
-      )
-    ) {
-      return { runner: 'vitest', addRun: !/['"](?:run|--run)['"]/u.test(stripped) };
-    }
-    if (
-      allowedDeps.has('mocha') &&
-      /\brequire\(\s*['"]mocha\/bin\/mocha(?:\.js)?['"]\s*\)/u.test(shimClean)
-    ) {
-      return { runner: 'mocha', addRun: false };
-    }
-  }
-  return null;
-}
-
-export function inspectForwardingLauncherLink(
-  linkText: string,
-  scope: string,
-  paths: readonly string[],
-  read: PresetProject['read'],
-  allowedDeps: ReadonlySet<string>,
-): ForwardedLauncher | null {
-  const words = commandWords(linkText);
-  if (!words || words.length === 0) return null;
-  // Do not drop env vars standing in front of an inline link.
-  if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[0]!) || words[0] === 'cross-env') return null;
-  let scriptArg: string | null = null;
-  let scriptIdx = -1;
-  if (words[0] === 'node' || words[0] === 'bun') {
-    let i = 1;
-    if (words[0] === 'bun' && words[1] === 'run') i = 2;
-    while (i < words.length && words[i]!.startsWith('-')) {
-      if (words[i] === '-e' || words[i] === '--eval' || words[i] === '--run') return null;
-      i += 1;
-    }
-    scriptArg = words[i] ?? null;
-    scriptIdx = i;
-  } else if (words[0] === 'bash' || words[0] === 'sh') {
-    scriptArg = words[1] ?? null;
-    scriptIdx = 1;
-  } else if (words[0]!.includes('/')) {
-    scriptArg = words[0]!;
-    scriptIdx = 0;
-  }
-  if (!scriptArg) return null;
-  const trailingArgs = scriptIdx >= 0 ? words.slice(scriptIdx + 1) : [];
-  if (
-    trailingArgs.some((arg) =>
-      /^(?:--reporter(?:=|$)|-R$|--outputFile(?:=|$)|--test-reporter(?:-destination)?(?:=|$)|--watch(?:All)?(?:=|$))/u.test(
-        arg,
-      ),
-    )
-  ) {
-    return null;
-  }
-  const resolved = resolveTrackedScript(scriptArg, scope, paths);
-  if (!resolved) return null;
-  const text = read(resolved);
-  if (!text || text.length > MAX_WRAPPER_BYTES) return null;
-  let forwarded: ForwardedLauncher | null = null;
-  if (resolved.endsWith('.sh') || /^#!.*\b(?:ba|da|z|a|k)?sh\b/u.test(text)) {
-    forwarded = inspectShellWrapper(text, allowedDeps);
-  } else if (/\.[cm]?[jt]sx?$/iu.test(resolved)) {
-    forwarded = inspectJsWrapper(text, resolved, paths, read, allowedDeps);
-  }
-  if (!forwarded) return null;
-  // Node ignores trailing `--test-reporter` flags when positional test files or `--` precede them.
-  if (
-    forwarded.runner === 'node' &&
-    (trailingArgs.includes('--') || nodePositionalArgs(trailingArgs).length > 0)
-  ) {
-    return null;
-  }
-  return forwarded;
-}
+export { inspectForwardingLauncherLink };
 
 // Builder 1: Direct `./node_modules/<runner>/...` or conflicting reporter/watch flag in root `test`.
 function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
@@ -469,13 +212,10 @@ function buildDirectRewriteAdvice(input: RefusalAdviceInput): string | null {
     return null;
   }
 
-  // Case 1a: `./node_modules/(mocha|jest|vitest)/bin/...` invoked directly (e.g. apocas/dockerode).
-  const nmMatch =
-    /^(?:\.\/)?node_modules\/(mocha|jest|vitest)\/(?:bin\/[^/]+|vitest\.mjs|dist\/cli\.js)$/u.exec(
-      words[0]!.replaceAll('\\', '/'),
-    );
-  if (nmMatch) {
-    const runner = nmMatch[1] as 'mocha' | 'jest' | 'vitest';
+  // Case 1a: `./node_modules/<runner>/...` invoked directly (strictly tied to runner package).
+  const directRunner = parseDirectNodeModulesRunner(words[0]!);
+  if (directRunner) {
+    const runner = directRunner;
     if (!runnerDeclared(runner, rootDeps, paths, members)) return null;
     const rawArgs = words.slice(1);
     const cleaned: string[] = [];
@@ -823,6 +563,31 @@ function buildChainOrSiblingAdvice(input: RefusalAdviceInput): {
         }
         continue;
       }
+      const coverageInner = stripCoverageWrapper(raw);
+      const coverageHop = coverageInner ? followScriptHop(coverageInner, key, scripts) : null;
+      if (
+        coverageHop &&
+        !coverageHop.extra.some((arg) => arg !== '-s' && arg !== '--silent' && arg !== '--run')
+      ) {
+        const found = findNamedUnit(
+          coverageHop.key,
+          coverageHop.value,
+          depth + 1,
+          coverageHop.extra,
+        );
+        if (found) {
+          const before = [
+            ...hookLabels(key, 'pre'),
+            ...links.slice(0, index).flatMap((link) => describeOmittedLink(link, key, scripts)),
+          ];
+          const after = [
+            ...links.slice(index + 1).flatMap((link) => describeOmittedLink(link, key, scripts)),
+            ...hookLabels(key, 'post'),
+          ];
+          return { target: found.target, omitted: [...before, ...found.omitted, ...after] };
+        }
+        continue;
+      }
       const parsed = inspectScriptLink(raw);
       if (parsed.kind === 'run-all') {
         const expanded = expandRunAll(parsed.rest, key, scripts);
@@ -940,6 +705,7 @@ function buildWorkspaceMemberAdvice(input: RefusalAdviceInput): string | null {
   const ctx: ScriptContext = {
     members,
     rootScripts,
+    rootDeps,
     turboRootTasks: new Set(),
     pm,
     paths,
@@ -1157,8 +923,72 @@ function buildSiblingUnitScriptAdvice(
   return `Name its test command, for example ${formatted.options}${envPart}.${scopeNote}`;
 }
 
+// Builder 6: Clean unit runner inside a refused nested subproject's `package.json` `&&` chain
+// (e.g. `frontend/package.json` running `vitest run && tsx ...`).
+function buildNestedSubprojectAdvice(input: RefusalAdviceInput): string | null {
+  const { refusal, paths, read, members, rootDeps, emitTarget, formatOmittedSteps } = input;
+  const match = /^Script "([^"]+)" in ([^/\s"][^"]*?)\/package\.json /u.exec(refusal);
+  if (!match) return null;
+  const [, nestedKey, nestedFolder] = match;
+  if (!nestedKey || !nestedFolder) return null;
+  if (members.some((member) => member.folder === nestedFolder)) return null;
+  const manifest = readManifest(read, `${nestedFolder}/package.json`);
+  if (!manifest) return null;
+  const nestedScripts = scriptsOf(manifest);
+  const rawScript = nestedScripts[nestedKey];
+  if (
+    !isRealTestScript(rawScript) ||
+    LIVE_SERVER_WRAPPER.test(rawScript) ||
+    hasUnsafeLifecycleHook(nestedKey, nestedScripts)
+  ) {
+    return null;
+  }
+  const links = splitAndChain(rawScript);
+  if (!links || links.length < 2) return null;
+  const nestedDeps = new Set([...rootDeps, ...dependenciesOf(manifest)]);
+  for (let index = 0; index < links.length; index += 1) {
+    const raw = links[index]!;
+    const parsed = inspectScriptLink(raw);
+    if (
+      parsed.kind !== 'runner' ||
+      parsed.runner === 'playwright' ||
+      parsed.conflict ||
+      parsed.wrapped ||
+      hasDanglingValueFlag(parsed.args) ||
+      !runnerDeclared(parsed.runner, nestedDeps, paths, members)
+    ) {
+      continue;
+    }
+    const candidate: PlannedTarget = {
+      runner: parsed.runner,
+      scope: nestedFolder,
+      args: parsed.args,
+      addRun: parsed.addRun,
+      nodePositional: parsed.nodePositional,
+      coverage: parsed.coverage,
+    };
+    if (hasUntrackedPositionalTarget(candidate, paths)) continue;
+    const emitted = emitTarget({ ...candidate, scope: '.' }, undefined, new Set());
+    if (typeof emitted === 'string') continue;
+    const scoped: PresetCommand = { ...emitted, cwd: nestedFolder };
+    const formatted = formatCommandOptions([scoped]);
+    if ('value' in formatted) continue;
+    const omitted = links.filter((_, idx) => idx !== index).map((link) => `"${link}"`);
+    const scopePart =
+      omitted.length > 0
+        ? ` This runs only step ${index + 1} of "${nestedKey}" in "${nestedFolder}"; ${formatOmittedSteps(omitted)} ${omitted.length === 1 ? 'is' : 'are'} not part of it.`
+        : '';
+    return `Name its test command, for example ${formatted.options}.${scopePart}`;
+  }
+  return null;
+}
+
 export function buildRefusalAdvice(input: RefusalAdviceInput): string | null {
   if (/Plug'n'Play/u.test(input.refusal)) return null;
+
+  // 0. Refused nested subproject `&&` chain with a clean runner step (e.g. frontend `vitest && tsx`).
+  const nestedAdvice = buildNestedSubprojectAdvice(input);
+  if (nestedAdvice) return nestedAdvice;
 
   // 1. Direct `./node_modules/<runner>/...` or conflicting `node --test` reporter rewrite.
   const direct = buildDirectRewriteAdvice(input);
