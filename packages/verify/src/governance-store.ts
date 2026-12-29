@@ -13,6 +13,7 @@ import {
   canonicalGovernanceText,
   GovernanceRecordRefusal,
   governanceRefs,
+  VerdictLists,
   parseGovernanceRecord,
   type GovernanceRecordKind,
   type GovernanceRecords,
@@ -52,11 +53,7 @@ function portRefusal(error: unknown): unknown {
  * accepts them, and they are exactly the canonical text of what it read (the only form a store
  * writes).
  */
-function storedRecord<K extends GovernanceRecordKind>(
-  digest: string,
-  bytes: Buffer,
-  kind: K,
-): StoredGovernanceRecord<K> {
+function blobText(digest: string, bytes: Buffer): string {
   if (sha256(bytes) !== digest) throw unreadable(digest, null);
   let text: string;
   try {
@@ -64,15 +61,32 @@ function storedRecord<K extends GovernanceRecordKind>(
   } catch {
     throw unreadable(digest, null);
   }
-  let record: GovernanceRecords[K];
+  return text;
+}
+
+function checked<T>(digest: string, read: () => T): T {
   try {
-    record = parseGovernanceRecord(text, kind);
+    return read();
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) throw unreadable(digest, error.code);
     throw error;
   }
+}
+
+function storedRecord<K extends GovernanceRecordKind>(
+  digest: string,
+  text: string,
+  kind: K,
+  lists: VerdictLists,
+): (() => StoredGovernanceRecord<K>) | null {
+  if (kind === 'verdict' && VerdictLists.shared(text)) {
+    const resolve = checked(digest, () => lists.read(text));
+    if (!resolve) return null;
+    return () => ({ digest, record: checked(digest, resolve) as GovernanceRecords[K] });
+  }
+  const record = checked(digest, () => parseGovernanceRecord(text, kind));
   if (canonicalGovernanceText(record) !== text) throw unreadable(digest, null);
-  return { digest, record };
+  return () => ({ digest, record });
 }
 
 /** Every record of a tip's entries (blob by digest), sorted by digest, in bounded batches. */
@@ -82,11 +96,15 @@ async function readRecords<K extends GovernanceRecordKind>(
   kind: K,
 ): Promise<StoredGovernanceRecord<K>[]> {
   const sorted = [...entries.keys()].sort();
-  const records: StoredGovernanceRecord<K>[] = [];
+  const lists = new VerdictLists();
+  const pending: (() => StoredGovernanceRecord<K>)[] = [];
   await forEachStoreBlob(store, sorted, entries, (digest, bytes) => {
-    records.push(storedRecord(digest, bytes, kind));
+    const read = storedRecord(digest, blobText(digest, bytes), kind, lists);
+    if (read) pending.push(read);
   });
-  return records;
+  const orphan = lists.orphan();
+  if (orphan) throw unreadable(orphan, null);
+  return pending.map((read) => read());
 }
 
 /** The canonical text of a record to add, which the reader must accept as it is. */
@@ -129,15 +147,38 @@ export async function readPublishedGovernanceStore<K extends GovernanceRecordKin
   kind: K,
   options: { readonly confirmedTip?: string | null } = {},
 ): Promise<PublishedGovernanceStore<K>> {
-  const store: DigestStore = {
-    repository: repository.repository,
-    git: repository.git,
-    ref: governanceRefs[kind],
-  };
+  const { tip, records } = await publishedRecords(repository, kind, options);
+  return { tip, records };
+}
+
+/** Observation needs the commit that added each record, excluding list blobs. */
+export function publishedReviewActivity<K extends GovernanceRecordKind>(
+  repository: GitRepository,
+  kind: K,
+) {
+  return publishedRecords(repository, kind, { recordAdded: true });
+}
+
+async function publishedRecords<K extends GovernanceRecordKind>(
+  repository: GitRepository,
+  kind: K,
+  options: { readonly confirmedTip?: string | null; readonly recordAdded?: boolean },
+) {
+  const store: DigestStore = { ...repository, ref: governanceRefs[kind] };
   try {
-    const { tip, entries } = await readStoreSnapshot(store, storeMessage(kind), broken, options);
-    if (tip === null) return { tip, records: [] };
-    return { tip, records: await readRecords(store, entries, kind) };
+    const { tip, entries, added } = await readStoreSnapshot(
+      store,
+      storeMessage(kind),
+      broken,
+      options,
+    );
+    // A confirmed tip limits the history walk only. Verify every blob at this tip.
+    const records = tip === null ? [] : await readRecords(store, entries, kind);
+    if (options.recordAdded && kind === 'verdict') {
+      const digests = new Set(records.map(({ digest }) => digest));
+      for (const digest of added.keys()) if (!digests.has(digest)) added.delete(digest);
+    }
+    return { tip, records, added };
   } catch (error) {
     const port = portRefusal(error);
     if (!(port instanceof GovernanceStoreRefusal)) throw port;
@@ -223,13 +264,14 @@ export async function reviewHistory<K extends 'verdict' | 'role-result'>(
       Buffer.from(commits),
     );
     const ordered = names.split('\n').filter(Boolean);
-    if (ordered.length !== records.size) throw new VerifyRefusal(broken);
-    return ordered.map((name) => {
-      const row = records.get(name);
-      if (!row) throw new VerifyRefusal(broken);
-      records.delete(name);
-      return row;
-    });
+    // The entry set includes validated shared lists. They are not review rounds.
+    if (
+      ordered.length !== entries.size ||
+      new Set(ordered).size !== entries.size ||
+      ordered.some((name) => !entries.has(name))
+    )
+      throw new VerifyRefusal(broken);
+    return ordered.flatMap((name) => records.get(name) ?? []);
   } catch (error) {
     throw portRefusal(error);
   }
