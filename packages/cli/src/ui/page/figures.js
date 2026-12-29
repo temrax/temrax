@@ -209,9 +209,12 @@ const costOf = (outcomes) => ({ ...totalOf(costs(outcomes)), sure: outcomes.ever
 
 /** Sessions work in these roles. Their time is recorded for all sessions of a role together. */
 const isOfSession = (role) => role === 'architect' || role === 'implementer';
+// A Git duration can be unknown even when the displayed duration is known.
+const comparisonTime = ({ comparisonSeconds, startToLandedSeconds }) =>
+  comparisonSeconds === undefined ? startToLandedSeconds : comparisonSeconds;
 /** Whether the time of an outcome is recorded, and which of the roles that worked have none. */
 function timingOf(outcome) {
-  const { startToLandedSeconds, sessionSeconds, work, implementer } = outcome;
+  const { sessionSeconds, work, implementer } = outcome;
   // An advisor or a helper works inside the turn of the session that called it.
   const untimed = work.filter(
     ({ role, caller, seconds, timed, runs }) =>
@@ -223,7 +226,7 @@ function timingOf(outcome) {
     (role) => sessionSeconds[role] === undefined,
   );
   const roles = [...new Set([...turn, ...untimed.map(roleOf)])];
-  if (startToLandedSeconds === null) return { state: 'unknown', roles };
+  if (comparisonTime(outcome) === null) return { state: 'unknown', roles };
   return { state: roles.length === 0 ? 'complete' : 'partial', roles };
 }
 
@@ -283,8 +286,8 @@ function summaryOf(outcomes) {
     unsure: outcomes.filter((item) => !isMeasured(item)).length,
     // An outcome without a recorded implementer costs more than its records say.
     unnamed: { allIn: unnamed(outcomes), direct: unnamed(priced) },
-    time: medianOf(landed.map((item) => item.startToLandedSeconds)),
-    verifiedTime: medianOf(verified.map((item) => item.startToLandedSeconds)),
+    time: medianOf(landed.map(comparisonTime)),
+    verifiedTime: medianOf(verified.map(comparisonTime)),
     reviews: meanOf(reviews.map((items) => items && items.length)),
     // The records do not say which review was the first, but whether one asked for changes.
     clean: meanOf(reviews.map((items) => items && Number(isClean(items)))),

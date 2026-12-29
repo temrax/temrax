@@ -290,7 +290,7 @@ const COLUMNS = [
         ? missingWord('not landed')
         : item.estimatedLanding
           ? [utc(item.landedAt), ' (gate estimate)']
-          : utc(item.landedAt),
+          : utc(item.confirmedAt ?? item.landedAt),
   },
 ];
 
@@ -333,8 +333,10 @@ function outcomeRow(area, columns, item, index, linked) {
   const inner = h('td', { class: 'ui-inside', role: 'cell', colspan: columns.length });
   const below = h('tr', { class: 'ui-below', role: 'row', id }, inner);
   const open = (wanted) => {
-    if (wanted && inner.childElementCount === 0)
+    if (wanted && inner.childElementCount === 0) {
+      if (item.landingNote) inner.append(muted(item.landingNote));
       inner.append(...area.inside(item).filter(Boolean), linksOf(item, area));
+    }
     below.hidden = !wanted;
     button.setAttribute('aria-expanded', String(wanted));
     if (wanted) OPENED.add(key);

@@ -49,7 +49,9 @@ function side(rows: readonly Sample[]) {
     count: rows.length,
     tooFew: rows.length < MINIMUM,
     costUpperUsd: median(rows, (row) => row.upperNano, middleUsd),
-    workingSeconds: measure((row) => row.process.startWithoutOwnerSeconds),
+    workingSeconds: measure(
+      ({ process }) => (process.comparisonTimes ?? process).startWithoutOwnerSeconds,
+    ),
     readySeconds: measure((row) => row.process.readyWithoutOwnerSeconds),
     reviewRounds: measure((row) => row.process.reviewRounds),
     reviewSharePpm: measure((row) => row.time.timeShares.review),
