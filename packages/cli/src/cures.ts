@@ -12,7 +12,8 @@ import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
 import { type ClientHost, macAdvice } from './mac-advice.ts';
-import { isMissingGradleReportProblem } from './commands/judge.ts';
+import { CHECK_EXIT_PROBLEM, isMissingGradleReportProblem } from './commands/judge.ts';
+import { isCheckFormat } from './commands/settings.ts';
 import type { RedStep } from './red-steps.ts';
 import { shellWord } from './shell-word.ts';
 
@@ -31,12 +32,30 @@ const isMissingPytestProblem = (problem: string) =>
   /\bNo module named\s+(?:'pytest'|"pytest"|pytest)(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])/u.test(problem);
 
 function formatPassedTests(
-  cases: { readonly passed: number; readonly skipped: number } | null,
+  cases: {
+    readonly passed: number;
+    readonly skipped: number;
+    readonly checks?: number;
+  } | null,
 ): string {
-  if (cases === null || cases.passed <= 0) return 'Tests passed';
-  if (cases.skipped > 0)
-    return `${cases.passed} ${cases.passed === 1 ? 'test' : 'tests'} passed (${cases.skipped} skipped)`;
-  return cases.passed === 1 ? '1 test passed' : `All ${cases.passed} tests passed`;
+  const passed = cases?.passed ?? 0;
+  const skipped = cases?.skipped ?? 0;
+  const checks = cases?.checks ?? 0;
+  if (cases === null || (passed <= 0 && checks <= 0)) return 'Tests passed';
+  const checkPart = `${checks} ${checks === 1 ? 'check' : 'checks'}`;
+  if (passed <= 0) {
+    if (skipped > 0) return `${checkPart} passed (${skipped} skipped)`;
+    return checks === 1 ? '1 check passed' : `All ${checks} checks passed`;
+  }
+  const testPart = `${passed} ${passed === 1 ? 'test' : 'tests'}`;
+  if (checks > 0) {
+    if (skipped > 0) return `${testPart} and ${checkPart} passed (${skipped} skipped)`;
+    return passed === 1
+      ? `1 test and ${checkPart} passed`
+      : `All ${passed} tests and ${checkPart} passed`;
+  }
+  if (skipped > 0) return `${testPart} passed (${skipped} skipped)`;
+  return passed === 1 ? '1 test passed' : `All ${passed} tests passed`;
 }
 
 /** One-sentence summary placed first in a merged delivery answer. */
@@ -46,7 +65,11 @@ export function deliveryMergedMessage({
   pullRequest,
   branch,
 }: {
-  readonly cases: { readonly passed: number; readonly skipped: number } | null;
+  readonly cases: {
+    readonly passed: number;
+    readonly skipped: number;
+    readonly checks?: number;
+  } | null;
   readonly head: string;
   readonly pullRequest: number;
   readonly branch: string;
@@ -85,7 +108,11 @@ export function deliveryGitHostMergedMessage({
   target,
   host,
 }: {
-  readonly cases: { readonly passed: number; readonly skipped: number } | null;
+  readonly cases: {
+    readonly passed: number;
+    readonly skipped: number;
+    readonly checks?: number;
+  } | null;
   readonly head: string;
   readonly base: string;
   readonly target: string;
@@ -314,6 +341,8 @@ export const cures = {
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
   redTestOfCommand: `A test failed; its name stands under "failed", and the file under "output" holds what the command printed. Nothing was merged. ${AGAIN}`,
   redTestOfSilentCommand: `A test failed; its name stands under "failed". Nothing was merged. Read its message in the files under "reports" if available. ${AGAIN}`,
+  redCheckOfCommand: `A required check failed; its name stands under "failed", and the file under "output" holds what it printed. Nothing was merged. ${AGAIN}`,
+  redSilentCheckOfCommand: `A required check failed and printed nothing. Run it in this checkout to see why. Nothing was merged. ${AGAIN}`,
   otherHost: (host: string) =>
     `Temrax works with repositories on github.com. This one is on ${host}.`,
   planHolds:
@@ -394,6 +423,9 @@ export function baseCure(stop: string, detail: Readonly<Record<string, unknown>>
     case 'adapter_unknown':
     case 'checks_unsupported':
     case 'commands_unsupported':
+      if (detail['reason'] === 'exit_code_requires_stdout')
+        return 'The temrax.config.json of the base commit uses format "exit-code" with file reports. Set "reports": "stdout" on the default branch first.';
+      return `The temrax.config.json of the base commit asks for something this version of Temrax does not know (${stop}). Correct it on the default branch first, or install the version it was written for.`;
     case 'format_unknown':
     case 'store_unsupported':
       return `The temrax.config.json of the base commit asks for something this version of Temrax does not know (${stop}). Correct it on the default branch first, or install the version it was written for.`;
@@ -549,10 +581,20 @@ export function runCure(
           ? cures.redTest
           : cures.redStep(failures.map(({ step }) => step));
       }
-      if (commands.some(({ failed }) => failed.length > 0))
-        return commands.some(({ failed, output }) => failed.length > 0 && output !== undefined)
+      const isCheckFailure = ({ failed, problems }: CommandAnswer) =>
+        failed.length > 0 && CHECK_EXIT_PROBLEM.test(problems[0] ?? '');
+      const failedTests = commands.filter(
+        (entry) => entry.failed.length > 0 && !isCheckFailure(entry),
+      );
+      if (failedTests.length > 0)
+        return failedTests.some(({ output }) => output !== undefined)
           ? cures.redTestOfCommand
           : cures.redTestOfSilentCommand;
+      const failedChecks = commands.filter(isCheckFailure);
+      if (failedChecks.length > 0)
+        return failedChecks.some(({ output }) => output !== undefined)
+          ? cures.redCheckOfCommand
+          : cures.redSilentCheckOfCommand;
       const missingReports = commands.filter(
         ({ exit, problems }) => exit !== 0 && problems.some(isMissingGradleReportProblem),
       );
@@ -841,7 +883,9 @@ function toolExample(
   const python = `record_property("${name}", ${measured.python})`;
   if (stack.adapter === 'node') return 'node --test: ' + node + '\nVitest: ' + vitest;
   if (stack.adapter === 'python') return python;
-  const commands = stack.commands ?? [];
+  const all = stack.commands ?? [];
+  const testCommands = all.filter(({ format }) => !isCheckFormat(format));
+  const commands = testCommands.length > 0 ? testCommands : all;
   const lines = commands.map(({ tool, args = [], format }) => {
     if (format === 'go-json') return `t.Attr("${name}", ${measured.go})`;
     if (format === 'jest-json')

@@ -2,7 +2,14 @@
 // checked for the words that name its cure and for the ones of its neighbour.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { baseCure, cures, deliveryMergedMessage, passedOnSecond, runCure } from '../src/cures.ts';
+import {
+  baseCure,
+  cures,
+  deliveryGitHostMergedMessage,
+  deliveryMergedMessage,
+  passedOnSecond,
+  runCure,
+} from '../src/cures.ts';
 import { failedCases, reportedFailures } from '../src/red-steps.ts';
 
 const command = (
@@ -803,4 +810,89 @@ test('V1.192 Step A: missing pytest in a checkout or worktree gives dependency a
       plugin,
     );
   }
+});
+
+test('V1.338 (L6): red exit-code checks and exit_code_requires_stdout get check-specific cures', () => {
+  const redCheck = (output?: string) =>
+    command(['audit'], output, {
+      exit: 1,
+      problems: ['The check ended with exit code 1.'],
+    });
+  assert.equal(runCure('red_evidence', [], [redCheck('/state/output')]), cures.redCheckOfCommand);
+  assert.equal(runCure('red_evidence', [], [redCheck()]), cures.redSilentCheckOfCommand);
+  // A green neighbour's output never makes a silent failing check point at an absent output file.
+  assert.equal(
+    runCure('red_evidence', [], [redCheck(), { ...command([], '/state/output'), exit: 0 }]),
+    cures.redSilentCheckOfCommand,
+  );
+  // When both a test command and an exit-code check fail, the failed test takes priority.
+  assert.equal(
+    runCure('red_evidence', [], [redCheck('/state/output'), command(['adds'], '/state/output')]),
+    cures.redTestOfCommand,
+  );
+  assert.equal(
+    runCure('red_evidence', [], [redCheck('/state/output'), command(['adds'])]),
+    cures.redTestOfSilentCommand,
+  );
+  const badBase = baseCure('commands_unsupported', { reason: 'exit_code_requires_stdout' });
+  assert.match(badBase ?? '', /exit-code.*reports.*stdout/u);
+});
+
+test('V1.338 (L6): deliveryMergedMessage and deliveryGitHostMergedMessage count checks separately from tests', () => {
+  const head = '6c09133abcdef0123456789abcdef0123456789a';
+  const base = '1234567890abcdef1234567890abcdef12345678';
+  const gh = (cases: { passed: number; skipped: number; checks?: number } | null) =>
+    deliveryMergedMessage({ cases, head, pullRequest: 1, branch: 'main' });
+  const push = (cases: { passed: number; skipped: number; checks?: number } | null) =>
+    deliveryGitHostMergedMessage({
+      cases,
+      head,
+      base,
+      target: 'main',
+      host: 'gitlab.example',
+    });
+
+  assert.equal(
+    gh({ passed: 4, skipped: 0, checks: 1 }),
+    'All 4 tests and 1 check passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 1, skipped: 0, checks: 1 }),
+    '1 test and 1 check passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 0, skipped: 0, checks: 1 }),
+    '1 check passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 0, skipped: 0, checks: 2 }),
+    'All 2 checks passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 3, skipped: 2, checks: 1 }),
+    '3 tests and 1 check passed (2 skipped) on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 1, skipped: 1, checks: 2 }),
+    '1 test and 2 checks passed (1 skipped) on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.ok(
+    push({ passed: 4, skipped: 0, checks: 1 }).startsWith(
+      'All 4 tests and 1 check passed on commit 6c09133. Pushed 6c09133 to main on gitlab.example',
+    ),
+  );
+  assert.ok(
+    push({ passed: 0, skipped: 0, checks: 1 }).startsWith(
+      '1 check passed on commit 6c09133. Pushed 6c09133 to main on gitlab.example',
+    ),
+  );
+  // Counterpart without checks stays byte-for-byte identical.
+  assert.equal(
+    gh({ passed: 4, skipped: 0 }),
+    'All 4 tests passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+  assert.equal(
+    gh({ passed: 1, skipped: 0 }),
+    '1 test passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
 });
