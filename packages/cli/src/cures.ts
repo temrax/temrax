@@ -572,6 +572,8 @@ export function runCure(
           ),
       );
       if (stoppedCommands.length > 0) {
+        const buildAgain =
+          'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
@@ -580,11 +582,11 @@ export function runCure(
             withTail.output === undefined
               ? ''
               : 'The saved output stands in the file under "output". ';
-          return `The build stopped before the tests ran. Last lines of output:\n${withTail.problems[1]!}\n${where}${AGAIN}`;
+          return `The build stopped before the tests ran. Last lines of output:\n${withTail.problems[1]!}\n${where}${buildAgain}`;
         }
         return stoppedCommands.some(({ output }) => output !== undefined)
-          ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${AGAIN}`
-          : `The build stopped before the tests ran, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`;
+          ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${buildAgain}`
+          : `The build stopped before the tests ran, and it printed nothing. Run it in this checkout to see why. ${buildAgain}`;
       }
       return hasOutput ? cures.redCommand : cures.silentCommand;
     default:

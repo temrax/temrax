@@ -25,7 +25,8 @@ test('a filename alone does not establish pytest or replace the other suites', (
         assert.match(error.message, /in "tools"\?/u);
         if (covered) {
           assert.match(error.message, /every test command.*--test-command.*--test-reports/u);
-          assert.doesNotMatch(error.message, /python -B/u);
+          assert.match(error.message, /go test/u);
+          assert.match(error.message, /python -B/u);
         } else {
           assert.match(
             error.message,
