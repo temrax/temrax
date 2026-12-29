@@ -48,8 +48,10 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. Below its title, put each requested result on its own line: `Criterion <name>: <request> => <value>`\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In the message of that commit, below its first line, put each requested result on its own line: `Criterion <name>: <request> => <value>`\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
+  // The sentence must name the commit message so an agent does not place criteria in the PR body.
+  assert.doesNotMatch(ship, /Below its title,/u);
   assert.match(
     ship,
     /`temrax deliver`.*Delivery checks required reviews\. Only if delivery asks for a review, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,

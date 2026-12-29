@@ -267,7 +267,7 @@ export const previousProcedures = [
 export const procedure = [
   [
     'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
-    `Open a PR, draft where available, from an empty commit, package ID first. Below its title, put each requested result on its own line: \`${criterionLine}\`.\nOne user's PR is the order.`,
+    `Open a PR, draft where available, from an empty commit, package ID first. In the message of that commit, below its first line, put each requested result on its own line: \`${criterionLine}\`.\nOne user's PR is the order.`,
   ],
   [
     'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases.',
@@ -277,9 +277,14 @@ export const procedure = [
     'Keep credentials, private files and host paths out of changes and messages.',
     'Omit credentials, private files and host paths from changes and messages.',
   ],
+  ['For one user, include the current target branch.', 'For one user, include target branch.'],
+  [
+    'For Python, activate a trusted external `python3 -m venv` with pytest.',
+    'Python: activate a trusted external `python3 -m venv` with pytest.',
+  ],
   [
     'From the clean head checkout root run `temrax deliver` from a trusted external installation.\nWith no local copy, use `npx temrax deliver`.',
-    'From the clean head root, run `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
+    'From the clean head, run `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
   ],
   ['Limit follow-up to those fixes.', 'Limit follow-ups to those.'],
   [
@@ -293,7 +298,7 @@ export const procedure = [
   ['Fix or revert a broken delivery first.', 'Fix or revert broken deliveries first.'],
   [
     'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
-    'For broad requests, plan first in `docs/plan/PLAN.md`: outcome, source and domain milestones\n(user, usable result, prerequisite). Have the owner confirm them.',
+    'For broad requests, plan in `docs/plan/PLAN.md`: outcome, source, domain milestones\n(user, usable result, prerequisite); owner confirms.',
   ],
   [
     'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
