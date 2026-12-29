@@ -138,7 +138,7 @@ Playwright with the simple setup cannot report values yet.
 | --- | --- |
 | Vitest | `await annotate(String(x), 'balance-after');` |
 | `node --test` (built-in adapter and project command) | `await t.test('balance-after=' + x, () => {});` |
-| pytest (built-in adapter and project command) | `record_property("balance-after", x)` |
+| pytest (built-in adapter and project command; fixture parameter `def test_...(record_property):`) | `record_property("balance-after", x)` |
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
 | Jest, Mocha, Bun | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
