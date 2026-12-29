@@ -672,6 +672,60 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   assert.ok(goWinsTools.includes('go'), JSON.stringify(goWinsTools));
   assert.ok(goWinsTools.includes('python'), JSON.stringify(goWinsTools));
 
+  // Retained built-in Node adapter WITH an explicit representable script (`scripts.test = "node --test"`)
+  // keeps exit 0, stack "node", and exact notRun wording, while surfacing the combined line via notes
+  // (which directly replaces the untouched default temrax.config.json when run).
+  const keptWithScript = makeHost(t);
+  writeFiles(keptWithScript.root, {
+    'package.json': JSON.stringify({ name: 'app', scripts: { test: 'node --test' } }),
+    'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: {} }),
+    'test/a.test.js': 'import test from "node:test"; test("ok", () => {});\n',
+    'utils/tests/test_case0.py': 'def test_case0(): assert True\n',
+  });
+  git(keptWithScript.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(keptWithScript.root, ['add', '--all']);
+  git(keptWithScript.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const keptScriptExit = await run(
+    ['init', '--repository', keptWithScript.root],
+    keptWithScript.host,
+  );
+  assert.equal(keptScriptExit, EXIT.passed, keptWithScript.lines.at(-1));
+  const keptScriptAnswer = JSON.parse(keptWithScript.lines.at(-1)!);
+  assert.equal(keptScriptAnswer.stack, 'node');
+  assert.equal(
+    keptScriptAnswer.notRun?.[0]?.reason,
+    'has Python test files without a Python project file (pyproject.toml, pytest.ini, requirements.txt, or setup.py)',
+  );
+  assert.equal(keptScriptAnswer.notes?.length, 1, JSON.stringify(keptScriptAnswer.notes));
+  const keptNote = String(keptScriptAnswer.notes[0]);
+  assert.match(keptNote, /npm run test/u);
+  assert.match(keptNote, /python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache/u);
+  const keptScriptArgs = extractInitArgs(keptNote);
+  assert.ok(keptScriptArgs !== null, keptNote);
+  rmSync(join(keptWithScript.root, 'temrax.config.json'));
+  const keptScriptRt = await run(
+    ['init', '--repository', keptWithScript.root, ...keptScriptArgs!],
+    keptWithScript.host,
+  );
+  assert.equal(keptScriptRt, EXIT.passed, keptWithScript.lines.at(-1));
+  const keptScriptCfg = JSON.parse(
+    readFileSync(join(keptWithScript.root, 'temrax.config.json'), 'utf8'),
+  );
+  assert.equal(keptScriptCfg.evidence.stack.adapter, 'command');
+  const keptScriptTools = keptScriptCfg.evidence.stack.commands.map(
+    (c: { tool: string }) => c.tool,
+  );
+  assert.ok(keptScriptTools.includes('npm'), JSON.stringify(keptScriptTools));
+  assert.ok(keptScriptTools.includes('python'), JSON.stringify(keptScriptTools));
+
   // Built-in kept adapter without explicit commands declines a combined line instead of dropping the built-in suite.
   const keptNode = makeHost(t);
   writeFiles(keptNode.root, {

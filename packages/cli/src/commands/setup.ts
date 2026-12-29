@@ -47,6 +47,8 @@ export const COMMAND_OPTIONS = {
 } as const satisfies OptionSpec;
 
 export { MAXIMUM_COMMANDS };
+export const MARKERLESS_COMBINED_NOTE_PREFIX =
+  'To include the markerless Python tests with the configured suite, ';
 const MAXIMUM_TEXT = 1024 * 1024;
 const HOW =
   'Name the test command, for example: temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml".';
@@ -561,6 +563,7 @@ export function recognizedCommands(
       ? []
       : covered.filter(({ project }) => project.preset.title !== own[adapter]);
   const refusedNotRun: TestsNotRun[] = [];
+  let retainedCombinedNote: string | null = null;
   if (refused.length > 0 || markerlessPython.length > 0) {
     const activeCovered = new Set(covered);
     // A root marker alone does not cover a suite. A test command can use custom filenames.
@@ -626,6 +629,9 @@ export function recognizedCommands(
       });
     }
     const keepsBuiltIn = stays && others.length === 0;
+    if (keepsBuiltIn && combinedLine !== null) {
+      retainedCombinedNote = `${MARKERLESS_COMBINED_NOTE_PREFIX}add a Python project file (${PYTHON_PROJECT_FILES}), or delete temrax.config.json (if you have no custom settings to keep) and run: ${combinedLine}.`;
+    }
     for (const [index, { folder, file }] of markerlessPython.entries()) {
       refusedNotRun.push({
         technology: 'Python',
@@ -667,7 +673,14 @@ export function recognizedCommands(
   };
   const extraNotRun = refusedNotRun.length > 0 ? { notRun: refusedNotRun } : {};
   if (stays && others.length === 0)
-    return { setup: null, notCovered, notes: collectNotes([kept]), ...extraNotRun };
+    return {
+      setup: null,
+      notCovered,
+      notes: retainedCombinedNote
+        ? [...collectNotes([kept]), retainedCombinedNote]
+        : collectNotes([kept]),
+      ...extraNotRun,
+    };
   if (found.length > 0 && covered.length === 0) {
     const folders = withoutTests.map(({ folder }) => `"${folder}"`).join(', ');
     throw new CliRefusal(
