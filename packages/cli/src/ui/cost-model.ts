@@ -22,7 +22,7 @@ import { sumValuations, type Valuation } from '@temrax/pricing';
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import type { StoredRuns } from '../observe-records.ts';
 import { deliveryProofs, type JournalView } from '../observe.ts';
-import { mixedProof, proofParts, proofReasons } from '../cures.ts';
+import { cures, mixedProof, proofParts, proofReasons } from '../cures.ts';
 import type { DeliveryProof } from '@temrax/schema/governance';
 import type { ConfigHistory } from './config-history.ts';
 
@@ -876,6 +876,7 @@ function findingsOf(reviews: Evidence['reviews']): number | null {
 type LocalProof = OutcomeProof<DeliveryProof>;
 type Criterion = DeliveryProof['criteria'][number];
 const landingReasons = {
+  other_base: cures.changedLandingBase,
   other_head: 'The merged commit is not the one Temrax checked.',
   head_unknown:
     'Temrax does not know which commit of the branch was merged. Run temrax observe with the number of the pull request.',
@@ -1093,6 +1094,13 @@ export function costModel(
     const landed = merges.get(id) ?? [];
     const { checked, reasons } = item.judgement;
     const proof = proofs.get(id);
+    // Unchecked landings have no outcome proof. Keep the explanation without upgrading the result.
+    const moved =
+      !checked &&
+      landed.some(({ commit }) => {
+        const landing = view.landingProofs.get(commit);
+        return landing?.state === 'open' && landing.reason === 'other_base';
+      });
     const level = proof?.state === 'verified' ? proof.check : item.judgement.level;
     const known = [...own, ...(records.get(id) ?? [])];
     const reviews = reviewsOf(known, reviewers, timed);
@@ -1116,6 +1124,16 @@ export function costModel(
       id,
       pullRequest,
       ...(proof ? { proof: proofDisplay(proof, known, usages, pullRequest) } : {}),
+      ...(moved
+        ? {
+            proof: {
+              summary: 'Not verified',
+              who: '',
+              criteria: [],
+              reasons: [cures.changedLandingBase],
+            },
+          }
+        : {}),
       state: proof
         ? proof.state === 'open'
           ? 'proof_open'

@@ -47,3 +47,13 @@ export const settings = (squash: boolean, merge: boolean, rebase: boolean) => ({
 export const noRead = () => {
   throw new Error('unexpected read');
 };
+
+export function mergePolicy(merge: 'owner' | 'default', review = false) {
+  return JSON.stringify({
+    schemaVersion: 11,
+    operation: { merge },
+    evidence: { verify: { effectLevel: 'required' } },
+    mergeGovernance: { gate: { effectLevel: 'required' } },
+    ...(review && { review: { required: [{ role: 'review', paths: 'repository' }] } }),
+  });
+}

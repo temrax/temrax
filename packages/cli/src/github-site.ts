@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { isAbsolute } from 'node:path';
 import {
   ConfigRefusal,
+  fromVersion10,
   operationSettings,
   resolveConfig,
   type EffectiveConfig,
@@ -240,11 +241,7 @@ function createConfigReader(repo: GitRepository) {
 function rawPinnedHostFrom(read: ConfigRead): string | null {
   if (read.kind !== 'ok') return null;
   const { config } = read;
-  if (
-    config.schemaVersion === 10 &&
-    config.githubHost !== undefined &&
-    config.githubHost !== publicHost
-  )
+  if (fromVersion10(config) && config.githubHost !== undefined && config.githubHost !== publicHost)
     return config.githubHost;
   return null;
 }
@@ -260,7 +257,7 @@ export function doctorHost(configs: readonly EffectiveConfig[], checkout?: strin
   const pins = new Set<string>();
   if (checkout !== undefined) pins.add(checkout);
   for (const config of configs)
-    if (config.schemaVersion === 10 && config.githubHost !== undefined) pins.add(config.githubHost);
+    if (fromVersion10(config) && config.githubHost !== undefined) pins.add(config.githubHost);
   if (pins.size > 1)
     throw new CliRefusal(
       'github_host_mismatch',
@@ -423,7 +420,7 @@ export async function checkTipHost(repo: GitRepository, tip: string, expected: s
 }
 
 function configuredHost(config: EffectiveConfig) {
-  const host = config.schemaVersion === 10 ? (config.githubHost ?? publicHost) : publicHost;
+  const host = fromVersion10(config) ? (config.githubHost ?? publicHost) : publicHost;
   if (operationSettings(config).mode === 'team') singleUserOnly(host, 'Team mode');
   const gate = queueGateStage(config);
   if (gate.stage !== 'absent') singleUserOnly(host, 'The queue server check');

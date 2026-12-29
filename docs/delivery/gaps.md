@@ -76,7 +76,7 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   Temrax passes the report file path in `TEMRAX_PROOF`; a runner inside a container or one that
   strips environment variables leaves those criteria as **Checks passed, proof open** (and
   Playwright with the simple setup cannot report values yet). Forward `TEMRAX_PROOF` into the test
-  runner or use a tool with a built-in hook (Vitest, `node --test`, pytest, Go `go-json`, or
+  runner or use a tool with a built-in hook (Vitest 3.2+, `node --test`, pytest, Go 1.25+ `go-json`, or
   Gradle JUnit 5); see [Reporting values from tests](criteria.md#reporting-values-from-tests).
 - **Short Git history (shallow clones).** A shallow clone can omit `Criterion` commits on the
   branch, leaving delivery as **Checks passed, proof open** until the missing commits are fetched.
@@ -129,7 +129,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` (tests setup left out) and require a
   device, emulator, or matching host OS.
-- **Protected default branch without a merge queue.** Delivery has three exit-0 outcomes:
+- **Owner decides.** When the target branch [reserves the merge](configuration-contract.md#reserve-the-merge-for-the-owner),
+  a successful handover (`verified`) leaves even a writable branch unchanged. Temrax
+  skips queue submission and provides no merge command. The owner can still merge on the server.
+- **Default delivery.** Delivery has three exit-0 outcomes:
   `merged` (direct fast-forward where default-branch rules and repository merge settings allow it:
   `CREATION`, `DELETION`, and `NON_FAST_FORWARD` rules do not stop it, while squash-only
   repositories land only single-commit branches directly), `enqueued` (submitted to a GitHub merge

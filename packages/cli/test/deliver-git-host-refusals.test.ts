@@ -793,3 +793,23 @@ test('V1.239 (3): deliver with a local bare or unsupported origin says this targ
     message: /not a GitHub repository.*temrax verify run/u,
   });
 });
+
+test('the owner can keep a verified Git branch without a push', async (t) => {
+  const { world, branch, invoke } = await gitHostSetup(t, {
+    extraConfig: { schemaVersion: 11, operation: { merge: 'owner' } },
+  });
+  const remote = makeFakeRemote({
+    defaultBranch: 'main',
+    targetTip: world.base,
+    branchName: branch,
+    branchTip: world.head,
+  });
+  const { exit, answer } = await invoke({ ...world.host, gitPush: () => remote.runner });
+  assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'verified');
+  assert.deepEqual([answer.target, answer.base, answer.head], ['main', world.base, world.head]);
+  assert.match(answer.hint, /operation\.merge/u);
+  assert.equal(answer.next.merge, null);
+  assert.equal(remote.pushInvocations.length, 0);
+  assert.equal(git(world.work, ['for-each-ref', 'refs/temrax/decisions']), '');
+});

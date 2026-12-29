@@ -12,7 +12,7 @@ import {
 } from '@temrax/ci-github-actions';
 import { CiRefusal } from '@temrax/core/ci';
 import type { TelemetryContext } from '@temrax/core/observation';
-import { observerProgram, type DeliveryMerge } from '@temrax/observer';
+import { observerProgram, type DeliveryMerge, type ProofFacts } from '@temrax/observer';
 import { githubPullSource, readTelemetryRecord } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
@@ -104,6 +104,7 @@ async function* readFacts(
   local: string,
   git: string,
   merge: DeliveryMerge,
+  rewrite: { parent: string; base: string } | undefined,
 ) {
   const { head, ...timeline } = await readPullTimeline(target, runner);
   const vcs = githubVcs({
@@ -117,8 +118,14 @@ async function* readFacts(
       },
     },
   });
-  const pull = await vcs.read(target.pullRequest);
-  if (pull.state !== 'merged' || pull.head !== head || (merge.base && pull.base !== merge.base))
+  const { pull, landedCommit, pullBase } = await vcs.readTarget(target.pullRequest);
+  const parent = rewrite?.parent ?? merge.base;
+  if (
+    pull.state !== 'merged' ||
+    pull.head !== head ||
+    (parent && pull.base !== parent) ||
+    (rewrite && (landedCommit !== merge.commit || pullBase !== rewrite.base))
+  )
     throw new CiRefusal('invalid_response');
   yield { kind: 'timeline' as const, head, ...timeline };
   if (ci === 'none') return;
@@ -161,6 +168,7 @@ export async function collectGitHub(
   local: string,
   limitMs = Infinity,
   githubHost: string,
+  rewrites?: ProofFacts['rewrites'],
 ) {
   const merge =
     source.pullRequest === null
@@ -190,7 +198,8 @@ export async function collectGitHub(
       if (!program) throw new Error('GitHub CLI unavailable');
       return ghCommand({ program, timeout });
     }, limitMs);
-    for await (const facts of readFacts(target, runner, ci, local, source.git, merge)) {
+    const rewrite = rewrites?.get(commit);
+    for await (const facts of readFacts(target, runner, ci, local, source.git, merge, rewrite)) {
       if (facts.kind === 'timing') {
         lines.push(
           ...groupTimes(

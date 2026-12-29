@@ -10,6 +10,7 @@ import {
   type ConfigLayer,
   type ConfigLayerName,
   type ConfigLayerV10,
+  type ConfigLayerV11,
   type EffectiveConfig,
   type MergeGovernanceSettings,
   type OperationSettings,
@@ -65,6 +66,7 @@ export type {
   EffectiveConfigV8,
   EffectiveConfigV9,
   EffectiveConfigV10,
+  EffectiveConfigV11,
   EffectiveConfigFromV5,
   EvidenceSettings,
   ExecutionSettings,
@@ -178,7 +180,7 @@ function checkReferences(config: ConfigLayer): void {
  * nothing, or nobody known is the author it names. The jobs of a role that writes or plans tests do
  * not ask who wrote.
  */
-function checkWrittenBy({ models = [], review, work, qa }: ConfigLayerV10): void {
+function checkWrittenBy({ models = [], review, work, qa }: ConfigLayerV10 | ConfigLayerV11): void {
   const named = (list: readonly { readonly role: string }[] = []) => list.map(({ role }) => role);
   const governed = named(review?.familyPolicy);
   const reviewing = [...named(review?.required), review?.second?.role];
@@ -217,6 +219,11 @@ export function teamCheck(config: EffectiveConfig) {
 /** The operation section of version 5; versions 1 to 4 run as `single-user`. */
 export function operationSettings(config: EffectiveConfig): OperationSettings {
   return fromVersion5(config) ? config.operation : operationDefaults;
+}
+
+/** Only the target configuration can reserve the merge for the owner. */
+export function ownerMerges(config: EffectiveConfig): boolean {
+  return config.schemaVersion === 11 && config.operation.merge === 'owner';
 }
 
 /** The review section of version 5; versions 1 to 4 get the defaults. */

@@ -459,7 +459,7 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
   const configs: [unknown, string][] = [
     [{ schemaVersion: 2, observation: { freeText: 'yes' } }, 'config_refused'],
     [{ schemaVersion: 2, observation: { tracking: true } }, 'config_refused'],
-    [{ schemaVersion: 11 }, 'config_refused'],
+    [{ schemaVersion: 12 }, 'config_refused'],
     [{ schemaVersion: 2, observation: { predicate: 'invented-predicate' } }, 'predicate_unknown'],
   ];
   for (const [index, [config, code]] of configs.entries()) {
@@ -476,7 +476,7 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
         typeof config === 'object' &&
         config !== null &&
         'schemaVersion' in config &&
-        config.schemaVersion === 11;
+        config.schemaVersion === 12;
       assert.match(
         String(last(world).message),
         isUnsupportedVersion

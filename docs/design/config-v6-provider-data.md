@@ -9,7 +9,7 @@ without it the router sends nothing.
 Version 6 equals version 5 plus one field, `security.providerData`. Every section of version 5
 keeps its meaning (operation, review, merge governance, evidence, execution, the team preset), and a
 check is "version 5 or later", never one version (`fromVersion5` and the other guards of
-`@temrax/schema/config`). Later schema versions (7 through 10) build on version 6.
+`@temrax/schema/config`). All later schema versions build on version 6.
 
 Readers at older pins refuse a version-6 file as an unknown version. A repository therefore moves
 its own file to version 6 only together with a pin whose reader knows it.

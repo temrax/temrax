@@ -14,7 +14,7 @@ function verified(reviewed = false): OutcomeProof {
     state: 'verified',
     check: reviewed ? 'tests + review' : 'tests',
     record: {
-      subject: { tree: 'tree', head: 'head' },
+      subject: { base: 'base', tree: 'tree', head: 'head' },
       verify: 'verify',
       review: reviewed ? { request: true } : null,
       criteria: [{ state: 'proven', by: 'test' }],
