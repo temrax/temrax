@@ -70,6 +70,7 @@ import {
 } from './init-style.ts';
 import {
   diagnoseCheckoutRefusal,
+  dotnetMtpHint,
   generalCommandHint,
   hintForTechnology,
   ignoredFiles,
@@ -91,6 +92,7 @@ import {
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MARKERLESS_COMBINED_NOTE_PREFIX,
   MAXIMUM_COMMANDS,
   namedCommands,
   ownCommands,
@@ -1139,8 +1141,14 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
-      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : generalCommandHint();
-      const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
+      const targetFolder = observed.length === 1 ? observed[0]!.project.folder : '.';
+      const hint =
+        titles.length === 1
+          ? titles[0] === '.NET'
+            ? (dotnetMtpHint(root, targetFolder, paths, notRun) ?? hintForTechnology('.NET'))
+            : hintForTechnology(titles[0]!)
+          : generalCommandHint();
+      const commandHint = inFolder(hint, targetFolder);
       // The preset found tests. Keep its setup instructions, without a second command
       // that omits the converter or suggests swift test for an Xcode target.
       if (notRun.length > 0 && withoutTests.length === 0) {
@@ -1320,6 +1328,7 @@ async function stackSettings(
   const withCommands = (
     { commands, environment, withoutTests = [] }: CommandSetup,
     presetNotes: readonly string[] = [],
+    origin?: { readonly fromCaller?: boolean; readonly hint?: string },
   ) => {
     checkCommitted(commands, committed);
     const stack = {
@@ -1328,7 +1337,7 @@ async function stackSettings(
       ...(environment.length > 0 ? { environment } : {}),
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
-    checkCommands(settings);
+    checkCommands(settings, origin);
     return {
       stack: COMMAND_STACK,
       settings,
@@ -1339,7 +1348,7 @@ async function stackSettings(
   };
 
   const named = namedCommands(options, files);
-  if (named) return { ...withCommands(named), files };
+  if (named) return { ...withCommands(named, [], { fromCaller: true }), files };
   const kept = isFresh ? null : ownCommands(root);
   if (kept) {
     // A script that its command needs comes back when it is gone. One that is there stays as it is.
@@ -1385,6 +1394,7 @@ async function stackSettings(
     notCovered,
     notes: presetNotes,
     notRun,
+    observed = [],
     retained,
   } = recognize(root, paths, adapter);
   const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter);
@@ -1402,8 +1412,17 @@ async function stackSettings(
     ) &&
     suiteProblem('node', root)?.runners.some((runner) => runner.reason === 'script_unread');
   if (setup && (keptBuiltIn === null || upgradeJest)) {
+    const presetTitles = [
+      ...new Set(
+        observed
+          .filter(({ answer }) => typeof answer !== 'string' && answer.commands.length > 0)
+          .map(({ project }) => project.preset.title),
+      ),
+    ];
+    const presetHint =
+      presetTitles.length === 1 ? hintForTechnology(presetTitles[0]!) : generalCommandHint();
     return {
-      ...withCommands(setup, presetNotes),
+      ...withCommands(setup, presetNotes, { fromCaller: false, hint: presetHint }),
       profiles: [
         ...nextestProfiles(setup.commands, paths),
         ...cmakeScripts(setup.commands),
@@ -1859,6 +1878,9 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
+  const jsonNotes = presetNotes.filter(
+    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+  );
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1871,7 +1893,7 @@ export async function init(
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
-      ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
+      ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
       ...(topHint ? { hint: topHint } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
