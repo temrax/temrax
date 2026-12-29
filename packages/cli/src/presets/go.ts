@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { shellWord } from '../shell-word.ts';
+import { goPythonNote } from './go-python.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export const title = 'Go';
@@ -951,6 +952,8 @@ export function goSetupNotes(
       `Temrax calls go test directly. If tests need generated assets, ${prep} in each new worktree and after changing the assets.`,
     );
   }
+  const python = goPythonNote(configured, { paths, read });
+  if (python) notes.push(python);
   return notes;
 }
 
