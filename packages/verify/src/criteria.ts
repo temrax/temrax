@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { refsCollide } from '@temrax/schema/config';
-import { parseDeliveryProof, type DeliveryProof } from '@temrax/schema/governance';
+import { parseDeliveryProof, validProofPath, type DeliveryProof } from '@temrax/schema/governance';
 import { addToStore } from './digest-store.ts';
 import { hasFixedSecret } from '@temrax/schema/json-text';
 import { canonicalJson, sha256 } from './canonical.ts';
@@ -116,7 +116,7 @@ export async function lineIsNew(
   requireId(main);
   requireId(delivered);
   const expected = line.trim();
-  if (!expected || !validPath(path)) return false;
+  if (!expected || !validProofPath(path)) return false;
   const contains = async (blob: string) => {
     const bytes = await blobBytes(target, blob);
     if (!isUtf8(bytes) || bytes.includes(0)) return null;
@@ -136,13 +136,6 @@ const totalLimit = 250;
 const fieldLimit = 200;
 const unsafe = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
 const validField = (s: string) => s.length > 0 && Array.from(s).length <= fieldLimit;
-function validPath(path: string) {
-  return (
-    !unsafe.test(path) &&
-    !/[\\:]/u.test(path) &&
-    path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
-  );
-}
 type Statement = Pick<Criterion, 'id' | 'state' | 'text' | 'expected' | 'in' | 'reason'>;
 type Problem = CriteriaReading['unreadable'][number];
 
@@ -178,7 +171,7 @@ function parseLine(raw: string): Statement | Problem | { none: string } | null {
     return { id: id!, state: action, reason: body, text: null, in: null, expected: null };
   }
   const split = rest.indexOf(' => ');
-  if (split === -1 || (file !== undefined && !validPath(file))) return unreadable(line);
+  if (split === -1 || (file !== undefined && !validProofPath(file))) return unreadable(line);
   const text = rest.slice(0, split).trim();
   const expected = rest.slice(split + 4).trim();
   if (!validField(text) || !validField(expected)) return unreadable(line);
@@ -190,7 +183,6 @@ interface Revision {
   readonly parents: readonly string[];
   readonly named: Criterion['named'];
   readonly lines: readonly string[];
-  readonly complete: boolean;
 }
 
 /** A shallow boundary is visible only in the raw object, even with --parents. */
@@ -210,8 +202,9 @@ function revisionText(id: string, parents: readonly string[], bytes: Buffer) {
   };
 }
 
-/** Read the parents outside the range in the same batch, for the first tree comparison. */
-async function history(target: GitRepository, main: string, head: string): Promise<Revision[]> {
+/** Walk both sides to catch a cut on main that would make its own ancestors
+ * look like feature commits. Only the right side contributes statements or work. */
+async function history(target: GitRepository, main: string, head: string) {
   requireId(main);
   requireId(head);
   const list = await gitText(target, [
@@ -219,32 +212,38 @@ async function history(target: GitRepository, main: string, head: string): Promi
     '--topo-order',
     '--reverse',
     '--parents',
-    main + '..' + head,
+    '--left-right',
+    main + '...' + head,
   ]);
   const rows = list
     .trim()
     .split('\n')
     .filter(Boolean)
-    .map((row) => row.split(' '));
-  const raw = await commitContents(target, rows.flat());
+    .map((row) => {
+      const [id, ...parents] = row.slice(1).split(' ');
+      return { id: id!, parents, feature: row.startsWith('>') };
+    });
+  const raw = await commitContents(
+    target,
+    rows.flatMap(({ id, parents }) => [id, ...parents]),
+  );
   const touched = new Set<string>();
   const tree = (id: string) =>
     raw
       .get(id)!
       .subarray(0, 5 + id.length)
       .toString('ascii');
-  return rows.map((row) => {
-    const id = row[0]!;
-    const parents = row.slice(1);
+  const revisions: Revision[] = [];
+  let complete = true;
+  for (const { id, parents, feature } of rows) {
+    const text = revisionText(id, parents, raw.get(id)!);
+    if (!text.complete) complete = false;
+    if (!feature) continue;
     const work = parents.length === 0 || (parents.length === 1 && tree(id) !== tree(parents[0]!));
     if (work || parents.some((p) => touched.has(p))) touched.add(id);
-    return {
-      id,
-      parents,
-      named: touched.has(id) ? 'after' : 'before',
-      ...revisionText(id, parents, raw.get(id)!),
-    };
-  });
+    revisions.push({ id, parents, named: touched.has(id) ? 'after' : 'before', lines: text.lines });
+  }
+  return { revisions, complete };
 }
 
 interface Mention {
@@ -252,6 +251,7 @@ interface Mention {
   readonly line: string;
   readonly named: Criterion['named'];
   readonly statement: Statement;
+  readonly firstAsk: boolean;
 }
 interface Order {
   readonly byName: Map<string, Mention[]>;
@@ -296,6 +296,7 @@ function collect(revisions: readonly Revision[]): Order {
           line: raw.replace(/\r$/u, ''),
           named: revision.named,
           statement: entry,
+          firstAsk: entry.state === 'asked' && !names.has('ask:' + entry.id),
         });
       }
     }
@@ -303,6 +304,7 @@ function collect(revisions: readonly Revision[]): Order {
     for (const mention of mentions) {
       const { id } = mention.statement;
       if (!names.has(id)) continue;
+      if (mention.firstAsk) names.add('ask:' + id);
       const list = order.byName.get(id) ?? [];
       list.push(mention);
       order.byName.set(id, list);
@@ -323,14 +325,20 @@ function latestMentions(revisions: readonly Revision[], order: Order) {
     }
   const replaced = new Map<string, Set<string>>();
   const latest = new Set<Mention>();
+  const lastAsks = new Set<Mention>();
   const unresolved = new Set<string>();
   for (const { id, parents } of revisions.toReversed()) {
     const later = replaced.get(id) ?? new Set<string>();
     replaced.delete(id);
     const own = byCommit.get(id) ?? [];
-    for (const m of own) if (!later.has(m.statement.id)) latest.add(m);
+    for (const m of own) {
+      const { id, state } = m.statement;
+      if (!later.has(id)) latest.add(m);
+      if (state === 'asked' && !later.has('ask:' + id)) lastAsks.add(m);
+    }
     for (const m of own) {
       later.add(m.statement.id);
+      if (m.statement.state === 'asked') later.add('ask:' + m.statement.id);
       if (m.statement.state === 'dropped') later.add('drop:' + m.statement.id);
     }
     for (const problem of order.damaged.get(id) ?? []) {
@@ -342,43 +350,53 @@ function latestMentions(revisions: readonly Revision[], order: Order) {
       replaced.set(parent, seen);
     }
   }
-  return { latest, unresolved };
+  return { latest, lastAsks, unresolved };
+}
+
+/** Keep the last wording in one message. For unrelated commits prefer a
+ * statement made before work, then break ties by the statement itself. */
+function peers(mentions: readonly Mention[]) {
+  const byCommit = new Map<string, Mention>();
+  for (const mention of mentions) byCommit.set(mention.commit, mention);
+  return [...byCommit.values()].sort((a, b) => {
+    if (a.named !== b.named) return a.named === 'before' ? -1 : 1;
+    const left = canonicalJson(a.statement);
+    const right = canonicalJson(b.statement);
+    return left < right ? -1 : left > right ? 1 : 0;
+  });
 }
 
 function resolve(
   mentions: readonly Mention[],
   tips: readonly Mention[],
+  lastAsks: ReadonlySet<Mention>,
   problem?: Problem,
 ): Criterion {
-  const statement = tips.at(-1)!.statement;
+  const statement = peers(tips)[0]!.statement;
   const conflict = tips.some(
     ({ statement: other }) =>
       other.state !== statement.state ||
       other.in !== statement.in ||
       other.expected !== statement.expected,
   );
-  const asks = mentions.map((m) => m.statement).filter((s) => s.state === 'asked');
-  const value = statement.state === 'asked' ? statement : asks.at(-1);
-  // A squash lists the newest message first. Keep the earlier value for disclosure,
-  // but never choose a winner from two lines of the same commit.
-  const firstAsk = mentions.find((m) => m.statement.state === 'asked');
-  const first = mentions.findLast(
-    (m) => m.commit === firstAsk?.commit && m.statement.state === 'asked',
+  // A squash lists the newest message first. For a later open or drop retain
+  // that expectation, while the last ask in the original message was the first.
+  const value =
+    statement.state === 'asked'
+      ? statement
+      : peers(mentions.filter((m) => lastAsks.has(m)).reverse())[0]?.statement;
+  const first = peers(mentions.filter((m) => m.firstAsk)).find(
+    ({ statement: initial }) => initial.in !== value?.in || initial.expected !== value?.expected,
   )?.statement;
   const changed =
-    first &&
-    first.expected !== null &&
-    value &&
-    (first.in !== value.in || first.expected !== value.expected)
-      ? { in: first.in, expected: first.expected }
-      : null;
+    first && first.expected !== null && value ? { in: first.in, expected: first.expected } : null;
   return {
     ...statement,
     text:
       value?.text ?? (!conflict && statement.state === 'dropped' ? problem?.line : null) ?? null,
     in: value?.in ?? null,
     expected: value?.expected ?? null,
-    named: mentions[0]!.named,
+    named: mentions.some((m) => m.named === 'before') ? 'before' : 'after',
     changed,
     ...(conflict ? ({ state: 'open', reason: 'named_twice' } as const) : {}),
   };
@@ -391,14 +409,14 @@ export async function readCriteria(
   head: string,
   onLine?: (id: string, line: string) => void,
 ): Promise<CriteriaReading> {
-  const revisions = await history(target, main, head);
+  const { revisions, complete } = await history(target, main, head);
   const order = collect(revisions);
-  const { latest, unresolved } = latestMentions(revisions, order);
+  const { latest, lastAsks, unresolved } = latestMentions(revisions, order);
   const criteria: Criterion[] = [];
   let active = 0;
   for (const [id, mentions] of order.byName) {
     const tips = mentions.filter((m) => latest.has(m));
-    const item = resolve(mentions, tips, order.bad.get(id));
+    const item = resolve(mentions, tips, lastAsks, order.bad.get(id));
     if (item.state !== 'dropped') active++;
     if (criteria.length >= totalLimit || (item.state !== 'dropped' && active > activeLimit)) {
       order.bad.set(id, { id, line: mentions.at(-1)!.line });
@@ -409,7 +427,7 @@ export async function readCriteria(
     onLine?.(id, tips[0]!.line);
   }
   return {
-    complete: revisions.every((revision) => revision.complete),
+    complete,
     criteria,
     unreadable: [...order.bad.values()],
     none: active ? null : order.none,

@@ -326,6 +326,81 @@ test('a compound word is prose and a missing name is an attempt', async (t) => {
   );
 });
 
+test('a cut on main also makes history incomplete without a cut on the head', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const common = add([base], 'Criterion earlier: already on base => yes');
+  const main = add([common], 'main only');
+  const head = add([common], ask);
+  const full = await read(head, main);
+  assert.equal(full.complete, true);
+  assert.deepEqual(
+    full.criteria.map((c) => c.id),
+    ['amount'],
+  );
+  writeFileSync(join(repo.repository, '.git', 'shallow'), main + '\n');
+  assert.equal((await read(head, main)).complete, false);
+});
+
+test('invalid UTF-8 bytes are unreadable even without an encoding header', async (t) => {
+  const { repo, base, tree, read } = history(t);
+  const who = 'Name <test@example.invalid> 1000000000 +0000';
+  const header =
+    'tree ' + tree + '\nparent ' + base + '\nauthor ' + who + '\ncommitter ' + who + '\n\n';
+  writeFileSync(
+    join(repo.repository, 'message'),
+    Buffer.concat([Buffer.from(header + ask), Buffer.of(255, 10)]),
+  );
+  const bad = repo.run('hash-object', '-t', 'commit', '-w', 'message');
+  const r = await read(bad);
+  assert.equal(r.complete, true);
+  assert.equal(r.unreadable.length, 1);
+  assert.deepEqual(r.criteria, []);
+});
+
+test('an empty or padded path is unreadable but internal spaces are valid', async (t) => {
+  const { base, add, read } = history(t);
+  const lines = [' ', ' a.txt ', 'dir/../a.txt', 'docs/how to.md'].map(
+    (path, i) => 'Criterion doc' + i + ' in ' + path + ': note => yes',
+  );
+  const r = await read(add([base], lines.join('\n')));
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    lines.slice(0, 3),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => c.in),
+    ['docs/how to.md'],
+  );
+});
+
+test('an open or withdrawn name retains both ends of a newest-first squash', async (t) => {
+  const { base, add, read } = history(t);
+  for (const state of [open, drop]) {
+    const squash = add([base], [state, update, ask].join('\n'));
+    const restored = (await read(add([squash], state))).criteria[0]!;
+    assert.deepEqual([restored.expected, restored.changed], ['3', { in: null, expected: '2' }]);
+  }
+});
+
+test('reversing merge parents preserves the disclosed history and digest', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const left = add([base], ask + '\nCriterion p open: printer\nCriterion x: left => 1');
+  const work = repo.commit({ 'guide.txt': 'work' });
+  const right = add([work], update + '\nCriterion p open: paper\nCriterion x: right => 1');
+  const a = add([left, right], 'join');
+  const b = add([right, left], 'join');
+  const first = await read(a);
+  const second = await read(b);
+  assert.equal(criteriaDigest(first), criteriaDigest(second));
+  for (const join of [a, b]) {
+    const settled = (await read(add([join], update))).criteria.find((c) => c.id === 'amount')!;
+    assert.deepEqual(
+      [settled.expected, settled.named, settled.changed],
+      ['3', 'before', { in: null, expected: '2' }],
+    );
+  }
+});
+
 test('the digest follows what was asked independently of history and order', async (t) => {
   const { base, add, read } = history(t);
   assert.equal(criteriaDigest(await read(base)), null);
