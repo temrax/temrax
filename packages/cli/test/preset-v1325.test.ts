@@ -340,12 +340,47 @@ test('V1.325 Commit 2: Playwright static guards handle scriptless config beside 
   assert.equal(flipt.commands[0]!.format, 'jest-json');
   assert.ok(
     flipt.notRun.some(
-      (entry) => entry.file === 'playwright.config.ts' && /proxy/u.test(entry.reason),
+      (entry) =>
+        entry.file === 'playwright.config.ts' && entry.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(flipt.notRun),
   );
 
-  // Valid twin for flipt: self-contained Vite webServer without an external localhost proxy still runs both.
+  // Solo Playwright still triggers the Vite proxy guard, while self-contained solo Playwright runs.
+  const fliptSolo = scan({
+    'package.json': JSON.stringify({
+      scripts: { dev: 'vite' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK,
+    'vite.config.ts':
+      'const fliptAddress = process.env.FLIPT_ADDRESS || "http://localhost:8080";\nexport default { server: { proxy: { "/api": fliptAddress } } };\n',
+    'playwright.config.ts':
+      'export default { webServer: { command: "npm run dev", url: "http://localhost:5173" } };\n',
+    'tests/e2e.spec.ts': 'import { test } from "@playwright/test";\n',
+  });
+  assert.equal(fliptSolo.commands.length, 0, JSON.stringify(fliptSolo.commands));
+  assert.ok(
+    fliptSolo.notRun.some(
+      (entry) => entry.file === 'playwright.config.ts' && /proxy/u.test(entry.reason),
+    ),
+    JSON.stringify(fliptSolo.notRun),
+  );
+  const fliptSoloValid = scan({
+    'package.json': JSON.stringify({
+      scripts: { dev: 'vite' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK,
+    'vite.config.ts': 'export default { server: { port: 5173 } };\n',
+    'playwright.config.ts':
+      'export default { webServer: { command: "npm run dev", url: "http://localhost:5173" } };\n',
+    'tests/e2e.spec.ts': 'import { test } from "@playwright/test";\n',
+  });
+  assert.equal(fliptSoloValid.refused, null);
+  assert.equal(fliptSoloValid.commands.length, 1, JSON.stringify(fliptSoloValid.commands));
+
+  // Mixed Jest + self-contained Playwright configures only Jest and lists Playwright in notRun.
   const fliptValid = scan({
     'package.json': JSON.stringify({
       scripts: { dev: 'vite', test: 'jest' },
@@ -359,7 +394,14 @@ test('V1.325 Commit 2: Playwright static guards handle scriptless config beside 
     'tests/e2e.spec.ts': 'import { test } from "@playwright/test";\n',
   });
   assert.equal(fliptValid.refused, null);
-  assert.equal(fliptValid.commands.length, 2, JSON.stringify(fliptValid.commands));
+  assert.equal(fliptValid.commands.length, 1, JSON.stringify(fliptValid.commands));
+  assert.ok(
+    fliptValid.notRun.some(
+      (entry) =>
+        entry.file === 'playwright.config.ts' && entry.reason.includes('evidence.stack.commands'),
+    ),
+    JSON.stringify(fliptValid.notRun),
+  );
 
   // manasseh-fikadu/bield shape: webServer.command runs untracked parent binary `../bield` (with both `test:e2e` and `e2e` script names).
   for (const e2eKey of ['test:e2e', 'e2e'] as const) {
@@ -382,8 +424,28 @@ test('V1.325 Commit 2: Playwright static guards handle scriptless config beside 
       JSON.stringify(bield.commands),
     );
     assert.ok(
-      bield.notRun.some((entry) => entry.folder === 'web' && /unbuilt|bield/iu.test(entry.reason)),
+      bield.notRun.some(
+        (entry) => entry.folder === 'web' && entry.reason.includes('evidence.stack.commands'),
+      ),
       JSON.stringify(bield.notRun),
+    );
+
+    // Solo Playwright still fires the unbuilt-server guard directly.
+    const bieldSolo = scan({
+      'web/package.json': JSON.stringify({
+        scripts: { [e2eKey]: 'playwright test' },
+        devDependencies: { '@playwright/test': '1.52.0' },
+      }),
+      'web/package-lock.json': NPM_LOCK,
+      'web/playwright.config.ts':
+        'export default { testDir: "e2e", webServer: { command: `../bield serve --demo`, url: "http://127.0.0.1:4799" } };\n',
+      'web/e2e/smoke.spec.ts': 'import { test } from "@playwright/test";\n',
+    });
+    assert.ok(
+      bieldSolo.notRun.some(
+        (entry) => entry.folder === 'web' && /unbuilt|bield/iu.test(entry.reason),
+      ),
+      JSON.stringify(bieldSolo.notRun),
     );
   }
 

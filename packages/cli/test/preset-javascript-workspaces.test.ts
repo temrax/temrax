@@ -46,7 +46,33 @@ test('npm keeps Node arguments and member cwd', () => {
 
 test('Playwright aliases keep nested configs', () => {
   for (const key of ['e2e', 'playwright', 'test:e2e']) {
-    const files = {
+    // Solo Playwright alias (no unit suite) schedules nested configs as commands.
+    const soloFiles = {
+      'package.json': JSON.stringify({
+        scripts: { [key]: 'playwright test --config browser/pw.ts' },
+        devDependencies: { '@playwright/test': '1.50.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'browser/pw.ts': "export default { webServer: { command: 'npm run dev', port: 3000 } };",
+      'browser/home.spec.ts': "import { test } from '@playwright/test';",
+    };
+    const solo = planPure(soloFiles);
+    assert.equal(solo.commands.length, 1);
+    assert.deepEqual(solo.commands[0]!.args!.slice(0, 4), ['--silent', 'run', key, '--']);
+    assert.equal(solo.commands[0]!.reports, 'stdout');
+    const soloBoth = planPure({
+      ...soloFiles,
+      'playwright.config.ts':
+        "export default { webServer: { command: 'npm run dev', port: 3000 } };",
+    });
+    assert.deepEqual(
+      soloBoth.commands.map((c) => c.tool),
+      ['npx', 'npm'],
+    );
+    assert.ok(soloBoth.commands[1]!.args!.includes(key));
+
+    // Beside Vitest unit tests, Playwright aliases go to notRun with the finished JSON entry.
+    const mixedFiles = {
       'package.json': JSON.stringify({
         scripts: { test: 'vitest run', [key]: 'playwright test --config browser/pw.ts' },
         devDependencies: { vitest: '4.0.0', '@playwright/test': '1.50.0' },
@@ -55,20 +81,17 @@ test('Playwright aliases keep nested configs', () => {
       'browser/pw.ts': "export default { webServer: { command: 'npm run dev', port: 3000 } };",
       'browser/home.spec.ts': "import { test } from '@playwright/test';",
     };
-    const result = planPure(files);
-    assert.equal(result.commands.length, 2);
-    assert.deepEqual(result.commands[1]!.args!.slice(0, 4), ['--silent', 'run', key, '--']);
-    assert.equal(result.commands[1]!.reports, 'stdout');
-    const both = planPure({
-      ...files,
-      'playwright.config.ts':
-        "export default { webServer: { command: 'npm run dev', port: 3000 } };",
-    });
-    assert.deepEqual(
-      both.commands.map((c) => c.tool),
-      ['npm', 'npx', 'npm'],
+    const mixed = planPure(mixedFiles);
+    assert.equal(mixed.commands.length, 1);
+    assert.ok(
+      mixed.notRun?.some(
+        (entry) =>
+          entry.reason.includes(`"${key}"`) &&
+          entry.reason.includes('"--silent","run"') &&
+          entry.reason.includes('evidence.stack.commands'),
+      ),
+      JSON.stringify(mixed.notRun),
     );
-    assert.ok(both.commands[2]!.args!.includes(key));
   }
 });
 
@@ -177,10 +200,16 @@ test('Only a scheduled Playwright alias can replace the default browser run', ()
       'tests/cart.test.ts': "test('cart', () => {});",
       'e2e/home.spec.ts': "import { test } from '@playwright/test';",
     });
-    const browser = result.commands.filter((command) => command.reports === 'stdout');
-    assert.equal(browser.length, 1, hook);
-    assert.equal(browser[0]!.tool, hook ? 'npx' : 'npm');
-    assert.equal(browser[0]!.args!.includes('e2e'), !hook);
     assert.equal(result.commands.filter((command) => command.tool === 'node').length, 1);
+    assert.equal(result.commands.filter((command) => command.reports === 'stdout').length, 0);
+    const pwEntry = result.notRun?.find((entry) =>
+      entry.reason.includes('evidence.stack.commands'),
+    );
+    assert.ok(pwEntry, `${hook}: ${JSON.stringify(result.notRun)}`);
+    assert.ok(
+      pwEntry.reason.includes(hook ? '"tool":"npx"' : '"tool":"npm"'),
+      `${hook}: ${pwEntry.reason}`,
+    );
+    assert.equal(pwEntry.reason.includes('"e2e"'), !hook, `${hook}: ${pwEntry.reason}`);
   }
 });

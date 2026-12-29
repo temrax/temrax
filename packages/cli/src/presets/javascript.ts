@@ -823,7 +823,7 @@ function isTargetCovered(
       return mochaCovers(existingArgs, existing.config, args);
     }
     if (filtered || hasSuiteFilter(existingArgs)) {
-      return sameTestSelection(existing, target);
+      return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
     }
     if (coverage && !sameTestSelection(existing, target)) return false;
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
@@ -876,7 +876,9 @@ function isTargetCovered(
     if (!sameConfig) return false;
     const existingSelection = testSelection(existing);
     const targetSelection = testSelection(target);
-    if (existingSelection === targetSelection) return true;
+    if (existingSelection === targetSelection) {
+      return !coverage || Boolean(existing.coverage) || existingSelection === '';
+    }
     if (
       (runner === 'jest' || runner === 'vitest') &&
       existingSelection === '' &&
@@ -2730,7 +2732,9 @@ function planCommands(
       if (useE2eScript) {
         skippedBrowserTargets.push(browser);
         skippedRootScripts.add('test:e2e');
-      } else if (!aliasRunsDefault && !hasExtraPlaywrightScript) {
+      } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
+        pendingBrowser = browser;
+      } else if (!hasExtraPlaywrightScript) {
         skippedBrowserTargets.push(browser);
       }
     } else if (aliasRunsDefault && !rootHasPlaywrightE2e) {
@@ -3010,7 +3014,7 @@ function planCommands(
   // Only a scheduled equivalent can take the place of the default browser run.
   if (
     pendingBrowser &&
-    !planned.some(
+    ![...planned, ...skippedBrowserTargets].some(
       (target) =>
         target.runner === 'playwright' &&
         target.scope === '.' &&

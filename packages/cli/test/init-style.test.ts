@@ -358,22 +358,21 @@ test('init matches tracked Prettier, Biome and EditorConfig indentation and stay
     });
   };
 
-  // 1. Prettier tabWidth: 4 with both Vitest + Playwright (inline "environment": ["PLAYWRIGHT_BROWSERS_PATH"]).
+  // 1. Prettier tabWidth: 4 with solo Playwright (inline "environment": ["PLAYWRIGHT_BROWSERS_PATH"]).
   {
     const { dir, client, lines } = makeRepo(t, 'prettier-tab4-playwright', {
       'package.json':
         JSON.stringify(
           {
             name: 'demo',
-            scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
-            devDependencies: { vitest: '^3.0.0', '@playwright/test': '^1.50.0' },
+            scripts: { 'test:e2e': 'playwright test' },
+            devDependencies: { '@playwright/test': '^1.50.0' },
           },
           null,
           4,
         ) + '\n',
       'package-lock.json':
-        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"vitest":"^3.0.0","@playwright/test":"^1.50.0"}}}}\n',
-      'src/sum.test.ts': 'import { test } from "vitest"; test("a", () => {});\n',
+        '{"name":"demo","lockfileVersion":3,"packages":{"":{"devDependencies":{"@playwright/test":"^1.50.0"}}}}\n',
       'playwright.config.ts':
         'export default { testDir: "./e2e", webServer: { command: "npm run dev", port: 3000 } };\n',
       'e2e/smoke.spec.ts': 'import { test } from "@playwright/test"; test("s", () => {});\n',
