@@ -2205,11 +2205,44 @@ function planCommands(
     return OWN_LAUNCHER_REFUSAL;
   }
   if (typeof rootResult === 'string') return rootResult;
-  const rootTargets = rootResult ?? [];
-  if (rootTargets.some((target) => hasDanglingValueFlag(target.args ?? []))) {
+  const rawRootTargets = rootResult ?? [];
+  if (rawRootTargets.some((target) => hasDanglingValueFlag(target.args ?? []))) {
     return refuse('Script "test" in package.json uses a flag that expects an argument.');
   }
-  const rootExpanded = rootTargets.length > 1 || rootTargets.some((target) => target.scope !== '.');
+  const isEmptyMissingJestMember = (
+    member: WorkspaceMember,
+    targets: readonly PlannedTarget[],
+  ): boolean =>
+    targets.length > 0 &&
+    targets.every((target) => target.runner === 'jest' && !target.args?.length) &&
+    !member.deps.has('jest') &&
+    !rootDeps.has('jest') &&
+    memberJsTestFiles(paths, member.folder).length === 0;
+  const rootTargetsByMember = new Map<string, PlannedTarget[]>();
+  for (const target of rawRootTargets) {
+    if (target.scope === '.') continue;
+    const list = rootTargetsByMember.get(target.scope) ?? [];
+    list.push(target);
+    rootTargetsByMember.set(target.scope, list);
+  }
+  const skippedEmptyJestMembers = new Set<string>();
+  for (const [scope, targets] of rootTargetsByMember) {
+    const member = memberMap.get(scope);
+    if (member && isEmptyMissingJestMember(member, targets)) {
+      skippedEmptyJestMembers.add(scope);
+      notRun.push({
+        folder: scope,
+        file: manifestPath(scope),
+        reason: 'declares a bare "jest" test script without a jest dependency or test files',
+      });
+    }
+  }
+  const rootTargets =
+    skippedEmptyJestMembers.size > 0
+      ? rawRootTargets.filter((target) => !skippedEmptyJestMembers.has(target.scope))
+      : rawRootTargets;
+  const rootExpanded =
+    rawRootTargets.length > 1 || rawRootTargets.some((target) => target.scope !== '.');
   const singleRoot = !rootExpanded && rootTargets.length === 1 ? rootTargets[0]! : null;
 
   const memberOwnScripts = new Map<string, PlannedTarget[]>();
@@ -2219,7 +2252,7 @@ function planCommands(
     readonly testFiles: number;
   }[] = [];
   const targetedMembers = new Set(
-    rootTargets.filter((target) => target.scope !== '.').map((target) => target.scope),
+    rawRootTargets.filter((target) => target.scope !== '.').map((target) => target.scope),
   );
   const rootTargetsMembers = rootExpanded && targetedMembers.size > 0;
   const excludedMembers = new Set(
@@ -2264,13 +2297,7 @@ function planCommands(
       });
       continue;
     }
-    if (
-      resolved.length > 0 &&
-      resolved.every((target) => target.runner === 'jest' && !target.args?.length) &&
-      !member.deps.has('jest') &&
-      !rootDeps.has('jest') &&
-      memberJsTestFiles(paths, member.folder).length === 0
-    ) {
+    if (isEmptyMissingJestMember(member, resolved)) {
       notRun.push({
         folder: member.folder,
         file: manifestPath(member.folder),

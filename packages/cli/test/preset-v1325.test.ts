@@ -471,6 +471,63 @@ test('V1.325 Commit 2: fast-crud empty/missing-dep Jest member skipped, angular-
     JSON.stringify(fastCrud.notRun),
   );
 
+  // Root-dispatched workspace (`pnpm -r test`) also skips empty missing-dep Jest member into notRun,
+  // while its valid twin declaring jest + a test stays selected.
+  const dispatchedEmptyJest = scan({
+    'package.json': JSON.stringify({
+      scripts: { test: 'pnpm -r test' },
+      devDependencies: { vitest: '3.2.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'packages/app/package.json': JSON.stringify({
+      name: '@app/app',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/app/src/app.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+    'packages/legacy/package.json': JSON.stringify({
+      name: '@app/legacy',
+      scripts: { test: 'jest' },
+    }),
+    'packages/legacy/src/index.ts': 'export const x = 1;\n',
+  });
+  assert.equal(dispatchedEmptyJest.refused, null);
+  assert.equal(
+    dispatchedEmptyJest.commands.length,
+    1,
+    JSON.stringify(dispatchedEmptyJest.commands),
+  );
+  assert.ok(
+    !dispatchedEmptyJest.commands.some((cmd) => cmd.args?.includes('./packages/legacy')),
+    JSON.stringify(dispatchedEmptyJest.commands),
+  );
+  assert.ok(
+    dispatchedEmptyJest.notRun.some((entry) => entry.folder === 'packages/legacy'),
+    JSON.stringify(dispatchedEmptyJest.notRun),
+  );
+
+  const dispatchedRealJest = scan({
+    'package.json': JSON.stringify({
+      scripts: { test: 'pnpm -r test' },
+      devDependencies: { vitest: '3.2.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK,
+    'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+    'packages/app/package.json': JSON.stringify({
+      name: '@app/app',
+      scripts: { test: 'vitest run' },
+    }),
+    'packages/app/src/app.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+    'packages/legacy/package.json': JSON.stringify({
+      name: '@app/legacy',
+      scripts: { test: 'jest' },
+      devDependencies: { jest: '29.7.0' },
+    }),
+    'packages/legacy/src/legacy.test.ts': 'test("ok", () => {});\n',
+  });
+  assert.equal(dispatchedRealJest.refused, null);
+  assert.equal(dispatchedRealJest.commands.length, 2, JSON.stringify(dispatchedRealJest.commands));
+
   // just-jeb/angular-builders shape: members run `jest --config ../../jest-ut.config.js` with no root jest config.
   const angularBuilders = scan({
     'package.json': JSON.stringify({
