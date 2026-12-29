@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { TestCommandConfig } from '@temrax/schema/config';
 import { run } from '../src/cli.ts';
 import { checkCommands, recognizedCommands } from '../src/commands/setup.ts';
 import { runCure } from '../src/cures.ts';
@@ -9,7 +10,11 @@ import { classifyPushFailure } from '../src/git-push.ts';
 import { githubSite } from '../src/github-site.ts';
 import { init } from '../src/init.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
+import { CTEST_SCRIPT } from '../src/presets/cpp.ts';
 import * as goPreset from '../src/presets/go.ts';
+import { UNITTEST_SCRIPT } from '../src/presets/python-unittest.ts';
+import { profile as NEXTEST_PROFILE } from '../src/presets/rust.ts';
+import { VERIFY_OPERATIONS } from '../src/verify.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { writeFiles } from './support/test-command.ts';
@@ -267,8 +272,12 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
     ['verify', 'run', '--help'],
     ['verify', 'run', '-h'],
     ['verify', 'plan', '--help'],
+    ['verify', '--ci-shard', '--help'],
+    ['verify', '--ci-shard', '-h'],
     ['observe', 'emit', '--help'],
     ['observe', 'hook', '--help'],
+    ['observe', 'session', '--help'],
+    ['observe', 'session', '-h'],
     ['slot', 'run', '--help'],
     ['slot', 'status', '--help'],
     ['team', 'check', '--help'],
@@ -283,6 +292,15 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
     assert.equal(exit, EXIT.passed, argv.join(' '));
     assert.equal(lines.length, before + 1, argv.join(' '));
     assert.ok(lines.at(-1)!.includes(`temrax ${argv[0]}`), `${argv.join(' ')} -> ${lines.at(-1)}`);
+  }
+
+  // Every VERIFY_OPERATIONS key accepts both --help and -h.
+  for (const op of Object.keys(VERIFY_OPERATIONS)) {
+    for (const flag of ['--help', '-h'] as const) {
+      const exit = await run(['verify', op, flag], host);
+      assert.equal(exit, EXIT.passed, `verify ${op} ${flag}`);
+      assert.ok(lines.at(-1)!.includes('temrax verify'), `verify ${op} ${flag}`);
+    }
   }
 
   // `verify run --help` specifically names --repository, --base, digest options, and enforcing prefix.
@@ -567,6 +585,93 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   const mochaCmd = mochaCfg.evidence.stack.commands.find((c: { tool: string }) => c.tool === 'npx');
   assert.equal(mochaCmd?.cwd, 'packages/sub');
 
+  // Full init on nested workspace under frontend/ with Mocha member packages/sub preserves
+  // normalized cwd (frontend/packages/sub, never frontend/frontend/packages/sub) and round-trips.
+  const nestedMocha = makeHost(t);
+  writeFiles(nestedMocha.root, {
+    'frontend/package.json': JSON.stringify({
+      name: 'frontend',
+      private: true,
+      workspaces: ['packages/*'],
+    }),
+    'frontend/package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: {} }),
+    'frontend/packages/sub/package.json': JSON.stringify({
+      name: 'sub',
+      devDependencies: { mocha: '10.0.0' },
+    }),
+    'frontend/packages/sub/test/a.test.js': 'it("ok", () => {});\n',
+    'tools/tests/test_one.py': 'def test_one(): pass\n',
+    'tools/tests/test_two.py': 'def test_two(): pass\n',
+  });
+  git(nestedMocha.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(nestedMocha.root, ['add', '--all']);
+  git(nestedMocha.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const nestedExit = await run(['init', '--repository', nestedMocha.root], nestedMocha.host);
+  assert.equal(nestedExit, EXIT.refused, nestedMocha.lines.at(-1));
+  const nestedAnswer = JSON.parse(nestedMocha.lines.at(-1)!);
+  assert.equal(nestedAnswer.refusal, 'stack_unsupported');
+  assert.match(nestedAnswer.message, /--test-folder frontend\/packages\/sub/u);
+  assert.doesNotMatch(nestedAnswer.message, /frontend\/frontend\/packages\/sub/u);
+  assert.match(nestedAnswer.message, /--test-folder tools/u);
+  const nestedArgs = extractInitArgs(nestedAnswer.message);
+  assert.ok(nestedArgs !== null, nestedAnswer.message);
+  const nestedRt = await run(
+    ['init', '--repository', nestedMocha.root, ...nestedArgs!],
+    nestedMocha.host,
+  );
+  assert.equal(nestedRt, EXIT.passed, nestedMocha.lines.at(-1));
+  const nestedCfg = JSON.parse(readFileSync(join(nestedMocha.root, 'temrax.config.json'), 'utf8'));
+  const nestedCmd = nestedCfg.evidence.stack.commands.find(
+    (c: { tool: string }) => c.tool === 'npx',
+  );
+  assert.equal(nestedCmd?.cwd, 'frontend/packages/sub');
+
+  // coveredWins === true (2 covered Go test files + 1 markerless Python test): init still succeeds
+  // with the Go setup, and notRun carries the combined copyable line that round-trips cleanly.
+  const goWins = makeHost(t);
+  writeFiles(goWins.root, {
+    'go.mod': 'module example.com/gowins\n\ngo 1.24\n',
+    'a_test.go': 'package gowins\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+    'b_test.go': 'package gowins\nimport "testing"\nfunc TestB(t *testing.T) {}\n',
+    'scripts/test_helper.py': 'def test_helper(): assert True\n',
+  });
+  git(goWins.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(goWins.root, ['add', '--all']);
+  git(goWins.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const goWinsExit = await run(['init', '--repository', goWins.root], goWins.host);
+  assert.equal(goWinsExit, EXIT.passed, goWins.lines.at(-1));
+  const goWinsAnswer = JSON.parse(goWins.lines.at(-1)!);
+  assert.equal(goWinsAnswer.stack, 'command');
+  assert.equal(goWinsAnswer.notRun?.length, 1, JSON.stringify(goWinsAnswer.notRun));
+  const notRunReason = String(goWinsAnswer.notRun[0].reason);
+  assert.match(notRunReason, /go test/u);
+  assert.match(notRunReason, /python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache/u);
+  const goWinsArgs = extractInitArgs(notRunReason);
+  assert.ok(goWinsArgs !== null, notRunReason);
+  rmSync(join(goWins.root, 'temrax.config.json'));
+  const goWinsRt = await run(['init', '--repository', goWins.root, ...goWinsArgs!], goWins.host);
+  assert.equal(goWinsRt, EXIT.passed, goWins.lines.at(-1));
+  const goWinsCfg = JSON.parse(readFileSync(join(goWins.root, 'temrax.config.json'), 'utf8'));
+  const goWinsTools = goWinsCfg.evidence.stack.commands.map((c: { tool: string }) => c.tool);
+  assert.ok(goWinsTools.includes('go'), JSON.stringify(goWinsTools));
+  assert.ok(goWinsTools.includes('python'), JSON.stringify(goWinsTools));
+
   // Built-in kept adapter without explicit commands declines a combined line instead of dropping the built-in suite.
   const keptNode = makeHost(t);
   writeFiles(keptNode.root, {
@@ -600,4 +705,146 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
       return true;
     },
   );
+
+  // Unrepresentable command shapes decline a combined line cleanly instead of emitting an incomplete command.
+  const unrepresentableCases: readonly {
+    readonly label: string;
+    readonly command: TestCommandConfig;
+  }[] = [
+    {
+      label: 'paths scope',
+      command: {
+        name: 'custom',
+        tool: 'go',
+        args: ['test', '-json', './...'],
+        format: 'go-json',
+        reports: 'stdout',
+        paths: ['src/'],
+      },
+    },
+    {
+      label: 'multi-report',
+      command: {
+        name: 'custom',
+        tool: 'pytest',
+        args: ['--junitxml={reports}/a.xml'],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/a.xml' }, { files: '{reports}/b.xml' }],
+      },
+    },
+    {
+      label: 'optional report',
+      command: {
+        name: 'custom',
+        tool: 'pytest',
+        args: ['--junitxml={reports}/a.xml'],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/a.xml', optional: true }],
+      },
+    },
+    {
+      label: 'module report',
+      command: {
+        name: 'custom',
+        tool: 'mvn',
+        args: ['test'],
+        format: 'junit-xml',
+        reports: [{ files: 'target/*.xml', modules: ['{module}/a'] }],
+      },
+    },
+    {
+      label: 'non-./ wrapper',
+      command: {
+        name: 'custom',
+        tool: 'gradle',
+        wrapper: ['gradlew'],
+        args: ['test'],
+        format: 'junit-xml',
+        reports: [{ files: 'build/test-results/*.xml' }],
+      },
+    },
+    {
+      label: 'generated CTEST_SCRIPT',
+      command: {
+        name: 'custom',
+        tool: 'node',
+        args: [CTEST_SCRIPT],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/ctest.xml' }],
+      },
+    },
+    {
+      label: 'generated UNITTEST_SCRIPT',
+      command: {
+        name: 'custom',
+        tool: 'python',
+        args: [UNITTEST_SCRIPT],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/py.xml' }],
+      },
+    },
+    {
+      label: 'generated NEXTEST_PROFILE',
+      command: {
+        name: 'custom',
+        tool: 'cargo',
+        args: ['nextest', 'run', '--config-file', NEXTEST_PROFILE],
+        format: 'junit-xml',
+        reports: [{ files: '{reports}/nextest.xml' }],
+      },
+    },
+    {
+      label: 'shell metacharacter in arg',
+      command: {
+        name: 'custom',
+        tool: 'go',
+        args: ['test', 'a;b'],
+        format: 'go-json',
+        reports: 'stdout',
+      },
+    },
+    {
+      label: 'shell metacharacter in report',
+      command: {
+        name: 'custom',
+        tool: 'pytest',
+        args: ['test'],
+        format: 'junit-xml',
+        reports: [{ files: 'out/$bad.xml' }],
+      },
+    },
+  ];
+  for (const item of unrepresentableCases) {
+    const decline = makeHost(t);
+    writeFiles(decline.root, {
+      'marker.txt': 'ok\n',
+      'tools/tests/test_one.py': 'def test_one(): pass\n',
+      'tools/tests/test_two.py': 'def test_two(): pass\n',
+    });
+    assert.throws(
+      () =>
+        recognizedCommands(
+          decline.root,
+          ['marker.txt', 'tools/tests/test_one.py', 'tools/tests/test_two.py'],
+          null,
+          [
+            {
+              folder: '.',
+              preset: {
+                title: 'Custom',
+                markers: ['marker.txt'],
+                commands: () => ({ commands: [item.command], environment: [], testFiles: 1 }),
+              },
+            },
+          ],
+        ),
+      (error: unknown) => {
+        assert.ok(error instanceof CliRefusal, item.label);
+        assert.equal(error.code, 'stack_unsupported', item.label);
+        assert.doesNotMatch(error.message, /for example: temrax init/u, item.label);
+        return true;
+      },
+      item.label,
+    );
+  }
 });
