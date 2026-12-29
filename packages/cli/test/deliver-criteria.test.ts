@@ -41,7 +41,7 @@ test('one test can report two results after a rename, at the same cost as unname
       work,
       named ? stock + '\nCriterion refused: a third item is refused => yes' : 'Join the tests',
       measured(
-        "await t.test('units-after=' + 2, () => {}); await t.test('refused=yes', () => {});",
+        "const left = 5 - 3; await t.test('units-after=' + left, () => {}); await t.test('refused=' + (left < 3 ? 'yes' : 'no'), () => {});",
         'joined orders',
       ),
     );

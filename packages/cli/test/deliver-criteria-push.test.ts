@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { commit, measured, stock } from './support/criteria.ts';
+import { commit, countedStock, measured, stock } from './support/criteria.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 
@@ -65,10 +65,7 @@ for (const ref of ['decisions', 'proofs']) {
   test(
     'failure to store ' + ref + ' after confirmation leaves the push delivered with proof open',
     async (t) => {
-      const { world, state, remote, deliver } = await project(
-        t,
-        measured("await t.test('units-after=2', () => {});"),
-      );
+      const { world, state, remote, deliver } = await project(t, measured(countedStock));
       git(world.work, ['update-ref', 'refs/temrax/' + ref + '/occupied', world.base]);
       const { exit, answer } = await deliver(stock);
       assert.equal(exit, 0, JSON.stringify(answer));

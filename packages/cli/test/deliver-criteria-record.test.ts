@@ -3,13 +3,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseDeliveryProof } from '@temrax/schema/governance';
-import { commit, deliveries, measured, stock } from './support/criteria.ts';
+import { commit, countedStock, deliveries, measured, stock } from './support/criteria.ts';
 import { pullRule } from './support/deliver-protected.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 
 const line = 'Criterion install-doc in docs/setup.md: installation => Run setup';
-const report = measured("await t.test('units-after=2', () => {});");
+const report = measured(countedStock);
 
 function recorded(work: string) {
   const ref = 'refs/temrax/proofs';

@@ -2,7 +2,14 @@ import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { commit, deliveries, measured, stock, withInstructions } from './support/criteria.ts';
+import {
+  commit,
+  countedStock,
+  deliveries,
+  measured,
+  stock,
+  withInstructions,
+} from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 
@@ -11,11 +18,7 @@ test('a merged base is reachable even when a shallow boundary conceals an earlie
   const { work, base } = at.world;
   const { deliver } = deliveries(at);
   commit(work, 'Criterion refused open: confirm the refusal in a store');
-  const cut = commit(
-    work,
-    'Change the stock calculation',
-    measured("await t.test('units-after=2', () => {});"),
-  );
+  const cut = commit(work, 'Change the stock calculation', measured(countedStock));
   // The second parent is visible even without the first parent's history.
   const merge = git(work, ['commit-tree', 'HEAD^{tree}', '-p', cut, '-p', base, '-m', stock]);
   git(work, ['update-ref', 'HEAD', merge]);
@@ -50,11 +53,7 @@ test('a withdrawn request is disclosed and cannot verify a change by itself', as
   const at = await setup(t);
   const { deliver } = deliveries(at);
   const { work } = at.world;
-  commit(
-    work,
-    'Criterion untis: two remain => 2',
-    measured("await t.test('units-after=2', () => {});"),
-  );
+  commit(work, 'Criterion untis: two remain => 2', measured(countedStock));
   commit(work, 'Criterion untis dropped: typing error, now units-after');
   const dropped = await deliver();
   assert.equal(dropped.exit, 0, JSON.stringify(dropped.answer));
@@ -179,7 +178,7 @@ test('a shallow hint needs no second stop when the full request is proven', asyn
     await withInstructions(t),
     'Stock calculation',
     stock,
-    "await t.test('units-after=2', () => {});",
+    countedStock,
   );
   const first = await deliver();
   assert.match(first.answer.message, /only stop for missing history and unnamed results/u);

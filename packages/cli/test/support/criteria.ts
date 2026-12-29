@@ -9,6 +9,7 @@ import { setup } from './delivery.ts';
 import { git } from './gate-world.ts';
 
 export const stock = 'Criterion units-after: two items remain in stock => 2';
+export const countedStock = "await t.test('units-after=' + (5 - 3), () => {});";
 
 export function withInstructions(t: TestContext) {
   return setup(t, 'pass', false, {

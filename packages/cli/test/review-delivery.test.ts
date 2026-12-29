@@ -10,7 +10,7 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { reviewCommand } from '../src/review.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
-import { commit, measured, stock } from './support/criteria.ts';
+import { commit, countedStock, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME, PULL } from './support/gate-world.ts';
 import {
@@ -123,7 +123,7 @@ test(
   compiledToyOptions(),
   async (t) => {
     const { w, work, reviewer, deliver, review } = await started(t);
-    w.row.head = commit(work, stock, measured("await t.test('units-after=2', () => {});"));
+    w.row.head = commit(work, stock, measured(countedStock));
     const [refused, why] = await deliver();
     assert.equal(refused, EXIT.domainBlocked, JSON.stringify(why));
     assert.equal(why.decision.reasons[0].code, 'assignment_missing');

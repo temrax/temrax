@@ -683,6 +683,8 @@ export function proofParts(proof: DeliveryProof) {
 function openReason({ id, in: file, reason }: ProofCriterion) {
   const why = 'The value of ' + id + ' cannot be compared exactly: ';
   switch (reason) {
+    case 'fixed_value':
+      return `The test writes the expected text itself for: ${id}.`;
     case 'not_reported':
       return `No test reported a value for ${id}.`;
     case 'line_not_added':
@@ -781,7 +783,7 @@ export interface CriteriaGaps {
     line: string;
     why: 'unreadable' | 'named_twice' | 'reserved_name';
   }[];
-  readonly tests: readonly { id: string; expected: string }[];
+  readonly tests: readonly { id: string; expected: string; fixed?: boolean }[];
   readonly files: readonly { id: string; path: string }[];
   readonly later: boolean;
 }
@@ -854,7 +856,7 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
         (incomplete
           ? 'If no commit in the full history names the requested results, write'
           : 'Write') +
-          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Write the short value itself, not a sentence: Temrax compares it as text. Two results in one sentence of the request get two lines.',
+          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Copy a message or number the user gave exactly as written. Write the short value itself, not a sentence: Temrax compares it as text. Two results in one sentence of the request get two lines.',
         'Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70',
         'Criterion empty-order: an order without items is refused with this message => Order is empty',
       ].join('\n'),
@@ -873,10 +875,14 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
   }
   if (tests.length) {
     // The criteria reader accepts at most 200 characters and withholds unsafe lines.
-    const requested = tests.map(
-      ({ id, expected }) => id + ' (expected ' + JSON.stringify(expected) + ')',
-    );
-    message.push('No test reports a value for: ' + requested.join(', ') + '.');
+    const fixed = tests.filter((item) => item.fixed).map((item) => item.id);
+    if (fixed.length)
+      message.push('The test writes the expected text itself for: ' + fixed.join(', ') + '.');
+    const requested = tests
+      .filter((item) => !item.fixed)
+      .map(({ id, expected }) => id + ' (expected ' + JSON.stringify(expected) + ')');
+    if (requested.length)
+      message.push('No test reports a value for: ' + requested.join(', ') + '.');
   }
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
   if (criteria) topics.push('criteria');

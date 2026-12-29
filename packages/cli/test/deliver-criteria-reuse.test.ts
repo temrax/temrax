@@ -49,7 +49,7 @@ test('reuse a command without observations until a value is asked for, then run 
       'tool.mjs': [
         "import {appendFileSync} from 'node:fs';",
         "appendFileSync('../starts','S');",
-        "if(process.env.TEMRAX_PROOF) appendFileSync(process.env.TEMRAX_PROOF,'units-after=2\\n');",
+        "if(process.env.TEMRAX_PROOF) appendFileSync(process.env.TEMRAX_PROOF,'units-after=' + (5 - 3) + '\\n');",
         'console.log(' + JSON.stringify(PASSED) + ');',
       ].join('\n'),
     },

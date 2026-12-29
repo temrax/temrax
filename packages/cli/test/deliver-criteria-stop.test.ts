@@ -3,7 +3,14 @@ import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 
 import { join } from 'node:path';
 import test from 'node:test';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
-import { commit, deliveries, measured, stock, withInstructions } from './support/criteria.ts';
+import {
+  commit,
+  countedStock,
+  deliveries,
+  measured,
+  stock,
+  withInstructions,
+} from './support/criteria.ts';
 import { example } from './support/deliver-main.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
@@ -28,11 +35,51 @@ test('naming a result without reporting it still gets one criteria stop before p
   assert.equal(at.service.advances().length, 1);
 });
 
+test('a fixed report after naming shares the second stop and cannot prove a landing', async (t) => {
+  const at = await withInstructions(t);
+  const { deliver } = deliveries(at);
+  const { work } = at.world;
+  assert.equal((await deliver()).answer.reason, 'criteria_missing');
+  commit(work, stock, measured("await t.test('units-after=2', () => {});"));
+  const second = await deliver();
+  assert.equal(second.exit, 1, JSON.stringify(second.answer));
+  assert.equal(second.answer.reason, 'proof_missing');
+  assert.equal(
+    second.answer.message,
+    'The tests passed. Nothing was merged yet. The test writes the expected text itself for: units-after. This is the only stop for criteria on this branch on this computer.',
+  );
+  assert.ok(second.answer.next[0].includes("await t.test('units-after=' + String(count)"));
+  assert.deepEqual(at.service.advances(), []);
+  const ignored = await deliver();
+  assert.equal(ignored.exit, 0, JSON.stringify(ignored.answer));
+  assert.equal(ignored.answer.outcome, 'merged');
+  assert.equal(ignored.answer.proof.state, 'open');
+  assert.equal(ignored.answer.proof.criteria[0].reason, 'fixed_value');
+  assert.equal(ignored.answer.proof.criteria[0].by, null);
+  assert.match(
+    ignored.answer.message,
+    /The test writes the expected text itself for: units-after\./u,
+  );
+  assert.equal(at.service.advances().length, 1);
+});
+
+test('a fixed report after a missing one stays open without a second reporting stop', async (t) => {
+  const at = await setup(t);
+  const { deliver } = deliveries(at);
+  commit(at.world.work, stock, measured(''));
+  assert.equal((await deliver()).answer.reason, 'proof_missing');
+  commit(at.world.work, 'Add a literal', measured("await t.test('units-after=2', () => {});"));
+  const { exit, answer } = await deliver();
+  assert.equal(exit, 0, JSON.stringify(answer));
+  assert.equal(answer.proof.state, 'open');
+  assert.equal(answer.proof.criteria[0].reason, 'fixed_value');
+});
+
 test('naming and reporting a result together after the invitation needs no other stop', async (t) => {
   const at = await withInstructions(t);
   const { deliver } = deliveries(at);
   assert.equal((await deliver()).answer.reason, 'criteria_missing');
-  commit(at.world.work, stock, measured("await t.test('units-after=2', () => {});"));
+  commit(at.world.work, stock, measured(countedStock));
   const second = await deliver();
   assert.equal(second.exit, 0, JSON.stringify(second.answer));
   assert.equal(second.answer.proof.state, 'verified');
@@ -89,7 +136,7 @@ test('new instructions stop once on each branch, then an unnamed change lands wi
   );
   assert.ok(
     first.answer.next[0].includes(
-      'Write the short value itself, not a sentence: Temrax compares it as text.',
+      'Copy a message or number the user gave exactly as written. Write the short value itself, not a sentence: Temrax compares it as text.',
     ),
   );
   assert.match(

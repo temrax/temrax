@@ -12,6 +12,7 @@ import {
   lineIsNew,
   localEvidenceStore,
   readCriteria,
+  reportsFixedValue,
   reportsName,
   writeDeliveryProof,
   type CriteriaReading,
@@ -211,16 +212,15 @@ export async function prepareProof(host: Host, project: Project) {
           differs,
           message: differentResults(differs),
         });
-      // Finding the name in a file cannot tell us whether the test actually reported it.
-      const silent = asked.filter(({ id }) => results.get(id)?.reason === 'not_reported');
-      if (silent.length) {
+      const tests = await reportingGaps(project, results);
+      if (tests.length) {
         const after = claimGaps(
           {
             incomplete: false,
             missing: false,
             unreadable: [],
             files: [],
-            tests: silent.map(({ id, expected }) => ({ id, expected: expected! })),
+            tests,
             later: gaps.later,
           },
           note,
@@ -254,6 +254,26 @@ function compareTests(
       );
   }
   return { differs, results };
+}
+
+// A name in a file may be silent at run time. A matching literal alone is not a measurement.
+async function reportingGaps({ repo, head }: Project, results: Map<string, Result>) {
+  const gaps: CriteriaGaps['tests'][number][] = [];
+  for (const [id, result] of results) {
+    const expected = result.expected!;
+    if (result.reason === 'not_reported') gaps.push({ id, expected });
+    if (result.state !== 'proven') continue;
+    const fixed = await reportsFixedValue(repo, head, id, expected).catch(() => null);
+    if (fixed === false) continue;
+    results.set(id, {
+      ...result,
+      state: 'open',
+      by: null,
+      reason: fixed ? 'fixed_value' : 'unreadable_values',
+    });
+    if (fixed) gaps.push({ id, expected, fixed });
+  }
+  return gaps;
 }
 
 interface Pending {

@@ -6,7 +6,7 @@ import { deliveryDuties } from '../src/cures.ts';
 import { prepareProof, withGateProof } from '../src/delivery-proof.ts';
 import { decisionSummary } from '../src/gate.ts';
 import { checkedBase } from '../src/verify-plan.ts';
-import { commit, measured, stock } from './support/criteria.ts';
+import { commit, countedStock, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { REVIEWED } from './support/review-checkout.ts';
@@ -98,7 +98,7 @@ test('only an assignment beyond QA requires a review of the request', async (t) 
 test('unavailable observations cannot prove a result or authorize reuse', async (t) => {
   const { world, target } = await setup(t);
   const { work, host, base } = world;
-  const head = commit(work, stock, measured("await t.test('units-after=2', () => {});"));
+  const head = commit(work, stock, measured(countedStock));
   const { repo, branch, name } = target;
   const { config } = await checkedBase(repo, base);
   const plan = await prepareProof(host, {
