@@ -803,9 +803,11 @@ function toolExample(stack: StackConfig, name: string) {
   return [...new Set(lines)].join('\n');
 }
 
-export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig) {
+export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = false) {
   const { incomplete, missing, unreadable, tests, files, later } = gaps;
-  const message = ['Nothing was tested or merged yet.'];
+  const message = [
+    tested ? 'The tests passed. Nothing was merged yet.' : 'Nothing was tested or merged yet.',
+  ];
   const next: string[] = [];
   if (incomplete) {
     message.push(
@@ -838,7 +840,11 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig) {
   }
   if (tests.length) message.push('No test reports a value for: ' + tests.join(', ') + '.');
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
-  message.push('This is the only stop for criteria on this branch on this computer.');
+  message.push(
+    incomplete
+      ? 'This is the only stop for missing history on this branch on this computer.'
+      : 'This is the only stop for criteria on this branch on this computer.',
+  );
   for (const path of new Set(files.map((item) => item.path)))
     next.push(
       `Put the exact line of the criterion into ${path}, or correct the criterion in a new commit.`,

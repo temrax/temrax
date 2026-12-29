@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import test from 'node:test';
 import { indexPath } from '../src/commands/judge.ts';
-import { commit, deliveries, stock } from './support/criteria.ts';
+import { commit, deliveries, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { PASSED, command, configuration } from './support/test-command.ts';
 
@@ -73,3 +73,21 @@ test('reuse a command without observations until a value is asked for, then run 
   assert.equal(again.answer.proof.state, 'verified');
   assert.equal(starts(), 'SS');
 });
+
+for (const state of ['open', 'dropped']) {
+  test('a commit-only ' + state + ' answer after the stop reuses the green run', async (t) => {
+    const at = await setup(t);
+    const { deliver } = deliveries(at);
+    const { work, world } = at.world;
+    commit(work, stock, measured("console.log('units-after=' + 2);"));
+    const first = await deliver();
+    assert.equal(first.answer.reason, 'proof_missing');
+    assert.equal(readFileSync(join(world.root, 'starts'), 'utf8'), 'S');
+    commit(work, 'Criterion units-after ' + state + ': confirm in person');
+    const second = await deliver();
+    assert.equal(second.exit, 0, JSON.stringify(second.answer));
+    assert.equal(second.answer.proof.state, 'open');
+    assert.equal(second.answer.proof.criteria[0].state, state);
+    assert.equal(readFileSync(join(world.root, 'starts'), 'utf8'), 'S');
+  });
+}

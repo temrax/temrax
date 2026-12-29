@@ -1537,7 +1537,8 @@ async function verifyAndDeliver(
     return EXIT.domainBlocked;
   }
   const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
-  const duties = deliveryDuties(configuration.config, changed);
+  let duties = deliveryDuties(configuration.config, changed);
+  let dutiesBase = pull.base;
   let currentImageChecks = images.imageChecks;
   let gateAnswer: DeliveryAnswer | undefined;
   const answering: Host = {
@@ -1573,10 +1574,7 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
-      const cure =
-        parsed['decision'] != null
-          ? gateCure(parsed['decision'] as Parameters<typeof gateCure>[0], duties)
-          : null;
+      const cure = parsed.decision != null ? gateCure(parsed.decision, duties) : null;
       gateAnswer = {
         ...(message === undefined ? {} : { message }),
         ...parsed,
@@ -1590,8 +1588,12 @@ async function verifyAndDeliver(
   const expected = refresh ? { ...pull, fixedBase: true } : pull;
   const exit = await gateVerified(answering, repo, name, gh, expected, green, {
     binding: images.binding,
-    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) =>
-      imageDelivery(
+    recheck: async (freshPull, freshConfig, freshMerge, knownOrder) => {
+      if (freshPull.base !== dutiesBase) {
+        duties = deliveryDuties(freshConfig, await changedPaths(repo, freshPull.base, freshMerge));
+        dutiesBase = freshPull.base;
+      }
+      return imageDelivery(
         host,
         target,
         { base: freshPull.base, head: freshPull.head, number: freshPull.id },
@@ -1603,11 +1605,12 @@ async function verifyAndDeliver(
           merge: freshMerge,
           ...(knownOrder === undefined ? {} : { order: knownOrder }),
         },
-      ),
+      );
+    },
     onUpdate: (updated) => {
       currentImageChecks = updated.imageChecks;
     },
   });
-  if (gateAnswer) host.write(JSON.stringify(await withGateProof(gateAnswer, finish)));
+  if (gateAnswer) host.write(JSON.stringify(await withGateProof(gateAnswer, finish, duties)));
   return exit;
 }

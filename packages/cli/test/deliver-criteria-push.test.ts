@@ -83,3 +83,20 @@ for (const ref of ['decisions', 'proofs']) {
     },
   );
 }
+
+test('an unreported value stops before a direct push and ignoring it leaves proof open', async (t) => {
+  const { world, state, remote, deliver } = await project(
+    t,
+    measured("console.log('units-after=' + 2);"),
+  );
+  const first = await deliver(stock);
+  assert.equal(first.answer.reason, 'proof_missing');
+  assert.match(first.answer.message, /^The tests passed\. Nothing was merged yet\./u);
+  assert.equal(state.targetTip, world.base);
+  assert.deepEqual(remote.pushInvocations, []);
+  const second = await deliver('Keep the current test');
+  assert.equal(second.exit, 0, JSON.stringify(second.answer));
+  assert.equal(second.answer.proof.state, 'open');
+  assert.equal(second.answer.proof.criteria[0].reason, 'not_reported');
+  assert.equal(remote.pushInvocations.length, 1);
+});

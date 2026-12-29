@@ -84,3 +84,33 @@ test('explicit absence is a reason, never a proof or a prompt', async (t) => {
     ),
   );
 });
+
+test('a history hint leaves the one criteria stop available after fetching', async (t) => {
+  const at = await setup(t);
+  const { work, base } = at.world;
+  const { deliver } = deliveries(at);
+  commit(work, stock);
+  const cut = commit(work, 'Stock calculation', measured(''));
+  const merge = git(work, [
+    'commit-tree',
+    'HEAD^{tree}',
+    '-p',
+    cut,
+    '-p',
+    base,
+    '-m',
+    'Merge main',
+  ]);
+  git(work, ['update-ref', 'HEAD', merge]);
+  const boundary = join(work, '.git', 'shallow');
+  writeFileSync(boundary, cut + '\n');
+  const first = await deliver();
+  assert.equal(first.answer.reason, 'criteria_unreadable');
+  unlinkSync(boundary);
+  const second = await deliver();
+  assert.equal(second.answer.reason, 'proof_missing', JSON.stringify(second.answer));
+  assert.deepEqual(at.service.advances(), []);
+  const third = await deliver();
+  assert.equal(third.exit, 0, JSON.stringify(third.answer));
+  assert.equal(third.answer.proof.state, 'open');
+});

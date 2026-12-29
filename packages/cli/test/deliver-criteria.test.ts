@@ -98,8 +98,41 @@ test('an absent report stops once before tests, even across an amend, then remai
 test('a report behind dead code proves nothing, even when its name is present', async (t) => {
   const at = await setup(t);
   commit(at.world.work, stock, measured("if (false) await t.test('units-after=2', () => {});"));
-  const { exit, answer } = await deliveries(at).deliver();
+  const { deliver } = deliveries(at);
+  const first = await deliver();
+  assert.equal(first.answer.reason, 'proof_missing');
+  const { exit, answer } = await deliver();
   assert.equal(exit, 0, JSON.stringify(answer));
   assert.equal(answer.proof.state, 'open');
   assert.equal(answer.proof.criteria[0].reason, 'not_reported');
+});
+
+test('logging alone gets one stop after tests and a real observation then verifies', async (t) => {
+  const at = await setup(t);
+  const { work } = at.world;
+  const { deliver, calls } = deliveries(at);
+  commit(
+    work,
+    'Criterion total: two items => 2',
+    measured("const x = 2; console.log('total=' + x);"),
+  );
+  const first = await deliver();
+  assert.equal(first.exit, 1, JSON.stringify(first.answer));
+  assert.equal(first.answer.reason, 'proof_missing');
+  assert.equal(
+    first.answer.message,
+    'The tests passed. Nothing was merged yet. No test reports a value for: total. This is the only stop for criteria on this branch on this computer.',
+  );
+  assert.ok(first.answer.next[0].includes("await t.test('total=' + total.toFixed(2)"));
+  assert.deepEqual(at.service.advances(), []);
+  assert.equal(calls.requests, 0);
+  assert.equal(git(work, ['for-each-ref', 'refs/temrax/proofs']), '');
+  commit(
+    work,
+    'Report the observed value',
+    measured("const x = 2; await t.test('total=' + x, () => {});"),
+  );
+  const second = await deliver();
+  assert.equal(second.exit, 0, JSON.stringify(second.answer));
+  assert.equal(second.answer.proof.state, 'verified');
 });

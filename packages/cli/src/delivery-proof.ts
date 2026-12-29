@@ -4,7 +4,7 @@ import { lstatSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
-import type { DeliveryProof } from '@temrax/schema/governance';
+import type { DeliveryProof, GateDecision } from '@temrax/schema/governance';
 import {
   blobBytes,
   fileBlob,
@@ -25,6 +25,7 @@ import {
   differentResults,
   proofSentence,
   type CriteriaGaps,
+  type deliveryDuties,
   type Difference,
   type ProofStatus,
 } from './cures.ts';
@@ -54,10 +55,10 @@ function configuredRefs(config: EffectiveConfig) {
 
 // Neither an amend nor a new checkout of the same branch should repeat the stop.
 function reminder(host: Host, { site, repository, branch }: Branch) {
-  const name = createHash('sha256')
-    .update(JSON.stringify([site, repository, branch]))
-    .digest('hex');
-  return (operation: 'save' | 'clear') => {
+  return (operation: 'save' | 'clear', kind: 'criteria' | 'history' = 'criteria') => {
+    const key = [site, repository, branch];
+    if (kind === 'history') key.push(kind);
+    const name = createHash('sha256').update(JSON.stringify(key)).digest('hex');
     try {
       let folder = realHome(host.home);
       for (const part of ['.temrax', 'state', 'verify', 'criteria']) {
@@ -92,6 +93,9 @@ async function gapsBeforeTests(
   lines: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
 ): Promise<CriteriaGaps> {
+  // Wait for the missing commits before suggesting repairs to a partial request.
+  if (!reading.complete)
+    return { incomplete: true, missing: false, tests: [], files: [], unreadable: [], later: false };
   const tests: string[] = [];
   const files: { id: string; path: string }[] = [];
   const unreadable: CriteriaGaps['unreadable'][number][] = reading.unreadable.map((item) => ({
@@ -111,7 +115,7 @@ async function gapsBeforeTests(
   }
   return {
     missing,
-    incomplete: !reading.complete,
+    incomplete: false,
     tests,
     files,
     unreadable,
@@ -164,7 +168,7 @@ export async function prepareProof(host: Host, project: Project) {
       gaps.tests.length ||
       gaps.files.length ||
       gaps.unreadable.length) &&
-    note('save')
+    note('save', gaps.incomplete ? 'history' : 'criteria')
   ) {
     return block(host, criteriaStop(gaps, stack));
   }
@@ -189,6 +193,13 @@ export async function prepareProof(host: Host, project: Project) {
           differs,
           message: differentResults(differs),
         });
+      // Finding the name in a file cannot tell us whether the test actually reported it.
+      const silent = asked.filter(({ id }) => results.get(id)?.reason === 'not_reported');
+      if (reading.complete && silent.length && note('save'))
+        return block(
+          host,
+          criteriaStop({ ...gaps, tests: silent.map(({ id }) => id) }, stack, true),
+        );
       return (answer: Delivery) => recordProof({ ...pending, green, results }, answer);
     },
   };
@@ -240,7 +251,10 @@ async function recordProof(
   { subject, review, landed, decisionStored }: Delivery,
 ) {
   const { repo, config, reading, reserved, note, legacy, green, results } = pending;
-  if (landed) note('clear');
+  if (landed) {
+    note('clear');
+    note('clear', 'history');
+  }
   const criteria = await finalResults(repo, subject, reading, results, reserved);
   const proof: DeliveryProof = {
     schemaVersion: 1,
@@ -317,19 +331,22 @@ export interface DeliveryAnswer extends Record<string, unknown> {
   readonly base: string;
   readonly head: string;
   readonly tree: string;
-  readonly decision: {
-    readonly required: { readonly assignments: readonly { readonly qa?: string }[] };
-  } | null;
+  readonly decision: Pick<GateDecision, 'required' | 'reasons'> | null;
 }
 
 /** A refused gate keeps its answer and cannot leave a proof behind. */
 export async function withGateProof(
   answer: DeliveryAnswer,
   finish: (delivery: Delivery) => ReturnType<typeof recordProof>,
+  duties: ReturnType<typeof deliveryDuties>,
 ) {
   const { outcome, base, head, tree, decision, message } = answer;
   if (outcome !== 'merged' && outcome !== 'enqueued' && outcome !== 'verified') return answer;
-  const required = decision?.required.assignments.some((assignment) => assignment.qa !== 'only');
+  // The persisted decision omits qa. Only an exclusively planning role can be exempt.
+  const required = decision?.required.assignments.some(
+    ({ role, tags }) =>
+      tags.length > 0 || duties.reviewers.includes(role) || !duties.planners.includes(role),
+  );
   const { proof, sentence } = await finish({
     subject: { base, head, tree },
     review: required ? { request: false } : null,

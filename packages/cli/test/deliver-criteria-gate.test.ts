@@ -1,14 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { decisionRecord, deriveRequired } from '@temrax/gate';
 import { parseDeliveryProof } from '@temrax/schema/governance';
+import { deliveryDuties } from '../src/cures.ts';
 import { prepareProof, withGateProof } from '../src/delivery-proof.ts';
+import { decisionSummary } from '../src/gate.ts';
 import { checkedBase } from '../src/verify-plan.ts';
 import { commit, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
+import { REVIEWED } from './support/review-checkout.ts';
 
 test('only an assignment beyond QA requires a review of the request', async (t) => {
-  const { world, target } = await setup(t);
+  const { world, target } = await setup(t, 'pass', false, {
+    files: {},
+    configText: JSON.stringify({
+      ...REVIEWED,
+      schemaVersion: 8,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' } },
+      mergeGovernance: { gate: { effectLevel: 'required' }, verdict: { effectLevel: 'required' } },
+      review: { ...REVIEWED.review, required: [{ role: 'code-review', paths: ['src/a.ts'] }] },
+      qa: { required: [{ role: 'code-review', paths: 'repository' }] },
+    }),
+  });
   const { work, host, base } = world;
   const { repo, branch, name } = target;
   const head = commit(
@@ -35,9 +50,35 @@ test('only an assignment beyond QA requires a review of the request', async (t) 
     tree: git(work, ['rev-parse', 'HEAD^{tree}']),
     message: 'Delivered.',
   };
-  const withRole = (qa: string) =>
-    withGateProof({ ...answer, decision: { required: { assignments: [{ qa }] } } }, finish);
-  const reviewed = await withRole('also');
+  const withRole = (changed: string[], expected: 'only' | 'also') => {
+    const required = deriveRequired({ config, changed, contract: null });
+    assert.equal(required.assignments[0]?.qa, expected);
+    const judgement = {
+      required,
+      open: true,
+      verify: '1'.repeat(64),
+      disclosures: [],
+      reasons: [],
+      counted: { verdicts: [], results: ['2'.repeat(64)], acceptances: [] },
+    };
+    const decision = decisionRecord({
+      judgement,
+      effectLevel: 'required',
+      subject: { repository: name, pullRequest: 1, base, head, tree: answer.tree },
+      inputs: { contract: '3'.repeat(64), configuration: '4'.repeat(64), diff: '5'.repeat(64) },
+    });
+    const summary = decisionSummary({
+      status: 'decided',
+      decision,
+      judgement,
+      digest: '6'.repeat(64),
+      repeated: false,
+      current: true,
+      report: '',
+    });
+    return withGateProof({ ...answer, decision: summary }, finish, deliveryDuties(config, changed));
+  };
+  const reviewed = await withRole(['src/a.ts', 'ui/screen.ts'], 'also');
   assert.equal(
     reviewed.message,
     "Checks passed, proof open: 1 of 1 criterion proven. The review did not see the user's own words. Delivered.",
@@ -47,7 +88,7 @@ test('only an assignment beyond QA requires a review of the request', async (t) 
   assert.deepEqual(parseDeliveryProof(git(work, ['show', ref + ':' + first])).review, {
     request: false,
   });
-  const planned = await withRole('only');
+  const planned = await withRole(['ui/screen.ts'], 'only');
   assert.equal(
     planned.message,
     'Verified: 1 of 1 criterion, checked by a line in ui/screen.ts. Delivered.',
