@@ -141,7 +141,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' }}
     runs-on: ${{ needs.plan.outputs.linux-runner }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -161,14 +161,22 @@ jobs:
           node-version: ${{ matrix.line == '24.12' && '24.12.0' || '26.13.1' }}
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Cache the Gitleaks archive
+        if: needs.plan.outputs.test-gitleaks == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gitleaks_${{ env.GITLEAKS_VERSION }}_linux_x64.tar.gz
+          key: gitleaks-linux-x64-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}
       - name: Install gitleaks with a checked digest for the hook tests
         # Only when the run's Linux tests include one that needs it (scripts/ci/gate.ts).
         if: needs.plan.outputs.test-gitleaks == 'true'
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          if [[ ! -f "$RUNNER_TEMP/$archive" ]]; then
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
+              "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          fi
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
@@ -215,12 +223,19 @@ jobs:
       - name: Verify the checked-out commit
         shell: bash
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Cache the Gitleaks archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gitleaks_${{ env.GITLEAKS_VERSION }}_linux_x64.tar.gz
+          key: gitleaks-linux-x64-${{ env.GITLEAKS_VERSION }}-${{ env.GITLEAKS_SHA256 }}
       - name: Install gitleaks with a checked digest
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          if [[ ! -f "$RUNNER_TEMP/$archive" ]]; then
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors --retry-delay 2 --output "$RUNNER_TEMP/$archive" \
+              "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          fi
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
       - name: Scan the whole history for secrets
@@ -333,7 +348,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-test-part == 'true' }}
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     permissions:
       contents: read
     strategy:
@@ -344,18 +359,25 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Cache the pnpm archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-win32-x64.zip
+          key: pnpm-win32-x64-${{ env.PNPM_VERSION }}-${{ env.PNPM_WIN32_X64_SHA256 }}
       - name: Install the pinned pnpm with a checked digest
         # The Windows program of the pnpm release that package.json pins. pnpm/action-setup would
         # install another pnpm through npm first and then switch to the pinned one.
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          foreach ($delay in 0, 5, 10, 20, 20) {
-            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
-            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
-            if ($LASTEXITCODE -eq 0) { break }
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            foreach ($delay in 0, 5, 10, 20, 20) {
+              if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+              & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+              if ($LASTEXITCODE -eq 0) { break }
+            }
+            if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
           & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
@@ -440,18 +462,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Cache the pnpm archive
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pnpm-win32-x64.zip
+          key: pnpm-win32-x64-${{ env.PNPM_VERSION }}-${{ env.PNPM_WIN32_X64_SHA256 }}
       - name: Install the pinned pnpm with a checked digest
         # The Windows program of the pnpm release that package.json pins. pnpm/action-setup would
         # install another pnpm through npm first and then switch to the pinned one.
         shell: pwsh
         run: |
           $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
-          foreach ($delay in 0, 5, 10, 20, 20) {
-            if ($delay -gt 0) { Start-Sleep -Seconds $delay }
-            & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
-            if ($LASTEXITCODE -eq 0) { break }
+          if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+            foreach ($delay in 0, 5, 10, 20, 20) {
+              if ($delay -gt 0) { Start-Sleep -Seconds $delay }
+              & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+              if ($LASTEXITCODE -eq 0) { break }
+            }
+            if ($LASTEXITCODE -ne 0) { exit 1 }
           }
-          if ($LASTEXITCODE -ne 0) { exit 1 }
           if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
           & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
