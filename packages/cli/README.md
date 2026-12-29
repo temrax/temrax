@@ -469,7 +469,7 @@ Use the Responses API or pass `--route subscription-only --codex <absolute execu
 personal host (`--codex-home <absolute directory>` for a separate login; `--launcher` accepts only
 `native`, and WSL or other providers give `route_unsupported`). Native Codex probes its read
 profile with a synthetic picture before its first strict image job (`AUDIT_VERSION` 4,
-`PROBE_CRITERIA_VERSION` 10). The viewer tool remains disabled.
+`PROBE_CRITERIA_VERSION` 11). The viewer tool remains disabled.
 
 Pictures can be untracked: up to eight static PNG, JPEG, or WebP files (including optional
 `--before`), at most 5 MiB each. Number the pictures from 1 in argument order; with `--before`,
