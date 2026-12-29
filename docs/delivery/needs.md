@@ -2,8 +2,8 @@
 
 Temrax tests code changes on the developer’s computer. It can arrange a review and deliver
 a change through a GitHub pull request or directly to another supported Git server. This guide
-helps people who approve Temrax for company use assess version 1.2.0. It covers single-user
-mode first, then the modes with additional permissions.
+helps you assess Temrax for company use. It covers single-user mode first, then the modes
+that need additional permissions.
 
 ## In short
 
@@ -256,7 +256,7 @@ GitHub ruleset JSON templates under `~/.temrax/state/team-rulesets/`.
 ## What a scanner may report, and why
 
 On 24 December 2026 Microsoft Defender and ClamAV scanned the 25 packages of version 1.0.0 on
-demand, on hosted runners, and reported nothing.
+demand, on hosted runners, and reported nothing. That result applies only to those packages.
 
 <!-- prettier-ignore -->
 | What may be reported | Why | What it means |

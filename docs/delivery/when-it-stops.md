@@ -44,12 +44,9 @@ matching local run when files, inputs, tools, and policy are unchanged.
   printed `--test-command` / `--test-reports` flags or add a second command to `temrax.config.json`.
 - **`notCovered` (folders with no runnable tests):** Setup found a project folder (such as a helper
   module or benchmark-only package) with no tests it could run.
-- **`stack_unsupported` or `stack_unknown`:** Temrax does not have an automatic preset for that
-  build layout yet. Delete any partial config if present and run `npx temrax init` with
-  `--test-command` and `--test-reports` (when the project lives in a subfolder, printed examples
-  include `--test-folder` and use double quotes so they work from the repository root across bash,
-  zsh, PowerShell, and `cmd.exe`; if setup printed a bare `temrax ...` command, prefix it with `npx`
-  when Temrax is not installed globally; see [Project test commands](../design/test-commands.md)).
+- For **`stack_unsupported` or `stack_unknown`**, [find the words in the setup message](#find-the-words-in-the-setup-message)
+  to choose the next step. If the example starts with `temrax` and you use `npx`, prefix it
+  with `npx`. Setup keeps existing test commands. Check them in `temrax.config.json`.
 - **`ignored` (setup files covered by `.gitignore`):** If a `.gitignore` rule hides
   `temrax.config.json`, a helper file, or another file setup wrote, `temrax init` lists those paths
   under `ignored` and prints the exact `git add --force` command so they enter the setup commit.
@@ -72,13 +69,41 @@ matching local run when files, inputs, tools, and policy are unchanged.
 - **`branch_unsupported`:** The default branch name contains characters outside the supported
   1–255 ASCII set (`A–Z`, `a–z`, `0–9`, `.`, `_`, `-`, `/`).
 
+### Find the words in the setup message
+
+Match a phrase from the message to a row below. In a mixed repository, check each folder in the
+message. If you supply commands yourself, pair each `--test-command` with its own
+`--test-reports`. Use `--test-folder` for a command that runs below the repository root.
+[Project test commands](../design/test-commands.md#setup) shows how to combine them.
+
+| Words in the message                                                                  | Next step                                                                                                                                                                                                                                                 |
+| ------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test` is a launcher of your own                                                      | Open the script that `test` starts. Make it pass failures back to the caller and write a report such as JUnit XML. Give setup the launcher command and the path it actually writes.                                                                       |
+| is not a recognized test runner                                                       | Follow the references in `package.json` to the command CI runs. Check its reporter and output path in the [JavaScript guide](../technologies/javascript.md#runner-flags-and-fallbacks).                                                                   |
+| includes build or check step / runs a test runner followed by                         | Keep the build and checks in order in a project script. Have it stop on failure. Run that script as one command. If the steps are independent test suites, give each a command and a separate report.                                                     |
+| Temrax recognizes no project here / matches a Python test filename                    | Check that you started in the right checkout and committed the project files. For Python, put the project's actual test settings in a file such as `pytest.ini` beside the suite. If the project uses a custom runner, name it and its report explicitly. |
+| Cannot determine how to test                                                          | Read the condition or missing package next to the [.NET project file](../technologies/dotnet.md#discovery-limits). Choose the framework and runner used in CI. Check that the command produces a TRX file and pass `--test-format trx`.                   |
+| Python tests keep suites apart                                                        | Copy the suite paths, exclusions and settings from the workflow or `tox.ini`. Keep separate environments in separate commands. Check the [Python selection rules](../technologies/python.md#discovery-limits) before widening the run.                    |
+| Minitest tests / Cucumber features                                                    | Check which [Ruby suites](../technologies/ruby.md#discovery-limits) run alongside RSpec. Give each suite its own command and reporter. For Minitest 5, the `minitest-junit` gem can write the XML report.                                                 |
+| Temrax has no preset for                                                              | Find the runner's report option. Run the suite once and check the [report format](../design/test-commands.md#reports), file location and test count before passing the command to setup.                                                                  |
+| does not match the detected test runner                                               | Follow the `test` script to the runner it starts. Check the report it writes, then pass the working command and file to `npx temrax init` with `--test-command` and `--test-reports`. For formats other than JUnit XML, add `--test-format`.              |
+| This Android project defines / This Android project applies an external Gradle script | Find the module and variant your CI tests in the list of [Gradle tasks](../technologies/java.md#setup). Choose the matching unit test task and its XML output directory.                                                                                  |
+
+If you see **“CMakePresets.json has more than one test preset”**, choose the printed command
+for the preset your CI uses. If “`--test-command` takes a program on PATH” appears, use a
+program name or a tracked script such as `./test.sh` in the command's folder. Start the report
+pattern with a specific folder, for example `{reports}/*.xml`.
+
 ## When `npx temrax deliver` stops
 
-- **A test failed or the build did not compile (red run):** Check `failures` or `commands` in the
-  JSON output for the failed test names. When a build or compiler error stops before any report is
-  written, open the local log file named in `output` (under `<home>/.temrax/state/verify/results/`).
-  Fix the failure, commit, push, and run `npx temrax deliver` again. If a test failed on the first
-  attempt and passed on the automatic retry, it appears under `retried`.
+- When `red_evidence` reports a test failure, check `failures` or the `failed` list under
+  `commands`. A test that passes on the automatic retry appears under `retried`. Fix the failure,
+  commit, push, and run `npx temrax deliver` again.
+- If **“The build stopped before the tests ran”** appears, read the last lines in the message
+  or the local log named in `output` (under `<home>/.temrax/state/verify/results/`). Fix the
+  build error before looking for a test report.
+- For `interrupted`, look for **“The command did not finish.”** under `problems`. Check the log
+  under `output` if available. Run the command in the same checkout to see where it stops.
 - **`skippedCommands` (path-scoped test commands):** When test commands declare `paths`, commands
   whose paths were not touched appear under `skippedCommands` in the verification and gate output.
 - **`no_results`:** The test command exited `0`, but wrote no readable report or ran zero passing
@@ -106,9 +131,11 @@ matching local run when files, inputs, tools, and policy are unchanged.
   independent external tool installations such as `pnpm/action-setup`), or a tracked wrapper script lacks its executable bit on Linux/macOS
   (`git update-index --chmod=+x gradlew`). On Windows, tracked `mvnw.cmd` and `gradlew.bat` must
   use lowercase names in Git.
-- **`base_changed` or `verify_stale`:** `main` moved in a way that affects tests (or you are
-  delivering to a merge queue without the latest `main`). Merge `main` into your pull request
-  branch, push, and run delivery again.
+- For **`base_changed`, `verify_stale` or `stale_base`**, fetch the latest default branch with
+  `git fetch origin`. Merge it into your change branch (for example, `git merge origin/main`),
+  push your branch, and run delivery again.
+- For **`push_failed`**, check the target branch on the remote before retrying. If it already
+  contains your verified commit, do not push it again.
 - **`no_change`:** The pull request has no file changes compared to `main`.
 - **`wrapper_changed`:** A build wrapper (such as `mvnw` or `gradlew`) changed in the same pull
   request as other files. Deliver the build changes and the wrapper upgrade in separate pull
