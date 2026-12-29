@@ -5,7 +5,7 @@
 // asked for.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -18,9 +18,11 @@ import {
 } from 'node:fs';
 import { join, parse } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { acquireLock, measurementLine, type ObservationReport } from '@temrax/observer';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { run } from '../src/cli.ts';
+import { observe } from '../src/observe.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
   MAIN,
@@ -472,4 +474,124 @@ test('a job record waiting for its result names the oldest record not yet stored
   const line = last(world);
   assert.equal(line.routerJobRecordsAwaiting, 1);
   assert.match(line.staleness.oldestUnstored, /^\d{4}-\d{2}-\d{2}T/u);
+});
+
+test('same-millisecond busy and collected observe runs write distinct reports without exit 4 or loss', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const fixed = new Date('2030-01-05T12:00:00.123Z');
+  const stream = join(project.store, '.temrax', 'observation', 'operational');
+  mkdirSync(stream, { recursive: true });
+  const held = acquireLock(stream, { retired: join(stream, 'retired-locks') });
+  assert.equal(held.status, 'acquired');
+  const argv = args(project, ['--measurement-line', 'TOY.1']).slice(1);
+  try {
+    assert.equal(await observe(argv, world.host, { clock: () => fixed }), EXIT.domainBlocked);
+  } finally {
+    if (held.status === 'acquired') held.lease.release();
+  }
+  const busy = last(world);
+  assert.equal(busy.collect, 'busy');
+  assert.equal(busy.staleness.collectedAt, '2030-01-05T12:00:00.123Z');
+  const busyJsonBytes = readFileSync(busy.reportJson as string, 'utf8');
+  const busyMdBytes = readFileSync(busy.report as string, 'utf8');
+
+  // The collecting run starts in the exact same millisecond as the busy run; it must advance its
+  // report stamp instead of throwing EEXIST (exit 4) and leave the earlier report untouched.
+  assert.equal(await observe(argv, world.host, { clock: () => fixed }), EXIT.passed);
+  const collected = last(world);
+  assert.equal(collected.collect, 'collected');
+  assert.notEqual(collected.reportJson, busy.reportJson);
+  assert.notEqual(collected.report, busy.report);
+  assert.equal(collected.staleness.collectedAt, '2030-01-05T12:00:00.124Z');
+  assert.match(collected.measurementLine as string, /report 2030-01-05T12:00:00\.124Z$/u);
+  assert.equal(readFileSync(busy.reportJson as string, 'utf8'), busyJsonBytes);
+  assert.equal(readFileSync(busy.report as string, 'utf8'), busyMdBytes);
+  const report = reportOf(project.store, collected);
+  assert.equal(report.observedAt, '2030-01-05T12:00:00.124Z');
+  assert.equal(report.deliveries[0]!.state, 'checked');
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
+  assert.equal(collected.staleness.pendingInbox, 0);
+});
+
+test('two concurrent real temrax observe processes never exit 4 and lose no records', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const entry = fileURLToPath(import.meta.resolve('../src/main.ts'));
+  // Sequential reference run for exact comparison of journal entries and delivery figures.
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const referenceLine = last(world);
+  const referenceReport = reportOf(project.store, referenceLine);
+
+  const childEnv: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase().startsWith('GIT_') || key.toUpperCase().startsWith('TEMRAX_')) continue;
+    if (value !== undefined) childEnv[key] = value;
+  }
+  childEnv.HOME = world.home;
+  childEnv.USERPROFILE = world.home;
+  if (world.host.environment.LOCALAPPDATA)
+    childEnv.LOCALAPPDATA = world.host.environment.LOCALAPPDATA;
+
+  const spawnObserve = (store: string) =>
+    new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [entry, ...args({ ...project, store })], {
+        cwd: project.repository,
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on('data', (chunk: string) => {
+        stderr += chunk;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() }));
+    });
+
+  for (let round = 0; round < 4; round++) {
+    const store = join(world.root, `concurrent-store-${round}`);
+    mkdirSync(store);
+    const [first, second] = await Promise.all([spawnObserve(store), spawnObserve(store)]);
+    for (const outcome of [first, second]) {
+      assert.notEqual(outcome.code, EXIT.failed, `exit 4: ${outcome.stdout} ${outcome.stderr}`);
+      assert.ok(
+        outcome.code === EXIT.passed || outcome.code === EXIT.domainBlocked,
+        `unexpected exit ${outcome.code}: ${outcome.stdout} ${outcome.stderr}`,
+      );
+    }
+    const firstJson = JSON.parse(first.stdout) as Record<string, any>;
+    const secondJson = JSON.parse(second.stdout) as Record<string, any>;
+    for (const parsed of [firstJson, secondJson]) {
+      assert.ok(
+        parsed.collect === 'collected' || parsed.collect === 'busy',
+        `unexpected collect status: ${JSON.stringify(parsed)}`,
+      );
+      assert.equal(existsSync(parsed.report as string), true);
+      assert.equal(existsSync(parsed.reportJson as string), true);
+      const written = reportOf(store, parsed);
+      assert.equal(written.observedAt, parsed.staleness.collectedAt);
+    }
+    assert.notEqual(firstJson.reportJson, secondJson.reportJson);
+    assert.ok(
+      firstJson.collect === 'collected' || secondJson.collect === 'collected',
+      'at least one concurrent observe must collect',
+    );
+    // Drain any inbox records written by a busy contender after the winner read the inbox.
+    const followUp = await spawnObserve(store);
+    assert.equal(followUp.code, EXIT.passed, `${followUp.stdout} ${followUp.stderr}`);
+    const settled = JSON.parse(followUp.stdout) as Record<string, any>;
+    assert.equal(settled.collect, 'collected');
+    assert.equal(settled.staleness.pendingInbox, 0);
+    assert.equal(settled.journalLines, referenceLine.journalLines);
+    const settledReport = reportOf(store, settled);
+    assert.deepEqual(settledReport.deliveries, referenceReport.deliveries);
+    assert.deepEqual(settledReport.figures, referenceReport.figures);
+  }
 });
