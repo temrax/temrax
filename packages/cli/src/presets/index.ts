@@ -84,15 +84,21 @@ interface FoundMetadata {
 
 const metadataByFound = new WeakMap<readonly FoundProject[], FoundMetadata>();
 
+function luaAdvice(paths: readonly string[]): string {
+  const specl = paths.find((path) => /_spec\.yaml$/u.test(path));
+  if (specl !== undefined)
+    return `Check which Lua test runner the project uses (found Specl specs such as ${specl}). Commit a wrapper script (such as test.sh) that runs specl and writes JUnit XML into "$1/junit.xml", then run \`temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"\`, or pass another runner with --test-command and --test-reports.`;
+  const busted = paths.find((path) => /_spec\.lua$/u.test(path));
+  const detail = busted === undefined ? '' : ` (found ${busted})`;
+  return `Check which Lua test runner the project uses, such as busted with --output=junit${detail}. Commit a wrapper script (such as test.sh) that runs \`busted --output=junit > "$1/junit.xml"\`, then run \`temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"\`, or pass another runner with --test-command and --test-reports.`;
+}
+
 function standaloneSuitePreset(title: string): Preset {
-  const advice =
-    title === 'Lua'
-      ? 'Check which Lua test runner the project uses (such as busted with --output=junit, specl, luaunit, or a Makefile test target), ensure it writes JUnit XML, and pass --test-command and --test-reports.'
-      : 'Name the test command with --test-command and --test-reports.';
   return {
     title,
     markers: [],
-    commands: () => `Temrax has no preset for ${title} yet. ${advice}`,
+    commands: ({ paths }) =>
+      `Temrax has no preset for ${title} yet. ${title === 'Lua' ? luaAdvice(paths) : 'Name the test command with --test-command and --test-reports.'}`,
   };
 }
 
