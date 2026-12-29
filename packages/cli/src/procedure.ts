@@ -265,39 +265,50 @@ export const previousProcedures = [
 ];
 
 export const procedure = [
+  ['For setup, inspect', 'Setup: inspect'],
   [
     'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
-    `Open a PR, draft where available, from an empty commit, package ID first. Below its title, put each requested result on its own line: \`${criterionLine}\`.\nOne user's PR is the order.`,
+    `Open a PR, draft where available, from an empty commit, package ID first. In that commit message, below line 1, put each requested result on its own line: \`${criterionLine}\` (e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`; two statements need two lines).\nSingle-user PR is the order.`,
   ],
   [
-    'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases.',
-    'Check existing behavior first.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver` shows the tool line).',
+    'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases. For safeguards, derive expected results independently.',
+    'Check existing behavior.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver` shows the tool line). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
+  ],
+  [
+    'If blocked, request permission for this `temrax` command alone outside the sandbox.',
+    'If blocked, ask permission for that `temrax` command outside sandbox.',
   ],
   [
     'Keep credentials, private files and host paths out of changes and messages.',
-    'Omit credentials, private files and host paths from changes and messages.',
+    'No credentials, private files, host paths in changes/messages.',
+  ],
+  ['For one user, include the current target branch.', 'One user: include target branch.'],
+  [
+    'For Python, activate a trusted external `python3 -m venv` with pytest.',
+    'Python: external `python3 -m venv` with pytest.',
   ],
   [
     'From the clean head checkout root run `temrax deliver` from a trusted external installation.\nWith no local copy, use `npx temrax deliver`.',
-    'From the clean head root, run `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
+    'From clean head: `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
   ],
-  ['Limit follow-up to those fixes.', 'Limit follow-ups to those.'],
+  ['Limit follow-up to those fixes.', 'Limit follow-ups.'],
+  ['Obtain required acceptance for this head.', 'Obtain required head acceptance.'],
   [
     "`verified` landed nothing. If offered, run `next.merge` once. Report GitHub's answer. Never force it.",
     "`verified` landed nothing. If offered, run `next.merge` once, unless the merge stays with the user. Report GitHub's answer. Never force it.",
   ],
   [
     'Stop on any other refusal. Verify again if base or head changes.',
-    'Stop on other refusals. Re-verify if base or head changes.',
+    'Stop on refusals. Re-verify if base/head changes.',
   ],
-  ['Fix or revert a broken delivery first.', 'Fix or revert broken deliveries first.'],
+  ['Fix or revert a broken delivery first.', 'Fix/revert broken deliveries first.'],
   [
     'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
-    'For broad requests, plan first in `docs/plan/PLAN.md`: outcome, source and domain milestones\n(user, usable result, prerequisite). Have the owner confirm them.',
+    'Broad requests: plan `docs/plan/PLAN.md` (outcome, source, domain milestones: user, result, prerequisite); owner confirms.',
   ],
   [
     'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
-    "List a milestone's packages in `docs/plan/<milestone>.md` at current code.",
+    'List milestone packages in `docs/plan/<milestone>.md` at current code.',
   ],
-  ['Start here when the order is clear.', 'Start here for clear orders.'],
+  ['Start here when the order is clear.', 'Start here if clear.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);
