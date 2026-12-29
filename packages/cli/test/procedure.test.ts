@@ -48,7 +48,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(bare value, e\.g\. `90`, not "the total is 90"; two statements, two lines\)\..*let tests report each value under that name \(`temrax deliver --help` shows tool lines\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(bare value, e\.g\. `90`, not "the total is 90"; two statements, two lines\)\..*Assert each value before reporting it under that name \(`temrax deliver --help` shows examples\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
   // The sentence must name the commit message so an agent does not place criteria in the PR body,
   // and refusals with next steps must not be halted by "Stop on refusals."
@@ -62,6 +62,11 @@ test('the shared project procedure fits 500 words, including its headings', asyn
     ),
   );
   assert.ok(skill.includes('Copy a message or number the user gave exactly as written.'));
+  assert.ok(
+    skill.includes(
+      'Let the test assert the result, then report the measured value under that name on its last line',
+    ),
+  );
   assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
   assert.match(
     ship,

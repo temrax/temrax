@@ -109,7 +109,11 @@ test('report a measured message or count without copying the requested text into
     const stop = criteriaStop({ ...gaps, tests }, stack, true);
     assert.ok(stop.message.includes('empty-order (expected ' + JSON.stringify(expected) + ')'));
     const advice = stop.next[0]!;
-    assert.ok(advice.includes('Report what the test measured, never the expected text itself.'));
+    assert.ok(
+      advice.startsWith(
+        'Assert the result in the test, then report what the test measured, never the expected text itself.',
+      ),
+    );
     assert.ok(!advice.includes(expected));
     return advice.split('\n').slice(1);
   };
