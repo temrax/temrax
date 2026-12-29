@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import * as verify from '../src/index.ts';
@@ -446,18 +446,20 @@ test('withdrawing a synthetic name cannot hide a cut inside a merged branch', as
   assert.deepEqual([full.complete, cut.complete], [true, false]);
 });
 
-test('agreeing on an outcome leaves the last wording, on one commit or on joined branches', async (t) => {
+test('agreeing on an outcome keeps the same wording across peer orders and branches', async (t) => {
   const { base, add, read } = history(t);
   const words = 'Criterion amount: better wording => 2';
   const squash = add([base], [ask, words].join('\n'));
   const join = add([add([base], ask), add([base], words)], 'merge');
-  for (const head of [squash, join]) {
+  for (const head of [squash, join, add([base], [words, ask].join('\n'))]) {
     const c = (await read(head)).criteria[0]!;
     assert.deepEqual([c.state, c.expected, c.changed], ['asked', '2', null]);
+    assert.equal(c.text, 'better wording');
   }
-  assert.equal((await read(squash)).criteria[0]?.text, 'better wording');
   const reasons = add([base], open + '\nCriterion amount open: waiting again');
-  assert.equal((await read(reasons)).criteria[0]?.reason, 'waiting again');
+  const reversed = add([base], 'Criterion amount open: waiting again\n' + open);
+  for (const head of [reasons, reversed])
+    assert.equal((await read(head)).criteria[0]?.reason, 'awaiting sales');
   const conflict = add([base], [ask, update].join('\n'));
   assert.equal((await read(conflict)).criteria[0]?.reason, 'named_twice');
 });
@@ -542,12 +544,116 @@ test('an empty or padded path is unreadable but internal spaces are valid', asyn
   );
 });
 
-test('an open or withdrawn name retains both ends of a newest-first squash', async (t) => {
+test('both squash orders disclose a differing first expectation even after settlement', async (t) => {
+  const { base, add, read } = history(t);
+  const a = add([base], ask + '\n' + update);
+  const b = add([base], update + '\n' + ask);
+  for (const next of [update, 'Criterion amount: total => 4', open, drop, null]) {
+    const settled = (head: string) => read(next ? add([head], next) : head);
+    const first = await settled(a);
+    const second = await settled(b);
+    if (next === update) {
+      for (const reading of [first, second])
+        assert.deepEqual(reading.criteria[0]!.changed, { in: null, expected: '2' });
+    }
+    assert.deepEqual(first, second);
+    assert.equal(criteriaDigest(first), criteriaDigest(second));
+  }
+});
+
+test('all orders of three peer statements agree on content and disclosures', async (t) => {
+  const { base, add, read } = history(t);
+  const all = [ask, update, 'Criterion amount in doc.txt: grand total => 4'];
+  const reference = await read(add([base], all.join('\n')));
+  for (const a of all) {
+    for (const b of all) {
+      if (a === b) continue;
+      const c = all.find((x) => x !== a && x !== b)!;
+      const result = await read(add([base], [a, b, c].join('\n')));
+      assert.deepEqual(result, reference);
+      assert.equal(criteriaDigest(result), criteriaDigest(reference));
+    }
+  }
+});
+
+test('naming time cannot choose a wording on joined branches or after withdrawal', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const earlier = add([base], ask);
+  const words = 'Criterion amount: better wording => 2';
+  const work = repo.commit({ 'guide.txt': 'changed' });
+  const before = add([earlier, add([base], words)], 'join');
+  const after = add([earlier, add([work], words)], 'join');
+  for (const state of [null, drop, open]) {
+    const a = await read(state ? add([before], state) : before);
+    const b = await read(state ? add([after], state) : after);
+    assert.equal(criteriaDigest(a), criteriaDigest(b));
+    assert.equal(a.criteria[0]!.text, b.criteria[0]!.text);
+  }
+});
+
+test('a placeholder before work does not backdate a later expectation', async (t) => {
+  const { base, add, read, repo } = history(t);
+  const work = repo.commit({ 'guide.txt': 'changed' });
+  const tree = repo.run('rev-parse', work + '^{tree}');
+  const initial = add([base], open);
+  assert.equal((await read(initial)).criteria[0]?.named, 'before');
+  assert.equal((await read(add([initial], ask, tree))).criteria[0]?.named, 'after');
+  assert.equal((await read(add([add([base], ask)], open, tree))).criteria[0]?.named, 'before');
+});
+
+test('diagnostics clean a prefix even on a valid line and over the limit', async (t) => {
+  const { repo, base, add } = history(t);
+  const secret = ['ghp', 'A'.repeat(36)].join('_');
+  const head = add(
+    [base],
+    [
+      secret + ' ' + ask,
+      '* prefix\u202e Criterion due open: pending',
+      ...Array.from({ length: 48 }, (_, i) => 'Criterion c' + i + ' open: pending'),
+      '- ' + secret + ' Criterion extra: value => 1',
+      '- a\u202eb Criterion late open: pending',
+    ].join('\n'),
+  );
+  const lines = new Map<string, string>();
+  const r = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
+  assert.equal(lines.get('amount'), '[hidden]');
+  assert.equal(lines.get('due'), '* prefix� Criterion due open: pending');
+  assert.deepEqual(r.unreadable, [
+    { id: 'extra', line: '[hidden]' },
+    { id: 'late', line: '- a�b Criterion late open: pending' },
+  ]);
+});
+
+test('a nonregular base entry cannot prove a new line in its replacement', async (t) => {
+  const { repo, base, add } = history(t);
+  const blob = repo.run('rev-parse', base + ':guide.txt');
+  const head = repo.commit({ 'guide.txt': 'delivered\n' });
+  for (const entry of ['120000 blob ' + blob, '160000 commit ' + base]) {
+    const tree = repo.feed(entry + '\tguide.txt\n', 'mktree');
+    assert.equal(
+      await lineIsNew(repo, add([base], 'old', tree), head, 'guide.txt', 'delivered'),
+      false,
+    );
+  }
+});
+
+test('a missing base blob is not proof of a new line', async (t) => {
+  const { repo, base } = history(t);
+  const head = repo.commit({ 'guide.txt': 'already here\nnew\n' });
+  const added = () => lineIsNew(repo, base, head, 'guide.txt', 'already here');
+  assert.equal(await added(), false);
+  const object = repo.run('rev-parse', base + ':guide.txt');
+  const objects = repo.run('rev-parse', '--absolute-git-dir');
+  unlinkSync(join(objects, 'objects', object.slice(0, 2), object.slice(2)));
+  assert.equal(await added(), false);
+});
+
+test('an open or withdrawn name retains both values of a squash', async (t) => {
   const { base, add, read } = history(t);
   for (const state of [open, drop]) {
     const squash = add([base], [state, update, ask].join('\n'));
     const restored = (await read(add([squash], state))).criteria[0]!;
-    assert.deepEqual([restored.expected, restored.changed], ['3', { in: null, expected: '2' }]);
+    assert.deepEqual([restored.expected, restored.changed], ['2', { in: null, expected: '3' }]);
   }
 });
 
