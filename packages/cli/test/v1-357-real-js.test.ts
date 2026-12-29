@@ -2,8 +2,9 @@
 // Tests each of the ordered mechanisms with its refusal/valid twin:
 //   1. pnpm 11 verify-deps-before-run disabled in runCommand child env for pnpm tools only
 //   2. TZ forwarded in stepEnvironment on POSIX and Windows (with Claim 8 ambiguity check)
-//   3. pnpm Playwright uses --use-stderr (not --silent) and init prints one browser-tests note
-//   4. isTargetCovered proves equality only after stripping non-selecting flags (no silent omissions)
+//   3. Browser suites (Playwright) beside unit tests go to notRun with a finished JSON entry for
+//      evidence.stack.commands; solo Playwright runs with pnpm --use-stderr
+//   4. isTargetCovered and mergeConfig upgrade prove selection equality (no silent omissions)
 //   5. Root deno.json refusal and AVA/tap/node --test fallback wording
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -25,7 +26,6 @@ import { indexPath } from '../src/commands/judge.ts';
 import { runCommand, type RunnableCommand } from '../src/commands/run-command.ts';
 import { EXIT } from '../src/outcome.ts';
 import { commands as jsCommands } from '../src/presets/javascript.ts';
-import { commandWords } from '../src/commands/command-line.ts';
 import { stepEnvironment } from '../src/verify-plan.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
@@ -175,7 +175,7 @@ test('V1.357 M3: stepEnvironment forwards TZ like LANG and preserves ambiguity/s
   );
 });
 
-test('V1.357 M2b: browser suite beside unit tests goes to notRun with working init command, while solo Playwright runs with pnpm --use-stderr', async (t) => {
+test('V1.357 M2b: browser suite beside unit tests goes to notRun with finished JSON entry, while solo Playwright runs with pnpm --use-stderr', async (t) => {
   const mixedFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'react-hook-form',
@@ -186,6 +186,7 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with working in
       devDependencies: {
         jest: '30.4.2',
         '@playwright/test': '1.61.1',
+        '@testcontainers/postgresql': '10.18.0',
       },
     }),
     'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
@@ -196,25 +197,6 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with working in
     'app/e2e/basic.spec.ts': 'import { test } from "@playwright/test";\n',
   };
 
-  // 1. Unit tests + Playwright browser suite -> configures ONLY unit tests and prints one notRun line
-  //    with the finished `temrax init ...` command to include both.
-  const mixedPlan = jsCommands({
-    paths: Object.keys(mixedFiles).sort(),
-    read: (path) => mixedFiles[path] ?? null,
-  });
-  if (typeof mixedPlan === 'string') assert.fail(mixedPlan);
-  assert.deepEqual(
-    mixedPlan.commands.map((cmd) => cmd.name),
-    ['jest'],
-  );
-  assert.equal(mixedPlan.notRun?.length, 1, JSON.stringify(mixedPlan.notRun));
-  const pwNotRun = mixedPlan.notRun![0]!;
-  assert.match(pwNotRun.reason, /"e2e"/u);
-  assert.match(pwNotRun.reason, /pnpm --use-stderr run e2e/u);
-  const initCmdMatch = /to include both, run: temrax (init .+)$/u.exec(pwNotRun.reason);
-  assert.ok(initCmdMatch, `expected ready temrax init command, got: ${pwNotRun.reason}`);
-
-  // 2. Typing the printed `temrax init ...` command as it stands configures BOTH unit + Playwright.
   const makeGitRepo = (name: string, files: Record<string, string>) => {
     const world = makeWorld(t, {});
     const initRepo = join(world.home, name);
@@ -234,45 +216,179 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with working in
     return { world, initRepo };
   };
 
-  const { world: combinedWorld, initRepo: combinedRepo } = makeGitRepo('rhf-both', mixedFiles);
-  const printedArgv = commandWords(initCmdMatch[1]!);
-  assert.ok(
-    printedArgv && printedArgv[0] === 'init',
-    `could not parse printed args: ${initCmdMatch[1]}`,
+  const extractBrowserEntry = (reason: string) => {
+    const match =
+      /add (\{.*\}) to "evidence\.stack\.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence\.stack\.environment" in temrax\.config\.json$/u.exec(
+        reason,
+      );
+    assert.ok(match, `expected finished JSON command entry, got: ${reason}`);
+    return JSON.parse(match[1]!) as {
+      name: string;
+      tool: string;
+      args?: string[];
+      cwd?: string;
+      format: string;
+      reports: unknown;
+    };
+  };
+
+  // 1. Unit tests + Playwright + Testcontainers: initial `temrax init` writes ONLY unit tests
+  //    (keeping DOCKER_HOST) and prints ONE notRun line with the finished JSON entry.
+  const { world: rhfWorld, initRepo: rhfRepo } = makeGitRepo('rhf-both', mixedFiles);
+  assert.equal(
+    await run(['init', '--repository', rhfRepo], rhfWorld.host),
+    EXIT.passed,
+    rhfWorld.lines.at(-1),
   );
-  const combinedExit = await run(
-    [...printedArgv, '--repository', combinedRepo],
-    combinedWorld.host,
-  );
-  assert.equal(combinedExit, EXIT.passed, combinedWorld.lines.at(-1));
-  const combinedCfg = JSON.parse(
-    readFileSync(join(combinedRepo, 'temrax.config.json'), 'utf8'),
-  ) as {
+  const firstAnswer = JSON.parse(rhfWorld.lines.at(-1)!) as {
+    notRun?: { reason: string }[];
+  };
+  assert.equal(firstAnswer.notRun?.length, 1, JSON.stringify(firstAnswer.notRun));
+  const pwReason = firstAnswer.notRun![0]!.reason;
+  assert.match(pwReason, /"e2e"/u);
+  assert.ok(!pwReason.includes('temrax init '), `must not suggest a second init: ${pwReason}`);
+  const pwEntry = extractBrowserEntry(pwReason);
+  assert.equal(pwEntry.tool, 'pnpm');
+  assert.equal(pwEntry.format, 'junit-xml');
+  assert.equal(pwEntry.reports, 'stdout');
+  assert.ok(pwEntry.args?.includes('--use-stderr'));
+
+  // 2. Pasting the exact printed JSON entry into the ALREADY-WRITTEN temrax.config.json
+  //    (keeping DOCKER_HOST and existing settings) passes repeat `temrax init` with both commands.
+  const cfgPath = join(rhfRepo, 'temrax.config.json');
+  const savedCfg = JSON.parse(readFileSync(cfgPath, 'utf8')) as {
+    schemaVersion: number;
     evidence: {
       stack: {
-        commands: { tool: string; args: string[]; format: string; reports: unknown }[];
+        adapter: string;
+        commands: Record<string, unknown>[];
         environment?: string[];
       };
     };
+    operation?: { merge: string };
   };
-  assert.equal(combinedCfg.evidence.stack.commands.length, 2);
-  assert.equal(combinedCfg.evidence.stack.commands[0]!.format, 'jest-json');
-  assert.equal(combinedCfg.evidence.stack.commands[1]!.format, 'junit-xml');
-  assert.equal(combinedCfg.evidence.stack.commands[1]!.reports, 'stdout');
-  assert.ok(combinedCfg.evidence.stack.commands[1]!.args.includes('--use-stderr'));
-  assert.ok(combinedCfg.evidence.stack.environment?.includes('PLAYWRIGHT_BROWSERS_PATH'));
+  assert.equal(savedCfg.evidence.stack.adapter, 'command');
+  assert.equal(savedCfg.evidence.stack.commands.length, 1);
+  assert.deepEqual(savedCfg.evidence.stack.environment, ['DOCKER_HOST']);
+  savedCfg.evidence.stack.commands.push(pwEntry);
+  savedCfg.evidence.stack.environment = [
+    ...(savedCfg.evidence.stack.environment ?? []),
+    'PLAYWRIGHT_BROWSERS_PATH',
+  ];
+  savedCfg.schemaVersion = 11;
+  savedCfg.operation = { merge: 'owner' };
+  writeFileSync(cfgPath, JSON.stringify(savedCfg, null, 2) + '\n', 'utf8');
+  execFileSync(gitPath(), ['add', '-A'], { cwd: rhfRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Add Playwright entry'], {
+    cwd: rhfRepo,
+    stdio: 'ignore',
+  });
+  const repeatExit = await run(['init', '--repository', rhfRepo], rhfWorld.host);
+  assert.equal(repeatExit, EXIT.passed, rhfWorld.lines.at(-1));
+  const afterRepeat = JSON.parse(readFileSync(cfgPath, 'utf8')) as typeof savedCfg;
+  assert.equal(afterRepeat.evidence.stack.commands.length, 2);
+  assert.deepEqual(afterRepeat.evidence.stack.environment, [
+    'DOCKER_HOST',
+    'PLAYWRIGHT_BROWSERS_PATH',
+  ]);
+  assert.deepEqual(afterRepeat.operation, { merge: 'owner' });
 
-  // 3. Already set-up projects keep every saved command (including Playwright) on repeat `temrax init`.
-  const repeatExit = await run(['init', '--repository', combinedRepo], combinedWorld.host);
-  assert.equal(repeatExit, EXIT.passed, combinedWorld.lines.at(-1));
-  const afterRepeatCfg = JSON.parse(
-    readFileSync(join(combinedRepo, 'temrax.config.json'), 'utf8'),
-  ) as {
-    evidence: { stack: { commands: unknown[] } };
+  // 3. Single-package node --test (with space in filename) + Playwright: initial `temrax init`
+  //    switches to command stack with ONLY the node command (never legacy adapter "node" that
+  //    would run Playwright automatically), and pasting the JSON entry works cleanly.
+  const nodePwFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'node-plus-pw',
+      scripts: {
+        test: 'node --test "test files/a.test.mjs"',
+        e2e: 'playwright test',
+      },
+      devDependencies: { '@playwright/test': '1.61.1' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'playwright.config.ts': 'export default {};\n',
+    'test files/a.test.mjs': 'import test from "node:test"; test("ok", () => {});\n',
+    'e2e/app.spec.ts': 'import { test } from "@playwright/test";\n',
   };
-  assert.equal(afterRepeatCfg.evidence.stack.commands.length, 2);
+  const { world: nodeWorld, initRepo: nodeRepo } = makeGitRepo('node-pw', nodePwFiles);
+  assert.equal(
+    await run(['init', '--repository', nodeRepo], nodeWorld.host),
+    EXIT.passed,
+    nodeWorld.lines.at(-1),
+  );
+  const nodeCfgPath = join(nodeRepo, 'temrax.config.json');
+  const nodeCfg = JSON.parse(readFileSync(nodeCfgPath, 'utf8')) as {
+    evidence: {
+      stack: { adapter: string; commands: Record<string, unknown>[]; environment?: string[] };
+    };
+  };
+  assert.equal(nodeCfg.evidence.stack.adapter, 'command');
+  assert.equal(nodeCfg.evidence.stack.commands.length, 1);
+  assert.ok(
+    (nodeCfg.evidence.stack.commands[0]!['args'] as string[]).includes('test files/a.test.mjs'),
+  );
+  const nodeAnswer = JSON.parse(nodeWorld.lines.at(-1)!) as { notRun?: { reason: string }[] };
+  assert.equal(nodeAnswer.notRun?.length, 1, JSON.stringify(nodeAnswer.notRun));
+  const nodePwEntry = extractBrowserEntry(nodeAnswer.notRun![0]!.reason);
+  nodeCfg.evidence.stack.commands.push(nodePwEntry);
+  nodeCfg.evidence.stack.environment = ['PLAYWRIGHT_BROWSERS_PATH'];
+  writeFileSync(nodeCfgPath, JSON.stringify(nodeCfg, null, 2) + '\n', 'utf8');
+  execFileSync(gitPath(), ['add', '-A'], { cwd: nodeRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Add Playwright'], { cwd: nodeRepo, stdio: 'ignore' });
+  assert.equal(
+    await run(['init', '--repository', nodeRepo], nodeWorld.host),
+    EXIT.passed,
+    nodeWorld.lines.at(-1),
+  );
 
-  // 4. Solo Playwright twin (no unit suite) stays configured automatically with pnpm --use-stderr
+  // 4. Nested subproject adoption (root package.json without tests, Vitest + Playwright in web/):
+  //    the printed JSON entry carries cwd: "web" so pasting it into root temrax.config.json works.
+  const nestedFiles: Record<string, string> = {
+    'package.json': JSON.stringify({ name: 'root-wrapper', private: true }),
+    'web/package.json': JSON.stringify({
+      name: 'web-app',
+      scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.61.1' },
+    }),
+    'web/package-lock.json': '{"lockfileVersion":3}\n',
+    'web/playwright.config.ts': 'export default {};\n',
+    'web/src/sum.test.ts': 'import { test } from "vitest";\n',
+    'web/e2e/home.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const { world: nestedWorld, initRepo: nestedRepo } = makeGitRepo('nested-pw', nestedFiles);
+  assert.equal(
+    await run(['init', '--repository', nestedRepo], nestedWorld.host),
+    EXIT.passed,
+    nestedWorld.lines.at(-1),
+  );
+  const nestedAnswer = JSON.parse(nestedWorld.lines.at(-1)!) as {
+    notRun?: { folder: string; reason: string }[];
+  };
+  assert.equal(nestedAnswer.notRun?.length, 1, JSON.stringify(nestedAnswer.notRun));
+  assert.equal(nestedAnswer.notRun![0]!.folder, 'web');
+  const nestedPwEntry = extractBrowserEntry(nestedAnswer.notRun![0]!.reason);
+  assert.equal(nestedPwEntry.cwd, 'web');
+  const nestedCfgPath = join(nestedRepo, 'temrax.config.json');
+  const nestedCfg = JSON.parse(readFileSync(nestedCfgPath, 'utf8')) as {
+    evidence: {
+      stack: { adapter: string; commands: Record<string, unknown>[]; environment?: string[] };
+    };
+  };
+  nestedCfg.evidence.stack.commands.push(nestedPwEntry);
+  nestedCfg.evidence.stack.environment = ['PLAYWRIGHT_BROWSERS_PATH'];
+  writeFileSync(nestedCfgPath, JSON.stringify(nestedCfg, null, 2) + '\n', 'utf8');
+  execFileSync(gitPath(), ['add', '-A'], { cwd: nestedRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Add nested Playwright'], {
+    cwd: nestedRepo,
+    stdio: 'ignore',
+  });
+  assert.equal(
+    await run(['init', '--repository', nestedRepo], nestedWorld.host),
+    EXIT.passed,
+    nestedWorld.lines.at(-1),
+  );
+
+  // 5. Solo Playwright twin (no unit suite) stays configured automatically with pnpm --use-stderr
   //    so failing runs surface errors in diagnostics and passing runs keep stdout JUnit XML pure.
   const soloPwFiles: Record<string, string> = {
     'package.json': JSON.stringify({
@@ -470,6 +586,33 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     dedupPlan.notRun?.some((entry) => entry.reason.includes('"test:cov"')) ?? false,
     false,
   );
+
+  // 5. Vitest mergeConfig upgrade must still enforce selection equality (never overwrite shard 1/2
+  //    with shard 2/2 even when wide.ts extends base.ts via mergeConfig).
+  const mergeShardFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'vitest-merge-shards',
+      scripts: {
+        test: 'vitest run --config vitest.base.ts --shard=1/2',
+        'test:wide': 'vitest run --config vitest.wide.ts --shard=2/2',
+      },
+      devDependencies: { vitest: '3.2.4' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'vitest.base.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.wide.ts':
+      'import { mergeConfig } from "vitest/config"; import base from "./vitest.base.ts"; export default mergeConfig(base, { test: { include: ["src/**/*.test.ts", "extra/**/*.test.ts"] } });\n',
+    'src/a.test.ts': 'import { test } from "vitest";\n',
+    'extra/b.test.ts': 'import { test } from "vitest";\n',
+  };
+  const mergeShardPlan = jsCommands({
+    paths: Object.keys(mergeShardFiles).sort(),
+    read: (path) => mergeShardFiles[path] ?? null,
+  });
+  if (typeof mergeShardPlan === 'string') assert.fail(mergeShardPlan);
+  assert.equal(mergeShardPlan.commands.length, 2, JSON.stringify(mergeShardPlan));
+  assert.ok(mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test')));
+  assert.ok(mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test:wide')));
 });
 
 test('V1.357 M2b twin: unit-tests-only project does not emit browser-tests note', () => {

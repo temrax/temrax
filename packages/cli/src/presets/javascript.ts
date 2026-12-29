@@ -5,7 +5,6 @@
 import { posix } from 'node:path';
 import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
-import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import { isNodeTestFile } from './account-coverage.ts';
 import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
@@ -886,33 +885,33 @@ function isTargetCovered(
   });
 }
 
-function quoteInitArg(arg: string): string {
-  return /[\s"']/u.test(arg) ? `"${arg.replaceAll('"', '\\"')}"` : arg;
-}
-
-function formatCommandInitFlags(
+function toConfigCommand(
   cmd: PresetCommand,
-  includeFormat: boolean,
-  includeFolder: boolean,
-): string {
-  const commandText = [cmd.tool, ...(cmd.args ?? [])].map(quoteInitArg).join(' ');
-  const parts = [`--test-command "${commandText.replaceAll('"', '\\"')}"`];
-  if (includeFormat) parts.push(`--test-format ${cmd.format}`);
-  if (cmd.reports === 'stdout') {
-    parts.push('--test-reports stdout');
-  } else if (cmd.reports[0]) {
-    parts.push(`--test-reports "${cmd.reports[0].files}"`);
-  }
-  if (includeFolder) {
-    parts.push(`--test-folder ${shellWord(cmd.cwd ?? '.') ?? '.'}`);
-  }
-  return parts.join(' ');
+  cwdPrefix = '',
+  nameOverride?: string,
+): Record<string, unknown> {
+  const cwd = cwdPrefix
+    ? cmd.cwd && cmd.cwd !== '.'
+      ? posix.join(cwdPrefix, cmd.cwd)
+      : cwdPrefix
+    : cmd.cwd && cmd.cwd !== '.'
+      ? cmd.cwd
+      : undefined;
+  return {
+    name: nameOverride ?? cmd.name,
+    tool: cmd.tool,
+    ...(cmd.args?.length ? { args: cmd.args } : {}),
+    ...(cwd ? { cwd } : {}),
+    format: cmd.format,
+    reports: cmd.reports,
+  };
 }
 
 function browserSuiteNotRunReason(
   target: PlannedTarget,
   browserCmd: PresetCommand | string,
-  unitCommands: readonly PresetCommand[],
+  cwdPrefix: string,
+  usedNames: Set<string>,
 ): string {
   const subject = target.scriptKey
     ? `runs browser tests (Playwright) in its separate "${target.scriptKey}" script`
@@ -920,21 +919,11 @@ function browserSuiteNotRunReason(
   if (typeof browserCmd === 'string') {
     return `${subject}, not configured automatically beside unit tests`;
   }
-  if (unitCommands.length > 0 && unitCommands.length <= 2) {
-    const all = [...unitCommands, browserCmd];
-    const includeFormat = all.some((cmd) => cmd.format !== 'junit-xml');
-    const includeFolder = all.some((cmd) => Boolean(cmd.cwd && cmd.cwd !== '.'));
-    const combined = all
-      .map((cmd) => formatCommandInitFlags(cmd, includeFormat, includeFolder))
-      .join(' ');
-    return `${subject}, not configured automatically beside unit tests; to include both, run: temrax init ${combined} --test-environment PLAYWRIGHT_BROWSERS_PATH`;
-  }
-  const flags = formatCommandInitFlags(
-    browserCmd,
-    browserCmd.format !== 'junit-xml',
-    Boolean(browserCmd.cwd && browserCmd.cwd !== '.'),
-  );
-  return `${subject}, not configured automatically beside unit tests; to include it alongside your unit tests, pass every suite in one setup including: ${flags} --test-environment PLAYWRIGHT_BROWSERS_PATH`;
+  const browserName = cwdPrefix
+    ? uniqueCommandName(browserCmd.name, cwdPrefix, usedNames)
+    : browserCmd.name;
+  const entry = toConfigCommand(browserCmd, cwdPrefix, browserName);
+  return `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json`;
 }
 
 function scanExtraScripts(
@@ -987,7 +976,7 @@ function scanExtraScripts(
   // Process primary/unit secondary scripts before e2e/browser/dts/coverage scripts, and unfiltered
   // scripts before `--grep`/`--fgrep` subsets, so broad suites are planned before narrowed ones.
   const secondaryPriority = (key: string, value: string) => {
-    const group = /^test[:_-](?:e2e|browser|build|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
+    const group = /^test[:_-](?:e2e|browser|dts|types?|cov(?:erage)?)(?:[:_-]|$)/u.test(key)
       ? 2
       : 0;
     const narrowed = /(?:^|\s)(?:--grep|--fgrep|-g|-f)(?:=|\s)/u.test(value) ? 1 : 0;
@@ -1415,6 +1404,7 @@ function scanExtraScripts(
               memberMap,
             );
             if (targetVitestCfg) {
+              const targetSelectionKey = testSelection(target, { ignoreConfig: true });
               upgradeIndex = planned.findIndex((entry) => {
                 if (
                   entry.runner !== 'vitest' ||
@@ -1425,6 +1415,9 @@ function scanExtraScripts(
                   hasRunnerPositionals(entry.args ?? []) ||
                   vitestProjectArgs(entry.args ?? []).length > 0
                 ) {
+                  return false;
+                }
+                if (testSelection(entry, { ignoreConfig: true }) !== targetSelectionKey) {
                   return false;
                 }
                 const entryCfg = effectiveVitestConfigPath(
@@ -2135,6 +2128,7 @@ function planCommands(
   { paths, read }: PresetProject,
   { root, memberFolders, sources }: ReturnType<typeof workspaceIn>,
   depth = 0,
+  cwdPrefix = '',
 ): PresetAnswer {
   const has = (path: string) => paths.includes(path);
   if (has('package.json') && !root) return refuse('Its package.json is unreadable.');
@@ -2778,31 +2772,21 @@ function planCommands(
     if (hasOtherTests) {
       const separate = separatePlaywrightScript(member, rootScripts);
       if (separate) {
-        if (hasOtherUnitTestsForMembers) {
-          const sepScript =
-            separate.file === 'package.json'
-              ? rootScripts[separate.key]
-              : scriptsOf(member.manifest)[separate.key];
-          const sepParsed = isRealTestScript(sepScript) ? inspectScriptLink(sepScript) : null;
-          const useSepScript =
-            sepParsed?.kind === 'runner' &&
-            sepParsed.runner === 'playwright' &&
-            !sepParsed.conflict;
-          skippedBrowserTargets.push(
-            useSepScript
-              ? {
-                  runner: 'playwright',
-                  scope: separate.file === 'package.json' ? '.' : member.folder,
-                  scriptKey: separate.key,
-                  args: sepParsed.args,
-                  wrapped: sepParsed.wrapped,
-                }
-              : {
-                  runner: 'playwright',
-                  scope: member.folder,
-                  ...(member.playwrightConfig ? { config: member.playwrightConfig } : {}),
-                },
-          );
+        const sepScript =
+          separate.file === 'package.json'
+            ? rootScripts[separate.key]
+            : scriptsOf(member.manifest)[separate.key];
+        const sepParsed = isRealTestScript(sepScript) ? inspectScriptLink(sepScript) : null;
+        const useSepScript =
+          sepParsed?.kind === 'runner' && sepParsed.runner === 'playwright' && !sepParsed.conflict;
+        if (hasOtherUnitTestsForMembers && useSepScript) {
+          skippedBrowserTargets.push({
+            runner: 'playwright',
+            scope: separate.file === 'package.json' ? '.' : member.folder,
+            scriptKey: separate.key,
+            args: sepParsed.args,
+            wrapped: sepParsed.wrapped,
+          });
         } else {
           notRun.push({
             folder: member.folder,
@@ -3340,6 +3324,7 @@ function planCommands(
 
   if (skippedBrowserTargets.length > 0 && result.length > 0) {
     const seenSkippedBrowser = new Set<string>();
+    const pwUsedNames = new Set(usedNames);
     for (const pw of skippedBrowserTargets) {
       const key = `${pw.scope}\0${pw.scriptKey ?? ''}\0${pw.config ?? ''}\0${(pw.args ?? []).join('\0')}`;
       if (seenSkippedBrowser.has(key)) continue;
@@ -3351,13 +3336,13 @@ function planCommands(
         pw.scope === '.' ? undefined : memberMap.get(pw.scope),
         rootDeps,
         hasPnpmWorkspace,
-        new Set(usedNames),
+        pwUsedNames,
         false,
         1,
       );
       const pwConfigFile = playwrightConfigFileOf(pw, rootPlaywrightConfig, memberMap);
       const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
-      const reason = browserSuiteNotRunReason(pw, pwCmd, result);
+      const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
       notRun.push({ folder: pw.scope, file, reason });
     }
   }
@@ -3520,6 +3505,7 @@ function planCommands(
   const fitsLegacy =
     !rootExpanded &&
     !addedExtra &&
+    skippedBrowserTargets.length === 0 &&
     !has('pnpm-workspace.yaml') &&
     !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
     ignoredLockfiles.length === 0 &&
@@ -4201,7 +4187,7 @@ function planNestedSubprojects(
         pending.delete(member);
       }
     }
-    const subAnswer = planCommands(project, workspace, 1);
+    const subAnswer = planCommands(project, workspace, 1, entry.folder);
     if (typeof subAnswer === 'string') {
       const cause = subAnswer.replace(/\s+Name its test command[\s\S]*$/u, '').replace(/\.$/u, '');
       const add = folderExample(entry.runner, entry.folder);

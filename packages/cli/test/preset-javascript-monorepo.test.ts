@@ -1817,7 +1817,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
       (e: { reason: string }) =>
         e.reason.includes('"test:drawings"') &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(pwWebServerRes.answer.notRun),
   );
@@ -1841,7 +1841,7 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
       (e: { reason: string }) =>
         e.reason.includes('"test:drawings"') &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(pwNoServerRes.answer.notRun),
   );
@@ -3279,7 +3279,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       (e) =>
         e.reason.includes('"test:e2e-website"') &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(remotePw.notRun),
   );
@@ -3304,7 +3304,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       (e) =>
         e.reason.includes('"test:e2e-local"') &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(localPw.notRun),
   );
@@ -3328,7 +3328,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       (e) =>
         e.reason.includes('"test:e2e"') &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(fusionPw.notRun),
   );
@@ -3348,7 +3348,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       (e) =>
         e.file === 'playwright.config.ts' &&
         e.reason.includes('browser tests (Playwright)') &&
-        e.reason.includes('temrax init '),
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(rootNoServerPw.notRun),
   );
@@ -3385,7 +3385,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
         (e) =>
           e.reason.includes('"test:e2e"') &&
           e.reason.includes('browser tests (Playwright)') &&
-          e.reason.includes('temrax init '),
+          e.reason.includes('evidence.stack.commands'),
       ),
       `${label}: ${JSON.stringify(withWebServerPw.notRun)}`,
     );
@@ -3423,7 +3423,7 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
         (e) =>
           e.reason.includes('"test:e2e"') &&
           e.reason.includes('browser tests (Playwright)') &&
-          e.reason.includes('temrax init '),
+          e.reason.includes('evidence.stack.commands'),
       ),
       `${label}: ${JSON.stringify(emptyWebServerPw.notRun)}`,
     );
@@ -3773,7 +3773,9 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
   );
   assert.ok(
     jestWithRealPlaywrightSpec.notRun?.some(
-      (e) => e.reason.includes('browser tests (Playwright)') && e.reason.includes('temrax init '),
+      (e) =>
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(jestWithRealPlaywrightSpec.notRun),
   );
@@ -3889,7 +3891,9 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
   );
   assert.ok(
     jestWithMixedPlaywrightImport.notRun?.some(
-      (e) => e.reason.includes('browser tests (Playwright)') && e.reason.includes('temrax init '),
+      (e) =>
+        e.reason.includes('browser tests (Playwright)') &&
+        e.reason.includes('evidence.stack.commands'),
     ),
     JSON.stringify(jestWithMixedPlaywrightImport.notRun),
   );
