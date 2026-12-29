@@ -67,6 +67,7 @@ const BUSY =
   'Another Temrax verification is running in this checkout. Start again when it has ended.';
 const BUSY_JOB =
   'A job of an earlier Temrax verification still runs in this checkout. Start again when it has ended.';
+const OWNER_CHECK_REFUSED = 'not owned by the user alone, or writable by others: ';
 
 /** A checkout by its real path and by its folder's identity: either one alone names it. */
 interface Checkout {
@@ -437,6 +438,20 @@ export async function ownCheckout<T>(
       throw new CliRefusal(helper.outcome, 'Windows policy blocked the verification helper.');
     if (helper) {
       const { cause } = helper;
+      if (
+        cause.call === 'owner-check' &&
+        cause.code === null &&
+        cause.signal === null &&
+        cause.status === 1 &&
+        cause.detail?.startsWith(OWNER_CHECK_REFUSED)
+      ) {
+        const folder = cause.detail.slice(OWNER_CHECK_REFUSED.length);
+        if (folder !== '')
+          throw new CliRefusal(
+            helper.outcome,
+            `The Windows helper folder is not owned by this user alone or is writable by other accounts: ${folder}. Check the folder's ownership and access list before retrying.`,
+          );
+      }
       // A port timeout in the storage reader has no system error code.
       const timedOut =
         cause.code === 'ETIMEDOUT' ||
