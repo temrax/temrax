@@ -117,10 +117,10 @@ after merging so the landed change shows as **Verified** on the page.
 the changed paths, write the user's request word for word into a file outside the checkout and
 pass it with `temrax review run --request-file <file>`. The file is never committed or stored by
 Temrax and goes to the reviewer's provider under the project's data release rules. Temrax masks
-exact request lines of at least 20 characters in review findings and reports, so shorter lines,
-paraphrases, or partial quotes from a reviewer can remain visible in the command output and in the
-local report under `refs/temrax/reports`; put nothing into the request file that the reviewer's
-provider or your own Git database must not hold. The reviewer
+exact request lines of at least 20 characters after trimming their ends in review findings and
+reports, so shorter lines, paraphrases, or partial quotes from a reviewer can remain visible in the
+command output and in the local report under `refs/temrax/reports`; put nothing into the request
+file that the reviewer's provider or your own Git database must not hold. The reviewer
 compares the criteria and test code against those words (Temrax compares the reported values
 itself and never sends observed values to the reviewer). Changing any criterion invalidates an
 earlier approval at the gate; passing a different request text to
