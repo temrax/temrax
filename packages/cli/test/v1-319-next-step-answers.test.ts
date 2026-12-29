@@ -7,7 +7,9 @@ import { checkCommands, recognizedCommands } from '../src/commands/setup.ts';
 import { runCure } from '../src/cures.ts';
 import { classifyPushFailure } from '../src/git-push.ts';
 import { githubSite } from '../src/github-site.ts';
+import { init } from '../src/init.ts';
 import { CliRefusal, EXIT } from '../src/outcome.ts';
+import * as goPreset from '../src/presets/go.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
 import { writeFiles } from './support/test-command.ts';
@@ -26,16 +28,11 @@ function extractInitArgs(message: string): readonly string[] | null {
 }
 
 test('V1.319 (1): preset-generated schema refusal in init does not blame caller --test-command flags and names Go hint', async (t) => {
-  const { root, host, lines } = makeHost(t);
-  const files: Record<string, string> = {
+  const { root, host } = makeHost(t);
+  writeFiles(root, {
     'go.mod': 'module example.com/big\n\ngo 1.24\n',
-    'e2e/smoke_test.go': 'package e2e\nimport "testing"\nfunc TestSmoke(t *testing.T) {}\n',
-  };
-  for (let i = 1; i <= 70; i += 1) {
-    files[`pkg${String(i).padStart(2, '0')}/a_test.go`] =
-      `package pkg${i}\nimport "testing"\nfunc TestA(t *testing.T) {}\n`;
-  }
-  writeFiles(root, files);
+    'a_test.go': 'package big\nimport "testing"\nfunc TestA(t *testing.T) {}\n',
+  });
   git(root, ['init', '--quiet', '--initial-branch', 'main']);
   git(root, ['add', '--all']);
   git(root, [
@@ -48,16 +45,70 @@ test('V1.319 (1): preset-generated schema refusal in init does not blame caller 
     'init',
   ]);
 
-  const exit = await run(['init', '--repository', root], host);
-  assert.equal(exit, EXIT.refused);
-  const answer = JSON.parse(lines.at(-1)!);
-  assert.equal(answer.refusal, 'invalid_option');
-  assert.match(answer.message, /^Automatic setup /u);
-  assert.doesNotMatch(answer.message, /^--test-command takes a program/u);
-  assert.match(answer.message, /go test -json/u);
-  assert.match(answer.message, /--test-format go-json/u);
+  const overlongCommand = {
+    name: 'go',
+    tool: 'go',
+    args: ['test', '-json', ...Array.from({ length: 65 }, (_, i) => `./pkg${i + 1}`)],
+    format: 'go-json' as const,
+    reports: 'stdout' as const,
+  };
+  await assert.rejects(
+    () =>
+      init(['--repository', root], host, () => ({
+        setup: { commands: [overlongCommand], environment: [] },
+        observed: [
+          {
+            project: { folder: '.', preset: goPreset },
+            answer: { commands: [overlongCommand], environment: [] },
+          },
+        ],
+        notCovered: [],
+        notes: [],
+        notRun: [],
+      })),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'invalid_option');
+      assert.match(error.message, /^Automatic setup /u);
+      assert.doesNotMatch(error.message, /^--test-command takes a program/u);
+      assert.match(error.message, /go test -json/u);
+      assert.match(error.message, /--test-format go-json/u);
+      return true;
+    },
+  );
 
-  // Caller counterpart: explicit invalid --test-command still gets the caller option message.
+  // Unknown format produced by automatic setup also names the preset hint instead of --test-format.
+  const unknownFormatCommand = {
+    name: 'go',
+    tool: 'go',
+    args: ['test', '-json', './...'],
+    format: 'unknown-reader',
+    reports: 'stdout' as const,
+  };
+  await assert.rejects(
+    () =>
+      init(['--repository', root], host, () => ({
+        setup: { commands: [unknownFormatCommand], environment: [] },
+        observed: [
+          {
+            project: { folder: '.', preset: goPreset },
+            answer: { commands: [unknownFormatCommand], environment: [] },
+          },
+        ],
+        notCovered: [],
+        notes: [],
+        notRun: [],
+      })),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'invalid_option');
+      assert.match(error.message, /^Automatic setup produced a report format/u);
+      assert.match(error.message, /--test-format go-json/u);
+      return true;
+    },
+  );
+
+  // Caller counterpart: explicit invalid --test-command / --test-format still gets the caller option message.
   assert.throws(
     () =>
       checkCommands(
@@ -67,6 +118,18 @@ test('V1.319 (1): preset-generated schema refusal in init does not blame caller 
       assert.ok(error instanceof CliRefusal);
       assert.equal(error.code, 'invalid_option');
       assert.match(error.message, /^--test-command takes a program on PATH/u);
+      return true;
+    },
+  );
+  assert.throws(
+    () =>
+      checkCommands(
+        '{"schemaVersion":10,"evidence":{"stack":{"adapter":"command","commands":[{"name":"bad","tool":"go","args":["test"],"format":"unknown-reader","reports":"stdout"}]}}}',
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'invalid_option');
+      assert.match(error.message, /^Temrax has no reader for the report format in --test-format/u);
       return true;
     },
   );
