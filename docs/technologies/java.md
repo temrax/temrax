@@ -115,10 +115,12 @@ does not start, with the folder, the build file and the reason, under `notRun` i
   modules so verification does not block on its missing reports; dynamic `includeBuild` expressions
   in mixed Android or Kotlin Multiplatform builds refuse with a command line to copy), a folder with
   `src/test/` is omitted from or only conditionally included in `settings.gradle(.kts)`, a `buildSrc/`
-  folder has unit tests in an Android or Kotlin Multiplatform build, JUnit platform `excludeTags` or
-  `includeTags` filters in `useJUnitPlatform` filter tests out, a Cucumber task is not part of `check`, or a folder such as
+  folder has unit tests in an Android or Kotlin Multiplatform build, JUnit platform `excludeTags`
+  in `useJUnitPlatform` filter tests out, a Cucumber task is not part of `check`, or a folder such as
   `src/integrationTest` is not. When `settings.gradle(.kts)` computes modules dynamically,
   `temrax init` keeps them required and prints a note naming them.
+  For JUnit `includeTags` in `test` or `withType(Test)` blocks, setup names the tracked Gradle script
+  that sets the filter. It does not list the affected modules or individual tests.
 - Android: instrumented device tests in `src/androidTest`, `src/androidInstrumentedTest`,
   `src/androidDeviceTest`, or `com.android.test` modules (`connectedAndroidTest` / `connectedCheck`)
   require a device or emulator and are not run by unit test tasks.
