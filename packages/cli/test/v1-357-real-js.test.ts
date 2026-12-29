@@ -341,9 +341,9 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with finished J
     nodeWorld.lines.at(-1),
   );
 
-  // 3b. Pre-existing v7 legacy "adapter": "node" config that later adds Playwright:
-  //     notRun includes the schemaVersion 10 + evidence.stack migration JSON, and applying it
-  //     passes repeat `temrax init` cleanly without init_conflict.
+  // 3b. Pre-existing v7 legacy "adapter": "node" config (even with required checks) that later
+  //     adds Playwright keeps its saved config untouched and points to docs/design/test-commands.md
+  //     rather than telling the owner to overwrite evidence.stack and drop existing checks.
   const { world: legacyWorld, initRepo: legacyRepo } = makeGitRepo('node-legacy-upgrade', {
     'package.json': JSON.stringify({
       name: 'legacy-node-app',
@@ -393,32 +393,13 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with finished J
   );
   const legacyAnswer = JSON.parse(legacyWorld.lines.at(-1)!) as { notRun?: { reason: string }[] };
   assert.equal(legacyAnswer.notRun?.length, 1, JSON.stringify(legacyAnswer.notRun));
-  const upgradeMatch = /"evidence\.stack" to (\{.+\})\)$/u.exec(legacyAnswer.notRun![0]!.reason);
+  const legacyReason = legacyAnswer.notRun![0]!.reason;
+  assert.match(legacyReason, /built-in "node" adapter.*docs\/design\/test-commands\.md/u);
   assert.ok(
-    upgradeMatch,
-    `expected legacy node upgrade JSON, got: ${legacyAnswer.notRun![0]!.reason}`,
+    !legacyReason.includes('set "schemaVersion"'),
+    `must not advise overwriting evidence.stack: ${legacyReason}`,
   );
-  const upgradedStack = JSON.parse(upgradeMatch[1]!) as {
-    adapter: string;
-    commands: unknown[];
-    environment: string[];
-  };
-  assert.equal(upgradedStack.adapter, 'command');
-  assert.equal(upgradedStack.commands.length, 2);
-  assert.ok(upgradedStack.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
-  initialLegacyCfg.schemaVersion = 10;
-  initialLegacyCfg.evidence = { ...initialLegacyCfg.evidence, stack: upgradedStack };
-  writeFileSync(legacyCfgPath, JSON.stringify(initialLegacyCfg, null, 2) + '\n', 'utf8');
-  execFileSync(gitPath(), ['add', '-A'], { cwd: legacyRepo, stdio: 'ignore' });
-  execFileSync(gitPath(), ['commit', '-m', 'Migrate legacy node stack'], {
-    cwd: legacyRepo,
-    stdio: 'ignore',
-  });
-  assert.equal(
-    await run(['init', '--repository', legacyRepo], legacyWorld.host),
-    EXIT.passed,
-    legacyWorld.lines.at(-1),
-  );
+  assert.equal(readFileSync(legacyCfgPath, 'utf8').includes('"schemaVersion": 7'), true);
 
   // 3c. Fresh root node --test + static playwright.config.ts + unparseable shell-syntax test:e2e
   //     must NOT retain legacy adapter "node" (which would run Playwright implicitly).

@@ -916,10 +916,6 @@ function browserSuiteNotRunReason(
   browserCmd: PresetCommand | string,
   cwdPrefix: string,
   usedNames: Set<string>,
-  legacyUpgrade?: {
-    readonly commands: readonly PresetCommand[];
-    readonly environment: readonly string[];
-  },
 ): string {
   const subject = target.scriptKey
     ? `runs browser tests (Playwright) in its separate "${target.scriptKey}" script`
@@ -931,14 +927,7 @@ function browserSuiteNotRunReason(
     ? uniqueCommandName(browserCmd.name, cwdPrefix, usedNames)
     : browserCmd.name;
   const entry = toConfigCommand(browserCmd, cwdPrefix, browserName);
-  const base = `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json`;
-  if (!legacyUpgrade) return base;
-  const stack = {
-    adapter: 'command',
-    commands: [...legacyUpgrade.commands.map((cmd) => toConfigCommand(cmd, cwdPrefix)), entry],
-    environment: [...new Set([...legacyUpgrade.environment, 'PLAYWRIGHT_BROWSERS_PATH'])],
-  };
-  return `${base} (if an existing config has no "evidence.stack.commands", set "schemaVersion" to 10 if lower and "evidence.stack" to ${JSON.stringify(stack)})`;
+  return `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json (if an existing config uses the built-in "node" adapter, keep its settings and see docs/design/test-commands.md before switching to "adapter": "command")`;
 }
 
 function scanExtraScripts(
@@ -3336,43 +3325,6 @@ function planCommands(
     environment.push('DOCKER_HOST');
   }
 
-  const rootPlaywrightConfigs = paths.filter(
-    (entry) => !entry.includes('/') && PLAYWRIGHT_CONFIG.test(entry),
-  );
-  const rootPlaywrightStatic =
-    rootPlaywrightConfigs.length <= 1 &&
-    (rootPlaywrightConfigs.length === 0 ||
-      isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
-  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
-  const fitsLegacyCore =
-    !rootExpanded &&
-    !addedExtra &&
-    !has('pnpm-workspace.yaml') &&
-    !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
-    ignoredLockfiles.length === 0 &&
-    githubNotRun.length === 0 &&
-    planned.every(
-      (target) =>
-        target.scope === '.' &&
-        (target.scriptKey === undefined || target.scriptKey === 'test') &&
-        /^(?:node|playwright)$/u.test(target.runner) &&
-        !target.wrapped &&
-        (target.runner === 'node'
-          ? target.scriptKey === 'test'
-            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
-              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
-            : !target.args?.length
-          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
-    );
-  const couldKeepLegacyNode =
-    !cwdPrefix &&
-    (pm === 'npm' || pm === 'pnpm') &&
-    !disablePnpmVersionManage &&
-    fitsLegacyCore &&
-    !needsDockerHost &&
-    planned.length > 0 &&
-    planned.every((target) => target.runner === 'node');
-
   if (skippedBrowserTargets.length > 0 && result.length > 0) {
     const seenSkippedBrowser = new Set<string>();
     const pwUsedNames = new Set(usedNames);
@@ -3393,13 +3345,7 @@ function planCommands(
       );
       const pwConfigFile = playwrightConfigFileOf(pw, rootPlaywrightConfig, memberMap);
       const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
-      const reason = browserSuiteNotRunReason(
-        pw,
-        pwCmd,
-        cwdPrefix,
-        pwUsedNames,
-        couldKeepLegacyNode ? { commands: result, environment } : undefined,
-      );
+      const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
       notRun.push({ folder: pw.scope, file, reason });
     }
   }
@@ -3552,10 +3498,38 @@ function planCommands(
     }
   }
 
+  const rootPlaywrightConfigs = paths.filter(
+    (entry) => !entry.includes('/') && PLAYWRIGHT_CONFIG.test(entry),
+  );
+  const rootPlaywrightStatic =
+    rootPlaywrightConfigs.length <= 1 &&
+    (rootPlaywrightConfigs.length === 0 ||
+      isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
+  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
   const hasRootNodePlaywrightConflict =
     planned.some((target) => target.runner === 'node') && rootPlaywrightConfigs.length > 0;
   const fitsLegacy =
-    fitsLegacyCore && skippedBrowserTargets.length === 0 && !hasRootNodePlaywrightConflict;
+    !rootExpanded &&
+    !addedExtra &&
+    skippedBrowserTargets.length === 0 &&
+    !hasRootNodePlaywrightConflict &&
+    !has('pnpm-workspace.yaml') &&
+    !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
+    ignoredLockfiles.length === 0 &&
+    githubNotRun.length === 0 &&
+    planned.every(
+      (target) =>
+        target.scope === '.' &&
+        (target.scriptKey === undefined || target.scriptKey === 'test') &&
+        /^(?:node|playwright)$/u.test(target.runner) &&
+        !target.wrapped &&
+        (target.runner === 'node'
+          ? target.scriptKey === 'test'
+            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
+              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
+            : !target.args?.length
+          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
+    );
   return {
     commands: result,
     environment,
