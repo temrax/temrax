@@ -251,9 +251,11 @@ const ship = ship140.replace(
 Give the command as long as the tests take, even when it is quiet. Read the outcome.
 A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.`,
   `In the first, empty commit, put each requested result on its own line below the title
-(\`${criterionLine}\`, where \`<value>\` is short—what the test prints, not a sentence).
+(\`${criterionLine}\`, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`;
+\`<value>\` is short and measurable—two statements need two lines).
 Let the test report the measured value under that name as its last line (\`temrax deliver\` shows
-the line for your tool). \`temrax deliver\` evaluates the checks required for this change and can
+the line for your tool). Report what the test measured, never the expected text itself.
+\`temrax deliver\` evaluates the checks required for this change and can
 reuse matching results, comparing named criteria against reported values. Give the command as long
 as the tests take, even when it is quiet. Read the outcome: \`"outcome": "verified"\` means local
 checks passed and nothing merged yet; \`"outcome": "enqueued"\` is still waiting in the queue.

@@ -7,10 +7,13 @@ report the values they observed on the delivered commit. Temrax compares both va
 ## What a criterion is
 
 Write one line per requested result into a commit message on your branch—ideally in the first,
-empty commit before changing code. Take the expected value from the user's request, not from your
-code. Write the short value itself, not a sentence: Temrax compares it as text. Then let the test
-that checks that result report the value it measured, under the same name, as its last line after
-its assertions.
+empty commit before changing code. Two statements need two lines. Take the expected value from the
+user's request, not from your code, and ask for something a test can measure (for example, the
+refusal message or code rather than `refused`:
+`Criterion empty-order: an order without items is refused with this message => Order is empty`).
+Write the short value itself, not a sentence: Temrax compares it as text. Then let the test that
+checks that result report the value it measured, under the same name, as its last line after its
+assertions. Report what the test measured, never the expected text itself.
 
 Temrax reads all commits on the branch that are not yet on the default branch. A criterion named
 after files already changed still counts and is marked as named later.
@@ -127,7 +130,12 @@ the agent provided; Temrax compares the reported values itself.
 ## Reporting values from tests
 
 Put the line for your tool as the last line of the test, after its assertions, using the same name
-as the `Criterion` line in your commit. Temrax reads only passed tests of a passing run, compares
+as the `Criterion` line in your commit. Report what the test measured, never the expected text
+itself (for a number report the computed number; for a refusal or text report the measured text,
+for example `await annotate(error.message, 'empty-order');`,
+`await t.test('empty-order=' + error.message, () => {});`,
+`record_property("empty-order", str(error.value))`, or
+`t.Attr("empty-order", err.Error())`). Temrax reads only passed tests of a passing run, compares
 values as exact text (`107.7` is not `107.70`), and withholds values over 200 characters,
 multi-line values, or secrets.
 
