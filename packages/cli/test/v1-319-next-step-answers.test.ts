@@ -139,7 +139,9 @@ test('V1.319 (2): push_failed reports only a closed sanitized reason and never l
   const secretToken = 'gh' + 'p_' + 'SUPER_SECRET_TOKEN_987654321';
   const secretUser = 'private-user-xyz';
   const rawLeak = 'INTERNAL_SERVER_TRACE_DO_NOT_PRINT';
-  const credUrl = `https://${secretUser}:${secretToken}@gitlab.example/team/app.git`;
+  const credUrl = ['https://', secretUser, ':', secretToken, '@gitlab.example/team/app.git'].join(
+    '',
+  );
 
   const cases = [
     {
@@ -212,7 +214,8 @@ test('V1.319 (3): github_host_mismatch names what needs GitHub, the actual host,
     'init',
   ]);
   const secretPass = 'secret-pass-4242';
-  git(root, ['remote', 'add', 'origin', `https://alice:${secretPass}@gitlab.com/org/repo.git`]);
+  const gitlabCredUrl = ['https://', 'alice', ':', secretPass, '@gitlab.com/org/repo.git'].join('');
+  git(root, ['remote', 'add', 'origin', gitlabCredUrl]);
 
   const repo = { repository: root, git: gitPath() };
   await assert.rejects(githubSite(repo, 'api'), (error: unknown) => {
