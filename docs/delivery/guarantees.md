@@ -181,9 +181,11 @@ was 1 min 14.5 s.
   describes the steps.
 
 Temrax proves that the delivered version reported the stated result, not that the agent reported
-honestly or stated every requirement. With single-user review enabled and `--request-file`
-supplied, a second model compared the criteria and test code against the request the agent
-provided; Temrax compares the reported values itself.
+honestly or stated every requirement. A value written into the test by hand does not count as
+proof, but Temrax does not detect a fixed value that goes through a variable. With single-user
+review enabled and `--request-file` supplied, a second model compared the criteria and test code
+against the request the agent provided; Temrax compares the reported values itself. See
+[Verified limits](gaps.md#verified).
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified
