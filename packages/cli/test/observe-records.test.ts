@@ -214,6 +214,7 @@ function projectWithRecords(
 test('Q keeps its own candidate and binds through the queue entry to H and the landed pull', async (t) => {
   const collect = projectWithRecords(t, 'required');
   const { line, delivery, events, head, group } = await collect();
+  assert.doesNotMatch(collect.world.output.stderr, /newer Temrax|update Temrax/iu);
   assert.deepEqual(
     [line.verifyResultsAwaitingBinding, delivery.gateAgreement, delivery.state],
     [0, 'equal', 'checked'],
@@ -257,6 +258,7 @@ test('a marked result at Q binds but supplies neither a verification outcome nor
   const collect = projectWithRecords(t, 'required');
   collect.world.file('results/verify-result.json', '\uFEFF' + JSON.stringify(collect.result));
   const { line, delivery, events, single } = await collect();
+  assert.doesNotMatch(collect.world.output.stderr, /newer Temrax|update Temrax/iu);
   assert.deepEqual([line.verifyResultsAwaitingBinding, single().checked], [0, false]);
   assert.equal(delivery.state, 'checked');
   const records = events.filter((event) =>
@@ -331,8 +333,10 @@ test('a result at Q still has to name the landed tree', async (t) => {
   );
 });
 
-test('an unlisted store record leaves the other verdict in the same store intact', async (t) => {
-  const { delivery, events } = await projectWithRecords(t, 'required', 'unknown')();
+test('a newer verdict leaves the other verdict in the same store intact', async (t) => {
+  const collect = projectWithRecords(t, 'required', 'unknown');
+  const { delivery, events } = await collect();
+  assert.match(collect.world.output.stderr, /newer Temrax wrote .*update Temrax/u);
   assert.equal(delivery.state, 'checked');
   assert.ok(
     events.some(
@@ -343,6 +347,71 @@ test('an unlisted store record leaves the other verdict in the same store intact
     ),
   );
 });
+
+test('only an unsupported shared list version calls for an update', async (t) => {
+  for (const [schemaVersion, reason] of [
+    [0, 'invalid_record'],
+    [999, 'unknown_format_version'],
+  ] as const) {
+    const collect = projectWithRecords(t, 'required');
+    store(collect.project.repository, 'verdicts', [
+      JSON.stringify({ kind: 'review-paths', paths: ['PRIVATE_INPUT'], schemaVersion }),
+    ]);
+    const { events } = await collect();
+    assert.ok(
+      events.some(
+        (event) =>
+          event.kind === 'gap' &&
+          event.source.adapter === 'review-verdict' &&
+          event.payload.reason === reason,
+      ),
+    );
+    const { stderr } = collect.world.output;
+    assert.equal(/newer Temrax wrote .*update Temrax/u.test(stderr), schemaVersion === 999);
+    assert.doesNotMatch(stderr, /PRIVATE_INPUT/u);
+  }
+});
+
+test('an unassignable verification file in the shared folder cannot speak for this project', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { options, result, world } = collect;
+  const folder = join(world.home, '.temrax', 'state', 'verify', 'results');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, 'verify-result.json'),
+    JSON.stringify({ ...result, schemaVersion: 999, private: 'UNASSIGNED_INPUT' }),
+  );
+  const shared = [...options];
+  shared.splice(shared.indexOf('--verify-results'), 2);
+  const { events } = await collect(shared);
+  assert.ok(!events.some((event) => event.source.adapter === 'verify-result'));
+  assert.doesNotMatch(world.output.stderr, /newer Temrax|update Temrax|UNASSIGNED_INPUT/u);
+});
+
+for (const kind of ['verify-result', 'gate-local'] as const) {
+  test('a newer record gives update advice for ' + kind, async (t) => {
+    const collect = projectWithRecords(t, 'required');
+    const { project, result, world } = collect;
+    const future = { schemaVersion: 999, data: 'PRIVATE_INPUT' };
+    if (kind === 'verify-result')
+      world.file('results/verify-result.json', JSON.stringify({ ...result, ...future }));
+    else
+      store(project.repository, 'decisions', [
+        JSON.stringify({ ...fixtureObject('decision-212.json'), ...future }),
+      ]);
+    const { events } = await collect();
+    assert.ok(
+      events.some(
+        (event) =>
+          event.kind === 'gap' &&
+          event.source.adapter === kind &&
+          event.payload.reason === 'unknown_format_version',
+      ),
+    );
+    assert.equal(world.output.stderr.match(/newer Temrax wrote .*update Temrax/gu)?.length, 1);
+    assert.doesNotMatch(world.output.stderr, /PRIVATE_INPUT/u);
+  });
+}
 
 test('the gap of an older Temrax retires with its own record, and that of another record stays', async (t) => {
   const collect = projectWithRecords(t, 'required');
