@@ -69,6 +69,7 @@ type Target = {
   name: string;
   preflight?: CheckResult;
   run?: {
+    listing?: { cmd: Parameters<vc.SlotStepRunner['run']>[1]; report: string };
     cmd: Parameters<vc.SlotStepRunner['run']>[1];
     stdoutReport?: string;
     capture?: boolean;
@@ -373,14 +374,15 @@ function makeTarget(
   tool: vc.ToolCommand,
   cwd: string,
   req: Parameters<typeof reportArguments>[1],
-  hooks: Pick<NonNullable<Target['run']>, 'capture' | 'watch' | 'judge'>,
+  hooks: Pick<NonNullable<Target['run']>, 'listing' | 'capture' | 'watch' | 'judge'>,
+  envOverride?: Readonly<Record<string, string>>,
 ): Target {
   const bound = reportArguments(x.reportRoot, req);
   if (!bound || !req.report) return blocked(name, 'report_binding_failed', 'Report path refused.');
   const file = sub(x.reportRoot, req.report.path);
   mkdirSync(dirname(file), { recursive: true });
   const args = [...tool.args, ...bound];
-  const env = x.profile.environment;
+  const env = envOverride ?? x.profile.environment;
   const cmd = { executable: tool.executable, args, cwd, env, inherit: false as const };
   const stdout = req.report.stdout ? { stdoutReport: file } : {};
   return { name, run: { cmd, ...stdout, ...hooks } };
@@ -459,7 +461,11 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
       throw e;
     }
   }
-  const profile: vp.Profile = { environment: x.profile.environment, tools };
+  const stepEnv =
+    stack === 'python'
+      ? { ...x.profile.environment, PYTHONDONTWRITEBYTECODE: '1' }
+      : x.profile.environment;
+  const profile: vp.Profile = { environment: stepEnv, tools };
   const opts = { profile, places: x.places, reportRoot: x.reportRoot };
   const adapter = vp.installedAdapter(x.host, x.repo, x.cfg, treeId, opts);
   const affected = await adapter.affected(await vc.treePaths(x.repo, x.head));
@@ -542,8 +548,26 @@ async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
       };
       return judgeResult(step.label, c, cases, ans, ms, x.host.platform);
     };
+    let listing: NonNullable<Target['run']>['listing'];
+    if (entry.listing) {
+      const listTool = tools.get(entry.listing.tool) ?? bound.launchers.get(entry.listing.tool);
+      if (!listTool)
+        return blocked(step.label, 'tool_unresolved', cures.notInstalled([entry.listing.tool]));
+      const listReport = sub(x.reportRoot, entry.listing.report);
+      mkdirSync(dirname(listReport), { recursive: true });
+      listing = {
+        cmd: {
+          executable: listTool.executable,
+          args: [...listTool.args, ...entry.listing.args],
+          cwd: sub(x.repo.repository, entry.listing.cwd),
+          env: stepEnv,
+          inherit: false as const,
+        },
+        report: listReport,
+      };
+    }
     const cwd = sub(x.repo.repository, step.command.cwd);
-    return makeTarget(x, step.label, tool, cwd, req, { capture: true, judge });
+    return makeTarget(x, step.label, tool, cwd, req, { listing, capture: true, judge }, stepEnv);
   });
 }
 
@@ -578,6 +602,20 @@ async function runTargets(
           ).preflight!,
         );
         break;
+      }
+      if (spec.listing) {
+        const listOut: Buffer[] = [];
+        const lc = await runner.run(acq.hold, spec.listing.cmd, {
+          output(ch: 'stdout' | 'stderr', b: Buffer) {
+            if (ch === 'stdout') listOut.push(b);
+          },
+        });
+        if (lc.outcome === 'ended' && lc.cancel === null && lc.exit === 0)
+          writeFileSync(spec.listing.report, Buffer.concat(listOut));
+        else if (signal.aborted || lc.outcome === 'end_unconfirmed' || lc.cancel === 'requested') {
+          commands.push(await spec.judge(lc, Buffer.concat(listOut), Date.now() - t0));
+          break;
+        }
       }
       const stdout: Buffer[] = [];
       const out: Buffer[] = [];

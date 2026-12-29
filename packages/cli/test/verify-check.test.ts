@@ -824,7 +824,7 @@ test('verify check keeps SIGINT decisive before loop, mid-command, and between c
 });
 
 test('verify check handles built-in python adapter (missing tool refusal and passing pytest twin)', async (t) => {
-  const { host, repository, verify, lastJson } = setupRepo(t, {
+  const { host, repository, lines, verify, lastJson } = setupRepo(t, {
     'pyproject.toml': '[project]\nname = "py-demo"\nversion = "0.1.0"\n',
     'tests/test_sample.py': 'def test_ok():\n    assert 1 + 1 == 2\n',
     'temrax.config.json': JSON.stringify({
@@ -856,6 +856,7 @@ test('verify check handles built-in python adapter (missing tool refusal and pas
     assert.equal(
       await run(['verify', 'check', '--repository', repository, '--python', pythonExe], host),
       EXIT.passed,
+      lines.at(-1),
     );
     const passed = lastJson();
     assert.equal(passed.outcome, 'passed');
@@ -1000,7 +1001,7 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
   // 3. Built-in python with local .venv right after `temrax init` edited .gitignore (uncommitted .gitignore).
   const pythonExe = findPytestPython();
   if (pythonExe !== null) {
-    const { host, repository, verify, lastJson } = setupRepo(t, {
+    const { host, repository, lines, verify, lastJson } = setupRepo(t, {
       '.gitignore': '.venv/\n',
       'pyproject.toml': '[project]\nname = "py-init-demo"\nversion = "0.1.0"\n',
       'tests/test_ok.py': 'def test_add():\n    assert 2 + 2 == 4\n',
@@ -1026,7 +1027,11 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
     delete cleanEnv['TEMRAX_PYTHON'];
     delete cleanEnv['VIRTUAL_ENV'];
     const venvHost = { ...host, environment: cleanEnv };
-    assert.equal(await run(['verify', 'check', '--repository', repository], venvHost), EXIT.passed);
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository], venvHost),
+      EXIT.passed,
+      lines.at(-1),
+    );
     assert.equal(lastJson().outcome, 'passed');
     assert.equal(lastJson().provesDelivery, false);
     assertNoDeliveryEvidence(repository, verify);
