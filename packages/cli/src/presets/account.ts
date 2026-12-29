@@ -286,24 +286,55 @@ function isJsHelperOnly(path: string, read: (path: string) => string | null): bo
   return JS_HELPER_MODULE.test(code);
 }
 
+function phpBraceEnd(code: string, openBrace: number): number {
+  let depth = 0;
+  for (let i = openBrace; i < code.length; i += 1) {
+    const ch = code[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return code.length;
+}
+
 function isPhpTraitOnly(path: string, read: (path: string) => string | null): boolean {
   const text = read(path);
   if (text === null) return false;
-  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*/gu, ' ');
+  // Preserve character offsets so raw PHPDoc `@test` annotations align with comment-stripped class bodies.
+  const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|#(?!\[)[^\n]*/gu, (match) =>
+    match.replace(/[^\n]/gu, ' '),
+  );
   if (!/^\s*trait\s+[A-Za-z_]\w*\b/mu.test(code)) return false;
   const classes = [
-    ...code.matchAll(/^\s*(?:(?:final|abstract|readonly)\s+)*class\s+([A-Za-z_]\w*)([^\n{]*)/gmu),
+    ...code.matchAll(
+      /(?:^|[;{}\]])\s*(?:(?:final|abstract|readonly)\s+)*class\s+(?!(?:extends|implements)\b)([A-Za-z_]\w*)([^{;]*)\{/gmu,
+    ),
   ];
   if (classes.length === 0) return true;
   const stem = posix.basename(path, posix.extname(path));
   const escaped = stem.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   if (!new RegExp(`^\\s*trait\\s+${escaped}\\b`, 'mu').test(code)) return false;
-  return !classes.some(
-    ([, name, header]) =>
+  for (const match of classes) {
+    const name = match[1]!;
+    const header = match[2]!;
+    const openBrace = match.index! + match[0].length - 1;
+    const closeBrace = phpBraceEnd(code, openBrace);
+    const body = code.slice(openBrace + 1, closeBrace);
+    const rawBody = text.slice(openBrace + 1, closeBrace);
+    if (
       name === stem ||
-      /Test$/u.test(name!) ||
-      /\bextends\s+[\\A-Za-z0-9_]*TestCase\b/u.test(header!),
-  );
+      /Test$/u.test(name) ||
+      /\bextends\s+[\\A-Za-z0-9_]*(?:TestCase|Test)\b/u.test(header) ||
+      /\bfunction\s+test[A-Za-z0-9_]*\s*\(/iu.test(body) ||
+      /#\[[^\]]*\bTest\b/u.test(body) ||
+      /\*\s*@test\b/iu.test(rawBody)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isGherkinFeature(path: string, read: (path: string) => string | null): boolean {

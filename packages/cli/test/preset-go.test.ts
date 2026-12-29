@@ -792,6 +792,8 @@ test('Go skips outputless Example functions, names OR/registration build tags, i
     'GOFLAGS := -tags=integration\ntest:\n\tgo build $(GOFLAGS) ./... && go test ./...\n',
     'GOFLAGS := -tags=integration\ntest:\n\techo "go test $(GOFLAGS)"\n\tgo test ./...\n',
     'export GOFLAGS := -tags=integration\nunexport GOFLAGS\n',
+    'export GOFLAGS := -tags=integration\noverride GOFLAGS := -tags=smoke\ntest:\n\tgo test ./...\n',
+    'export GOFLAGS := -tags=integration\nundefine GOFLAGS\n',
     'export GOFLAGS := -tags=integration\nifdef CI\nGOFLAGS := -tags=ci\nendif\n',
   ]) {
     const buildOnlyTag = setupFiles({

@@ -348,42 +348,36 @@ function makefileGoBuildTags(
     for (const rawLine of text.split(/\r\n|\n|\r/u)) {
       const clean = rawLine.replace(/#.*$/u, '').trim();
       if (!clean) continue;
-      if (rawLine.startsWith('\t')) {
-        if (/\bGOFLAGS[ \t]*=/u.test(clean)) ambiguous = true;
-        continue;
-      }
       if (/^(?:ifeq|ifneq|ifdef|ifndef)\b/u.test(clean)) {
         condDepth += 1;
+        if (/\bGOFLAGS\b/u.test(clean)) ambiguous = true;
         continue;
       }
       if (/^endif\b/u.test(clean)) {
         condDepth = Math.max(0, condDepth - 1);
         continue;
       }
-      if (/^unexport\b/u.test(clean)) {
-        if (clean === 'unexport' || /\bGOFLAGS\b/u.test(clean)) ambiguous = true;
-        continue;
-      }
-      const assign = /^(?:export[ \t]+)?GOFLAGS[ \t]*([:?+]?=)[ \t]*(.*)$/u.exec(clean);
-      if (assign) {
-        if (condDepth > 0) {
-          ambiguous = true;
-          continue;
-        }
-        assignments += 1;
-        if (/^export[ \t]+/u.test(clean)) exported = true;
-        const op = assign[1]!;
-        const rhs = assign[2]!.trim();
-        if (op === '+=' || rhs.includes('$') || rhs.includes('`')) ambiguous = true;
-        assignedRhs = rhs;
-        continue;
-      }
-      if (/^[^:\t]+:[ \t]*(?:export[ \t]+)?GOFLAGS[ \t]*[:?+]?=/u.test(clean)) {
+      if (/^unexport\b/u.test(clean) && (clean === 'unexport' || /\bGOFLAGS\b/u.test(clean))) {
         ambiguous = true;
         continue;
       }
-      if (condDepth === 0 && /^export[ \t]+(?:.*[ \t])?GOFLAGS(?:[ \t]|$)/u.test(clean)) {
-        exported = true;
+      if (!rawLine.startsWith('\t') && condDepth === 0) {
+        const assign = /^(?:export[ \t]+)?GOFLAGS[ \t]*([:?]?=)[ \t]*(.*)$/u.exec(clean);
+        if (assign) {
+          assignments += 1;
+          if (/^export[ \t]+/u.test(clean)) exported = true;
+          const rhs = assign[2]!.trim();
+          if (rhs.includes('$') || rhs.includes('`')) ambiguous = true;
+          assignedRhs = rhs;
+          continue;
+        }
+        if (/^export[ \t]+(?:[A-Za-z0-9_]+[ \t]+)*GOFLAGS(?:[ \t]+[A-Za-z0-9_]+)*$/u.test(clean)) {
+          exported = true;
+          continue;
+        }
+      }
+      if (/\bGOFLAGS\b/u.test(clean)) {
+        ambiguous = true;
       }
     }
     if (assignments !== 1 || !exported || ambiguous || assignedRhs === null) {

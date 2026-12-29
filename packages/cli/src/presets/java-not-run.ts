@@ -73,16 +73,12 @@ function lineage({ paths, read }: PresetProject, module: string): readonly Pom[]
     expected = valueOf(parent, 'artifactId');
     file = posix.join(posix.dirname(file), place, place.endsWith('.xml') ? '' : 'pom.xml');
   }
-  const basePoms: readonly Pom[] = rawEntries.map(({ file: pomFile, text }) => ({
-    file: pomFile,
-    text,
-    defaultProfiles: '',
-  }));
+  const configFlags = mavenConfigFlagsOf({ paths, read });
   return rawEntries.map(({ file: pomFile, raw, text }) => ({
     file: pomFile,
     text,
     defaultProfiles: blocks(raw, 'profile')
-      .filter((profile) => profileActivationOf(profile, basePoms) === 'default')
+      .filter((profile) => profileActivationOf(profile, configFlags) === 'default')
       .join(''),
   }));
 }
@@ -544,12 +540,38 @@ interface ProfileModuleInfo {
   readonly unknownActivation: boolean;
 }
 
-// Maven's PropertyProfileActivator inspects only CLI/system -D properties, never pom.xml <properties>.
+// Maven's PropertyProfileActivator inspects only CLI/system -D properties (including tracked
+// `.mvn/maven.config` and `.mvn/jvm.config`), never pom.xml <properties>.
 const MAVEN_CLI_PROPERTIES = new Set(['kotlin.compiler.daemon', 'maven.build.cache.enabled']);
+const MAVEN_CONFIG_FILES = ['.mvn/maven.config', '.mvn/jvm.config'] as const;
+
+interface MavenConfigFlags {
+  readonly text: string;
+  readonly unreadable: boolean;
+}
+
+function mavenConfigFlagsOf(project: PresetProject): MavenConfigFlags {
+  const chunks: string[] = [];
+  let unreadable = false;
+  for (const file of MAVEN_CONFIG_FILES) {
+    if (!project.paths.includes(file)) continue;
+    const content = project.read(file);
+    if (content === null) unreadable = true;
+    else chunks.push(content);
+  }
+  return { text: chunks.join('\n'), unreadable };
+}
+
+function configMayAffectProperty(flags: MavenConfigFlags, prop: string): boolean {
+  if (flags.unreadable) return true;
+  if (!flags.text) return false;
+  const escaped = prop.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return new RegExp(`(?:^|\\s)-D${escaped}(?:=|\\s|$)`, 'u').test(flags.text);
+}
 
 function profileActivationOf(
   profileBlock: string,
-  _poms: readonly Pom[] = [],
+  configFlags: MavenConfigFlags = { text: '', unreadable: false },
 ): 'default' | 'unknown' | 'manual' {
   const activations = blocks(profileBlock, 'activation');
   if (activations.length === 0) return 'manual';
@@ -572,9 +594,14 @@ function profileActivationOf(
         allNegatedUnset = false;
         break;
       }
-      if (MAVEN_CLI_PROPERTIES.has(name.slice(1))) {
+      const propName = name.slice(1);
+      if (MAVEN_CLI_PROPERTIES.has(propName)) {
         allNegatedUnset = false;
         negatedAlreadySet = true;
+        break;
+      }
+      if (configMayAffectProperty(configFlags, propName)) {
+        allNegatedUnset = false;
         break;
       }
     }
@@ -595,8 +622,9 @@ function reachableMavenModules(project: PresetProject): {
   const rootModules = declaredModulesIn(rootNoProfiles);
   const profileModules = new Map<string, ProfileModuleInfo>();
   const defaultProfileRoots: string[] = [];
-  const walkProfile = (baseFolder: string, profileBlock: string, poms: readonly Pom[]) => {
-    const activation = profileActivationOf(profileBlock, poms);
+  const configFlags = mavenConfigFlagsOf(project);
+  const walkProfile = (baseFolder: string, profileBlock: string) => {
+    const activation = profileActivationOf(profileBlock, configFlags);
     const mods = declaredModulesIn(profileBlock).map((mod) =>
       posix.normalize(posix.join(baseFolder, mod)),
     );
@@ -621,8 +649,7 @@ function reachableMavenModules(project: PresetProject): {
       }
     }
   };
-  const rootLineage = lineage(project, '.');
-  for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile, rootLineage);
+  for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile);
   if (rootModules.length === 0 && defaultProfileRoots.length === 0)
     return { active: null, profileModules };
   const active = new Set<string>(['.']);
@@ -634,10 +661,9 @@ function reachableMavenModules(project: PresetProject): {
     const pom = posix.join(folder, 'pom.xml');
     if (!project.paths.includes(pom)) continue;
     const raw = (project.read(pom) ?? '').replace(/<!--[\s\S]*?-->/gu, '');
-    const folderLineage = lineage(project, folder);
     for (const profile of blocks(raw, 'profile')) {
       const before = defaultProfileRoots.length;
-      walkProfile(folder, profile, folderLineage);
+      walkProfile(folder, profile);
       for (let i = before; i < defaultProfileRoots.length; i += 1) {
         const next = defaultProfileRoots[i]!;
         if (!active.has(next)) queue.push(next);
