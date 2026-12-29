@@ -44,7 +44,7 @@ export const BUDGET_USD = 10;
  */
 export const REVIEW_ROUNDS = 4;
 const SOL = { provider: 'openai', family: 'gpt', model: 'gpt-6.1-sol', effort: 'xhigh' };
-const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-5', effort: 'high' };
+const OPUS = { provider: 'anthropic', family: 'claude', model: 'claude-opus-5-6', effort: 'high' };
 const FABLE = { ...OPUS, model: 'claude-fable-5-2' };
 export const IMAGE_CHECKER: Unit = { ...SOL, model: 'gpt-6.1-terra', effort: 'max' };
 /** The profile that makes a writing family known. Temrax never calls it. */
