@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
 import { run } from '../src/cli.ts';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -26,6 +28,10 @@ function project(t: TestContext, files: Files) {
       const exit = await run(['init', '--repository', folder, ...options], host);
       return { exit, answer: JSON.parse(lines.at(-1)!) };
     },
+    commands: () =>
+      evidenceSettings(
+        resolveConfig({ project: readFileSync(join(folder, 'temrax.config.json'), 'utf8') }),
+      ).stack.commands ?? [],
   };
 }
 
@@ -291,7 +297,7 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
   // 3. C/C++ CMake without CTest in nested app (FairEmail shape) & gyp with tools/test.py (nodejs/node shape)
   const cmakeNoCtest = project(t, {
     'app/CMakeLists.txt':
-      'cmake_minimum_required(VERSION 3.20)\nproject(cld3)\nadd_executable(cld3_tests src/test.cc)\n',
+      'cmake_minimum_required(VERSION 3.20)\nproject(cld3)\nadd_executable(cld3_tests src/cld3_test.cc)\n',
     'app/src/cld3_test.cc': 'int main() { return 0; }\n',
   });
   const cmakeRes = await cmakeNoCtest.init();
@@ -359,4 +365,124 @@ test('V1.301 Ruby, Django, C/C++, Lua, and skipped Maven refusals stay refused a
     /--test-command "mvn --batch-mode --no-transfer-progress -DskipTests=false test" --test-reports "\*\*\/target\/surefire-reports\/TEST-\*\.xml"/u,
   );
   await assertPrintedLineInitializes(skippedMaven, mavenRes.answer.message);
+});
+
+test('V1.301 edge cases: quoted .NET paths, unverified Ruby/CMake guesses, and nested Python folders', async (t) => {
+  // 1. .NET MTP and VSTest project paths with spaces round-trip cleanly without nested double quotes
+  const mtpSpace = project(t, {
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    'tests/My Unit/Unit.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit.v3" Version="2.0.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'tests/My Unit/UnitTests.cs': 'public class UnitTests {}',
+  });
+  const mtpSpaceRes = await mtpSpace.init();
+  assert.equal(mtpSpaceRes.exit, EXIT.refused);
+  assert.match(mtpSpaceRes.answer.message, /--project '\.\/tests\/My Unit\/Unit\.Tests\.csproj'/u);
+  await assertPrintedLineInitializes(mtpSpace, mtpSpaceRes.answer.message);
+  assert.equal(mtpSpace.commands()[0]?.args?.[2], './tests/My Unit/Unit.Tests.csproj');
+
+  const vstestSpace = project(t, {
+    'Unit.sln': '',
+    'test/A B/Unit.Tests.csproj': [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework></PropertyGroup>',
+      '  <ItemGroup Condition="\'$(TargetFramework)\' == \'net8.0\'"><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.12.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    'test/A B/UnitTests.cs': 'public class UnitTests {}',
+  });
+  const vstestSpaceRes = await vstestSpace.init();
+  assert.equal(vstestSpaceRes.exit, EXIT.refused);
+  assert.match(vstestSpaceRes.answer.message, /dotnet test '\.\/test\/A B\/Unit\.Tests\.csproj'/u);
+  await assertPrintedLineInitializes(vstestSpace, vstestSpaceRes.answer.message);
+  assert.equal(vstestSpace.commands()[0]?.args?.[1], './test/A B/Unit.Tests.csproj');
+
+  // Path containing a single quote cannot safely nest inside single-quoted inner arg: suppress line
+  const singleQuotePath = project(t, {
+    'global.json': JSON.stringify({ test: { runner: 'Microsoft.Testing.Platform' } }),
+    "tests/O'Brien/Unit.Tests.csproj": [
+      '<Project Sdk="Microsoft.NET.Sdk">',
+      '  <PropertyGroup><TargetFramework>net9.0</TargetFramework><IsTestProject>true</IsTestProject></PropertyGroup>',
+      '  <ItemGroup><PackageReference Include="xunit.v3" Version="2.0.0" /></ItemGroup>',
+      '</Project>',
+    ].join('\n'),
+    "tests/O'Brien/UnitTests.cs": 'public class UnitTests {}',
+  });
+  const sqRes = await singleQuotePath.init();
+  assert.equal(sqRes.exit, EXIT.refused);
+  assert.doesNotMatch(sqRes.answer.message, CONCRETE_LINE);
+
+  // 2. Ruby nested Rakefile without Rake::TestTask (or with commented Rake::TestTask) never guesses rake test
+  const rubyNoTestTask = project(t, {
+    Gemfile: 'gem "minitest"\n',
+    'unit/Rakefile': 'task :docs do\nend\n',
+    'unit/test/foo_test.rb': 'require "minitest/autorun"\nclass Check < Minitest::Test; end\n',
+  });
+  const rubyNoTaskRes = await rubyNoTestTask.init();
+  assert.equal(rubyNoTaskRes.exit, EXIT.refused);
+  assert.doesNotMatch(rubyNoTaskRes.answer.message, /bundle exec rake test/u);
+
+  const rubyCommentedTask = project(t, {
+    Gemfile: 'gem "minitest"\n',
+    'unit/Rakefile': '# Rake::TestTask.new do |t|\n# end\ntask :docs do\nend\n',
+    'unit/test/foo_test.rb': 'require "minitest/autorun"\nclass Check < Minitest::Test; end\n',
+  });
+  const rubyCommentRes = await rubyCommentedTask.init();
+  assert.equal(rubyCommentRes.exit, EXIT.refused);
+  assert.doesNotMatch(rubyCommentRes.answer.message, /bundle exec rake test/u);
+
+  // 3. CMake ignores commented and non-test add_executable targets, names only targets compiling the test file
+  const cmakeAppOnly = project(t, {
+    'CMakeLists.txt':
+      'cmake_minimum_required(VERSION 3.20)\nproject(Toy)\nadd_executable(app src/entry.cc)\n',
+    'src/entry.cc': 'int main(){return 42;}\n',
+    'tests/toy_test.cc': 'int main(){return 0;}\n',
+  });
+  const cmakeAppRes = await cmakeAppOnly.init();
+  assert.equal(cmakeAppRes.exit, EXIT.refused);
+  assert.doesNotMatch(cmakeAppRes.answer.message, /such as app/u);
+  await assertPrintedLineInitializes(cmakeAppOnly, cmakeAppRes.answer.message);
+
+  const cmakeCommented = project(t, {
+    'CMakeLists.txt':
+      'cmake_minimum_required(VERSION 3.20)\nproject(Toy)\n# add_executable(removed tests/toy_test.cc)\n',
+    'src/entry.cc': 'int main(){return 42;}\n',
+    'tests/toy_test.cc': 'int main(){return 0;}\n',
+  });
+  const cmakeCommentRes = await cmakeCommented.init();
+  assert.equal(cmakeCommentRes.exit, EXIT.refused);
+  assert.doesNotMatch(cmakeCommentRes.answer.message, /such as removed/u);
+  await assertPrintedLineInitializes(cmakeCommented, cmakeCommentRes.answer.message);
+
+  // 4. Nested Python locks (root pyproject.toml + api/uv.lock Django or api/poetry.lock) include --test-folder api
+  const nestedDjango = project(t, {
+    'pyproject.toml': '[project]\nname = "root"\n',
+    'api/uv.lock': 'version = 1\n[[package]]\nname = "django"\n',
+    'api/pyproject.toml': '[project]\nname = "api"\ndependencies = ["django"]\n',
+    'api/manage.py':
+      '#!/usr/bin/env python\nfrom django.core.management import execute_from_command_line\n',
+    'api/app/test_views.py':
+      'from django.test import TestCase\nclass T(TestCase):\n  def test_ok(self): pass\n',
+  });
+  const nestedDjangoRes = await nestedDjango.init();
+  assert.equal(nestedDjangoRes.exit, EXIT.refused);
+  assert.match(nestedDjangoRes.answer.message, /--test-folder api/u);
+  await assertPrintedLineInitializes(nestedDjango, nestedDjangoRes.answer.message);
+  assert.equal(nestedDjango.commands()[0]?.cwd, 'api');
+
+  const nestedPoetry = project(t, {
+    'pyproject.toml': '[project]\nname = "root"\n',
+    'api/poetry.lock': '[[package]]\nname = "x"\n',
+    'api/pyproject.toml': '[tool.poetry]\nname = "toy"\nversion = "1.0.0"\n',
+    'api/tests/test_one.py': 'def test_one(): pass\n',
+  });
+  const nestedPoetryRes = await nestedPoetry.init();
+  assert.equal(nestedPoetryRes.exit, EXIT.refused);
+  assert.match(nestedPoetryRes.answer.message, /--test-folder api/u);
+  await assertPrintedLineInitializes(nestedPoetry, nestedPoetryRes.answer.message);
+  assert.equal(nestedPoetry.commands()[0]?.cwd, 'api');
 });

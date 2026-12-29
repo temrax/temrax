@@ -4,6 +4,7 @@
 // pytest with a setup note. Tests that pytest would not collect are named under `notRun`, and
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
+import { shellWord } from '../shell-word.ts';
 import {
   argStart,
   HATCH_PYTEST_ARGS,
@@ -170,6 +171,21 @@ export const PYTHON_FILES_NOTE =
 
 const unittestNote = (line: string, source: string, folder = '.') =>
   `The tests run as "${line}" in ${source} does. ${posix.join(folder, UNITTEST_SCRIPT)} starts them and writes the report. Commit it with the configuration.`;
+
+function pytestInitLine(manager: PythonManager, folder?: string): string | null {
+  if (folder && folder !== '.' && shellWord(folder) === null) return null;
+  return `temrax init ${pytestExample(manager, [], folder)}`;
+}
+
+function wrapperInitLine(folder?: string): string | null {
+  let place = '';
+  if (folder && folder !== '.') {
+    const word = shellWord(folder);
+    if (word === null) return null;
+    place = ` --test-folder ${word}`;
+  }
+  return `temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"${place}`;
+}
 
 /** What each manager needs to find its environment. */
 const ENVIRONMENT = {
@@ -1245,10 +1261,12 @@ function projectCommands(
             : manager === 'hatch'
               ? 'hatch run python'
               : 'python';
-      const example = `temrax init --test-command "${prefix} -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"`;
+      const example = pytestInitLine(manager, repository?.folder);
       if (location === 'nested')
-        return `Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest-django).`;
-      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports, for example \`${example}\`.`;
+        return example !== null
+          ? `Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest-django).`
+          : 'Found Django manage.py without pytest declared, so specify a JUnit runner with --test-command and --test-reports.';
+      return `Found Django manage.py without pytest declared. Standard "${prefix} manage.py test" writes no structured test report by itself; add pytest-django (with DJANGO_SETTINGS_MODULE in pytest.ini or pyproject.toml) and run "temrax init" again, or configure a JUnit XML runner with --test-command and --test-reports${example !== null ? `, for example \`${example}\`` : ''}.`;
     }
     // Keep the existing nested lock-only preset for plain pytest functions without a manifest.
     const plainFunctions =
@@ -1286,11 +1304,12 @@ function projectCommands(
         };
       }
       const label = manager === 'uv' ? 'uv' : 'Poetry';
-      const prefix = manager === 'uv' ? 'uv run --offline --no-sync python' : 'poetry run python';
-      const example = `temrax init --test-command "${prefix} -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml" --test-reports "{reports}/pytest.xml"`;
+      const example = pytestInitLine(manager, repository?.folder);
       if (location === 'nested')
-        return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest).`;
-      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies (then run \`${example}\`), or name its test command with --test-command and --test-reports.`;
+        return example !== null
+          ? `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports, for example \`${example}\` (after adding pytest).`
+          : `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
+      return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies${example !== null ? ` (then run \`${example}\`)` : ''}, or name its test command with --test-command and --test-reports.`;
     }
     if (unittestOnly) {
       const cliMainTests = collectedTests.filter((path) => {
@@ -1299,7 +1318,10 @@ function projectCommands(
       });
       if (cliMainTests.length > 0) {
         const names = cliMainTests.slice(0, 3).join(', ');
-        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Commit a wrapper script (such as test.sh) that runs the suite with its required arguments and writes JUnit XML into "$1/junit.xml", then run \`temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"\`, or name the test command with --test-command and --test-reports.`;
+        const example = wrapperInitLine(repository?.folder);
+        return example !== null
+          ? `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Commit a wrapper script (such as test.sh) that runs the suite with its required arguments and writes JUnit XML into "$1/junit.xml", then run \`${example}\`, or name the test command with --test-command and --test-reports.`
+          : `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
       }
     }
   }
