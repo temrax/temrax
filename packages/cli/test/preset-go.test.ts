@@ -225,8 +225,8 @@ test('Go lists benchmark-only and helper-only modules under notCovered and count
   for (const [label, body] of [
     ['bare Test', 'package p\nfunc Test(t *testing.T) {}\n'],
     ['TestMaintenance', 'package p\nfunc TestMaintenance(t *testing.T) {}\n'],
-    ['Example', 'package p\nfunc Example() {}\n'],
-    ['Example named', 'package p\nfunc ExampleLogger_Info() {}\n'],
+    ['Example', 'package p\nfunc Example() {\n\t// Output:\n}\n'],
+    ['Example named', 'package p\nfunc ExampleLogger_Info() {\n\t// Output:\n}\n'],
     ['Fuzz', 'package p\nfunc FuzzParse(f *testing.F) {}\n'],
     ['unreadable large test file', null],
   ] as const) {
@@ -700,4 +700,129 @@ test('Go carries the embed fallback into advice for a suite requiring it', () =>
   };
   assert.ok(advice('').includes('go test -json ./test/e2e/...'));
   assert.ok(advice('//go:build noweb\n\n').includes('go test -json -tags noweb ./test/e2e/...'));
+});
+
+test('Go skips outputless Example functions, names OR/registration build tags, isolates nested integration suites, and reads Makefile GOFLAGS tags', () => {
+  const unitTest = 'package app\nimport "testing"\nfunc TestOk(t *testing.T) {}\n';
+
+  // 1. Outputless Example* does not count as a runnable test (Flipt sdk/go shape), while Example* with // Output: does.
+  const outputless = setupFiles({
+    'go.mod': 'module example.com/app\n',
+    'app_test.go': unitTest,
+    'sdk/go/go.mod': 'module example.com/app/sdk/go\n',
+    'sdk/go/example_test.go': 'package sdk\nfunc ExampleClient() { _ = 1 }\n',
+  });
+  if (typeof outputless === 'string') assert.fail(outputless);
+  assert.equal(outputless.commands.length, 1);
+  assert.deepEqual(outputless.withoutTests, ['sdk/go']);
+
+  const withOutput = setupFiles({
+    'go.mod': 'module example.com/app\n',
+    'example_test.go':
+      'package app\nimport "fmt"\nfunc ExampleAdd() { fmt.Println(2)\n// Output: 2\n}\n',
+  });
+  if (typeof withOutput === 'string') assert.fail(withOutput);
+  assert.equal(withOutput.commands.length, 1);
+
+  // 2. Tag-gated test registration file beside a runnable test AND OR build-tag alternatives (lightning-terminal shape).
+  const litd = setupFiles({
+    'go.mod': 'module example.com/litd\n',
+    'itest/litd_test.go': unitTest,
+    'itest/litd_test_list_on_test.go':
+      '//go:build itest\npackage itest\nvar allTestCases = []string{"a"}\n',
+    'session/sql_store_test.go':
+      '//go:build test_db_postgres || test_db_sqlite\npackage session\nimport "testing"\nfunc TestStore(t *testing.T) {}\n',
+  });
+  if (typeof litd === 'string') assert.fail(litd);
+  const tagReasons = (litd.notRun ?? []).map((e) => `${e.folder}:${e.reason}`);
+  assert.ok(
+    tagReasons.some((r) => r.includes('itest') && r.includes('"itest"')),
+    JSON.stringify(tagReasons),
+  );
+  assert.ok(
+    tagReasons.some((r) => r.includes('session') && r.includes('"test_db_postgres"')),
+    JSON.stringify(tagReasons),
+  );
+  assert.ok(
+    tagReasons.some((r) => r.includes('session') && r.includes('"test_db_sqlite"')),
+    JSON.stringify(tagReasons),
+  );
+
+  // 3. Nested integration-only Go module (Flipt build/testing/integration) and Complement harness (Synapse complement/).
+  const nestedInteg = setupFiles({
+    'go.mod': 'module example.com/flipt\n',
+    'internal/server_test.go': unitTest,
+    'build/go.mod': 'module example.com/flipt/build\n',
+    'build/testing/integration/api_test.go': unitTest,
+    'complement/go.mod':
+      'module example.com/synapse/complement\nrequire github.com/matrix-org/complement v0.1.0\n',
+    'complement/tests/main_test.go':
+      'package tests\nimport ("testing"; "github.com/matrix-org/complement")\nfunc TestMain(m *testing.M) { complement.TestMain(m, "synapse") }\nfunc TestSync(t *testing.T) {}\n',
+  });
+  if (typeof nestedInteg === 'string') assert.fail(nestedInteg);
+  assert.equal(nestedInteg.commands.length, 1);
+  assert.equal(nestedInteg.withoutTests, undefined);
+  assert.ok(
+    nestedInteg.notRun?.some((e) => e.folder === 'build/testing/integration'),
+    JSON.stringify(nestedInteg.notRun),
+  );
+  assert.ok(
+    nestedInteg.notRun?.some((e) => e.folder === 'complement' && /Complement/u.test(e.reason)),
+    JSON.stringify(nestedInteg.notRun),
+  );
+
+  // 4. Makefile: single literal unconditional exported GOFLAGS -tags=... (myduckserver shape) vs
+  //    unexported, recipe-only, unexported-after-export, conditional, or conflicting twins.
+  const myduck = setupFiles({
+    'go.mod': 'module example.com/myduck\n',
+    Makefile: 'GOFLAGS ?= -tags=duckdb_arrow\nexport GOFLAGS\n',
+    'server_test.go': unitTest,
+  });
+  if (typeof myduck === 'string') assert.fail(myduck);
+  assert.ok(
+    myduck.commands[0]?.args?.includes('-tags') &&
+      myduck.commands[0]?.args?.includes('duckdb_arrow'),
+    JSON.stringify(myduck.commands[0]?.args),
+  );
+
+  // Refusal twins: unexported GOFLAGS (even when mentioned in build/echo/test recipes) and
+  // exported-then-unexported GOFLAGS must NEVER turn a build-tag refusal into a guessed command.
+  for (const makefile of [
+    'GOFLAGS := -tags=integration\nbuild:\n\tgo build $(GOFLAGS) ./...\ntest:\n\tgo test ./...\n',
+    'GOFLAGS := -tags=integration\ntest:\n\tgo build $(GOFLAGS) ./... && go test ./...\n',
+    'GOFLAGS := -tags=integration\ntest:\n\techo "go test $(GOFLAGS)"\n\tgo test ./...\n',
+    'export GOFLAGS := -tags=integration\nunexport GOFLAGS\n',
+    'export GOFLAGS := -tags=integration\noverride GOFLAGS := -tags=smoke\ntest:\n\tgo test ./...\n',
+    'export GOFLAGS := -tags=integration\nundefine GOFLAGS\n',
+    'export GOFLAGS := -tags=integration\nifdef CI\nGOFLAGS := -tags=ci\nendif\n',
+  ]) {
+    const buildOnlyTag = setupFiles({
+      'go.mod': 'module example.com/buildonly\n',
+      Makefile: makefile,
+      'it_test.go': `//go:build integration\n${unitTest}`,
+    });
+    if (typeof buildOnlyTag === 'string') assert.fail(buildOnlyTag);
+    assert.deepEqual(buildOnlyTag.commands, [], makefile);
+    assert.ok(
+      buildOnlyTag.notRun?.some((e) => e.reason.includes('"integration"')),
+      `${makefile}: ${JSON.stringify(buildOnlyTag.notRun)}`,
+    );
+  }
+
+  for (const makefile of [
+    'GOFLAGS := -ldflags "-s -w"\n',
+    'ifdef CI\nGOFLAGS = -tags=integration\nendif\n',
+    'GOFLAGS := -tags=integration\ntest:\n\tgo test $(GOFLAGS) ./...\n',
+    'export GOFLAGS := -tags=first\nexport GOFLAGS := -tags=second\n',
+    'export GOFLAGS := -tags=first\ntest:\n\tGOFLAGS=-tags=override go test ./...\n',
+    'export GOFLAGS := -tags=first\ntest: GOFLAGS := -tags=override\n',
+  ]) {
+    const twin = setupFiles({
+      'go.mod': 'module example.com/plain\n',
+      Makefile: makefile,
+      'server_test.go': unitTest,
+    });
+    if (typeof twin === 'string') assert.fail(twin);
+    assert.ok(!twin.commands[0]?.args?.includes('-tags'), makefile);
+  }
 });

@@ -106,7 +106,8 @@ test('supported npm, pnpm and Python projects keep their exact version 7 configu
           devDependencies: { vitest: '4.0.0', '@playwright/test': '1.66.1' },
         }),
         'package-lock.json': NPM_LOCK_V3,
-        'playwright.config.ts': 'export default {};\n',
+        'playwright.config.ts':
+          'export default { webServer: { command: "npm run dev", port: 3000 } };\n',
       },
       'npm',
       2,
@@ -272,7 +273,8 @@ test('init configures Yarn with Vitest, Jest alongside Playwright, and Yarn Clas
     }),
     'yarn.lock': YARN_CLASSIC_LOCK,
     'jest.config.cjs': 'module.exports = {};\n',
-    'playwright.config.ts': 'export default {};\n',
+    'playwright.config.ts':
+      'export default { webServer: { command: "npm run dev", port: 3000 } };\n',
   });
   const { exit, answer } = await jestAndPlaywright.init();
   assert.equal(exit, EXIT.passed, JSON.stringify(answer));
@@ -1214,7 +1216,8 @@ test('init expands turbo, lage, pnpm -r and npm-run-all into per-member PM comma
     'pnpm-lock.yaml': PNPM_LOCK_V9,
     'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
     'vitest.root.config.mts': 'export default {};\n',
-    'playwright.config.ts': 'export default {};\n',
+    'playwright.config.ts':
+      'export default { webServer: { command: "npm run dev", port: 3000 } };\n',
     'packages/api/package.json': JSON.stringify({
       name: '@app/api',
       scripts: {
