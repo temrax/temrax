@@ -155,12 +155,16 @@ a fixed value passed through a variable.
 - In pytest, add `record_property` to the test parameters and call it once per name.
   If warnings under `xunit2` fail the test, set `junit_family` to `xunit1` in your existing pytest configuration.
 - In Vitest 3.2 or later, take `{ annotate }` from the test context. For an older or unknown
-  version, use a project test command and the file example below.
-- For the JavaScript file example (including Jest), add
+  version, or when `{ annotate }` is unavailable (for example, a custom test wrapper), Node tests
+  can use a project test command and the `TEMRAX_PROOF` file example below; in browser-sandboxed
+  tests (such as Vitest browser mode) without Node file access, mark the criterion `open`.
+- For the JavaScript file example (including Jest and Playwright), add
   `import * as fs from 'node:fs';` at the top of the file or `const fs = require('node:fs');` in CommonJS.
 - With Go before 1.25, append a line per result to the file named by `TEMRAX_PROOF` when set.
 
-Playwright with the simple setup cannot report values yet.
+Playwright with a project test command (`playwright.config.*`) can report values from Node test
+code via `TEMRAX_PROOF` (browser-page code inside `page.evaluate` and Playwright with the simple
+setup cannot report values yet).
 
 <!-- prettier-ignore -->
 | Tool | One line at the end of the test |
@@ -170,7 +174,8 @@ Playwright with the simple setup cannot report values yet.
 | pytest (built-in adapter and project command; fixture parameter `def test_...(record_property):`) | `record_property("balance-after", x)` |
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
-| Jest, Mocha, Bun, older or unknown Vitest (project command) | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
+| Jest, Mocha, Bun, Node-side Vitest (older, unknown, or custom wrapper; project command) | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
+| Playwright (`playwright.config.*` project command, from Node test code) | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
 | Python `unittest` (without pytest) | `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()` |
 | Maven, older Gradle, JUnit 4, TestNG (Java) | `if (System.getenv("TEMRAX_PROOF") != null) Files.writeString(Path.of(System.getenv("TEMRAX_PROOF")), "balance-after=" + x + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);` |
 | Maven, older Gradle, JUnit 4, TestNG (Kotlin) | `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }` |
