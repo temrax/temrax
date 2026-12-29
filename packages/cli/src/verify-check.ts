@@ -351,7 +351,7 @@ function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusa
     hint = `${raw ?? cures.notOnPath(cmd.tool)} Or update "${cmd.name}" in temrax.config.json.`;
   else if (stop === 'report_tracked') {
     const trackedPath = String(d['path'] ?? '');
-    hint = `Temrax did not run "${cmd.name}" because Git tracks "${trackedPath}", which matches its report cleanup pattern (${String(d['files'] ?? '')}). Untrack the generated report (for example, "git rm --cached ${trackedPath}" and add it to .gitignore) or narrow the report pattern in temrax.config.json, then run "temrax verify check" again.`;
+    hint = `Temrax did not run "${cmd.name}" because Git tracks ${JSON.stringify(trackedPath)}, which matches its report cleanup pattern (${String(d['files'] ?? '')}). Narrow the report pattern in temrax.config.json or write reports to "{reports}", or inspect the file and untrack it only if it is a disposable generated report, then run "temrax verify check" again.`;
   } else if (stop === 'folder_missing')
     hint = `Folder "${String(d['folder'] ?? cmd.cwd ?? '.')}" has no tracked files.`;
   return blocked(cmd.name, stop, hint);
@@ -379,16 +379,28 @@ function pickSelected<T>(items: readonly T[], names: readonly string[], label: (
 }
 
 async function checkCleanupSafe(repoDir: string, cmd: TestCommandConfig, tree: readonly string[]) {
-  const own = below(cmd.cwd ?? '.', tree);
-  const folder = sub(repoDir, cmd.cwd ?? '.');
+  const cwd = cmd.cwd ?? '.';
+  const prefix = cwd === '.' ? '' : `${cwd.replace(/\/+$/u, '')}/`;
+  const repoRel = (path: string) => `${prefix}${path}`;
+  const own = below(cwd, tree);
+  const folder = sub(repoDir, cwd);
   for (const files of cleanupPatternsOf(cmd.reports)) {
     const direct = own.find((path) => moduleOf(files, path) !== null);
     if (direct)
-      throw new vp.PlanStopped('report_tracked', { command: cmd.name, files, path: direct });
+      throw new vp.PlanStopped('report_tracked', {
+        command: cmd.name,
+        files,
+        path: repoRel(direct),
+      });
     const { files: onDisk, unreadable } = await searchFiles(folder, files);
     if (unreadable.length) refuse('source_unavailable', `"${unreadable[0]}" cannot be read.`);
     const [hit] = trackedAmong(onDisk, own);
-    if (hit) throw new vp.PlanStopped('report_tracked', { command: cmd.name, files, path: hit });
+    if (hit)
+      throw new vp.PlanStopped('report_tracked', {
+        command: cmd.name,
+        files,
+        path: repoRel(hit),
+      });
   }
 }
 
@@ -766,9 +778,12 @@ export async function verifyCheck(
   const detail = extra.length ? `; ${extra.join(', ')}` : '';
   let lead = `${counts.notRun} of ${n} configured ${noun} did not run${detail}. See the reason and hint for each command.`;
   if (interrupted) lead = 'Setup check was interrupted before finishing.';
-  else if (releaseRefused)
+  else if (exec.locked.length > 0)
     lead =
       'Temrax could not confirm that the test process exited, so the test slot stays locked; run "temrax doctor" to inspect it.';
+  else if (releaseRefused)
+    lead =
+      'Temrax could not confirm release of the test slot; run "temrax doctor" to inspect the slot state.';
   else if (outcome === 'passed')
     lead = `${cases.passed === 1 ? '1 test' : `${cases.passed} tests`} ran and passed${n === 1 ? '' : ` across ${n} commands`}. Checks only configured commands.`;
   else if (outcome === 'red')

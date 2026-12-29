@@ -394,6 +394,28 @@ test('verify check preserves staged XML & Gradle binary files, surfaces mixed re
   writeFileSync(stagedXml, stagedXmlBytes, 'utf8');
   git(repository, ['add', 'staged-out/kept.xml']);
 
+  // Nested cwd duplicate (backend/out/result.xml beside unrelated root out/result.xml) + spaced filename.
+  const rootUnrelated = join(repository, 'out', 'result.xml');
+  const rootUnrelatedBytes = '<testsuite name="root-fixture"><testcase name="keep"/></testsuite>\n';
+  mkdirSync(join(rootUnrelated, '..'), { recursive: true });
+  writeFileSync(rootUnrelated, rootUnrelatedBytes, 'utf8');
+  const nestedDuplicate = join(repository, 'backend', 'out', 'result.xml');
+  const nestedDuplicateBytes =
+    '<testsuite name="backend-fixture"><testcase name="keep"/></testsuite>\n';
+  mkdirSync(join(nestedDuplicate, '..'), { recursive: true });
+  writeFileSync(nestedDuplicate, nestedDuplicateBytes, 'utf8');
+  const nestedSpaced = join(repository, 'backend-spaced', 'out', 'my report.xml');
+  const nestedSpacedBytes =
+    '<testsuite name="spaced-fixture"><testcase name="keep"/></testsuite>\n';
+  mkdirSync(join(nestedSpaced, '..'), { recursive: true });
+  writeFileSync(nestedSpaced, nestedSpacedBytes, 'utf8');
+  git(repository, [
+    'add',
+    'out/result.xml',
+    'backend/out/result.xml',
+    'backend-spaced/out/my report.xml',
+  ]);
+
   const stagedGradleBin = join(
     repository,
     'mod-staged',
@@ -439,6 +461,22 @@ test('verify check preserves staged XML & Gradle binary files, surfaces mixed re
               args: ['-e', 'process.exit(0)'],
               format: 'junit-xml',
               reports: [{ files: 'staged-out/*.xml' }],
+            },
+            {
+              name: 'nested-duplicate',
+              cwd: 'backend',
+              tool: 'node',
+              args: ['-e', 'process.exit(0)'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
+            },
+            {
+              name: 'nested-spaced',
+              cwd: 'backend-spaced',
+              tool: 'node',
+              args: ['-e', 'process.exit(0)'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
             },
             {
               name: 'staged-gradle',
@@ -496,9 +534,30 @@ test('verify check preserves staged XML & Gradle binary files, surfaces mixed re
 
   assert.equal(byName.get('staged-gradle')?.status, 'not_run');
   assert.equal(byName.get('staged-gradle')?.reason, 'report_tracked');
-  assert.match(byName.get('staged-gradle')?.hint ?? '', /git rm --cached/u);
+  assert.match(
+    byName.get('staged-gradle')?.hint ?? '',
+    /"mod-staged\/build\/test-results\/test\/binary\/results\.bin"/u,
+  );
   assert.match(byName.get('staged-gradle')?.hint ?? '', /temrax\.config\.json/u);
+  assert.match(byName.get('staged-gradle')?.hint ?? '', /\{reports\}/u);
+  assert.doesNotMatch(byName.get('staged-gradle')?.hint ?? '', /git rm/iu);
   assert.equal(readFileSync(stagedGradleBin, 'utf8'), editedGradleBytes);
+
+  const nestedDup = byName.get('nested-duplicate');
+  assert.equal(nestedDup?.status, 'not_run');
+  assert.equal(nestedDup?.reason, 'report_tracked');
+  assert.match(nestedDup?.hint ?? '', /"backend\/out\/result\.xml"/u);
+  assert.doesNotMatch(nestedDup?.hint ?? '', /"out\/result\.xml"/u);
+  assert.doesNotMatch(nestedDup?.hint ?? '', /git rm/iu);
+  assert.equal(readFileSync(nestedDuplicate, 'utf8'), nestedDuplicateBytes);
+  assert.equal(readFileSync(rootUnrelated, 'utf8'), rootUnrelatedBytes);
+
+  const nestedSp = byName.get('nested-spaced');
+  assert.equal(nestedSp?.status, 'not_run');
+  assert.equal(nestedSp?.reason, 'report_tracked');
+  assert.match(nestedSp?.hint ?? '', /"backend-spaced\/out\/my report\.xml"/u);
+  assert.doesNotMatch(nestedSp?.hint ?? '', /git rm/iu);
+  assert.equal(readFileSync(nestedSpaced, 'utf8'), nestedSpacedBytes);
 
   assert.equal(byName.get('clean-gradle-twin')?.status, 'passed');
 
