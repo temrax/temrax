@@ -735,8 +735,8 @@ export function proofSentence(
   state: 'verified' | 'proven' | 'open',
   { stored, legacy, landed, incomplete }: ProofStatus,
 ) {
-  if (!stored) return 'Checks passed, proof open: Temrax could not store the proof.';
   if (legacy) return '';
+  if (!stored) return 'Checks passed, proof open: Temrax could not store the proof.';
   const { count, checked, notes } = proofParts(proof);
   const suffix = notes.length ? '; ' + notes.join('; ') : '';
   if (state === 'verified') return `Verified: ${count}, ${checked}${suffix}.`;

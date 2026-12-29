@@ -48,11 +48,62 @@ test('a different value on the locally refreshed tree blocks the branch push', a
   );
   assert.equal(await run(), 1, JSON.stringify(world.last()));
   assert.equal(world.last().reason, 'result_differs', JSON.stringify(world.last()));
+  assert.match(world.last().hint, /Check the local merge and the PR branch/u);
   assert.notEqual(current(), head);
   assert.equal(world.tip(ref), head);
   assert.deepEqual(pushes, []);
   assert.deepEqual(service.advances(), []);
 });
+
+for (const literal of [true, false]) {
+  test(
+    'a local refresh checks the ' + (literal ? 'literal' : 'computed') + ' report from main',
+    async (t) => {
+      const { world, row, ref, run, current, pushes } = await example(t);
+      const { work, bare } = world;
+      const publish = () => {
+        row.head = current();
+        git(work, ['push', '--quiet', bare, row.head + ':' + ref]);
+      };
+      // Spend the one reporting reminder before updating the test.
+      commit(work, stock);
+      publish();
+      assert.equal(await run(), 1, JSON.stringify(world.last()));
+      assert.equal(world.last().reason, 'proof_missing');
+
+      const report = (value: string) => ({
+        'src/view.test.mjs': `const annotate = (v, key) => { globalThis.report = { v, key }; };
+await annotate(${value}, 'units-after');\n`,
+      });
+      const common = world.commitOn(world.base, report('String(5 - 3)'), 'Measure the stock');
+      row.base = world.commitOn(
+        common,
+        report(literal ? "'2'" : 'String(6 - 4)'),
+        'Update the test',
+      );
+      git(work, ['checkout', '--quiet', row.branch]);
+      git(work, ['merge', '--no-edit', common]);
+      publish();
+      const before = current();
+      writeFileSync(
+        join(work, 'node_modules', 'vitest', 'vitest.mjs'),
+        launcher.replace(
+          '</testcase>',
+          `<properties><property name="' + globalThis.report.key + '" value="' + globalThis.report.v + '"/></properties></testcase>`,
+        ),
+      );
+      assert.equal(await run(), 0, JSON.stringify(world.last()));
+      assert.notEqual(current(), before);
+      assert.deepEqual(pushes, [current()]);
+      const answer = world.last();
+      assert.equal(answer.outcome, 'merged');
+      assert.equal(answer.head, current());
+      assert.equal(answer.proof.state, literal ? 'open' : 'verified');
+      assert.equal(answer.proof.criteria[0].reason, literal ? 'fixed_value' : null);
+      assert.equal(answer.message.startsWith('Verified:'), !literal);
+    },
+  );
+}
 
 test('a result demonstrated only by a new line needs no test by that name', async (t) => {
   const at = await setup(t);

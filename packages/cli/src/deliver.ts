@@ -1138,7 +1138,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (verifiedCandidate !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
 
-  const finish = await proof.compare(green);
+  const finish = await proof.compare(green, head);
   if (!finish) return EXIT.domainBlocked;
   const tree = await treeOf(repo, head);
   const push = await pushConditionally(host, repo, origin, {
@@ -1514,7 +1514,7 @@ async function verifyAndDeliver(
   }
   if ((verification ? verification.result.candidate : originalCandidate) !== head)
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
-  const finish = await proof.compare(green);
+  const finish = await proof.compare(green, head, refresh ? localMergeHint : undefined);
   if (!finish) return EXIT.domainBlocked;
   let verifiedCases: VerifiedCases | null = originalCases;
   if (verifiedCases === null && verification?.execution?.outcome === 'executed') {

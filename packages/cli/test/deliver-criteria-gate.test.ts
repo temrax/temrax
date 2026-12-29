@@ -41,7 +41,7 @@ test('only an assignment beyond QA requires a review of the request', async (t) 
     repository: name,
   });
   assert.ok(plan);
-  const finish = await plan.compare('1'.repeat(64));
+  const finish = await plan.compare('1'.repeat(64), head);
   assert.ok(finish);
   const answer = {
     outcome: 'merged',
@@ -95,6 +95,34 @@ test('only an assignment beyond QA requires a review of the request', async (t) 
   );
 });
 
+test('a storage failure leaves the ordinary message of an older project unchanged', async (t) => {
+  const { world, target } = await setup(t);
+  const { work, host, base, head } = world;
+  const { repo, branch, name } = target;
+  const { config } = await checkedBase(repo, base);
+  const plan = await prepareProof(host, {
+    repo,
+    config,
+    base,
+    head,
+    branch,
+    site: 'github.com',
+    repository: name,
+  });
+  assert.ok(plan);
+  const finish = await plan.compare('5'.repeat(64), head);
+  assert.ok(finish);
+  git(work, ['update-ref', 'refs/temrax/proofs/occupied', base]);
+  const result = await finish({
+    subject: { base, head, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },
+    review: null,
+    landed: true,
+    decisionStored: true,
+  });
+  assert.equal(result.proof.state, 'open');
+  assert.equal(result.sentence, '');
+});
+
 test('unavailable observations cannot prove a result or authorize reuse', async (t) => {
   const { world, target } = await setup(t);
   const { work, host, base } = world;
@@ -113,7 +141,7 @@ test('unavailable observations cannot prove a result or authorize reuse', async 
   assert.ok(plan?.reusable);
   const absent = '2'.repeat(64);
   assert.equal(await plan.reusable(absent), false);
-  const finish = await plan.compare(absent);
+  const finish = await plan.compare(absent, head);
   assert.ok(finish);
   const result = await finish({
     subject: { head, base, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },
@@ -139,7 +167,7 @@ test('a reason supplied by the author is not a diagnostic, even when the words c
   );
   const plan = await start(head);
   assert.ok(plan, 'explicitly open criteria do not stop');
-  const finish = await plan.compare('3'.repeat(64));
+  const finish = await plan.compare('3'.repeat(64), head);
   assert.ok(finish);
   const answer = await finish({
     subject: { base, head, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },
@@ -178,7 +206,7 @@ test('a later withdrawal cannot hide an earlier change of expected value', async
     repository: name,
   });
   assert.ok(plan);
-  const finish = await plan.compare('4'.repeat(64));
+  const finish = await plan.compare('4'.repeat(64), head);
   assert.ok(finish);
   const answer = await finish({
     subject: { base, head, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },

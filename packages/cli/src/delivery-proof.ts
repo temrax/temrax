@@ -203,7 +203,7 @@ export async function prepareProof(host: Host, project: Project) {
           return steps !== null && steps.every((step) => step.reported !== null);
         }
       : undefined,
-    async compare(green: string) {
+    async compare(green: string, verifiedHead: string, hint?: string) {
       const unknown: Reported = { problem: 'unreadable_values', names: [] };
       const steps = read ? await read(green) : [];
       const reports = steps?.map((step) => step.reported ?? unknown) ?? [unknown];
@@ -213,8 +213,9 @@ export async function prepareProof(host: Host, project: Project) {
           reason: 'result_differs',
           differs,
           message: differentResults(differs),
+          hint,
         });
-      const tests = await reportingGaps(project, results);
+      const tests = await reportingGaps(repo, verifiedHead, results);
       if (tests.length) {
         const after = claimGaps(
           {
@@ -227,7 +228,7 @@ export async function prepareProof(host: Host, project: Project) {
           },
           note,
         );
-        if (after) return block(host, criteriaStop(after, stack, true));
+        if (after) return block(host, { ...criteriaStop(after, stack, true), hint });
       }
       return (answer: Delivery) => recordProof({ ...pending, green, results }, answer);
     },
@@ -259,7 +260,7 @@ function compareTests(
 }
 
 // A name in a file may be silent at run time. A matching literal alone is not a measurement.
-async function reportingGaps({ repo, head }: Project, results: Map<string, Result>) {
+async function reportingGaps(repo: GitRepository, head: string, results: Map<string, Result>) {
   const gaps: CriteriaGaps['tests'][number][] = [];
   for (const [id, result] of results) {
     const expected = result.expected!;
