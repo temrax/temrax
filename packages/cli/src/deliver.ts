@@ -925,6 +925,12 @@ function writeBlockedVerification(
   return EXIT.domainBlocked;
 }
 
+function missingBaseMessage(repo: GitRepository, target: string, host: string) {
+  if (readCheckedGit(repo, ['rev-parse', '--is-shallow-repository'])?.trim() === 'true')
+    return 'This clone holds only part of the branch history. Run "git fetch --unshallow", then "temrax deliver" again.';
+  return targetBranchMovedMessage(target, host);
+}
+
 /**
  * Single-user delivery to any non-GitHub Git host (GitLab, Bitbucket, Gitea, self-hosted).
  * Verifies the exact commit locally, requires that the commit is already pushed to the user's
@@ -1004,7 +1010,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (localTarget === null)
     throw new CliRefusal(
       'base_changed',
-      targetBranchMovedMessage(remote.target, origin.displayHost),
+      missingBaseMessage(repo, remote.target, origin.displayHost),
     );
 
   let unusable: string | null = null;
@@ -1070,7 +1076,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (!(await isAncestor(repo, remote.targetTip, head)))
     throw new CliRefusal(
       'base_changed',
-      targetBranchMovedMessage(remote.target, origin.displayHost),
+      missingBaseMessage(repo, remote.target, origin.displayHost),
     );
 
   const checkedPython =

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { commit, countedStock, measured, stock } from './support/criteria.ts';
 import { git } from './support/gate-world.ts';
@@ -19,6 +21,33 @@ async function project(t: TestContext, file: string) {
   };
   return { world, state, remote, deliver };
 }
+
+test('missing ancestry on a shallow direct checkout asks for history before suggesting a merge', async (t) => {
+  const { world, branch, invoke } = await gitHostSetup(t);
+  const boundary = join(world.work, '.git', 'shallow');
+  writeFileSync(boundary, world.head + '\n');
+  const attempt = async (targetTip: string) => {
+    const remote = makeFakeRemote({
+      defaultBranch: 'main',
+      branchName: branch,
+      branchTip: world.head,
+      targetTip,
+    });
+    const { answer } = await invoke({ ...world.host, gitPush: () => remote.runner });
+    assert.equal(answer.refusal, 'base_changed', JSON.stringify(answer));
+    assert.deepEqual(remote.pushInvocations, []);
+    return answer.message;
+  };
+  const missing = 'c'.repeat(40);
+  for (const tip of [missing, world.base]) {
+    assert.equal(
+      await attempt(tip),
+      'This clone holds only part of the branch history. Run "git fetch --unshallow", then "temrax deliver" again.',
+    );
+  }
+  unlinkSync(boundary);
+  assert.match(await attempt(missing), /^The default branch main moved on /u);
+});
 
 test('an observed difference blocks a direct push, even with equal numbers', async (t) => {
   const { world, state, remote, deliver } = await project(
