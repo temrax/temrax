@@ -1,10 +1,15 @@
 name: Question or proposal
 description: Ask about Temrax or suggest an improvement.
+labels:
+  - question
 body:
   - type: markdown
     attributes:
       value: |
-        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new). Remove secrets, personal information and local paths from public examples.
+        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new).
+
+        This issue will be public. Remove personal information, local paths, private hostnames and repository names.
+        Never paste secrets, API keys, tokens, environment files, client session files or full logs.
   - type: textarea
     id: context
     attributes:
@@ -12,6 +17,11 @@ body:
       description: Name the component or documentation you are working with.
     validations:
       required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Temrax version and Git host, if relevant
+      description: Use `npx temrax --version` and name the service, such as GitHub or GitLab. Leave out the repository URL.
   - type: textarea
     id: request
     attributes:
