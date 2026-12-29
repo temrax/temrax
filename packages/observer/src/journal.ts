@@ -5,6 +5,7 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
+  UnknownObserverVersion,
   readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
@@ -36,14 +37,22 @@ export type EntryReader = (line: string) => JournalEntry;
  * run has read of the journal already and takes the rest. An entry is shared, so nobody may change
  * it: it is frozen.
  */
-export function entryReader(seen: Map<string, JournalEntry>): EntryReader {
+export function entryReader(
+  seen: Map<string, JournalEntry>,
+  onNewerVersion?: () => void,
+): EntryReader {
   return (line) => {
     const known = seen.get(line);
     // The collector admits a note. A report reads the line by its own rule.
     if (known !== undefined && !Object.hasOwn(known.event.payload, 'note')) return known;
-    const entry = frozen(readJournalEntry(line));
-    seen.set(line, entry);
-    return entry;
+    try {
+      const entry = frozen(readJournalEntry(line));
+      seen.set(line, entry);
+      return entry;
+    } catch (error) {
+      if (error instanceof UnknownObserverVersion) onNewerVersion?.();
+      throw error;
+    }
   };
 }
 
@@ -54,6 +63,7 @@ function frozen<T>(value: T): T {
 }
 
 export interface ReadOptions {
+  readonly onNewerVersion?: () => void;
   /**
    * Admit notes. Defaults to true: notes written while free text was on stay readable after the
    * setting changes, so a change never breaks the chain.
@@ -67,7 +77,7 @@ export interface ReadOptions {
 /** Reads and validates every line of a destination. */
 export async function readJournal(
   destination: Pick<ObservationDestination, 'lines'>,
-  { freeText = true, account, seen }: ReadOptions = {},
+  { freeText = true, account, seen, onNewerVersion }: ReadOptions = {},
 ): Promise<JournalRead> {
   const entries: JournalEntry[] = [];
   let tip: JournalTip | null = null;
@@ -79,6 +89,7 @@ export async function readJournal(
       entry = seen?.get(line) ?? frozen(localEntry(line, freeText, account));
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
+      if (error instanceof UnknownObserverVersion) onNewerVersion?.();
       invalid++;
       continue;
     }
