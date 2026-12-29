@@ -1133,7 +1133,7 @@ test(
       load: 1,
       lanes: 1,
       stateDir: 'cancel',
-      acquisitionDeadlineMs: 30000,
+      acquisitionDeadlineMs: 90000,
       cancelWaitMs: 60000,
     });
     const oracle = new Oracle(1);
@@ -1154,8 +1154,10 @@ test(
     await waiter.queued();
     waiter.assertWaiting();
 
+    const cancelAt = Date.now();
     const cancelled = await slots.cancel(acquisition);
     assert.equal(cancelled.outcome, 'ended', JSON.stringify(cancelled));
+    assert.ok(Date.now() - cancelAt < 60000);
     assert.equal(lifeOf(identity), 'ended', 'the protected process outlived its confirmed end');
     const ended = await runner.waitRef(runRef, ANSWER_MS);
     assert.equal(ended.event, 'run_outcome', JSON.stringify(ended));

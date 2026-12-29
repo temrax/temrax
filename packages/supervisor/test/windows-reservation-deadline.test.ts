@@ -169,7 +169,7 @@ test(
           cwd: folder,
           args: [
             '-e',
-            `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 10000)`,
+            `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 1500)`,
           ],
           timeoutMs: 2000,
         },
@@ -289,7 +289,7 @@ test(
           cwd: folder,
           args: [
             '-e',
-            `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 10000)`,
+            `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 1500)`,
           ],
           timeoutMs: 2000,
           deadline: Date.now() + 60_000,

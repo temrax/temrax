@@ -24,7 +24,7 @@ writeFileSync(
 );
 renameSync(record + '.partial', record);
 if (role === 'root') appendFileSync(join(folder, 'launches'), 'root\n');
-setTimeout(() => process.exit(0), 60000);
+setTimeout(() => process.exit(0), 120000);
 if (role === 'root' || role === 'branch') {
   const next = role === 'root' ? 'branch' : 'leaf';
   const child = spawn(process.execPath, [import.meta.filename, folder, scenario, next], {

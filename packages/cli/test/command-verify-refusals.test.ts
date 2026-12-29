@@ -227,6 +227,7 @@ test('only the step that runs now is asked for what its command left behind', as
     { pid: 60, parent: 44, name: 'foreign' },
   ];
   const ask = async (step: RunningStep | null, unreadable = 0, expectAsk = false) => {
+    const initialUnreadable = unreadable;
     let asked = 0;
     let looks = 0;
     const shown: string[] = [];
@@ -243,7 +244,7 @@ test('only the step that runs now is asked for what its command left behind', as
       processes,
       5,
     );
-    const targetLooks = step === null ? 6 : unreadable + list.length;
+    const targetLooks = step === null ? 6 : initialUnreadable + list.length;
     const end = Date.now() + 10_000;
     while (Date.now() < end && (looks < targetLooks || (expectAsk && asked === 0))) await delay(20);
     // Allow extra poll intervals to confirm the same step is never asked twice.

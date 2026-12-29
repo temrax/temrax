@@ -137,6 +137,7 @@ while (!fs.existsSync(join(folder, 'go'))) {
   if (Date.now() > goBy) process.exit(90);
   pause(5);
 }
+mark('writing', String(process.pid));
 let written = 0;
 let reported = 0;
 while (streams.some((stream) => stream.at < stream.bytes.length)) {
@@ -194,7 +195,8 @@ const workloadArgs = (job: Job, lines: Lines) => [
   String(lines.stdout),
   String(lines.stderr),
 ];
-const isMarked = (job: Job, name: 'ready' | 'wrote') => existsSync(join(job.folder, name));
+const isMarked = (job: Job, name: 'ready' | 'writing' | 'wrote') =>
+  existsSync(join(job.folder, name));
 function letWorkloadWrite(job: Job): void {
   writeFileSync(join(job.folder, 'go'), '');
 }
@@ -484,6 +486,7 @@ test(
     for (const channel of CHANNELS) assert.ok(large.expected[channel].length >= 3 * MiB);
     const seen = {
       largeStates: new Set<State['state']>(),
+      largeWriting: false,
       largeWrote: false,
       smallWrote: false,
       mediumWrote: false,
@@ -497,6 +500,11 @@ test(
       seen.largeStates.add(inspect(large.ticket).state);
       seen.mediumEnded ||= isEnding(inspect(medium.ticket));
       seen.mediumWrote ||= isMarked(medium.job, 'wrote');
+      const began = !seen.largeWriting && isMarked(large.job, 'writing');
+      if (began) {
+        seen.largeWriting = true;
+        stillSince = Date.now();
+      }
       seen.largeWrote ||= isMarked(large.job, 'wrote');
       seen.smallWrote ||= isMarked(small.job, 'wrote');
       const nowWritten = writtenSoFar(large.job);
@@ -504,7 +512,7 @@ test(
         lastWritten = nowWritten;
         stillSince = Date.now();
       }
-      if (seen.smallWrote && Date.now() - stillSince >= STILL_WINDOW_MS) {
+      if (seen.smallWrote && seen.largeWriting && Date.now() - stillSince >= STILL_WINDOW_MS) {
         seen.heldStill = true;
         return true;
       }
@@ -517,6 +525,7 @@ test(
         `states ${[...seen.largeStates].join(', ')}; medium workload finished writing while held: ` +
         `${seen.mediumWrote}, its end confirmed while held: ${seen.mediumEnded}`,
     );
+    assert.equal(seen.largeWriting, true, 'the large workload began writing');
     assert.equal(seen.largeWrote, false, 'the workload cannot finish writing');
     assert.ok(
       writtenAtRelease < expectedTotal(large),
