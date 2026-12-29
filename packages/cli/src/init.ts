@@ -1216,9 +1216,11 @@ function checkExistingConfiguration(root: string): void {
     const advice =
       problem.stop === 'format_unknown'
         ? 'Choose a supported report format in evidence.stack.commands.'
-        : stack.adapter === COMMAND_STACK
-          ? 'Add a test command to evidence.stack.commands.'
-          : 'Use evidence.stack.commands and environment only with the command adapter.';
+        : problem.detail['reason'] === 'exit_code_requires_stdout'
+          ? 'Format "exit-code" requires "reports": "stdout" in evidence.stack.commands.'
+          : stack.adapter === COMMAND_STACK
+            ? 'Add a test command to evidence.stack.commands.'
+            : 'Use evidence.stack.commands and environment only with the command adapter.';
     conflict(CONFIGURATION, `${problem.stop}. ${advice}`);
   }
   if (checks.length > 0) {

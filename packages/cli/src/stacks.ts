@@ -27,7 +27,7 @@ import {
 import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
 import { commandStack, type AdapterCommand } from './commands/adapter.ts';
-import { reportReader } from './commands/formats/index.ts';
+import { isKnownFormat } from './commands/settings.ts';
 
 export const installedStacks = ['node', 'python', 'command'] as const;
 export type InstalledStack = (typeof installedStacks)[number];
@@ -167,7 +167,7 @@ function readCommands(argument: string | undefined): readonly AdapterCommand[] |
   const commands: AdapterCommand[] = [];
   for (const entry of argument.slice(commandsPrefix.length).split(',')) {
     const [, name, format] = commandEntry.exec(entry) ?? [];
-    if (name === undefined || format === undefined || reportReader(format) === null) return null;
+    if (name === undefined || format === undefined || !isKnownFormat(format)) return null;
     if (commands.some((command) => command.name === name)) return null;
     commands.push({ name, format });
   }
