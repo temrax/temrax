@@ -35,6 +35,27 @@ test('naming a result without reporting it still gets one criteria stop before p
   assert.equal(at.service.advances().length, 1);
 });
 
+test('the first stop names a fixed report beside a missing one but leaves a measurement alone', async (t) => {
+  for (const fixed of [true, false]) {
+    const at = await setup(t);
+    const { deliver } = deliveries(at);
+    commit(
+      at.world.work,
+      stock + '\nCriterion cost: total cost => 5',
+      measured(fixed ? "await t.test('units-after=2', () => {});" : countedStock),
+    );
+    const { answer } = await deliver();
+    assert.equal(answer.reason, 'proof_missing');
+    assert.equal(
+      answer.message,
+      'Nothing was tested or merged yet. ' +
+        (fixed ? 'The test writes the expected text itself for: units-after. ' : '') +
+        'No test reports a value for: cost (expected "5"). This is the only stop for criteria on this branch on this computer.',
+    );
+    assert.deepEqual(at.service.advances(), []);
+  }
+});
+
 test('a fixed report after naming shares the second stop and cannot prove a landing', async (t) => {
   const at = await withInstructions(t);
   const { deliver } = deliveries(at);
@@ -46,7 +67,7 @@ test('a fixed report after naming shares the second stop and cannot prove a land
   assert.equal(second.answer.reason, 'proof_missing');
   assert.equal(
     second.answer.message,
-    'The tests passed. Nothing was merged yet. The test writes the expected text itself for: units-after. This is the only stop for criteria on this branch on this computer.',
+    'Nothing was tested or merged yet. The test writes the expected text itself for: units-after. This is the only stop for criteria on this branch on this computer.',
   );
   assert.ok(second.answer.next[0].includes("await t.test('units-after=' + String(count)"));
   assert.deepEqual(at.service.advances(), []);

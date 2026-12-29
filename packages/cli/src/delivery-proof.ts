@@ -124,7 +124,7 @@ async function gapsBeforeTests(
   lines: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
 ): Promise<CriteriaGaps> {
-  const tests: { id: string; expected: string }[] = [];
+  const tests: CriteriaGaps['tests'][number][] = [];
   const files: { id: string; path: string }[] = [];
   const unreadable: CriteriaGaps['unreadable'][number][] = reading.unreadable.map((item) => ({
     ...item,
@@ -140,6 +140,8 @@ async function gapsBeforeTests(
           files.push({ id, path: file });
       } else if (!(await reportsName(repo, head, id).catch(() => true)))
         tests.push({ id, expected: expected! });
+      else if (await reportsFixedValue(repo, head, id, expected!).catch(() => false))
+        tests.push({ id, expected: expected!, fixed: true });
     }
   }
   return {
@@ -262,7 +264,7 @@ async function reportingGaps({ repo, head }: Project, results: Map<string, Resul
   for (const [id, result] of results) {
     const expected = result.expected!;
     if (result.reason === 'not_reported') gaps.push({ id, expected });
-    if (result.state !== 'proven') continue;
+    if (result.state !== 'proven' || result.by !== 'test') continue;
     const fixed = await reportsFixedValue(repo, head, id, expected).catch(() => null);
     if (fixed === false) continue;
     results.set(id, {

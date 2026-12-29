@@ -18,7 +18,7 @@ test('a different value wins before an outstanding image request, a match reache
   const { work } = at.world;
   appendFileSync(
     join(work, 'tool.mjs'),
-    "\nappendFileSync(process.env.TEMRAX_PROOF, 'units-after=-1\\n');\n",
+    "\nappendFileSync(process.env.TEMRAX_PROOF, 'units-after=' + (2 - 3) + '\\n');\n",
   );
   const { deliver, calls } = deliveries(at);
   commit(work, stock);
