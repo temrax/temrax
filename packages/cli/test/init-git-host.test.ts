@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { run } from '../src/cli.ts';
@@ -436,4 +436,242 @@ test('short SSH absolute path shares init, project identity, observe and ui with
   const urlUi = await invoke('ui', '--no-open');
   assert.equal(urlUi.exit, EXIT.passed);
   assert.equal(urlUi.result.page, scpUi.result.page);
+});
+
+test('plain setup names the real branch and checks reachable SSH and non-main origins before writing', async (t) => {
+  const makeBranchRepo = (
+    branch: string,
+    extraHost?:
+      | Partial<ReturnType<typeof makeHost>['host']>
+      | ((root: string) => Partial<ReturnType<typeof makeHost>['host']>),
+  ) => {
+    const { root, host, lines } = makeHost(t);
+    const extra = typeof extraHost === 'function' ? extraHost(root) : extraHost;
+    const repo = join(root, 'repo');
+    mkdirSync(repo);
+    git(repo, ['init', '--quiet', '--initial-branch', branch]);
+    commitAll(repo, {
+      'package.json': '{"scripts":{"test":"node --test"}}',
+      'cart.test.js': "import 'node:test';\n",
+    });
+    const shown: string[] = [];
+    const client = {
+      ...host,
+      ...extra,
+      environment: { ...host.environment, ...extra?.environment },
+      terminal: () => ({ show: (line: string) => shown.push(line), ask: async () => '' }),
+      github: () => assert.fail('local setup needs no platform API'),
+    };
+    const invoke = async (...argv: string[]) => {
+      const before = process.cwd();
+      try {
+        process.chdir(repo);
+        const exit = await run(argv, client);
+        return { exit, result: JSON.parse(lines.at(-1)!) };
+      } finally {
+        process.chdir(before);
+      }
+    };
+    return { repo, root, invoke, shown };
+  };
+
+  // 1. Unreachable SSH origin on a non-main branch names that branch, never "main".
+  {
+    const { repo, invoke, shown } = makeBranchRepo('8.9');
+    git(repo, ['config', 'remote.origin.url', 'git@forge.example:group/cart.git']);
+    const { exit, result } = await invoke('init');
+    assert.equal(exit, EXIT.passed, JSON.stringify(result));
+    assert.equal(result.hostChecked, false);
+    for (const text of [result.note, shown.join('\n')]) {
+      assert.ok(text.includes('Local 8.9 was not checked against origin/8.9.'), text);
+      assert.doesNotMatch(text, /\bmain\b/u);
+    }
+  }
+
+  // 2. Reachable local bare origin on "master": refuses stale master and stays silent when fresh.
+  {
+    const { repo, root, invoke, shown } = makeBranchRepo('master');
+    const upstream = join(root, 'remote-master');
+    git(root, ['clone', '--quiet', repo, upstream]);
+    git(repo, ['config', 'remote.origin.url', upstream]);
+    const current = git(upstream, ['rev-parse', 'HEAD']);
+    commitAll(upstream, { 'next.txt': 'next' });
+    const stale = await invoke('init');
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.match(stale.result.message, /Branch "master".*origin\/master/u);
+    assert.doesNotMatch(stale.result.message, /\bmain\b/u);
+    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+    git(upstream, ['branch', '-m', 'later']);
+    git(upstream, ['branch', 'master', current]);
+    shown.length = 0;
+    const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    for (const text of [fresh.result.note, shown.join('\n')]) {
+      assert.doesNotMatch(text, /not checked/iu);
+    }
+  }
+
+  // 3. Reachable SSH origin with origin/HEAD -> origin/8.9 (even while checked out on a feature branch):
+  //    stale refuses naming 8.9, matching sets hostChecked: true with no "not checked" sentence,
+  //    unreachable and explicit --repository fall back naming 8.9.
+  {
+    let response: { exit: number | null; stdout: string; stderr: string } = {
+      exit: 0,
+      stdout: '',
+      stderr: '',
+    };
+    const seen: {
+      readonly args: readonly string[];
+      readonly cwd: string;
+      readonly ceiling: string | undefined;
+      readonly physical: string;
+    }[] = [];
+    const { repo, invoke, shown } = makeBranchRepo('8.9', {
+      gitPush: () => ({
+        async run(invocation) {
+          seen.push({
+            args: invocation.args,
+            cwd: invocation.cwd,
+            ceiling: invocation.env.GIT_CEILING_DIRECTORIES,
+            physical: realpathSync.native(invocation.cwd),
+          });
+          return response;
+        },
+      }),
+    });
+    const tip89 = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['remote', 'add', 'origin', 'ssh://git@git.example:2222/team/cart.git']);
+    git(repo, ['update-ref', 'refs/remotes/origin/8.9', tip89]);
+    git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/8.9']);
+    git(repo, ['switch', '--quiet', '-c', 'feature/note']);
+
+    // Stale SSH tip refuses before writing.
+    response = { exit: 0, stdout: `${'b'.repeat(40)}\trefs/heads/8.9\n`, stderr: '' };
+    const stale = await invoke('init');
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.match(stale.result.message, /Branch "8\.9".*origin\/8\.9/u);
+    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]!.args.includes('refs/heads/8.9'));
+    assert.ok(seen[0]!.args.some((arg) => arg.includes('BatchMode=yes')));
+    assert.equal(basename(seen[0]!.cwd), 'room.git');
+    assert.equal(seen[0]!.ceiling, seen[0]!.physical);
+    assert.equal(existsSync(resolve(seen[0]!.cwd, '..')), false);
+
+    // Matching SSH tip succeeds with hostChecked: true and no "not checked" sentence.
+    response = { exit: 0, stdout: `${tip89}\trefs/heads/8.9\n`, stderr: '' };
+    shown.length = 0;
+    const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    for (const text of [fresh.result.note, shown.join('\n')]) {
+      assert.doesNotMatch(text, /not checked/iu);
+    }
+
+    // Unreachable SSH falls back with hostChecked: false naming 8.9.
+    response = { exit: 255, stdout: '', stderr: 'Permission denied' };
+    shown.length = 0;
+    const offline = await invoke('init');
+    assert.equal(offline.exit, EXIT.passed, JSON.stringify(offline.result));
+    assert.equal(offline.result.hostChecked, false);
+    assert.ok(offline.result.note.includes('Local 8.9 was not checked against origin/8.9.'));
+
+    // Explicit --repository skips remote check completely and still names 8.9.
+    const callsBefore = seen.length;
+    const explicit = await invoke('init', '--repository', repo);
+    assert.equal(explicit.exit, EXIT.passed, JSON.stringify(explicit.result));
+    assert.equal(explicit.result.hostChecked, false);
+    assert.equal(seen.length, callsBefore);
+    assert.ok(explicit.result.note.includes('Local 8.9 was not checked against origin/8.9.'));
+  }
+
+  // 4. Reachable HTTPS origin with user HOME / TLS environment: matching and stale cases use
+  //    isolated room.git child depth, canonical ceiling, HTTPS protocol settings, and user HOME/TLS.
+  {
+    let response: { exit: number | null; stdout: string; stderr: string } = {
+      exit: 0,
+      stdout: '',
+      stderr: '',
+    };
+    const seen: {
+      readonly args: readonly string[];
+      readonly cwd: string;
+      readonly env: NodeJS.ProcessEnv;
+      readonly physical: string;
+    }[] = [];
+    let customHome = '';
+    let customCa = '';
+    const { repo, invoke, shown } = makeBranchRepo('release', (root) => {
+      customHome = join(root, 'https-user-home');
+      customCa = join(customHome, 'tls-ca.pem');
+      return {
+        environment: {
+          HOME: customHome,
+          USERPROFILE: customHome,
+          SSL_CERT_FILE: customCa,
+          GIT_CONFIG_PARAMETERS: "'core.sshCommand=evil'",
+        },
+        gitPush: () => ({
+          async run(invocation) {
+            seen.push({
+              args: invocation.args,
+              cwd: invocation.cwd,
+              env: { ...invocation.env },
+              physical: realpathSync.native(invocation.cwd),
+            });
+            return response;
+          },
+        }),
+      };
+    });
+    const tipRelease = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['remote', 'add', 'origin', 'https://git.example/team/cart.git']);
+
+    // Stale HTTPS tip refuses before writing.
+    response = { exit: 0, stdout: `${'c'.repeat(40)}\trefs/heads/release\n`, stderr: '' };
+    const stale = await invoke('init');
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.match(stale.result.message, /Branch "release".*origin\/release/u);
+    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]!.args.includes('refs/heads/release'));
+    assert.ok(seen[0]!.args.includes('protocol.https.allow=always'));
+    assert.equal(
+      seen[0]!.args.some((arg) => arg.includes('BatchMode=yes')),
+      false,
+    );
+    assert.equal(seen[0]!.env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(seen[0]!.env.GIT_ALLOW_PROTOCOL, 'https');
+    assert.equal(seen[0]!.env.SSL_CERT_FILE, customCa);
+    assert.equal(seen[0]!.env.HOME, customHome);
+    assert.equal(seen[0]!.env.GIT_CONFIG_GLOBAL, undefined);
+    assert.equal(seen[0]!.env.GIT_CONFIG_PARAMETERS, undefined);
+    assert.equal(basename(seen[0]!.cwd), 'room.git');
+    assert.equal(seen[0]!.env.GIT_CEILING_DIRECTORIES, seen[0]!.physical);
+    assert.equal(existsSync(resolve(seen[0]!.cwd, '..')), false);
+
+    // Matching HTTPS tip succeeds with hostChecked: true and no "not checked" sentence.
+    response = { exit: 0, stdout: `${tipRelease}\trefs/heads/release\n`, stderr: '' };
+    shown.length = 0;
+    const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    for (const text of [fresh.result.note, shown.join('\n')]) {
+      assert.doesNotMatch(text, /not checked/iu);
+    }
+  }
+
+  // 5. Detached HEAD with no origin/HEAD and no local main does not fabricate "Local main".
+  {
+    const { repo, invoke } = makeBranchRepo('8.9');
+    git(repo, ['checkout', '--quiet', '--detach', 'HEAD']);
+    git(repo, ['branch', '-D', '8.9']);
+    git(repo, ['config', 'remote.origin.url', 'git@forge.example:group/cart.git']);
+    const { exit, result } = await invoke('init');
+    assert.equal(exit, EXIT.passed, JSON.stringify(result));
+    assert.equal(result.hostChecked, false);
+    assert.ok(result.note.includes('The local checkout was not checked against origin.'));
+    assert.doesNotMatch(result.note, /Local main/u);
+  }
 });
