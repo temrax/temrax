@@ -180,12 +180,12 @@ was 1 min 14.5 s.
   default limit is 30 minutes. [Turn on review](../../packages/cli/README.md#turn-on-review)
   describes the steps.
 
-Temrax proves that the delivered version reported the stated result, not that the agent reported
-honestly or stated every requirement. A value written into the test by hand does not count as
-proof, but Temrax does not detect a fixed value that goes through a variable. With single-user
-review enabled and `--request-file` supplied, a second model compared the criteria and test code
-against the request the agent provided; Temrax compares the reported values itself. See
-[Verified limits](gaps.md#verified).
+**Verified** means that the named results were proven for the delivered change, by a test, a
+required check or a line in a file. It does not prove that your agent named everything you asked
+for or measured honestly. A value written into a test by hand does not count, but Temrax can miss
+one that goes through a variable. With single-user review enabled and `--request-file` supplied, a
+second model compared the criteria and test code against the request the agent provided; Temrax
+compares the reported values itself. See [Verified limits](gaps.md#verified).
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified

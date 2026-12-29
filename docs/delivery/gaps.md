@@ -54,10 +54,13 @@ Read these limits alongside [Criteria and Verified](criteria.md) and
   stays unseen. [Turn on review](../../packages/cli/README.md#turn-on-review) and pass your words
   via `temrax review run --request-file <file>` so a second model compares the criteria and test
   code against that request.
-- **Fixed values behind a variable.** Temrax refuses a single-line literal expected value written
-  directly in a reporting call (`fixed_value`), but it does not parse the language and misses a
-  fixed value passed through a variable, constant, or helper line. Require an independent code
-  review or inspect the test diff when you need to confirm that tests compute what they report.
+- **Fixed values that slip through.** Temrax stops once and does not count a single-line literal
+  expected value written directly in a reporting call as proof (`fixed_value`), leaving the
+  delivery **Checks passed, proof open**. Because it does not parse the language, some hardcoded
+  values can still slip through—for example a value passed through a variable, constant, or helper
+  line, or paired with a second computed reporting call for the same name. Require an independent
+  code review or inspect the test diff when you need to confirm that tests compute what they
+  report.
 - **Visual appearance and pictures.** Criteria are proven only by a test-reported text value, a
   required check command, or a newly added line in a file; separate
   [image checks](../image-checks.md) cannot prove a criterion. Mark visual or layout requirements
