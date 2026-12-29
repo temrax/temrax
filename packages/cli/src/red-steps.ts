@@ -20,10 +20,32 @@ import {
 } from '@temrax/verify';
 import { shown } from './commands/answer.ts';
 import { readReport, reportReader } from './commands/formats/index.ts';
+import { readIndex } from './commands/judge.ts';
 
 export interface VerifiedCases {
   readonly passed: number;
   readonly skipped: number;
+  readonly checks?: number;
+}
+
+function isStoredCheckIndex(bytes: Uint8Array): boolean {
+  if (bytes.find((byte) => byte > 32 && byte < 128) !== '{'.charCodeAt(0)) return false;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false;
+    const command = (parsed as Record<string, unknown>)['command'];
+    if (typeof command !== 'string') return false;
+    const index = readIndex(bytes, command);
+    return (
+      index !== null &&
+      index.expected === 'none' &&
+      index.reports.length === 0 &&
+      index.refusal === null &&
+      index.exit === 0
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Reads the bound tree digest from a stored green record for reuse candidate checks. */
@@ -59,6 +81,7 @@ export async function greenCaseCounts(
     );
     let passed = 0;
     let skipped = 0;
+    let checks = 0;
     let counted = false;
     for (const entry of green.steps) {
       let digest: string | null = entry.record;
@@ -71,8 +94,19 @@ export async function greenCaseCounts(
         );
         if (step.origin === 'fresh') {
           if (step.receipt.cases !== null) {
-            passed += step.receipt.cases.passed;
-            skipped += step.receipt.cases.skipped;
+            const reportBytes =
+              step.receipt.cases.passed === 1 &&
+              step.receipt.cases.skipped === 0 &&
+              step.receipt.cases.failed === 0 &&
+              step.receipt.report !== null
+                ? await store.get(step.receipt.report)
+                : null;
+            if (reportBytes !== null && isStoredCheckIndex(reportBytes)) {
+              checks += step.receipt.cases.passed;
+            } else {
+              passed += step.receipt.cases.passed;
+              skipped += step.receipt.cases.skipped;
+            }
             counted = true;
           }
           break;
@@ -80,7 +114,7 @@ export async function greenCaseCounts(
         digest = step.original.record;
       }
     }
-    return counted ? { passed, skipped } : null;
+    return counted ? { passed, skipped, ...(checks > 0 ? { checks } : {}) } : null;
   } catch {
     return null;
   }

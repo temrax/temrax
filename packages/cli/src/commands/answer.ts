@@ -22,12 +22,14 @@ import {
   endedWithoutReport,
   indexPath,
   isMissingGradleReportProblem,
+  judgeCheck,
   judgeReports,
   outputPath,
   readIndex,
   type ReportIndex,
 } from './judge.ts';
 import { leftoversOf, listProcesses, type ListedProcess, type RunningStep } from './leftovers.ts';
+import { isCheckFormat } from './settings.ts';
 
 export type { FailedReason } from './failure-text.ts';
 
@@ -208,11 +210,16 @@ export function watchCommands(
       ...{ keeping: (adapter) => adapter, firstFailed },
     };
   const keepFirst = (name: string) => {
-    const reader = readerOf(commands.find((command) => command.name === name)?.format ?? '');
+    const format = commands.find((command) => command.name === name)?.format ?? '';
+    const check = isCheckFormat(format);
+    const reader = check ? null : readerOf(format);
     const index = indexOf(root, name);
-    if (reader === null || index === null || firstFailed.has(name)) return;
+    if ((!check && reader === null) || index === null || firstFailed.has(name)) return;
     const read = (number: number) => readPrivateFile(root, copyPath(name, number));
-    firstFailed.set(name, shown(judgeReports(index, reader, read).failed));
+    firstFailed.set(
+      name,
+      shown((check ? judgeCheck(index) : judgeReports(index, reader!, read)).failed),
+    );
   };
   const waitedFor = new Map<string, readonly ListedProcess[]>();
   const asked = new Set<string>();
@@ -265,10 +272,11 @@ export function watchCommands(
     answer: ({ folder, passed }) => ({
       commands: commands.flatMap(({ name, format }) => {
         const index = indexOf(root, name);
-        const reader = readerOf(format);
+        const check = isCheckFormat(format);
+        const reader = check ? null : readerOf(format);
         const output = passed.has(name) ? undefined : keepOutput(root, name, index, folder);
         // A command that did not run has nothing to say.
-        if (reader === null || (index === null && output === undefined)) return [];
+        if ((!check && reader === null) || (index === null && output === undefined)) return [];
         const read = (number: number) => readPrivateFile(root, copyPath(name, number));
         const team = teamDiagnostics.getStore();
         const failures: {
@@ -286,23 +294,25 @@ export function watchCommands(
                 flaky: [] as readonly string[],
                 problems: ['The command did not finish.'],
               }
-            : judgeReports(
-                index,
-                reader,
-                read,
-                team
-                  ? undefined
-                  : (failedIndex, id, message) => {
-                      if (failedIndex < SHOWN)
-                        failures.push({ index: failedIndex, name: id, message });
-                    },
-                team
-                  ? undefined
-                  : (reportIndex, bytes) => {
-                      if (failedReports.length < SHOWN)
-                        failedReports.push({ number: reportIndex, bytes });
-                    },
-              );
+            : check
+              ? judgeCheck(index)
+              : judgeReports(
+                  index,
+                  reader!,
+                  read,
+                  team
+                    ? undefined
+                    : (failedIndex, id, message) => {
+                        if (failedIndex < SHOWN)
+                          failures.push({ index: failedIndex, name: id, message });
+                      },
+                  team
+                    ? undefined
+                    : (reportIndex, bytes) => {
+                        if (failedReports.length < SHOWN)
+                          failedReports.push({ number: reportIndex, bytes });
+                      },
+                );
         const { failed, flaky, problems } = judged;
         if (index !== null)
           team?.counts.set(name, { passed: judged.passed, skipped: judged.skipped });

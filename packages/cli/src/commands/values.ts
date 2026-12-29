@@ -25,6 +25,8 @@ export interface Reported {
 export interface StepValues {
   readonly step: string;
   readonly command: string | null;
+  /** True only for a base-configured `exit-code` check with a validated green check index. */
+  readonly check?: true;
   /** Earlier command indexes did not collect observations. */
   readonly reported: Reported | null;
 }
@@ -175,7 +177,19 @@ export class Observations {
 
 const unreadable: Reported = { problem: 'unreadable_values', names: [] };
 
-function storedValues(step: string, bytes: Uint8Array): StepValues {
+function isValidCheckValues(command: string, values: Reported | undefined): values is Reported {
+  if (!values || values.problem !== null) return false;
+  if (!criterionName.test(command)) return values.names.length === 0;
+  return (
+    values.names.length === 1 &&
+    values.names[0]!.name === command &&
+    values.names[0]!.withheld === null &&
+    values.names[0]!.seen.length === 1 &&
+    values.names[0]!.seen[0] === 'passed'
+  );
+}
+
+function storedValues(step: string, bytes: Uint8Array, checks?: ReadonlySet<string>): StepValues {
   const unknown = { step, command: null, reported: unreadable };
   try {
     // The XML reader owns decoding of the (usually much larger) test reports.
@@ -188,6 +202,18 @@ function storedValues(step: string, bytes: Uint8Array): StepValues {
         const index = readIndex(bytes, report.command);
         if (!index || index.exit !== 0 || index.refusal !== null || index.problems.length)
           return unknown;
+        const configured = checks?.has(index.command) ?? false;
+        if (index.expected === 'none') {
+          if (
+            !configured ||
+            index.reports.length > 0 ||
+            index.process.command === null ||
+            !isValidCheckValues(index.command, index.values)
+          )
+            return unknown;
+          return { step, command: index.command, check: true, reported: index.values };
+        }
+        if (configured) return unknown;
         return { step, command: index.command, reported: index.values ?? null };
       }
       // A built-in Playwright report has already been judged. It carries no observations.
@@ -227,6 +253,7 @@ async function originalStep(store: EvidenceStore, step: string, run: string, rec
 export async function reportedInGreenRun(
   evidence: EvidenceStore,
   green: string,
+  checks?: ReadonlySet<string>,
 ): Promise<readonly StepValues[] | null> {
   try {
     const record = await readGreenRecord(evidence, green);
@@ -240,7 +267,7 @@ export async function reportedInGreenRun(
       if (current.class !== 'test' || exit !== 0 || cases.failed !== 0 || !report) return null;
       const bytes = await readEvidence(evidence, report);
       if (!bytes) return null;
-      values.push(storedValues(current.step, bytes));
+      values.push(storedValues(current.step, bytes, checks));
     }
     return values;
   } catch {

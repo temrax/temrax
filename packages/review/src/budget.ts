@@ -9,6 +9,10 @@ export interface RoundWork {
   readonly order: string;
   readonly pullRequest: number;
   readonly judged: readonly ReviewUnit[];
+  /** Additional inputs charge a round but never change a replacement link. */
+  readonly criteria?: string | null;
+  readonly request?: string | null;
+  readonly missingInput?: true;
   /** The corrected files outside the judged list that reopen a verdict asking for changes. */
   readonly corrected?: readonly ReviewUnit[];
 }
@@ -24,6 +28,7 @@ type Past = RoundWork & {
 
 export interface RoundBudget {
   readonly units: number;
+  readonly inputsChanged?: true;
   readonly history: readonly string[];
   readonly links: readonly string[];
   readonly delta: readonly string[];
@@ -97,13 +102,26 @@ export function roundBudget(work: RoundWork, records: readonly Past[]): RoundBud
   const { entries: history, links } = linked(work, records);
   const entries = chargeable(work, history);
   let units = 1;
+  let inputsChanged = false;
   let delta: string[] = [];
   for (const [i, item] of entries.entries()) {
     const next = entries[i + 1];
-    delta = changedUnits(item.judged, (next ?? work).judged);
+    const after = next ?? work;
+    inputsChanged =
+      !!item.missingInput ||
+      !!after.missingInput ||
+      (item.criteria ?? null) !== (after.criteria ?? null) ||
+      (item.request ?? null) !== (after.request ?? null);
+    delta = changedUnits(item.judged, after.judged);
     if (!next && work.corrected)
       delta = [...new Set([...delta, ...work.corrected.map((unit) => unit.path)])].sort();
-    if (delta.length > 0 || next?.reopened) units++;
+    if (delta.length > 0 || next?.reopened || inputsChanged) units++;
   }
-  return { units, delta, links, history: history.map((item) => item.digest) };
+  return {
+    units,
+    delta,
+    links,
+    ...(inputsChanged ? { inputsChanged: true as const } : {}),
+    history: history.map((item) => item.digest),
+  };
 }
