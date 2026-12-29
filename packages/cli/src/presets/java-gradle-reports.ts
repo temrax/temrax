@@ -5,12 +5,17 @@
 // isolate them cleanly or XML reports are disabled.
 import { posix } from 'node:path';
 import { inspectGradleSettings, tokenizeGradle } from './java-gradle-settings.ts';
-import type { PresetProject } from './types.ts';
+import { filteredTestsNotRun, type NotRun, type PresetProject } from './types.ts';
 
 const buildFilePattern = /^(?:(.*)\/)?build\.gradle(?:\.kts)?$/u;
 const isModuleFolder = (folder: string) => !/(?:^|\/)src(?:\/|$)/u.test(folder);
 const SAFE_TASK_NAME = /^[A-Za-z_][A-Za-z0-9_.-]*$/u;
 const MAX_SPLIT_TASKS = 31;
+const TEST_FILTER_BLOCKS: readonly RegExp[] = [
+  /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*(?:configureEach|all))?\s*\{/gu,
+  /(?:^|[\n;{])\s*(?:tasks\.)?test(?:\s*\.\s*configure)?\s*\{/gu,
+  /\b(?:tasks\.)?(?:named|getByName)\s*(?:<\s*Test\s*>)?\s*\(\s*["']test["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)(?:\s*\.\s*configure)?\s*\{/gu,
+];
 
 type XmlLocation =
   | { readonly kind: 'default' }
@@ -55,19 +60,11 @@ export type ExcludedTag = Pick<TagOmission, 'file' | 'tag' | 'alternatives'> & {
   readonly folder: string;
 };
 
-export interface IncludedTags {
-  readonly folder: string;
-  readonly file: string;
-  /** Literal tags in `includeTags(...)`, or `null` when an expression is unresolved. */
-  readonly tags: readonly (string | null)[];
-}
-
 export type GradleReportAnalysis =
   | {
       readonly kind: 'ok';
       readonly splits: readonly GradleSplitTask[];
       readonly excludedTags: readonly ExcludedTag[];
-      readonly includedTags: readonly IncludedTags[];
     }
   | { readonly kind: 'refusal'; readonly reason: string };
 
@@ -606,7 +603,6 @@ function inspectModuleBuild(
   readonly tasks: ReadonlyMap<string, TaskReportConfig>;
   readonly wiredExtraTasks: ReadonlySet<string>;
   readonly excludedTags: readonly TagOmission[];
-  readonly includedTags: readonly Omit<IncludedTags, 'folder'>[];
 } {
   const tasks = new Map<string, TaskReportConfig>();
   const filters: TagFilter[] = [];
@@ -646,10 +642,7 @@ function inspectModuleBuild(
       shared || sharedRanges.some(([start, end]) => pos >= start && pos < end);
 
     // 1. `tasks.withType(Test)` / `tasks.withType<Test>().configureEach` (also inside `tasks { ... }`).
-    for (const block of findBlocks(
-      text,
-      /\b(?:tasks\.)?withType\s*(?:<\s*Test\s*>(?:\s*\(\s*\))?|\(\s*Test(?:::class(?:\.java)?)?\s*\))(?:\s*\.\s*(?:configureEach|all))?\s*\{/gu,
-    )) {
+    for (const block of findBlocks(text, TEST_FILTER_BLOCKS[0]!)) {
       withTypeConfig.file = file;
       filters.push(...tagFilters(block.body, file, null, classes));
       applyTaskBlockSettings(block.body, withTypeConfig, null);
@@ -682,11 +675,7 @@ function inspectModuleBuild(
     }
 
     // 3. Built-in `test` configuration blocks.
-    const testConfigs: readonly RegExp[] = [
-      /(?:^|[\n;{])\s*(?:tasks\.)?test(?:\s*\.\s*configure)?\s*\{/gu,
-      /\b(?:tasks\.)?(?:named|getByName)\s*(?:<\s*Test\s*>)?\s*\(\s*["']test["'](?:\s*,\s*Test(?:::class(?:\.java)?)?)?\s*\)(?:\s*\.\s*configure)?\s*\{/gu,
-    ];
-    for (const pattern of testConfigs) {
+    for (const pattern of TEST_FILTER_BLOCKS.slice(1)) {
       for (const block of findBlocks(text, pattern)) {
         const entry = ensure('test', file, false);
         filters.push(...tagFilters(block.body, file, 'test', classes));
@@ -818,20 +807,7 @@ function inspectModuleBuild(
           : [],
       ),
     }));
-  const testIncludes = filters.filter(
-    ({ task, exclude }) => !exclude && (task === null || task === 'test'),
-  );
-  const includedTags: Omit<IncludedTags, 'folder'>[] = [];
-  if (testIncludes.length > 0) {
-    const byFile = new Map<string, (string | null)[]>();
-    for (const rule of testIncludes) {
-      const list = byFile.get(rule.file) ?? [];
-      if (!list.includes(rule.tag)) list.push(rule.tag);
-      byFile.set(rule.file, list);
-    }
-    for (const [file, tags] of byFile) includedTags.push({ file, tags });
-  }
-  return { tasks, wiredExtraTasks, excludedTags, includedTags };
+  return { tasks, wiredExtraTasks, excludedTags };
 }
 
 /**
@@ -860,8 +836,7 @@ export function analyzeGradleReports(
     if (!isModuleFolder(folder) || isExcluded(folder)) continue;
     buildByFolder.set(folder, path);
   }
-  if (buildByFolder.size === 0)
-    return { kind: 'ok', splits: [], excludedTags: [], includedTags: [] };
+  if (buildByFolder.size === 0) return { kind: 'ok', splits: [], excludedTags: [] };
 
   // Extract root `subprojects { ... }` and `allprojects { ... }` blocks so subproject-wide
   // `junitXml` settings or colliding tasks reach every active submodule.
@@ -896,7 +871,6 @@ export function analyzeGradleReports(
   const hasSubmodules = sortedFolders.some((folder) => folder !== '.');
   const splits: GradleSplitTask[] = [];
   const excludedTags: ExcludedTag[] = [];
-  const includedTags: IncludedTags[] = [];
   const allBuildTaskNames = new Map<string, number>();
 
   const analyzedModules: {
@@ -930,9 +904,6 @@ export function analyzeGradleReports(
     if (scripts.length === 0) continue;
     const inspected = inspectModuleBuild(scripts, unitModules.has(folder));
     for (const filter of inspected.excludedTags) excludedTags.push({ ...filter, folder });
-    if (unitModules.has(folder)) {
-      for (const filter of inspected.includedTags) includedTags.push({ ...filter, folder });
-    }
     analyzedModules.push({
       folder,
       file: ownFile ?? rootBuildFile ?? 'build.gradle',
@@ -1072,5 +1043,29 @@ export function analyzeGradleReports(
     };
   }
 
-  return { kind: 'ok', splits, excludedTags, includedTags };
+  return { kind: 'ok', splits, excludedTags };
+}
+
+/** Names each tracked Gradle script that sets `includeTags` on `test` or `withType(Test)`. */
+export function gradleIncludeTagFilters(project: PresetProject): readonly NotRun[] {
+  const found: NotRun[] = [];
+  for (const file of project.paths) {
+    if (!/\.gradle(?:\.kts)?$/u.test(file) || /(?:^|\/)src\/[^/]*[tT]est[^/]*\//u.test(file))
+      continue;
+    const raw = project.read(file);
+    if (!raw?.includes('includeTags')) continue;
+    const stripped = stripGradleComments(raw);
+    const includes = TEST_FILTER_BLOCKS.flatMap((pattern) =>
+      findBlocks(stripped, pattern).flatMap(({ body }) =>
+        tagFilters(body, file, 'test', []).filter(({ exclude }) => !exclude),
+      ),
+    );
+    if (includes.length === 0) continue;
+    const tags = [...new Set(includes.map(({ tag }) => tag))];
+    const label = tags.every((tag): tag is string => tag !== null)
+      ? `JUnit includeTags (${tags.map((tag) => JSON.stringify(tag)).join(', ')})`
+      : 'JUnit includeTags filter';
+    found.push(filteredTestsNotRun(posix.dirname(file), file, label));
+  }
+  return found;
 }

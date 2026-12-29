@@ -330,42 +330,62 @@ test('V1.362: Gradle names JUnit includeTags directly and stays quiet without an
     [['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")']],
   );
 
-  // Named: dynamic/unresolved includeTags expression.
+  // Named: dynamic/unresolved includeTags expression -> plain "JUnit includeTags filter".
   assert.deepEqual(
     notRun({
       ...twoTags,
       'build.gradle.kts': 'tasks.test { useJUnitPlatform { includeTags(selectedTag) } }',
     }),
-    [['.', 'build.gradle.kts', 'filters tests through unresolved JUnit includeTags filter']],
+    [['.', 'build.gradle.kts', 'filters tests through JUnit includeTags filter']],
   );
 
-  // Named: combined literal + unresolved tags in root build plus applied script keeps every source file and known tag.
+  // Named: mixed expression + literal in one script emits one generic line; separate script keeps its own plain tags.
   assert.deepEqual(
     notRun({
       ...twoTags,
       'build.gradle.kts':
-        'apply(from = "more.gradle.kts")\ntasks.test { useJUnitPlatform { includeTags("fast"); includeTags(selectedTag) } }',
+        'tasks.test { useJUnitPlatform { includeTags(System.getProperty("tag", "slow"), "fast") } }',
       'more.gradle.kts': 'tasks.test { useJUnitPlatform { includeTags("slow") } }',
     }),
     [
-      ['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")'],
-      ['.', 'build.gradle.kts', 'filters tests through unresolved JUnit includeTags filter'],
+      ['.', 'build.gradle.kts', 'filters tests through JUnit includeTags filter'],
       ['.', 'more.gradle.kts', 'filters tests through JUnit includeTags ("slow")'],
     ],
   );
 
-  // Named via root subprojects block on a tested submodule.
+  // Named by file (not module): root subprojects block names root file, applied script names its own folder and file.
   assert.deepEqual(
     notRun({
       ...gradle,
       'build.gradle.kts': `subprojects { ${includeFast} }`,
     }),
-    [['api', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")']],
+    [['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")']],
+  );
+  assert.deepEqual(
+    notRun({
+      ...gradle,
+      'build.gradle': 'subprojects { apply from: "$rootDir/gradle/tests.gradle" }',
+      'gradle/tests.gradle': includeFast,
+    }),
+    [['gradle', 'gradle/tests.gradle', 'filters tests through JUnit includeTags ("fast")']],
   );
 
-  // Twin (nothing to name): no includeTags filter on test.
+  // Named: Groovy paren-less includeTags keeps plain literal tags.
   assert.deepEqual(
-    notRun({ ...twoTags, 'build.gradle.kts': 'tasks.test { useJUnitPlatform() }' }),
+    notRun({
+      ...twoTags,
+      'build.gradle': "tasks.test { useJUnitPlatform { includeTags 'fast', 'unit' } }",
+    }),
+    [['.', 'build.gradle', 'filters tests through JUnit includeTags ("fast", "unit")']],
+  );
+
+  // Twin (nothing to name): no includeTags filter on test, string literals, and fixture scripts under src/test/ are ignored.
+  assert.deepEqual(
+    notRun({
+      ...twoTags,
+      'build.gradle.kts': 'tasks.test { useJUnitPlatform(); println("includeTags (fast)") }',
+      'src/test/resources/fixture/build.gradle': includeFast,
+    }),
     [],
   );
 
