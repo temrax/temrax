@@ -271,6 +271,18 @@ After the command has ended, Temrax copies all reports to its private folder and
 with the path, the size and the SHA-256 of each. This index is the one report of the step. Its
 digest in the receipt binds every single report.
 
+For a command that exits successfully without a refusal, the index also records observations
+from passing cases in those same bytes and from the command's temporary proof file. Each
+name keeps up to two distinct values. The index marks withheld values, unreadable input and
+overflow. Older indexes have no such field. Only a green run supplies observations, through
+the original receipt of each test step. Observations do not change the run's verdict.
+
+A command may append UTF-8 `name=value` lines ending in LF or CRLF to the file named by
+`TEMRAX_PROOF` (1 MiB maximum), with names matching `[a-z][a-z0-9_-]{0,63}` as in
+`docs/delivery/criteria.md`. Node's JUnit summary identifies its case names across reporter
+versions. A passing subtest can still supply a value if a parent marked `todo` fails later
+and the reporter records neither the parent's failure nor a skip of that subtest.
+
 The reading of a JUnit report from a project command is more tolerant about form than
 [the readers of the Node and Python runners](stack-runners.md) and as strict about results:
 

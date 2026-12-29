@@ -99,6 +99,27 @@ test('pytest lists and reports the kettle project as the runner reads it', { ski
   assert.deepEqual(evidence.cases, { total: 15, passed: 8, failed: 5, skipped: 2 });
 });
 
+test(
+  'pytest records a named property inside its passed case with either JUnit family',
+  { skip: skip || (!existsSync(python!) && 'the configured Python is absent') },
+  (t) => {
+    for (const family of ['default', 'xunit1']) {
+      const root = project(t, {
+        'tests/test_order.py':
+          'def test_stock(record_property):\n    record_property("balance-after", 2)\n',
+        ...(family === 'xunit1' ? { 'pytest.ini': '[pytest]\njunit_family = xunit1\n' } : {}),
+      });
+      const { ran } = run(root);
+      assert.equal(ran.status, 0, ran.stderr.toString());
+      const xml = readFileSync(join(root, report), 'utf8');
+      assert.match(
+        xml,
+        /<testcase\b[^>]*name="test_stock"[^>]*>\s*<properties>\s*<property name="balance-after" value="2"\s*\/>\s*<\/properties>\s*<\/testcase>/u,
+      );
+    }
+  },
+);
+
 test('a clean suite is green only with its exit code', { skip }, (t) => {
   const root = project(t, {
     'tests/test_cups.py': 'def test_one():\n    assert True\n\ndef test_two():\n    assert 2\n',
