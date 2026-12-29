@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { indexPath, readIndex, reportFolder } from '../src/commands/judge.ts';
+import { node24, node26 } from './support/node-value-reports.ts';
 import { command, holding, PASSED, runOnce, suite } from './support/test-command.ts';
 
 const named = (name: string, ...seen: string[]) => ({ name, seen, withheld: null });
@@ -55,8 +56,20 @@ test('only passed case properties and Node test names supply values', async (t) 
   }
 });
 
+test('only a Node summary identifies case names on Node 24 and 26', async (t) => {
+  for (const xml of [node24, node26]) {
+    const plain = xml.slice(0, xml.indexOf('<!-- tests')) + '</testsuites>';
+    assert.deepEqual((await runReport(t, plain)).index.values, reported());
+    assert.deepEqual((await runReport(t, xml)).index.values, reported(balance));
+  }
+  const table = suite(
+    '<testcase classname="test" name="size=10"><properties><property name="units" value="3"/></properties></testcase>',
+  );
+  assert.deepEqual((await runReport(t, table)).index.values, reported(named('units', '3')));
+});
+
 test('Node reports preserve text and equals signs but cannot disambiguate quote escapes', async (t) => {
-  const xml = suite(
+  const cases = suite(
     [
       'words=say &amp;quot;hi&amp;quot;',
       'entity=&amp;quot;',
@@ -67,6 +80,10 @@ test('Node reports preserve text and equals signs but cannot disambiguate quote 
       .map((name) => '<testcase classname="test" name="' + name + '"/>')
       .join(''),
   );
+  const xml =
+    '<testsuites>' +
+    cases.slice(cases.indexOf('<testsuite ')) +
+    node24.slice(node24.indexOf('<!-- tests'));
   assert.deepEqual(
     (await runReport(t, xml)).index.values,
     reported(
@@ -189,16 +206,47 @@ test('a command retains the first thousand names and marks overflow', async (t) 
   }
 });
 
+test('ordinary spaces can surround observations but invisible differences cannot disappear', async (t) => {
+  const { index } = await runReport(
+    t,
+    PASSED,
+    Buffer.from('balance-after= 2  \nnbsp=\u00a02\nmark=\ufeff2\nend=2\u202f\n'),
+  );
+  assert.deepEqual(
+    index.values,
+    reported(
+      balance,
+      omitted('nbsp', 'not_plain'),
+      omitted('mark', 'not_plain'),
+      omitted('end', 'not_plain'),
+    ),
+  );
+});
+
+test('a command that cannot start leaves no proof or observations', async (t) => {
+  const own = command({ reports: 'stdout' });
+  const { reports } = await runOnce(t, own, { 'source.txt': 'sample' }, (repository) => ({
+    start: join(repository, 'missing-program'),
+    file: null,
+  }));
+  const index = readIndex(readFileSync(join(reports, indexPath(own.name))), own.name);
+  assert.ok(index?.refusal);
+  assert.equal(index.exit, null);
+  assert.equal(index.values, undefined);
+  assert.equal(existsSync(join(reports, reportFolder(own.name), 'proof')), false);
+});
+
 test('an absent, replaced or oversized proof cannot hide the result of a passing command', async (t) => {
   for (const change of [
     'unlinkSync(proof)',
     'unlinkSync(proof);mkdirSync(proof)',
+    "linkSync(proof,proof+'.other')",
     'truncateSync(proof,1024*1024+1)',
   ]) {
     const own = command({ reports: 'stdout', args: ['tool.mjs'] });
     const { reports, exit, evidence } = await runOnce(t, own, {
       'tool.mjs': `
-      import {unlinkSync,mkdirSync,truncateSync} from 'node:fs';
+      import {linkSync,unlinkSync,mkdirSync,truncateSync} from 'node:fs';
       const proof=process.env.TEMRAX_PROOF;
       ${change};
       process.stdout.write(${JSON.stringify(PASSED)});
