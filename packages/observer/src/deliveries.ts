@@ -246,10 +246,14 @@ async function landedLine(
   return line.reverse();
 }
 
+/** Compare only the work. A rebase can omit commits that changed no file. */
+function changedTrees(row: readonly LineCommit[], baseTree: string) {
+  return row.filter(({ tree }, i) => tree !== (i === 0 ? baseTree : row[i - 1]!.tree));
+}
+
 /**
- * The decided heads that "Rebase and merge" on GitHub wrote anew, by the last commit it wrote. Every one
- * has the files and the words of the commit it replaces, on the base that was decided. Only the whole row
- * proves the pull request: the same files at its end can come from another one.
+ * Identify a rewritten row by its files and subjects on the decided base. Empty commits can
+ * carry criteria, so even a complete match does not witness the pull request head.
  */
 async function rebasedHeads(
   repository: string,
@@ -273,12 +277,15 @@ async function rebasedHeads(
       if (error instanceof GitReadFailure) return [];
       throw error;
     });
-    const same = ({ commit, tree, subject, parents }: LineCommit, index: number) =>
-      parents.length === 1 &&
-      commit !== row[index]?.commit &&
-      tree === row[index]?.tree &&
-      subject === row[index].subject;
-    if (own.length !== row.length || !own.every(same)) continue;
+    if (own.some((item) => item.parents.length !== 1)) continue;
+    const baseTree = commits[base]!.tree;
+    const written = changedTrees(row, baseTree);
+    const work = changedTrees(own, baseTree);
+    const same = ({ commit, tree, subject }: LineCommit, index: number) =>
+      commit !== written[index]?.commit &&
+      tree === written[index]?.tree &&
+      subject === written[index].subject;
+    if (!work.length || work.length !== written.length || !work.every(same)) continue;
     if (goesOn(commits, last)) continue;
     rebased.set(row.at(-1)!.commit, decision);
     for (const { commit } of row.slice(0, -1)) parts.add(commit);
@@ -346,7 +353,8 @@ export async function readMainLine(
   const pulls = decidedPulls(decisions);
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
-  /** The heads whose landing is certain. */
+  // Keep the existing attribution hints separate from the heads that can establish a proof.
+  const witnessedHeads = new Map<string, string>();
   const heads: LandedHead[] = [];
   const line: LineEntry[] = [];
   let totalUnnamed = 0;
@@ -359,7 +367,8 @@ export async function readMainLine(
     const preset = branch === null ? undefined : MERGE_SUBJECT.exec(subject)?.[1];
     const pressed = preset === undefined ? null : Number.parseInt(preset, 10);
     const titled = titleNumber(subject) ?? pressed;
-    const own = byHead.get(commit) ?? rebased.get(commit);
+    const directHead = byHead.get(commit);
+    const own = directHead ?? rebased.get(commit);
     const partial = titled === null && goesOn(commits, index);
     const merged = partial ? undefined : byTree.get(treeKey(parents[0], tree));
     // What the gate said about this very branch outweighs the subject, which can name an issue. A tree
@@ -386,8 +395,12 @@ export async function readMainLine(
     };
     landings.push(landing);
     if (pullRequest === undefined) continue;
-    // The head itself on main can be a merge of main into the branch, and its second parent is main then.
-    const head = own?.head ?? (parents.length === 2 ? parents[1] : decision?.head);
+    // A rebased row may have lost an empty commit with a new criterion. Keep its attribution,
+    // but require a timeline witness just as for a squash. A direct head can itself be a merge.
+    const parent = parents.length === 2 ? parents[1] : undefined;
+    const witnessed = directHead?.head ?? parent;
+    if (witnessed !== undefined) witnessedHeads.set(commit, witnessed);
+    const head = own?.head ?? parent ?? decision?.head;
     if (pullRequest !== null && head !== undefined && head !== commit)
       heads.push({ head, pullRequest, landing: commit });
     const delivery = pullRequest === null ? commit : nameOf(subject, pullRequest, matcher);
@@ -407,7 +420,17 @@ export async function readMainLine(
   const trees = new Set(commits.map(({ tree }) => tree));
   const formerNames = firstWords(matcher === null ? commits : [], merges);
   const directCommitsIndex: DirectCommitIndex = { totalUnnamed, unnamedThrough };
-  return { merges, unregistered, landings, heads, line, trees, formerNames, directCommitsIndex };
+  return {
+    merges,
+    unregistered,
+    landings,
+    heads,
+    witnessedHeads,
+    line,
+    trees,
+    formerNames,
+    directCommitsIndex,
+  };
 }
 
 // The old reader used the first word of a numbered subject. A gate decision can identify

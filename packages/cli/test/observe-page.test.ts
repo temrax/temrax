@@ -84,6 +84,8 @@ function view(
   });
   return {
     ...{ analysis, report, measurements, lines, deliveries },
+    proofsSince: null,
+    landingProofs: new Map(),
     config: resolveConfig(),
     decisions: [],
     refused: [],
