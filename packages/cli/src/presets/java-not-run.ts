@@ -650,8 +650,20 @@ function reachableMavenModules(project: PresetProject): {
     }
   };
   for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile);
-  if (rootModules.length === 0 && defaultProfileRoots.length === 0)
-    return { active: null, profileModules };
+  if (rootModules.length === 0 && defaultProfileRoots.length === 0) {
+    const rootPackaging = valueOf(without(rawRoot, 'parent'), 'packaging');
+    const rootHasOwnSources = project.paths.some((path) => path.startsWith('src/'));
+    const hasNestedPom = project.paths.some(
+      (path) => path.endsWith('/pom.xml') && isModule(posix.dirname(path)),
+    );
+    return {
+      active:
+        hasNestedPom && rootHasOwnSources && rootPackaging !== 'pom'
+          ? new Set<string>(['.'])
+          : null,
+      profileModules,
+    };
+  }
   const active = new Set<string>(['.']);
   const queue = [...rootModules.map((mod) => posix.normalize(mod)), ...defaultProfileRoots];
   while (queue.length > 0) {
