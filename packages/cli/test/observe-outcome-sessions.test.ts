@@ -942,7 +942,7 @@ test('a refused delivery is a row with its reason and its cost until the change 
     (await rows()).map(({ pullRequest, state }) => [pullRequest, state]),
     [
       [12, 'not_verified'],
-      [13, 'verified'],
+      [13, 'earlier'],
     ],
   );
 });
@@ -1011,7 +1011,7 @@ test('a refused change is over when "Rebase and merge" brought its files, and an
     git(repository, null, 'update-ref', 'refs/remotes/origin/main', commit);
   }
   assert.deepEqual(await states(), [
-    [22, 'verified'],
+    [22, 'earlier'],
     [21, 'refused'],
   ]);
 });

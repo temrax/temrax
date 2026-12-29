@@ -19,6 +19,7 @@ import {
   SESSION_CANARY,
 } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
+import { storeFast } from './support/observe-outcome.ts';
 import { makeWorld } from './support/world.ts';
 
 test('observe binds the local account, shares only measurements and leaves single-user observation alone', async (t) => {
@@ -45,6 +46,8 @@ test('observe binds the local account, shares only measurements and leaves singl
     },
     mergeGovernance: { approvers: ['toy-owner'] },
   });
+  // A local proof store from another mode must not start the new rule for the team.
+  storeFast(repository, 'proofs', ['{'], '2025-01-01T00:00:00Z');
   const args = [
     'observe',
     '--repository',
@@ -99,6 +102,11 @@ test('observe binds the local account, shares only measurements and leaves singl
   assert.equal(companion.people.length, 1);
   assert.equal(companion.people[0]!.account, 'First');
   assert.equal(companion.team.deliveries, 1);
+  assert.deepEqual(output().proofs, { verified: 0, open: 0, earlier: 1 });
+  assert.doesNotMatch(
+    readFileSync(output().teamReportJson, 'utf8'),
+    /proofs|proof open|earlier rule/u,
+  );
   const local = JSON.parse(readFileSync(output().reportJson, 'utf8'));
   assert.deepEqual(companion.team.perDelivery, local.figures.costPerCheckedDelivery.perDelivery);
   assert.ok(companion.team.total?.maxUsd);

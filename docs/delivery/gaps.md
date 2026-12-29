@@ -44,6 +44,45 @@ Read these limits alongside the [guarantees](guarantees.md). The
     Studio C++ builds can hang on `vctip.exe` without `vctip.exe -unstable:mark`. Windows arm64 is
     unsupported.
 
+## Verified
+
+Read these limits alongside [Criteria and Verified](criteria.md) and
+[What a green delivery establishes](guarantees.md).
+
+- **Unnamed requirements without a review.** Without a required review, Temrax checks only the
+  criteria the agent wrote into branch commits, so anything you asked for that the agent omitted
+  stays unseen. [Turn on review](../../packages/cli/README.md#turn-on-review) and pass your words
+  via `temrax review run --request-file <file>` so a second model compares the criteria and test
+  code against that request.
+- **Fixed values that slip through.** Temrax stops once and does not count a single-line literal
+  expected value written directly in a reporting call as proof (`fixed_value`), leaving the
+  delivery **Checks passed, proof open**. Because it does not parse the language, some hardcoded
+  values can still slip through—for example a value passed through a variable, constant, or helper
+  line, or paired with a second computed reporting call for the same name. Require an independent
+  code review or inspect the test diff when you need to confirm that tests compute what they
+  report.
+- **Visual appearance and pictures.** Criteria are proven only by a test-reported text value, a
+  required check command, or a newly added line in a file; separate
+  [image checks](../image-checks.md) cannot prove a criterion. Mark visual or layout requirements
+  `Criterion <name> open: <reason>` (delivery lands as **Checks passed, proof open**) and pair
+  them with image checks where needed.
+- **Review host and queue workflow limits.** Required reviews—including review-backed **Verified**
+  with `--request-file`—do not run on GitLab, Bitbucket, Gitea, or other non-GitHub hosts (on
+  GitHub, single-user review supports `github.com` and a configured GitHub Enterprise
+  `githubHost`, the latter verified against recorded answers rather than a live Enterprise server).
+  Update any GitHub merge-queue workflow to Temrax 1.6.0 before sending criteria-bound approvals,
+  or the older workflow refuses them as `record_stale`.
+- **Test runners that filter environment variables.** For tools without a built-in report hook,
+  Temrax passes the report file path in `TEMRAX_PROOF`; a runner inside a container or one that
+  strips environment variables leaves those criteria as **Checks passed, proof open** (and
+  Playwright with the simple setup cannot report values yet). Forward `TEMRAX_PROOF` into the test
+  runner or use a tool with a built-in hook (Vitest, `node --test`, pytest, Go `go-json`, or
+  Gradle JUnit 5); see [Reporting values from tests](criteria.md#reporting-values-from-tests).
+- **Short Git history (shallow clones).** A shallow clone can omit `Criterion` commits on the
+  branch, leaving delivery as **Checks passed, proof open** until the missing commits are fetched.
+  Run `git fetch --unshallow` locally when `temrax deliver` advises it, and fetch full history
+  (`fetch-depth: 0`) in CI or merge-queue workflows that check reviews with criteria.
+
 ## Review coverage
 
 A [review verdict](../design/verdict-record.md) binds only direct imports the reader resolves.
@@ -109,12 +148,6 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   merge queues are available
   for public organization repositories and private repositories on GitHub Enterprise Cloud; see
   [Temrax with your merge queue](your-merge-queue.md).
-- **Criteria reporting and review limits (`1.6.0`).** Playwright with the simple setup cannot
-  report values yet, and test runners inside a container or stripping `TEMRAX_PROOF` leave
-  deliveries as **Checks passed, proof open** unless the tool has a built-in report hook (see
-  [Criteria and Verified](criteria.md)). Review-backed **Verified** (`--request-file`) requires
-  `github.com`, and a queue workflow still running Temrax 1.5.0 treats a 1.6.0 criteria-bound
-  review approval as stale until the workflow is updated.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the

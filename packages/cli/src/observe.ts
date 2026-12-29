@@ -57,6 +57,7 @@ import {
   knownCommits,
   landedCommits,
   outcomeLevels,
+  outcomeProofs,
   attemptMemory,
   sessionMemory,
   type OpenCommits,
@@ -2291,7 +2292,11 @@ async function readProject(
     decisionsTimedOut,
     decisionsIncomplete,
     decisionsRaw,
-    proofStore: await readLandingProofs(request.repository),
+    // A teammate's local proof is not part of the shared history.
+    proofStore:
+      operationSettings(config).mode === 'team'
+        ? { proofs: [], since: null, unreadable: false }
+        : await readLandingProofs(request.repository),
     newerRecord,
     merges,
     /** The heads that a stored decision or a fetched reference names, by their pull request. */
@@ -2450,6 +2455,23 @@ function proofFacts(
   }
   for (const [commit, head] of project.merges.witnessedHeads) heads.set(commit, head);
   return { ...project.proofStore, heads };
+}
+
+/** A single join over the already collected landings serves the page and both answers. */
+export function deliveryProofs(
+  view: Pick<JournalView, 'analysis' | 'deliveries' | 'landingProofs' | 'proofsSince'>,
+) {
+  const merges = new Map(view.deliveries.map((item) => [item.delivery, item.merges]));
+  return outcomeProofs(
+    view.analysis.deliveries.map(({ delivery, judgement }) => ({
+      delivery,
+      checked: judgement.checked,
+      ...(judgement.level === undefined ? {} : { level: judgement.level }),
+      merges: merges.get(delivery) ?? [],
+    })),
+    view.landingProofs,
+    view.proofsSince,
+  );
 }
 
 function viewOf(
@@ -2808,11 +2830,12 @@ function writeUniqueReport<R extends Parameters<typeof writeReport>[2]>(
   settings: Parameters<typeof writeReport>[1],
   report: R,
   outcomes: Parameters<typeof writeReport>[3],
+  proofs: Parameters<typeof writeReport>[4],
 ): { readonly written: ReturnType<typeof writeReport>; readonly report: R } {
   let current = report;
   for (let attempt = 0; ; attempt++) {
     try {
-      return { written: writeReport(root, settings, current, outcomes), report: current };
+      return { written: writeReport(root, settings, current, outcomes, proofs), report: current };
     } catch (error) {
       if (
         (error as NodeJS.ErrnoException | null)?.code !== 'EEXIST' ||
@@ -3334,7 +3357,16 @@ async function collectProject(
         ? reportVersion3(current)
         : current;
   const levels = outcomeLevels(analysis);
-  const { written, report: writtenReport } = writeUniqueReport(request.root, local, report, levels);
+  const proofs = deliveryProofs(view);
+  const counts = { verified: 0, open: 0, earlier: 0 };
+  for (const proof of proofs.values()) counts[proof.state]++;
+  const { written, report: writtenReport } = writeUniqueReport(
+    request.root,
+    local,
+    report,
+    levels,
+    proofs,
+  );
   const reportAt = writtenReport.observedAt;
   const finalCurrent =
     reportAt === current.observedAt ? current : { ...current, observedAt: reportAt };
@@ -3408,6 +3440,7 @@ async function collectProject(
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
+    proofs: counts,
     ...(view.directCommits
       ? {
           directCommits: view.directCommits,
@@ -3447,10 +3480,9 @@ async function collectProject(
     nonGithubHost &&
     (verifiedOnMain ||
       (await hasUnrecordedApprovalOnMain(request.repository, mainCommits, failedVerifyHeads)));
-  const sentence = outcomeLine(
-    finalCurrent,
-    levels,
-    unrecordedDirectDeliveries ? { unrecordedDirectDeliveries: true } : undefined,
-  );
+  const sentence = outcomeLine(finalCurrent, proofs, {
+    unrecordedDirectDeliveries,
+    proofsSince: view.proofsSince,
+  });
   return { exit, status: collection.status, line, sentence, view: finalView };
 }

@@ -1,12 +1,8 @@
 // The one sentence a person reads after `temrax observe` (REQ-OBS-004): the cost of a verified
 // outcome, or why it is unknown. Every figure comes from the report, and a gap is never zero.
-import {
-  cents,
-  exact,
-  type FigureView,
-  type ObservationReport,
-  type OutcomeLevels,
-} from './report.ts';
+import { cents, exact, type FigureView, type ObservationReport } from './report.ts';
+import type { OutcomeProof } from './outcome-proof.ts';
+import type { OutcomeLevel } from './deliveries.ts';
 
 const changes = (count: number) => (count === 1 ? 'change' : 'changes');
 
@@ -31,39 +27,83 @@ function amountOf({ perDelivery, total }: Bounds): string | null {
     : `${atLeast} to ${atMost} USD`;
 }
 
-/** What was green for the counted changes, when a stored merge decision shows it for each. */
-function proof(counted: readonly string[], levels: OutcomeLevels): string {
-  const reviewed = counted.filter((name) => levels.get(name) === 'tests + review').length;
-  const tested = counted.filter((name) => levels.get(name) === 'tests').length;
-  if (reviewed + tested !== counted.length) return '';
-  if (reviewed === 0) return ' verified by tests';
-  return tested === 0
-    ? ' verified by tests and review'
-    : ` (${tested} verified by tests, ${reviewed} by tests and review)`;
+type Entry = ObservationReport['deliveries'][number];
+type Evidence = ReadonlyMap<string, OutcomeProof | OutcomeLevel>;
+
+/** A level from an older reader describes a check, never the proof for a landing. */
+function proofOf(item: Entry, evidence: Evidence) {
+  if (item.state !== 'checked') return undefined;
+  const proof = evidence.get(item.delivery);
+  return !proof || typeof proof === 'string' ? ({ state: 'earlier' } as const) : proof;
+}
+
+function mix(counted: readonly Entry[], proofs: Evidence) {
+  let tested = 0,
+    reviewed = 0;
+  for (const item of counted) {
+    const proof = proofOf(item, proofs);
+    if (proof?.state !== 'verified') continue;
+    if (proof.check === 'tests') tested++;
+    if (proof.check === 'tests + review') reviewed++;
+  }
+  const none = counted.length - tested - reviewed;
+  if (tested === counted.length) return ' checked by tests';
+  if (reviewed === counted.length) return ' checked by tests and a second model';
+  if (none === counted.length) return ' with no test involved';
+  return (
+    ' (' +
+    [
+      ...(tested ? [tested + ' checked by tests'] : []),
+      ...(reviewed
+        ? [reviewed + (tested ? ' by' : ' checked by') + ' tests and a second model']
+        : []),
+      ...(none ? [none + ' with no test involved'] : []),
+    ].join(', ') +
+    ')'
+  );
 }
 
 export interface OutcomeLineContext {
-  /** A non-GitHub project has verified commit(s) already on the main line without a 1.3 or later merge decision. */
+  readonly proofsSince?: string | null;
+  /** A non-GitHub project has verified commit(s) on the main line without a 1.3 or later merge decision. */
   readonly unrecordedDirectDeliveries?: boolean;
 }
 
 function unknownReason(
   { deliveries, figures }: ObservationReport,
+  verified: readonly Entry[],
   context?: OutcomeLineContext,
 ): string {
   if (deliveries.every((item) => item.reasons.includes('merge_unknown')))
     return context?.unrecordedDirectDeliveries
       ? 'Deliveries made with Temrax 1.2 outside GitHub cannot be counted. Your first delivery with this version will be counted.'
       : 'No merged change was found on the main line of this project. After a delivery, run `git fetch` first.';
-  const verified = deliveries.filter((item) => item.state === 'checked');
   if (verified.length === 0)
-    return 'This computer holds no proof that everything the project requires was green for a merged change. `temrax deliver` stores that proof.';
+    return deliveries.some((item) => item.state === 'checked')
+      ? 'No change has landed Verified yet.'
+      : 'This computer holds no proof that everything the project requires was green for a merged change. `temrax deliver` stores that proof.';
   const them = `the verified ${changes(verified.length)}`;
   if (verified.some((item) => Object.keys(item.cost.gaps).length > 0))
     return `The usage recorded for ${them} has no known price or no token counts.`;
   return figures.unattributed.valued > 0
     ? `Sessions of this project were found, but none can be tied to ${them}.`
     : `No session of Claude Code, Codex or Antigravity on this computer belongs to ${them}.`;
+}
+
+/** Sum only members of this group. An unknown upper bound stays unknown. */
+function price(rows: readonly Entry[], divisor = 1) {
+  if (!rows.length) return null;
+  const end = (amounts: readonly (string | null)[]) =>
+    amounts.includes(null)
+      ? null
+      : (amounts.reduce((all, end) => all + Number(end), 0) / divisor).toFixed(9);
+  return amountOf({
+    perDelivery: {
+      minUsd: end(rows.map(({ cost }) => cost.minUsd ?? '0')),
+      maxUsd: end(rows.map(({ cost }) => cost.maxUsd)),
+    },
+    total: { method: rows.some(({ cost }) => cost.method === 'lower') ? 'lower' : 'interval' },
+  });
 }
 
 /** Whether a record is missing that could hold a cost. An unknown time touches no amount. */
@@ -73,37 +113,56 @@ const lacksCostData = ({ coverage }: ObservationReport['deliveries'][number]) =>
     .flatMap((gaps) => Object.keys(gaps))
     .some((gap) => !gap.startsWith('time/'));
 
-/**
- * What went into changes that did not land verified. The cost of a verified one does not hold it. The page
- * adds the work of no change to it, so it has other words there.
- */
-function spentWithout({ deliveries }: ObservationReport, more: string): string {
-  const lost = deliveries.filter((item) => item.state !== 'checked' && item.cost.valued > 0);
-  if (lost.length === 0) return '';
-  const sum = (ends: readonly (string | null)[]) =>
-    ends.includes(null) ? null : ends.reduce((all, end) => all + Number(end), 0).toFixed(9);
-  const amount = amountOf({
-    perDelivery: {
-      minUsd: sum(lost.map(({ cost }) => cost.minUsd ?? '0')),
-      maxUsd: sum(lost.map(({ cost }) => cost.maxUsd)),
-    },
-    total: { method: lost.some(({ cost }) => cost.method === 'lower') ? 'lower' : 'interval' },
-  });
-  if (amount === null) return '';
+function spentWithout(lost: readonly Entry[], more: string) {
+  const amount = price(lost);
+  if (!amount) return '';
   const said = `${amount}${more} went into ${lost.length} ${changes(lost.length)} that did not land verified.`;
   return said[0]!.toUpperCase() + said.slice(1);
 }
 
+function earlierLine(
+  earlier: readonly Entry[],
+  hasVerified: boolean,
+  since: string | null | undefined,
+) {
+  const count = earlier.length;
+  if (!count) return '';
+  if (hasVerified)
+    return `${count} earlier ${changes(count)} ${count === 1 ? 'is' : 'are'} not in this figure.`;
+  const priced = earlier.filter((item) => item.cost.valued > 0);
+  const amount = price(priced, priced.length);
+  const figure = amount ? `${amount} over ${priced.length} ${changes(priced.length)}` : 'unknown';
+  return `Cost per change with passed checks${since ? ' before 1.6' : ''}: ${figure}.`;
+}
+
 export function outcomeLine(
   report: ObservationReport,
-  levels: OutcomeLevels,
+  proofs: Evidence,
   context?: OutcomeLineContext,
 ): string {
-  const { costPerCheckedDelivery: figure } = report.figures;
-  const amount = figure.state === 'unknown' ? null : amountOf(figure);
-  const line = costLine(report, levels, amount, context);
-  const spent = spentWithout(report, amount === null ? '' : ' more');
-  return spent === '' ? line : `${line.replace(/\.$/u, '')}. ${spent}`;
+  const groups = Map.groupBy(report.deliveries, (item) => proofOf(item, proofs)?.state);
+  const verified = groups.get('verified') ?? [];
+  const earlier = groups.get('earlier') ?? [];
+  const open = groups.get('open') ?? [];
+  const lost = [...open, ...(groups.get(undefined) ?? [])].filter((item) => item.cost.valued > 0);
+  const counted = verified.filter((item) => item.cost.valued > 0);
+  const amount = price(counted, counted.length);
+  const result =
+    amount === null
+      ? 'unknown. ' + unknownReason(report, verified, context)
+      : costLine(verified, counted, proofs, amount);
+  const pending =
+    !verified.length && open.length
+      ? `${open.length} ${changes(open.length)} passed ${open.length === 1 ? 'its' : 'their'} checks with the proof open.`
+      : '';
+  return [
+    'Cost per verified outcome: ' + result,
+    pending,
+    spentWithout(lost, amount === null ? '' : ' more'),
+    earlierLine(earlier, verified.length > 0, context?.proofsSince),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 /** One line naming responses of multi-project sessions that could not be assigned to this project. */
@@ -114,16 +173,11 @@ export function undecidableLine(report: Pick<ObservationReport, 'figures'>): str
 }
 
 function costLine(
-  report: ObservationReport,
-  levels: OutcomeLevels,
-  amount: string | null,
-  context?: OutcomeLineContext,
+  verified: readonly Entry[],
+  counted: readonly Entry[],
+  proofs: Evidence,
+  amount: string,
 ): string {
-  const figure = report.figures.costPerCheckedDelivery;
-  if (amount === null)
-    return `Cost per verified outcome: unknown. ${unknownReason(report, context)}`;
-  const verified = report.deliveries.filter((item) => item.state === 'checked');
-  const counted = verified.filter((item) => item.cost.valued > 0);
   const left = verified.length - counted.length;
   // Reviews, QA and other checks alone have a known cost where the writer's client gives no token
   // counts.
@@ -133,13 +187,20 @@ function costLine(
   const missing = [
     ...(left > 0 ? [`the cost of ${left} more verified ${changes(left)} is unknown`] : []),
     ...(unwritten > 0 ? [`the cost of writing ${unwritten} ${changes(unwritten)} is unknown`] : []),
-    ...(Object.keys(figure.total.gaps).length > 0
+    ...(counted.some((item) => Object.keys(item.cost.gaps).length > 0)
       ? ['part of the usage has no known price or no token counts']
       : verified.some(lacksCostData)
         ? ['part of the recorded data is missing']
         : []),
   ];
   const over = `${counted.length} ${changes(counted.length)}`;
-  const names = counted.map((item) => item.delivery);
-  return `Cost per verified outcome: ${amount} over ${over}${proof(names, levels)} (${['estimate at API list prices', ...missing].join('; ')})`;
+  return (
+    amount +
+    ' over ' +
+    over +
+    mix(counted, proofs) +
+    ' (' +
+    ['estimate at API list prices', ...missing].join('; ') +
+    ').'
+  );
 }

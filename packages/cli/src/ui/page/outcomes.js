@@ -2,6 +2,8 @@
 const COST = DATA.cost;
 const RESULTS = {
   verified: ['tx-ok', '✓', 'Verified'],
+  proof_open: ['tx-warn', '!', 'Checks passed, proof open'],
+  earlier: ['', '○', COST?.proofsStarted ? 'Checks passed (before 1.6.0)' : 'Checks passed'],
   not_verified: ['tx-warn', '!', 'Not verified'],
   refused: ['tx-error', '✕', 'Refused'],
   open: ['', '○', 'Open'],
@@ -100,9 +102,14 @@ const SORT = { sort: 'landed', dir: 'descending' };
 const FIRST = 10;
 const MORE = 20;
 
-const state = (name) => {
+const state = (name, summary) => {
   const [style, sign, label] = RESULTS[name];
-  return h('span', { class: `tx-state ${style}` }, h('span', { 'aria-hidden': true }, sign), label);
+  return h(
+    'span',
+    { class: `tx-state ${style}${summary ? ' ui-proof' : ''}` },
+    h('span', { 'aria-hidden': true }, sign),
+    summary ?? label,
+  );
 };
 const codes = (names) => names.map((name, index) => [index > 0 ? ' ' : '', code(name)]);
 const nameOf = (outcome) => (outcome.pullRequest === null ? outcome.id : `#${outcome.pullRequest}`);
@@ -263,7 +270,7 @@ const COLUMNS = [
         nameOf(item) === item.id || item.id === String(item.pullRequest)
           ? null
           : h('span', { class: 'ui-own-id' }, item.id),
-        state(item.state),
+        state(item.state, item.proof?.summary),
         item.state === 'refused'
           ? whyRefused(item).map((why) => h('span', { class: 'ui-reason' }, why))
           : null,
@@ -660,7 +667,9 @@ function drawArea(area, [kind, id], query) {
     return [head, ...notices, spending, next];
   }
   head.append(muted(area.lead));
-  const started = COST.outcomes.some((item) => item.state === 'verified');
+  const started = COST.outcomes.some((item) =>
+    ['verified', 'earlier', 'proof_open'].includes(item.state),
+  );
   // An address names an outcome by its own name or by its pull request.
   const named =
     kind !== 'outcome' || id === undefined
@@ -676,6 +685,55 @@ function drawArea(area, [kind, id], query) {
 
 /** An area is its title and lead, the columns, panels and address state of its own. */
 const addArea = (area) => AREAS.push({ state: {}, address: `#/${area.id}`, ...area });
+
+/** Notes use the very same selection as the figure above them. */
+function proofNotes({ previous, oldCount, outcomes }) {
+  if (previous)
+    return COST.proofsStarted
+      ? muted(
+          'No change has landed Verified yet. These figures are for ' +
+            plural(oldCount, 'change') +
+            ' under the earlier rule.',
+        )
+      : null;
+  const groups = reviewGroups(outcomes);
+  const parts = [];
+  for (const [level, words] of [
+    ['tests', 'checked by tests'],
+    ['tests + review', 'checked by tests and a second model'],
+    ['no test', 'with no test involved'],
+  ]) {
+    const count = groups.get(level)?.length;
+    if (count)
+      parts.push(count + ' ' + (parts.length ? words.replace(/^checked by /u, 'by ') : words));
+  }
+  return [
+    parts.length ? muted(parts.join(', ') + '.') : null,
+    oldCount
+      ? muted(
+          plural(oldCount, 'change') +
+            ' landed before 1.6.0 under the earlier rule. ' +
+            (oldCount === 1 ? 'It stands' : 'They stand') +
+            ' in ' +
+            (oldCount === 1 ? 'its' : 'their') +
+            ' own group below.',
+        )
+      : null,
+  ];
+}
+
+function totalsFoot(outcomes, columns) {
+  const landed = outcomes.filter((item) => item.landedAt !== null).length;
+  const total = costOf(outcomes);
+  return {
+    head: 'All outcomes',
+    cells: [
+      ...Array(columns - 3).fill(''),
+      String(landed),
+      total.valued === 0 ? unknown() : money(total),
+    ],
+  };
+}
 
 /** A figure with its label and what it is based on. */
 function keyFigure(label, value, unit, ...notes) {
@@ -695,7 +753,14 @@ function keyFigure(label, value, unit, ...notes) {
 /** Marks a figure that rests on fewer outcomes than a comparison needs. */
 function restsOn(node, count, name) {
   if (count > 0 && count < MINIMUM)
-    node.querySelector('.ui-value').append(' ', tag(`from ${plural(count, name)}`));
+    node
+      .querySelector('.ui-value')
+      .append(
+        ' ',
+        tag(
+          `from ${name === 'change with passed checks' ? plural(count, name, 'changes with passed checks') : plural(count, name)}`,
+        ),
+      );
   return node;
 }
 const moneyFigure = (label, total, ...notes) =>
@@ -729,20 +794,23 @@ function foldedRows(id, { head, cells, inner }, row) {
   toggle(OPENED.has(id));
   return [row({ head: button, cells }), ...rows];
 }
+const headings = {
+  tests: 'Verified · checked by tests',
+  'tests + review': 'Verified · checked by tests and a second model',
+  'no test': 'Verified · no test involved',
+  'earlier tests': (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests',
+  'earlier tests + review':
+    (COST?.proofsStarted ? 'Before 1.6.0 · checks' : 'Checks') + ' passed by tests and review',
+};
 const reviewHeading = (level, columns) => ({
   group: true,
-  head:
-    level === 'tests'
-      ? 'Tests only'
-      : level === 'tests + review'
-        ? 'Tests and review'
-        : 'Review level unknown · unranked',
+  head: headings[level] ?? 'Not verified or still open · unranked',
   cells: Array(columns - 1).fill(''),
 });
 
 /** Both the order and the bar scale belong to one review level. */
 function setupGroups(rows, drawGroup) {
-  return [...reviewGroups(rows)].map(([level, group]) => {
+  return [...Map.groupBy(rows, (row) => row.level)].map(([level, group]) => {
     const body = drawGroup(group);
     return [reviewHeading(level, body[0].cells.length + 1), ...body];
   });
@@ -842,7 +910,7 @@ function verifiedMedian({ verifiedTime: { count, value }, verified }) {
   if (!verified) return nothing();
   return [
     count === 0 ? unknown() : value === null ? tooFew() : lasted(value),
-    sub(`${count} of ${verified} verified`),
+    sub(`${count} of ${verified} timed`),
   ];
 }
 

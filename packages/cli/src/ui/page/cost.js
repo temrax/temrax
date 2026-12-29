@@ -34,21 +34,22 @@ function keyFigures(figures, all) {
   const { verified, priced, landed, open, refused, allIn, direct, lost, unbound, recorded } =
     figures;
   const { partial, unknown: none, measured } = figures;
-  const count = all.outcomes.length;
+  const { previous, legacy, proofOpen } = figures;
+  const notChecked = landed - verified - proofOpen;
+  const without = previous ? 'Spent without passed checks' : 'Spent without a verified outcome';
+  const unit = previous ? 'change with passed checks' : 'verified outcome';
+  const units = previous ? 'changes with passed checks' : 'verified outcomes';
+  const count = figures.outcomes.length;
   const amount =
     unbound.valued === 0 ? null : `${money(unbound)} USD${unbound.sure ? '' : ' recorded'}`;
   const hero =
     verified === 0
-      ? keyFigure(
-          'All-in cost per verified outcome',
-          'none',
-          null,
-          'No verified outcome in this selection.',
-        )
+      ? keyFigure('All-in cost per ' + unit, 'none', null, 'No verified outcome in this selection.')
       : moneyFigure(
-          'All-in cost per verified outcome',
+          'All-in cost per ' + unit,
           allIn,
           // What the figure does not hold stands right below it, all of it in the same weight.
+          proofNotes(figures),
           figures.unsure === 0
             ? null
             : outside(
@@ -63,12 +64,13 @@ function keyFigures(figures, all) {
               ),
           count === 1
             ? 'The recorded cost of this one outcome, with everything spent on the way.'
-            : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that landed verified${verified > priced ? ` (including ${verified - priced} with no recorded cost, so this can sit below Direct)` : ''}.`,
+            : `The recorded cost of all ${count} outcomes in this selection, divided by the ${verified} that ${previous ? 'passed their checks' : 'landed verified'}${verified > priced ? ` (including ${verified - priced} with no recorded cost, so this can sit below Direct)` : ''}.`,
           amount === null ? null : outside(`Another ${amount} went into ${UNBOUND}.`),
           unbound.valued > 0 && missingChange() ? outside(missingChange()) : null,
         );
   hero.classList.add('ui-hero');
-  restsOn(hero, verified, 'verified outcome');
+
+  restsOn(hero, verified, unit);
   const whole = sizeOf(recorded);
   const share = percent(sizeOf(lost), whole);
   return h(
@@ -83,19 +85,21 @@ function keyFigures(figures, all) {
         ? null
         : restsOn(
             moneyFigure(
-              'Direct cost per verified outcome',
+              'Direct cost per ' + unit,
               direct,
               priced === 0
-                ? 'No cost is recorded for the verified outcomes.'
+                ? 'No cost is recorded for the ' + units + '.'
                 : priced === 1
-                  ? 'Only the verified outcome with a recorded cost, with its own failed attempts and review rounds.'
-                  : `Only the ${priced} verified outcomes with a recorded cost, with their own failed attempts and review rounds.`,
+                  ? 'Only the ' +
+                    unit +
+                    ' with a recorded cost, with its own failed attempts and review rounds.'
+                  : `Only the ${priced} ${units} with a recorded cost, with their own failed attempts and review rounds.`,
               figures.unnamed.direct === 0
                 ? null
                 : ` For ${figures.unnamed.direct} of them no implementer cost is recorded.`,
             ),
             priced,
-            'verified outcome',
+            unit,
           ),
       // With everything measured this would repeat the figures beside it.
       measured.count === 0 || measured.count === count
@@ -105,40 +109,48 @@ function keyFigures(figures, all) {
               'All-in, fully measured outcomes only',
               tooFew(),
               null,
-              `The cost of ${plural(measured.count, 'outcome')} is fully measured, and ${measured.verified} landed verified. A figure needs ${MINIMUM}.`,
+              `The cost of ${plural(measured.count, 'outcome')} is fully measured, and ${measured.verified} ${previous ? 'passed their checks' : 'landed verified'}. A figure needs ${MINIMUM}.`,
             )
           : moneyFigure(
               'All-in, fully measured outcomes only',
               measured.allIn,
-              `Over ${measured.count} outcomes in whose cost nothing is unknown, ${measured.verified} of them verified. Direct: ${money(measured.direct)} USD.`,
+              `Over ${measured.count} outcomes in whose cost nothing is unknown, ${measured.verified} of them ${previous ? 'with passed checks' : 'verified'}. Direct: ${money(measured.direct)} USD.`,
             ),
       keyFigure(
-        'Verified outcomes',
+        previous ? 'Changes with passed checks' : 'Verified outcomes',
         landed === 0 ? 'none landed' : `${verified} of ${landed} landed`,
         null,
         [
-          landed > verified ? `${landed - verified} landed without a proof recorded here.` : null,
+          proofOpen
+            ? plural(proofOpen, 'change') +
+              ' passed ' +
+              (proofOpen === 1 ? 'its' : 'their') +
+              ' checks with the proof open.'
+            : null,
+          notChecked > 0 ? notChecked + ' landed without a proof recorded here.' : null,
           refused > 0 ? `${refused} refused.` : null,
           open > 0 ? `${open} still open.` : null,
         ]
           .filter(Boolean)
           .join(' '),
       ),
-      lost.valued === 0 && gapsOf(lost).length === 0
-        ? keyFigure('Spent without a verified outcome', 'none recorded', null)
-        : moneyFigure(
-            'Spent without a verified outcome',
-            lost,
-            share === null ? null : `${share} of the recorded cost. `,
-            'Outcomes not verified, refused or still open',
-            amount === null ? '.' : `, and ${amount} of ${UNBOUND}.`,
-            unboundWarning(unbound, all.unbound),
-          ),
+      previous && !legacy
+        ? null
+        : lost.valued === 0 && gapsOf(lost).length === 0
+          ? keyFigure(without, 'none recorded', null)
+          : moneyFigure(
+              without,
+              lost,
+              share === null ? null : `${share} of the recorded cost. `,
+              'Outcomes not verified, refused or still open',
+              amount === null ? '.' : `, and ${amount} of ${UNBOUND}.`,
+              unboundWarning(unbound, all.unbound),
+            ),
     ),
   );
 }
 
-function setupPanel({ outcomes }, figures) {
+function setupPanel({ outcomes }) {
   const rows = setupsOf(outcomes);
   const cells = (row, allIn) => [
     [
@@ -148,20 +160,18 @@ function setupPanel({ outcomes }, figures) {
     ],
     each(row, row.direct),
     verifiedMedian(row),
-    String(row.verified),
     String(row.landed),
     row.total.valued === 0 ? unknown() : money(row.total),
   ];
   return tablePanel({
     id: 'setups',
     title: 'Which setup delivers',
-    lead: 'Within each review level, the lowest recorded all-in cost per verified outcome comes first. Unpriced usage prevents a cost rank. Shared means more than one implementer setup worked on the change.',
+    lead: 'Within each kind of check, the lowest recorded all-in cost per outcome comes first. Unpriced usage prevents a cost rank. Shared means more than one implementer setup worked on the change.',
     columns: [
       ['Implementer'],
-      ['All-in cost per verified outcome (USD)'],
+      ['All-in cost per outcome (USD)'],
       ['Direct (USD)', true],
-      ['Median time to land a verified change', true],
-      ['Verified', true],
+      ['Median time to land', true],
       ['Landed', true],
       ['Total cost (USD)', true],
     ],
@@ -175,17 +185,11 @@ function setupPanel({ outcomes }, figures) {
             row.size === null ? allIn : measure(shareOf(row.size, peak), allIn, index === 0);
           return { head: implementerName(row), cells: cells(row, drawn) };
         },
-        `fewer than ${MINIMUM} verified outcomes`,
+        `fewer than ${MINIMUM} outcomes`,
         (sum) => [...cells(sum, tooFew()).slice(0, 1), '', '', ...cells(sum, null).slice(3)],
       );
     }),
-    foot:
-      rows.length < 2
-        ? null
-        : {
-            head: 'All outcomes',
-            cells: cells({ ...figures, outcomes }, each(figures, figures.allIn)),
-          },
+    foot: rows.length < 2 ? null : totalsFoot(outcomes, 6),
     note: rows.some((row) => row.implementer !== null && row.verified < MINIMUM) ? TOO_FEW : null,
   });
 }
@@ -198,10 +202,10 @@ const isCurrent = (role, { model, effort }) =>
       item.effort === effort,
   );
 
-function rolePanel({ outcomes }, figures) {
+function rolePanel({ outcomes }) {
   const roles = rolesOf(outcomes);
   if (roles.length === 0) return null;
-  const whole = sizeOf(figures.total);
+  const whole = sizeOf(costOf(outcomes));
   const peak = largest(roles.flatMap(({ setups }) => setups.map((row) => sizeOf(row.total) ?? 0n)));
   const cells = (row, cost) => [
     cost,
@@ -296,7 +300,7 @@ const COST_COLUMNS = [
 
 function costPanels(shown) {
   const figures = figuresOf(shown);
-  return [keyFigures(figures, shown), setupPanel(shown, figures), rolePanel(shown, figures)];
+  return [keyFigures(figures, shown), setupPanel(shown), rolePanel(shown)];
 }
 
 addArea({

@@ -6,8 +6,22 @@ import {
   undecidableLine,
   type ObservationReport,
   type OutcomeLevels,
+  type OutcomeProof,
 } from '../src/index.ts';
 
+function verified(reviewed = false): OutcomeProof {
+  return {
+    state: 'verified',
+    check: reviewed ? 'tests + review' : 'tests',
+    record: {
+      subject: { tree: 'tree', head: 'head' },
+      verify: 'verify',
+      review: reviewed ? { request: true } : null,
+      criteria: [{ state: 'proven', by: 'test' }],
+      unreadable: 0,
+    },
+  };
+}
 type Amount = readonly [min: string | null, max: string | null, method?: string];
 
 /** A report with one checked delivery per entry of `valued`; the figure is given as it stands. */
@@ -37,7 +51,7 @@ function sentence(
         delivery,
         state: 'checked',
         reasons: [],
-        cost: { valued: valued[index], gaps },
+        cost: { valued: valued[index], gaps, minUsd, maxUsd, method },
         coverage: {
           sources: {},
           gapEvents: Object.fromEntries(missing.map((gap) => [gap, 1])),
@@ -54,42 +68,51 @@ function sentence(
       })),
     ],
   } as unknown as ObservationReport;
-  const known = new Map(levels.map((level, index) => [names[index], level]));
-  return outcomeLine(report, known as unknown as OutcomeLevels)
+  const known = new Map(names.map((name, i) => [name, verified(levels[i] === 'tests + review')]));
+  return outcomeLine(report, known)
     .replace('Cost per verified outcome: ', '')
     .replace('estimate at API list prices', 'estimate');
 }
 
 test('the sentence rounds outward, says what is missing and never shows 0', () => {
   const cases = [
-    [sentence(['0.436235200', '0.575735200'], [18]), '0.43 to 0.58 USD over 1 change (estimate)'],
-    [sentence(['0.441112400', '0.441112400', 'exact'], [1]), '0.44 USD over 1 change (estimate)'],
+    [
+      sentence(['0.436235200', '0.575735200'], [18]),
+      '0.43 to 0.58 USD over 1 change checked by tests (estimate).',
+    ],
+    [
+      sentence(['0.441112400', '0.441112400', 'exact'], [1]),
+      '0.44 USD over 1 change checked by tests (estimate).',
+    ],
     [
       sentence(['0.000900000', '0.000900000', 'exact'], [1]),
-      'less than 0.01 USD over 1 change (estimate)',
+      'less than 0.01 USD over 1 change checked by tests (estimate).',
     ],
-    [sentence(['0.004000000', '0.012000000'], [1]), 'up to 0.02 USD over 1 change (estimate)'],
+    [
+      sentence(['0.004000000', '0.012000000'], [1]),
+      'up to 0.02 USD over 1 change checked by tests (estimate).',
+    ],
     [
       sentence(['1.239000000', null, 'lower'], [3], { gaps: { missing_usage: 1 } }),
-      'at least 1.23 USD over 1 change (estimate; part of the usage has no known price or no token counts)',
+      'at least 1.23 USD over 1 change checked by tests (estimate; part of the usage has no known price or no token counts).',
     ],
     [
       sentence(['1.000000000', '1.000000000'], [1, 2, 0], {
         levels: ['tests', 'tests + review'],
         missing: ['source/invalid_record', 'time/missing_time'],
       }),
-      '1.00 USD over 2 changes (1 verified by tests, 1 by tests and review) (estimate; the cost of 1 more verified change is unknown; part of the recorded data is missing)',
+      '1.00 USD over 2 changes (1 checked by tests, 1 by tests and a second model) (estimate; the cost of 1 more verified change is unknown; part of the recorded data is missing).',
     ],
     // A pull request that was never a draft has no ready time, and a project without a workflow no
     // time of its CI. That says nothing about the cost.
     [
       sentence(['0.440000000', '0.440000000', 'exact'], [1], { missing: ['time/missing_time'] }),
-      '0.44 USD over 1 change (estimate)',
+      '0.44 USD over 1 change checked by tests (estimate).',
     ],
     // One review of the first change is all that is known of it. The second has a writer, too.
     [
       sentence(['0.300000000', '0.300000000'], [1, 4], { reviews: 1 }),
-      '0.30 USD over 2 changes (estimate; the cost of writing 1 change is unknown)',
+      '0.30 USD over 2 changes checked by tests (estimate; the cost of writing 1 change is unknown).',
     ],
     [
       sentence([null, null, 'lower'], [1], { gaps: { missing_usage: 1 } }),
@@ -117,27 +140,30 @@ test('a positive minimum below one cent stays positive without promising a maxim
       report.slice(report.lastIndexOf('At least')),
       `At least ${expected} USD went into 1 change that did not land verified.`,
     );
-    assert.equal(sentence(lower, [1]), `at least ${expected} USD over 1 change (estimate)`);
+    assert.equal(
+      sentence(lower, [1]),
+      `at least ${expected} USD over 1 change checked by tests (estimate).`,
+    );
   }
 });
 
 test('what went into changes that did not land verified stands beside the cost of those that did', () => {
   const review: Amount = ['0.012300500', '0.012300500'];
   const landed: Amount = ['0.012300500', '0.012300501'];
-  const direct = '0.01 to 0.02 USD over 3 changes (estimate)';
+  const direct = '0.01 to 0.02 USD over 3 changes checked by tests (estimate).';
   const beside = (...lost: readonly Amount[]) => sentence(landed, [1, 1, 1], { lost });
   // Three reviews of refused changes cost as much as the three that count.
   assert.equal(
     beside(review, review, review),
-    `${direct}. 0.04 USD more went into 3 changes that did not land verified.`,
+    `${direct} 0.04 USD more went into 3 changes that did not land verified.`,
   );
   assert.equal(
     beside(review, ['0.500000000', '0.900000000', 'interval']),
-    `${direct}. 0.51 to 0.92 USD more went into 2 changes that did not land verified.`,
+    `${direct} 0.51 to 0.92 USD more went into 2 changes that did not land verified.`,
   );
   assert.equal(
     beside(review, ['1.000000000', null, 'lower']),
-    `${direct}. At least 1.01 USD more went into 2 changes that did not land verified.`,
+    `${direct} At least 1.01 USD more went into 2 changes that did not land verified.`,
   );
   // A change without a known cost says nothing here, and neither does a project without such a change.
   assert.equal(beside([null, null]), direct);
@@ -209,14 +235,22 @@ test('non-GitHub deliveries from Temrax 1.2.0 explain why they are not counted i
         delivery: 'direct-1',
         state: 'checked',
         reasons: [],
-        cost: { valued: 1, gaps: {} },
+        cost: {
+          valued: 1,
+          gaps: {},
+          minUsd: '0.250000000',
+          maxUsd: '0.250000000',
+          method: 'exact',
+        },
         coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
         costByPart: { worker: { valued: 1 }, architect: null },
       },
     ],
   } as unknown as ObservationReport;
   assert.match(
-    outcomeLine(countedReport, emptyLevels, { unrecordedDirectDeliveries: true }),
-    /^Cost per verified outcome: 0\.25 USD over 1 change \(estimate at API list prices\)$/u,
+    outcomeLine(countedReport, new Map([['direct-1', verified()]]), {
+      unrecordedDirectDeliveries: true,
+    }),
+    /^Cost per verified outcome: 0\.25 USD over 1 change checked by tests \(estimate at API list prices\)\.$/u,
   );
 });

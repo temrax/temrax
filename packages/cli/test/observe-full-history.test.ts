@@ -165,6 +165,7 @@ test('observe and ui keep both verified landings of one session 110 days apart w
   assert.equal(exit, EXIT.passed);
   const line = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
   assert.equal(line.deliveries, 2);
+  assert.deepEqual(line.proofs, { verified: 0, open: 0, earlier: 2 });
   assert.equal(line.historyWindow, undefined);
   const report = JSON.parse(readFileSync(line.reportJson as string, 'utf8')) as ObservationReport;
   assert.deepEqual(report.deliveries.map((item) => item.delivery).sort(), ['1', '2']);
@@ -184,7 +185,7 @@ test('observe and ui keep both verified landings of one session 110 days apart w
   );
   assert.equal(unknownExit, EXIT.refused);
 
-  // UI without any history option sees both verified outcomes.
+  // UI without any history option keeps both outcomes from before the first proof.
   const options = parseOptions(
     ['--repository', repository, '--main', MAIN, '--root', obs],
     SOURCE_OPTIONS,
@@ -198,8 +199,8 @@ test('observe and ui keep both verified landings of one session 110 days apart w
       .map((item): readonly [string, string] => [item.id, item.state])
       .sort(([a], [b]) => (a < b ? -1 : 1)),
     [
-      ['1', 'verified'],
-      ['2', 'verified'],
+      ['1', 'earlier'],
+      ['2', 'earlier'],
     ],
   );
 });

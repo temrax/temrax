@@ -34,6 +34,7 @@ import type {
 import { gateComparisons, type GateAgreement } from './gate-comparison.ts';
 import { analysisEvents } from './analysis.ts';
 import type { OutcomeLevel } from './deliveries.ts';
+import type { OutcomeProof } from './outcome-proof.ts';
 import { OPERATION_SOURCE } from './operation.ts';
 import { processView, type ProcessView } from './process-view.ts';
 import { comparisonMarkdown, processMarkdown, timingMarkdown } from './process-markdown.ts';
@@ -706,6 +707,12 @@ export const outcomeLevels = (analysis: Pick<Analysis, 'deliveries'>): OutcomeLe
     ),
   );
 
+type Proofs = ReadonlyMap<string, OutcomeProof>;
+function proofText(proof: OutcomeProof | undefined) {
+  if (!proof) return '';
+  if (proof.state === 'open') return ' · proof open: ' + proof.reason;
+  return proof.state === 'earlier' ? ' · earlier rule' : ' · verified';
+}
 const stateText = (item: Report['deliveries'][number], level: OutcomeLevel | undefined) => {
   const details = level === undefined ? item.reasons : [level];
   const list = details.map((detail) => `\`${detail}\``).join(', ');
@@ -716,7 +723,11 @@ const stateText = (item: Report['deliveries'][number], level: OutcomeLevel | und
  * The report as English Markdown with fixed identifiers. The closed JSON format has no place for a
  * delivery's level, so only this form names it.
  */
-export function renderReport(report: Report, levels: OutcomeLevels = new Map()): string {
+export function renderReport(
+  report: Report,
+  levels: OutcomeLevels = new Map(),
+  proofs: Proofs = new Map(),
+): string {
   const out: string[] = [];
   const { figures } = report;
   out.push(`# Observation report (\`${report.format}\`)`, '');
@@ -779,7 +790,7 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
         `operations ${item.coverage.operations.map(cell).join(', ') || '`unknown`'}`,
       ].join('; ');
       out.push(
-        `| ${cell(item.delivery)} | ${stateText(item, levels.get(item.delivery))} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
+        `| ${cell(item.delivery)} | ${stateText(item, levels.get(item.delivery))}${item.state === 'checked' ? proofText(proofs.get(item.delivery)) : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} | ${cell(item.gateAgreement)} |`,
       );
     }
   }
@@ -865,6 +876,7 @@ export function writeReport(
   settings: Pick<ObservationSettings, 'namespace'>,
   report: Report,
   outcomes: OutcomeLevels = new Map(),
+  proofs: Proofs = new Map(),
 ): { readonly markdown: string; readonly json: string } {
   // The file name comes from the report's own time; anything but a UTC time is refused.
   if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
@@ -875,7 +887,7 @@ export function writeReport(
   const name = STAMP(report.observedAt);
   const markdown = join(folder, `${name}.md`);
   const json = join(folder, `${name}.json`);
-  writeFileSync(markdown, renderReport(report, outcomes), {
+  writeFileSync(markdown, renderReport(report, outcomes, proofs), {
     flag: 'wx',
     mode: 0o600,
   });
