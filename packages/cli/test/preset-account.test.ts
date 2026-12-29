@@ -2209,3 +2209,55 @@ test('account ignores PHP traits, Towncrier changelog.d/*.feature, and helper-on
     [['JavaScript', 'src/test', 'src/test/integrationCheck.ts']],
   );
 });
+
+test('repository test account merges base Vitest include arrays through mergeConfig without false notRun', () => {
+  // SubBoost/subboost shape: vitest.coverage.ts uses mergeConfig(baseConfig, defineConfig({ test: { include: ["test/**/*.test.ts"] } }))
+  // so both baseConfig's includes (packages/core, local) AND test/ are covered, while an unmatched folder is still reported.
+  const merged = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'subboost',
+      private: true,
+      workspaces: ['packages/*', 'local'],
+      scripts: {
+        'test:unit': 'vitest run',
+        'test:core': 'vitest run --config vitest.core.config.ts',
+        'test:coverage': 'vitest run --config vitest.coverage.ts --coverage',
+      },
+      devDependencies: { vitest: '5.0.5', '@vitest/coverage-v8': '5.0.5' },
+    }),
+    'package-lock.json': JSON.stringify({ name: 'subboost', lockfileVersion: 3, packages: {} }),
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({\n' +
+      '  test: {\n' +
+      '    environment: "node",\n' +
+      '    include: ["packages/core/src/**/*.test.ts", "local/**/*.test.ts"],\n' +
+      '  },\n' +
+      '});\n',
+    'vitest.core.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["packages/core/src/**/*.test.ts"] } });\n',
+    'vitest.coverage.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'export default mergeConfig(\n' +
+      '  baseConfig,\n' +
+      '  defineConfig({\n' +
+      '    test: {\n' +
+      '      include: ["test/**/*.test.ts"],\n' +
+      '      coverage: { thresholds: { lines: 97 } },\n' +
+      '    },\n' +
+      '  }),\n' +
+      ');\n',
+    'packages/core/package.json': JSON.stringify({ name: '@subboost/core' }),
+    'packages/core/src/a.test.ts': 'import { test } from "vitest";\ntest("a", () => {});\n',
+    'local/package.json': JSON.stringify({ name: '@subboost/local' }),
+    'local/b.test.ts': 'import { test } from "vitest";\ntest("b", () => {});\n',
+    'test/c.test.ts': 'import { test } from "vitest";\ntest("c", () => {});\n',
+    'other/unmatched.test.ts': 'import { test } from "vitest";\ntest("u", () => {});\n',
+  });
+  assert.deepEqual(
+    merged.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
+    [['JavaScript', 'other', 'other/unmatched.test.ts']],
+  );
+});
