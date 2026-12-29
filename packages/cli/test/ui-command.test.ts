@@ -321,7 +321,7 @@ test('each start of a project gets its page, and a folder without a project is r
   assert.deepEqual((await show())[0], 'not_set_up');
   await wrong();
   // A damaged configuration is not a missing one.
-  land('{"schemaVersion":11}\n', '2030-01-01T01:00:00Z');
+  land('{"schemaVersion":12}\n', '2030-01-01T01:00:00Z');
   assert.deepEqual(await show(), ['unreadable', 'config_refused', null]);
   await wrong();
   // Set up in a project with a history: its earlier changes are no outcomes of Temrax.

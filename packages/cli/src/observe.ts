@@ -151,7 +151,7 @@ import { githubSite, pinnedGithubHost } from './github-site.ts';
 import { parsePushOrigin, resolveSshConfigHost, type PushOrigin } from './git-push.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
-import { NEWER_RECORD } from './cures.ts';
+import { cures, NEWER_RECORD } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { fetchGitHostMain, fetchMain, readSingleOriginUrl } from './collection.ts';
@@ -2454,7 +2454,7 @@ function proofFacts(
     memory.keep(heads);
   }
   for (const [commit, head] of project.merges.witnessedHeads) heads.set(commit, head);
-  return { ...project.proofStore, heads };
+  return { ...project.proofStore, heads, rewrites: project.merges.rewrites };
 }
 
 /** A single join over the already collected landings serves the page and both answers. */
@@ -2627,6 +2627,8 @@ export async function observe(
   host.write(JSON.stringify(origin ? { ...line, origin } : line));
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (project.fetchNote !== null) host.output('stderr', Buffer.from(`${project.fetchNote}\n`));
+  if ('landingNote' in line && line.landingNote)
+    host.output('stderr', Buffer.from(line.landingNote + '\n'));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   const undecidable = view ? undecidableLine(view.report) : null;
@@ -2964,6 +2966,7 @@ async function collectProject(
           request.repository,
           options.flag('--fetch') ? BACKGROUND_LIMIT_MS : undefined,
           request.githubHost,
+          merges.rewrites,
         );
   const accounts = team ? new Set<string>() : undefined;
   const witnesses = await collectRecords(
@@ -3426,6 +3429,9 @@ async function collectProject(
   };
   const companionPaths = companion === undefined ? undefined : expandTeamReport(companion);
   const exit = collection.status === 'collected' ? EXIT.passed : EXIT.domainBlocked;
+  const proof = github?.pull && view.landingProofs.get(github.pull.commit);
+  const landingNote =
+    proof?.state === 'open' && proof.reason === 'other_base' ? cures.changedLandingBase : null;
   const line = {
     command: 'observe',
     exit,
@@ -3439,6 +3445,7 @@ async function collectProject(
     appended: collection.appended,
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
+    ...(landingNote ? { landingNote } : {}),
     deliveries: report.deliveries.length,
     proofs: counts,
     ...(view.directCommits

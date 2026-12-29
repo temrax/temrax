@@ -400,7 +400,7 @@ for (const { branchEmpty, landedEmpty } of [
       if (landedEmpty) replay(rev('main^{tree}'), 'Criterion stock: remaining => 2');
       replay(rev('feature~1^{tree}'), 'Update stock');
       replay(rev('feature^{tree}'), 'Update tax');
-      const { merges, witnessedHeads } = await read();
+      const { merges, witnessedHeads, rewrites } = await read();
       assert.equal(merges.length, 1);
       const landing = merges[0]!;
       assert.equal(landing.commit, rev('main'));
@@ -415,6 +415,40 @@ for (const { branchEmpty, landedEmpty } of [
         observer.landingProof(landing, { ...local, heads: new Map([[landing.commit, head]]) }),
         { state: 'verified', record },
       );
+      // GitHub can confirm the last parent without confirming an unchanged base.
+      assert.equal(rewrites.get(landing.commit)?.parent, rev('main^'));
+      assert.deepEqual(
+        observer.landingProof(landing, {
+          ...local,
+          heads: new Map([[landing.commit, head]]),
+          rewrites,
+        }),
+        landedEmpty
+          ? { state: 'open', reason: 'other_base', record: null }
+          : { state: 'verified', record },
+      );
     },
   );
 }
+
+test('manual squash counts once and only the checked base verifies', async (t) => {
+  for (const moved of [false, true]) {
+    const { repo, read, record, head } = handoff(t, false);
+    const before = (await read()).merges.length;
+    if (moved) git(repo.repository, at(4), 'commit', '--allow-empty', '-qm', 'Another base');
+    const commit = repo.squash('feature', at(5), 'Update stock (#7)');
+    const after = (await read()).merges;
+    const again = (await read()).merges;
+    assert.deepEqual([before, after.length, again.length], [0, 1, 1]);
+    const proofs = observer.proofsByLanding([{ delivery: '7', merges: again }], {
+      proofs: [record],
+      since: at(3),
+      unreadable: false,
+      heads: new Map([[commit, head]]),
+    });
+    assert.deepEqual(
+      proofs.get(commit),
+      moved ? { state: 'open', reason: 'other_base', record: null } : { state: 'verified', record },
+    );
+  }
+});

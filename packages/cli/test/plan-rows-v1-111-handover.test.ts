@@ -12,9 +12,15 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { skillFiles } from '../src/skills.ts';
 import { accountHome } from './support/account-home.ts';
-import { noRead, pullRule, settings as mergeSettings } from './support/deliver-protected.ts';
+import {
+  mergePolicy,
+  noRead,
+  pullRule,
+  settings as mergeSettings,
+} from './support/deliver-protected.ts';
 import { realDelivery, ruleInMemory } from './support/protected-rows.ts';
 import { setup } from './support/delivery.ts';
+import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { git, NAME } from './support/gate-world.ts';
 import { typedIn } from './support/typed-in.ts';
 import {
@@ -473,4 +479,27 @@ test('join delta (rows 06, 17, 20): graft-immune commitShape, GH_TOKEN vs SSO/pr
   assert.equal(await run(['init', '--repository', editedRepo], editedWorld.host), EXIT.refused);
   assert.equal(JSON.parse(editedWorld.lines.at(-1)!).refusal, 'init_conflict');
   assert.equal(readFileSync(join(editedRepo, editedPath), 'utf8'), editedText);
+});
+
+test('an owner keeps a queued pull request even after all checks pass', async (t) => {
+  const at = await setup(t, 'pass', true, {
+    configText: mergePolicy('owner'),
+    files: VERIFIED_PROJECT,
+  });
+  accountHome(t, at.world.host.home);
+  at.remote.rules = pullRule('SQUASH');
+  const answer = await realDelivery(at);
+  assert.equal(answer.exit, EXIT.passed, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'verified');
+  assert.equal(answer.next.merge, null);
+  assert.match(answer.hint, /operation\.merge/u);
+  assert.deepEqual(at.service.enqueues(), []);
+  assert.deepEqual(at.service.advances(), []);
+  at.onLanding(() => {
+    at.remote.tip = at.row.head;
+  });
+  const moved = await realDelivery(at);
+  assert.notEqual(moved.exit, EXIT.passed, JSON.stringify(moved));
+  assert.deepEqual(at.service.enqueues(), []);
+  assert.deepEqual(at.service.advances(), []);
 });

@@ -21,13 +21,16 @@ as `not_run` until you ask for them. See [What Temrax needs and what it does](ne
 Always check the `outcome` field of a passing delivery:
 
 - **`merged`:** Temrax fast-forwarded `main` to the tested commit. Read the leading proof sentence
-  to see whether the change is **Verified** (any dropped criterion, changed expected value, or
-  file-line proof stands in the same sentence) or **Checks passed, proof open**.
+  to see whether the change is **Verified** (any dropped criterion, changed expected value,
+  mandatory check without test cases, or file-line proof stands in the same sentence) or **Checks
+  passed, proof open**—see [Criteria and Verified](criteria.md).
 - **`enqueued`:** Temrax placed the commit into your GitHub merge queue. Your own CI tests
   the combined merge group before GitHub merges it; see [Temrax with your merge queue](your-merge-queue.md).
-- **`verified` (hand-over — nothing merged yet):** Local checks passed, but the default branch's
-  rules or repository merge settings do not allow Temrax to move the branch directly (no merge
-  queue), so Temrax wrote nothing to GitHub. This frozen JSON outcome is not a landed **Verified**
+- **`verified` (hand-over — nothing merged yet):** Local checks passed. If the project
+  [reserves the merge for you](configuration-contract.md#reserve-the-merge-for-the-owner),
+  decide on the server. Temrax offers no merge command and leaves the queue untouched.
+  A handover also occurs when branch rules or repository settings prevent a direct merge
+  and there is no queue. This frozen JSON outcome is not a landed **Verified**
   delivery. When a merge command is offered in `next.merge`, it pins the pull request head alone
   (`next.merge` can also be `null`). Check the current default branch and merge method before
   running it: a squash, merge commit, rebase, or newer base can produce a different commit.
@@ -138,8 +141,10 @@ pattern with a specific folder, for example `{reports}/*.xml`.
   exit `1`):** Naming and reporting each have their own stop—at most two stops total per branch on
   this computer, never the same gap twice and never a third: once for unnamed results before tests
   (`Nothing was tested or merged yet.`), and once for named criteria that are unreadable, missing
-  from the commit, unreported after passing tests, or written into the test as a literal expected
-  value (`The tests passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
+  from the commit, written into the test as a literal expected value (`Nothing was tested or merged
+yet.`, `The test writes the expected text itself for: <names>.`), unreported after passing
+  tests, or reported as a literal introduced by an automatic refresh from the default branch (`The tests
+passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
   part of the first stop together with any other visible gap—not a third stop (each stop saves every
   gap it showed, and landing clears the saved notes). Follow the numbered steps in `next` (see
   [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
@@ -149,13 +154,19 @@ pattern with a specific folder, for example `{reports}/*.xml`.
 expected one: ... Nothing was merged.` (When both are the same finite number written differently,
   Temrax appends `Same number, written differently: report it as in the criterion.`) Fails
   delivery like a red test until the code, test, or expected value matches.
+- **`assignment_missing` (`Not verified: this project requires a review, and none is recorded.
+Nothing was merged.`):** Run the `temrax review run --request-file <file>` command named in
+  `next` before retrying delivery (see [Criteria and Verified](criteria.md)). A request file must
+  lie outside the checkout (`request_in_checkout`), be UTF-8 text of 1 to 65536 bytes
+  (`request_unreadable`), and hold no secret (`request_refused`); if a review stops with
+  `history_incomplete`, run `git fetch --unshallow` first.
 - For **`base_changed`, `verify_stale` or `stale_base`**, fetch the latest default branch with
   `git fetch origin`. Merge it into your change branch (for example, `git merge origin/main`),
   push your branch, and run delivery again.
 - **`record_stale` (merge queue after an upgrade):** After an update on your computer, update the
   Temrax version in the queue workflow too, then submit again; a new review does not help.
 - For **`push_failed`**, check the target branch on the remote before retrying. If it already
-  contains your verified commit, do not push it again.
+  contains your tested commit, do not push it again.
 - **`no_change`:** The pull request has no file changes compared to `main`.
 - **`wrapper_changed`:** A build wrapper (such as `mvnw` or `gradlew`) changed in the same pull
   request as other files. Deliver the build changes and the wrapper upgrade in separate pull

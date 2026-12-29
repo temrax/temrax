@@ -19,6 +19,7 @@ import {
   fromVersion10,
   mergeGovernanceSettings,
   operationSettings,
+  ownerMerges,
   reviewSettings,
   type EffectiveConfig,
 } from '@temrax/core/config';
@@ -1169,6 +1170,47 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   const finish = await proof.compare(green, head);
   if (!finish) return EXIT.domainBlocked;
   const tree = await treeOf(repo, head);
+  if (ownerMerges(config)) {
+    const current = await inspectRemoteBranches(host, repo, origin, branch, objectFormat);
+    if (current.target !== remote.target || current.targetTip !== remote.targetTip)
+      throw new CliRefusal(
+        'stale_base',
+        targetBranchMovedMessage(remote.target, origin.displayHost),
+      );
+    if (current.branchTip !== head || (await resolveCommit(repo, 'HEAD')) !== head)
+      throw new CliRefusal('head_changed', 'The verified branch moved. Start delivery again.');
+    const base = remote.targetTip;
+    const recorded = await finish({
+      subject: { base, head, tree },
+      review: null,
+      landed: false,
+      decisionStored: true,
+    });
+    host.write(
+      JSON.stringify({
+        command: 'deliver',
+        exit: EXIT.passed,
+        hint: cures.ownerMerge(
+          remote.target,
+          base,
+          head,
+          'Merge on ' + origin.displayHost + ' as you normally do.',
+        ),
+        ...(recorded.sentence && { message: recorded.sentence }),
+        outcome: 'verified',
+        next: { merge: null, collect: null },
+        proof: recorded.proof,
+        host: origin.displayHost,
+        target: remote.target,
+        base,
+        head,
+        tree,
+        green,
+        ...found,
+      }),
+    );
+    return EXIT.passed;
+  }
   const push = await pushConditionally(host, repo, origin, {
     target: remote.target,
     base: remote.targetTip,
@@ -1276,7 +1318,8 @@ export async function deliverProject(host: Host, target: Project, git = branchGi
   // A caller with an already resolved project can enter here without the CLI dispatcher.
   const exit = await withFolderChecks(() =>
     decide(host, target, git, (config, pullRequest, main) => {
-      if (collectsAfterDelivery(config)) delivered.push({ pullRequest, main });
+      if (!ownerMerges(config) && collectsAfterDelivery(config))
+        delivered.push({ pullRequest, main });
     }),
   );
   const { repo, name, gh } = target;
@@ -1630,7 +1673,7 @@ async function verifyAndDeliver(
     },
   };
   await refresh?.publish();
-  const expected = refresh ? { ...pull, fixedBase: true } : pull;
+  const expected = { ...pull, owner: ownerMerges(configuration.config), fixedBase: !!refresh };
   try {
     return await gateVerified(answering, repo, name, gh, expected, green, {
       binding: images.binding,
