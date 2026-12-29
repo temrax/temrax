@@ -78,7 +78,10 @@ function findPytestPython(): string | null {
     try {
       const resolved = execFileSync(
         cmd,
-        ['-c', 'import os, pytest, sys; print(os.path.realpath(sys.executable))'],
+        [
+          '-c',
+          'import os, pytest, sys; print(sys.executable if sys.prefix != sys.base_prefix else os.path.realpath(sys.executable))',
+        ],
         {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
