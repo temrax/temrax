@@ -43,22 +43,28 @@ Criterion none: <reason>
 
 ## The one stop
 
-When `temrax deliver` runs on a branch, it checks criteria before running tests and stops at most
-once per branch on this computer if:
+When `temrax deliver` runs on a branch, it checks criteria and stops at most once per branch on this
+computer—either before running tests or after passing tests, never both:
 
-- a criterion line is unreadable, named twice with conflicting results, or uses a test command's name;
-- a named criterion does not appear in any file of the commit (or an `in <file>` line is not new); or
-- no criterion is named at all and `AGENTS.md` on the base branch already contains
+- **Before tests** (`Nothing was tested or merged yet.`): stops if a criterion line is unreadable,
+  named twice with conflicting results, or uses a test command's name; if a named criterion does not
+  appear in any file of the commit (or an `in <file>` line is not new); or if no criterion is named
+  at all and `AGENTS.md` on the base branch already contains
   `Criterion <name>: <request> => <value>`.
+- **After passing tests** (`The tests passed. Nothing was merged yet.`): if the branch had no
+  criteria stop before tests and the green run reports no value for a requested criterion
+  (`not_reported`), `temrax deliver` stops once before pushing, running the gate, or running paid
+  image checks, and shows the reporting line for your tool.
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. On the next call
-on that branch, Temrax skips this criteria stop, runs or reuses the required checks, and can still
-refuse for other reasons (such as a failing test, a differing reported value, or a missing required
-review); if every check passes and the change lands with an unresolved criterion gap, it is
+on that branch, Temrax skips this criteria stop, runs or reuses the required checks (a commit with
+no file changes, such as `open` or `dropped`, reuses the green run without running tests again), and
+can still refuse for other reasons (such as a failing test, a differing reported value, or a missing
+required review); if every check passes and the change lands with an unresolved criterion gap, it is
 recorded as **Checks passed, proof open** with its exact reason. A shallow clone that holds only
-part of the branch's history can miss criteria: `temrax deliver` stops once and names
-`git fetch --unshallow`, and until the full history is fetched the delivery stays
-**Checks passed, proof open**.
+part of the branch's history can miss criteria: `temrax deliver` shows its own separate one-time
+note per branch naming `git fetch --unshallow` (without using up the criteria stop), and until the
+full history is fetched the delivery stays **Checks passed, proof open**.
 
 A **differing reported value** (`result_differs`, exit 1) is not a stop—it fails delivery like a
 red test and merges nothing, even if every test passed.
@@ -130,6 +136,7 @@ Playwright with the simple setup cannot report values yet.
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
 | Jest, Mocha, Bun | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
+| Python `unittest` (without pytest) | `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()` |
 | Maven, older Gradle, JUnit 4, TestNG (Java) | `if (System.getenv("TEMRAX_PROOF") != null) Files.writeString(Path.of(System.getenv("TEMRAX_PROOF")), "balance-after=" + x + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);` |
 | Maven, older Gradle, JUnit 4, TestNG (Kotlin) | `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }` |
 | .NET (C#) | `if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, $"balance-after={x}\n");` |
@@ -146,6 +153,6 @@ Playwright with the simple setup cannot report values yet.
 **`TEMRAX_PROOF` file rules:** when `TEMRAX_PROOF` is unset (outside Temrax), the line does
 nothing. When Temrax sets it, append one UTF-8 line `<name>=<value>\n` (LF or CRLF ending, max
 1 MiB total; empty lines are ignored). UTF-16 or any other non-empty line without `<name>=<value>`
-makes the file unreadable, so no criterion is proven from that run, while any readable differing
-value still wins and stops delivery. Tests running inside a container that does not forward
+makes the file unreadable, so no criterion is proven from test values of that run (file-line checks
+stay independent), while any readable differing value still wins and stops delivery. Tests running inside a container that does not forward
 `TEMRAX_PROOF` cannot use the file path.

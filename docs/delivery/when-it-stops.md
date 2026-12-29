@@ -134,11 +134,15 @@ pattern with a specific folder, for example `{reports}/*.xml`.
   independent external tool installations such as `pnpm/action-setup`), or a tracked wrapper script lacks its executable bit on Linux/macOS
   (`git update-index --chmod=+x gradlew`). On Windows, tracked `mvnw.cmd` and `gradlew.bat` must
   use lowercase names in Git.
-- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (the one stop before tests,
-  exit `1`):** Starts with `Nothing was tested or merged yet.` and runs at most once per branch on
-  this computer. Follow the numbered steps in `next` (see [Criteria and Verified](criteria.md)),
-  push, and run `temrax deliver` again; on the next call, Temrax skips this criteria stop, runs or
-  reuses required checks, and can still refuse for other reasons.
+- **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (the one criteria stop,
+  exit `1`):** Runs at most once per branch on this computer—either before tests (starting with
+  `Nothing was tested or merged yet.`) or after passing tests when a requested criterion reported no
+  value (starting with `The tests passed. Nothing was merged yet.`, before push, gate, or paid image
+  checks). A shallow-clone fetch hint (`git fetch --unshallow`) has its own separate one-time note
+  and does not use up this stop. Follow the numbered steps in `next` (see
+  [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
+  Temrax skips this criteria stop, reuses a green run when no files changed, and can still refuse
+  for other reasons.
 - **`result_differs` (exit `1`):** `The tests are green, but a reported value differs from the
 expected one: ... Nothing was merged.` (When both are the same finite number written differently,
   Temrax appends `Same number, written differently: report it as in the criterion.`) Fails
