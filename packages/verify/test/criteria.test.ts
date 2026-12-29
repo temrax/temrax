@@ -143,6 +143,22 @@ test('a declaration keeps the rest of its line even when it mentions Criterion a
   }
 });
 
+test('embedded separators after a prefix are unreadable on subjects and squash bullets', async (t) => {
+  const { base, add, read } = history(t);
+  for (const separator of ['\u2028', '\u2029', '\r']) {
+    const line = 'Criterion total: a' + separator + 'b => 5';
+    const plain = await read(add([base], line));
+    assert.equal(plain.unreadable[0]?.line, 'Criterion total: a�b => 5');
+    for (const prefix of ['SHIP-1 ', 'Merge\n* SHIP-1 ']) {
+      const result = await read(add([base], prefix + line));
+      assert.deepEqual(result, plain);
+    }
+  }
+  const clean = await read(add([base], 'SHIP-1 Criterion total: ab => 5\r'));
+  assert.equal(clean.criteria[0]?.expected, '5');
+  assert.deepEqual(clean.unreadable, []);
+});
+
 test('ordinary subjects and quoted prose still name no criterion', async (t) => {
   const { base, add, read } = history(t);
   for (const message of [
