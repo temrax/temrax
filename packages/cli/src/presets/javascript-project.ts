@@ -32,7 +32,7 @@ export interface ScriptFilter {
 }
 
 export interface TaskRunnerSpec {
-  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun';
+  readonly tool: 'turbo' | 'lage' | 'pnpm' | 'npm' | 'bun' | 'lerna' | 'vp';
   readonly tasks: readonly string[];
   readonly filters: readonly ScriptFilter[];
   readonly passthrough: readonly string[];
@@ -57,6 +57,7 @@ export interface PlannedTarget {
 export interface ScriptContext {
   readonly members: readonly WorkspaceMember[];
   readonly rootScripts: Readonly<Record<string, string>>;
+  readonly rootDeps?: ReadonlySet<string>;
   readonly turboRootTasks: ReadonlySet<string>;
   readonly turboTaskDependsOn?: ReadonlyMap<string, readonly string[]>;
   readonly pm?: PackageManager;

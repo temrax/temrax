@@ -152,12 +152,12 @@ test('V1.175: Lerna monorepos explain lerna.json/workspaces guidance without bog
 });
 
 test('V1.175: dynamic workspace filters, pure Cypress, and indirect unrecognized npm scripts tell what to look for', async (t) => {
-  // 1. Dynamic workspace filter (chirpy shape) with root vitest still avoids bare root vitest.
+  // 1. Dynamic Git-range workspace filter with root vitest still avoids bare root vitest.
   const dynamicFilter = project(t, {
     'package.json': JSON.stringify({
       name: 'dynamic-filter-repo',
       workspaces: ['apps/*'],
-      scripts: { test: 'turbo run test --filter=@chirpy-dev/main-app...' },
+      scripts: { test: 'turbo run test --filter=...[origin/main]' },
       devDependencies: { turbo: '2.0.0', vitest: '3.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -170,10 +170,7 @@ test('V1.175: dynamic workspace filters, pure Cypress, and indirect unrecognized
   const dynRes = await dynamicFilter.init();
   assert.equal(dynRes.exit, EXIT.refused);
   const dynMsg = String(dynRes.answer.message);
-  assert.match(
-    dynMsg,
-    /dynamic filter "@chirpy-dev\/main-app\.\.\.".*workspace graph or Git history/u,
-  );
+  assert.match(dynMsg, /dynamic filter "\.\.\.\[origin\/main\]".*workspace graph or Git history/u);
   assert.match(dynMsg, /--test-folder/u);
   assert.doesNotMatch(dynMsg, /npx --no-install vitest/u);
 

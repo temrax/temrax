@@ -9,6 +9,7 @@ import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
 import { isNodeTestFile } from './account-coverage.ts';
 import { buildRefusalAdvice, printedTestOptions } from './javascript-advice.ts';
+import { isWorkspaceRootEchoPlaceholder } from './javascript-dispatch.ts';
 import {
   GENERIC_EXAMPLE,
   IGNORED_DIR,
@@ -2046,6 +2047,7 @@ function planCommands(
   const ctx: ScriptContext = {
     members,
     rootScripts,
+    rootDeps,
     turboRootTasks,
     turboTaskDependsOn,
     pm,
@@ -2056,7 +2058,23 @@ function planCommands(
     skippedRootScripts,
   };
 
-  const rootResult = resolveScript(ctx, '.', 'test', rawTestScript, rootScripts);
+  const rootHasOwnJsTests = sources.some(
+    (entry) =>
+      JS_TEST_FILE.test(entry) &&
+      !IGNORED_DIR.test(posix.dirname(entry)) &&
+      !hasAncestor(entry, new Set([...nestedDirs, ...memberFolders])),
+  );
+  const workspaceEchoRoot =
+    members.length > 0 &&
+    !rootHasOwnJsTests &&
+    isRealTestScript(rawTestScript) &&
+    isWorkspaceRootEchoPlaceholder(rawTestScript) &&
+    !isRealTestScript(rootScripts['pretest']) &&
+    !isRealTestScript(rootScripts['posttest']);
+
+  const rootResult = workspaceEchoRoot
+    ? []
+    : resolveScript(ctx, '.', 'test', rawTestScript, rootScripts);
   if (
     isRealTestScript(rawTestScript) &&
     (typeof rootResult === 'string' || rootResult === null) &&

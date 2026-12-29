@@ -1356,10 +1356,10 @@ test('init expands turbo, lage, pnpm -r and npm-run-all into per-member PM comma
     'test',
   ]);
 
-  // 5. Dynamic task-runner filters (--affected, dependency graphs) are refused cleanly.
+  // 5. Dynamic task-runner filters (--affected, Git ranges) are refused cleanly.
   for (const [label, rootScript] of [
     ['turbo --affected', 'turbo run test --affected'],
-    ['turbo dependency filter', 'turbo run test --filter=@app/api...'],
+    ['turbo git-range filter', 'turbo run test --filter=...[origin/main]'],
   ] as const) {
     const repo = project(t, {
       'package.json': JSON.stringify({
