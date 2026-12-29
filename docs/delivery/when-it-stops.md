@@ -26,9 +26,11 @@ Always check the `outcome` field of a passing delivery:
   passed, proof open**—see [Criteria and Verified](criteria.md).
 - **`enqueued`:** Temrax placed the commit into your GitHub merge queue. Your own CI tests
   the combined merge group before GitHub merges it; see [Temrax with your merge queue](your-merge-queue.md).
-- **`verified` (hand-over — nothing merged yet):** Local checks passed, but the default branch's
-  rules or repository merge settings do not allow Temrax to move the branch directly (no merge
-  queue), so Temrax wrote nothing to GitHub. This frozen JSON outcome is not a landed **Verified**
+- **`verified` (hand-over — nothing merged yet):** Local checks passed. If the project
+  [reserves the merge for you](configuration-contract.md#reserve-the-merge-for-the-owner),
+  decide on the server. Temrax offers no merge command and leaves the queue untouched.
+  A handover also occurs when branch rules or repository settings prevent a direct merge
+  and there is no queue. This frozen JSON outcome is not a landed **Verified**
   delivery. When a merge command is offered in `next.merge`, it pins the pull request head alone
   (`next.merge` can also be `null`). Check the current default branch and merge method before
   running it: a squash, merge commit, rebase, or newer base can produce a different commit.

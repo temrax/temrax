@@ -4,6 +4,7 @@ import type {
   EffectiveConfigV8,
   EffectiveConfigV9,
   EffectiveConfigV10,
+  EffectiveConfigV11,
 } from '@temrax/schema/config';
 import { RouterRefusal } from '../refusal.ts';
 import { workResult } from '../result.ts';
@@ -17,7 +18,12 @@ export interface WorkCommand extends Omit<
   WorkRequest,
   'model' | 'effort' | 'adapter' | 'deadline' | 'maxConcurrentTurns' | 'security'
 > {
-  readonly project: EffectiveConfigV7 | EffectiveConfigV8 | EffectiveConfigV9 | EffectiveConfigV10;
+  readonly project:
+    | EffectiveConfigV7
+    | EffectiveConfigV8
+    | EffectiveConfigV9
+    | EffectiveConfigV10
+    | EffectiveConfigV11;
   readonly role: string;
   readonly executable: string;
   readonly home: string;
