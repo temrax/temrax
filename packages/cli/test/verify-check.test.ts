@@ -74,11 +74,15 @@ function findPytestPython(): string | null {
   candidates.push(process.platform === 'win32' ? 'python' : 'python3', 'python');
   for (const cmd of candidates) {
     try {
-      const resolved = execFileSync(cmd, ['-c', 'import pytest, sys; print(sys.executable)'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-        windowsHide: true,
-      }).trim();
+      const resolved = execFileSync(
+        cmd,
+        ['-c', 'import os, pytest, sys; print(os.path.realpath(sys.executable))'],
+        {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          windowsHide: true,
+        },
+      ).trim();
       if (resolved && existsSync(resolved)) return resolved;
     } catch {
       // Try next interpreter.
@@ -1001,9 +1005,21 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
       'pyproject.toml': '[project]\nname = "py-init-demo"\nversion = "0.1.0"\n',
       'tests/test_ok.py': 'def test_add():\n    assert 2 + 2 == 4\n',
     });
-    execFileSync(pythonExe, ['-m', 'venv', '--system-site-packages', join(repository, '.venv')], {
-      windowsHide: true,
-    });
+    execFileSync(
+      pythonExe,
+      [
+        '-I',
+        '-c',
+        [
+          'import pathlib, site, sys, sysconfig, venv',
+          'venv.create(sys.argv[1], symlinks=False, with_pip=False)',
+          'folder = next(pathlib.Path(p) for p in site.getsitepackages([sys.argv[1]]) if p.endswith("site-packages"))',
+          '(folder / "suite.pth").write_text(sysconfig.get_path("purelib") + "\\n", encoding="utf-8")',
+        ].join('\n'),
+        join(repository, '.venv'),
+      ],
+      { windowsHide: true },
+    );
     assert.equal(await run(['init', '--repository', repository], host), EXIT.passed);
     // `.gitignore` now has uncommitted edits from `init`; `verify check` must still resolve `.venv`.
     const cleanEnv = { ...host.environment };

@@ -235,8 +235,15 @@ function diagnoseOutput(
     const code = `${a?.exit ?? '?'}${sig ? `, ${sig}` : ''}`;
     return `Command "${name}" crashed (exit ${code})${why}. Full output under "output".`;
   }
+  const specific = lines.find((l) =>
+    /(?:^E\s+)?\b(?:ModuleNotFoundError|ImportError):/u.test(l.trim()),
+  );
+  if (specific) {
+    const headline = specific.trim().replace(/^E\s+/u, '');
+    return `Command "${name}" failed (exit ${a?.exit ?? '?'}): ${headline.slice(0, 240)}. Fix the cause or update temrax.config.json, then run "temrax verify check" again.`;
+  }
   const errIdx = lines.findIndex((l) =>
-    /\b(?:ModuleNotFoundError|ImportError|ECONNREFUSED|ENOENT|Cannot open display|Failed to open display|command not found|not recognized as an internal or external command)\b|^ERROR collecting /iu.test(
+    /\b(?:ECONNREFUSED|ENOENT|Cannot open display|Failed to open display|command not found|not recognized as an internal or external command)\b|^ERROR collecting /iu.test(
       l.trim(),
     ),
   );
@@ -331,9 +338,10 @@ function formatLine(e: CheckResult): string {
   if (e.status !== 'red') return `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
   const head = `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`;
   const ls = (e.reasons?.[0]?.reason ?? '').split(/\r?\n/u).filter((l) => l.trim());
+  const strong = /\b(?:ECONNREFUSED|ENOENT|ModuleNotFoundError|ImportError)\b/iu;
   const re =
-    /\b(?:ECONNREFUSED|ENOENT|ModuleNotFoundError|ImportError|AssertionError|TypeError|ReferenceError)\b|^\s*(?:error|panic|assertion|failed|exception)\b/iu;
-  const line = (ls.find((l) => re.test(l)) ?? ls[0])?.trim();
+    /\b(?:AssertionError|TypeError|ReferenceError)\b|^\s*(?:error|panic|assertion|failed|exception)\b/iu;
+  const line = (ls.find((l) => strong.test(l)) ?? ls.find((l) => re.test(l)) ?? ls[0])?.trim();
   return line ? `${head}\n        ${line.slice(0, 160)}` : head;
 }
 
