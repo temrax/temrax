@@ -152,9 +152,18 @@ function unreadable(line: string): Problem {
   };
 }
 
-function parseLine(raw: string): Statement | Problem | { none: string } | null {
-  const line = raw.replace(/^[\p{Zs}\t\ufeff]*(?:[-*][\p{Zs}\t]+)?/u, '').replace(/\r$/u, '');
-  if (!/^criterion(?=[\s:])/iu.test(line)) return null;
+// A subject or a squash bullet may put the package before a clear declaration.
+// Stop at the first one so its description can itself mention another criterion.
+const packagePrefix =
+  /^[^`">]*?[ \t](?=Criterion[ \t]+(?:none[ \t]*:|[^\s:]+[ \t]+(?:open|dropped)[ \t]*:|[^\s:]+(?:[ \t]+in [^:]+)?[ \t]*:.* => ))/u;
+const startsCriterion = /^criterion(?=[\s:])/iu;
+
+function parseLine(raw: string, subject: boolean): Statement | Problem | { none: string } | null {
+  const bodyLine = raw.replace(/^[\p{Zs}\t\ufeff]*/u, '').replace(/\r$/u, '');
+  const content = bodyLine.replace(/^[-*][\p{Zs}\t]+/u, '');
+  const prefixed = (subject || content !== bodyLine) && !startsCriterion.test(content);
+  const line = prefixed ? content.replace(packagePrefix, '') : content;
+  if (!startsCriterion.test(line)) return null;
   const lead = line.slice('criterion'.length).trimStart();
   if (!/^(?:[^\s:]+(?:\s+(?:open|dropped|in [^:]+))?)?\s*:/iu.test(lead) && !line.includes(' => '))
     return null;
@@ -281,8 +290,8 @@ function collect(revisions: readonly Revision[]): Order {
       if (!left) known.delete(parent);
     }
     const mentions: Mention[] = [];
-    for (const raw of revision.lines) {
-      const entry = parseLine(raw);
+    for (const [index, raw] of revision.lines.entries()) {
+      const entry = parseLine(raw, index === 0);
       if (!entry) continue;
       if ('none' in entry) {
         order.none = entry.none;

@@ -73,6 +73,95 @@ test('the reader separates prose, attempts, and exact lines without exposing hid
   assert.ok(!JSON.stringify(r).includes(secret));
 });
 
+test('a package before Criterion cannot hide a malformed request on the subject line', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = 'Criterion SUMMER10: 10 % off the total => 90.00';
+  const r = await read(
+    add([base], 'cart-discount ' + bad + '\nCriterion readme: named => SUMMER10'),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.state]),
+    [['readme', 'asked']],
+  );
+  assert.deepEqual(
+    r.unreadable.map((u) => u.line),
+    [bad],
+  );
+});
+
+test('subjects and squash bullets may put a prefix before a clear declaration', async (t) => {
+  const { base, add, read } = history(t);
+  const line = 'Criterion total: a => 5';
+  for (const prefix of [
+    'SHIP-1 ',
+    'SHIP-1: ',
+    '[SHIP-1] ',
+    'Fix the ',
+    'feat: SHIP-1 ',
+    'SHIP-1 - ',
+    'SHIP-1 Shipping. ',
+    'Merge\n* feat: SHIP-1 ',
+    'Merge\n\n* SHIP-1 ',
+    'Merge\n  - SHIP-1 ',
+  ]) {
+    const r = await read(add([base], prefix + line));
+    assert.deepEqual(
+      r.criteria.map((c) => [c.id, c.expected]),
+      [['total', '5']],
+      prefix,
+    );
+    assert.deepEqual(r.unreadable, []);
+  }
+  assert.equal((await read(add([base], 'SHIP-1 Criterion none: only words'))).none, 'only words');
+  const r = await read(
+    add(
+      [base],
+      [
+        'Merge',
+        '* SHIP-1 Criterion due open: by hand',
+        '- SHIP-1 Criterion doc in docs/a b.md: title => title',
+      ].join('\n'),
+    ),
+  );
+  assert.deepEqual(
+    r.criteria.map((c) => [c.id, c.state]),
+    [
+      ['due', 'open'],
+      ['doc', 'asked'],
+    ],
+  );
+});
+
+test('a declaration keeps the rest of its line even when it mentions Criterion again', async (t) => {
+  const { base, add, read } = history(t);
+  for (const prefix of ['', 'SHIP-1 ']) {
+    const r = await read(add([base], prefix + 'Criterion count: previous Criterion total: a => 5'));
+    assert.deepEqual(
+      r.criteria.map((c) => [c.id, c.text]),
+      [['count', 'previous Criterion total: a']],
+    );
+  }
+});
+
+test('ordinary subjects and quoted prose still name no criterion', async (t) => {
+  const { base, add, read } = history(t);
+  for (const message of [
+    'Update Criterion benchmarks: faster',
+    'V1.332c Criterion reader: keep the order',
+    'SHIP-1 Criterion total: 5',
+    'Revert "SHIP-1 Criterion total: a => 5"',
+    'Explain `Criterion total: a => 5`',
+    'V1.332c Criterion reader keeps the order',
+    'V1.332c Read criterion lines: a => b',
+    'Docs\n\nWrite Criterion total: a => 5 into the commit.',
+    '> Criterion total: a => 5',
+    'Docs\n\n> Criterion total: a => 5',
+  ]) {
+    const r = await read(add([base], message));
+    assert.deepEqual([r.criteria, r.unreadable], [[], []], message);
+  }
+});
+
 test('a UTF-8 mark and indented bullets keep their names, but an empty first field is invalid', async (t) => {
   const { base, add, read } = history(t);
   const malformed = ['Criterion empty:  => not the description => 2', 'Criterion empty: => x => 2'];
