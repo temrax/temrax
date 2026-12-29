@@ -88,7 +88,7 @@ function standing() {
     code('temrax ui'),
     ' to refresh',
   );
-  if (state !== 'stored') return [line, setupDay()];
+  if (state !== 'stored') return [line, setupDay(), undecidableShared()];
   if (reason === 'busy')
     return [
       line,
@@ -101,6 +101,7 @@ function standing() {
         code('temrax ui'),
         ' again in some minutes.',
       ]),
+      undecidableShared(),
     ];
   return [
     line,
@@ -110,6 +111,7 @@ function standing() {
       '. These figures show the journal as it was',
       lastCollection === null ? '.' : ` after the collection of ${utc(lastCollection)} UTC.`,
     ]),
+    undecidableShared(),
   ];
 }
 
@@ -121,5 +123,14 @@ function setupDay() {
   if (setup === null) return null;
   return muted(
     `Temrax was set up on ${day(setup.setUpAt)}. Sessions last used before ${day(setup.since)} are not read.`,
+  );
+}
+
+/** Responses of multi-project sessions that could not be assigned here; never added as money. */
+function undecidableShared() {
+  const count = DATA.cost?.undecidableSharedUsage ?? 0;
+  if (count === 0) return null;
+  return muted(
+    `Not counted: ${plural(count, 'response')} from sessions used in other projects could not be assigned to this project.`,
   );
 }

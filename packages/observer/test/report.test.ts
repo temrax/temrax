@@ -1522,3 +1522,52 @@ test('a probe event written twice with two contents counts for neither the analy
   assert.equal(gateGapsOf(single), 0);
   assert.deepEqual(single.deliveries[0]!.coverage.gapEvents, {});
 });
+
+test('undecidable shared-session counts are validated strictly, rendered in Markdown, and omitted at zero', () => {
+  const lines = journal([]);
+  const analysis = analyze({
+    journalLines: lines,
+    attribution: { attributed: [] },
+    deliveries: [],
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources: [],
+  });
+  const base = {
+    analysis,
+    journalLines: lines,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T15:00:00Z',
+    run: null,
+  };
+  const zero = buildReport(base);
+  assert.equal(zero.figures.undecidableSharedUsage, undefined);
+  assert.equal(
+    zero.gaps.some((gap) => gap.id === 'shared_session_usage_undecidable'),
+    false,
+  );
+  assert.equal(renderReport(zero).includes('shared_session_usage_undecidable'), false);
+
+  const positive = buildReport({ ...base, analysis: { ...analysis, undecidableSharedUsage: 3 } });
+  assert.equal(positive.figures.undecidableSharedUsage, 3);
+  assert.ok(
+    positive.gaps.some((gap) => gap.id === 'shared_session_usage_undecidable' && gap.records === 3),
+  );
+  const positiveMarkdown = renderReport(positive);
+  assert.match(
+    positiveMarkdown,
+    /- `shared_session_usage_undecidable`: 3 responses from sessions used in other projects could not be assigned to this project \(excluded from cost\)/u,
+  );
+  assert.equal(positiveMarkdown.match(/shared_session_usage_undecidable/gu)?.length, 1);
+  for (const bad of [-1, 1.5, '3', null]) {
+    assert.throws(
+      () =>
+        buildReport({
+          ...base,
+          analysis: { ...analysis, undecidableSharedUsage: bad as unknown as number },
+        }),
+      TypeError,
+    );
+  }
+});

@@ -1,6 +1,6 @@
 {
   "name": "@temrax/gate",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Merge-gate decision logic for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -39,9 +39,9 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.4.0",
-    "@temrax/review": "workspace:1.4.0",
-    "@temrax/schema": "workspace:1.4.0",
-    "@temrax/verify": "workspace:1.4.0"
+    "@temrax/core": "workspace:1.4.1",
+    "@temrax/review": "workspace:1.4.1",
+    "@temrax/schema": "workspace:1.4.1",
+    "@temrax/verify": "workspace:1.4.1"
   }
 }

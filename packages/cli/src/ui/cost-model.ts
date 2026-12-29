@@ -222,8 +222,12 @@ export interface CostModel {
   readonly startKnown: boolean;
   /** Pull requests the gate let through that the local copy of the main line does not hold. */
   readonly unfetched: number;
+  /** Commits pushed to the main branch without Temrax and without a pull request since the first recorded delivery. */
+  readonly directCommits?: number;
   /** Sources whose Git read timed out during collection. */
   readonly timedOut?: readonly string[];
+  /** Responses from sessions also marked in other projects that could not be assigned here (0 USD). */
+  readonly undecidableSharedUsage?: number;
   /** A rolling period can split a UTC day, so only simultaneous calls share an amount. */
   readonly unbound: readonly {
     readonly at: string | null;
@@ -1068,12 +1072,15 @@ export function costModel(
     (item) => recordedSet.has(item) || Date.parse(item.landedAt ?? '') >= first,
   );
   const begun = firstMoment(unbound.map(({ event }) => Date.parse(event.occurredAt ?? '')));
+  const undecidable = view.analysis.undecidableSharedUsage ?? 0;
   return {
     outcomes: counted,
     earlier: outcomes.length - counted.length,
     startKnown: Number.isFinite(first),
     unfetched: view.unfetched,
+    ...(view.directCommits ? { directCommits: view.directCommits } : {}),
     ...(view.timedOut?.length ? { timedOut: view.timedOut } : {}),
+    ...(undecidable > 0 ? { undecidableSharedUsage: undecidable } : {}),
     unbound: unboundCosts(unbound),
     setup: cutoff ?? null,
     unnamed: view.unnamed.some((at) => Date.parse(at) >= begun),

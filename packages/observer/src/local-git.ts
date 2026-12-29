@@ -471,6 +471,40 @@ export function processLog(
   );
 }
 
+/** Pairwise changes along an explicit landed line: each pair diffs `base` to `commit`. */
+export function processPairs(
+  repository: string,
+  pairs: readonly { readonly base: string; readonly commit: string }[],
+  timeout: number,
+): Promise<string> {
+  checked(pairs.every(({ base, commit }) => fullId.test(base) && fullId.test(commit)));
+  if (pairs.length === 0) return Promise.resolve('');
+  const input = pairs.map(({ base, commit }) => `${commit} ${base}\n`).join('');
+  return run(
+    repository,
+    'process-history',
+    [
+      'diff-tree',
+      '--stdin',
+      '--always',
+      '--no-show-signature',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-renames',
+      '--no-abbrev',
+      '--no-color',
+      '-r',
+      '--raw',
+      '--numstat',
+      '-z',
+      '--format=@%H',
+    ],
+    timeout,
+    undefined,
+    input,
+  );
+}
+
 /**
  * The reflog of a worktree's `HEAD`, newest first: selector with Unix time, subject, and the commit
  * and tree `HEAD` moved to.

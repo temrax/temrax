@@ -55,6 +55,7 @@ import { COST_PARTS, copyHistory } from './report-input.ts';
 import { readList } from './read-list.ts';
 import { architectWindows } from './architect-windows.ts';
 import { ARCHITECT_SOURCE } from './architect-events.ts';
+import { classifySharedTime, type SharedSessionScope } from './mark-windows.ts';
 import { readLater, resolvedVersions } from './work-gaps.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
@@ -84,6 +85,10 @@ export interface AnalysisInput {
   readonly catalog: PriceCatalog;
   /** Adapter ids every delivery is expected to have events of; a missing one is a coverage gap. */
   readonly expectedSources: readonly string[];
+  /** Multi-project sessions whose non-own unattributed usage never enters `unattributed` USD. */
+  readonly sharedSessions?: ReadonlyMap<string, SharedSessionScope>;
+  /** Undecidable responses of shared sessions kept out of the journal (already deduped against it). */
+  readonly undecidableSharedUsage?: number;
 }
 
 /** A share in parts per million of the upper amounts or of the measured time. */
@@ -230,6 +235,8 @@ export interface Analysis {
   readonly cuts: readonly CutAnalysis[];
   /** Gap events that report a missing cut (`attribution/missing_cut`), by record count. */
   readonly missingCutRecords: number;
+  /** Responses from sessions also marked in other projects that could not be assigned here (0 USD). */
+  readonly undecidableSharedUsage?: number;
 }
 
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
@@ -925,6 +932,7 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
   readEntry?: EntryReader,
+  evidencedDeliveries?: Set<string>,
 ): Analysis {
   const given = readList(
     input.deliveries,
@@ -1041,6 +1049,8 @@ export function analyze(
   const cutOf = (event: ObserverEvent) => event.context.cut ?? units.get(event.eventId)?.cut;
   const sessionsBy = new Map<string, Set<string>>();
   const unattributed: Valuation[] = [];
+  const excludedShared = new Set<string>();
+  let storedUndecidable = 0;
   let superseded = 0;
   let withoutBasis = 0;
   for (const event of events) {
@@ -1101,12 +1111,20 @@ export function analyze(
       continue;
     }
     const cut = cutOf(event);
+    const delivery = deliveryOf(event);
+    if (delivery === undefined && cut === undefined && event.context.session !== undefined) {
+      const scope = input.sharedSessions?.get(event.context.session);
+      if (scope !== undefined) {
+        excludedShared.add(event.eventId);
+        if (classifySharedTime(event.occurredAt, scope) !== 'foreign') storedUndecidable += 1;
+        continue;
+      }
+    }
     if (cut !== undefined) {
       let cutList = valuedByCut.get(cut);
       if (cutList === undefined) valuedByCut.set(cut, (cutList = []));
       cutList.push(valuation);
     }
-    const delivery = deliveryOf(event);
     measurements?.set(event.eventId, {
       delivery,
       role: roleOf(event),
@@ -1133,6 +1151,14 @@ export function analyze(
   const originLinksByDelivery = new Map<string, Set<string>>();
   for (const event of events) {
     const ownId = event.context.delivery;
+    if (
+      evidencedDeliveries !== undefined &&
+      ownId !== undefined &&
+      (event.kind === 'verification_outcome' ||
+        event.kind === 'review_outcome' ||
+        event.kind === 'gate_decision')
+    )
+      evidencedDeliveries.add(ownId);
     const session = event.context.session;
     const inWindow = session === undefined || active(event, session);
     // A hook records an actual visit, including idle time after Stop. Keep its
@@ -1296,7 +1322,11 @@ export function analyze(
   const cuts = analyzeCuts(events, valuedByCut, analyses, gapKey);
   const unlistedModels = new Map<string, number>();
   for (const event of events)
-    if (event.kind === 'usage' && priceEntry(input.catalog, event.payload.model) === null)
+    if (
+      event.kind === 'usage' &&
+      !excludedShared.has(event.eventId) &&
+      priceEntry(input.catalog, event.payload.model) === null
+    )
       add(unlistedModels, event.payload.model, 1);
   const missingCutRecords = events.reduce(
     (sum, event) =>
@@ -1309,6 +1339,7 @@ export function analyze(
   const checkedWithCost = checked.filter((item) => item.cost.valued > 0);
   const valuationsOf = (items: readonly DeliveryAnalysis[]) =>
     items.map((item) => (valuedBy.get(item.delivery) ?? []).map((entry) => entry.valuation));
+  const undecidableSharedUsage = storedUndecidable + (input.undecidableSharedUsage ?? 0);
   return {
     mainLine: history.map((revision) => revision.commit),
     deliveries: analyses,
@@ -1323,6 +1354,7 @@ export function analyze(
     cuts,
     missingCutRecords,
     unlistedModels: recordOf(unlistedModels),
+    ...(undecidableSharedUsage > 0 ? { undecidableSharedUsage } : {}),
   };
 }
 
