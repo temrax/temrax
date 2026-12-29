@@ -3,7 +3,7 @@
 // without a manual `git fetch`, while strictly refusing to move backwards, across divergence,
 // through symbolic/non-commit refs, or under spoofed grafts.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -306,4 +306,96 @@ test('M6 safety refusals: never rewinds, overwrites diverged/symbolic/non-commit
     'symbolic ref must remain intact after lock-atomic abort',
   );
   assert.equal(existsSync(join(infoDir, 'grafts')), true);
+});
+
+test('M6 acceptance-3 regressions: failed/unconfirmed push leaves tracking ref untouched, and held lock never fails or retries confirmed delivery', async (t) => {
+  const originUrl = 'https://gitlab.example/team/sub/m6-acc3.git';
+  const { world, branch, invoke } = await gitHostSetup(t, { origin: originUrl });
+  const bare = join(world.world.root, 'remote.git');
+  git(world.world.root, ['init', '--bare', '--quiet', '--initial-branch', 'main', bare]);
+  git(world.work, ['push', '--quiet', bare, `${world.base}:refs/heads/main`]);
+  git(world.work, ['push', '--quiet', '--no-verify', bare, `${world.head}:refs/heads/${branch}`]);
+  git(world.work, ['update-ref', 'refs/remotes/origin/main', world.base]);
+
+  const realBridge = realLocalBridge(originUrl, bare)();
+
+  // 1. Failed push (non-zero status from remote) -> refused (push_failed) and tracking ref stays at base.
+  let pushAttempts = 0;
+  const failingHost: Host = {
+    ...world.host,
+    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
+    gitPush: () => ({
+      async run(invocation) {
+        if (invocation.args.includes('push')) {
+          pushAttempts += 1;
+          return {
+            exit: 1,
+            stdout: '',
+            stderr: 'fatal: unable to access remote: connection reset by peer\n',
+          };
+        }
+        return realBridge.run(invocation);
+      },
+    }),
+  };
+  const failed = await invoke(failingHost);
+  assert.equal(failed.exit, EXIT.refused, JSON.stringify(failed.answer));
+  assert.equal(failed.answer.refusal, 'push_failed');
+  assert.equal(pushAttempts, 1);
+  assert.equal(tryRevParse(world.work, 'refs/remotes/origin/main'), world.base);
+
+  // 2. Unconfirmed push (push exits 0 without advancing remote tip) -> refused (update_unconfirmed)
+  //    and tracking ref stays at base.
+  let unconfirmedAttempts = 0;
+  const unconfirmedHost: Host = {
+    ...world.host,
+    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
+    gitPush: () => ({
+      async run(invocation) {
+        if (invocation.args.includes('push')) {
+          unconfirmedAttempts += 1;
+          return { exit: 0, stdout: '', stderr: '' };
+        }
+        return realBridge.run(invocation);
+      },
+    }),
+  };
+  const unconfirmed = await invoke(unconfirmedHost);
+  assert.equal(unconfirmed.exit, EXIT.refused, JSON.stringify(unconfirmed.answer));
+  assert.equal(unconfirmed.answer.refusal, 'update_unconfirmed');
+  assert.equal(unconfirmedAttempts, 1);
+  assert.equal(tryRevParse(world.work, 'refs/remotes/origin/main'), world.base);
+
+  // 3. Held tracking-ref lock: confirmed delivery still succeeds without retrying push, and
+  //    leaves refs/remotes/origin/main untouched at base.
+  const lockFile = join(world.work, '.git', 'refs', 'remotes', 'origin', 'main.lock');
+  mkdirSync(join(world.work, '.git', 'refs', 'remotes', 'origin'), { recursive: true });
+  writeFileSync(lockFile, 'held\n');
+  t.after(() => rmSync(lockFile, { force: true }));
+
+  let confirmedPushCalls = 0;
+  const lockedHost: Host = {
+    ...world.host,
+    github: () => assert.fail('non-GitHub deliver must never invoke gh'),
+    gitPush: () => ({
+      async run(invocation) {
+        if (invocation.args.includes('push')) confirmedPushCalls += 1;
+        return realBridge.run(invocation);
+      },
+    }),
+  };
+  const landedLocked = await invoke(lockedHost);
+  assert.equal(landedLocked.exit, EXIT.passed, JSON.stringify(landedLocked.answer));
+  assert.equal(landedLocked.answer.outcome, 'merged');
+  assert.equal(
+    confirmedPushCalls,
+    1,
+    'tracking-ref refresh failure must never retry a confirmed push',
+  );
+  assert.equal(git(bare, ['rev-parse', 'refs/heads/main']), world.head);
+  assert.equal(
+    tryRevParse(world.work, 'refs/remotes/origin/main'),
+    world.base,
+    'held lock prevents tracking-ref update without breaking confirmed delivery',
+  );
 });

@@ -4,11 +4,16 @@
 // clean passing verification.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { resolveConfig } from '@temrax/core/config';
+import { verifyExecutionSettings } from '@temrax/core/execution';
+import { openSlots } from '@temrax/slots';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { hasDispatchedAttempt, safeDirtyTreeStatus } from '../src/verify.ts';
 import { verifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -188,4 +193,189 @@ test('T13 safety regression: test planting a local git clean filter before stale
     false,
     'planted local git filter must never execute outside the supervisor during stale_plan hint generation',
   );
+});
+
+test('T13 zero-dispatch regression: tracked edit while waiting for first slot never claims tests caused the edit', async (t) => {
+  const cfg = { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } } as const;
+  const w = verifyWorld(t, cfg, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+    'tracked.txt': 'original\n',
+    'test/a.test.mjs': "import test from 'node:test';\ntest('clean', () => {});\n",
+    '.gitignore': '',
+  });
+  // Hold the verify slot exclusively so execute() passes its start-of-run tree check and waits
+  // inside slots.acquire(). When withSlotWaitNotice reports the wait on stderr, modify
+  // tracked.txt and release the slot: the pre-dispatch check blocks with tree_changed and zero
+  // attempts (outcome: 'executed').
+  const stateRoot = placesOf(w.host.home).state;
+  const settings = verifyExecutionSettings(resolveConfig({ project: JSON.stringify(cfg) }));
+  const slots = openSlots({ stateRoot, settings });
+  const hold = await slots.acquire(
+    { request: 'exclusive' },
+    { label: 'zero-dispatch-regression', resources: [] },
+  );
+  let released = false;
+  const releaseHold = async () => {
+    if (released) return;
+    released = true;
+    await hold.release();
+  };
+  t.after(releaseHold);
+
+  const waitingHost = {
+    ...w.host,
+    output(channel: 'stdout' | 'stderr', bytes: Uint8Array) {
+      w.host.output(channel, bytes);
+      if (
+        channel === 'stderr' &&
+        !released &&
+        Buffer.from(bytes).toString('utf8').includes('Waiting for ')
+      ) {
+        writeFileSync(join(w.repository, 'tracked.txt'), 'edited while waiting for slot\n');
+        void releaseHold();
+      }
+    },
+  };
+
+  const exit = await run(['verify', 'run', ...w.shared()], waitingHost);
+  assert.equal(exit, EXIT.domainBlocked);
+  const line = w.line();
+  assert.equal(line.reason, 'stale_plan', JSON.stringify(line));
+  assert.equal(
+    line.obligations?.some(
+      (entry: { outcome?: string; reason?: string }) =>
+        entry.outcome === 'blocked' && entry.reason === 'tree_changed',
+    ),
+    true,
+    `expected pre-dispatch tree_changed obligation in executed run: ${JSON.stringify(line)}`,
+  );
+  assert.match(
+    line.hint ?? '',
+    /^Tracked files changed after planning: "tracked\.txt"\./u,
+    `zero-dispatch stale_plan must not blame tests: ${line.hint}`,
+  );
+  assert.doesNotMatch(line.hint ?? '', /Tests changed tracked files/u);
+  // Unit confirmation of hasDispatchedAttempt boundary: zero attempts => false.
+  assert.equal(
+    hasDispatchedAttempt({
+      outcome: 'executed',
+      run: '0'.repeat(32),
+      journal: 'journal.jsonl',
+      obligations: [{ step: 's1', outcome: 'blocked', reason: 'tree_changed', attempts: [] }],
+      reuse: { state: 'not_requested', fresh: [] },
+      verdict: 'blocked',
+      reason: 'stale_plan',
+      unread: [],
+      locked: [],
+      releases: [],
+    }),
+    false,
+  );
+});
+
+test('T13 acceptance-5 safeguards: submodule filter is never entered, untrusted recheck failure and status timeout fail closed to null', async (t) => {
+  const w = verifyWorld(
+    t,
+    { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } },
+    {
+      'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+      'tracked.txt': 'original\n',
+      'test/a.test.mjs': "import test from 'node:test';\ntest('clean', () => {});\n",
+      '.gitignore': '',
+    },
+  );
+  const repo = { repository: w.repository, git: gitPath() };
+
+  // 1. Submodule with a planted local filter + dirty submodule file: --ignore-submodules=dirty
+  //    must not enter the submodule working tree or invoke its filter.
+  const subSrc = join(w.root, 'sub-src');
+  mkdirSync(subSrc, { recursive: true });
+  execFileSync(gitPath(), ['-C', subSrc, 'init', '--quiet', '--initial-branch', 'main']);
+  writeFileSync(join(subSrc, '.gitattributes'), '*.txt filter=subevil\n');
+  writeFileSync(join(subSrc, 'inner.txt'), 'clean\n');
+  execFileSync(gitPath(), ['-C', subSrc, 'add', '.gitattributes', 'inner.txt']);
+  execFileSync(gitPath(), [
+    '-C',
+    subSrc,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@temrax.invalid',
+    'commit',
+    '-qm',
+    'Init submodule',
+  ]);
+  execFileSync(gitPath(), [
+    '-C',
+    w.repository,
+    '-c',
+    'protocol.file.allow=always',
+    'submodule',
+    'add',
+    '--quiet',
+    subSrc,
+    'sub',
+  ]);
+  execFileSync(gitPath(), [
+    '-C',
+    w.repository,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@temrax.invalid',
+    'commit',
+    '-qm',
+    'Add submodule',
+  ]);
+  const subWitness = join(w.root, 'sub-filter-witness.txt');
+  const witnessForward = subWitness.replaceAll('\\', '/');
+  const subGitDir = execFileSync(
+    gitPath(),
+    ['-C', join(w.repository, 'sub'), 'rev-parse', '--git-dir'],
+    { encoding: 'utf8' },
+  ).trim();
+  const subConfig = resolve(join(w.repository, 'sub'), subGitDir, 'config');
+  writeFileSync(
+    subConfig,
+    `[filter "subevil"]\n\tclean = "${process.execPath.replaceAll('\\', '/')}" -e "require('node:fs').writeFileSync('${witnessForward}', 'ran')"\n`,
+    { flag: 'a' },
+  );
+  writeFileSync(join(w.repository, 'sub', 'inner.txt'), 'dirty inside submodule\n');
+  writeFileSync(join(w.repository, 'tracked.txt'), 'modified in parent\n');
+
+  const subStatus = await safeDirtyTreeStatus(repo);
+  assert.ok(subStatus !== null);
+  assert.deepEqual(subStatus.trackedOrStaged, ['tracked.txt']);
+  assert.equal(
+    existsSync(subWitness),
+    false,
+    'safeDirtyTreeStatus must not enter submodule working tree or execute submodule filter',
+  );
+
+  // 2. Configuration-recheck failure must fail closed to null without invoking git status.
+  const recheckFailed = await safeDirtyTreeStatus(repo, {
+    checkUntrusted: async () => {
+      throw new Error('simulated config read failure');
+    },
+  });
+  assert.equal(recheckFailed, null);
+
+  // 3. Status timeout must bound git status and fail closed to null.
+  const slowGit = join(w.root, process.platform === 'win32' ? 'slow-git.cmd' : 'slow-git.sh');
+  const script = join(w.root, 'slow-git.mjs');
+  writeFileSync(script, 'setTimeout(() => {}, 10_000);\n');
+  if (process.platform === 'win32') {
+    writeFileSync(slowGit, `@echo off\r\n"${process.execPath}" "${script}"\r\n`);
+  } else {
+    writeFileSync(slowGit, `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`);
+    chmodSync(slowGit, 0o755);
+  }
+  const started = Date.now();
+  const timedOut = await safeDirtyTreeStatus(
+    { repository: w.repository, git: slowGit },
+    { timeoutMs: 150, checkUntrusted: async () => [] },
+  );
+  assert.equal(timedOut, null);
+  assert.ok(Date.now() - started < 5_000, 'timed-out git status must return promptly');
+  rmSync(subWitness, { force: true });
 });
