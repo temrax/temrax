@@ -61,8 +61,9 @@ notes for that branch):
   not new, or a test that writes the expected text itself as a literal instead of reporting a
   measured value: `The test writes the expected text itself for: <names>.`) or after passing tests
   (`The tests passed. Nothing was merged yet.` — when the green run reports no value for a requested
-  criterion, stopping before push, gate, or paid image checks and showing the reporting line for
-  your tool).
+  criterion, or when an automatic refresh from the default branch introduced a literal expected
+  value, stopping before push, gate, or paid image checks and showing the reporting line for your
+  tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
 and you add a criterion without reporting its value, the separate criteria stop still fires once; if
