@@ -9,6 +9,7 @@ const GO_TEST_BOILERPLATE = /^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:FAIL|PA
 
 interface PackageRun {
   readonly active: Map<string, 'running' | 'paused'>;
+  readonly attributeEcho: Map<string, 'start' | 'continued'>;
   readonly outputs: Map<string, string[]>;
   readonly outputSizes: Map<string, number>;
   readonly pkgOutputs: string[];
@@ -50,7 +51,14 @@ function fields(line: string): Record<string, unknown> {
 }
 
 function event(line: string) {
-  const { Action, Package, Test, Output, ImportPath, FailedBuild } = fields(line);
+  const { Action, Package, Test, Output, ImportPath, FailedBuild, Key, Value } = fields(line);
+  // Go omits empty attribute strings.
+  if (
+    Action === 'attr' &&
+    ((Key !== undefined && typeof Key !== 'string') ||
+      (Value !== undefined && typeof Value !== 'string'))
+  )
+    refuse('invalid test attribute');
   if ((Action === 'output' || Action === 'build-output') && typeof Output !== 'string')
     refuse('missing output');
   if (Action === 'build-output' || Action === 'build-fail') {
@@ -77,6 +85,7 @@ function event(line: string) {
 
 function recordTest(run: PackageRun, test: string, action: string): ReportCase['outcome'] | null {
   const state = run.active.get(test);
+  if (action === 'attr' && state === 'running') return null;
   if (action === 'run' && state === undefined) {
     run.tested = true;
     run.active.set(test, 'running');
@@ -90,6 +99,19 @@ function recordTest(run: PackageRun, test: string, action: string): ReportCase['
     return action === 'pass' ? 'passed' : action === 'fail' ? 'failed' : 'skipped';
   } else refuse('unexpected test event');
   return null;
+}
+
+// Go echoes each attribute as a line that can span several output events.
+// Keep those fragments out of the failure budget without hiding ordinary logs.
+function testOutput(run: PackageRun, test: string, output: string): string {
+  const echo = run.attributeEcho.get(test);
+  if (!echo) return output;
+  run.attributeEcho.delete(test);
+  if (echo === 'start' && !output.startsWith('=== ATTR  ')) return output;
+  const end = output.indexOf('\n');
+  if (end >= 0) return output.slice(end + 1);
+  run.attributeEcho.set(test, 'continued');
+  return '';
 }
 
 function lines(bytes: Uint8Array): string[] {
@@ -141,6 +163,7 @@ export const goJson = reportFormat((bytes, onFailure) => {
     if (action === 'start' && test === undefined && run === undefined) {
       packages.set(path, {
         active: new Map(),
+        attributeEcho: new Map(),
         outputs: new Map(),
         outputSizes: new Map(),
         pkgOutputs: [],
@@ -161,12 +184,14 @@ export const goJson = reportFormat((bytes, onFailure) => {
         refuse('cached test result, run go test with -count=1');
       if (onFailure && typeof output === 'string') {
         if (test !== undefined) {
+          const text = testOutput(run, test, output);
+          if (!text) continue;
           const size = run.outputSizes.get(test) ?? 0;
           if (size < MAXIMUM_BUFFERED_CHARS) {
             const list = run.outputs.get(test) ?? [];
-            list.push(output.slice(0, MAXIMUM_BUFFERED_CHARS - size));
+            list.push(text.slice(0, MAXIMUM_BUFFERED_CHARS - size));
             run.outputs.set(test, list);
-            run.outputSizes.set(test, size + output.length);
+            run.outputSizes.set(test, size + text.length);
           }
         } else if (run.pkgOutputSize < MAXIMUM_BUFFERED_CHARS) {
           run.pkgOutputs.push(output.slice(0, MAXIMUM_BUFFERED_CHARS - run.pkgOutputSize));
@@ -177,6 +202,10 @@ export const goJson = reportFormat((bytes, onFailure) => {
     }
     if (test !== undefined) {
       const outcome = recordTest(run, test, action);
+      if (onFailure) {
+        if (action === 'attr') run.attributeEcho.set(test, 'start');
+        else run.attributeEcho.delete(test);
+      }
       if (outcome) {
         const id = `${path}/${test}`;
         const index = cases.length;

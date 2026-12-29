@@ -405,11 +405,16 @@ function markerlessPythonFolders(
     .map(([folder, files]) => ({ folder, file: files[0]!, testFiles: files.length }));
 }
 
+// Characters that sh/bash/zsh, PowerShell, or cmd.exe expand or treat as quote boundaries inside
+// double quotes (matching `shell-word.ts`: "$", "`", "%", "!", "\"", "\\", control chars, and
+// PowerShell typographic quotes).
+const UNSAFE_DOUBLE_QUOTED = /[\u0000-\u001f\u007f"$`\\!%\u201c\u201d\u201e\u2018\u2019]/u;
+
 function commandLineOf(tool: string, args: readonly string[] | undefined): string | null {
   const words = [tool, ...(args ?? [])];
   const parts: string[] = [];
   for (const word of words) {
-    if (word.length === 0 || /[\r\n\0"$`\\]/u.test(word)) return null;
+    if (word.length === 0 || UNSAFE_DOUBLE_QUOTED.test(word)) return null;
     if (/[\s']/u.test(word)) {
       if (word.includes("'")) return null;
       parts.push(`'${word}'`);
@@ -459,7 +464,7 @@ function combinedMarkerlessInitLine(
               command.reports[0]!.optional !== true
             ? (command.reports[0]?.files ?? null)
             : null;
-      if (report === null || /[\r\n\0"$`\\]/u.test(report)) return null;
+      if (report === null || UNSAFE_DOUBLE_QUOTED.test(report)) return null;
       const folder = command.cwd ?? project.folder;
       entries.push({
         line,

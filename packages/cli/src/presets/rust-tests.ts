@@ -103,8 +103,27 @@ function missingFeatures(
 }
 
 const moduleItem = /^(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])/u;
+const externalModDecl = /(?:^|[;{}])[ \t]*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;/gmu;
+const pathAttribute = /#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]/u;
 /** Files whose modules lie beside them. Those of any other file lie in a folder with its name. */
 const besideModules = /(?:^|\/)(?:lib|main|mod)\.rs$|(?:^|\/)tests\/[^/]+\.rs$/u;
+
+function resolveExternalModule(
+  path: string,
+  name: string,
+  explicitPath: string | null,
+  sources: ReadonlyMap<string, string | null>,
+): string {
+  if (explicitPath !== null) {
+    return posix.normalize(posix.join(posix.dirname(path), explicitPath)).replace(/\.rs$/u, '');
+  }
+  const childDir = besideModules.test(path) ? posix.dirname(path) : path.slice(0, -3);
+  const standard = posix.join(childDir, name);
+  if (sources.has(`${standard}.rs`) || sources.has(`${standard}/mod.rs`)) return standard;
+  const sibling = posix.join(posix.dirname(path), name);
+  if (sources.has(`${sibling}.rs`) || sources.has(`${sibling}/mod.rs`)) return sibling;
+  return standard;
+}
 
 /** A part of a file or a module in another file that waits for features. */
 interface Waiting {
@@ -122,7 +141,14 @@ export function packageTests(
   isOn: (feature: string) => boolean,
   targets: ReadonlyMap<string, readonly string[]>,
 ): PackageTests {
-  const modules = new Map<string, readonly string[]>();
+  const modules = new Map<string, string[]>();
+  const addModuleFeatures = (target: string, extra: readonly string[]) => {
+    if (extra.length === 0) return;
+    const list = modules.get(target) ?? [];
+    for (const feature of extra) if (!list.includes(feature)) list.push(feature);
+    modules.set(target, list);
+  };
+  const childLinks: { readonly parent: string; readonly child: string }[] = [];
   const files = [...sources].map(([path, source]) => {
     if (source === null) return { path, items: [], waiting: [], isRead: false };
     const items = itemsIn(source);
@@ -132,23 +158,49 @@ export function packageTests(
     ];
     const waiting: Waiting[] =
       whole.length > 0 ? [{ features: whole, from: 0, to: source.length }] : [];
+    const attributedExternalMods = new Set<string>();
     for (const { at, indentation, attributes, text } of items) {
       const [, name, opening] = moduleItem.exec(text) ?? [];
-      const features = name === undefined ? [] : missingFeatures(attributes, isOn);
-      if (features.length === 0) continue;
+      if (name === undefined) continue;
+      const ownFeatures = missingFeatures(attributes, isOn);
+      const explicitPath = pathAttribute.exec(attributes)?.[1] ?? null;
       if (opening === '{') {
-        const end = source.indexOf(`\n${indentation}}`, at);
-        if (end >= 0) waiting.push({ features, from: at, to: end });
+        if (ownFeatures.length > 0) {
+          const end = source.indexOf(`\n${indentation}}`, at);
+          if (end >= 0) waiting.push({ features: ownFeatures, from: at, to: end });
+        }
       } else {
-        const folder = besideModules.test(path) ? posix.dirname(path) : path.slice(0, -3);
-        modules.set(posix.join(folder, name!), features);
+        attributedExternalMods.add(name);
+        const resolved = resolveExternalModule(path, name, explicitPath, sources);
+        childLinks.push({ parent: path, child: resolved });
+        addModuleFeatures(resolved, [...whole, ...ownFeatures]);
       }
+    }
+    for (const match of source.matchAll(externalModDecl)) {
+      const name = match[1]!;
+      if (attributedExternalMods.has(name)) continue;
+      const resolved = resolveExternalModule(path, name, null, sources);
+      childLinks.push({ parent: path, child: resolved });
+      if (whole.length > 0) addModuleFeatures(resolved, whole);
     }
     const tests = items.filter(({ attributes }) => testAttribute.test(attributes));
     // A test that stands where no item was found, as inside a macro, counts as one that runs.
     const isRead = [...source.matchAll(testAnywhere)].length <= countTests(tests);
     return { path, items: tests, waiting, isRead };
   });
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const { parent, child } of childLinks) {
+      const inherited = [...modules].flatMap(([module, needed]) =>
+        parent === `${module}.rs` || parent.startsWith(`${module}/`) ? needed : [],
+      );
+      if (inherited.length === 0) continue;
+      const before = modules.get(child)?.length ?? 0;
+      addModuleFeatures(child, inherited);
+      if ((modules.get(child)?.length ?? 0) > before) changed = true;
+    }
+  }
   const features = new Set<string>();
   let runs = false;
   const ignoredFiles: string[] = [];

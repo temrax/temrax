@@ -493,12 +493,21 @@ test('same-millisecond busy and collected observe runs write distinct reports wi
   const busy = last(world);
   assert.equal(busy.collect, 'busy');
   assert.equal(busy.staleness.collectedAt, '2030-01-05T12:00:00.123Z');
+  const busyOutput = world.output.stderr;
+  assert.match(
+    busyOutput,
+    /still collecting results.*Run `temrax observe` again in a few minutes/u,
+  );
+  assert.doesNotMatch(busyOutput, /Cost per verified outcome|No session/u);
   const busyJsonBytes = readFileSync(busy.reportJson as string, 'utf8');
   const busyMdBytes = readFileSync(busy.report as string, 'utf8');
 
   // The collecting run starts in the exact same millisecond as the busy run; it must advance its
   // report stamp instead of throwing EEXIST (exit 4) and leave the earlier report untouched.
   assert.equal(await observe(argv, world.host, { clock: () => fixed }), EXIT.passed);
+  const freshOutput = world.output.stderr.slice(busyOutput.length);
+  assert.match(freshOutput, /Cost per verified outcome: .* USD/u);
+  assert.doesNotMatch(freshOutput, /still collecting/u);
   const collected = last(world);
   assert.equal(collected.collect, 'collected');
   assert.notEqual(collected.reportJson, busy.reportJson);

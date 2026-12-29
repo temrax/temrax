@@ -135,7 +135,11 @@ export function dotnetMtpHint(
           ? projectFile.slice(folder.length + 1)
           : null;
   const projectWords = (() => {
-    if (relativeProject === null || /["'$`\\\r\n\0]/u.test(relativeProject)) return null;
+    if (
+      relativeProject === null ||
+      /[\u0000-\u001f\u007f"'$`\\!%\u201c\u201d\u201e\u2018\u2019]/u.test(relativeProject)
+    )
+      return null;
     const target = `./${relativeProject}`;
     const token = /\s/u.test(target) ? `'${target}'` : target;
     const expected = [

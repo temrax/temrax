@@ -147,7 +147,8 @@ const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string
   team: new Set(['checkout', 'check']),
   image: new Set(['check']),
   route: new Set(['status', 'reap']),
-  observe: new Set(['emit', 'hook', 'session']),
+  // observe session handles its own dedicated --help / -h output inside observe.ts.
+  observe: new Set(['emit', 'hook']),
   slot: new Set(['run', 'status', 'cancel', 'reap', 'release']),
   verify: new Set(Object.keys(VERIFY_OPERATIONS)),
   review: new Set(['status', 'run', 'authorize']),

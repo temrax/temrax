@@ -221,6 +221,7 @@ interface PytestConfig {
   readonly addoptsFilters: readonly string[];
   readonly doctestGlobs: readonly string[];
   readonly hasDjangoSettings: boolean;
+  readonly importlibMode: boolean;
 }
 
 interface ToxPytestRun {
@@ -658,6 +659,11 @@ function parsePytestConfig(
     const hasDjangoSettings =
       map.has('django_settings_module') ||
       addoptsArgs.some((arg) => arg === '--ds' || arg.startsWith('--ds='));
+    const importlibMode = addoptsArgs.some(
+      (arg, idx) =>
+        arg === '--import-mode=importlib' ||
+        (arg === '--import-mode' && addoptsArgs[idx + 1] === 'importlib'),
+    );
     return {
       file,
       pythonFiles: customFiles.length > 0 ? customFiles : DEFAULT_PYTHON_FILES,
@@ -668,6 +674,7 @@ function parsePytestConfig(
       addoptsFilters: filters,
       doctestGlobs,
       hasDjangoSettings,
+      importlibMode,
     };
   }
 
@@ -681,7 +688,35 @@ function parsePytestConfig(
     addoptsFilters: [],
     doctestGlobs: [],
     hasDjangoSettings: false,
+    importlibMode: false,
   };
+}
+
+function findDuplicatePytestModules(
+  tests: readonly string[],
+  tracked: ReadonlySet<string>,
+): { readonly moduleName: string; readonly files: readonly string[] } | null {
+  const byModule = new Map<string, string[]>();
+  for (const file of tests) {
+    if (/(?:^|\/)\.[^/]+\//u.test(file)) continue;
+    const stem = posix.basename(file).replace(/\.py$/iu, '');
+    const segs = [stem];
+    let dir = posix.dirname(file);
+    while (dir !== '.' && dir !== '/' && tracked.has(`${dir}/__init__.py`)) {
+      segs.unshift(posix.basename(dir));
+      dir = posix.dirname(dir);
+    }
+    const mod = segs.join('.');
+    const list = byModule.get(mod) ?? [];
+    list.push(file);
+    byModule.set(mod, list);
+  }
+  const collisions = [...byModule.entries()]
+    .filter(([, files]) => files.length > 1)
+    .sort(([a], [b]) => a.localeCompare(b));
+  if (collisions.length === 0) return null;
+  const [moduleName, files] = collisions[0]!;
+  return { moduleName, files: [...files].sort((a, b) => a.localeCompare(b)) };
 }
 
 function parseToxPytestSettings(text: string): readonly ToxPytestRun[] {
@@ -1635,6 +1670,33 @@ function projectCommands(
           });
         }
       }
+    }
+  }
+
+  // Under pytest's default prepend import mode, two collected test files with the same
+  // import module name (because their folders lack __init__.py) crash collection with
+  // ImportPathMismatchError unless narrowed or run with --import-mode=importlib.
+  if (hasTests && !config.importlibMode) {
+    const ignoredFolders = nestedIgnoreArgs
+      .filter((arg) => arg.startsWith('--ignore='))
+      .map((arg) => arg.slice('--ignore='.length));
+    const activeCollected = collectedTests.filter(
+      (rel) =>
+        (narrowedPaths.length === 0 || isWithinAnyPrefix(rel, narrowedPaths)) &&
+        !isWithinAnyPrefix(rel, narrowedIgnores) &&
+        !isWithinAnyPrefix(rel, ignoredFolders),
+    );
+    const duplicate = findDuplicatePytestModules(activeCollected, tracked);
+    if (duplicate !== null) {
+      const example = pytestExample(
+        manager,
+        ['--import-mode=importlib', ...suiteExtraArgs, ...toxExtraArgs, ...nestedIgnoreArgs],
+        repository?.folder,
+      );
+      const shown = duplicate.files.slice(0, 3).join(', ');
+      const extraCount =
+        duplicate.files.length > 3 ? ` and ${duplicate.files.length - 3} more` : '';
+      return `Pytest collects duplicate test module "${duplicate.moduleName}" without __init__.py (${shown}${extraCount}), which fails collection under default prepend import mode. Add __init__.py packages, narrow testpaths, or pass --import-mode=importlib: temrax init ${example}.`;
     }
   }
 
