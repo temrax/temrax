@@ -66,7 +66,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Python stack | Trial | Python and pytest exercise the shared verification core on a second stack; other layouts need their own checks. | [Real runner](../../packages/runner-pytest/test/real-pytest.test.ts) |
 | Client trials | Trial | Assisted client runs and installation runs cover specific deliveries; interruption, resumption, and STOP have separate offline tests. | [Clients and replay](client-runs.md), [installation runs](#installation-runs) |
 | Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
-| Order fidelity | Mechanics + text rule | For each named criterion, Temrax compares the expected text against the value reported by tests (or a newly added file line) on the delivered commit; a differing value blocks delivery like a failing test. Without review, the building agent still chooses what to name and report. With review enabled, a second model compares the criteria and reported results against the request supplied via `--request-file`, and changing any criterion invalidates an earlier approval. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
+| Order fidelity | Mechanics + text rule | For each named criterion, Temrax compares the expected text against the value reported by tests (or a newly added file line) on the delivered commit; a differing value blocks delivery like a failing test. Without review, the building agent still chooses what to name and report. In a single-user project with review enabled and `--request-file` supplied, a second model compares the criteria and test code against that request (Temrax compares the reported values itself), and changing any criterion invalidates an earlier approval. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
 | Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
 | Privacy | Mechanics | Observer records exclude prompts and answers, and team exports admit only listed fields. Local reports still need host protection. | [Privacy cases](../../packages/observer/test/claim-20-oracle.test.ts) |
@@ -78,12 +78,16 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
   its checks and a second review. A team uses an authorized contract. With one
   user, omitting the contract selects repository scope with no risk tags or
   surfaces. The gate cannot infer a missing declaration.
-- **Review question (text rule).** The caller supplies the brief—with criteria, the user's request
-  word for word via `temrax review run --request-file <file>` outside the checkout (never
-  committed). Temrax binds the criteria digest and whether the request was included into the
-  approval key, and tracks the request hash locally so a changed request requires a new review. A
-  required review establishes that an eligible reviewer answered that request on the bound view;
-  Temrax cannot prove that the caller copied the user's conversation unchanged.
+- **Review question (text rule).** The caller supplies the brief—in a single-user project with
+  criteria, the user's request word for word via `temrax review run --request-file <file>` outside
+  the checkout (never committed). The reviewer sees the criteria and test code, not observed
+  values (Temrax compares those itself). Temrax binds the criteria digest and whether the request
+  was included into the approval key, and tracks the request hash locally so passing a different
+  file to `temrax review run` triggers a fresh review; the gate does not read the request file and
+  cannot detect unsubmitted edits, and a review without `--request-file` cannot establish
+  completeness against the user's words. A required review establishes that an eligible reviewer
+  answered that request on the bound view; Temrax cannot prove that the caller copied the user's
+  conversation unchanged.
 - **Weaker review modes (mechanics).** The gate discloses
   **same-family review** when the explicit single-family mode counts a different
   model in the author's family for the first review. A counted **non-strict read review**
@@ -96,11 +100,12 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 - **What `Verified` means (mechanics).** A landed change is **Verified** only when at least one
   criterion was named and not dropped, every active criterion was proven on the delivered commit,
   no unreadable criterion line remains open, every required check and review passed on that exact
-  head and tree, and both local records were written. A differing reported value stops delivery
-  (`Not verified`). A landed change whose checks passed without full proof—including `open`,
-  `none`, or a review without `--request-file`—shows as **Checks passed, proof open** and never
-  counts as **Verified**. Any dropped criterion, changed expected value, or result proven by a
-  file line instead of a test appears in the same sentence as the word **Verified**. See
+  head and tree (with every counted single-user review having read `--request-file`), and both
+  local records (gate decision and `delivery-proof`) were written. A differing reported value
+  stops delivery (`Not verified`). A landed change whose checks passed without full proof—including
+  `open`, `none`, or a review without `--request-file`—shows as **Checks passed, proof open** and
+  never counts as **Verified**. Any dropped criterion, changed expected value, or result proven by
+  a file line instead of a test appears in the same sentence as the word **Verified**. See
   [Criteria and Verified](criteria.md).
 
 ## Platform evidence
@@ -176,8 +181,9 @@ was 1 min 14.5 s.
   describes the steps.
 
 Temrax proves that the delivered version reported the stated result, not that the agent reported
-honestly or stated every requirement. With review enabled, a second model compared the criteria
-and reported results against the request the agent provided.
+honestly or stated every requirement. With single-user review enabled and `--request-file`
+supplied, a second model compared the criteria and test code against the request the agent
+provided; Temrax compares the reported values itself.
 
 Temrax makes no promise of byte-exact evidence, defect-free work, full regression
 or cross-browser testing on every delivery, sandbox isolation outside qualified

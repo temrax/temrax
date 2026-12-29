@@ -137,7 +137,8 @@ pattern with a specific folder, for example `{reports}/*.xml`.
 - **`criteria_missing`, `proof_missing`, or `criteria_unreadable` (the one stop before tests,
   exit `1`):** Starts with `Nothing was tested or merged yet.` and runs at most once per branch on
   this computer. Follow the numbered steps in `next` (see [Criteria and Verified](criteria.md)),
-  push, and run `temrax deliver` again; on the second run tests always execute.
+  push, and run `temrax deliver` again; on the next call, Temrax skips this criteria stop, runs or
+  reuses required checks, and can still refuse for other reasons.
 - **`result_differs` (exit `1`):** `The tests are green, but a reported value differs from the
 expected one: ... Nothing was merged.` (When both are the same finite number written differently,
   Temrax appends `Same number, written differently: report it as in the criterion.`) Fails

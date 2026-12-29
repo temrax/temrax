@@ -1088,7 +1088,7 @@ checkout in the current folder, as `temrax deliver` and `temrax qa` do:
 
 By default, the result and its job record are kept in `<home>/.temrax/state/router/results`, and nothing is
 written into the checkout (explicit output options such as `--result` write where requested). The other options below can be added, for example `--prompt-file` for
-another order, or `--request-file <file>` (a UTF-8 file outside the checkout holding the user's request word for word; never committed or stored, sent to the reviewer's provider under the project's data release rules so the reviewer can compare criteria against the user's words). As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
+another order, or `--request-file <file>` in single-user mode (a UTF-8 file outside the checkout holding the user's request word for word; never committed or stored, sent to the reviewer's provider under the project's data release rules so the reviewer can compare criteria and test code against the user's words). As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
 `--git`, `--ci` or the app options is given, the call names its pull request itself and needs all
 options of the long form, which scripts and team mode use.
 
@@ -1726,18 +1726,21 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
   open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
   outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
   all-in.
-- **A verified outcome** is a landed change on the main line where at least one criterion was named
-  and not dropped, every active criterion was proven on the delivered commit, no unreadable
-  criterion line remains open, and every required check and review passed on that exact head and
-  tree (any dropped criterion, changed expected value, or file-line proof appears in the same
-  sentence as `Verified`; see [Criteria and Verified](https://github.com/temrax/temrax/blob/main/docs/delivery/criteria.md)).
-  Landed changes without full proof show as **Checks passed, proof open** and do not count as
-  `Verified`; deliveries recorded before the project's first `delivery-proof` record stay separate
-  under the pre-1.6.0 rule. `temrax deliver` stores the gate decision and proof record on this
-  computer. In a project with a merge queue the queue's own gate record for the landed commit shows
-  it (`--queue-runs`). A review counts only where the project requires one, and the sentence names
-  the level where the records show it. After a delivery run `git fetch` first, since `observe`
-  reads the fetched default branch of `origin` and uses no network.
+- **A verified outcome** is a landed change on the main line that meets all
+  [Verified](https://github.com/temrax/temrax/blob/main/docs/delivery/criteria.md#what-verified-means)
+  conditions: active named criteria proven on the delivered commit, no unreadable criterion line,
+  every required check and review green (with every counted single-user review having read
+  `--request-file`), and both local records (gate decision and `delivery-proof`) written; any
+  dropped criterion, changed expected value, or file-line proof appears in the same sentence as
+  `Verified`. Landed changes without full proof show as **Checks passed, proof open** and do not
+  count as `Verified`; deliveries recorded before the project's first `delivery-proof` record stay
+  separate under the earlier rule (while the v4 JSON report's `checked` state and
+  `figures.costPerCheckedDelivery` remain current for all deliveries whose required checks passed).
+  `temrax deliver` stores the gate decision and proof record on this computer. In a project with a
+  merge queue the queue's own gate record for the landed commit shows it (`--queue-runs`). A review
+  counts only where the project requires one, and the sentence names the level where the records
+  show it. After a delivery run `git fetch` first, since `observe` reads the fetched default branch
+  of `origin` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
