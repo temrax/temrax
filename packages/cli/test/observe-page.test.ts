@@ -706,7 +706,7 @@ test('V1.298: direct commits to main without Temrax or a pull request since the 
   const hotfix = git(work, ['rev-parse', 'HEAD']);
   git(work, ['update-ref', 'refs/remotes/origin/main', hotfix]);
   const oneSentence =
-    '1 commit came to the main branch without Temrax and without a pull request since the first recorded delivery; it is not in the table.';
+    'At least 1 commit came to the main branch without Temrax and without a pull request since the first recorded delivery; it is not in the table.';
   world.output.stderr = '';
   assert.equal(await run(['observe'], host), 0);
   const obs1 = JSON.parse(world.lines.at(-1)!);
@@ -745,7 +745,7 @@ test('V1.298: direct commits to main without Temrax or a pull request since the 
   git(work, ['update-ref', 'refs/remotes/origin/main', d2]);
 
   const twoSentence =
-    '2 commits came to the main branch without Temrax and without a pull request since the first recorded delivery; they are not in the table.';
+    'At least 2 commits came to the main branch without Temrax and without a pull request since the first recorded delivery; they are not in the table.';
   world.output.stderr = '';
   assert.equal(await run(['observe'], host), 0);
   const obs2 = JSON.parse(world.lines.at(-1)!);
