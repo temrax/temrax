@@ -280,6 +280,12 @@ function hasJsTestDeclaration(path: string, read: (path: string) => string | nul
   return JS_TEST_DECLARATION.test(stripJsComments(text));
 }
 
+function hasJsTestImport(path: string, read: (path: string) => string | null): boolean {
+  const text = read(path);
+  if (text === null || text.trim().length === 0) return false;
+  return JS_TEST_IMPORT.test(stripJsComments(text));
+}
+
 function isJsHelperOnly(path: string, read: (path: string) => string | null): boolean {
   const text = read(path);
   if (text === null || text.trim().length === 0) return false;
@@ -358,7 +364,7 @@ function explicitTestTechnology(
   const namedJsTest = JS_TEST_NAME.test(base) || (JS_SCRIPT_EXT.test(base) && isNodeTestFile(base));
   if (namedJsTest) return 'JavaScript';
   if (/(?:^|\/)__tests__\//u.test(path) && JS_EXT.test(base) && !NON_CODE_FILE.test(base)) {
-    if (hasJsTestDeclaration(path, read)) return 'JavaScript';
+    if (hasJsTestDeclaration(path, read) || hasJsTestImport(path, read)) return 'JavaScript';
     const underTests = path.slice(path.lastIndexOf('__tests__/') + '__tests__/'.length);
     const inHelperDir = underTests
       .split('/')

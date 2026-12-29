@@ -2315,10 +2315,16 @@ test('repository test account merges base Vitest include arrays through mergeCon
       'export const isLocal = (u: string) => /^http:\\/\\/localhost/.test(u);\n',
     'src/__tests__/snips/utils/collect-mocks.js':
       'const fs = require("node:fs");\nfs.readdirSync(".");\n',
+    'src/__tests__/utils/namespace.ts': 'import * as v from "vitest";\nv.test("ns", () => {});\n',
     'extra/real.test.ts': 'import { test } from "vitest";\ntest("r", () => {});\n',
   });
   assert.deepEqual(
-    noOverrideInclude.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
-    [['JavaScript', 'extra', 'extra/real.test.ts']],
+    noOverrideInclude.notRun
+      .map(({ technology, folder, file }) => [technology, folder, file])
+      .sort(),
+    [
+      ['JavaScript', 'extra', 'extra/real.test.ts'],
+      ['JavaScript', 'src/__tests__/utils', 'src/__tests__/utils/namespace.ts'],
+    ],
   );
 });
