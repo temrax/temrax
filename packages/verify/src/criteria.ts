@@ -61,7 +61,7 @@ export type Judged =
   | { readonly state: 'open'; readonly reason: OpenReason }
   | { readonly state: 'differs'; readonly observed: string };
 
-/** An unreadable source cannot erase a different value in a readable one. */
+/** Judge reported values. The caller checks file criteria (`in`) with lineIsNew instead. */
 export function judgeValue(
   criterion: Criterion,
   reported: readonly Reported[],
@@ -131,7 +131,9 @@ export async function lineIsNew(
   const current = await fileBlob(target, delivered, path);
   if (!current || !(await contains(current))) return false;
   const old = await fileBlob(target, main, path);
-  return old === null || (await contains(old)) === false;
+  if (old !== null) return (await contains(old)) === false;
+  // A missing object, link or submodule is not an absent path.
+  return (await gitText(target, ['ls-tree', '-z', '--full-tree', main, '--', path])) === '';
 }
 
 const activeLimit = 50;
@@ -142,14 +144,15 @@ const validField = (s: string) => s.length > 0 && Array.from(s).length <= fieldL
 type Statement = Pick<Criterion, 'id' | 'state' | 'text' | 'expected' | 'in' | 'reason'>;
 type Problem = CriteriaReading['unreadable'][number];
 
+/** Diagnostics include package prefixes. Leave indentation intact. */
+function displayLine(line: string): string {
+  if (hasFixedSecret([line])) return '[hidden]';
+  const indent = /^[\p{Zs}\t]*/u.exec(line)![0];
+  return indent + line.slice(indent.length).replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '�');
+}
+
 function unreadable(line: string): Problem {
-  const id = 'line-' + sha256(line).slice(0, 8);
-  return {
-    id,
-    line: hasFixedSecret([line])
-      ? '[hidden]'
-      : line.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '�'),
-  };
+  return { id: 'line-' + sha256(line).slice(0, 8), line: displayLine(line) };
 }
 
 // A subject or a squash bullet may put the package before a clear declaration.
@@ -367,17 +370,18 @@ function latestMentions(revisions: readonly Revision[], order: Order) {
   return { latest, lastAsks, unresolved };
 }
 
-/** Keep the last wording in one message. For unrelated commits prefer a
- * statement made before work, then break ties by the statement itself. */
-function peers(mentions: readonly Mention[]) {
-  const byCommit = new Map<string, Mention>();
-  for (const mention of mentions) byCommit.set(mention.commit, mention);
-  return [...byCommit.values()].sort((a, b) => {
-    if (a.named !== b.named) return a.named === 'before' ? -1 : 1;
-    const left = canonicalJson(a.statement);
-    const right = canonicalJson(b.statement);
-    return left < right ? -1 : left > right ? 1 : 0;
-  });
+/** Peers have no temporal order. Only their content can decide a tie. */
+function select(mentions: readonly Mention[]): Statement | undefined {
+  let selected: Statement | undefined;
+  let key: string | undefined;
+  for (const { statement } of mentions) {
+    const candidate = canonicalJson(statement);
+    if (key === undefined || candidate < key) {
+      selected = statement;
+      key = candidate;
+    }
+  }
+  return selected;
 }
 
 function resolve(
@@ -386,22 +390,22 @@ function resolve(
   lastAsks: ReadonlySet<Mention>,
   problem?: Problem,
 ): Criterion {
-  const statement = peers(tips)[0]!.statement;
+  const statement = select(tips)!;
   const conflict = tips.some(
     ({ statement: other }) =>
       other.state !== statement.state ||
       other.in !== statement.in ||
       other.expected !== statement.expected,
   );
-  // A squash lists the newest message first. For a later open or drop retain
-  // that expectation, while the last ask in the original message was the first.
   const value =
-    statement.state === 'asked'
-      ? statement
-      : peers(mentions.filter((m) => lastAsks.has(m)).reverse())[0]?.statement;
-  const first = peers(mentions.filter((m) => m.firstAsk)).find(
-    ({ statement: initial }) => initial.in !== value?.in || initial.expected !== value?.expected,
-  )?.statement;
+    statement.state === 'asked' ? statement : select(mentions.filter((m) => lastAsks.has(m)));
+  const firstAsks = mentions.filter((m) => m.firstAsk);
+  const first = select(
+    firstAsks.filter(
+      ({ statement: initial }) => initial.in !== value?.in || initial.expected !== value?.expected,
+    ),
+  );
+  const named = firstAsks.length ? firstAsks : mentions;
   const changed =
     first && first.expected !== null && value ? { in: first.in, expected: first.expected } : null;
   return {
@@ -410,7 +414,7 @@ function resolve(
       value?.text ?? (!conflict && statement.state === 'dropped' ? problem?.line : null) ?? null,
     in: value?.in ?? null,
     expected: value?.expected ?? null,
-    named: mentions.some((m) => m.named === 'before') ? 'before' : 'after',
+    named: named.some((m) => m.named === 'before') ? 'before' : 'after',
     changed,
     ...(conflict ? ({ state: 'open', reason: 'named_twice' } as const) : {}),
   };
@@ -433,12 +437,12 @@ export async function readCriteria(
     const item = resolve(mentions, tips, lastAsks, order.bad.get(id));
     if (item.state !== 'dropped') active++;
     if (criteria.length >= totalLimit || (item.state !== 'dropped' && active > activeLimit)) {
-      order.bad.set(id, { id, line: mentions.at(-1)!.line });
+      order.bad.set(id, { id, line: displayLine(mentions.at(-1)!.line) });
       continue;
     }
     if (!unresolved.has(id)) order.bad.delete(id);
     criteria.push(item);
-    onLine?.(id, tips[0]!.line);
+    onLine?.(id, displayLine(tips[0]!.line));
   }
   return {
     complete,
