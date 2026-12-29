@@ -767,10 +767,7 @@ const GPG_VERIFY_PHASES = new Set([
 ]);
 
 function hasUnconditionalGpgSign(poms: readonly Pom[], configFlags: MavenConfigFlags): boolean {
-  if (
-    /(?:^|\s)-Dgpg\.skip(?:=true)?(?:\s|$)/u.test(configFlags.text) ||
-    trueProperty(poms, 'gpg.skip') !== null
-  ) {
+  if (configMayAffectProperty(configFlags, 'gpg.skip') || trueProperty(poms, 'gpg.skip') !== null) {
     return false;
   }
   for (const { text, defaultProfiles } of poms) {

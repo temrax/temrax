@@ -42,6 +42,8 @@ const nonExampleIgnoredPath =
   /(?:^|\/)(?:\.?venv|vendor|_vendored|third_party|fixtures|samples?|docs|testdata)\//u;
 const examplePyFile = /(?:^|\/)examples?\/.*\.py$/u;
 const exampleSubpackageManifest = /^(examples?)\/(.+)\/(?:pyproject\.toml|setup\.py)$/u;
+const pythonPackageSection =
+  /^\s*\[(?:project|build-system|tool\.(?:poetry|flit|hatch\.build|setuptools|maturin|pdm))(?:\.|\])/mu;
 
 const DEFAULT_PYTHON_FILES: readonly string[] = ['test_*.py', '*_test.py'];
 export const isDefaultPythonFile = compilePythonFileMatcher(DEFAULT_PYTHON_FILES);
@@ -990,10 +992,50 @@ function needsMainCliSetup(text: string): boolean {
   return mainCliArgPattern.test(body.join('\n'));
 }
 
+const reqIncludeLine = /^(?:-r|--requirement(?:=|\s+))\s*(\S+)/u;
+
+function inspectRequirementsPytest(
+  startPath: string,
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+  visited: Set<string>,
+): { readonly hasPytest: boolean; readonly hasUnresolvedInclude: boolean } {
+  if (visited.has(startPath)) return { hasPytest: false, hasUnresolvedInclude: false };
+  visited.add(startPath);
+  const text = read(startPath);
+  if (text === null) return { hasPytest: false, hasUnresolvedInclude: true };
+  let hasUnresolvedInclude = false;
+  const dir = posix.dirname(startPath);
+  for (const line of text.split(/\r\n|\n|\r/u)) {
+    const clean = stripTomlComment(line).trim();
+    if (!clean) continue;
+    const includeMatch = reqIncludeLine.exec(clean);
+    if (includeMatch) {
+      const target = includeMatch[1]!.replace(/^["']|["']$/gu, '');
+      const joined = posix.normalize(dir === '.' ? target : posix.join(dir, target));
+      if (!joined || joined === '..' || joined.startsWith('../') || !tracked.has(joined)) {
+        hasUnresolvedInclude = true;
+        continue;
+      }
+      const nested = inspectRequirementsPytest(joined, tracked, read, visited);
+      if (nested.hasPytest) return { hasPytest: true, hasUnresolvedInclude: false };
+      if (nested.hasUnresolvedInclude) hasUnresolvedInclude = true;
+      continue;
+    }
+    if (pytestMentionPattern.test(clean)) return { hasPytest: true, hasUnresolvedInclude: false };
+  }
+  return { hasPytest: false, hasUnresolvedInclude };
+}
+
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
+  const pathSet = new Set(paths);
   for (const path of paths) {
     if (pytestConfigFiles.has(path) || path.endsWith('/conftest.py')) return true;
-    if (manifestFiles.has(path) || requirementsFile.test(path)) {
+    if (requirementsFile.test(path)) {
+      if (inspectRequirementsPytest(path, pathSet, read, new Set()).hasPytest) return true;
+      continue;
+    }
+    if (manifestFiles.has(path)) {
       const text = read(path);
       if (text === null || !pytestMentionPattern.test(text)) continue;
       if (path === 'poetry.lock' || path === 'uv.lock') {
@@ -1302,14 +1344,19 @@ function projectCommands(
         const names = cliMainTests.slice(0, 3).join(', ');
         return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
       }
+      const localPathSet = new Set(localPaths);
       const testReqFile = localPaths
         .filter((path) => {
           if (path.includes('/') || !devOrTestRequirementsFile.test(path)) return false;
           const text = read(path);
-          return (
-            text !== null &&
-            text.split(/\r?\n/u).some((line) => stripTomlComment(line).trim().length > 0)
-          );
+          if (
+            text === null ||
+            !text.split(/\r?\n/u).some((line) => stripTomlComment(line).trim().length > 0)
+          ) {
+            return false;
+          }
+          const inspected = inspectRequirementsPytest(path, localPathSet, read, new Set());
+          return !inspected.hasPytest && !inspected.hasUnresolvedInclude;
         })
         .sort()[0];
       if (testReqFile !== undefined) {
@@ -1485,6 +1532,7 @@ function projectCommands(
       !/(?:^|\/)(?:conftest|__init__)\.py$/u.test(path) &&
       matchesPythonFile(path) &&
       selection.includesPath(path) &&
+      !selection.explicitlySelected(path) &&
       (narrowedPaths.length === 0 || isWithinAnyPrefix(path, narrowedPaths)) &&
       !isWithinAnyPrefix(path, narrowedIgnores) &&
       !isWithinAnyPrefix(path, nestedLockDirs);
@@ -1497,6 +1545,17 @@ function projectCommands(
       if (nonExampleIgnoredPath.test(path)) continue;
       const match = exampleSubpackageManifest.exec(path);
       if (!match) continue;
+      if (path.endsWith('/pyproject.toml')) {
+        const text = read(path);
+        const clean =
+          text === null
+            ? ''
+            : text
+                .split(/\r?\n/u)
+                .map((line) => stripTomlComment(line))
+                .join('\n');
+        if (!pythonPackageSection.test(clean)) continue;
+      }
       const topDir = match[1]!;
       const folder = `${topDir}/${match[2]!}`;
       if (!examplePackages.has(folder)) examplePackages.set(folder, { topDir, manifest: path });

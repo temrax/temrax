@@ -2074,8 +2074,12 @@ export function vitestNestedBrowserConfig(
 interface VitestConfigSummary {
   readonly includes: readonly string[] | null;
   readonly environment: string | null;
+  readonly root: string | null;
+  readonly dir: string | null;
+  readonly testNamePattern: string | null;
   readonly hasExclude: boolean;
   readonly hasProjects: boolean;
+  readonly hasUnsafeOverride: boolean;
   readonly mergedBase: string | null;
 }
 
@@ -2099,15 +2103,35 @@ function resolveRelativeJsConfig(
   return null;
 }
 
-function vitestMergedBaseConfig(
+function parseStaticLiteralValue(raw: string | undefined): string | null {
+  if (raw === undefined) return null;
+  const quoted = /^(['"])([^'"]*)\1$/u.exec(raw);
+  if (quoted) return quoted[2]!;
+  return '__dynamic__';
+}
+
+function hasTopLevelSpread(objectLiteral: string): boolean {
+  const inner = objectLiteral.slice(1, -1);
+  const items = splitTopLevelItems(inner);
+  if (items === null) return true;
+  return items.some((item) => item.startsWith('...'));
+}
+
+function parseStaticMergeConfig(
   configPath: string,
   stripped: string,
   paths: readonly string[],
-): string | null {
-  const mergeMatch = /\bmergeConfig\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(stripped);
+): { readonly base: string; readonly outerObject: string } | null {
+  const mergeMatch = /\bmergeConfig\s*\(/u.exec(stripped);
   if (!mergeMatch) return null;
-  const ident = mergeMatch[1]!;
-  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const openParen = mergeMatch.index + mergeMatch[0].length - 1;
+  const callBody = extractBalancedDelim(stripped, openParen, '(', ')');
+  if (callBody === null) return null;
+  const args = splitTopLevelItems(callBody);
+  if (!args || args.length < 2) return null;
+  const baseArg = args[0]!.trim();
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(baseArg)) return null;
+  const escaped = baseArg.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const importMatch =
     new RegExp(`\\bimport\\s+${escaped}\\s+from\\s+['"](\\.\\.?/[^'"]+)['"]`, 'u').exec(stripped) ??
     new RegExp(
@@ -2116,25 +2140,32 @@ function vitestMergedBaseConfig(
     ).exec(stripped);
   if (!importMatch) return null;
   const resolved = resolveRelativeJsConfig(configPath, importMatch[1]!, paths);
-  return resolved && resolved !== configPath ? resolved : null;
+  if (!resolved || resolved === configPath) return null;
+
+  // Only allow statically known inline object / defineConfig({ ... }) overrides as the second arg;
+  // an identifier variable (e.g. `mergeConfig(base, narrow)`) or function call is opaque.
+  const overrideArg = args[1]!.trim();
+  let outerObject: string | null = null;
+  if (overrideArg.startsWith('{') && overrideArg.endsWith('}')) {
+    outerObject = overrideArg;
+  } else {
+    const defineMatch = /^defineConfig\s*\(\s*(\{[\s\S]*\})\s*\)$/u.exec(overrideArg);
+    if (defineMatch) outerObject = defineMatch[1]!;
+  }
+  if (!outerObject) return null;
+  return { base: resolved, outerObject };
 }
 
-function extractVitestTestProps(stripped: string): Map<string, string> | null {
+function extractVitestOuterObject(stripped: string): string | null {
   const anchors = [
-    ...stripped.matchAll(/\bdefineConfig\s*\(\s*\{/gu),
+    ...stripped.matchAll(/\bexport\s+default\s+defineConfig\s*\(\s*\{/gu),
     ...stripped.matchAll(/\bexport\s+default\s*\{/gu),
-    ...stripped.matchAll(/\bmergeConfig\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*\{/gu),
   ];
   for (let index = anchors.length - 1; index >= 0; index -= 1) {
     const match = anchors[index]!;
     const openBrace = match.index + match[0].length - 1;
     const body = extractBalancedDelim(stripped, openBrace, '{', '}');
-    if (body === null) continue;
-    const outer = extractTopLevelProps(`{${body}}`);
-    const rawTest = outer?.get('test');
-    if (!rawTest || !rawTest.startsWith('{') || !rawTest.endsWith('}')) continue;
-    const testProps = extractTopLevelProps(rawTest);
-    if (testProps) return testProps;
+    if (body !== null) return `{${body}}`;
   }
   return null;
 }
@@ -2152,6 +2183,59 @@ function parseStaticStringArray(raw: string | undefined): readonly string[] | nu
   return values;
 }
 
+function summarizeVitestObject(
+  outerObject: string,
+  mergedBase: string | null,
+): VitestConfigSummary | null {
+  if (hasTopLevelSpread(outerObject)) return null;
+  const outer = extractTopLevelProps(outerObject);
+  if (!outer) return null;
+  const outerRoot = parseStaticLiteralValue(outer.get('root'));
+  const rawTest = outer.get('test');
+  if (rawTest === undefined) {
+    return {
+      includes: null,
+      environment: null,
+      root: outerRoot,
+      dir: null,
+      testNamePattern: null,
+      hasExclude: false,
+      hasProjects: false,
+      hasUnsafeOverride: outerRoot !== null,
+      mergedBase,
+    };
+  }
+  if (!rawTest.startsWith('{') || !rawTest.endsWith('}') || hasTopLevelSpread(rawTest)) {
+    return null;
+  }
+  const testProps = extractTopLevelProps(rawTest);
+  if (!testProps) return null;
+  const hasProjects = testProps.has('projects') || testProps.has('workspace');
+  const hasExclude = testProps.has('exclude');
+  const testRoot = parseStaticLiteralValue(testProps.get('root'));
+  const root = testRoot ?? outerRoot;
+  const dir = parseStaticLiteralValue(testProps.get('dir'));
+  const testNamePattern = parseStaticLiteralValue(testProps.get('testNamePattern'));
+  const environment = parseStaticLiteralValue(testProps.get('environment'));
+  const hasUnsafeOverride =
+    testProps.has('includeSource') ||
+    testProps.has('typecheck') ||
+    testProps.has('browser') ||
+    (testProps.has('include') && parseStaticStringArray(testProps.get('include')) === null);
+  const includes = parseStaticStringArray(testProps.get('include'));
+  return {
+    includes,
+    environment,
+    root,
+    dir,
+    testNamePattern,
+    hasExclude,
+    hasProjects,
+    hasUnsafeOverride,
+    mergedBase,
+  };
+}
+
 function vitestConfigSummary(
   configPath: string,
   paths: readonly string[],
@@ -2160,30 +2244,32 @@ function vitestConfigSummary(
   const text = read(configPath);
   if (text === null) return null;
   const stripped = stripJsComments(text);
-  const mergedBase = vitestMergedBaseConfig(configPath, stripped, paths);
-  const testProps = extractVitestTestProps(stripped);
-  if (!testProps) {
-    return mergedBase
-      ? { includes: null, environment: null, hasExclude: false, hasProjects: false, mergedBase }
-      : null;
+  if (/\bmergeConfig\s*\(/u.test(stripped)) {
+    const merged = parseStaticMergeConfig(configPath, stripped, paths);
+    if (!merged) return null;
+    return summarizeVitestObject(merged.outerObject, merged.base);
   }
-  const hasProjects = testProps.has('projects') || testProps.has('workspace');
-  const hasExclude = testProps.has('exclude');
-  const rawEnv = testProps.get('environment');
-  let environment: string | null = null;
-  if (rawEnv !== undefined) {
-    const envQuoted = /^(['"])([^'"]+)\1$/u.exec(rawEnv);
-    environment = envQuoted ? envQuoted[2]! : '__dynamic__';
-  }
-  const includes = parseStaticStringArray(testProps.get('include'));
-  return { includes, environment, hasExclude, hasProjects, mergedBase };
+  const outerObject = extractVitestOuterObject(stripped);
+  if (!outerObject) return null;
+  return summarizeVitestObject(outerObject, null);
 }
 
 function normalizeGlobPattern(pattern: string): string {
   return pattern.replace(/^\.\//u, '');
 }
 
-/** Whether `supersetPath` extends `basePath` via `mergeConfig` in the same test environment. */
+function normalizeRootOption(value: string | null): string | null {
+  if (value === null || value === '__dynamic__') return value;
+  const norm = posix.normalize(value.replace(/^\.\//u, '').replace(/\/+$/u, ''));
+  return norm === '.' || norm === '' ? null : norm;
+}
+
+function sameOptionalLiteral(one: string | null, two: string | null): boolean {
+  if (one === '__dynamic__' || two === '__dynamic__') return false;
+  return one === two;
+}
+
+/** Whether `supersetPath` extends `basePath` via a statically safe `mergeConfig` in the same test environment. */
 export function vitestConfigExtends(
   supersetPath: string,
   basePath: string,
@@ -2194,12 +2280,31 @@ export function vitestConfigExtends(
   const sup = vitestConfigSummary(supersetPath, paths, read);
   const base = vitestConfigSummary(basePath, paths, read);
   if (!sup || !base || sup.mergedBase !== basePath) return false;
-  if (sup.hasProjects || base.hasProjects || sup.hasExclude) return false;
+  if (sup.hasProjects || base.hasProjects || sup.hasExclude || sup.hasUnsafeOverride) return false;
+  if (base.hasUnsafeOverride) return false;
+  if (
+    sup.root !== null &&
+    !sameOptionalLiteral(normalizeRootOption(sup.root), normalizeRootOption(base.root))
+  ) {
+    return false;
+  }
+  if (
+    sup.dir !== null &&
+    !sameOptionalLiteral(normalizeRootOption(sup.dir), normalizeRootOption(base.dir))
+  ) {
+    return false;
+  }
+  if (
+    sup.testNamePattern !== null &&
+    !sameOptionalLiteral(sup.testNamePattern, base.testNamePattern)
+  ) {
+    return false;
+  }
   if (sup.environment === '__dynamic__' || base.environment === '__dynamic__') return false;
   return sup.environment === null || sup.environment === (base.environment ?? 'node');
 }
 
-/** Whether `existingPath` statically covers every test matched by `candidatePath` in the same environment. */
+/** Whether `existingPath` statically covers every test matched by `candidatePath` in the same environment and selection. */
 export function vitestConfigCovers(
   existingPath: string,
   candidatePath: string,
@@ -2211,10 +2316,18 @@ export function vitestConfigCovers(
   const existing = vitestConfigSummary(existingPath, paths, read);
   const candidate = vitestConfigSummary(candidatePath, paths, read);
   if (!existing || !candidate) return false;
-  if (existing.hasProjects || candidate.hasProjects || candidate.mergedBase !== null) return false;
+  if (
+    existing.hasProjects ||
+    candidate.hasProjects ||
+    existing.hasUnsafeOverride ||
+    candidate.hasUnsafeOverride ||
+    candidate.mergedBase !== null
+  ) {
+    return false;
+  }
   if (existing.hasExclude) return false;
   const base = existing.mergedBase ? vitestConfigSummary(existing.mergedBase, paths, read) : null;
-  if (base && (base.hasProjects || base.hasExclude)) return false;
+  if (base && (base.hasProjects || base.hasExclude || base.hasUnsafeOverride)) return false;
   const existingEnv = existing.environment ?? base?.environment ?? 'node';
   const candidateEnv = candidate.environment ?? 'node';
   if (
@@ -2223,6 +2336,14 @@ export function vitestConfigCovers(
     existingEnv !== candidateEnv
   )
     return false;
+  const existingRoot = normalizeRootOption(existing.root ?? base?.root ?? null);
+  const candidateRoot = normalizeRootOption(candidate.root);
+  if (!sameOptionalLiteral(existingRoot, candidateRoot)) return false;
+  const existingDir = normalizeRootOption(existing.dir ?? base?.dir ?? null);
+  const candidateDir = normalizeRootOption(candidate.dir);
+  if (!sameOptionalLiteral(existingDir, candidateDir)) return false;
+  const existingPattern = existing.testNamePattern ?? base?.testNamePattern ?? null;
+  if (!sameOptionalLiteral(existingPattern, candidate.testNamePattern)) return false;
   if (!candidate.includes || candidate.includes.length === 0) return false;
   const existingIncludes = [...(existing.includes ?? []), ...(base?.includes ?? [])].map(
     normalizeGlobPattern,

@@ -236,16 +236,37 @@ function pluginRegistrationBodies(pluginsBody: string): readonly string[] {
   return bodies;
 }
 
+/** Extracts balanced `(...)` argument text starting at the `(` index, or `null` if unbalanced. */
+function balancedParens(text: string, openIndex: number): string | null {
+  let depth = 1;
+  let pos = openIndex + 1;
+  while (pos < text.length && depth > 0) {
+    const ch = text[pos]!;
+    if (ch === '"' || ch === "'") {
+      pos += 1;
+      while (pos < text.length && text[pos] !== ch) {
+        if (text[pos] === '\\') pos += 1;
+        pos += 1;
+      }
+    } else if (ch === '(') {
+      depth += 1;
+    } else if (ch === ')') {
+      depth -= 1;
+    }
+    pos += 1;
+  }
+  return depth === 0 ? text.slice(openIndex + 1, pos - 1) : null;
+}
+
 /** Extracts plugin IDs applied inside a binary Kotlin/Java/Groovy `Plugin<Project>` class. */
 function appliedBinaryPlugins(
   strippedSource: string,
   catalog: CatalogPlugins,
 ): ReadonlySet<string> {
   const plugins = new Set(appliedPlugins(strippedSource, catalog.aliases));
-  for (const call of strippedSource.matchAll(
-    /\b(?:apply|applyPlugins?|findPlugin(?:Id)?)\s*\(([^)]*)\)/gu,
-  )) {
-    const args = call[1]!;
+  for (const call of strippedSource.matchAll(/\b(?:apply|applyPlugins?)\s*\(/gu)) {
+    const args = balancedParens(strippedSource, call.index! + call[0].length - 1);
+    if (args === null) continue;
     for (const lit of args.matchAll(/["']([^"']+)["']/gu)) {
       const value = lit[1]!;
       const resolved = catalog.keys.get(value);
@@ -253,7 +274,7 @@ function appliedBinaryPlugins(
       else if (value.includes('.')) plugins.add(value);
     }
     for (const ref of args.matchAll(/\b([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\b/gu)) {
-      const accessor = ref[1]!.replace(/\.(?:asProvider|get|pluginId)$/gu, '');
+      const accessor = ref[1]!.replace(/(?:\.(?:asProvider|get|pluginId))+$/u, '');
       const resolved = catalog.aliases.get(accessor);
       if (resolved) plugins.add(resolved);
     }

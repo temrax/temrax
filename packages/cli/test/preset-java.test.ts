@@ -1684,4 +1684,37 @@ test('Android preset resolves binary Kotlin Plugin<Project> convention plugins i
   });
   assert.ok((niaLib.args ?? []).includes('testDebugUnitTest'), JSON.stringify(niaLib.args));
   assert.ok(niaLib.environment.includes('ANDROID_HOME'));
+
+  // 3. Negative twin: a read-only plugin lookup (`target.plugins.findPlugin("com.android.library")`)
+  //    in a convention plugin is NOT plugin application, so a java-library module keeps `:lib:test`.
+  const lookupOnly = commandOf({
+    'settings.gradle.kts':
+      'pluginManagement { includeBuild("build-logic") }\ninclude(":app", ":lib")\n',
+    'build-logic/settings.gradle.kts': 'include(":convention")\n',
+    'build-logic/convention/build.gradle.kts': [
+      'gradlePlugin {',
+      '  plugins {',
+      '    register("lib") {',
+      '      id = "acme.lib"',
+      '      implementationClass = "Convention"',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n'),
+    'build-logic/convention/src/main/kotlin/Convention.kt': [
+      'import org.gradle.api.Plugin',
+      'import org.gradle.api.Project',
+      'class Convention : Plugin<Project> {',
+      '  override fun apply(target: Project) {',
+      '    val hasAndroid = target.plugins.findPlugin("com.android.library")',
+      '  }',
+      '}',
+    ].join('\n'),
+    'app/build.gradle.kts': 'plugins { id("com.android.application") }\n',
+    'app/src/test/kotlin/AppTest.kt': 'class AppTest',
+    'lib/build.gradle.kts': 'plugins { id("java-library"); id("acme.lib") }\n',
+    'lib/src/test/java/LibTest.java': 'class LibTest {}',
+  });
+  assert.ok((lookupOnly.args ?? []).includes(':lib:test'), JSON.stringify(lookupOnly.args));
+  assert.ok(placesOf(lookupOnly)[0]!.modules?.includes('!lib'));
 });

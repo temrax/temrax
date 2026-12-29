@@ -2204,6 +2204,17 @@ test('Python preset refuses unittest-only pip suites when dev/test requirements 
   });
   const runtimeRes = await runtimeOnly.init();
   assert.equal(runtimeRes.exit, EXIT.passed, JSON.stringify(runtimeRes.answer));
+
+  // Valid twin C: requirements-test.txt including a nested requirements file that declares pytest passes.
+  const includedPytest = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements-test.txt': '-r ci/helpers.txt\n',
+    'ci/helpers.txt': 'pytest>=8.3\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const incRes = await includedPytest.init();
+  assert.equal(incRes.exit, EXIT.passed, JSON.stringify(incRes.answer));
 });
 
 test('Python preset ignores separate subpackages under example/ when root pytest has no testpaths', async (t) => {
@@ -2255,4 +2266,29 @@ test('Python preset ignores separate subpackages under example/ when root pytest
   const exRes = await plainExamples.init();
   assert.equal(exRes.exit, EXIT.passed, JSON.stringify(exRes.answer));
   assert.equal(exRes.answer.stack, 'python', JSON.stringify(exRes.answer));
+
+  // Valid twin C: a tool-only pyproject.toml (e.g. [tool.ruff] only) under examples/ is not a package.
+  const linterOnlyExample = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/plug/pyproject.toml': '[tool.ruff]\nline-length = 80\n',
+    'examples/plug/test_sample.py': 'def test_sample():\n    assert True\n',
+  });
+  const lintExRes = await linterOnlyExample.init();
+  assert.equal(lintExRes.exit, EXIT.passed, JSON.stringify(lintExRes.answer));
+  assert.equal(lintExRes.answer.stack, 'python', JSON.stringify(lintExRes.answer));
+
+  // Valid twin D: when root testpaths expressly selects examples/, do not inject --ignore=examples.
+  const explicitExamples = project(t, {
+    'pyproject.toml':
+      '[project]\nname = "alpha"\n[project.optional-dependencies]\ntest = ["pytest"]\n' +
+      '[tool.pytest.ini_options]\ntestpaths = ["tests", "examples"]\n',
+    'tests/test_core.py': 'def test_ok():\n    assert True\n',
+    'examples/plug/pyproject.toml': '[project]\nname = "plug"\n',
+    'examples/plug/test_sample.py': 'def test_sample():\n    assert True\n',
+  });
+  const explicitExRes = await explicitExamples.init();
+  assert.equal(explicitExRes.exit, EXIT.passed, JSON.stringify(explicitExRes.answer));
+  assert.equal(explicitExRes.answer.stack, 'python', JSON.stringify(explicitExRes.answer));
 });

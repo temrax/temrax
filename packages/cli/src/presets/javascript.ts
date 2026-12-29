@@ -546,7 +546,9 @@ function testSelection({ runner, args = [] }: PlannedTarget): string {
     }
     if (
       runner === 'jest' &&
-      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?)$/u.test(arg)
+      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+        arg,
+      )
     )
       continue;
     if (
@@ -578,16 +580,27 @@ function configReadsCustomEnv(configText: string | null): boolean {
     /\bprocess\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])/gu,
   )) {
     const name = match[1] ?? match[2];
-    if (name && !STANDARD_CONFIG_ENV_VAR.test(name)) return true;
+    if (!name || STANDARD_CONFIG_ENV_VAR.test(name)) continue;
+    const after = clean.slice(match.index! + match[0].length);
+    // An env read guarded by an inline fallback (`??` / `||`) is an optional setting, not a required prerequisite.
+    if (/^\s*(?:\?\?|\|\|)/u.test(after)) continue;
+    return true;
   }
   return false;
 }
 
 function resolveExplicitConfigPath(scope: string, cfg: string): string | null {
-  if (!cfg || cfg.startsWith('/') || /^[A-Za-z]:[\\/]/u.test(cfg) || cfg.includes('${')) {
+  const trimmed = cfg.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('/') ||
+    /^[A-Za-z]:[\\/]/u.test(trimmed) ||
+    trimmed.includes('${')
+  ) {
     return null;
   }
-  const normalized = posix.normalize(scope === '.' ? cfg : `${scope}/${cfg}`);
+  const normalized = posix.normalize(scope === '.' ? trimmed : `${scope}/${trimmed}`);
   if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) return null;
   return normalized;
 }

@@ -691,4 +691,13 @@ test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally boun
   });
   assert.equal(deployOnly.commands.length, 1);
   assert.ok(!(deployOnly.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
+
+  // Valid twin D: explicit -Dgpg.skip=false in .mvn/maven.config is respected (never contradicted).
+  const explicitFalse = answerOf({
+    'pom.xml': root(build(gpgPlugin())),
+    '.mvn/maven.config': '-Dgpg.skip=false\n',
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(explicitFalse.commands.length, 1);
+  assert.ok(!(explicitFalse.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
 });

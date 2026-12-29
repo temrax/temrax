@@ -5219,9 +5219,10 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     'package.json': JSON.stringify({
       name: 'thunderhub-with-e2e',
       scripts: {
-        test: 'jest --passWithNoTests',
+        test: 'jest --pass-with-no-tests',
         'test:cov': 'jest --coverage',
         'test:e2e': 'jest --config ./test/jest-e2e.json',
+        'test:inline': 'jest --config \'{"testRegex":"extra.spec.js"}\'',
       },
       jest: { rootDir: 'src', testRegex: '.*\\.spec\\.ts$' },
       devDependencies: { jest: '30.0.0' },
@@ -5230,12 +5231,34 @@ test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, 
     'src/server/app.spec.ts': '',
     'test/jest-e2e.json': JSON.stringify({ rootDir: '.', testRegex: '.e2e-spec.ts$' }),
     'test/app.e2e-spec.ts': '',
+    'extra.spec.js': '',
   });
   assert.ok(typeof thunderhubWithE2eConfig !== 'string', String(thunderhubWithE2eConfig));
   assert.deepEqual(thunderhubWithE2eConfig.commands.map(scriptKeyOfCommand).sort(), [
     'test',
     'test:e2e',
+    'test:inline',
   ]);
+
+  // Valid twin C: root test:e2e reading an optional env var with fallback (`??` / `||`) still runs.
+  const optionalEnvE2e = planPure({
+    'package.json': JSON.stringify({
+      name: 'optional-env-e2e',
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'vitest run --config vitest.e2e.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.e2e.config.ts':
+      'export default { test: { include: ["e2e/**/*.test.ts"], testTimeout: Number(process.env.TEST_MS ?? 5000) } };\n',
+    'src/a.test.ts': '',
+    'e2e/b.test.ts': '',
+  });
+  assert.ok(typeof optionalEnvE2e !== 'string', String(optionalEnvE2e));
+  assert.deepEqual(optionalEnvE2e.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
 });
 
 test('JavaScript preset deduplicates subset and mergeConfig Vitest configurations without dropping distinct suites', () => {
@@ -5370,4 +5393,73 @@ test('JavaScript preset deduplicates subset and mergeConfig Vitest configuration
   });
   assert.ok(typeof e2eMerge !== 'string', String(e2eMerge));
   assert.deepEqual(e2eMerge.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:e2e']);
+
+  // 5. Negative twins D–F: identical include with different root or testNamePattern, or an opaque
+  //    mergeConfig(base, variable) override, must keep both suites running.
+  const diffRoot = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-root-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.beta.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ root: "alpha", test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.beta.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ root: "beta", test: { include: ["src/**/*.test.ts"] } });\n',
+    'alpha/src/a.test.ts': '',
+    'beta/src/b.test.ts': '',
+  });
+  assert.ok(typeof diffRoot !== 'string', String(diffRoot));
+  assert.deepEqual(diffRoot.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  const diffNamePattern = planPure({
+    'package.json': JSON.stringify({
+      name: 'diff-pattern-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.second.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"], testNamePattern: "first" } });\n',
+    'vitest.second.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"], testNamePattern: "second" } });\n',
+    'src/a.test.ts': '',
+  });
+  assert.ok(typeof diffNamePattern !== 'string', String(diffNamePattern));
+  assert.deepEqual(diffNamePattern.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
+
+  const opaqueMerge = planPure({
+    'package.json': JSON.stringify({
+      name: 'opaque-merge-vitest',
+      scripts: {
+        test: 'vitest run',
+        'test:extra': 'vitest run --config vitest.second.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'vitest.config.ts':
+      'import { defineConfig } from "vitest/config";\n' +
+      'export default defineConfig({ test: { include: ["src/**/*.test.ts"] } });\n',
+    'vitest.second.config.ts':
+      'import { mergeConfig } from "vitest/config";\n' +
+      'import base from "./vitest.config";\n' +
+      'const narrow = { test: { exclude: ["src/**"], include: ["beta/**/*.test.ts"] } };\n' +
+      'export default mergeConfig(base, narrow);\n',
+    'src/a.test.ts': '',
+    'beta/b.test.ts': '',
+  });
+  assert.ok(typeof opaqueMerge !== 'string', String(opaqueMerge));
+  assert.deepEqual(opaqueMerge.commands.map(scriptKeyOfCommand).sort(), ['test', 'test:extra']);
 });
