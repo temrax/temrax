@@ -430,3 +430,25 @@ for (const { branchEmpty, landedEmpty } of [
     },
   );
 }
+
+test('manual squash counts once and only the checked base verifies', async (t) => {
+  for (const moved of [false, true]) {
+    const { repo, read, record, head } = handoff(t, false);
+    const before = (await read()).merges.length;
+    if (moved) git(repo.repository, at(4), 'commit', '--allow-empty', '-qm', 'Another base');
+    const commit = repo.squash('feature', at(5), 'Update stock (#7)');
+    const after = (await read()).merges;
+    const again = (await read()).merges;
+    assert.deepEqual([before, after.length, again.length], [0, 1, 1]);
+    const proofs = observer.proofsByLanding([{ delivery: '7', merges: again }], {
+      proofs: [record],
+      since: at(3),
+      unreadable: false,
+      heads: new Map([[commit, head]]),
+    });
+    assert.deepEqual(
+      proofs.get(commit),
+      moved ? { state: 'open', reason: 'other_base', record: null } : { state: 'verified', record },
+    );
+  }
+});
