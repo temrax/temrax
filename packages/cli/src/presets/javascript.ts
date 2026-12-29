@@ -730,7 +730,7 @@ function isTargetCovered(
           ),
         );
       if (existingRestricts) {
-        return sameTestSelection(existing, target);
+        return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
       }
     }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
@@ -3194,6 +3194,7 @@ function planCommands(
     rootPlaywrightConfigs.length <= 1 &&
     (rootPlaywrightConfigs.length === 0 ||
       isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
+  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
   const fitsLegacy =
     !rootExpanded &&
     !addedExtra &&
@@ -3209,7 +3210,8 @@ function planCommands(
         !target.wrapped &&
         (target.runner === 'node'
           ? target.scriptKey === 'test'
-            ? readNodeTestScript(rawTestScript).outcome === 'read'
+            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
+              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
             : !target.args?.length
           : !target.args?.length && !target.addRun && rootPlaywrightStatic),
     );

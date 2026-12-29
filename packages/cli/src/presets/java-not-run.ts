@@ -615,8 +615,11 @@ function profileActivationOf(
 function reachableMavenModules(project: PresetProject): {
   readonly active: ReadonlySet<string> | null;
   readonly profileModules: ReadonlyMap<string, ProfileModuleInfo>;
+  readonly implicitRoot: boolean;
 } {
-  if (!project.paths.includes('pom.xml')) return { active: null, profileModules: new Map() };
+  if (!project.paths.includes('pom.xml')) {
+    return { active: null, profileModules: new Map(), implicitRoot: false };
+  }
   const rawRoot = (project.read('pom.xml') ?? '').replace(/<!--[\s\S]*?-->/gu, '');
   const rootNoProfiles = without(rawRoot, 'profiles');
   const rootModules = declaredModulesIn(rootNoProfiles);
@@ -656,12 +659,11 @@ function reachableMavenModules(project: PresetProject): {
     const hasNestedPom = project.paths.some(
       (path) => path.endsWith('/pom.xml') && isModule(posix.dirname(path)),
     );
+    const implicitRoot = hasNestedPom && rootHasOwnSources && rootPackaging !== 'pom';
     return {
-      active:
-        hasNestedPom && rootHasOwnSources && rootPackaging !== 'pom'
-          ? new Set<string>(['.'])
-          : null,
+      active: implicitRoot ? new Set<string>(['.']) : null,
       profileModules,
+      implicitRoot,
     };
   }
   const active = new Set<string>(['.']);
@@ -688,7 +690,7 @@ function reachableMavenModules(project: PresetProject): {
     }
   }
   for (const folder of active) profileModules.delete(folder);
-  return { active, profileModules };
+  return { active, profileModules, implicitRoot: false };
 }
 
 function isTychoTestBundle(pomText: string): boolean {
@@ -815,7 +817,7 @@ export function mavenAnalysis(
   project: PresetProject,
   isSurefireTestFile: (path: string) => boolean,
 ): MavenAnalysis {
-  const { active, profileModules } = reachableMavenModules(project);
+  const { active, profileModules, implicitRoot } = reachableMavenModules(project);
   const pomFolders = [
     ...new Set(
       project.paths
@@ -932,11 +934,21 @@ export function mavenAnalysis(
               : `is in ${label}`,
           });
         } else {
-          notRun.push({
-            folder,
-            file: 'pom.xml',
-            reason: 'does not include this module',
-          });
+          const hasIntegration = files.some((path) => failsafeName.test(path));
+          const ownOff =
+            implicitRoot && poms[0]
+              ? ((unitFiles.length > 0 ? switchedOff([poms[0]], 'surefire') : null) ??
+                (hasIntegration ? switchedOff([poms[0]], 'failsafe') : null))
+              : null;
+          if (ownOff !== null) {
+            notRun.push({ folder, file: ownOff.file, reason: ownOff.reason });
+          } else {
+            notRun.push({
+              folder,
+              file: 'pom.xml',
+              reason: 'does not include this module',
+            });
+          }
         }
       }
       continue;
