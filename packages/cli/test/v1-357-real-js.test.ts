@@ -390,3 +390,85 @@ test('V1.357 T4: radashi layout with publishing deno.json explains passing the a
   assert.equal(validPlan.commands[0]!.tool, 'pnpm');
   assert.deepEqual(validPlan.commands[0]!.reports, [{ files: '{reports}/vitest.xml' }]);
 });
+
+test('V1.357 T8: AVA, tap, and node --test fallback refusals mention test paths and XML adapters/wrappers', () => {
+  // tap refusal (npm/ini shape)
+  const tapFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'ini',
+      scripts: { test: 'tap' },
+      devDependencies: { tap: '21.0.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/foo.js': 'import t from "tap";\n',
+  };
+  const tapPlan = jsCommands({
+    paths: Object.keys(tapFiles).sort(),
+    read: (path) => tapFiles[path] ?? null,
+  });
+  if (typeof tapPlan !== 'string') assert.fail(`expected refusal, got: ${JSON.stringify(tapPlan)}`);
+  assert.match(tapPlan, /has no preset for tap yet/u);
+  assert.match(tapPlan, /AVA or tap/u);
+  assert.match(tapPlan, /adapter or wrapper script/u);
+  assert.match(tapPlan, /test paths/u);
+
+  // AVA refusal (escape-string-regexp shape: xo && ava && tsd)
+  const avaFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'escape-string-regexp',
+      scripts: { test: 'xo && ava && tsd' },
+      devDependencies: { ava: '6.0.0', xo: '0.60.0', tsd: '0.31.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test.js': 'import test from "ava";\n',
+  };
+  const avaPlan = jsCommands({
+    paths: Object.keys(avaFiles).sort(),
+    read: (path) => avaFiles[path] ?? null,
+  });
+  if (typeof avaPlan !== 'string') assert.fail(`expected refusal, got: ${JSON.stringify(avaPlan)}`);
+  assert.match(avaPlan, /AVA or tap/u);
+  assert.match(avaPlan, /adapter or wrapper script/u);
+  assert.match(avaPlan, /test paths/u);
+
+  // node --test refusal with lifecycle posttest hook (npm/validate-npm-package-name shape)
+  const nodeFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'validate-npm-package-name',
+      scripts: {
+        test: 'node --test test/*.js',
+        posttest: 'npm run lint',
+        lint: 'node scripts/lint.js',
+      },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/index.js': 'import test from "node:test";\n',
+  };
+  const nodePlan = jsCommands({
+    paths: Object.keys(nodeFiles).sort(),
+    read: (path) => nodeFiles[path] ?? null,
+  });
+  if (typeof nodePlan !== 'string')
+    assert.fail(`expected refusal, got: ${JSON.stringify(nodePlan)}`);
+  assert.match(nodePlan, /posttest/u);
+  assert.match(nodePlan, /--test-reporter=junit/u);
+  assert.match(nodePlan, /test paths/u);
+  assert.match(nodePlan, /usual tests/u);
+
+  // Valid twin: plain node --test without build/posttest hook plans cleanly without refusal.
+  const plainNodeFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'plain-node',
+      scripts: { test: 'node --test tests/unit.test.mjs' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'tests/unit.test.mjs': 'import test from "node:test";\n',
+  };
+  const plainNodePlan = jsCommands({
+    paths: Object.keys(plainNodeFiles).sort(),
+    read: (path) => plainNodeFiles[path] ?? null,
+  });
+  if (typeof plainNodePlan === 'string') assert.fail(plainNodePlan);
+  assert.equal(plainNodePlan.commands.length, 1);
+  assert.equal(plainNodePlan.commands[0]!.tool, 'node');
+});
