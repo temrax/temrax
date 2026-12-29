@@ -276,23 +276,29 @@ function endsValue(tail: string) {
   return next === null || startsNewLine(next);
 }
 
-// A stream can also write "name=" and the expected value as two operands.
+// A comma can join output in a list ("name=", 2, suffix) or separate call
+// arguments ("name=" + 2, flags). Only the first form can add to the value.
 function fixedOperand(tail: string, expected: string, bare: boolean) {
-  const operand = /^\s*,/u.test(tail)
-    ? tail.slice(tail.indexOf(',') + 1).trimStart()
-    : joinedOperand(tail);
+  const suffix = tail.trimStart();
+  const list = suffix.startsWith(',');
+  const operand = list ? suffix.slice(1).trimStart() : joinedOperand(suffix);
   if (!operand) return false;
+
+  const endsOperand = (rest: string) => {
+    const next = rest.trimStart();
+    if (list && next.startsWith(',')) return startsNewLine(next.slice(1).trimStart());
+    return endsValue(next);
+  };
   for (const quote of quotes) {
     const start = quote + escapedText(expected, quote);
     if (!operand.startsWith(start)) continue;
     const rest = operand.slice(start.length);
-    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsValue(rest.slice(1)));
+    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsOperand(rest.slice(1)));
   }
   if (!bare || !operand.startsWith(expected)) return false;
   const rest = operand.slice(expected.length).trimStart();
-  if (/^(?:[,;)}\]]|$)/u.test(rest)) return true;
-  const next = joinedOperand(rest);
-  return next !== null && startsNewLine(next);
+  // A bare number must end here. A longer number or an arithmetic expression stays free.
+  return (/^(?:[,;)}\]]|$)/u.test(rest) || joinedOperand(rest) !== null) && endsOperand(rest);
 }
 
 // A quoted write can contain several name=value lines. Consume escaped backslashes
