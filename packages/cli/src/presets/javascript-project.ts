@@ -69,9 +69,10 @@ export interface ScriptContext {
 const SCRIPT_REPORT_HINT =
   'Follow the test script in package.json to the underlying runner. If it writes JUnit XML to results.xml, use --test-reports "results.xml". For plain text, enable the runner’s JUnit reporter first.';
 
-export const OWN_LAUNCHER_REFUSAL =
-  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one). ' +
-  SCRIPT_REPORT_HINT;
+const OWN_LAUNCHER_LEAD =
+  '`test` is a launcher of your own and Temrax cannot tell whether it writes a JUnit XML report it reads; name the test command and report path with --test-command and --test-reports (adding a JUnit XML report option first if it does not write one).';
+
+export const OWN_LAUNCHER_REFUSAL = `${OWN_LAUNCHER_LEAD} ${SCRIPT_REPORT_HINT}`;
 
 export { MAXIMUM_COMMANDS as MAX_COMMANDS } from '../commands/limits.ts';
 const EXAMPLES: Readonly<Record<TestRunner, string>> = {
@@ -94,7 +95,22 @@ export function fitRefusalAdvice(
   runner: TestRunner | 'generic' | null,
   customAdvice?: string | null,
 ): string {
-  if (!message.endsWith(` ${EXAMPLE}`)) return message;
+  if (message === OWN_LAUNCHER_REFUSAL) {
+    if (customAdvice && customAdvice !== GENERIC_EXAMPLE) {
+      return `${OWN_LAUNCHER_LEAD} ${customAdvice}`;
+    }
+    return message;
+  }
+  if (!message.endsWith(` ${EXAMPLE}`)) {
+    if (
+      customAdvice &&
+      customAdvice !== GENERIC_EXAMPLE &&
+      message.endsWith('for each package with tests.')
+    ) {
+      return `${message} ${customAdvice}`;
+    }
+    return message;
+  }
   if (customAdvice) {
     return `${message.slice(0, -EXAMPLE.length)}${customAdvice}`;
   }
