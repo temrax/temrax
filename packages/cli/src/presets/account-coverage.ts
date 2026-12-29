@@ -1815,10 +1815,7 @@ function readVitestConfigRules(
     }
   }
 
-  const basePath =
-    includes !== null && depth < 3
-      ? resolveVitestBaseConfigPath(configPath, stripped, pathSet)
-      : null;
+  const basePath = depth < 3 ? resolveVitestBaseConfigPath(configPath, stripped, pathSet) : null;
   const baseRules =
     basePath !== null ? readVitestConfigRules(basePath, targetDir, read, pathSet, depth + 1) : null;
 

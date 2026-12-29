@@ -2291,7 +2291,8 @@ test('repository test account merges base Vitest include arrays through mergeCon
   assert.deepEqual(mutatedMerge.notRun, []);
 
   // Negative twin B (firecrawl shape): `export default mergeConfig(base, { test: { exclude: outside } })`
-  // with NO override `include` must not narrow coverage using base `include` to flag __tests__/ helpers.
+  // inherits base `include` so real uncovered tests ARE reported, while RegExp `.test(...)` in
+  // `__tests__/.../lib.ts` and scripts under `__tests__/.../utils/` stay recognized as helpers.
   const noOverrideInclude = pureAccount({
     'package.json': JSON.stringify({
       name: 'firecrawl-shape',
@@ -2310,7 +2311,20 @@ test('repository test account merges base Vitest include arrays through mergeCon
       'const outside = ["src/__tests__/e2e/**"];\n' +
       'export default mergeConfig(baseConfig, defineConfig({ test: { exclude: outside } }));\n',
     'src/app.test.ts': 'import { test } from "vitest";\ntest("a", () => {});\n',
-    'src/__tests__/snips/lib.ts': 'export const helper = 1;\n',
+    'src/__tests__/snips/lib.ts':
+      'export const isLocal = (u: string) => /^http:\\/\\/localhost/.test(u);\n',
+    'src/__tests__/snips/utils/collect-mocks.js':
+      'const fs = require("node:fs");\nfs.readdirSync(".");\n',
+    'src/__tests__/utils/namespace.ts': 'import * as v from "vitest";\nv.test("ns", () => {});\n',
+    'extra/real.test.ts': 'import { test } from "vitest";\ntest("r", () => {});\n',
   });
-  assert.deepEqual(noOverrideInclude.notRun, []);
+  assert.deepEqual(
+    noOverrideInclude.notRun
+      .map(({ technology, folder, file }) => [technology, folder, file])
+      .sort(),
+    [
+      ['JavaScript', 'extra', 'extra/real.test.ts'],
+      ['JavaScript', 'src/__tests__/utils', 'src/__tests__/utils/namespace.ts'],
+    ],
+  );
 });
