@@ -47,7 +47,7 @@ import {
 } from '@temrax/verify';
 import { rememberDefaultBranch, startCollection } from './collection.ts';
 import { checkTipHost, githubSite, pinnedGithubHost, type InitSite } from './github-site.ts';
-import { commandsOf } from './commands/settings.ts';
+import { commandsOf, isCheckFormat } from './commands/settings.ts';
 import { imageDelivery } from './commands/image-delivery.ts';
 import { gateVerified, staleBaseHint } from './gate.ts';
 import { forgetMaker, newCheckout } from './gate-checkouts.ts';
@@ -864,23 +864,51 @@ export async function deliver(argv: readonly string[], host: Host) {
   return deliverProject(host, await project(host, root));
 }
 
+function checkCommandNames(stack: BaseConfiguration['settings']['stack']): ReadonlySet<string> {
+  return new Set(
+    commandsOf(stack)
+      .filter(({ format }) => isCheckFormat(format))
+      .map(({ name }) => name),
+  );
+}
+
 function collectVerifiedCases(
   originalCases: VerifiedCases | null,
   verification: Awaited<ReturnType<typeof verifyMerge>>,
+  checkNames: ReadonlySet<string>,
+  obligations: unknown,
 ): VerifiedCases | null {
   if (originalCases !== null) return originalCases;
   if (verification?.execution?.outcome !== 'executed') return null;
+  const labels = new Map<string, string>();
+  if (Array.isArray(obligations)) {
+    for (const item of obligations) {
+      if (
+        typeof item === 'object' &&
+        item !== null &&
+        typeof (item as { step?: unknown }).step === 'string' &&
+        typeof (item as { label?: unknown }).label === 'string'
+      ) {
+        labels.set((item as { step: string }).step, (item as { label: string }).label);
+      }
+    }
+  }
   let passed = 0;
   let skipped = 0;
+  let checks = 0;
   let counted = false;
   for (const entry of verification.execution.obligations) {
     if ('cases' in entry && entry.cases !== null) {
-      passed += entry.cases.passed;
-      skipped += entry.cases.skipped;
+      const label = labels.get(entry.step);
+      if (label !== undefined && checkNames.has(label)) checks += entry.cases.passed;
+      else {
+        passed += entry.cases.passed;
+        skipped += entry.cases.skipped;
+      }
       counted = true;
     }
   }
-  return counted ? { passed, skipped } : null;
+  return counted ? { passed, skipped, ...(checks > 0 ? { checks } : {}) } : null;
 }
 
 function writeBlockedVerification(
@@ -1118,7 +1146,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       line = written;
     },
   );
-  const { commands, skippedCommands, retried, pythonEnvironment } = JSON.parse(line);
+  const { commands, skippedCommands, retried, pythonEnvironment, obligations } = JSON.parse(line);
   const found = {
     ...(commands === undefined ? {} : { commands }),
     ...(skippedCommands === undefined ? {} : { skippedCommands }),
@@ -1179,7 +1207,12 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
       `The push to ${remote.target} on ${origin.displayHost} exited without error, but Temrax could not confirm that ${remote.target} now points to ${head.slice(0, 7)}. Check ${remote.target} on ${origin.displayHost} before retrying.`,
     );
 
-  const verifiedCases = collectVerifiedCases(originalCases, verification);
+  const verifiedCases = collectVerifiedCases(
+    originalCases,
+    verification,
+    checkCommandNames(configuration.settings.stack),
+    obligations,
+  );
   // A confirmed update cannot be undone by a local recording failure. Never ask for a second push.
   let warning = '';
   try {
@@ -1358,6 +1391,11 @@ async function decide(
     site: target.githubHost,
     repository: target.name.toLowerCase(),
     branch: target.branch,
+    reviewRequired: async () => {
+      if ('conflict' in merged) return false;
+      const paths = await changedPaths(repo, pull.base, merged.commit);
+      return deliveryDuties(configuration.config, paths).reviewers.length > 0;
+    },
   });
   if (!proof) return EXIT.domainBlocked;
   let noticed = false;
@@ -1479,6 +1517,7 @@ async function verifyAndDeliver(
     retried,
     submodules,
     pythonEnvironment,
+    obligations,
   } = JSON.parse(line);
   const found = {
     ...(submodules ? { submodules } : {}),
@@ -1516,20 +1555,12 @@ async function verifyAndDeliver(
     throw new CliRefusal('head_changed', 'The verified checkout moved. Start delivery again.');
   const finish = await proof.compare(green, head, refresh ? localMergeHint : undefined);
   if (!finish) return EXIT.domainBlocked;
-  let verifiedCases: VerifiedCases | null = originalCases;
-  if (verifiedCases === null && verification?.execution?.outcome === 'executed') {
-    let passed = 0;
-    let skipped = 0;
-    let counted = false;
-    for (const entry of verification.execution.obligations) {
-      if ('cases' in entry && entry.cases !== null) {
-        passed += entry.cases.passed;
-        skipped += entry.cases.skipped;
-        counted = true;
-      }
-    }
-    if (counted) verifiedCases = { passed, skipped };
-  }
+  const verifiedCases = collectVerifiedCases(
+    originalCases,
+    verification,
+    checkCommandNames(configuration.settings.stack),
+    obligations,
+  );
   const own = commandsOf(configuration.settings.stack).length > 0;
   const merge = 'conflict' in merged ? pull.head : merged.commit;
   const images = await imageDelivery(host, target, pull, base, configuration.config, green, own, {
@@ -1551,6 +1582,7 @@ async function verifyAndDeliver(
   const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
   let duties = deliveryDuties(configuration.config, changed);
   let dutiesBase = pull.base;
+  let suggestRequest = proof.suggestRequest;
   let currentImageChecks = images.imageChecks;
   let gateAnswer: DeliveryAnswer | undefined;
   const answering: Host = {
@@ -1586,7 +1618,8 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
-      const cure = parsed.decision != null ? gateCure(parsed.decision, duties) : null;
+      const cure =
+        parsed.decision != null ? gateCure(parsed.decision, duties, suggestRequest) : null;
       gateAnswer = {
         ...(message === undefined ? {} : { message }),
         ...parsed,
@@ -1607,6 +1640,7 @@ async function verifyAndDeliver(
             freshConfig,
             await changedPaths(repo, freshPull.base, freshMerge),
           );
+          suggestRequest = await proof.suggestOn(freshPull.base);
           dutiesBase = freshPull.base;
         }
         return imageDelivery(

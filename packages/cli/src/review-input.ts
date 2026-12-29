@@ -1,11 +1,26 @@
 // The files and values `temrax review` reads from its caller, read exactly: the author declaration
 // and the prompt. Their forms are checked again by the assignment; here only the file's shape.
-import { readFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { isInside } from '@temrax/core/project-files';
+import { createPrivateFolder, type Places } from './places.ts';
+import type { Host } from './host.ts';
 import type { AuthorDeclaration } from '@temrax/review';
 import type { EffectiveConfig, RequiredReview } from '@temrax/core/config';
 import type { Change, ReleasedFile, ReviewView, Side } from '@temrax/router';
 import { classifyChange, enforcingCovers } from '@temrax/verify';
-import { decodeJsonText } from '@temrax/schema/json-text';
+import { decodeJsonText, hasFixedSecret } from '@temrax/schema/json-text';
 import { CliRefusal } from './outcome.ts';
 
 // Use only the provider's final view. Neither comparison needs a second checkout or job.
@@ -135,6 +150,88 @@ export function parseAuthors(text: string | null): AuthorDeclaration {
     return { kind, family, model } as AuthorDeclaration['entries'][number];
   });
   return { candidate, entries: read };
+}
+
+export const partialHistoryHint =
+  'This clone holds only a part of the history. Run "git fetch --unshallow" (in a workflow: fetch-depth: 0), then the same command again.';
+
+/** Read once before planning reuse. Never include the file's path or contents in errors. */
+export function reviewWords(file: string, repository: string) {
+  const unreadable = () =>
+    new CliRefusal(
+      'request_unreadable',
+      'The request file must be a regular UTF-8 text file of 1 to 65536 bytes.',
+    );
+  const outside = (root: string, path: string) => {
+    if (root === path || isInside(root, path))
+      throw new CliRefusal('request_in_checkout', 'Put the request file outside the checkout.');
+  };
+  outside(repository, file);
+  try {
+    const resolved = realpathSync.native(file);
+    outside(realpathSync.native(repository), resolved);
+    const before = lstatSync(file);
+    if (!before.isFile() || before.nlink !== 1 || before.size === 0 || before.size > 65536)
+      throw unreadable();
+    const fd = openSync(
+      resolved,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const after = fstatSync(fd);
+      if (
+        !after.isFile() ||
+        after.dev !== before.dev ||
+        after.ino !== before.ino ||
+        after.size !== before.size
+      )
+        throw unreadable();
+      const bytes = Buffer.alloc(before.size + 1);
+      const length = readSync(fd, bytes, 0, bytes.length, 0);
+      if (length !== before.size) throw unreadable();
+      const text = decoder().decode(bytes.subarray(0, length)).replace(/\r\n?/gu, '\n').trim();
+      if (!text || text.includes('\0')) throw unreadable();
+      if (hasFixedSecret([text]))
+        throw new CliRefusal(
+          'request_refused',
+          'The request file appears to contain a secret. Remove it before starting a review.',
+        );
+      return { text, digest: createHash('sha256').update(text).digest('hex') };
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    if (error instanceof CliRefusal) throw error;
+    throw unreadable();
+  }
+}
+
+function requestNote(places: Places, verdict: string) {
+  return join(places.state, 'reviews', 'requests', verdict);
+}
+
+/** A missing, damaged or inaccessible note cannot establish an earlier request. */
+export function priorWords(places: Places, verdict: string): string | null {
+  const path = requestNote(places, verdict);
+  try {
+    const file = lstatSync(path);
+    if (!file.isFile() || file.size !== 64) return null;
+    const note = readFileSync(path, 'utf8');
+    return /^[0-9a-f]{64}$/u.test(note) ? note : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberWords(host: Host, places: Places, verdict: string, digest: string) {
+  const file = requestNote(places, verdict);
+  try {
+    createPrivateFolder(dirname(file), host.platform, host.environment);
+    writeFileSync(file, digest, { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch {
+    return priorWords(places, verdict) === digest;
+  }
 }
 
 const PULL_REQUEST = /^[1-9][0-9]{0,15}$/u;

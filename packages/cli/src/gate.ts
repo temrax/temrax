@@ -99,7 +99,13 @@ import {
 } from './pull-vcs.ts';
 import type { PullVcsChoice } from './pull-vcs.ts';
 import { checkCi, ciChoice, type CiChoice } from './ci.ts';
-import { parseAuthors, utf8File, pullRequestNumber, repositoryName } from './review-input.ts';
+import {
+  parseAuthors,
+  utf8File,
+  pullRequestNumber,
+  repositoryName,
+  partialHistoryHint,
+} from './review-input.ts';
 import { gitCure, isGitFailure, mergeRefused } from './git-version.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -374,7 +380,9 @@ export function decisionSummary(answer: Decided, main?: string) {
     BASE_MOVED_REASONS.has(answer.recheckReason)
       ? staleBaseHint(main)
       : undefined;
-  const message = qaMessage ?? staleMessage;
+  const message = answer.unknownValidity?.some((v) => v.incompleteHistory)
+    ? partialHistoryHint
+    : (qaMessage ?? staleMessage);
   return {
     // Each record whose validity is unknown, with the step that failed and its own message.
     views: answer.unknownValidity ?? [],
@@ -387,6 +395,7 @@ export function decisionSummary(answer: Decided, main?: string) {
     ...(message === undefined ? {} : { message }),
     disclosures: decision.disclosures,
     required: decision.required,
+    ...answer.review,
   };
 }
 

@@ -11,7 +11,8 @@ import { commandStep, commandTool, commandMember as memberOf } from '@temrax/ver
 export { commandTool };
 import type { PythonStack, PythonStackAnswer } from '@temrax/stack-python';
 import { reportReader } from './formats/index.ts';
-import { copyPath, indexPath, judgeReports, readIndex } from './judge.ts';
+import { copyPath, indexPath, judgeCheck, judgeReports, readIndex } from './judge.ts';
+import { isCheckFormat } from './settings.ts';
 
 export interface AdapterCommand {
   readonly name: string;
@@ -56,13 +57,15 @@ export function commandStack(
   function evidence(input: {
     readonly step: StepBody;
     readonly report: string;
+    readonly exit: number | null;
     readonly reportDigest?: string;
   }) {
     const command = known.get(input.step.label);
     if (!command || input.report !== indexPath(command.name)) return refused('invalid_request');
-    const reader = reportReader(command.format);
+    const check = isCheckFormat(command.format);
+    const reader = check ? null : reportReader(command.format);
     const bytes = reportRoot === undefined ? null : readPrivateFile(reportRoot, input.report);
-    if (reader === null || bytes === null) return refused('tool_failed');
+    if ((!check && reader === null) || bytes === null) return refused('tool_failed');
     const { reportDigest } = input;
     if (
       reportDigest !== undefined &&
@@ -71,9 +74,13 @@ export function commandStack(
       return refused('invalid_request');
     const index = readIndex(bytes, command.name);
     if (index === null) return refused('tool_failed');
-    const { passed, failed, skipped, problems } = judgeReports(index, reader, (number) =>
-      readPrivateFile(reportRoot!, copyPath(command.name, number)),
-    );
+    if (check && (index.refusal !== null || index.exit === null || index.exit !== input.exit))
+      return refused('tool_failed');
+    const { passed, failed, skipped, problems } = check
+      ? judgeCheck(index)
+      : judgeReports(index, reader!, (number) =>
+          readPrivateFile(reportRoot!, copyPath(command.name, number)),
+        );
     // A failed case is red whatever else is missing. Anything else needs complete reports.
     if (failed.length === 0 && problems.length > 0) return refused('tool_failed');
     const total = passed + failed.length + skipped;

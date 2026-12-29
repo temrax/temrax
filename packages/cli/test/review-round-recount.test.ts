@@ -19,11 +19,15 @@ const contract = contractHead();
 const { repository, pullRequest } = subject;
 const work = { role, repository, pullRequest, operation: 'review' as const };
 
-for (const [name, correction, upstream, pathsOnly, expected] of [
+for (const [name, correction, upstream, pathsOnly, expected, words] of [
   ['correction+upstream', true, true, false, [2, 3, 'blocked']],
   ['paths-only', false, false, true, [1, 2, 'review']],
   ['correction alone', true, false, false, [2, 3, 'blocked']],
   ['protected upstream alone', false, true, false, [1, 2, 'review']],
+  ['correction+upstream with criteria', true, true, false, [2, 3, 'blocked'], false],
+  ['correction+upstream with criteria and request', true, true, false, [2, 3, 'blocked'], true],
+  ['protected upstream with criteria', false, true, false, [1, 2, 'review'], false],
+  ['protected upstream with criteria and request', false, true, false, [1, 2, 'review'], true],
 ] as const) {
   test(name + ' preserves the charge after a judged edit', async () => {
     const objects = memoryObjects();
@@ -47,8 +51,22 @@ for (const [name, correction, upstream, pathsOnly, expected] of [
     const second = await view(after, b, note);
     const third = await view(after, b, note, '\nexport const x = 1;');
     const configAt = async (base: string) => (base === first.base ? before : after);
+    const inputs =
+      words === undefined
+        ? undefined
+        : {
+            criteria: digestOf('criteria'),
+            request: words ? digestOf('request') : null,
+          };
     const content = (v: ReviewView) =>
-      reviewContent(v, v === first ? before : after, role, contract);
+      reviewContent(
+        v,
+        v === first ? before : after,
+        role,
+        contract,
+        null,
+        inputs && { criteria: inputs.criteria, request: !!inputs.request },
+      );
     const stored = (v: ReviewView, round: number) => {
       const prior = verdict({
         round,
@@ -76,7 +94,12 @@ for (const [name, correction, upstream, pathsOnly, expected] of [
         record,
         { base: v.base, head: v.candidate },
         {
-          content: { config: after, configAt, contract },
+          content: {
+            config: after,
+            configAt,
+            contract,
+            ...(inputs && { criteriaAt: async () => inputs.criteria }),
+          },
           changes: async () => assert.fail(),
           viewOf,
         },
@@ -85,7 +108,18 @@ for (const [name, correction, upstream, pathsOnly, expected] of [
     assert.equal(open.status, correction ? 'effective' : 'stale');
     const corrected = open.status === 'effective' ? correctedUnits(first, second) : [];
     const charge = async (current: RoundWork, history: (typeof one)[]) =>
-      roundBudget(current, await pastRounds(current, contract, history, after, viewOf, configAt));
+      roundBudget(
+        { ...current, ...inputs },
+        await pastRounds(
+          current,
+          contract,
+          history,
+          after,
+          viewOf,
+          configAt,
+          inputs && (async () => inputs),
+        ),
+      );
     const charged = await charge({ ...work, ...content(second), corrected }, [one]);
     const budget = await charge({ ...work, ...content(third) }, [one, two]);
     const stale = await validity(two.record, third);

@@ -99,16 +99,16 @@ results and points to the test host and target runtime without quoting host outp
 }
 ```
 
-| Field     | Meaning                                                                                                                                                         |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `name`    | A unique identifier. It names the test step.                                                                                                                    |
-| `cwd`     | The folder the command runs in. The repository root by default.                                                                                                 |
-| `tool`    | A plain program name found on `PATH` outside the checkout, or `./name` for a wrapper script in `cwd`. Never a command line.                                     |
-| `wrapper` | Required with `./name`: the files that make up the wrapper, relative to the repository root. An entry ending in `/` covers a folder. The script is one of them. |
-| `args`    | The arguments. `{reports}` stands for a fresh folder outside the checkout with an empty [images folder](../image-checks.md).                                    |
-| `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format.                                                           |
-| `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                |
-| `paths`   | Optional `"repository"` or sorted unique repository-relative paths (`/`-terminated for folders) narrowing when this command runs.                               |
+| Field     | Meaning                                                                                                                                                                                                                                 |
+| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`    | A unique identifier. It names the test step.                                                                                                                                                                                            |
+| `cwd`     | The folder the command runs in. The repository root by default.                                                                                                                                                                         |
+| `tool`    | A plain program name found on `PATH` outside the checkout, or `./name` for a wrapper script in `cwd`. Never a command line.                                                                                                             |
+| `wrapper` | Required with `./name`: the files that make up the wrapper, relative to the repository root. An entry ending in `/` covers a folder. The script is one of them.                                                                         |
+| `args`    | The arguments. `{reports}` stands for a fresh folder outside the checkout with an empty [images folder](../image-checks.md).                                                                                                            |
+| `format`  | The report format. The installed readers decide which names exist. `junit-xml` is the minimum format. Use `exit-code` with `"reports": "stdout"` for a required check (such as a security or licence audit) that reports no test cases. |
+| `reports` | Where the reports appear, or `stdout` when the command writes its one report to standard output.                                                                                                                                        |
+| `paths`   | Optional `"repository"` or sorted unique repository-relative paths (`/`-terminated for folders) narrowing when this command runs.                                                                                                       |
 
 There are at most 64 commands. The schema accepts a format it does not know. Verification then
 refuses to start, so a new format needs no new configuration version.
@@ -159,6 +159,11 @@ Each command is one test step. Its result follows from the exit code and the rep
    not be started is blocked too.
 3. **Green.** The exit code is 0, every expected report is there and readable, no case failed and at
    least one passed.
+
+A command declared with `"format": "exit-code"` and `"reports": "stdout"` is judged as one check
+in the run's count: passed at exit code 0 and failed under its command name at any other numeric
+exit code. A signal stop, start refusal or missing tool blocks the run without passing. Ordinary
+test formats never pass without at least one passed test case.
 
 The change is green only when every selected command is green. After the first red command the others do not
 run. The rules for a second attempt, the runtime limit and the end of every started process are the

@@ -118,7 +118,7 @@ export interface StaleCause {
 }
 
 export type Validity =
-  | { readonly status: 'effective' }
+  | { readonly status: 'effective'; readonly request?: boolean }
   | {
       readonly status: 'stale';
       /** Changing the required set needs the full scope even when the delta is readable. */

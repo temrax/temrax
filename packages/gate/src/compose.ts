@@ -4,7 +4,12 @@
 // adapter. Every unknown keeps the gate closed: as a reason in a recorded block, or as a refusal
 // that writes nothing. `docs/design/gate.md` is the note.
 import type { EffectiveConfig } from '@temrax/core/config';
-import { ConfigRefusal, mergeGovernanceSettings, reviewSettings } from '@temrax/core/config';
+import {
+  ConfigRefusal,
+  mergeGovernanceSettings,
+  operationSettings,
+  reviewSettings,
+} from '@temrax/core/config';
 import type { EvidenceStore, StackAdapter } from '@temrax/core/evidence';
 import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
 import { readProfileStanding, readRoleResults, readVerdicts } from '@temrax/review';
@@ -18,6 +23,8 @@ import {
 } from '@temrax/schema/governance';
 import {
   baseConfiguration,
+  criteriaDigest,
+  readCriteria,
   changedPaths,
   selectCommands,
   versionChange,
@@ -116,6 +123,7 @@ export type GateRefusalCode =
  * only names the cause for reports.
  */
 export interface UnknownValidity extends ValidityFailure {
+  readonly incompleteHistory?: true;
   /** The record's digest. */
   readonly record: string;
   /** The record's own pair. */
@@ -157,6 +165,7 @@ export type GateAnswer =
       readonly current: boolean;
       readonly judgement: Judgement;
       readonly report: string;
+      readonly review?: { readonly models: readonly string[]; readonly request: boolean };
       /** Each record whose validity is unknown, with why; the composition always names them. */
       readonly unknownValidity?: readonly UnknownValidity[];
       /** Closed recheck reason when verification was stale, so callers can guide recovery. */
@@ -321,19 +330,45 @@ async function receive<R extends Verdict | RoleResult>(
   const { git, subject } = input;
   const settings = reviewSettings(config);
   const received: Received<R>[] = [];
+  // Read the PR's own head once, including in the queue. A merge candidate
+  // can include other work and is only used to compare the released files.
+  let current: ReturnType<typeof readCriteria> | undefined;
+  let incomplete = false;
+  let visible = false;
+  const criteriaAt = async () => {
+    const reading = await (current ??= readCriteria(git, subject.base, subject.head));
+    incomplete = !reading.complete;
+    visible = reading.criteria.length > 0 || reading.unreadable.length > 0;
+    return criteriaDigest(reading);
+  };
   for (const entry of stored) {
     const { record } = entry;
     const { binding } = record;
-    const validity = await recordValidity(record, subject, {
+    let validity = await recordValidity(record, subject, {
       content: {
         config,
         configAt: async (base) => (await readBase(git, base)).config,
         contract: contract.head,
         merge: subject.merge,
+        ...(operationSettings(config).mode === 'single-user' ? { criteriaAt } : {}),
       },
       viewOf,
       changes: (from, to) => changedPaths(git, from, to),
     });
+    // A cut cannot invalidate a matching legacy approval by itself. With a
+    // visible criterion or a mismatch we cannot infer what history is missing.
+    if (incomplete && (visible || validity.status !== 'effective')) {
+      validity = {
+        status: 'unknown',
+        step: 'view',
+        failure: {
+          cause: 'git_read_failed',
+          class: 'object_missing',
+          operation: 'rev-list',
+          helper: null,
+        },
+      };
+    }
     if (validity.status === 'unknown') {
       unknown.push({
         record: entry.digest,
@@ -341,6 +376,7 @@ async function receive<R extends Verdict | RoleResult>(
         head: binding.head,
         step: validity.step,
         ...validity.failure,
+        ...(incomplete ? { incompleteHistory: true as const } : {}),
       });
     }
     received.push({
@@ -485,6 +521,7 @@ async function readAndJudge(input: GateInput) {
     changed,
     fullCommands,
     judgement,
+    verdicts,
     unknownValidity,
     recheckReason,
   };
@@ -523,6 +560,27 @@ export async function judgePreliminary(input: GateInput): Promise<PreliminaryJud
   }
 }
 
+// Only the verdicts selected by the judgement may speak for this delivery.
+// Neither the reviewer labels nor this summary change the stored decision.
+function countedReview(judgement: Judgement, verdicts: readonly Received<Verdict>[]) {
+  const selected = new Set(judgement.counted.verdicts);
+  if (!selected.size) return undefined;
+  const byRole = new Map(
+    verdicts
+      .filter(({ digest }) => selected.has(digest))
+      .map((entry) => [entry.record.binding.assignment.role, entry] as const),
+  );
+  const roles = judgement.required.assignments.filter((assignment) => assignment.qa !== 'only');
+  const counted = roles.flatMap(({ role }) => byRole.get(role) ?? []);
+  return {
+    models: counted.map(({ record }) => record.profile.used.model),
+    request:
+      counted.length === roles.length &&
+      counted.length === selected.size &&
+      counted.every(({ validity }) => validity.status === 'effective' && validity.request === true),
+  };
+}
+
 async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
   const { git } = input;
   const {
@@ -533,6 +591,7 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     changed,
     fullCommands,
     judgement,
+    verdicts,
     unknownValidity,
     recheckReason,
   } = await readAndJudge(input);
@@ -569,9 +628,14 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     if (!(error instanceof VerifyRefusal)) throw error;
     current = false;
   }
+  const review =
+    operationSettings(config).mode === 'single-user'
+      ? countedReview(judgement, verdicts)
+      : undefined;
   return {
     status: 'decided',
     decision,
+    ...(review && { review }),
     digest: added.digest,
     repeated: added.repeated,
     current,
