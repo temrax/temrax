@@ -1,8 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { StackConfig } from '@temrax/schema/config';
-import { criteriaStop, type CriteriaGaps } from '../src/cures.ts';
+import { criteriaStop, proofParts, type CriteriaGaps } from '../src/cures.ts';
 import { command } from './support/test-command.ts';
+
+test('the shared sentence names the check recorded beside a test', () => {
+  const result = {
+    id: 'total',
+    in: null,
+    text: 'total amount',
+    expected: '2',
+    state: 'proven',
+    by: 'test',
+    reason: null,
+    named: 'before',
+    changed: null,
+  } as const;
+  const parts = proofParts({
+    schemaVersion: 1,
+    kind: 'delivery-proof',
+    subject: { base: 'a'.repeat(40), head: 'b'.repeat(40), tree: 'c'.repeat(40) },
+    verify: '1'.repeat(64),
+    review: null,
+    criteria: [{ ...result, id: 'audit', by: 'check' }, result],
+    none: null,
+    unreadable: 0,
+  });
+  assert.deepEqual(parts, {
+    count: '2 of 2 criteria',
+    checked: '1 checked by a test, 1 by audit',
+    notes: [],
+  });
+});
 
 const gaps: CriteriaGaps = {
   tests: ['total-with-tax'],

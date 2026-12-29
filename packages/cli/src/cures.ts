@@ -628,15 +628,16 @@ function criterionCount(n: number) {
 function checkedBy(proven: readonly ProofCriterion[]): string {
   const tests = proven.filter((item) => item.by === 'test').length;
   const files = proven.filter((item) => item.by === 'file');
-  const checks = proven.length - tests - files.length;
+  const checks = proven.filter((item) => item.by === 'check');
   if (tests === proven.length)
     return tests ? (tests === 1 ? 'checked by a test' : 'checked by tests') : '';
   if (files.length === proven.length && new Set(files.map((item) => item.in)).size === 1)
     return (files.length === 1 ? 'checked by a line in ' : 'checked by lines in ') + files[0]!.in;
-  if (checks === proven.length) return checks === 1 ? 'checked by a check' : 'checked by checks';
+  if (checks.length === proven.length)
+    return 'checked by ' + checks.map((item) => item.id).join(', ');
   const parts: string[] = [];
   if (tests) parts.push(tests + (tests === 1 ? ' checked by a test' : ' checked by tests'));
-  if (checks) parts.push(checks + (checks === 1 ? ' by a check' : ' by checks'));
+  for (const { id } of checks) parts.push((parts.length ? '1 by ' : '1 checked by ') + id);
   for (const path of new Set(files.map((item) => item.in))) {
     const lines = files.filter((item) => item.in === path).length;
     const by = parts.length ? ' by ' : ' checked by ';
