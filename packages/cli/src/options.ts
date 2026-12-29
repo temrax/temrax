@@ -10,7 +10,10 @@ export function hostPath(host: Pick<Host, 'platform'>, value: string, name: stri
     !path.isAbsolute(value) ||
     (host.platform === 'win32' && path.parse(value).root.length < 2)
   )
-    throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
+    throw new CliRefusal(
+      'invalid_option',
+      `option ${name} needs a fully qualified path. Use an absolute path starting with ${host.platform === 'win32' ? 'a drive root or a network share' : 'a slash'}.`,
+    );
   return host.platform === 'darwin' ? withoutSystemLink(value) : value;
 }
 
@@ -73,14 +76,20 @@ export function parseOptions(argv: readonly string[], spec: OptionSpec): ParsedO
         : new CliRefusal('invalid_option', 'positional arguments are not accepted');
     // Only a name of the allow-list is repeated in a message from here on.
     if (values.has(argument) || flags.has(argument))
-      throw new CliRefusal('invalid_option', `option ${argument} is given twice`);
+      throw new CliRefusal(
+        'invalid_option',
+        `option ${argument} is given twice. Keep only one occurrence of ${argument}.`,
+      );
     if (kind === 'flag') {
       flags.add(argument);
       continue;
     }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--'))
-      throw new CliRefusal('invalid_option', `option ${argument} needs a value`);
+      throw new CliRefusal(
+        'invalid_option',
+        `option ${argument} needs a value. Put the value directly after ${argument}, separated by a space.`,
+      );
     if (kind === 'list') lists.set(argument, [...(lists.get(argument) ?? []), value]);
     else values.set(argument, value);
     index += 1;
@@ -94,7 +103,11 @@ export function parseOptions(argv: readonly string[], spec: OptionSpec): ParsedO
 
 export function requiredValue(options: ParsedOptions, name: string): string {
   const value = options.value(name);
-  if (value === undefined) throw new CliRefusal('missing_option', `option ${name} is required`);
+  if (value === undefined)
+    throw new CliRefusal(
+      'missing_option',
+      `option ${name} is required. Add ${name} followed by its value.`,
+    );
   return value;
 }
 

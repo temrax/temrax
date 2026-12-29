@@ -48,13 +48,13 @@ export function vcsDoctorRequest(host: Host, options: ParsedOptions): VcsDoctorR
   if (localTarget && options.value('--vcs') !== 'local')
     throw new CliRefusal(
       'invalid_option',
-      'options --repository and --pull-request need --vcs local',
+      'options --repository and --pull-request need --vcs local. For a local check, use --vcs local --repository <absolute-path> --pull-request <number>.',
     );
   if (chosen.vcs === 'local') {
     if (options.value('--repository-name') !== undefined)
       throw new CliRefusal(
         'invalid_option',
-        'option --repository-name is taken with --vcs github only',
+        'option --repository-name is taken with --vcs github only. For GitHub, use --vcs github --gh <absolute-path-to-gh> --repository-name <owner/repo>.',
       );
     if (!localTarget) return null;
     const directory = hostPath(host, requiredValue(options, '--repository'), '--repository');
