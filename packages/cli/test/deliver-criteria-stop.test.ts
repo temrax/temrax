@@ -56,6 +56,52 @@ test('the first stop names a fixed report beside a missing one but leaves a meas
   }
 });
 
+test('two results in one proof write need measured values for both names', async (t) => {
+  for (const literal of [true, false]) {
+    const at = await setup(t, 'command', false, {
+      configText: JSON.stringify(
+        configuration([
+          command({
+            args: ['--test', '--test-reporter=junit', 'test/a.test.mjs'],
+            reports: 'stdout',
+          }),
+        ]),
+      ),
+      files: VERIFIED_PROJECT,
+    });
+    const pair = literal
+      ? '"item-count=1\\nsummary-text=1 accepted\\n"'
+      : "'item-count=' + result.count + '\\nsummary-text=' + result.message + '\\n'";
+    commit(
+      at.world.work,
+      'Criterion item-count: accepted entries => 1\nCriterion summary-text: show the count => 1 accepted',
+      measured(
+        [
+          'const count = [true, false].filter(Boolean).length;',
+          "const result = { count, message: count + ' accepted' };",
+          "const { strict: assert } = await import('node:assert');",
+          "assert.equal(result.count, 1); assert.equal(result.message, '1 accepted');",
+          'appendFileSync(process.env.TEMRAX_PROOF, ' + pair + ');',
+        ].join('\n'),
+      ),
+    );
+    const { deliver } = deliveries(at);
+    if (literal) {
+      const { answer } = await deliver();
+      assert.equal(answer.reason, 'proof_missing', JSON.stringify(answer));
+      assert.match(answer.message, /item-count, summary-text/u);
+      assert.deepEqual(at.service.advances(), []);
+    }
+    const { answer } = await deliver();
+    assert.equal(answer.outcome, 'merged', JSON.stringify(answer));
+    assert.equal(answer.proof.state, literal ? 'open' : 'verified');
+    assert.deepEqual(
+      answer.proof.criteria.map((item: { reason: string | null }) => item.reason),
+      literal ? ['fixed_value', 'fixed_value'] : [null, null],
+    );
+  }
+});
+
 test('a fixed report after naming shares the second stop and cannot prove a landing', async (t) => {
   const at = await withInstructions(t);
   const { deliver } = deliveries(at);

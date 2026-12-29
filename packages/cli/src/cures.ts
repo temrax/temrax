@@ -22,7 +22,7 @@ export const NEWER_RECORD = 'A newer Temrax wrote this record, so update Temrax 
 const NAMED = 5;
 const AGAIN = 'Repair the cause, commit, push and run Temrax again.';
 const OWN_COMMAND =
-  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 and the command adapter. Keep all review rules and other settings.';
+  'or configure your test commands and reports in evidence.stack on the default branch. Use schemaVersion 10 or later and the command adapter. Keep all review rules and other settings.';
 
 /** What an operating system writes into a folder by itself. */
 const SYSTEM_FILE = /^(?:\.DS_Store|Thumbs\.db|desktop\.ini)$/iu;
@@ -632,7 +632,8 @@ export function runCure(
       );
       if (stoppedCommands.length > 0) {
         const buildAgain =
-          'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.';
+          'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.' +
+          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch or pass --test-environment <NAME> to temrax init.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
@@ -873,29 +874,58 @@ function measuredValue(expected: string) {
   return { js: 'error.message', python: 'str(error.value)', go: 'err.Error()' };
 }
 
+export const PYTEST_REPORTING =
+  'Add record_property as a parameter of the pytest test function. Call it once per name after the assertions. If pytest rejects it under xunit2, set junit_family = xunit1 in pytest.ini.';
+
+export const JS_REPORTING =
+  "At the top of the file add import * as fs from 'node:fs'; or, in CommonJS, const fs = require('node:fs');";
+
+export const GO_REPORTING =
+  'Use t.Attr with Go 1.25+. With older Go, append one line per name to the file named by TEMRAX_PROOF when set.';
+
+// A reporter path or a script name can identify Vitest without telling us its version.
+function hasAnnotations(tool: string, args: readonly string[]) {
+  const launcher = (tool === 'npm' && args[0] === 'exec') || (tool === 'pnpm' && args[0] === 'dlx');
+  const spec = tool === 'npx' ? args[0] : launcher ? args[1] : undefined;
+  const pin = /^vitest@(0|[1-9]\d*)\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.exec(spec ?? '');
+  return pin !== null && (Number(pin[1]) > 3 || (pin[1] === '3' && Number(pin[2]) >= 2));
+}
+
 function toolExample(
   stack: StackConfig,
   { id: name, expected } = { id: 'total-with-tax', expected: '107.70' },
 ) {
   const measured = measuredValue(expected);
   const node = `await t.test('${name}=' + ${measured.js}, () => {});`;
-  const vitest = `await annotate(${measured.js}, '${name}');`;
-  const python = `record_property("${name}", ${measured.python})`;
-  if (stack.adapter === 'node') return 'node --test: ' + node + '\nVitest: ' + vitest;
+  const vitest = `Vitest 3.2+ with { annotate } from the test context: await annotate(${measured.js}, '${name}');`;
+  const python = PYTEST_REPORTING + '\n' + `record_property("${name}", ${measured.python})`;
+  const file =
+    JS_REPORTING +
+    '\n' +
+    `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + ${measured.js} + '\\n');`;
+  if (stack.adapter === 'node')
+    return [
+      'node --test: ' + node,
+      vitest,
+      'For older or unknown Vitest versions, use a project test command with TEMRAX_PROOF.',
+    ].join('\n');
   if (stack.adapter === 'python') return python;
   const all = stack.commands ?? [];
   const testCommands = all.filter(({ format }) => !isCheckFormat(format));
   const commands = testCommands.length > 0 ? testCommands : all;
+  const generic = `If the environment variable TEMRAX_PROOF is set, append one line to the file it names: ${name}= followed by the value the test measured.`;
   const lines = commands.map(({ tool, args = [], format }) => {
-    if (format === 'go-json') return `t.Attr("${name}", ${measured.go})`;
-    if (format === 'jest-json')
-      return `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + ${measured.js} + '\\n');`;
-    if ([tool, ...args].some((arg) => arg.includes('vitest'))) return vitest;
+    if (format === 'go-json') return GO_REPORTING + '\n' + `t.Attr("${name}", ${measured.go})`;
+    if (format === 'jest-json') return file;
+    if ([tool, ...args].some((arg) => arg.includes('vitest')))
+      return hasAnnotations(tool, args) ? vitest : file;
     if (args.some((arg) => arg === '--junitxml' || arg.startsWith('--junitxml='))) return python;
     if (args.includes('--test-reporter=junit')) return node;
-    return `If the environment variable TEMRAX_PROOF is set, append one line to the file it names: ${name}= followed by the value the test measured.`;
+    return generic;
   });
-  return [...new Set(lines)].join('\n');
+  const distinct = new Set(lines);
+  if (distinct.has(file)) distinct.delete(generic);
+  return [...distinct].join('\n');
 }
 
 export function criteriaStop(
@@ -973,7 +1003,7 @@ export function criteriaStop(
     );
   if (missing || tests.length) {
     next.push(
-      'Assert the result in the test, then report what the test measured, never the expected text itself. Use the same name on the last line of the test:\n' +
+      'Assert the result in the test, then report what the test measured, never the expected text itself. At the end of the test report each result under its criterion name.\n' +
         toolExample(stack, tests[0]),
     );
   }
