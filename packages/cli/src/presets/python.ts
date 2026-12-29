@@ -1302,6 +1302,16 @@ function projectCommands(
         return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Commit a wrapper script (such as test.sh) that runs the suite with its required arguments and writes JUnit XML into "$1/junit.xml", then run \`temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/junit.xml"\`, or name the test command with --test-command and --test-reports.`;
       }
     }
+    if (unittestOnly) {
+      const cliMainTests = collectedTests.filter((path) => {
+        const text = read(path);
+        return text !== null && needsMainCliSetup(text);
+      });
+      if (cliMainTests.length > 0) {
+        const names = cliMainTests.slice(0, 3).join(', ');
+        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+      }
+    }
   }
 
   // N5: check whether tox.ini supplies Django --ds settings that bare pytest does not know.
