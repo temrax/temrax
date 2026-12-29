@@ -1068,6 +1068,7 @@ function expandTaskRunner(
       if (!matched.includes(member.folder)) continue;
       const memberScripts = scriptsOf(member.manifest);
       if (!isRealTestScript(memberScripts[task])) continue;
+      const memberCallers = member.folder === scope ? [...callers, key] : [];
       const sub = resolveScript(
         ctx,
         member.folder,
@@ -1079,11 +1080,12 @@ function expandTaskRunner(
         true,
         0,
         visited,
+        memberCallers,
       );
       if (typeof sub === 'string') return sub;
       if (!sub) {
         return refuse(
-          `Script "${task}" in ${manifestPath(member.folder)} is not a recognized test runner.`,
+          scriptClause(member.folder, task, memberCallers, 'is not a recognized test runner.'),
         );
       }
       targets.push(...sub);
@@ -1681,6 +1683,7 @@ function resolveSingleLink(
   const prefixHop = followPrefixHop(text, ctx);
   if (prefixHop) {
     if (depth >= 2) return fail('nests script runners too deeply.');
+    const prefixCallers = prefixHop.folder === scope ? [...callers, key] : [];
     const sub = resolveScript(
       ctx,
       prefixHop.folder,
@@ -1692,6 +1695,7 @@ function resolveSingleLink(
       true,
       0,
       visited,
+      prefixCallers,
     );
     if (Array.isArray(sub) && sub.length > 0) ctx.coveredNested?.add(prefixHop.folder);
     return sub;

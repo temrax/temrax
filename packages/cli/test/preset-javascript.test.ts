@@ -2285,6 +2285,33 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   );
   assert.doesNotMatch(String(crossRes.answer.message), /calls /u);
 
+  // Same-member task-runner hop ("packages/app": test -> test:ci -> pnpm --filter app run test:reset)
+  // preserves the same-manifest caller chain instead of resetting callers.
+  const sameMemberTask = project(t, {
+    'package.json': JSON.stringify({
+      name: 'ws-root',
+      scripts: { test: 'pnpm -r test' },
+    }),
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+    'packages/app/package.json': JSON.stringify({
+      name: 'app',
+      scripts: {
+        test: 'pnpm run test:ci',
+        'test:ci': 'pnpm --filter app run test:reset',
+        'test:reset': 'rimraf ./lib',
+      },
+    }),
+  });
+  const sameMemberRes = await sameMemberTask.init();
+  assert.equal(sameMemberRes.exit, EXIT.refused, JSON.stringify(sameMemberRes.answer));
+  assert.ok(
+    String(sameMemberRes.answer.message).includes(
+      'Script "test" in packages/app/package.json calls "test:ci" -> "test:reset", which includes build or check step "rimraf ./lib".',
+    ),
+    String(sameMemberRes.answer.message),
+  );
+
   // 7. Valid counterpart: clean hop "test" -> "test:unit" succeeds.
   const validHop = project(t, {
     'package.json': JSON.stringify({
