@@ -218,7 +218,7 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with finished J
 
   const extractBrowserEntry = (reason: string) => {
     const match =
-      /add (\{.*\}) to "evidence\.stack\.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence\.stack\.environment" in temrax\.config\.json$/u.exec(
+      /add (\{.+?\}) to "evidence\.stack\.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence\.stack\.environment" in temrax\.config\.json/u.exec(
         reason,
       );
     assert.ok(match, `expected finished JSON command entry, got: ${reason}`);
@@ -339,6 +339,158 @@ test('V1.357 M2b: browser suite beside unit tests goes to notRun with finished J
     await run(['init', '--repository', nodeRepo], nodeWorld.host),
     EXIT.passed,
     nodeWorld.lines.at(-1),
+  );
+
+  // 3b. Pre-existing v7 legacy "adapter": "node" config that later adds Playwright:
+  //     notRun includes the schemaVersion 10 + evidence.stack migration JSON, and applying it
+  //     passes repeat `temrax init` cleanly without init_conflict.
+  const { world: legacyWorld, initRepo: legacyRepo } = makeGitRepo('node-legacy-upgrade', {
+    'package.json': JSON.stringify({
+      name: 'legacy-node-app',
+      scripts: { test: 'node --test' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/a.test.mjs': 'import test from "node:test"; test("ok", () => {});\n',
+  });
+  assert.equal(
+    await run(['init', '--repository', legacyRepo], legacyWorld.host),
+    EXIT.passed,
+    legacyWorld.lines.at(-1),
+  );
+  const legacyCfgPath = join(legacyRepo, 'temrax.config.json');
+  const initialLegacyCfg = JSON.parse(readFileSync(legacyCfgPath, 'utf8')) as {
+    schemaVersion: number;
+    evidence?: { stack?: Record<string, unknown> };
+  };
+  assert.equal(initialLegacyCfg.schemaVersion, 7);
+  assert.equal(initialLegacyCfg.evidence?.stack, undefined);
+  // Commit initial v7 setup, then add Playwright suite to the repo and re-run `temrax init`.
+  writeFileSync(
+    join(legacyRepo, 'package.json'),
+    JSON.stringify({
+      name: 'legacy-node-app',
+      scripts: { test: 'node --test', e2e: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.61.1' },
+    }),
+    'utf8',
+  );
+  writeFileSync(join(legacyRepo, 'playwright.config.ts'), 'export default {};\n', 'utf8');
+  mkdirSync(join(legacyRepo, 'e2e'), { recursive: true });
+  writeFileSync(
+    join(legacyRepo, 'e2e/app.spec.ts'),
+    'import { test } from "@playwright/test";\n',
+    'utf8',
+  );
+  execFileSync(gitPath(), ['add', '-A'], { cwd: legacyRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Add Playwright to legacy node repo'], {
+    cwd: legacyRepo,
+    stdio: 'ignore',
+  });
+  assert.equal(
+    await run(['init', '--repository', legacyRepo], legacyWorld.host),
+    EXIT.passed,
+    legacyWorld.lines.at(-1),
+  );
+  const legacyAnswer = JSON.parse(legacyWorld.lines.at(-1)!) as { notRun?: { reason: string }[] };
+  assert.equal(legacyAnswer.notRun?.length, 1, JSON.stringify(legacyAnswer.notRun));
+  const upgradeMatch = /"evidence\.stack" to (\{.+\})\)$/u.exec(legacyAnswer.notRun![0]!.reason);
+  assert.ok(
+    upgradeMatch,
+    `expected legacy node upgrade JSON, got: ${legacyAnswer.notRun![0]!.reason}`,
+  );
+  const upgradedStack = JSON.parse(upgradeMatch[1]!) as {
+    adapter: string;
+    commands: unknown[];
+    environment: string[];
+  };
+  assert.equal(upgradedStack.adapter, 'command');
+  assert.equal(upgradedStack.commands.length, 2);
+  assert.ok(upgradedStack.environment.includes('PLAYWRIGHT_BROWSERS_PATH'));
+  initialLegacyCfg.schemaVersion = 10;
+  initialLegacyCfg.evidence = { ...initialLegacyCfg.evidence, stack: upgradedStack };
+  writeFileSync(legacyCfgPath, JSON.stringify(initialLegacyCfg, null, 2) + '\n', 'utf8');
+  execFileSync(gitPath(), ['add', '-A'], { cwd: legacyRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Migrate legacy node stack'], {
+    cwd: legacyRepo,
+    stdio: 'ignore',
+  });
+  assert.equal(
+    await run(['init', '--repository', legacyRepo], legacyWorld.host),
+    EXIT.passed,
+    legacyWorld.lines.at(-1),
+  );
+
+  // 3c. Fresh root node --test + static playwright.config.ts + unparseable shell-syntax test:e2e
+  //     must NOT retain legacy adapter "node" (which would run Playwright implicitly).
+  const { world: unparseableWorld, initRepo: unparseableRepo } = makeGitRepo(
+    'node-unparseable-pw',
+    {
+      'package.json': JSON.stringify({
+        name: 'node-unparseable-pw',
+        scripts: { test: 'node --test', 'test:e2e': 'pnpm dev & playwright test' },
+        devDependencies: { '@playwright/test': '1.61.1' },
+      }),
+      'package-lock.json': '{"lockfileVersion":3}\n',
+      'playwright.config.ts': 'export default {};\n',
+      'test/a.test.mjs': 'import test from "node:test"; test("ok", () => {});\n',
+    },
+  );
+  assert.equal(
+    await run(['init', '--repository', unparseableRepo], unparseableWorld.host),
+    EXIT.passed,
+    unparseableWorld.lines.at(-1),
+  );
+  const unparseableCfg = JSON.parse(
+    readFileSync(join(unparseableRepo, 'temrax.config.json'), 'utf8'),
+  ) as { evidence: { stack: { adapter: string; commands?: unknown[] } } };
+  assert.equal(unparseableCfg.evidence.stack.adapter, 'command');
+  assert.equal(unparseableCfg.evidence.stack.commands?.length, 1);
+
+  // 4. Subfolder JS project without root package.json (frontend/package.json):
+  //    project.repository.folder seeds cwdPrefix so the printed JSON carries cwd: "frontend".
+  const subfolderFiles: Record<string, string> = {
+    'README.md': '# App\n',
+    'frontend/package.json': JSON.stringify({
+      name: 'frontend',
+      scripts: { test: 'vitest run', 'test:e2e': 'playwright test' },
+      devDependencies: { vitest: '3.2.4', '@playwright/test': '1.61.1' },
+    }),
+    'frontend/package-lock.json': '{"lockfileVersion":3}\n',
+    'frontend/playwright.config.ts': 'export default {};\n',
+    'frontend/src/sum.test.ts': 'import { test } from "vitest";\n',
+    'frontend/e2e/home.spec.ts': 'import { test } from "@playwright/test";\n',
+  };
+  const { world: subWorld, initRepo: subRepo } = makeGitRepo('subfolder-pw', subfolderFiles);
+  assert.equal(
+    await run(['init', '--repository', subRepo], subWorld.host),
+    EXIT.passed,
+    subWorld.lines.at(-1),
+  );
+  const subAnswer = JSON.parse(subWorld.lines.at(-1)!) as {
+    notRun?: { folder: string; reason: string }[];
+  };
+  assert.equal(subAnswer.notRun?.length, 1, JSON.stringify(subAnswer.notRun));
+  assert.equal(subAnswer.notRun![0]!.folder, 'frontend');
+  const subPwEntry = extractBrowserEntry(subAnswer.notRun![0]!.reason);
+  assert.equal(subPwEntry.cwd, 'frontend');
+  const subCfgPath = join(subRepo, 'temrax.config.json');
+  const subCfg = JSON.parse(readFileSync(subCfgPath, 'utf8')) as {
+    evidence: {
+      stack: { adapter: string; commands: Record<string, unknown>[]; environment?: string[] };
+    };
+  };
+  subCfg.evidence.stack.commands.push(subPwEntry);
+  subCfg.evidence.stack.environment = ['PLAYWRIGHT_BROWSERS_PATH'];
+  writeFileSync(subCfgPath, JSON.stringify(subCfg, null, 2) + '\n', 'utf8');
+  execFileSync(gitPath(), ['add', '-A'], { cwd: subRepo, stdio: 'ignore' });
+  execFileSync(gitPath(), ['commit', '-m', 'Add frontend Playwright'], {
+    cwd: subRepo,
+    stdio: 'ignore',
+  });
+  assert.equal(
+    await run(['init', '--repository', subRepo], subWorld.host),
+    EXIT.passed,
+    subWorld.lines.at(-1),
   );
 
   // 4. Nested subproject adoption (root package.json without tests, Vitest + Playwright in web/):
@@ -587,32 +739,65 @@ test('V1.357 accounting: distinct selections (node positionals, shards, vitest c
     false,
   );
 
-  // 5. Vitest mergeConfig upgrade must still enforce selection equality (never overwrite shard 1/2
-  //    with shard 2/2 even when wide.ts extends base.ts via mergeConfig).
-  const mergeShardFiles: Record<string, string> = {
+  // 5. Vitest mergeConfig upgrade must require empty non-config selections (never overwrite
+  //    sharded commands even when both scripts pass the same --shard=1/2 or different shards).
+  for (const [label, wideShard] of [
+    ['different shards', '--shard=2/2'],
+    ['same shard on widened config', '--shard=1/2'],
+  ] as const) {
+    const mergeShardFiles: Record<string, string> = {
+      'package.json': JSON.stringify({
+        name: 'vitest-merge-shards',
+        scripts: {
+          test: 'vitest run --config vitest.base.ts --shard=1/2',
+          'test:wide': `vitest run --config vitest.wide.ts ${wideShard}`,
+        },
+        devDependencies: { vitest: '3.2.4' },
+      }),
+      'package-lock.json': '{"lockfileVersion":3}\n',
+      'vitest.base.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+      'vitest.wide.ts':
+        'import { mergeConfig } from "vitest/config"; import base from "./vitest.base.ts"; export default mergeConfig(base, { test: { include: ["src/**/*.test.ts", "extra/**/*.test.ts"] } });\n',
+      'src/a.test.ts': 'import { test } from "vitest";\n',
+      'extra/b.test.ts': 'import { test } from "vitest";\n',
+    };
+    const mergeShardPlan = jsCommands({
+      paths: Object.keys(mergeShardFiles).sort(),
+      read: (path) => mergeShardFiles[path] ?? null,
+    });
+    if (typeof mergeShardPlan === 'string') assert.fail(mergeShardPlan);
+    assert.equal(mergeShardPlan.commands.length, 2, `${label}: ${JSON.stringify(mergeShardPlan)}`);
+    assert.ok(
+      mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test')),
+      label,
+    );
+    assert.ok(
+      mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test:wide')),
+      label,
+    );
+  }
+
+  // 6. Negative Vitest --project filters ("*" plus "!integration") must NOT cover --project integration.
+  const negProjectFiles: Record<string, string> = {
     'package.json': JSON.stringify({
-      name: 'vitest-merge-shards',
+      name: 'vitest-neg-project',
       scripts: {
-        test: 'vitest run --config vitest.base.ts --shard=1/2',
-        'test:wide': 'vitest run --config vitest.wide.ts --shard=2/2',
+        test: 'vitest run --project "*" --project "!integration"',
+        'test:integration': 'vitest run --project integration',
       },
       devDependencies: { vitest: '3.2.4' },
     }),
     'package-lock.json': '{"lockfileVersion":3}\n',
-    'vitest.base.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
-    'vitest.wide.ts':
-      'import { mergeConfig } from "vitest/config"; import base from "./vitest.base.ts"; export default mergeConfig(base, { test: { include: ["src/**/*.test.ts", "extra/**/*.test.ts"] } });\n',
+    'vitest.config.ts': 'export default {};\n',
     'src/a.test.ts': 'import { test } from "vitest";\n',
-    'extra/b.test.ts': 'import { test } from "vitest";\n',
   };
-  const mergeShardPlan = jsCommands({
-    paths: Object.keys(mergeShardFiles).sort(),
-    read: (path) => mergeShardFiles[path] ?? null,
+  const negProjectPlan = jsCommands({
+    paths: Object.keys(negProjectFiles).sort(),
+    read: (path) => negProjectFiles[path] ?? null,
   });
-  if (typeof mergeShardPlan === 'string') assert.fail(mergeShardPlan);
-  assert.equal(mergeShardPlan.commands.length, 2, JSON.stringify(mergeShardPlan));
-  assert.ok(mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test')));
-  assert.ok(mergeShardPlan.commands.some((cmd) => cmd.args?.includes('test:wide')));
+  if (typeof negProjectPlan === 'string') assert.fail(negProjectPlan);
+  assert.equal(negProjectPlan.commands.length, 2, JSON.stringify(negProjectPlan));
+  assert.ok(negProjectPlan.commands.some((cmd) => cmd.args?.includes('test:integration')));
 });
 
 test('V1.357 M2b twin: unit-tests-only project does not emit browser-tests note', () => {

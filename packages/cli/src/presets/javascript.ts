@@ -832,7 +832,11 @@ function isTargetCovered(
       : !configArgFrom(existingArgs);
     if (runner === 'vitest' && projects.length > 0) {
       const existingProjects = vitestProjectArgs(existingArgs);
-      if (existingProjects.length > 0) {
+      if (
+        existingProjects.length > 0 &&
+        !existingProjects.some((pattern) => pattern.startsWith('!')) &&
+        !projects.some((project) => project.startsWith('!'))
+      ) {
         return (
           sameConfig &&
           testSelection(existing, { ignoreProjects: true }) ===
@@ -912,6 +916,10 @@ function browserSuiteNotRunReason(
   browserCmd: PresetCommand | string,
   cwdPrefix: string,
   usedNames: Set<string>,
+  legacyUpgrade?: {
+    readonly commands: readonly PresetCommand[];
+    readonly environment: readonly string[];
+  },
 ): string {
   const subject = target.scriptKey
     ? `runs browser tests (Playwright) in its separate "${target.scriptKey}" script`
@@ -923,7 +931,14 @@ function browserSuiteNotRunReason(
     ? uniqueCommandName(browserCmd.name, cwdPrefix, usedNames)
     : browserCmd.name;
   const entry = toConfigCommand(browserCmd, cwdPrefix, browserName);
-  return `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json`;
+  const base = `${subject}, not configured automatically beside unit tests; to include it (before the first commit or on the default branch), add ${JSON.stringify(entry)} to "evidence.stack.commands" and "PLAYWRIGHT_BROWSERS_PATH" to "evidence.stack.environment" in temrax.config.json`;
+  if (!legacyUpgrade) return base;
+  const stack = {
+    adapter: 'command',
+    commands: [...legacyUpgrade.commands.map((cmd) => toConfigCommand(cmd, cwdPrefix)), entry],
+    environment: [...new Set([...legacyUpgrade.environment, 'PLAYWRIGHT_BROWSERS_PATH'])],
+  };
+  return `${base} (if an existing config has no "evidence.stack.commands", set "schemaVersion" to 10 if lower and "evidence.stack" to ${JSON.stringify(stack)})`;
 }
 
 function scanExtraScripts(
@@ -1403,8 +1418,7 @@ function scanExtraScripts(
               paths,
               memberMap,
             );
-            if (targetVitestCfg) {
-              const targetSelectionKey = testSelection(target, { ignoreConfig: true });
+            if (targetVitestCfg && testSelection(target, { ignoreConfig: true }) === '') {
               upgradeIndex = planned.findIndex((entry) => {
                 if (
                   entry.runner !== 'vitest' ||
@@ -1413,11 +1427,9 @@ function scanExtraScripts(
                   (entry.wrapped && !target.wrapped) ||
                   hasSuiteFilter(entry.args ?? []) ||
                   hasRunnerPositionals(entry.args ?? []) ||
-                  vitestProjectArgs(entry.args ?? []).length > 0
+                  vitestProjectArgs(entry.args ?? []).length > 0 ||
+                  testSelection(entry, { ignoreConfig: true }) !== ''
                 ) {
-                  return false;
-                }
-                if (testSelection(entry, { ignoreConfig: true }) !== targetSelectionKey) {
                   return false;
                 }
                 const entryCfg = effectiveVitestConfigPath(
@@ -2050,7 +2062,9 @@ function workspaceIn({ paths, read }: PresetProject) {
 export function commands(project: PresetProject): PresetAnswer {
   const { paths, read } = project;
   const workspace = workspaceIn(project);
-  const answer = planCommands(project, workspace);
+  const initialCwdPrefix =
+    project.repository && project.repository.folder !== '.' ? project.repository.folder : '';
+  const answer = planCommands(project, workspace, 0, initialCwdPrefix);
   if (typeof answer !== 'string') return answer;
   const { root, memberFolders } = workspace;
   if (typeof memberFolders === 'string') return memberFolders;
@@ -3322,6 +3336,43 @@ function planCommands(
     environment.push('DOCKER_HOST');
   }
 
+  const rootPlaywrightConfigs = paths.filter(
+    (entry) => !entry.includes('/') && PLAYWRIGHT_CONFIG.test(entry),
+  );
+  const rootPlaywrightStatic =
+    rootPlaywrightConfigs.length <= 1 &&
+    (rootPlaywrightConfigs.length === 0 ||
+      isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
+  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
+  const fitsLegacyCore =
+    !rootExpanded &&
+    !addedExtra &&
+    !has('pnpm-workspace.yaml') &&
+    !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
+    ignoredLockfiles.length === 0 &&
+    githubNotRun.length === 0 &&
+    planned.every(
+      (target) =>
+        target.scope === '.' &&
+        (target.scriptKey === undefined || target.scriptKey === 'test') &&
+        /^(?:node|playwright)$/u.test(target.runner) &&
+        !target.wrapped &&
+        (target.runner === 'node'
+          ? target.scriptKey === 'test'
+            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
+              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
+            : !target.args?.length
+          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
+    );
+  const couldKeepLegacyNode =
+    !cwdPrefix &&
+    (pm === 'npm' || pm === 'pnpm') &&
+    !disablePnpmVersionManage &&
+    fitsLegacyCore &&
+    !needsDockerHost &&
+    planned.length > 0 &&
+    planned.every((target) => target.runner === 'node');
+
   if (skippedBrowserTargets.length > 0 && result.length > 0) {
     const seenSkippedBrowser = new Set<string>();
     const pwUsedNames = new Set(usedNames);
@@ -3342,7 +3393,13 @@ function planCommands(
       );
       const pwConfigFile = playwrightConfigFileOf(pw, rootPlaywrightConfig, memberMap);
       const file = pw.scriptKey ? manifestPath(pw.scope) : (pwConfigFile ?? manifestPath(pw.scope));
-      const reason = browserSuiteNotRunReason(pw, pwCmd, cwdPrefix, pwUsedNames);
+      const reason = browserSuiteNotRunReason(
+        pw,
+        pwCmd,
+        cwdPrefix,
+        pwUsedNames,
+        couldKeepLegacyNode ? { commands: result, environment } : undefined,
+      );
       notRun.push({ folder: pw.scope, file, reason });
     }
   }
@@ -3390,6 +3447,7 @@ function planCommands(
           nestedDirs,
           memberFolders,
           notRun,
+          cwdPrefix,
         );
       }
       const testFile = findMainJsTestFile(paths, nestedDirs, memberFolders);
@@ -3494,35 +3552,10 @@ function planCommands(
     }
   }
 
-  const rootPlaywrightConfigs = paths.filter(
-    (entry) => !entry.includes('/') && PLAYWRIGHT_CONFIG.test(entry),
-  );
-  const rootPlaywrightStatic =
-    rootPlaywrightConfigs.length <= 1 &&
-    (rootPlaywrightConfigs.length === 0 ||
-      isStaticPlaywrightConfig(read(rootPlaywrightConfigs[0]!)));
-  const NODE_PRELOAD_FLAG = /^-(?:r|-require|-import|-loader|-experimental-loader)(?:=|$)/u;
+  const hasRootNodePlaywrightConflict =
+    planned.some((target) => target.runner === 'node') && rootPlaywrightConfigs.length > 0;
   const fitsLegacy =
-    !rootExpanded &&
-    !addedExtra &&
-    skippedBrowserTargets.length === 0 &&
-    !has('pnpm-workspace.yaml') &&
-    !(memberFolders.length > 0 && planned.some((target) => target.runner !== 'node')) &&
-    ignoredLockfiles.length === 0 &&
-    githubNotRun.length === 0 &&
-    planned.every(
-      (target) =>
-        target.scope === '.' &&
-        (target.scriptKey === undefined || target.scriptKey === 'test') &&
-        /^(?:node|playwright)$/u.test(target.runner) &&
-        !target.wrapped &&
-        (target.runner === 'node'
-          ? target.scriptKey === 'test'
-            ? readNodeTestScript(rawTestScript).outcome === 'read' ||
-              (target.args ?? []).some((arg) => NODE_PRELOAD_FLAG.test(arg))
-            : !target.args?.length
-          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
-    );
+    fitsLegacyCore && skippedBrowserTargets.length === 0 && !hasRootNodePlaywrightConflict;
   return {
     commands: result,
     environment,
@@ -4157,6 +4190,7 @@ function planNestedSubprojects(
   nestedDirs: ReadonlySet<string>,
   members: readonly string[],
   notRun: NotRun[],
+  cwdPrefix = '',
 ): PresetAnswer {
   const adopted: PresetCommand[] = [];
   const environment: string[] = [];
@@ -4187,7 +4221,8 @@ function planNestedSubprojects(
         pending.delete(member);
       }
     }
-    const subAnswer = planCommands(project, workspace, 1, entry.folder);
+    const nestedPrefix = cwdPrefix ? posix.join(cwdPrefix, entry.folder) : entry.folder;
+    const subAnswer = planCommands(project, workspace, 1, nestedPrefix);
     if (typeof subAnswer === 'string') {
       const cause = subAnswer.replace(/\s+Name its test command[\s\S]*$/u, '').replace(/\.$/u, '');
       const add = folderExample(entry.runner, entry.folder);
