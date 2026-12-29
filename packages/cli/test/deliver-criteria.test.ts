@@ -77,7 +77,7 @@ test('an absent report stops once before tests, even across an amend, then remai
   assert.equal(first.answer.reason, 'proof_missing');
   assert.equal(
     first.answer.message,
-    'Nothing was tested or merged yet. No test reports a value for: units-after. This is the only stop for criteria on this branch on this computer.',
+    'Nothing was tested or merged yet. No test reports a value for: units-after (expected "2"). This is the only stop for criteria on this branch on this computer.',
   );
   assert.deepEqual(notices, []);
   assert.equal(existsSync(starts), false);
@@ -121,7 +121,7 @@ test('logging alone gets one stop after tests and a real observation then verifi
   assert.equal(first.answer.reason, 'proof_missing');
   assert.equal(
     first.answer.message,
-    'The tests passed. Nothing was merged yet. No test reports a value for: total. This is the only stop for criteria on this branch on this computer.',
+    'The tests passed. Nothing was merged yet. No test reports a value for: total (expected "2"). This is the only stop for criteria on this branch on this computer.',
   );
   assert.ok(first.answer.next[0].includes("await t.test('total=' + total.toFixed(2)"));
   assert.deepEqual(at.service.advances(), []);

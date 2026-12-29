@@ -1,12 +1,29 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { TestContext } from 'node:test';
 import { deliverProject } from '../../src/deliver.ts';
 import type { Host } from '../../src/host.ts';
-import type { setup } from './delivery.ts';
+import { VERIFIED_PROJECT } from './claim-7.ts';
+import { setup } from './delivery.ts';
 import { git } from './gate-world.ts';
 
 export const stock = 'Criterion units-after: two items remain in stock => 2';
+
+export function withInstructions(t: TestContext) {
+  return setup(t, 'pass', false, {
+    configText: JSON.stringify({
+      schemaVersion: 7,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    files: {
+      ...VERIFIED_PROJECT,
+      'AGENTS.md': 'Use `Criterion <name>: <request> => <value>` here.\n',
+    },
+  });
+}
 
 export function measured(report: string, name = 'stock') {
   return [

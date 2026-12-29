@@ -781,7 +781,7 @@ export interface CriteriaGaps {
     line: string;
     why: 'unreadable' | 'named_twice' | 'reserved_name';
   }[];
-  readonly tests: readonly string[];
+  readonly tests: readonly { id: string; expected: string }[];
   readonly files: readonly { id: string; path: string }[];
   readonly later: boolean;
 }
@@ -836,7 +836,7 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
         (incomplete
           ? 'If no commit in the full history names the requested results, write'
           : 'Write') +
-          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code:',
+          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Write the short value itself, not a sentence: Temrax compares it as text.',
         'Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70',
         'Criterion empty-order: an order without items is refused => refused',
       ].join('\n'),
@@ -853,7 +853,13 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
     });
     next.push(['Write these lines into a new commit message:', ...fixes].join('\n'));
   }
-  if (tests.length) message.push('No test reports a value for: ' + tests.join(', ') + '.');
+  if (tests.length) {
+    // The criteria reader accepts at most 200 characters and withholds unsafe lines.
+    const requested = tests.map(
+      ({ id, expected }) => id + ' (expected ' + JSON.stringify(expected) + ')',
+    );
+    message.push('No test reports a value for: ' + requested.join(', ') + '.');
+  }
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
   if (criteria) topics.push('criteria');
   message.push(
@@ -866,7 +872,7 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
   if (missing || tests.length) {
     next.push(
       'Let the test that observes a result report the value it measured, under the same name, as its last line:\n' +
-        toolExample(stack, tests[0] ?? 'total-with-tax'),
+        toolExample(stack, tests[0]?.id ?? 'total-with-tax'),
     );
   }
   if (!incomplete || next.length > 1)

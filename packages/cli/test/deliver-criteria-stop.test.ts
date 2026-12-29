@@ -1,28 +1,13 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
-import { commit, deliveries, measured, stock } from './support/criteria.ts';
+import { commit, deliveries, measured, stock, withInstructions } from './support/criteria.ts';
 import { example } from './support/deliver-main.ts';
 import { setup } from './support/delivery.ts';
 import { git } from './support/gate-world.ts';
 import { command, configuration } from './support/test-command.ts';
-
-function withInstructions(t: TestContext) {
-  return setup(t, 'pass', false, {
-    configText: JSON.stringify({
-      schemaVersion: 7,
-      operation: { mode: 'single-user' },
-      evidence: { verify: { effectLevel: 'required' } },
-      mergeGovernance: { gate: { effectLevel: 'required' } },
-    }),
-    files: {
-      ...VERIFIED_PROJECT,
-      'AGENTS.md': 'Use `Criterion <name>: <request> => <value>` here.\n',
-    },
-  });
-}
 
 test('naming a result without reporting it still gets one criteria stop before publication', async (t) => {
   const at = await withInstructions(t);
@@ -101,6 +86,11 @@ test('new instructions stop once on each branch, then an unnamed change lands wi
   assert.equal(
     first.answer.message,
     'Nothing was tested or merged yet. No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them. This is the only stop for unnamed results on this branch on this computer.',
+  );
+  assert.ok(
+    first.answer.next[0].includes(
+      'Write the short value itself, not a sentence: Temrax compares it as text.',
+    ),
   );
   assert.match(
     first.answer.next[0],
@@ -181,7 +171,7 @@ test('unreadable, conflicting, reserved and missing results share one stop and o
   assert.equal(answer.reason, 'criteria_unreadable');
   assert.match(
     answer.message,
-    /Temrax cannot use 3 criterion lines; see "unreadable"\. No test reports a value for: units-after\./u,
+    /Temrax cannot use 3 criterion lines; see "unreadable"\. No test reports a value for: units-after \(expected "2"\)\./u,
   );
   assert.equal(answer.unreadable.length, 3);
   assert.equal(answer.unreadable[0].line, 'Criterion Bad: missing arrow');

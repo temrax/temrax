@@ -3,6 +3,8 @@ import test from 'node:test';
 import type { StackConfig } from '@temrax/schema/config';
 import { criteriaStop, proofParts, type CriteriaGaps } from '../src/cures.ts';
 import { claimGaps } from '../src/delivery-proof.ts';
+import { commit, deliveries } from './support/criteria.ts';
+import { setup } from './support/delivery.ts';
 import { command } from './support/test-command.ts';
 
 test('the shared sentence names the check recorded beside a test', () => {
@@ -35,7 +37,7 @@ test('the shared sentence names the check recorded beside a test', () => {
 });
 
 const gaps: CriteriaGaps = {
-  tests: ['total-with-tax'],
+  tests: [{ id: 'total-with-tax', expected: '107.70' }],
   files: [],
   later: false,
   missing: false,
@@ -94,7 +96,7 @@ test('no ordering of missing history, naming and evidence stops more than twice 
           ...gaps,
           incomplete: Boolean(pending & 1),
           missing: Boolean(pending & 2),
-          tests: pending & 4 ? ['total'] : [],
+          tests: pending & 4 ? gaps.tests : [],
         },
         (action, kind) => {
           if (action === 'seen') return saved.has(kind);
@@ -117,4 +119,32 @@ test('no ordering of missing history, naming and evidence stops more than twice 
     }
     assert.ok(stops <= 2);
   }
+});
+
+test('the stop quotes requested values but leaves secrets and control characters out', async (t) => {
+  const at = await setup(t);
+  const privateValue = ['ghp', 'A'.repeat(36)].join('_');
+  commit(
+    at.world.work,
+    [
+      'Criterion remove: after removing two => 3 left',
+      'Criterion refuse: an excessive order => only 5 left',
+      'Criterion hidden: confidential => ' + privateValue,
+      'Criterion unsafe: display => bad\u001b[31m',
+    ].join('\n'),
+  );
+  const { exit, answer } = await deliveries(at).deliver();
+  assert.equal(exit, 1);
+  assert.equal(answer.reason, 'criteria_unreadable');
+  assert.ok(!JSON.stringify(answer).includes(privateValue));
+  assert.equal(answer.unreadable.length, 2);
+  assert.ok(answer.unreadable.some(({ line }: { line: string }) => line === '[hidden]'));
+  assert.ok(answer.unreadable.every(({ line }: { line: string }) => !line.includes('\u001b')));
+  assert.ok(
+    answer.message.includes(
+      'No test reports a value for: remove (expected "3 left"), refuse (expected "only 5 left").',
+    ),
+    answer.message,
+  );
+  assert.deepEqual(at.service.advances(), []);
 });

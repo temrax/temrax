@@ -123,7 +123,7 @@ async function gapsBeforeTests(
   lines: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
 ): Promise<CriteriaGaps> {
-  const tests: string[] = [];
+  const tests: { id: string; expected: string }[] = [];
   const files: { id: string; path: string }[] = [];
   const unreadable: CriteriaGaps['unreadable'][number][] = reading.unreadable.map((item) => ({
     ...item,
@@ -137,7 +137,8 @@ async function gapsBeforeTests(
       else if (file !== null) {
         if (!(await lineIsNew(repo, base, head, file, expected!).catch(() => true)))
           files.push({ id, path: file });
-      } else if (!(await reportsName(repo, head, id).catch(() => true))) tests.push(id);
+      } else if (!(await reportsName(repo, head, id).catch(() => true)))
+        tests.push({ id, expected: expected! });
     }
   }
   return {
@@ -180,16 +181,18 @@ export async function prepareProof(host: Host, project: Project) {
   const lines = new Map<string, string>();
   const reading = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
   const empty = !reading.criteria.length && !reading.unreadable.length && reading.none === null;
-  const missing = empty && (!reading.complete || (await instructionsKnowCriteria(project)));
+  const missing = empty && (await instructionsKnowCriteria(project));
+  // Older projects without visible criteria keep the ordinary response even in a shallow clone.
+  const legacy = empty && !missing;
   const stack = evidenceSettings(config).stack;
   const reserved = new Set(commandsOf(stack).map(({ name }) => name));
   const note = reminder(host, project);
   const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved);
-  const before = claimGaps(gaps, note);
+  const before = legacy ? null : claimGaps(gaps, note);
   if (before) return block(host, criteriaStop(before, stack));
   const asked = reading.criteria.filter((item) => item.state === 'asked' && item.in === null);
   const read = asked.length ? observations(host) : null;
-  const pending = { repo, config, reading, reserved, note, legacy: empty && !missing };
+  const pending = { repo, config, reading, reserved, note, legacy };
   return {
     reusable: read
       ? async (digest: string) => {
@@ -217,7 +220,7 @@ export async function prepareProof(host: Host, project: Project) {
             missing: false,
             unreadable: [],
             files: [],
-            tests: silent.map(({ id }) => id),
+            tests: silent.map(({ id, expected }) => ({ id, expected: expected! })),
             later: gaps.later,
           },
           note,
