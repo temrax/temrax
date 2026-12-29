@@ -48,15 +48,20 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit message, below line 1, put each requested result on its own line: `Criterion <name>: <request> => <value>` \(e\.g\. `Criterion empty-order: an order without items is refused with this message => Order is empty`; two statements need two lines\)\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(two statements need two lines\)\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
-  // The sentence must name the commit message so an agent does not place criteria in the PR body.
+  // The sentence must name the commit message so an agent does not place criteria in the PR body,
+  // and refusals with next steps must not be halted by "Stop on refusals."
   assert.doesNotMatch(ship, /Below its title,/u);
+  assert.ok(ship.includes('Stop on other refusals.'));
+  assert.ok(ship.includes('Obtain required acceptance for this head.'));
+  assert.ok(section('DEFINE').includes('Start here when the order is clear.'));
   assert.ok(
     skill.includes(
       'Criterion empty-order: an order without items is refused with this message => Order is empty',
     ),
   );
+  assert.ok(skill.includes('Copy a message or number the user gave exactly as written.'));
   assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
   assert.match(
     ship,
