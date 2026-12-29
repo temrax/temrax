@@ -20,7 +20,7 @@ import { route } from './route.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { ui } from './ui.ts';
-import { verify } from './verify.ts';
+import { verify, VERIFY_OPERATIONS } from './verify.ts';
 
 const COMMANDS = {
   init,
@@ -134,21 +134,9 @@ const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string
   team: new Set(['checkout', 'check']),
   image: new Set(['check']),
   route: new Set(['status', 'reap']),
-  observe: new Set(['emit', 'hook']),
+  observe: new Set(['emit', 'hook', 'session']),
   slot: new Set(['run', 'status', 'cancel', 'reap', 'release']),
-  verify: new Set([
-    'plan',
-    'approve',
-    'run',
-    'confirm',
-    'confirmation',
-    'recheck',
-    'aggregate',
-    'aggregate-ci',
-    'aggregate-status',
-    'aggregate-release',
-    'queue-run',
-  ]),
+  verify: new Set(Object.keys(VERIFY_OPERATIONS)),
   review: new Set(['status', 'run', 'authorize']),
   gate: new Set(['accept', 'records', 'queue-plan', 'queue-run']),
   host: new Set(['mark-personal', 'unmark']),

@@ -458,12 +458,7 @@ function combinedMarkerlessInitLine(
             ? (command.reports[0]?.files ?? null)
             : null;
       if (report === null || /[\r\n\0"$`\\]/u.test(report)) return null;
-      const folder =
-        command.cwd === undefined || command.cwd === '.'
-          ? project.folder
-          : project.folder === '.'
-            ? command.cwd
-            : posix.join(project.folder, command.cwd);
+      const folder = command.cwd ?? project.folder;
       entries.push({
         line,
         report,
@@ -561,6 +556,10 @@ export function recognizedCommands(
             answer.keepAdapter !== false,
         );
   const stays = kept !== undefined;
+  const others =
+    adapter === null || !stays
+      ? []
+      : covered.filter(({ project }) => project.preset.title !== own[adapter]);
   const refusedNotRun: TestsNotRun[] = [];
   if (refused.length > 0 || markerlessPython.length > 0) {
     const activeCovered = new Set(covered);
@@ -579,20 +578,20 @@ export function recognizedCommands(
           activeCovered.has(kept) &&
           coveredTestFiles === 0 &&
           refused.length === 0));
+    const keptCovered = kept === undefined || covered.includes(kept);
+    const combinedLine =
+      refused.length === 0 && activeCovered.size > 0 && markerlessPython.length > 0
+        ? combinedMarkerlessInitLine(
+            covered.flatMap((item) =>
+              typeof item.answer === 'string'
+                ? []
+                : [{ project: item.project, answer: item.answer }],
+            ),
+            keptCovered,
+            markerlessPython,
+          )
+        : null;
     if (!coveredWins) {
-      const keptCovered = kept === undefined || covered.includes(kept);
-      const combinedLine =
-        refused.length === 0 && activeCovered.size > 0 && markerlessPython.length > 0
-          ? combinedMarkerlessInitLine(
-              covered.flatMap((item) =>
-                typeof item.answer === 'string'
-                  ? []
-                  : [{ project: item.project, answer: item.answer }],
-              ),
-              keptCovered,
-              markerlessPython,
-            )
-          : null;
       const refusalEntries: {
         readonly testFiles: number;
         readonly order: number;
@@ -626,19 +625,19 @@ export function recognizedCommands(
         reason: `could not be configured automatically: ${answer}`,
       });
     }
-    for (const { folder, file } of markerlessPython) {
+    const keepsBuiltIn = stays && others.length === 0;
+    for (const [index, { folder, file }] of markerlessPython.entries()) {
       refusedNotRun.push({
         technology: 'Python',
         folder,
         file,
-        reason: `has Python test files without a Python project file (${PYTHON_PROJECT_FILES})`,
+        reason:
+          index === 0 && !keepsBuiltIn && combinedLine !== null
+            ? `has Python test files without a Python project file (${PYTHON_PROJECT_FILES}). To include these tests with the configured suites, add a Python project file, or delete temrax.config.json (if you have no custom settings to keep) and run: ${combinedLine}`
+            : `has Python test files without a Python project file (${PYTHON_PROJECT_FILES})`,
       });
     }
   }
-  const others =
-    adapter === null || !stays
-      ? []
-      : covered.filter(({ project }) => project.preset.title !== own[adapter]);
   const notCovered = others.map(({ project }) => ({
     technology: project.preset.title,
     folder: project.folder,
