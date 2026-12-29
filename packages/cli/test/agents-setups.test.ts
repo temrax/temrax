@@ -145,7 +145,7 @@ test('a dropped writer does not come back because somebody still uses its profil
     const [former] = after.models.filter(({ id }: { id: string }) => id === 'claude-author-2');
     assert.deepEqual(
       [former.model, former.effort, ids(project).includes('claude-author')],
-      ['claude-opus-5-5', 'high', false],
+      ['claude-opus-5-6', 'high', false],
       user,
     );
     assert.match(JSON.stringify([after.agents, after.router, after.review]), /claude-author-2/u);
@@ -483,7 +483,7 @@ test('both reviews by one model are said for a model with a list of its own, and
   await apply(project, 'review', '--writers', 'claude,codex,antigravity');
   await reviewed(project, '--written-by', 'openai', '--by', 'google', '--second', 'anthropic');
   const sol = ['--written-by', 'gpt-6.1-sol', '--by', 'anthropic'];
-  const said = /Check: Both reviews of work of gpt-6\.1-sol are by claude-opus-5-5\./u;
+  const said = /Check: Both reviews of work of gpt-6\.1-sol are by claude-opus-5-6\./u;
   assert.match(await reviewed(project, ...sol), said);
   const again = await reviewed(project, ...sol);
   assert.match(again, /Nothing was written/u);
