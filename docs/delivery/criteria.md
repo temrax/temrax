@@ -38,33 +38,39 @@ Criterion none: <reason>
   that misspelled name (for example `Criterion balnce-after dropped: typing error, now balance-after`).
   If two lines in the same commit or on merged branches give different expectations for the same
   name, the criterion stays open until a later commit settles or drops it.
-- **`open` and `none`:** both avoid the one-time stop, but never reach **Verified** (even one open
+- **`open` and `none`:** both avoid the one-time stops, but never reach **Verified** (even one open
   criterion beside ten proven ones makes the delivery **Checks passed, proof open**).
 
-## The one stop
+## One-time stops
 
-When `temrax deliver` runs on a branch, it checks criteria and stops at most once per branch on this
-computer—either before running tests or after passing tests, never both:
+When `temrax deliver` runs on a branch, naming and reporting each have their own stop—at most once
+each per branch on this computer (landing clears all saved stop notes for that branch):
 
-- **Before tests** (`Nothing was tested or merged yet.`): stops if a criterion line is unreadable,
-  named twice with conflicting results, or uses a test command's name; if a named criterion does not
-  appear in any file of the commit (or an `in <file>` line is not new); or if no criterion is named
-  at all and `AGENTS.md` on the base branch already contains
-  `Criterion <name>: <request> => <value>`.
-- **After passing tests** (`The tests passed. Nothing was merged yet.`): if the branch had no
-  criteria stop before tests and the green run reports no value for a requested criterion
-  (`not_reported`), `temrax deliver` stops once before pushing, running the gate, or running paid
-  image checks, and shows the reporting line for your tool.
+- **Unnamed results (before tests — `Nothing was tested or merged yet.`):** stops once if no
+  criterion is named at all and `AGENTS.md` on the base branch already contains
+  `Criterion <name>: <request> => <value>` (`This is the only stop for unnamed results on this
+branch on this computer.`).
+- **Named criteria and reporting (at most once per branch):** its own separate stop
+  (`This is the only stop for criteria on this branch on this computer.`), either before tests
+  (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
+  command name, named criterion absent from every file of the commit, or an `in <file>` line that
+  is not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green
+  run reports no value for a requested criterion, stopping before push, gate, or paid image checks
+  and showing the reporting line for your tool).
 
-Follow the numbered steps in the message, push, and run `temrax deliver` again. On the next call
-on that branch, Temrax skips this criteria stop, runs or reuses the required checks (a commit with
-no file changes, such as `open` or `dropped`, reuses the green run without running tests again), and
-can still refuse for other reasons (such as a failing test, a differing reported value, or a missing
-required review); if every check passes and the change lands with an unresolved criterion gap, it is
-recorded as **Checks passed, proof open** with its exact reason. A shallow clone that holds only
-part of the branch's history can miss criteria: `temrax deliver` shows its own separate one-time
-note per branch naming `git fetch --unshallow` (without using up the criteria stop), and until the
-full history is fetched the delivery stays **Checks passed, proof open**.
+Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
+and you add a criterion without reporting its value, the separate reporting stop still fires once;
+if you ignore the unnamed-results stop without naming anything, no second stop runs and delivery
+lands open; if you name and report the result after the first stop, delivery reaches **Verified**
+without a second stop. On the next call after a stop, Temrax skips that stop, runs or reuses the
+required checks (a commit with no file changes, such as `open` or `dropped`, reuses the green run
+without running tests again), and can still refuse for other reasons (such as a failing test, a
+differing reported value, or a missing required review); if every check passes and the change lands
+with an unresolved criterion gap, it is recorded as **Checks passed, proof open** with its exact
+reason. A shallow clone that holds only part of the branch's history can miss criteria:
+`temrax deliver` shows its own separate one-time stop per branch naming `git fetch --unshallow`
+(without using up either criteria stop), and until the full history is fetched the delivery stays
+**Checks passed, proof open**.
 
 A **differing reported value** (`result_differs`, exit 1) is not a stop—it fails delivery like a
 red test and merges nothing, even if every test passed.
