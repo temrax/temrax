@@ -59,9 +59,9 @@ test('one model for both reviews is said whichever of the two lists changes', as
   const general = await written(
     fresh,
     'review',
-    ...[...ANTHROPIC, '--by', 'openai', '--second', 'claude-opus-5-5:high'],
+    ...[...ANTHROPIC, '--by', 'openai', '--second', 'claude-opus-5-6:high'],
   );
-  assert.match(general, /Check: Both reviews of work of OpenAI are by claude-opus-5-5\./u);
+  assert.match(general, /Check: Both reviews of work of OpenAI are by claude-opus-5-6\./u);
   assert.doesNotMatch(general, /Both reviews of work of (?:Anthropic|Google)/u);
 });
 
@@ -100,13 +100,13 @@ test('one model for both reviews is said for a model that only one of the two li
   guest.write(lists);
   assert.match(
     await written(guest, 'review', '--written-by', 'google', '--by', 'anthropic'),
-    /Check: Both reviews of work of gemini-4-carbon are by claude-opus-5-5\./u,
+    /Check: Both reviews of work of gemini-4-carbon are by claude-opus-5-6\./u,
   );
 });
 
 test('a model with another first review shows the second one that follows from it', async (t) => {
   const project = await reviewed(t, 'claude,codex,antigravity');
-  const second = ['--second', 'claude-opus-5-5:high,gpt-6.3-astra:high'];
+  const second = ['--second', 'claude-opus-5-6:high,gpt-6.3-astra:high'];
   await written(project, 'review', ...OPENAI, '--by', 'google', ...second);
   await written(project, 'review', '--written-by', 'gpt-6.1-sol', '--by', 'anthropic');
   const rows = describe(fileOf(project))
@@ -114,8 +114,8 @@ test('a model with another first review shows the second one that follows from i
     .map(({ agent, author, reviewer }) => [agent, author.model, reviewer?.model]);
   assert.deepEqual(rows, [
     ['review', null, 'gemini-4-neon'],
-    ['review', 'gpt-6.1-sol', 'claude-opus-5-5'],
-    ['second-review', null, 'claude-opus-5-5'],
+    ['review', 'gpt-6.1-sol', 'claude-opus-5-6'],
+    ['second-review', null, 'claude-opus-5-6'],
     ['second-review', 'gpt-6.1-sol', 'gpt-6.3-astra'],
   ]);
   // Without a difference there is no line of its own.
@@ -338,7 +338,7 @@ test('a vendor stands for its model in the own list, then the general one, then 
   await written(both, 'review', ...OPENAI, ...byAnthropic);
   assert.equal(reviewerOf(both, 'gpt'), 'claude-fable-5-2:high');
   await written(both, 'review', ...google, ...byAnthropic);
-  assert.equal(reviewerOf(both, 'gemini'), 'claude-opus-5-5:high');
+  assert.equal(reviewerOf(both, 'gemini'), 'claude-opus-5-6:high');
 
   // The general list names nobody of Anthropic.
   const another = await reviewed(t, 'claude');
@@ -349,7 +349,7 @@ test('a vendor stands for its model in the own list, then the general one, then 
   // No list names anybody of the vendor.
   const none = await reviewed(t, 'claude');
   await written(none, 'review', ...OPENAI, ...byAnthropic);
-  assert.equal(reviewerOf(none, 'gpt'), 'claude-opus-5-5:high');
+  assert.equal(reviewerOf(none, 'gpt'), 'claude-opus-5-6:high');
   const other = await reviewed(t, 'codex');
   await written(other, 'review', ...ANTHROPIC, '--by', 'openai');
   assert.equal(reviewerOf(other, 'claude'), 'gpt-6.1-sol:xhigh');

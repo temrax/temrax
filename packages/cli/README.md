@@ -614,7 +614,10 @@ The file needs `schemaVersion` 7 or newer. An option you leave out keeps what th
 the profiles made for them (`claude-author`), or without one those that no agent uses; a helper that only `agents` names is none.
 When a helper or a list still uses the profile of a writer that you leave out, it stays with them under a name that
 makes nobody a writer (`claude-author-2`). Without an earlier choice every change is reviewed
-on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-5:high`. The
+on your subscription, by `gpt-6.1-sol:xhigh` or, for work of Codex, by `claude-opus-5-6:high`.
+Claude Opus 5.6 requires 30 days of data retention at Anthropic unless your organisation qualifies
+for zero data retention with this model. If you require zero retention and are ineligible, specify
+`claude-opus-5-5`. The
 QA plan comes from `claude-fable-5-2:high`.
 
 The command also writes what the setup needs: the family rule, the data release for each provider,
@@ -999,7 +1002,7 @@ This is the file after step 2, for a project of Node.js:
       "id": "claude-author",
       "provider": "anthropic",
       "family": "claude",
-      "model": "claude-opus-5-5",
+      "model": "claude-opus-5-6",
       "effort": "high"
     }
   ],

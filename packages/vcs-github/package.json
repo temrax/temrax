@@ -1,6 +1,6 @@
 {
   "name": "@temrax/vcs-github",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "GitHub pull request and merge-queue adapter for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -40,7 +40,7 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.4.1",
-    "@temrax/schema": "workspace:1.4.1"
+    "@temrax/core": "workspace:1.5.0",
+    "@temrax/schema": "workspace:1.5.0"
   }
 }

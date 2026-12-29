@@ -6,9 +6,16 @@ import { programOnPath } from './commands/profile.ts';
 import { COMMAND_STACK } from './commands/settings.ts';
 import { cures } from './cures.ts';
 import type { Host } from './host.ts';
+import { CliRefusal } from './outcome.ts';
 import { findJsTestFile, readManifest, scriptsOf } from './presets/javascript-project.ts';
 import { inspectScriptLink } from './presets/javascript-scripts.ts';
 import type { PresetProject } from './presets/types.ts';
+import {
+  createInitPythonLookup,
+  hasProjectVenvInterpreter,
+  pythonToolKind,
+  type InitPythonLookup,
+} from './python-init-note.ts';
 import { composeStack } from './stacks.ts';
 import { checkProblem, suiteProblem } from './suite-problem.ts';
 import { stepEnvironment } from './verify-plan.ts';
@@ -59,6 +66,33 @@ function missingScriptTests(
   return `Temrax found no conventional test file for ${runner}. Add a file such as src/cart.test.js or check the test patterns in your ${runner} configuration.`;
 }
 
+function hasCommandTool(
+  host: Pick<Host, 'platform' | 'environment'>,
+  root: string,
+  path: string | undefined,
+  tool: string,
+  cwd: string | undefined,
+  pythonLookup: InitPythonLookup,
+): boolean {
+  const pythonTool = pythonToolKind(host.platform, tool);
+  if (pythonTool !== null) {
+    const resolvedCwd = cwd ?? '.';
+    const checked = pythonLookup.resolve(pythonTool, resolvedCwd, true);
+    if (checked.outcome === 'resolved') {
+      if (checked.environment !== null) return true;
+    } else if (
+      checked.error instanceof CliRefusal &&
+      checked.error.code === 'python_env_unignored' &&
+      hasProjectVenvInterpreter(host, root, resolvedCwd, pythonTool)
+    ) {
+      // First `temrax init` often edits .gitignore right before setupHint; do not emit a false
+      // "python not on PATH" hint when the in-project venv holds a usable interpreter.
+      return true;
+    }
+  }
+  return Boolean(programOnPath(host.platform, path, tool, root));
+}
+
 /** The sentence with the cure, or `null` when nothing speaks against a first verification. */
 export function setupHint(
   host: Pick<Host, 'platform' | 'environment'>,
@@ -67,11 +101,13 @@ export function setupHint(
   commands: readonly TestCommandConfig[],
   required: readonly CheckKind[],
   project: PresetProject,
+  pythonLookup: InitPythonLookup = createInitPythonLookup(host, root),
 ): string | null {
   if (stack === COMMAND_STACK) {
     const path = stepEnvironment(host.platform, host.environment)?.['PATH'];
     const missing = commands.find(
-      ({ tool }) => !tool.startsWith('./') && !programOnPath(host.platform, path, tool, root),
+      ({ tool, cwd }) =>
+        !tool.startsWith('./') && !hasCommandTool(host, root, path, tool, cwd, pythonLookup),
     );
     return missing ? cures.notOnPath(missing.tool) : missingScriptTests(project, commands);
   }

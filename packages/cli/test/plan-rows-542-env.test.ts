@@ -554,7 +554,12 @@ test('R19–R21: only actual Node commands beside markerless Python keep the ada
       answer.notRun.map((x: { file: string }) => x.file),
       ['test_extra.py'],
     );
-    assert.doesNotMatch(w.shown.join('\n'), /--test-command "python/u);
+    const shown = w.shown.join('\n');
+    assert.doesNotMatch(shown, /temrax init --test-command "python/u);
+    assert.match(
+      shown,
+      /temrax init --test-command "node --test-reporter=junit\b.*--test-command "python/u,
+    );
   }
 });
 test('R23: 21 distinct omissions have a complete JSON listing and a bounded display', async (t) => {
@@ -1052,6 +1057,11 @@ test('R18 R21: retained adapters keep configuration bytes when an uncovered sibl
     answer.notRun.map((x: { file: string }) => x.file),
     ['test_extra.py'],
   );
-  assert.match(w.shown.join('\n'), /service/u);
-  assert.doesNotMatch(w.shown.join('\n'), /--test-command "python/u);
+  const shown = w.shown.join('\n');
+  assert.match(shown, /service/u);
+  assert.doesNotMatch(shown, /temrax init --test-command "python/u);
+  assert.match(
+    shown,
+    /temrax init --test-command "go test\b.*--test-command "node --test-reporter=junit\b.*--test-command "python/u,
+  );
 });

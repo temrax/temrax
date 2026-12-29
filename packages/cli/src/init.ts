@@ -57,7 +57,7 @@ import { setupHint } from './setup-hint.ts';
 import { cures } from './cures.ts';
 import { sha256 } from './qa-order.ts';
 import { GITIGNORE, ignoreChange, newToolLines, toolFolders, toolNotes } from './tool-folders.ts';
-import { pythonInProjectVenvNote } from './python-init-note.ts';
+import { createInitPythonLookup, pythonInProjectVenvNote } from './python-init-note.ts';
 import { nonExecutableWrapperNotes } from './wrapper-mode-note.ts';
 import {
   applyLineEnding,
@@ -70,6 +70,7 @@ import {
 } from './init-style.ts';
 import {
   diagnoseCheckoutRefusal,
+  dotnetMtpHint,
   generalCommandHint,
   hintForTechnology,
   ignoredFiles,
@@ -91,6 +92,7 @@ import {
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MARKERLESS_COMBINED_NOTE_PREFIX,
   MAXIMUM_COMMANDS,
   namedCommands,
   ownCommands,
@@ -1139,8 +1141,14 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
-      const hint = titles.length === 1 ? hintForTechnology(titles[0]!) : generalCommandHint();
-      const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
+      const targetFolder = observed.length === 1 ? observed[0]!.project.folder : '.';
+      const hint =
+        titles.length === 1
+          ? titles[0] === '.NET'
+            ? (dotnetMtpHint(root, targetFolder, paths, notRun) ?? hintForTechnology('.NET'))
+            : hintForTechnology(titles[0]!)
+          : generalCommandHint();
+      const commandHint = inFolder(hint, targetFolder);
       // The preset found tests. Keep its setup instructions, without a second command
       // that omits the converter or suggests swift test for an Xcode target.
       if (notRun.length > 0 && withoutTests.length === 0) {
@@ -1320,6 +1328,7 @@ async function stackSettings(
   const withCommands = (
     { commands, environment, withoutTests = [] }: CommandSetup,
     presetNotes: readonly string[] = [],
+    origin?: { readonly fromCaller?: boolean; readonly hint?: string },
   ) => {
     checkCommitted(commands, committed);
     const stack = {
@@ -1328,7 +1337,7 @@ async function stackSettings(
       ...(environment.length > 0 ? { environment } : {}),
     };
     const settings = json({ ...withStack(stack), schemaVersion: 10 });
-    checkCommands(settings);
+    checkCommands(settings, origin);
     return {
       stack: COMMAND_STACK,
       settings,
@@ -1339,7 +1348,7 @@ async function stackSettings(
   };
 
   const named = namedCommands(options, files);
-  if (named) return { ...withCommands(named), files };
+  if (named) return { ...withCommands(named, [], { fromCaller: true }), files };
   const kept = isFresh ? null : ownCommands(root);
   if (kept) {
     // A script that its command needs comes back when it is gone. One that is there stays as it is.
@@ -1385,6 +1394,7 @@ async function stackSettings(
     notCovered,
     notes: presetNotes,
     notRun,
+    observed = [],
     retained,
   } = recognize(root, paths, adapter);
   const keptBuiltIn = isFresh ? null : ownBuiltIn(root, adapter);
@@ -1402,8 +1412,17 @@ async function stackSettings(
     ) &&
     suiteProblem('node', root)?.runners.some((runner) => runner.reason === 'script_unread');
   if (setup && (keptBuiltIn === null || upgradeJest)) {
+    const presetTitles = [
+      ...new Set(
+        observed
+          .filter(({ answer }) => typeof answer !== 'string' && answer.commands.length > 0)
+          .map(({ project }) => project.preset.title),
+      ),
+    ];
+    const presetHint =
+      presetTitles.length === 1 ? hintForTechnology(presetTitles[0]!) : generalCommandHint();
     return {
-      ...withCommands(setup, presetNotes),
+      ...withCommands(setup, presetNotes, { fromCaller: false, hint: presetHint }),
       profiles: [
         ...nextestProfiles(setup.commands, paths),
         ...cmakeScripts(setup.commands),
@@ -1815,10 +1834,16 @@ export async function init(
     setupFilesIn(host, root, files.paths, configured).filter((name) => shared.has(name)),
   );
   const read = textIn(root);
-  const problem = setupHint(host, root, stack, configured, saved.checks ?? [], {
-    paths: files.paths,
-    read,
-  });
+  const pythonLookup = createInitPythonLookup(host, root);
+  const problem = setupHint(
+    host,
+    root,
+    stack,
+    configured,
+    saved.checks ?? [],
+    { paths: files.paths, read },
+    pythonLookup,
+  );
   const hint =
     problem === cures.scriptUnread &&
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
@@ -1828,7 +1853,7 @@ export async function init(
     changes.length === 0 && saved.checks?.length && hint
       ? 'Resolve the required checks before verification.'
       : null;
-  const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured);
+  const pythonVenvNote = pythonInProjectVenvNote(host, root, stack, configured, pythonLookup);
   const otherChangesNote = hasOtherUncommitted
     ? `Other uncommitted changes are in this folder; commit only these setup files: ${changed.join(', ')}. ` +
       'Before verification, check git status. Commit your work separately. For local settings and generated output, commit the appropriate rules in .gitignore.'
@@ -1853,6 +1878,9 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
+  const jsonNotes = presetNotes.filter(
+    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+  );
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1865,7 +1893,7 @@ export async function init(
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
-      ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
+      ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
       ...(topHint ? { hint: topHint } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
@@ -1922,8 +1950,8 @@ export async function init(
     pendingChecks ??
     (changes.length
       ? changed.includes(GITIGNORE)
-        ? 'Next, review the setup files and .gitignore with your client before committing them.'
-        : 'Next, review the setup files with your client before committing them.'
+        ? `Next, review the setup files and .gitignore with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
+        : `Next, review the setup files with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
       : hint || submoduleAdviceNote
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');

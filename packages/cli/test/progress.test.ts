@@ -404,11 +404,11 @@ test('P6: help, nested help, version, other commands and all non-run verify oper
     ],
     [
       ['verify', '--help'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
     [
       ['verify', '-h'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
   ] as const) {
     const beforeLines = world.lines.length;
@@ -417,22 +417,14 @@ test('P6: help, nested help, version, other commands and all non-run verify oper
     assert.equal(world.lines.at(-1), expectedHelp, argv.join(' '));
     assert.equal(world.output.stderr, '');
   }
-  for (const [argv, expectedMessage] of [
-    [
-      ['verify', 'run', '--help'],
-      'unknown option --help. This command accepts --approval, --base, --contract, --enforcing, --git, --known-failing, --node, --playwright, --python, --repository.',
-    ],
-    [['verify', 'run', '-h'], 'positional arguments are not accepted'],
+  for (const argv of [
+    ['verify', 'run', '--help'],
+    ['verify', 'run', '-h'],
   ] as const) {
     const beforeLines = world.lines.length;
-    assert.equal(await run(argv, world.host), EXIT.refused);
+    assert.equal(await run(argv, world.host), EXIT.passed);
     assert.equal(world.lines.length, beforeLines + 1);
-    assert.deepEqual(world.line(), {
-      command: 'verify',
-      exit: EXIT.refused,
-      refusal: 'invalid_option',
-      message: expectedMessage,
-    });
+    assert.match(world.lines.at(-1)!, /^temrax verify run\n/u, argv.join(' '));
     assert.equal(world.output.stderr, '');
   }
 

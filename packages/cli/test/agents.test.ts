@@ -349,7 +349,7 @@ test('an agent shows the model tried first and names the others, or each with --
   project.write(reviewedBy(['claude-second', 'claude-author']));
   assert.match(
     (await project.show()).text,
-    /\n {2}OpenAI +claude-fable-5-2:high +claude-opus-5-5:high\n/u,
+    /\n {2}OpenAI +claude-fable-5-2:high +claude-opus-5-6:high\n/u,
   );
 });
 
