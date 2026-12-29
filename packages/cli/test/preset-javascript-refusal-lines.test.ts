@@ -5,12 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { commandWords } from '../src/commands/command-line.ts';
 import { EXIT } from '../src/outcome.ts';
-import {
-  NPM_LOCK_V3,
-  PNPM_LOCK_V9,
-  project,
-  YARN_CLASSIC_LOCK,
-} from './support/preset-javascript.ts';
+import { NPM_LOCK_V3, PNPM_LOCK_V9, project } from './support/preset-javascript.ts';
 
 function extractCopyableFlags(message: string): string[] {
   const start = message.indexOf('--test-command "');
@@ -35,87 +30,58 @@ function extractCopyableFlags(message: string): string[] {
   return [...words];
 }
 
-test('V1.300: direct node_modules runner and conflicting node --test reporter emit exact working lines and round-trip through init', async (t) => {
-  // 1. Direct `./node_modules/mocha/bin/mocha.js -R spec --exit` (dockerode shape)
-  const dockerode = project(t, {
+test('V1.300: refused direct node_modules and conflicting node --test reporter variants emit exact working lines and round-trip through init', async (t) => {
+  // 1. Direct `./node_modules/mocha/bin/mocha.js` with custom reporter option stays refused, emits clean advice
+  const customReporterMocha = project(t, {
     'package.json': JSON.stringify({
-      name: 'dockerode-shape',
-      scripts: { test: './node_modules/mocha/bin/mocha.js -R spec --exit' },
+      name: 'custom-mocha-shape',
+      scripts: { test: './node_modules/mocha/bin/mocha.js -R ./custom-reporter.js --exit' },
       devDependencies: { mocha: '11.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
     'test/container.spec.js': 'it("works", () => {});\n',
   });
-  const dockRefused = await dockerode.init();
+  const dockRefused = await customReporterMocha.init();
   assert.equal(dockRefused.exit, EXIT.refused);
   const dockMsg = String(dockRefused.answer.message);
-  assert.match(dockMsg, /launcher of your own/u);
+  assert.match(dockMsg, /custom-reporter/u);
   assert.match(
     dockMsg,
     /--test-command "npx --no-install mocha --exit --reporter xunit --reporter-options output=\{reports\}\/mocha\.xml" --test-reports "\{reports\}\/mocha\.xml"/u,
   );
-  const dockApplied = await dockerode.init(...extractCopyableFlags(dockMsg));
+  const dockApplied = await customReporterMocha.init(...extractCopyableFlags(dockMsg));
   assert.equal(dockApplied.exit, EXIT.passed, JSON.stringify(dockApplied.answer));
 
-  // 2. Conflicting `--test-reporter=spec` with `--test-timeout=10000` and glob coverage exclude (graphql-upload shape)
-  const graphql = project(t, {
+  // 2. Conflicting `--test-reporter=./custom.mjs` with `--test-timeout=10000` stays refused and emits clean advice
+  const customNode = project(t, {
     'package.json': JSON.stringify({
-      name: 'graphql-upload-shape',
+      name: 'custom-node-reporter-shape',
       scripts: {
-        test: "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-exclude='**/*.test.*' --test-reporter=spec --test-timeout=10000",
+        test: "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-exclude='**/*.test.*' --test-reporter=./custom.mjs --test-timeout=10000",
       },
     }),
     'test/upload.test.mjs': 'import test from "node:test"; test("ok", () => {});\n',
   });
-  const gqlRefused = await graphql.init();
+  const gqlRefused = await customNode.init();
   assert.equal(gqlRefused.exit, EXIT.refused);
   const gqlMsg = String(gqlRefused.answer.message);
-  assert.match(gqlMsg, /--test-reporter=spec/u);
+  assert.match(gqlMsg, /--test-reporter=\.\/custom\.mjs/u);
   assert.match(
     gqlMsg,
     /--test-command "node --test --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml --test-timeout=10000" --test-reports "\{reports\}\/node\.xml"/u,
   );
-  const gqlApplied = await graphql.init(...extractCopyableFlags(gqlMsg));
+  const gqlApplied = await customNode.init(...extractCopyableFlags(gqlMsg));
   assert.equal(gqlApplied.exit, EXIT.passed, JSON.stringify(gqlApplied.answer));
 });
 
-test('V1.300: tracked thin forwarding launchers (JS, shell exec, yargs) emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {
-  // 1. Thin JS Vitest wrapper forwarding process.argv.slice(2) (DSH-Spicy shape)
-  const dsh = project(t, {
+test('V1.300: refused launcher chains emit exact working lines while non-forwarding or multi-phase launchers stay without a fabricated line', async (t) => {
+  // 1. Thin JS Vitest wrapper behind an unexpanded non-prep test launcher + clean test:run script
+  const reaRefusedShape = project(t, {
     'package.json': JSON.stringify({
-      name: 'dsh-shape',
-      scripts: { test: 'node scripts/test.mjs' },
-      devDependencies: { vitest: '3.0.0' },
-    }),
-    'package-lock.json': NPM_LOCK_V3,
-    'scripts/test.mjs':
-      "import { spawnSync } from 'node:child_process';\n" +
-      "import { createRequire } from 'node:module';\n" +
-      "import { dirname, join } from 'node:path';\n" +
-      'const require = createRequire(import.meta.url);\n' +
-      "const res = spawnSync(process.execPath, [join(dirname(require.resolve('vitest/package.json')), 'vitest.mjs'), 'run', ...process.argv.slice(2)], { stdio: 'inherit' });\n" +
-      'process.exitCode = res.status ?? 1;\n',
-    'test/app.test.ts': 'export {};\n',
-  });
-  const dshRefused = await dsh.init();
-  assert.equal(dshRefused.exit, EXIT.refused);
-  const dshMsg = String(dshRefused.answer.message);
-  assert.match(dshMsg, /launcher of your own/u);
-  assert.match(
-    dshMsg,
-    /--test-command "npm run test -- --reporter=junit --outputFile=\{reports\}\/vitest\.xml" --test-reports "\{reports\}\/vitest\.xml"/u,
-  );
-  const dshApplied = await dsh.init(...extractCopyableFlags(dshMsg));
-  assert.equal(dshApplied.exit, EXIT.passed, JSON.stringify(dshApplied.answer));
-
-  // 2. Thin JS Vitest wrapper behind build chain + clean test:run script (morluto/rea shape)
-  const rea = project(t, {
-    'package.json': JSON.stringify({
-      name: 'rea-shape',
+      name: 'rea-refused-shape',
       scripts: {
-        test: 'npm run test:with-build',
-        'test:with-build': 'npm run test:prepare && node scripts/run-vitest.mjs',
-        'test:prepare': 'node scripts/prepare.mjs',
+        test: 'npm run test:with-suite',
+        'test:with-suite': 'node scripts/custom-tests.mjs && node scripts/run-vitest.mjs',
         'test:run': 'node scripts/run-vitest.mjs',
       },
       devDependencies: { vitest: '3.0.0' },
@@ -129,73 +95,17 @@ test('V1.300: tracked thin forwarding launchers (JS, shell exec, yargs) emit exa
       "spawn(process.execPath, [vitest, ...args], { stdio: 'inherit' });\n",
     'test/core.test.ts': 'export {};\n',
   });
-  const reaRefused = await rea.init();
+  const reaRefused = await reaRefusedShape.init();
   assert.equal(reaRefused.exit, EXIT.refused);
   const reaMsg = String(reaRefused.answer.message);
-  assert.match(reaMsg, /launcher of your own/u);
   assert.match(
     reaMsg,
-    /--test-command "npm run test:run -- --reporter=junit --outputFile=\{reports\}\/vitest-test-run\.xml" --test-reports "\{reports\}\/vitest-test-run\.xml"\. This runs only "test:run"; "test:prepare" is not part of it\./u,
+    /--test-command "npm run test:run -- --reporter=junit --outputFile=\{reports\}\/vitest-test-run\.xml" --test-reports "\{reports\}\/vitest-test-run\.xml"\. This runs only "test:run"; "node scripts\/custom-tests\.mjs" is not part of it\./u,
   );
-  const reaApplied = await rea.init(...extractCopyableFlags(reaMsg));
+  const reaApplied = await reaRefusedShape.init(...extractCopyableFlags(reaMsg));
   assert.equal(reaApplied.exit, EXIT.passed, JSON.stringify(reaApplied.answer));
 
-  // 3. Thin shell `exec jest ... "$@"` wrapper (vercel/next.js shape)
-  const next = project(t, {
-    'package.json': JSON.stringify({
-      name: 'next-shape',
-      packageManager: 'pnpm@10.0.0',
-      scripts: {
-        test: 'scripts/run-jest.sh --bundler=webpack --headless --',
-        'test-unit': 'jest test/unit/',
-      },
-      devDependencies: { jest: '29.7.0' },
-    }),
-    'pnpm-lock.yaml': PNPM_LOCK_V9,
-    'scripts/run-jest.sh': '#!/usr/bin/env bash\nset -eo pipefail\nexec jest --runInBand "$@"\n',
-    'test/unit/app.test.ts': 'export {};\n',
-  });
-  const nextRefused = await next.init();
-  assert.equal(nextRefused.exit, EXIT.refused);
-  const nextMsg = String(nextRefused.answer.message);
-  assert.match(nextMsg, /launcher of your own/u);
-  assert.match(
-    nextMsg,
-    /--test-command "pnpm[^\n"]*run test --ci --no-cache --no-watchman --bail=0 --json --outputFile=\{reports\}\/jest\.json" --test-format jest-json --test-reports "\{reports\}\/jest\.json"/u,
-  );
-  const nextApplied = await next.init(...extractCopyableFlags(nextMsg));
-  assert.equal(nextApplied.exit, EXIT.passed, JSON.stringify(nextApplied.answer));
-
-  // 4. Thin yargs wrapper + 1-hop shim (react/react shape)
-  const react = project(t, {
-    'package.json': JSON.stringify({
-      name: 'react-shape',
-      packageManager: 'yarn@1.22.22',
-      scripts: { test: 'node ./scripts/jest/jest-cli.js' },
-      devDependencies: { jest: '29.7.0' },
-    }),
-    'yarn.lock': YARN_CLASSIC_LOCK,
-    'scripts/jest/jest.js': "require('jest-cli/bin/jest');\n",
-    'scripts/jest/jest-cli.js':
-      "const { spawn } = require('child_process');\n" +
-      "const yargs = require('yargs');\n" +
-      "const argv = yargs.parserConfiguration({ 'unknown-options-as-args': true }).argv;\n" +
-      "const args = ['./scripts/jest/jest.js', '--config', './scripts/jest/config.js', ...argv._];\n" +
-      "spawn('node', args, { stdio: 'inherit' });\n",
-    'packages/react/index.test.js': 'export {};\n',
-  });
-  const reactRefused = await react.init();
-  assert.equal(reactRefused.exit, EXIT.refused);
-  const reactMsg = String(reactRefused.answer.message);
-  assert.match(reactMsg, /launcher of your own/u);
-  assert.match(
-    reactMsg,
-    /--test-command "yarn run test --ci --no-cache --no-watchman --bail=0 --json --outputFile=\{reports\}\/jest\.json" --test-format jest-json --test-reports "\{reports\}\/jest\.json"/u,
-  );
-  const reactApplied = await react.init(...extractCopyableFlags(reactMsg));
-  assert.equal(reactApplied.exit, EXIT.passed, JSON.stringify(reactApplied.answer));
-
-  // 5. Refusal controls: non-forwarding, multi-phase, and batch-loop launchers must NEVER emit a copyable line.
+  // 2. Refusal controls: non-forwarding, multi-phase, and batch-loop launchers must NEVER emit a copyable line.
   for (const [label, files] of [
     [
       'non-forwarding node:test wrapper (kikoeru-express shape)',
@@ -278,26 +188,6 @@ test('V1.300: tracked thin forwarding launchers (JS, shell exec, yargs) emit exa
     assert.equal(res.exit, EXIT.refused, label);
     assert.doesNotMatch(String(res.answer.message), /--test-command "/u, label);
   }
-
-  // 6. Valid twin for shell `exec node --test "$@"` without positional file arguments.
-  const nodeShellValid = project(t, {
-    'package.json': JSON.stringify({
-      scripts: { test: 'sh scripts/run.sh' },
-    }),
-    'package-lock.json': NPM_LOCK_V3,
-    'scripts/run.sh': '#!/bin/sh\nexec node --test "$@"\n',
-    'sample.test.js': "import test from 'node:test';\ntest('ok', () => {});\n",
-  });
-  const nodeShellRefused = await nodeShellValid.init();
-  assert.equal(nodeShellRefused.exit, EXIT.refused);
-  const nodeShellMsg = String(nodeShellRefused.answer.message);
-  assert.match(nodeShellMsg, /launcher of your own/u);
-  assert.match(
-    nodeShellMsg,
-    /--test-command "npm run test -- --test-reporter=junit --test-reporter-destination=\{reports\}\/node\.xml" --test-reports "\{reports\}\/node\.xml"/u,
-  );
-  const nodeShellApplied = await nodeShellValid.init(...extractCopyableFlags(nodeShellMsg));
-  assert.equal(nodeShellApplied.exit, EXIT.passed, JSON.stringify(nodeShellApplied.answer));
 });
 
 test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and riteway shapes and round-trips through init', async (t) => {
@@ -400,12 +290,12 @@ test('V1.300: expanded chain extraction covers nuxt/icon, 8bitworkshop, and rite
 });
 
 test('V1.300: refused monorepos emit exact workspace copyable lines (complete up to 6 members, first member with count above 6) and round-trip through init', async (t) => {
-  // 1. Lerna monorepo with 3 Jest workspace packages (react-auth-kit shape)
+  // 1. Lerna monorepo with --since (dynamic git filter) stays refused and emits all 3 member commands
   const lerna = project(t, {
     'package.json': JSON.stringify({
       name: 'lerna-shape',
       workspaces: ['packages/*'],
-      scripts: { test: 'npx lerna run test' },
+      scripts: { test: 'npx lerna run test --since origin/main' },
       devDependencies: { jest: '29.7.0', lerna: '8.0.0' },
     }),
     'package-lock.json': NPM_LOCK_V3,
@@ -428,12 +318,12 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(lernaApplied.exit, EXIT.passed, JSON.stringify(lernaApplied.answer));
   assert.equal(lerna.stack().commands?.length, 3);
 
-  // 2. Dynamic Turbo filter (chirpy shape)
+  // 2. Dynamic Turbo Git-range filter stays refused and emits workspace member lines
   const chirpy = project(t, {
     'package.json': JSON.stringify({
       name: 'chirpy-shape',
       packageManager: 'pnpm@10.0.0',
-      scripts: { test: 'turbo run test --filter=@chirpy/main...' },
+      scripts: { test: 'turbo run test --filter=...[origin/main]' },
       devDependencies: { turbo: '2.0.0' },
     }),
     'pnpm-lock.yaml': PNPM_LOCK_V9,
@@ -494,12 +384,12 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(hdApplied.exit, EXIT.passed, JSON.stringify(hdApplied.answer));
   assert.equal(happyDom.stack().commands?.length, 2);
 
-  // 4. `vp run` orchestrator over `vp test` members (cherry-markdown shape) — never broken root vitest
+  // 4. Env-prefixed `vp run` over `vp test` members stays refused and never falls back to bare root vitest
   const cherry = project(t, {
     'package.json': JSON.stringify({
       name: 'cherry-shape',
       packageManager: 'pnpm@10.0.0',
-      scripts: { test: 'vp run -F @cherry/client test && vp run -F cherry test' },
+      scripts: { test: 'CI=1 vp run -F @cherry/client test && vp run -F cherry test' },
       devDependencies: { 'vite-plus': '1.0.0', vitest: '3.0.0' },
     }),
     'pnpm-lock.yaml': PNPM_LOCK_V9,
@@ -525,13 +415,13 @@ test('V1.300: refused monorepos emit exact workspace copyable lines (complete up
   assert.equal(cherryApplied.exit, EXIT.passed, JSON.stringify(cherryApplied.answer));
   assert.equal(cherry.stack().commands?.length, 2);
 
-  // 5. Bun workspace refusing root (`echo 'do not run tests from root'`, >6 members, opencode shape)
+  // 5. Bun workspace with custom root script (>6 members) stays refused and emits first member + count
   const opencodeFiles: Record<string, string> = {
     'package.json': JSON.stringify({
       name: 'opencode-shape',
       packageManager: 'bun@1.3.0',
       workspaces: ['packages/*'],
-      scripts: { test: "echo 'do not run tests from root' && exit 1" },
+      scripts: { test: 'bun scripts/custom-root.ts' },
     }),
     'bun.lock': '{}\n',
   };

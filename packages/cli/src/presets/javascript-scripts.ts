@@ -6,6 +6,14 @@ import { posix } from 'node:path';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import {
+  inspectForwardingLauncherLink,
+  lernaPackagesMatchWorkspaces,
+  nodePositionalArgs,
+  parseDirectNodeModulesRunner,
+  resolveWorkspaceGraphFilter,
+  stripBuiltinNodeTestReporter,
+} from './javascript-dispatch.ts';
+import {
   MOCHA_BUILTIN_REPORTERS,
   OWN_LAUNCHER_REFUSAL,
   RUNNER_MENTION,
@@ -74,11 +82,12 @@ export const DEV_FLAG =
   /^(?:watch|inspect|-w|--watch(?:=true)?|--watchAll|--ui|--open|--headed|--debug(?:=.*)?|--debug-brk(?:=.*)?|--inspect(?:=.*)?|--inspect-brk(?:=.*)?|-u|--update(?:=.*)?|--updateSnapshot|--update-snapshots(?:=(?!none$).*)?)$/u;
 
 const TASK_BOOL_FLAG =
-  /^-(?:s|p|i|v|W)$|^--(?:continue|parallel|no-cache|force|no-daemon|if-present|silent|recursive|no-bail|stream|worktree)$/u;
-const TASK_VALUE_FLAG = /^-j$|^--(?:concurrency|output-logs|log-order|ui|env-mode)$/u;
+  /^-(?:s|p|i|v|W)$|^--(?:continue|parallel|no-cache|force|no-daemon|if-present|silent|recursive|no-bail|stream|worktree|no-prefix|no-sort|no-progress)$/u;
+const TASK_VALUE_FLAG =
+  /^-j$|^--(?:concurrency|output-logs|log-order|ui|env-mode|loglevel|npm-client)$/u;
 const FILTER_FLAG = /^-F$|^--(?:filter|scope|to|ignore)$/u;
-const NODE_VALUE_FLAG =
-  /^-(?:r|C)$|^--(?:import|require|loader|conditions|test-(?:global-setup|name-pattern|skip-pattern|concurrency|timeout|shard|isolation))$/u;
+
+export { nodePositionalArgs };
 
 export function splitAndChain(script: string): string[] | null {
   const parts: string[] = [];
@@ -403,26 +412,44 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
   const tokens =
     raw[0] === 'pnpm' || raw[0] === 'npm' || raw[0] === 'bun' ? raw : stripExecutor(raw);
   const tool = tokens[0];
-  if (tool !== 'turbo' && tool !== 'lage' && tool !== 'pnpm' && tool !== 'npm' && tool !== 'bun') {
+  if (
+    tool !== 'turbo' &&
+    tool !== 'lage' &&
+    tool !== 'pnpm' &&
+    tool !== 'npm' &&
+    tool !== 'bun' &&
+    tool !== 'lerna' &&
+    tool !== 'vp'
+  ) {
     return null;
   }
+  if ((tool === 'lerna' || tool === 'vp') && tokens[1] !== 'run') return null;
 
   let index =
-    (tool === 'turbo' || tool === 'lage' || tool === 'bun') && tokens[1] === 'run' ? 2 : 1;
+    (tool === 'turbo' || tool === 'lage' || tool === 'bun' || tool === 'lerna' || tool === 'vp') &&
+    tokens[1] === 'run'
+      ? 2
+      : 1;
   const tasks: string[] = [];
   const filters: ScriptFilter[] = [];
   const positional: string[] = [];
-  let recursive = false;
+  let recursive = tool === 'lerna';
   let unsupportedFlag: string | undefined;
 
   for (; index < tokens.length; index += 1) {
     const token = tokens[index]!;
     const [flag, inlineValue] = splitFlag(token);
-    if (flag === '--affected' || flag === '--since') {
+    if (
+      flag === '--affected' ||
+      flag === '--since' ||
+      flag === '--include-dependencies' ||
+      flag === '--include-dependents' ||
+      flag === '--include-merged-tags'
+    ) {
       unsupportedFlag = token;
       break;
     }
-    if (tool === 'pnpm' && (flag === '-r' || flag === '--recursive')) {
+    if ((tool === 'pnpm' || tool === 'vp') && (flag === '-r' || flag === '--recursive')) {
       recursive = true;
     } else if (tool === 'npm' && (flag === '-ws' || flag === '--workspaces')) {
       recursive = true;
@@ -444,7 +471,10 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
       unsupportedFlag = token;
       break;
     } else {
-      (tool === 'pnpm' || tool === 'npm' || tool === 'bun' ? positional : tasks).push(token);
+      (tool === 'pnpm' || tool === 'npm' || tool === 'bun' || tool === 'lerna' || tool === 'vp'
+        ? positional
+        : tasks
+      ).push(token);
     }
   }
 
@@ -455,6 +485,9 @@ function parseTaskRunner(rest: readonly string[]): TaskRunnerSpec | null {
   }
   if (tool === 'bun' && !filters.length) return null;
   if (!recursive && !filters.length) return null;
+  if (unsupportedFlag && (tool === 'lerna' || tool === 'vp')) {
+    return { tool, tasks, filters, passthrough, unsupportedFlag };
+  }
   const taskIndex = positional[0] === 'run' ? 1 : 0;
   const task = positional[taskIndex];
   return task && task !== 'exec' && task !== 'dlx'
@@ -726,17 +759,20 @@ function filterMembers(
   members: readonly WorkspaceMember[],
   filters: readonly ScriptFilter[],
 ): string[] | string {
+  const positive: ReadonlySet<string>[] = [];
+  const negative: ReadonlySet<string>[] = [];
   for (const filter of filters) {
+    let matchedSet: ReadonlySet<string>;
     if (filter.expr.includes('...') || /[\^[\]]/u.test(filter.expr)) {
-      return (filter.negated ? '!' : '') + filter.expr;
+      const graphSet = resolveWorkspaceGraphFilter(members, filter.expr);
+      if (!graphSet) return (filter.negated ? '!' : '') + filter.expr;
+      matchedSet = graphSet;
+    } else {
+      matchedSet = matchingFolders(members, filter.expr);
     }
+    if (filter.negated) negative.push(matchedSet);
+    else positive.push(matchedSet);
   }
-  const positive = filters
-    .filter((filter) => !filter.negated)
-    .map((filter) => matchingFolders(members, filter.expr));
-  const negative = filters
-    .filter((filter) => filter.negated)
-    .map((filter) => matchingFolders(members, filter.expr));
   return members
     .filter(
       (member) =>
@@ -791,28 +827,6 @@ function inspectCheckCommand(
   return null;
 }
 
-export function nodePositionalArgs(args: readonly string[]): string[] {
-  const positional: string[] = [];
-  let afterDoubleDash = false;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]!;
-    if (afterDoubleDash) {
-      positional.push(arg);
-      continue;
-    }
-    if (arg === '--') {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      if (NODE_VALUE_FLAG.test(arg) && !arg.includes('=')) index += 1;
-      continue;
-    }
-    positional.push(arg);
-  }
-  return positional;
-}
-
 export function inspectScriptLink(link: string) {
   const words = commandWords(link);
   if (words === null) return { kind: 'shell' as const };
@@ -830,9 +844,6 @@ export function inspectScriptLink(link: string) {
   ) {
     return { kind: 'pnpm-regex' as const, rest, wrapped };
   }
-  const skippedOrchestrator = unsupportedOrchestrator(rest);
-  if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
-
   const taskRunner = parseTaskRunner(rest);
   if (taskRunner) {
     if (
@@ -844,6 +855,8 @@ export function inspectScriptLink(link: string) {
     }
     return { kind: 'task' as const, taskRunner, wrapped };
   }
+  const skippedOrchestrator = unsupportedOrchestrator(rest);
+  if (skippedOrchestrator) return { kind: 'orchestrator' as const, tool: skippedOrchestrator };
 
   const matchedRunner = (
     runner: TestRunner,
@@ -892,6 +905,38 @@ export function inspectScriptLink(link: string) {
   const tool = inner[0] ?? '';
   if (UNSUPPORTED_RUNNERS.includes(tool)) return { kind: 'unsupported' as const, runner: tool };
   const args = inner.slice(1);
+  if (!wrapped) {
+    const directRunner = parseDirectNodeModulesRunner(tool);
+    if (directRunner) {
+      if (directRunner === 'mocha') {
+        const conflict = inspectMochaConflict(args);
+        return {
+          kind: 'runner' as const,
+          runner: 'mocha' as const,
+          args: conflict ? args : normalizeMochaArgs(args),
+          conflict,
+          wrapped: false,
+          directNodeModules: true,
+        };
+      }
+      if (directRunner === 'jest') {
+        return {
+          ...matchedRunner('jest', args, { coverage: args.includes('--coverage') }),
+          directNodeModules: true,
+        };
+      }
+      const runArgs = args[0] === 'run' ? args.slice(1) : args;
+      const singleRun =
+        args[0] === 'run' || args.includes('--run') || args.includes('--watch=false');
+      return {
+        ...matchedRunner('vitest', runArgs, {
+          addRun: !singleRun,
+          coverage: runArgs.some((arg) => arg === '--coverage' || arg === '--coverage=true'),
+        }),
+        directNodeModules: true,
+      };
+    }
+  }
   if (tool === 'jest')
     return matchedRunner('jest', args, { coverage: args.includes('--coverage') });
   if (tool === 'mocha') {
@@ -992,6 +1037,16 @@ function expandTaskRunner(
   callers: readonly string[] = [],
 ): PlannedTarget[] | string {
   const file = manifestPath(scope);
+  if (spec.tool === 'lerna') {
+    const hasAlignedWorkspaces =
+      ctx.paths && ctx.read && lernaPackagesMatchWorkspaces(ctx.paths, ctx.read, ctx.members);
+    if (!hasAlignedWorkspaces) {
+      return (
+        scriptClause(scope, key, callers, 'uses "lerna", which Temrax does not expand. ') +
+        'Check the packages listed in lerna.json (or "workspaces" in package.json) and each package\'s test script for JUnit or Jest JSON output, then pass --test-command, --test-reports and --test-folder for each package with tests.'
+      );
+    }
+  }
   if (spec.unsupportedFlag) {
     return refuse(
       scriptClause(scope, key, callers, `uses "${spec.tool}" with "${spec.unsupportedFlag}".`),
@@ -1678,6 +1733,7 @@ function resolveSingleLink(
   localVisited: ReadonlySet<string>,
   skippedChecks: string[],
   callers: readonly string[] = [],
+  allowChainTail = false,
 ): PlannedTarget[] | string | null {
   const fail = (why: string) => refuse(scriptClause(scope, key, callers, why));
   const prefixHop = followPrefixHop(text, ctx);
@@ -1869,11 +1925,42 @@ function resolveSingleLink(
       : fail(`references pattern "${expanded.pattern}" matching no recognized test script.`);
   }
   if (parsed.kind === 'runner') {
+    const directNodeModules = 'directNodeModules' in parsed && Boolean(parsed.directNodeModules);
+    if (directNodeModules) {
+      const memberDeps =
+        scope === '.' ? undefined : ctx.members.find((m) => m.folder === scope)?.deps;
+      const allowedDeps = new Set([...(ctx.rootDeps ?? []), ...(memberDeps ?? [])]);
+      if (!allowedDeps.has(parsed.runner)) {
+        return chained ? fail(`includes "${text}", which is not a recognized test runner.`) : null;
+      }
+    }
     const passthroughConflict =
       parsed.runner === 'mocha'
         ? inspectMochaConflict(passthrough)
         : (passthrough.find((arg) => CONFLICTS[parsed.runner].test(arg)) ?? null);
     const conflict = parsed.conflict ?? passthroughConflict;
+    if (
+      conflict &&
+      !chained &&
+      parsed.runner === 'node' &&
+      !parsed.wrapped &&
+      !passthroughConflict
+    ) {
+      const strippedArgs = stripBuiltinNodeTestReporter(parsed.args);
+      if (strippedArgs && !hasDanglingValueFlag(strippedArgs)) {
+        const combined = [...strippedArgs, ...passthrough];
+        return [
+          {
+            runner: 'node',
+            scope,
+            args: combined,
+            passthrough,
+            nodePositional: nodePositionalArgs(combined).length > 0,
+            wrapped: false,
+          },
+        ];
+      }
+    }
     if (conflict) return fail(`uses "${conflict}", which contradicts a single run.`);
     const addRun = Boolean(
       parsed.addRun && !passthrough.includes('--run') && !passthrough.includes('--watch=false'),
@@ -1882,7 +1969,7 @@ function resolveSingleLink(
       {
         runner: parsed.runner,
         scope,
-        ...(linkScriptKey ? { scriptKey: linkScriptKey } : {}),
+        ...(linkScriptKey && !directNodeModules ? { scriptKey: linkScriptKey } : {}),
         args: [...parsed.args, ...passthrough],
         passthrough,
         addRun,
@@ -1891,6 +1978,43 @@ function resolveSingleLink(
         coverage: parsed.coverage,
       },
     ];
+  }
+  if (parsed.kind === 'unknown' && ctx.paths && ctx.read && (linkScriptKey || allowChainTail)) {
+    const memberDeps =
+      scope === '.' ? undefined : ctx.members.find((m) => m.folder === scope)?.deps;
+    const allowedDeps = new Set([...(ctx.rootDeps ?? []), ...(memberDeps ?? [])]);
+    const forwarded = inspectForwardingLauncherLink(text, scope, ctx.paths, ctx.read, allowedDeps);
+    if (forwarded) {
+      const passthroughConflict =
+        forwarded.runner === 'mocha'
+          ? inspectMochaConflict(passthrough)
+          : (passthrough.find((arg) => CONFLICTS[forwarded.runner].test(arg)) ?? null);
+      if (passthroughConflict) {
+        return fail(`uses "${passthroughConflict}", which contradicts a single run.`);
+      }
+      if (
+        forwarded.runner === 'node' &&
+        (passthrough.includes('--') || nodePositionalArgs(passthrough).length > 0)
+      ) {
+        return chained ? fail(`includes "${text}", which is not a recognized test runner.`) : null;
+      }
+      const addRun = Boolean(
+        forwarded.addRun &&
+        !passthrough.includes('--run') &&
+        !passthrough.includes('--watch=false'),
+      );
+      return [
+        {
+          runner: forwarded.runner,
+          scope,
+          ...(linkScriptKey ? { scriptKey: linkScriptKey } : {}),
+          args: [...passthrough],
+          passthrough,
+          addRun,
+          wrapped: true,
+        },
+      ];
+    }
   }
   return chained ? fail(`includes "${text}", which is not a recognized test runner.`) : null;
 }
@@ -2016,7 +2140,7 @@ export function resolveScript(
   }
   const chainSkippedChecks: string[] = [];
   const nextCallers = [...callers, key];
-  const resolved = links.map((raw) => {
+  const resolved = links.map((raw, linkIndex) => {
     const linkHop = followScriptHop(raw, key, scripts);
     const wrappedHop = linkHop ? null : followWrappedScriptHop(raw, key, scripts);
     let result: PlannedTarget[] | string | null;
@@ -2056,6 +2180,7 @@ export function resolveScript(
         localVisited,
         chainSkippedChecks,
         callers,
+        linkIndex === links.length - 1,
       );
     }
     return { raw, linkHop, result };

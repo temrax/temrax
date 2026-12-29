@@ -20,13 +20,17 @@ import * as python from './python.ts';
 import * as ruby from './ruby.ts';
 import * as rust from './rust.ts';
 import * as scala from './scala.ts';
+import {
+  isDocumentationJsFolder,
+  secondLanguageJsNoteForPythonAdapter,
+} from './second-language-js.ts';
 import * as swift from './swift.ts';
 import { shellWord } from '../shell-word.ts';
 import type { NotRun, Preset, PresetCommand } from './types.ts';
 
 // Folders that hold copies, samples or test data. A marker there is no project of the repository.
 const passedOver =
-  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|docs)\//u;
+  /(?:^|\/)(?:\.github|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|docs|templates?)\//u;
 
 // Existing projects can define test targets here, but these folders do not start new projects.
 const testFolder = /(?:^|\/)(?:tests?|__tests__)\//u;
@@ -214,7 +218,36 @@ export function notingNotRun(
       // A Python example already names its lockfile's folder from the repository root.
       const origin = (text: string) =>
         preset === python && text.includes('--test-folder ') ? '.' : folder;
-      const answer = typeof given === 'string' ? refusalIn(origin(given), given) : given;
+      const rawAnswer = typeof given === 'string' ? refusalIn(origin(given), given) : given;
+      let answer = rawAnswer;
+      if (
+        preset === javascript &&
+        typeof answer !== 'string' &&
+        answer.commands.length === 0 &&
+        (answer.notRun?.length ?? 0) === 0 &&
+        (answer.withoutTests?.length ?? 0) > 0 &&
+        projects.some((other) => other.preset !== javascript) &&
+        isDocumentationJsFolder(folder, project.read('package.json'))
+      ) {
+        const { withoutTests: _dropped, ...rest } = answer;
+        answer = rest;
+      }
+      if (
+        preset === python &&
+        folder === '.' &&
+        typeof answer !== 'string' &&
+        answer.keepAdapter !== false &&
+        (answer.withoutTests?.length ?? 0) === 0 &&
+        answer.testFiles !== 0 &&
+        !observed.some((entry) => entry.commands.length > 0) &&
+        !projects.slice(index + 1).some((later) => later.preset !== python)
+      ) {
+        const allPaths = meta?.paths ?? project.paths;
+        const jsNote = secondLanguageJsNoteForPythonAdapter(allPaths, repoRead ?? project.read);
+        if (jsNote !== null) {
+          answer = { ...answer, notes: [...(answer.notes ?? []), jsNote] };
+        }
+      }
       if (typeof answer === 'string') {
         refusedPresets.push({ folder, technology: preset.title, reason: answer });
       } else {

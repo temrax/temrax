@@ -6,7 +6,7 @@ import { tokenizeGradle } from './java-gradle-settings.ts';
 import type { NotRun, PresetProject } from './types.ts';
 
 const testSign =
-  /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|RunWith|Suite)\b|\b(?:extends\s+(?:TestCase|Specification)\b|class\s+\w+\s*:\s*\w+Spec\s*\()/u;
+  /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|RunWith|Suite|JCStressTest)\b|\b(?:extends\s+(?:TestCase|Specification)\b|class\s+\w+\s*:\s*\w+Spec\s*\()/u;
 
 const isTest = ({ read }: PresetProject, path: string) => testSign.test(read(path) ?? '');
 
@@ -1110,7 +1110,7 @@ const gradleFile = /\.gradle(?:\.kts)?$/u;
 const buildFile = /^(?:(.*)\/)?build\.gradle(?:\.kts)?$/u;
 const settingsFile = /^settings\.gradle(?:\.kts)?$/u;
 const gradleSource =
-  /^(?:(.*?)\/)?src\/([^/]*[tT]est[^/]*)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
+  /^(?:(.*?)\/)?src\/([^/]*[tT]est[^/]*|jcstress)\/(?:java|kotlin|groovy)\/.*\.(?:java|kt|groovy)$/u;
 const cucumberTask = /["']se\.thinkcode\.cucumber-runner["']|\bio\.cucumber\.core\.cli\.Main\b/u;
 const cucumberSuite = /@IncludeEngines\(\s*"cucumber"|@Cucumber\b|\bCucumber(?:\.class|::class)/u;
 /** The Nebula plugins add their own test tasks to `check`. */
