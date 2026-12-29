@@ -267,11 +267,11 @@ export const previousProcedures = [
 export const procedure = [
   [
     'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
-    `Open a PR, draft where available, from an empty commit, package ID first. That commit names each requested result: \`${criterionLine}\`.\nOne user's PR is the order.`,
+    `Open a PR, draft where available, from an empty commit, package ID first. Below its title, put each requested result on its own line: \`${criterionLine}\`.\nOne user's PR is the order.`,
   ],
   [
     'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases.',
-    "Check existing behavior first.\nTest refusals and valid cases, reporting each value as the test's last line.",
+    'Check existing behavior first.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver` shows the tool line).',
   ],
   [
     'Keep credentials, private files and host paths out of changes and messages.',
@@ -279,7 +279,7 @@ export const procedure = [
   ],
   [
     'From the clean head checkout root run `temrax deliver` from a trusted external installation.\nWith no local copy, use `npx temrax deliver`.',
-    'From the clean head root, run `temrax deliver` from a trusted external installation (with no local copy, `npx temrax deliver`).',
+    'From the clean head root, run `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
   ],
   ['Limit follow-up to those fixes.', 'Limit follow-ups to those.'],
   [
@@ -290,12 +290,14 @@ export const procedure = [
     'Stop on any other refusal. Verify again if base or head changes.',
     'Stop on other refusals. Re-verify if base or head changes.',
   ],
+  ['Fix or revert a broken delivery first.', 'Fix or revert broken deliveries first.'],
   [
     'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
-    'For a broad request, plan first in `docs/plan/PLAN.md`: name outcome, source and domain milestones,\neach with a user, usable result and prerequisite. Have the owner confirm them.',
+    'For broad requests, plan first in `docs/plan/PLAN.md`: outcome, source and domain milestones\n(user, usable result, prerequisite). Have the owner confirm them.',
   ],
   [
     'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
-    'For a milestone, list packages in `docs/plan/<milestone>.md` at current code.',
+    "List a milestone's packages in `docs/plan/<milestone>.md` at current code.",
   ],
+  ['Start here when the order is clear.', 'Start here for clear orders.'],
 ].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);

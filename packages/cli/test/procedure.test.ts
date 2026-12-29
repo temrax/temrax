@@ -48,7 +48,7 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\. That commit names each requested result: `Criterion <name>: <request> => <value>`\..*reporting each value as the test's last line\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. Below its title, put each requested result on its own line: `Criterion <name>: <request> => <value>`\..*let tests report each value under that name \(`temrax deliver` shows the tool line\)\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
   assert.match(
     ship,
