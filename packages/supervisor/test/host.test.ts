@@ -67,12 +67,18 @@ test(
 const jobPlatforms = { skip: !supported && process.platform !== 'darwin' };
 
 async function waitForEnd(ticket: Ticket) {
-  for (;;) {
+  const deadline = performance.now() + 120_000;
+  while (performance.now() < deadline) {
     const state = hostSupervisor.inspect(ticket);
     if (terminalStates.includes(state.state)) return state.state;
-    if (state.state === 'unconfirmed') assert.equal(state.reason, 'starting');
+    if (state.state === 'unconfirmed') {
+      // On Windows the job can be empty while the keeper finishes the output receipt.
+      assert.equal(state.helper, undefined);
+      assert.ok(state.reason === 'starting' || state.reason === 'writer-outstanding', state.reason);
+    }
     await delay(50);
   }
+  assert.fail('Timed out waiting 120 seconds for the job to end');
 }
 
 test(

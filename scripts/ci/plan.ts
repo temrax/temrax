@@ -74,6 +74,7 @@ import {
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
 const FULL_SHA = /^[0-9a-f]{40}$/;
+const MAPPED_WINDOWS_PARTS = 48;
 
 /** A plan that cannot be made; the job fails and writes nothing. */
 export class PlanRefused extends Error {
@@ -109,7 +110,7 @@ export interface PlanInput {
    * pull request run needs it; without it that run admits nothing.
    */
   readonly repositoryId?: number;
-  /** Optional explicit Windows part count for full-suite merge groups only. */
+  /** Explicit Windows part count for merge groups. Mapped groups honor only 48. */
   readonly fullWindowsParts?: number | string;
 }
 
@@ -345,10 +346,10 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
               (name === 'static' && !queueRunsStatic(configuration)),
         ),
       );
+      const requested =
+        onWindows === undefined ? {} : resolveFullWindowsParts(input.fullWindowsParts);
       const explicit =
-        onWindows !== undefined && selection === undefined
-          ? resolveFullWindowsParts(input.fullWindowsParts)
-          : {};
+        selection === undefined || requested.count === MAPPED_WINDOWS_PARTS ? requested : {};
       return {
         ...base,
         event: 'merge_group',
