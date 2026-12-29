@@ -288,6 +288,10 @@ later commands leave, and how to take it out again.
 
 ## `temrax deliver`
 
+Run `temrax deliver --help` (even outside a project) to see both GitHub pull-request and
+direct-branch delivery, the `Criterion` line format, and the test reporting lines for
+`node --test`, Vitest, pytest, Go, and `TEMRAX_PROOF`.
+
 Run `temrax deliver` without flags at the clean root of the pushed branch. Install
 Temrax outside the checkout. After setup with npx, you can use `npx temrax deliver`
 when the project has no local copy. On GitHub, use one ready pull request to the same repository's
