@@ -81,6 +81,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type DirectCommitIndex,
   type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
@@ -2098,11 +2099,12 @@ async function readStored(
 
 /**
  * Counts commits on the main line after the first recorded delivery that came without Temrax and
- * without a pull request. Inspects only the already-loaded main line from the first recorded
- * delivery forward, with zero extra Git reads.
+ * without a pull request, using the cumulative index built during `readMainLine` and the evidence
+ * set collected during `analyze` (zero extra Git reads, zero traversal of the main line, and zero
+ * extra journal scans).
  */
 export function directCommitsSinceFirstDelivery(
-  line: readonly { readonly commit: string; readonly named: boolean }[],
+  index: DirectCommitIndex,
   deliveries: readonly {
     readonly delivery: string;
     readonly merges: readonly { readonly commit: string; readonly decision?: unknown }[];
@@ -2110,8 +2112,9 @@ export function directCommitsSinceFirstDelivery(
   analysis: Pick<Analysis, 'deliveries'>,
   recordedDeliveryIds: ReadonlySet<string> = new Set(),
 ): number {
+  if (index.totalUnnamed === 0) return 0;
   const byDelivery = new Map(analysis.deliveries.map((item) => [item.delivery, item]));
-  const recordedCommits = new Set<string>();
+  let earliestUnnamed = Infinity;
   for (const { delivery, merges } of deliveries) {
     if (merges.length === 0) continue;
     const item = byDelivery.get(delivery);
@@ -2122,16 +2125,13 @@ export function directCommitsSinceFirstDelivery(
         (item.judgement.checked ||
           item.cost.valued > 0 ||
           Object.values(item.cost.gaps).some((count) => (count ?? 0) > 0)));
-    if (hasRecord) for (const merge of merges) recordedCommits.add(merge.commit);
+    if (!hasRecord) continue;
+    for (const merge of merges) {
+      const before = index.unnamedThrough.get(merge.commit);
+      if (before !== undefined && before < earliestUnnamed) earliestUnnamed = before;
+    }
   }
-  if (recordedCommits.size === 0) return 0;
-  const firstIndex = line.findIndex((entry) => recordedCommits.has(entry.commit));
-  if (firstIndex === -1) return 0;
-  let count = 0;
-  for (let index = firstIndex + 1; index < line.length; index += 1) {
-    if (!line[index]!.named) count += 1;
-  }
-  return count;
+  return earliestUnnamed === Infinity ? 0 : index.totalUnnamed - earliestUnnamed;
 }
 
 export const directCommitsSentence = (count: number): string =>
@@ -2165,6 +2165,7 @@ function viewOf(
     : currentCostNames(selected.lines, readEntry, project.merges.formerNames);
   const lines = [...endAtLanding(costs.lines, deliveries, readEntry), ...refused.lines];
   const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
+  const recordedDeliveryIds = new Set<string>();
   const analysis = analyze(
     {
       singleUser: !project.team,
@@ -2178,6 +2179,7 @@ function viewOf(
     },
     measurements,
     readEntry,
+    recordedDeliveryIds,
   );
   const report = buildReport(
     {
@@ -2192,20 +2194,10 @@ function viewOf(
   );
   const { decisions, config } = project;
   const unfetched = unfetchedOf(project);
-  const recordedDeliveryIds = new Set<string>();
   for (const event of runs?.events ?? [])
     if (event.context.delivery !== undefined) recordedDeliveryIds.add(event.context.delivery);
-  for (const event of analysisEvents(lines, undefined, undefined, readEntry).events) {
-    if (
-      event.context.delivery !== undefined &&
-      (event.kind === 'verification_outcome' ||
-        event.kind === 'review_outcome' ||
-        event.kind === 'gate_decision')
-    )
-      recordedDeliveryIds.add(event.context.delivery);
-  }
   const directCommits = directCommitsSinceFirstDelivery(
-    project.merges.line,
+    project.merges.directCommitsIndex,
     deliveries,
     analysis,
     recordedDeliveryIds,

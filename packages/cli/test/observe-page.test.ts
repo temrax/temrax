@@ -25,7 +25,7 @@ import { SESSION_CANARY } from './support/observed.ts';
 import { dataOf } from './support/page.ts';
 import { costModel, type CostModel } from '../src/ui/cost-model.ts';
 import { renderPage } from '../src/ui/page.ts';
-import { readClients, type JournalView } from '../src/observe.ts';
+import { directCommitsSinceFirstDelivery, readClients, type JournalView } from '../src/observe.ts';
 
 const now = '2026-01-20T12:00:00Z';
 const call = (at: string | null, model = 'claude-haiku-5-5', delivery?: string) => ({
@@ -765,4 +765,71 @@ test('V1.298: direct commits to main without Temrax or a pull request since the 
   );
   assert.ok(!data2.cost!.outcomes.some(({ id }) => id === hotfix || id === colleague));
   assert.ok(renderCostText(html2).includes(twoSentence));
+});
+
+test('V1.298: directCommitsSinceFirstDelivery uses O(1) index lookups independent of preceding history length', () => {
+  for (const preceding of [0, 10_000, 100_000]) {
+    let gets = 0;
+    const recordedCommit = '1'.repeat(40);
+    const backing = new Map<string, number>([[recordedCommit, preceding]]);
+    const unnamedThrough = {
+      ...backing,
+      get(key: string) {
+        gets += 1;
+        return backing.get(key);
+      },
+      has: (key: string) => backing.has(key),
+      entries: () => backing.entries(),
+      keys: () => backing.keys(),
+      values: () => backing.values(),
+      forEach: backing.forEach.bind(backing),
+      [Symbol.iterator]: () => backing[Symbol.iterator](),
+      get size() {
+        return backing.size;
+      },
+    } satisfies ReadonlyMap<string, number>;
+    const count = directCommitsSinceFirstDelivery(
+      { totalUnnamed: preceding + 1, unnamedThrough },
+      [{ delivery: '10', merges: [{ commit: recordedCommit }] }],
+      { deliveries: [] },
+      new Set(['10']),
+    );
+    assert.equal(count, 1, `preceding=${preceding}`);
+    assert.equal(gets, 1, `lookup count must stay constant for preceding=${preceding}`);
+  }
+  // Verify analyze() populates evidencedDeliveries in its single pass without rescanning.
+  const evidenced = new Set<string>();
+  const verificationEvent: ObserverEvent = {
+    schemaVersion: 1,
+    kind: 'verification_outcome',
+    eventId: 'f'.repeat(64),
+    occurredAt: now,
+    observedAt: now,
+    stream: 'operational',
+    source: { adapter: 'verify-result', adapterVersion: 1, formatVersion: '1' },
+    context: { delivery: '4' },
+    payload: {
+      run: 'e'.repeat(64),
+      status: 'passed',
+      complete: true,
+      gateValid: true,
+      candidate: 'c'.repeat(40),
+    },
+  };
+  const { lines, refused } = journalLines(null, [verificationEvent], now, false);
+  assert.equal(refused, 0);
+  analyze(
+    {
+      journalLines: lines,
+      attribution: { attributed: [] },
+      deliveries: [landing(4, now)],
+      predicate: mergedWithRouterApprovalPredicate,
+      catalog: bundledCatalog,
+      expectedSources: [],
+    },
+    undefined,
+    undefined,
+    evidenced,
+  );
+  assert.deepEqual([...evidenced], ['4']);
 });

@@ -925,6 +925,7 @@ export function analyze(
   input: AnalysisInput,
   measurements?: Map<string, UsageMeasurement>,
   readEntry?: EntryReader,
+  evidencedDeliveries?: Set<string>,
 ): Analysis {
   const given = readList(
     input.deliveries,
@@ -1133,6 +1134,14 @@ export function analyze(
   const originLinksByDelivery = new Map<string, Set<string>>();
   for (const event of events) {
     const ownId = event.context.delivery;
+    if (
+      evidencedDeliveries !== undefined &&
+      ownId !== undefined &&
+      (event.kind === 'verification_outcome' ||
+        event.kind === 'review_outcome' ||
+        event.kind === 'gate_decision')
+    )
+      evidencedDeliveries.add(ownId);
     const session = event.context.session;
     const inWindow = session === undefined || active(event, session);
     // A hook records an actual visit, including idle time after Stop. Keep its

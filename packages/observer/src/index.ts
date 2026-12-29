@@ -101,6 +101,7 @@ export {
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,
+  type DirectCommitIndex,
   type LandedHead,
   type LandingDecision,
   type LineEntry,
