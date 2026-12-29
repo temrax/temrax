@@ -64,7 +64,10 @@ const unsupportedManagerFiles = [
   ['pixi.toml', 'Pixi'],
 ] as const;
 
-const requirementsFile = /(?:^|\/)requirements(?:[-_.][^/]*)?\.txt$/u;
+const requirementsFile =
+  /(?:^|\/)(?:requirements(?:[-_.][^/]*)?|(?:dev|test)[-_.]requirements(?:[-_.][^/]*)?)\.txt$/iu;
+const devOrTestRequirementsFile =
+  /^(?:requirements[-_.](?:dev|test)[^/]*|(?:dev|test)[-_.]requirements[^/]*)\.txt$/iu;
 const pytestConfigFiles = new Set([
   'pytest.toml',
   '.pytest.toml',
@@ -1297,6 +1300,22 @@ function projectCommands(
       if (cliMainTests.length > 0) {
         const names = cliMainTests.slice(0, 3).join(', ');
         return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+      }
+      const testReqFile = localPaths
+        .filter((path) => {
+          if (path.includes('/') || !devOrTestRequirementsFile.test(path)) return false;
+          const text = read(path);
+          return (
+            text !== null &&
+            text.split(/\r?\n/u).some((line) => stripTomlComment(line).trim().length > 0)
+          );
+        })
+        .sort()[0];
+      if (testReqFile !== undefined) {
+        if (location === 'nested') {
+          return `Found unittest tests beside ${testReqFile} without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+        }
+        return `Found unittest tests beside ${testReqFile} without pytest declared, so bare pytest cannot run them. Add pytest to ${testReqFile}, or name the test command with --test-command and --test-reports.`;
       }
     }
   }

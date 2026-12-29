@@ -2167,3 +2167,41 @@ test('Python ignores lockfile extras mentions of pytest, refuses __main__ CLI un
   const confirmedRes = await compatConfirmed.init();
   assert.equal(confirmedRes.exit, EXIT.passed, JSON.stringify(confirmedRes.answer));
 });
+
+test('Python preset refuses unittest-only pip suites when dev/test requirements omit pytest', async (t) => {
+  // swiftGuard shape: src/swiftguard declares explicit requirements-dev.txt / requirements-test.txt
+  // without pytest, and all tests use stdlib unittest.
+  const swiftGuard = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements.txt': 'PySide6>=6.12\n',
+    'requirements-dev.txt': '-r requirements.txt\n-r requirements-test.txt\nmypy>=2.4,<3\n',
+    'requirements-test.txt': 'ruff>=0.14,<1\ncoverage>=7.13,<8\nhypothesis>=6.148,<7\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const sgRes = await swiftGuard.init();
+  assert.equal(sgRes.exit, EXIT.refused, JSON.stringify(sgRes.answer));
+  assert.match(String(sgRes.answer.message), /requirements-dev\.txt|requirements-test\.txt/u);
+  assert.match(String(sgRes.answer.message), /without pytest declared/u);
+
+  // Valid twin A: when requirements-test.txt declares pytest, setup succeeds normally.
+  const withPytest = project(t, {
+    'pyproject.toml': '[tool.ruff]\nline-length = 79\n',
+    'requirements.txt': 'PySide6>=6.12\n',
+    'requirements-test.txt': 'pytest>=8.3,<9\ncoverage>=7.13,<8\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const withPytestRes = await withPytest.init();
+  assert.equal(withPytestRes.exit, EXIT.passed, JSON.stringify(withPytestRes.answer));
+
+  // Valid twin B: a pip unittest suite with only runtime requirements.txt (no test/dev requirements
+  // file) keeps running through pytest with the unittest setup note.
+  const runtimeOnly = project(t, {
+    'requirements.txt': 'requests>=2.32\n',
+    'tests/test_mail.py':
+      'import unittest\nclass MailTests(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n',
+  });
+  const runtimeRes = await runtimeOnly.init();
+  assert.equal(runtimeRes.exit, EXIT.passed, JSON.stringify(runtimeRes.answer));
+});
