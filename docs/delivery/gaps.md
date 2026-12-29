@@ -129,7 +129,10 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   (`connectedAndroidTest`, `com.android.test`) and non-JVM Multiplatform target suites (such as
   iOS, native, or browser targets) are named under `notRun` (tests setup left out) and require a
   device, emulator, or matching host OS.
-- **Protected default branch without a merge queue.** Delivery has three exit-0 outcomes:
+- **Owner decides.** When the target branch [reserves the merge](configuration-contract.md#reserve-the-merge-for-the-owner),
+  a successful handover (`verified`) leaves even a writable branch unchanged. Temrax
+  skips queue submission and provides no merge command. The owner can still merge on the server.
+- **Default delivery.** Delivery has three exit-0 outcomes:
   `merged` (direct fast-forward where default-branch rules and repository merge settings allow it:
   `CREATION`, `DELETION`, and `NON_FAST_FORWARD` rules do not stop it, while squash-only
   repositories land only single-commit branches directly), `enqueued` (submitted to a GitHub merge

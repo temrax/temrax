@@ -73,7 +73,7 @@ test('Go asset hints follow effective commands across repeat and explicit setup'
 });
 
 test('an unsupported observation configuration names the explicit branch read from Git', async (t) => {
-  const p = project(t, { [config]: '{"schemaVersion":11}\n' });
+  const p = project(t, { [config]: '{"schemaVersion":12}\n' });
   git(p.folder, ['branch', 'preview']);
   const { host, lines } = makeHost(t);
   const ref = 'refs/heads/preview';

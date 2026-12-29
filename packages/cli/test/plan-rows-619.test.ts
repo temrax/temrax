@@ -40,7 +40,7 @@ import { typedIn } from './support/typed-in.ts';
 import { gitPath, makeHost, makeWorld } from './support/world.ts';
 
 const site = 'division.ghe.com';
-const versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const versions = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 function localProject(t: TestContext, server = site) {
   const world = makeHost(t);
   const repository = join(world.root, 'repo');

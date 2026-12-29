@@ -33,7 +33,12 @@ import type {
   PreliminaryJudged,
   PreliminaryRefusal,
 } from '@temrax/gate';
-import { operationSettings, type EffectiveConfig } from '@temrax/core/config';
+import {
+  fromVersion10,
+  operationSettings,
+  ownerMerges,
+  type EffectiveConfig,
+} from '@temrax/core/config';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
   addCheckout,
@@ -425,6 +430,24 @@ export function handOver(
       // As the collection in the background does: without its name the main line would be guessed.
       collect: `temrax observe ${printed === null ? '' : `--repository ${printed} `}--fetch --main refs/remotes/origin/${target} --github-repository ${repository} --github-pull-request ${id}`,
     },
+  };
+}
+
+function forOwner(config: EffectiveConfig, repository: string, { pull, target, asks }: HandOver) {
+  const site = (fromVersion10(config) && config.githubHost) || 'github.com';
+  const url = 'https://' + site + '/' + repository + '/pull/' + pull.id;
+  return {
+    hint: cures.ownerMerge(
+      target,
+      pull.base,
+      pull.head,
+      'Merge it on GitHub at ' + url + '.',
+      asks,
+    ),
+    target,
+    url,
+    asks,
+    next: { merge: null, collect: null },
   };
 }
 
@@ -921,6 +944,7 @@ type ExpectedPull = {
   head: string;
   main: string;
   fixedBase?: boolean;
+  owner?: boolean;
 };
 
 /** A delivery has already verified this head. Bind the fresh platform read before any report or merge. */
@@ -1030,12 +1054,14 @@ async function decide(
         exit,
         // Before everything else: this exit of 0 is no landing.
         ...(landing
-          ? handOver(
-              delivery.name,
-              landing,
-              expected ? null : delivery.repository.repository,
-              host.platform,
-            )
+          ? owner
+            ? forOwner(configuration.config, delivery.name, landing)
+            : handOver(
+                delivery.name,
+                landing,
+                expected ? null : delivery.repository.repository,
+                host.platform,
+              )
           : {}),
         pullRequest: delivery.number,
         base: pull.base,
@@ -1057,9 +1083,18 @@ async function decide(
   checkCi(delivery.ci, configuration.config);
   // A valid team base requires the server gate. Without a queue the locked job runs it.
   const team = operationSettings(configuration.config).mode === 'team';
+  const owner = ownerMerges(configuration.config);
+  if (expected && (expected.owner ?? false) !== owner)
+    throw new CliRefusal('base_changed', 'The target changed who merges. Start delivery again.');
+  const land = owner ? vcs.handOver : vcs.fastForward;
+  if (owner && (delivery.adapter.vcs !== 'github' || !land))
+    throw new CliRefusal(
+      'delivery_mode',
+      'The project reserves the merge for its owner. Use temrax deliver.',
+    );
   if (
     expected &&
-    (team || capabilities.queue !== 'blocked' || !vcs.fastForward) &&
+    (team || capabilities.queue !== 'blocked' || !land) &&
     !(await isAncestor(delivery.repository, pull.base, pull.head))
   )
     throw new CliRefusal(
@@ -1088,7 +1123,7 @@ async function decide(
   }
   refuseUnderRequiredQueueGate(configuration.config);
   if (delivery.adapter.vcs === 'github') {
-    if (!team && capabilities.queue === 'blocked' && vcs.fastForward) {
+    if (!team && (owner || capabilities.queue === 'blocked') && land) {
       try {
         if (
           pull.base === pull.head ||
@@ -1098,7 +1133,7 @@ async function decide(
       } catch (error) {
         return stopped(error, delivery.repository);
       }
-      const direct = { report: vcs.report.bind(vcs), merge: vcs.fastForward };
+      const direct = { report: vcs.report.bind(vcs), merge: land };
       return decideOnPlatform(
         host,
         delivery,

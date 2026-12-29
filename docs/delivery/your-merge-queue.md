@@ -3,8 +3,10 @@
 First set up your repository on its default branch with `npx temrax init` (and commit and push the
 setup files). `temrax deliver` then works with a GitHub merge queue in every language, also with
 your own [test command](../design/test-commands.md). It runs the configured tests on your computer, compares any named criteria against reported
-values, lets the gate judge the change, and puts that commit into the queue. A red test or
-differing criterion value puts nothing into it. The answer is `enqueued`. GitHub merges the change
+values and lets the gate judge the change. By default it submits the checked commit. If you
+[reserve the merge](configuration-contract.md#reserve-the-merge-for-the-owner), Temrax leaves
+submission to you and shows the pull request link instead. A red test or
+differing criterion value puts nothing into it. A successful submission returns `enqueued`. GitHub merges the change
 once the queue and your CI checks pass. A queued change counts as **Verified** only when it lands
 alone at the exact head and tree Temrax observed (and without an unrecorded required review); if
 the queue combines it with other pull requests, the combined tree was not observed locally and

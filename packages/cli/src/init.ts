@@ -1684,7 +1684,7 @@ export async function init(
     if (team || config.teamCheck !== undefined) refuseTeamHost();
     // Keep the project's command layout byte for byte when its host is already confirmed.
     if (config.githubHost !== githubHost)
-      settings = json({ ...config, schemaVersion: 10, githubHost });
+      settings = json({ ...config, schemaVersion: Math.max(config.schemaVersion, 10), githubHost });
   }
 
   const formattedSettings =

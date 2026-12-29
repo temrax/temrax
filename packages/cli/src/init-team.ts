@@ -329,7 +329,7 @@ export function checkExistingTeamCompatibility(root: string): void {
     return;
   }
   const version = parsed.schemaVersion;
-  if (typeof version === 'number' && version > 10) return;
+  if (typeof version === 'number' && version > 11) return;
   if (parsed.githubHost !== undefined) refuseTeamHost();
   const operation = parsed.operation as { mode?: unknown } | undefined;
   if (operation?.mode === 'team') {

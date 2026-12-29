@@ -262,6 +262,7 @@ async function rebasedHeads(
 ) {
   const place = new Map(commits.map((item, index) => [item.commit, index]));
   const rebased = new Map<string, MergeDecision>();
+  const rewrites = new Map<string, { parent: string; base: string }>();
   /** The commits below the last one of each row: they are parts of it, no landings. */
   const parts = new Set<string>();
   for (const decision of new Set(byTree.values())) {
@@ -287,10 +288,14 @@ async function rebasedHeads(
       subject === written[index].subject;
     if (!work.length || work.length !== written.length || !work.every(same)) continue;
     if (goesOn(commits, last)) continue;
-    rebased.set(row.at(-1)!.commit, decision);
+    const end = row.at(-1)!;
+    rebased.set(end.commit, decision);
+    // GitHub reports the last commit's parent. It is inside a multi-commit rewrite.
+    // A leading empty step on main can instead be an intervening change of base.
+    rewrites.set(end.commit, { parent: end.parents[0]!, base: written[0]!.parents[0]! });
     for (const { commit } of row.slice(0, -1)) parts.add(commit);
   }
-  return { rebased, parts };
+  return { rebased, parts, rewrites };
 }
 
 const ONE_GO_MS = 60_000;
@@ -349,7 +354,7 @@ export async function readMainLine(
   const decided = mergeDecisions(decisions);
   const { byHead, byTree } = decided;
   const commits = await landedLine(repository, settings.main, byHead, direct);
-  const { rebased, parts } = await rebasedHeads(repository, commits, decided);
+  const { rebased, parts, rewrites } = await rebasedHeads(repository, commits, decided);
   const pulls = decidedPulls(decisions);
   const merges: DeliveryMerge[] = [];
   const landings: Landing[] = [];
@@ -426,6 +431,7 @@ export async function readMainLine(
     landings,
     heads,
     witnessedHeads,
+    rewrites,
     line,
     trees,
     formerNames,
