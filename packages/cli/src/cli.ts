@@ -116,10 +116,10 @@ With options, supply both --repository (fully qualified path) and --base (full c
 Options:
   --repository <dir>       fully qualified path to the Git checkout
   --base <commit>          full base commit SHA to compare against
-  --approval <file>        approved verification plan file
+  --approval <digest>      approved verification plan digest
+  --known-failing <digest> approved known-failing list digest (requires --approval)
   --contract <file>        contract file (team mode)
-  --enforcing              enforce required verification checks
-  --known-failing <file>   known-failing test list
+  --enforcing <prefix>     relative path prefix to enforce (repeatable)
   --git <file>             path to Git executable
   --node <file>            path to Node.js executable
   --python <file>          path to Python executable

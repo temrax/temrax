@@ -16,13 +16,20 @@ import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { parseOptions, type OptionSpec, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
-import { PYTHON_PROJECT_FILES, PYTHON_TEST_COMMAND } from '../init-advice.ts';
+import {
+  PYTHON_CACHE_TEST_COMMAND,
+  PYTHON_PROJECT_FILES,
+  PYTHON_TEST_COMMAND,
+} from '../init-advice.ts';
+import { CTEST_SCRIPT } from '../presets/cpp.ts';
 import {
   findProjects,
   isBazelTest,
   type FoundProject,
   type TestsNotRun,
 } from '../presets/index.ts';
+import { UNITTEST_SCRIPT } from '../presets/python-unittest.ts';
+import { profile as NEXTEST_PROFILE } from '../presets/rust.ts';
 import type { PresetAnswer } from '../presets/types.ts';
 import { gitExecutable } from '../settings.ts';
 import { shellWord } from '../shell-word.ts';
@@ -400,7 +407,7 @@ function commandLineOf(tool: string, args: readonly string[] | undefined): strin
   const words = [tool, ...(args ?? [])];
   const parts: string[] = [];
   for (const word of words) {
-    if (word.length === 0 || /[\r\n\0"]/u.test(word)) return null;
+    if (word.length === 0 || /[\r\n\0"$`\\]/u.test(word)) return null;
     if (/[\s']/u.test(word)) {
       if (word.includes("'")) return null;
       parts.push(`'${word}'`);
@@ -417,10 +424,10 @@ function combinedMarkerlessInitLine(
     readonly project: FoundProject;
     readonly answer: Exclude<PresetAnswer, string>;
   }[],
-  kept: { readonly project: FoundProject; readonly answer: PresetAnswer } | undefined,
+  keptCovered: boolean,
   markerlessPython: readonly { readonly folder: string }[],
 ): string | null {
-  if (kept !== undefined && !covered.some((item) => item === kept)) return null;
+  if (!keptCovered) return null;
   const entries: {
     readonly line: string;
     readonly report: string;
@@ -431,20 +438,37 @@ function combinedMarkerlessInitLine(
   for (const { project, answer } of covered) {
     for (const name of answer.environment) environment.add(name);
     for (const command of answer.commands) {
+      if (command.paths && command.paths.length > 0) return null;
+      if (command.wrapper !== undefined && !command.tool.startsWith('./')) return null;
+      if (
+        command.args?.some((arg) => arg === CTEST_SCRIPT || arg === UNITTEST_SCRIPT) ||
+        (command.tool === 'cargo' &&
+          command.args?.[0] === 'nextest' &&
+          command.args.includes(NEXTEST_PROFILE))
+      )
+        return null;
       const line = commandLineOf(command.tool, command.args);
       if (line === null) return null;
       const report =
         command.reports === 'stdout'
           ? 'stdout'
-          : command.reports.length === 1
+          : command.reports.length === 1 &&
+              command.reports[0]!.modules === undefined &&
+              command.reports[0]!.optional !== true
             ? (command.reports[0]?.files ?? null)
             : null;
-      if (report === null || /[\r\n\0"]/u.test(report)) return null;
+      if (report === null || /[\r\n\0"$`\\]/u.test(report)) return null;
+      const folder =
+        command.cwd === undefined || command.cwd === '.'
+          ? project.folder
+          : project.folder === '.'
+            ? command.cwd
+            : posix.join(project.folder, command.cwd);
       entries.push({
         line,
         report,
         format: command.format,
-        folder: project.folder,
+        folder,
       });
     }
   }
@@ -453,7 +477,7 @@ function combinedMarkerlessInitLine(
     if (seenFolders.has(folder)) continue;
     seenFolders.add(folder);
     entries.push({
-      line: PYTHON_TEST_COMMAND,
+      line: PYTHON_CACHE_TEST_COMMAND,
       report: '{reports}/pytest.xml',
       format: 'junit-xml',
       folder,
@@ -464,7 +488,10 @@ function combinedMarkerlessInitLine(
   const needsFolder = entries.some(({ folder }) => folder !== '.');
   const flags: string[] = [];
   for (const entry of entries) {
-    flags.push(`--test-command "${entry.line}"`, `--test-reports "${entry.report}"`);
+    flags.push(
+      `--test-command "${entry.line}"`,
+      entry.report === 'stdout' ? '--test-reports stdout' : `--test-reports "${entry.report}"`,
+    );
     if (needsFormat) flags.push(`--test-format ${entry.format}`);
     if (needsFolder) {
       const folderWord = shellWord(entry.folder);
@@ -553,15 +580,16 @@ export function recognizedCommands(
           coveredTestFiles === 0 &&
           refused.length === 0));
     if (!coveredWins) {
+      const keptCovered = kept === undefined || covered.includes(kept);
       const combinedLine =
-        activeCovered.size > 0 && markerlessPython.length > 0
+        refused.length === 0 && activeCovered.size > 0 && markerlessPython.length > 0
           ? combinedMarkerlessInitLine(
               covered.flatMap((item) =>
                 typeof item.answer === 'string'
                   ? []
                   : [{ project: item.project, answer: item.answer }],
               ),
-              kept,
+              keptCovered,
               markerlessPython,
             )
           : null;

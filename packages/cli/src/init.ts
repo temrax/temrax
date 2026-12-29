@@ -1140,14 +1140,14 @@ function recognized(root: string, paths: readonly string[], adapter: 'node' | 'p
       );
       const folders = withoutTests.map((folder) => `"${folder}"`).join(', ');
       const titles = [...new Set(observed.map(({ project }) => project.preset.title))];
+      const targetFolder = observed.length === 1 ? observed[0]!.project.folder : '.';
       const hint =
         titles.length === 1
           ? titles[0] === '.NET'
-            ? (dotnetMtpHint(root, observed[0]!.project.folder, paths, notRun) ??
-              hintForTechnology('.NET'))
+            ? (dotnetMtpHint(root, targetFolder, paths, notRun) ?? hintForTechnology('.NET'))
             : hintForTechnology(titles[0]!)
           : generalCommandHint();
-      const commandHint = inFolder(hint, observed.length === 1 ? observed[0]!.project.folder : '.');
+      const commandHint = inFolder(hint, targetFolder);
       // The preset found tests. Keep its setup instructions, without a second command
       // that omits the converter or suggests swift test for an Xcode target.
       if (notRun.length > 0 && withoutTests.length === 0) {

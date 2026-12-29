@@ -378,16 +378,21 @@ function hostMismatchMessage(
   expected: string,
   actual: string | null,
   subject: string,
-  confirm?: string,
+  options: {
+    readonly confirm?: string;
+    readonly pinned: boolean;
+    readonly isInit: boolean;
+  },
 ): string {
-  if (confirm !== undefined && confirm !== expected && actual === expected)
-    return `${subject} requires a single origin on ${expected} (this repository pins ${expected}, not ${confirm}). Check "git remote -v" or omit --github-host.`;
-  if (actual !== null && actual !== expected)
-    return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v"${
-      expected === publicHost
-        ? ' or use a command supported on non-GitHub hosts (init, verify run, deliver, observe, ui)'
-        : ` or pass --github-host ${actual}`
-    }.`;
+  if (options.confirm !== undefined && options.confirm !== expected && actual === expected)
+    return `${subject} requires a single origin on ${expected} (this repository pins ${expected}, not ${options.confirm}). Check "git remote -v" or omit --github-host.`;
+  if (actual !== null && actual !== expected) {
+    if (options.isInit && !options.pinned)
+      return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or pass --github-host ${actual}.`;
+    if (options.pinned)
+      return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or update githubHost on the default branch.`;
+    return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or use a command supported on non-GitHub hosts (init, verify run, deliver, observe, ui).`;
+  }
   return `${subject} requires a single origin on ${expected}, but no single origin remote was found. Check "git remote -v".`;
 }
 
@@ -494,7 +499,11 @@ export async function githubSite(
           : 'This GitHub operation';
       throw new CliRefusal(
         'github_host_mismatch',
-        hostMismatchMessage(expected, actual, subject, init?.confirm),
+        hostMismatchMessage(expected, actual, subject, {
+          confirm: init?.confirm,
+          pinned: configured !== undefined,
+          isInit: init !== undefined,
+        }),
       );
     }
     return {

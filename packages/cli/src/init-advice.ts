@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
+import { commandWords } from './commands/command-line.ts';
 import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -14,6 +16,8 @@ import { shellWord } from './shell-word.ts';
 export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 export const PYTHON_TEST_COMMAND =
   'python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml';
+export const PYTHON_CACHE_TEST_COMMAND =
+  'python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml';
 
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
@@ -123,12 +127,37 @@ export function dotnetMtpHint(
     return null;
   })();
   const relativeProject =
-    projectFile && folder !== '.' && projectFile.startsWith(`${folder}/`)
-      ? projectFile.slice(folder.length + 1)
-      : projectFile;
-  const projectArg =
-    relativeProject && shellWord(relativeProject) !== null ? `--project ./${relativeProject} ` : '';
-  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "dotnet test ${projectArg}--no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx" --test-format trx --test-reports "{reports}/dotnet.trx".`;
+    projectFile === null
+      ? null
+      : folder === '.'
+        ? projectFile
+        : projectFile.startsWith(`${folder}/`)
+          ? projectFile.slice(folder.length + 1)
+          : null;
+  const projectWords = (() => {
+    if (relativeProject === null || /["'$`\\\r\n\0]/u.test(relativeProject)) return null;
+    const target = `./${relativeProject}`;
+    const token = /\s/u.test(target) ? `'${target}'` : target;
+    const expected = [
+      'dotnet',
+      'test',
+      '--project',
+      target,
+      '--no-restore',
+      '-p:UseSharedCompilation=false',
+      '--results-directory',
+      '{reports}',
+      '--report-trx',
+      '--report-trx-filename',
+      'dotnet.trx',
+    ];
+    const cmd = `dotnet test --project ${token} --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx`;
+    return isDeepStrictEqual(commandWords(cmd), expected) ? cmd : null;
+  })();
+  const command =
+    projectWords ??
+    'dotnet test --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx';
+  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`;
 }
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {

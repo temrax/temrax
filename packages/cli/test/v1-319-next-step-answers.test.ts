@@ -172,6 +172,27 @@ test('V1.319 (3): github_host_mismatch names what needs GitHub, the actual host,
     assert.match(error.message, /git remote -v/u);
     return true;
   });
+
+  // Pinned Enterprise host mismatch: never advise --github-host for non-init or already-pinned repos.
+  git(root, ['remote', 'remove', 'origin']);
+  git(root, ['remote', 'add', 'origin', 'https://other.example.org/org/repo.git']);
+  writeFiles(root, {
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 10,
+      githubHost: 'ghe.example.org',
+    }),
+  });
+  git(root, ['add', 'temrax.config.json']);
+  git(root, ['-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'pin']);
+  for (const purpose of ['api', { confirm: 'other.example.org' }] as const) {
+    await assert.rejects(githubSite(repo, purpose), (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'github_host_mismatch');
+      assert.doesNotMatch(error.message, /pass --github-host/u);
+      assert.match(error.message, /update githubHost on the default branch/u);
+      return true;
+    });
+  }
 });
 
 test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, while unknown subcommands still refuse', async (t) => {
@@ -198,12 +219,15 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
     assert.ok(lines.at(-1)!.includes(`temrax ${argv[0]}`), `${argv.join(' ')} -> ${lines.at(-1)}`);
   }
 
-  // `verify run --help` specifically names --repository and --base.
+  // `verify run --help` specifically names --repository, --base, digest options, and enforcing prefix.
   await run(['verify', 'run', '--help'], host);
   const verifyRunHelp = lines.at(-1)!;
   assert.match(verifyRunHelp, /temrax verify run/u);
-  assert.match(verifyRunHelp, /--repository/u);
-  assert.match(verifyRunHelp, /--base/u);
+  assert.match(verifyRunHelp, /--repository <dir>/u);
+  assert.match(verifyRunHelp, /--base <commit>/u);
+  assert.match(verifyRunHelp, /--approval <digest>/u);
+  assert.match(verifyRunHelp, /--known-failing <digest>.*requires --approval/u);
+  assert.match(verifyRunHelp, /--enforcing <prefix>/u);
 
   // Refusal counterpart: unknown subcommand with --help still refuses.
   const unknownExit = await run(['verify', 'bogus', '--help'], host);
@@ -247,6 +271,93 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
   assert.ok(extracted !== null, `expected copyable line in: ${answer.message}`);
   const rtExit = await run(['init', '--repository', root, ...extracted!], host);
   assert.equal(rtExit, EXIT.passed, lines.at(-1));
+
+  // Nested .NET folder with spaces in .csproj path preserves --test-folder and single quoted --project arg.
+  const nested = makeHost(t);
+  writeFiles(nested.root, {
+    'backend/global.json': JSON.stringify({
+      sdk: { version: '10.0.100' },
+      test: { runner: 'Microsoft.Testing.Platform' },
+    }),
+    'backend/Directory.Build.targets':
+      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
+    'backend/My Tests/App.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
+    'backend/My Tests/UnitTests.cs': 'public class UnitTests { [Fact] public void Passes() {} }\n',
+  });
+  git(nested.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(nested.root, ['add', '--all']);
+  git(nested.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const nestedExit = await run(['init', '--repository', nested.root], nested.host);
+  assert.equal(nestedExit, EXIT.refused);
+  const nestedAnswer = JSON.parse(nested.lines.at(-1)!);
+  assert.equal(nestedAnswer.refusal, 'stack_unknown');
+  assert.match(nestedAnswer.message, /--project '\.\/My Tests\/App\.Tests\.csproj'/u);
+  assert.match(nestedAnswer.message, /--test-folder backend/u);
+  const nestedArgs = extractInitArgs(nestedAnswer.message);
+  assert.ok(nestedArgs !== null, nestedAnswer.message);
+  const nestedRt = await run(['init', '--repository', nested.root, ...nestedArgs!], nested.host);
+  assert.equal(nestedRt, EXIT.passed, nested.lines.at(-1));
+  const nestedCfg = JSON.parse(readFileSync(join(nested.root, 'temrax.config.json'), 'utf8'));
+  assert.equal(nestedCfg.evidence.stack.commands[0].cwd, 'backend');
+  assert.ok(
+    nestedCfg.evidence.stack.commands[0].args.includes('./My Tests/App.Tests.csproj'),
+    JSON.stringify(nestedCfg.evidence.stack.commands[0].args),
+  );
+
+  // Two nested .NET folders under a root global.json run from repo root and keep the folder prefix in --project.
+  const multi = makeHost(t);
+  writeFiles(multi.root, {
+    'global.json': JSON.stringify({
+      sdk: { version: '10.0.100' },
+      test: { runner: 'Microsoft.Testing.Platform' },
+    }),
+    'a/Directory.Build.targets':
+      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
+    'a/My Tests/App.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
+    'a/My Tests/UnitTests.cs': 'public class UnitTests { [Fact] public void Passes() {} }\n',
+    'b/Directory.Build.targets':
+      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
+    'b/Other.Tests/Other.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
+    'b/Other.Tests/OtherTests.cs': 'public class OtherTests { [Fact] public void Passes() {} }\n',
+  });
+  git(multi.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(multi.root, ['add', '--all']);
+  git(multi.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const multiExit = await run(['init', '--repository', multi.root], multi.host);
+  assert.equal(multiExit, EXIT.refused);
+  const multiAnswer = JSON.parse(multi.lines.at(-1)!);
+  assert.equal(multiAnswer.refusal, 'stack_unknown');
+  assert.match(multiAnswer.message, /--project '\.\/a\/My Tests\/App\.Tests\.csproj'/u);
+  assert.doesNotMatch(multiAnswer.message, /--test-folder/u);
+  const multiArgs = extractInitArgs(multiAnswer.message);
+  assert.ok(multiArgs !== null, multiAnswer.message);
+  const multiRt = await run(['init', '--repository', multi.root, ...multiArgs!], multi.host);
+  assert.equal(multiRt, EXIT.passed, multi.lines.at(-1));
+  const multiCfg = JSON.parse(readFileSync(join(multi.root, 'temrax.config.json'), 'utf8'));
+  assert.equal(multiCfg.evidence.stack.commands[0].cwd, undefined);
+  assert.ok(
+    multiCfg.evidence.stack.commands[0].args.includes('./a/My Tests/App.Tests.csproj'),
+    JSON.stringify(multiCfg.evidence.stack.commands[0].args),
+  );
 });
 
 test('V1.319 (6): build-stopped hint mentions updating temrax.config.json on the default branch if the command is wrong', () => {
@@ -315,7 +426,7 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
     },
   );
   assert.match(refusalMessage, /go test/u);
-  assert.match(refusalMessage, /python -B -m pytest/u);
+  assert.match(refusalMessage, /python -B -m pytest -o cache_dir=\{reports\}\/pytest-cache/u);
   assert.match(refusalMessage, /scripts\/pod-scheduler/u);
 
   const extracted = extractInitArgs(refusalMessage);
@@ -326,4 +437,101 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
   const tools = written.evidence.stack.commands.map((c: { tool: string }) => c.tool);
   assert.ok(tools.includes('go'), `must keep covered go suite: ${JSON.stringify(tools)}`);
   assert.ok(tools.includes('python'), `must include python suite: ${JSON.stringify(tools)}`);
+  const pyCmd = written.evidence.stack.commands.find((c: { tool: string }) => c.tool === 'python');
+  assert.equal(pyCmd.cwd, 'scripts/pod-scheduler');
+  assert.ok(pyCmd.args.includes('cache_dir={reports}/pytest-cache'));
+
+  // Preserves command.cwd for a non-root workspace member (e.g. direct Mocha workspace package) instead of dropping to root.
+  const mocha = makeHost(t);
+  writeFiles(mocha.root, {
+    'package.json': JSON.stringify({
+      name: 'mono',
+      private: true,
+      workspaces: ['packages/*'],
+    }),
+    'package-lock.json': JSON.stringify({ lockfileVersion: 3, packages: {} }),
+    'packages/sub/package.json': JSON.stringify({
+      name: 'sub',
+      devDependencies: { mocha: '10.0.0' },
+    }),
+    'packages/sub/test/a.test.js': 'it("ok", () => {});\n',
+    'tools/tests/test_one.py': 'def test_one(): pass\n',
+    'tools/tests/test_two.py': 'def test_two(): pass\n',
+  });
+  git(mocha.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(mocha.root, ['add', '--all']);
+  git(mocha.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  let mochaMessage = '';
+  assert.throws(
+    () =>
+      recognizedCommands(
+        mocha.root,
+        [
+          'package.json',
+          'package-lock.json',
+          'packages/sub/package.json',
+          'packages/sub/test/a.test.js',
+          'tools/tests/test_one.py',
+          'tools/tests/test_two.py',
+        ],
+        null,
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'stack_unsupported');
+      mochaMessage = error.message;
+      return true;
+    },
+  );
+  assert.match(mochaMessage, /--test-folder packages\/sub/u);
+  assert.match(mochaMessage, /--test-folder tools/u);
+  const mochaArgs = extractInitArgs(mochaMessage);
+  assert.ok(mochaArgs !== null, mochaMessage);
+  const mochaRt = await run(['init', '--repository', mocha.root, ...mochaArgs!], mocha.host);
+  assert.equal(mochaRt, EXIT.passed, mocha.lines.at(-1));
+  const mochaCfg = JSON.parse(readFileSync(join(mocha.root, 'temrax.config.json'), 'utf8'));
+  const mochaCmd = mochaCfg.evidence.stack.commands.find((c: { tool: string }) => c.tool === 'npx');
+  assert.equal(mochaCmd?.cwd, 'packages/sub');
+
+  // Built-in kept adapter without explicit commands declines a combined line instead of dropping the built-in suite.
+  const keptNode = makeHost(t);
+  writeFiles(keptNode.root, {
+    'package.json': JSON.stringify({ name: 'shop' }),
+    'test/a.test.mjs': 'import test from "node:test"; test("ok", () => {});\n',
+    'go.mod': 'module example.com/shop\n\ngo 1.24\n',
+    'bench_test.go': 'package shop\nimport "testing"\nfunc TestBench(t *testing.T) {}\n',
+    'tools/tests/test_one.py': 'def test_one(): pass\n',
+    'tools/tests/test_two.py': 'def test_two(): pass\n',
+    'tools/tests/test_three.py': 'def test_three(): pass\n',
+  });
+  assert.throws(
+    () =>
+      recognizedCommands(
+        keptNode.root,
+        [
+          'package.json',
+          'test/a.test.mjs',
+          'go.mod',
+          'bench_test.go',
+          'tools/tests/test_one.py',
+          'tools/tests/test_two.py',
+          'tools/tests/test_three.py',
+        ],
+        'node',
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof CliRefusal);
+      assert.equal(error.code, 'stack_unsupported');
+      assert.doesNotMatch(error.message, /for example: temrax init/u);
+      return true;
+    },
+  );
 });
