@@ -3,6 +3,7 @@
 // flags. Config-only setups and plain npm/pnpm projects keep direct commands and the version 7
 // Node adapter byte for byte. Unhandled runners, scripts, or filters are refused by name.
 import { posix } from 'node:path';
+import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
@@ -3283,8 +3284,11 @@ function planCommands(
         (target.scriptKey === undefined || target.scriptKey === 'test') &&
         /^(?:node|playwright)$/u.test(target.runner) &&
         !target.wrapped &&
-        (target.runner === 'node' ||
-          (!target.args?.length && !target.addRun && rootPlaywrightStatic)),
+        (target.runner === 'node'
+          ? target.scriptKey === 'test'
+            ? readNodeTestScript(rawTestScript).outcome === 'read'
+            : !target.args?.length
+          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
     );
   return {
     commands: result,

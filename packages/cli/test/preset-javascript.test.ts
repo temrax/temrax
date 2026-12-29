@@ -2329,3 +2329,47 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   const validRes = await validHop.init();
   assert.equal(validRes.exit, EXIT.passed, JSON.stringify(validRes.answer));
 });
+
+test('init keeps the command stack when a root node --test script uses options runner-node refuses', async (t) => {
+  // hyper-express shape: node --test with --test-concurrency=1 cannot be read by @temrax/runner-node,
+  // so init must emit the working command stack instead of falling back to built-in stack: "node".
+  const hyperExpress = project(t, {
+    'package.json': JSON.stringify({
+      name: 'hyper-express',
+      scripts: {
+        test: 'node --test --test-concurrency=1 tests/index.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'tests/index.js': "import 'node:test';\n",
+  });
+  const hyperRes = await hyperExpress.init();
+  assert.equal(hyperRes.exit, EXIT.passed, JSON.stringify(hyperRes.answer));
+  assert.equal(hyperRes.answer.stack, 'command', JSON.stringify(hyperRes.answer));
+  assert.equal(hyperRes.answer.hint, undefined, JSON.stringify(hyperRes.answer));
+  const cmds = hyperExpress.stack().commands!;
+  assert.equal(cmds.length, 1);
+  assert.equal(cmds[0]!.tool, 'node');
+  assert.deepEqual(cmds[0]!.args, [
+    '--test-reporter=junit',
+    '--test-reporter-destination={reports}/node.xml',
+    '--test',
+    '--test-concurrency=1',
+    'tests/index.js',
+  ]);
+
+  // Valid twin: a plain pattern script readable by @temrax/runner-node stays on built-in stack: "node".
+  const plainNode = project(t, {
+    'package.json': JSON.stringify({
+      name: 'plain-node',
+      scripts: {
+        test: 'node --test test/*.test.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/sum.test.js': "import 'node:test';\n",
+  });
+  const plainRes = await plainNode.init();
+  assert.equal(plainRes.exit, EXIT.passed, JSON.stringify(plainRes.answer));
+  assert.equal(plainRes.answer.stack, 'node', JSON.stringify(plainRes.answer));
+});
