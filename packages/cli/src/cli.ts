@@ -140,6 +140,7 @@ Options:
 const SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
   'review run': REVIEW_RUN_HELP,
   'verify run': VERIFY_RUN_HELP,
+  'verify check': VERIFY_CHECK_HELP,
 };
 
 const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string>>>> = {
@@ -152,6 +153,7 @@ const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string
     'plan',
     'approve',
     'run',
+    'check',
     'confirm',
     'confirmation',
     'recheck',
@@ -313,10 +315,6 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
       host.write(SUBCOMMAND_HELP[`${name} ${rest[0]!}`] ?? HELP[name as CommandName]);
       return EXIT.passed;
     }
-  }
-  if (name === 'verify' && rest.length === 2 && rest[0] === 'check' && isHelpFlag(rest[1])) {
-    host.write(VERIFY_CHECK_HELP);
-    return EXIT.passed;
   }
   try {
     if (showVersion) {
