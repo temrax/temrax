@@ -42,11 +42,12 @@ agent skill files locally, and prints an honest summary note:
 > You can use setup, verify run, observe, ui and single-user deliver here. Reviews on the request,
 > team mode and a merge queue are not available on this host.
 
-When `origin` is a readable credential-free HTTPS address, an absolute local path, or a `file://`
-URL, plain `npx temrax init` compares local `refs/heads/main` against the remote and stops with
-`base_changed` before writing if they differ. For SSH origins, credential-bearing URLs, or explicit
-`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that `main`
-was not checked.
+When `origin` is a reachable credential-free HTTPS or SSH address, a local path, or a `file://`
+URL, plain `npx temrax init` compares the local default branch (`origin/HEAD`, `HEAD`, or `main`)
+against `origin` non-interactively and stops with `base_changed` before writing if they differ. For
+credential-bearing URLs, unreachable remotes, or explicit
+`npx temrax init --repository "<absolute-path-to-repo>"`, setup stays local and notes that the
+branch was not checked against `origin`.
 
 Commit the generated setup files on the default branch and push them:
 
@@ -157,7 +158,7 @@ quotes:
 npx temrax init --repository "<absolute-path-to-repo>" --github-host ghe.example.com
 ```
 
-Temrax writes `"schemaVersion": 10` and `"githubHost": "ghe.example.com"` into
+Temrax writes `"schemaVersion": 10` (or keeps `11` if already set) and `"githubHost": "ghe.example.com"` into
 `temrax.config.json`. Commit and push the setup files on the default branch.
 
 Once the default branch pins `githubHost` (on `origin/HEAD`, `origin/main`, `main`, or a fetched

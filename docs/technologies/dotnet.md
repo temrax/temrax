@@ -171,5 +171,8 @@ For custom imports, computed targets or the older VSTest-to-platform bridge,
 supply explicit [test commands](../design/test-commands.md) with
 `--test-format trx` and a separate required report per run.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF`:
+`if (Environment.GetEnvironmentVariable("TEMRAX_PROOF") is string p) File.AppendAllText(p, $"balance-after={x}\n");`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

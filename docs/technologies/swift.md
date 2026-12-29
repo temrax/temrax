@@ -66,5 +66,8 @@ Xcode projects (`*.xcodeproj`, `*.xcworkspace`, `xcodebuild`) are not configured
 - Known SwiftPM Linux quirk: `throw XCTSkip(...)` inside XCTest is emitted without `<skipped/>` in
   `swift.xml` on Linux, whereas Swift Testing's `@Test(.disabled(...))` writes `<skipped>`.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF`:
+`if let p = ProcessInfo.processInfo.environment["TEMRAX_PROOF"], let f = fopen(p, "ab") { fputs("balance-after=\(x)\n", f); fclose(f) }`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

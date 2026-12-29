@@ -225,9 +225,17 @@ In every other project two options work cleanly:
 2. **Manual reporter command:** install a JUnit reporter package such as `unittest-xml-reporting`
    (`xmlrunner`) and configure `temrax init --test-command ... --test-reports ...` explicitly.
 
-To reach **Verified**, report each criterion value on the test's last line with `record_property`
-(or `TEMRAX_PROOF` in plain `unittest`) — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test:
+
+- **pytest:** add `record_property` as a test parameter (`def test_...(record_property):`) and call
+  `record_property("balance-after", str(x))` once per name. If warnings under `xunit2` fail the
+  test, set `junit_family` to `xunit1` in your existing pytest configuration.
+- **Python `unittest` (without pytest):**
+  `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()`
+
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 ## What the base decides vs what a pull request can change (`addopts`)
 

@@ -37,7 +37,7 @@ For host prerequisites, common first-hour stops, and removal, see
 - `team checkout` and `team check` run the required GitHub Actions workflow configured by `teamCheck`.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
-- `verify` plans, approves and runs the verification of a checkout against its base.
+- `verify` plans, approves, checks and runs the verification of a checkout against its base.
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
 - `gate` reports its decision and merges when allowed unless the project reserves the merge for its owner.
@@ -166,7 +166,7 @@ real server. For `*.ghe.com` or Enterprise Server 3.21 or newer, sign in with Gi
 host, check the name reported by setup, and confirm it with `temrax init --github-host <hostname>`
 (an exact lowercase DNS hostname; malformed values refuse with `invalid_option` before checking
 `origin`, and `github_host_mismatch` names the expected host). Publish `githubHost` in
-configuration version 10 on the default branch, fetch that branch, and check that `origin/HEAD`
+configuration version 10 or newer on the default branch, fetch that branch, and check that `origin/HEAD`
 points to it (`git remote set-head origin --auto` after a rename). The origin must match the
 configured host exactly (local paths, `file://`, and `http://` URLs are refused). The GitHub App,
 team mode, `teamCheck` (`init --team` refuses an Enterprise origin with `team_check_host`), and the
@@ -201,8 +201,9 @@ otherwise empty `.husky/` folder without committed hooks does not stop verificat
 adds no line for that one, since only you know whether the folder belongs to the project.
 It also installs three commands for coding agents as `.claude/skills/<name>/SKILL.md` and
 `.agents/skills/<name>/SKILL.md`, the second with `agents/openai.yaml` beside it. The `clients` list reports command-line tools found on
-PATH. Setup writes all thirteen files even when only desktop apps are installed, and `GEMINI.md`
-as the fourteenth where Gemini CLI is used.
+PATH. In a typical fresh setup (without linked instruction files), setup writes all thirteen files
+even when only desktop apps are installed (plus `.gitignore` when updated, and `GEMINI.md` as the
+fourteenth where Gemini CLI is used).
 
 | Command         | What it does                                                               |
 | --------------- | -------------------------------------------------------------------------- |
@@ -225,13 +226,14 @@ it also ends with a short next step on standard error. Review the setup files be
 asking the client to deliver a change.
 
 Built-in presets configure JavaScript and TypeScript (npm, pnpm, Yarn, Bun; `node --test`, Vitest,
-Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` via
-`.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gradle), .NET (SDK-style C#, F#
-and Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (Bundler with RSpec `rspec-json` or
-Rails Minitest `minitest-junit`), Scala (sbt) and Swift (Swift Package Manager) automatically with
-no flags (up to 64 commands). Dart/Flutter and Elixir have no automatic setup preset: `temrax init`
-recognizes them and names their tests under `notRun` with the `--test-command` and `--test-reports`
-flags to copy. For any other stack or build layout, name the command and its reports:
+Jest, Mocha, Playwright), Python (`uv`, Poetry, Hatch, Conda, pip/venv, and `unittest` in `uv` or
+Poetry via `.config/temrax-unittest.py`), Java, Kotlin and Android (Maven and Gradle), .NET
+(SDK-style C#, F# and Visual Basic projects), Go, Rust, C and C++, PHP, Ruby (Bundler with RSpec
+`rspec-json` or Rails Minitest `minitest-junit`), Scala (sbt) and Swift (Swift Package Manager)
+automatically with no flags (up to 64 commands). Dart/Flutter and Elixir have no automatic setup
+preset: setup names omitted Dart, Flutter and Elixir tests under `notRun` when it can configure the
+other suites. If nothing would run, setup stops. It shows a command to copy when it can, or
+explains what to supply. For any other stack or build layout, name the command and its reports:
 
 ```sh
 temrax init --test-command "mvn --batch-mode verify" --test-reports "**/target/surefire-reports/TEST-*.xml"
@@ -248,10 +250,11 @@ first 20 entries across `notCovered` and `notRun` (`omitted` gives the rest, and
 prints both lists in full). See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
 for `--test-folder`, `--test-format`, `--test-environment` and the rules.
 
-For a team using GitHub Actions, `temrax init --team [--queue] --owner <@team-or-user>` sets
-`teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration version 10, generates
-`.github/workflows/temrax.yml` and `.github/CODEOWNERS`, and writes two GitHub ruleset JSON files
-under `~/.temrax/state/team-rulesets/`. See
+For a team using GitHub Actions, `temrax init --team [--queue] --owner <@org/team>` (or repeat
+`--owner <@user>` for at least two GitHub accounts; a single account is refused with
+`team_owner_single`) sets `teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration
+version 10 or newer, generates `.github/workflows/temrax.yml` and `.github/CODEOWNERS`, and writes
+two GitHub ruleset JSON files under `~/.temrax/state/team-rulesets/`. See
 [Required workflow check on GitHub](https://github.com/temrax/temrax/blob/main/docs/delivery/team.md).
 
 When a project that setup accepts cannot be verified as it stands, setup still writes its files and
@@ -412,7 +415,7 @@ earlier merge groups above `main`, if any, are single-parent commits), and leave
 there. Install the project's tools between the steps. Python projects need the same external
 interpreter as `deliver` through `TEMRAX_PYTHON` or `VIRTUAL_ENV`.
 
-Set `teamCheck` in configuration version 10 with `operation.mode` set to `single-user`.
+Set `teamCheck` in configuration version 10 or newer with `operation.mode` set to `single-user`.
 With `workflow-pr`, check runs the first parent's tests on the proposed merge. With
 `workflow-queue`, it admits a pull request without tests. Both modes test each merge group.
 A changed configuration must be usable and its commands must also pass on a judging run (using
@@ -690,7 +693,7 @@ temrax agents review --written-by anthropic --by openai --written-by openai --by
   work, and later calls leave that one as it is.
 - `--expect` works as in `temrax agents apply`.
 
-The command writes `review.writtenBy`, which needs configuration version 10:
+The command writes `review.writtenBy`, which needs configuration version 10 or newer:
 
 ```json
 "writtenBy": [
@@ -1064,6 +1067,7 @@ those options, `status` checks authors and family eligibility before the first r
 ```text
 temrax review status
 temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>] [--request-file <file>]
+temrax review authorize [--request-file <file>]
 
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
@@ -1148,8 +1152,8 @@ correction outside them. Empty commits and dependency-only refreshes cost none. 
 path with the same base entry under the same order. It needs its own assessment, even for
 unchanged content. The limit does not prevent that assessment.
 
-After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
-options as `status` or with none from the checkout. Read the proposed delta and confirm at the terminal. In
+After `rounds_exhausted` the answer of a call from the checkout names the two ways on. Raise `review.rounds` (1 to 50 in configuration version 10 or newer, 1 to 10 in versions 5 through 9, default 2) on the default branch with a pull request of its own and merge that branch into yours. Or a listed approver runs `temrax review authorize`, with the same target and role
+options as `status` or with none from the checkout (pass `--request-file <file>` for an extra review with the original request, and supply the same words to `temrax review run`). Read the proposed delta and confirm at the terminal. In
 team mode the acting personal account must be listed. In single-user mode type your listed
 account. An empty response cancels. A successful confirmation records one permission in
 `refs/temrax/review-rounds` in the records repository. It grants no approval of the change.
@@ -1552,6 +1556,9 @@ npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 If `temrax` is already on `PATH`, you can omit `npx`.
 
 ```text
+temrax verify plan
+temrax verify run
+temrax verify check   [--repository <dir>] [--command <name>]... [tools]
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
 temrax verify approve --repository <dir> --base <commit> [--contract <file>] [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
@@ -1574,7 +1581,12 @@ tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
 `verify` composes `@temrax/verify`; the design note is
-[verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). `--repository` is the candidate checkout,
+[verify-command.md](https://github.com/temrax/temrax/blob/main/docs/design/verify-command.md). Without
+options, `plan` and `run` use the enclosing Git checkout and the commit recorded locally at
+`origin/HEAD`; with options, supply both `--repository` and `--base`. `verify check` runs the
+configured test commands (from working-tree `temrax.config.json`) once on the checkout as it stands
+to check that setup works without writing delivery proof or evidence (`--command` repeats to run
+selected commands). `--repository` is the candidate checkout,
 its `HEAD` the candidate and `--base` the expected base commit. Single-user `plan`, `approve`
 and `run` default to repository scope. Teams supply `--contract` as a regular UTF-8 file
 of at most 64 KiB. The record reader rejects an unreadable or invalid contract
@@ -1729,16 +1741,19 @@ temrax observe [--repository <dir>] [--root <dir>] [--config-dir <dir>]
                [--stream operational|evaluation] [--main <ref>] [--delivery-pattern <pattern>]
                [--claude-projects <dir>] [--codex-home <dir>]... [--codex-sessions <dir>]
                [--project-folder <dir>]... [--router-results <dir>]... [--router-job-records <dir>]...
-               [--verify-results <dir>]... [--expect <adapter>]... [--measurement-line <delivery>]
-               [--fetch]
+               [--verify-results <dir>]... [--queue-runs <dir>]... [--record-repository <owner/name>]
+               [--github-repository <owner/name>] [--github-pull-request <n>]
+               [--expect <adapter>]... [--measurement-line <delivery>] [--fetch]
 temrax observe session --role <name> [--pull-request <n>] [--repository <dir>]
+temrax observe emit --kind <kind> --repository <dir> --root <dir> [options]
+temrax observe hook --client claude-code
 ```
 
 Type `temrax observe` in the project folder after a delivery. It needs no option and ends with one
 sentence:
 
 ```text
-Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (estimate at API list prices)
+Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (estimate at API list prices).
 ```
 
 - **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
@@ -1763,7 +1778,7 @@ Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (esti
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
-  to `10` (if your `temrax.config.json` still uses `7`) and add
+  to `10` or newer (if your `temrax.config.json` still uses `7`) and add
   `"observation": { "collectAfterDelivery": false }`. This collection fetches the main line and asks
   GitHub for the times of this one pull request (`--fetch`, `--github-repository`,
   `--github-pull-request`). Without an answer these times stay unknown. The sandbox of Antigravity ends

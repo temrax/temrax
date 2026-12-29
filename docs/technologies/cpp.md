@@ -186,5 +186,10 @@ Visual Studio.
 With Ninja, start Temrax from the developer prompt too. Debug builds also start `mspdbsrv.exe`, which
 stays as well. Set `CMAKE_MSVC_DEBUG_INFORMATION_FORMAT` to `Embedded` in the preset to avoid it.
 
-To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test via `TEMRAX_PROOF` — in C++:
+`if (const char* p = std::getenv("TEMRAX_PROOF")) { std::ofstream(p, std::ios::app) << "balance-after=" << x << '\n'; }`;
+in C:
+`const char *p = getenv("TEMRAX_PROOF"); if (p) { FILE *f = fopen(p, "ab"); if (f) { fprintf(f, "balance-after=%s\n", x); fclose(f); } }`.
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

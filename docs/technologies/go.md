@@ -96,6 +96,8 @@ Check [Go's user settings](https://pkg.go.dev/cmd/go#hdr-Environment_variables)
 for other overrides such as build tags, overlays or a custom test launcher
 before verification.
 
-To reach **Verified**, report each criterion value on the test's last line with `t.Attr` where
-supported, or `TEMRAX_PROOF` otherwise — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value on the last line of
+the test. Where supported, use `t.Attr("balance-after", fmt.Sprint(x))`. Otherwise, when
+`TEMRAX_PROOF` is set, append one line per result (`balance-after=<value>\n`) to the file it
+names. See [Criteria and Verified](../delivery/criteria.md) and the
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).

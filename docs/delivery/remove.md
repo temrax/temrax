@@ -15,13 +15,13 @@ the skill files that setup created fresh by exact file name (never delete whole 
 so any file of yours sharing a skill folder stays untouched):
 
 ```sh
-rm -f temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
+rm -f temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-ship/SKILL.md .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml
 ```
 
 In Windows PowerShell, `rm -f` fails because `rm` is an alias for `Remove-Item`. Use:
 
 ```powershell
-'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-spec/agents/openai.yaml','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-define/agents/openai.yaml','.claude/skills/temrax-ship/SKILL.md','.claude/skills/temrax-ship/agents/openai.yaml','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
+'temrax.config.json','.claude/skills/temrax-spec/SKILL.md','.claude/skills/temrax-define/SKILL.md','.claude/skills/temrax-ship/SKILL.md','.agents/skills/temrax-spec/SKILL.md','.agents/skills/temrax-spec/agents/openai.yaml','.agents/skills/temrax-define/SKILL.md','.agents/skills/temrax-define/agents/openai.yaml','.agents/skills/temrax-ship/SKILL.md','.agents/skills/temrax-ship/agents/openai.yaml' | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Remove-Item -Force
 ```
 
 If `changed` also named a new helper file such as `.config/nextest.toml`,
@@ -42,7 +42,9 @@ Empty folders such as `.claude/skills`, `.agents/skills`, `.claude` or `.agents`
 does not track them.
 
 Do not use `git restore .` or `git clean` for this: both also take uncommitted work in other files,
-and setup runs beside such work. `temrax init` creates nothing outside the repository.
+and setup runs beside such work. Plain `temrax init` leaves nothing persistent outside the
+repository (`temrax init --team` also writes ruleset templates under
+`~/.temrax/state/team-rulesets/`).
 
 ## Setup is committed
 
@@ -56,7 +58,12 @@ git revert <setup commit>
 
 After real use, `git revert` commonly reports a conflict — for example because `temrax.config.json`
 changed later (via `temrax agents apply` or an upgrade from 1.0.0), or because `AGENTS.md` or
-`.gitignore` was edited. Run `git revert --abort` and take the parts out by hand:
+`.gitignore` was edited. Run `git revert --abort` and take the parts out by hand.
+
+Check `git show --name-status <setup commit>` first. The example covers both locations for
+projects with linked skill folders. Keep only paths that setup added and that you have not
+changed since. In particular, omit any `agents/openai.yaml` file that belongs to your project.
+Run the edited command with `--dry-run` first and check the list before removing the files.
 
 ```sh
 git rm --ignore-unmatch temrax.config.json .claude/skills/temrax-spec/SKILL.md .claude/skills/temrax-spec/agents/openai.yaml .claude/skills/temrax-define/SKILL.md .claude/skills/temrax-define/agents/openai.yaml .claude/skills/temrax-ship/SKILL.md .claude/skills/temrax-ship/agents/openai.yaml .agents/skills/temrax-spec/SKILL.md .agents/skills/temrax-spec/agents/openai.yaml .agents/skills/temrax-define/SKILL.md .agents/skills/temrax-define/agents/openai.yaml .agents/skills/temrax-ship/SKILL.md .agents/skills/temrax-ship/agents/openai.yaml

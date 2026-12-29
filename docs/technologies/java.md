@@ -69,8 +69,18 @@ Projects that need a choice:
 - A test that fails first and passes when Surefire repeats it counts as passed. The JSON output of
   delivery names it under `flaky`.
 
-To reach **Verified**, report each criterion value on the test's last line — see
-[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+To reach **Verified**, assert each result first and report the measured value (never the expected
+text itself) at the end of the test:
+
+- **JUnit 5 with Gradle 9.4+** (`TestReporter reporter`):
+  `reporter.publishEntry("balance-after", "" + x);`
+- **Maven, older Gradle, JUnit 4, TestNG (Java 8+):**
+  `String p = System.getenv("TEMRAX_PROOF"); if (p != null) Files.write(Paths.get(p), ("balance-after=" + x + "\n").getBytes(StandardCharsets.UTF_8), StandardOpenOption.CREATE, StandardOpenOption.APPEND);`
+- **Kotlin:**
+  `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }`
+
+See [Criteria and Verified](../delivery/criteria.md) for how **Verified** works and all
+[reporting rules](../delivery/criteria.md#reporting-values-from-tests).
 
 If a module has test sources but runs no tests on purpose, or only helpers for other modules, take it
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
