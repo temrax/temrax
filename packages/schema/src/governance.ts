@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import deliveryProofV1 from '../delivery-proof-v1.schema.json' with { type: 'json' };
 import roundGrantV1 from '../review-round-grant-v1.schema.json' with { type: 'json' };
 import verdictV5 from '../review-verdict-v5.schema.json' with { type: 'json' };
 import verdictV4 from '../review-verdict-v4.schema.json' with { type: 'json' };
@@ -22,6 +23,7 @@ import {
   type Acceptance,
   type ContractChoice,
   type DirectGateDecision,
+  type DeliveryProof,
   type GateDecision,
   type GovernanceRecord,
   type GovernanceRecordKind,
@@ -426,4 +428,45 @@ export function parseRoundGrant(text: string): RoundGrant {
   const grant: RoundGrant = JSON.parse(text);
   invalidUnless(sortedUnique(grant.links) && isUtcTimestamp(grant.authorizedAt));
   return grant;
+}
+
+const proofSchema = compileResultSchema(deliveryProofV1);
+
+function checkCriterion(item: DeliveryProof['criteria'][number]) {
+  const proven = item.state === 'proven';
+  invalidUnless((item.by !== null) === proven && (item.reason === null) === proven);
+  if (item.expected === null) {
+    invalidUnless(!proven && item.in === null && item.changed === null);
+    // Only a withdrawn malformed line can have its text without an expectation.
+    invalidUnless(item.text === null || item.state === 'dropped');
+  } else {
+    invalidUnless(item.text !== null && Array.from(item.text).length <= 200);
+    if (proven) invalidUnless((item.by === 'file') === (item.in !== null));
+  }
+}
+
+/** A stored proof must be the exact canonical record, including the review field. */
+export function parseDeliveryProof(text: string): DeliveryProof {
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumRecordBytes)
+    throw new GovernanceRecordRefusal('invalid_document');
+  const document = decodeJsonText(text, maximumRecordBytes, refuse);
+  readSchemaVersion(document, [1], refuse);
+  invalidUnless(proofSchema(document));
+  const proof: DeliveryProof = JSON.parse(text);
+  invalidUnless(
+    strings(proof).every(
+      (value) =>
+        value.isWellFormed() &&
+        !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(value) &&
+        value.trim().length > 0,
+    ),
+  );
+  const { base, head, tree } = proof.subject;
+  invalidUnless(base.length === head.length && head.length === tree.length);
+  invalidUnless(sortedUnique(proof.criteria.map((item) => item.id)));
+  const active = proof.criteria.filter((item) => item.state !== 'dropped');
+  invalidUnless(active.length <= 50 && (proof.none === null || active.length === 0));
+  for (const item of proof.criteria) checkCriterion(item);
+  invalidUnless(canonicalValue(proof) === text);
+  return proof;
 }

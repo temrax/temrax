@@ -115,6 +115,7 @@ export {
   mergeBase,
   refTips,
   resolveCommit,
+  reportsName,
   runBounded,
   symlinkSetting,
   trackedEntries,
@@ -290,6 +291,20 @@ export {
 } from './green-record.ts';
 export { completeReceipt, recordedCompletion } from './reuse.ts';
 export { roundGrantRef, findRoundGrant, writeRoundGrant } from './round-grants.ts';
+export {
+  readCriteria,
+  criteriaDigest,
+  judgeValue,
+  lineIsNew,
+  deliveryProofRef,
+  writeDeliveryProof,
+  type Criterion,
+  type CriteriaReading,
+  type Reported,
+  type ReportedName,
+  type OpenReason,
+  type Judged,
+} from './criteria.ts';
 export {
   reviewHistory,
   gitGovernanceStore,
