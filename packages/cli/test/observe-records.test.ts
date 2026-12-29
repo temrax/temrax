@@ -372,6 +372,22 @@ test('only an unsupported shared list version calls for an update', async (t) =>
   }
 });
 
+test('an unassignable verification file in the shared folder cannot speak for this project', async (t) => {
+  const collect = projectWithRecords(t, 'required');
+  const { options, result, world } = collect;
+  const folder = join(world.home, '.temrax', 'state', 'verify', 'results');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, 'verify-result.json'),
+    JSON.stringify({ ...result, schemaVersion: 999, private: 'UNASSIGNED_INPUT' }),
+  );
+  const shared = [...options];
+  shared.splice(shared.indexOf('--verify-results'), 2);
+  const { events } = await collect(shared);
+  assert.ok(!events.some((event) => event.source.adapter === 'verify-result'));
+  assert.doesNotMatch(world.output.stderr, /newer Temrax|update Temrax|UNASSIGNED_INPUT/u);
+});
+
 for (const kind of ['verify-result', 'gate-local'] as const) {
   test('a newer record gives update advice for ' + kind, async (t) => {
     const collect = projectWithRecords(t, 'required');

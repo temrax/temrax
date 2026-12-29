@@ -5,6 +5,7 @@
 import type { ObservationDestination } from '@temrax/core/observation';
 import {
   ObserverEventRefusal,
+  UnknownObserverVersion,
   readJournalEntry,
   type JournalEntry,
   type ObserverEvent,
@@ -49,8 +50,7 @@ export function entryReader(
       seen.set(line, entry);
       return entry;
     } catch (error) {
-      if (error instanceof ObserverEventRefusal && error.code === 'unsupported_version')
-        onNewerVersion?.();
+      if (error instanceof UnknownObserverVersion) onNewerVersion?.();
       throw error;
     }
   };
@@ -89,7 +89,7 @@ export async function readJournal(
       entry = seen?.get(line) ?? frozen(localEntry(line, freeText, account));
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
-      if (error.code === 'unsupported_version') onNewerVersion?.();
+      if (error instanceof UnknownObserverVersion) onNewerVersion?.();
       invalid++;
       continue;
     }

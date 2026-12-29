@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
 import {
   DestinationConflict,
+  entryReader,
   JournalLineRefused,
   journalLines,
   openDestination,
@@ -47,6 +48,43 @@ test('only an unknown version requests an update in a private journal', async ()
 const at = '2026-01-02T03:05:00Z';
 const events = (count: number) =>
   Array.from({ length: count }, () => parseObserverEvent(JSON.stringify(intervention())));
+
+test('a journal version in the wrong envelope is damaged, not newer', async () => {
+  const account = 'member';
+  const [ordinary] = journalLines(null, events(1), at, false).lines;
+  const [paired] = journalLines(null, events(1), at, false, account).lines;
+  const privateEntry = JSON.parse(paired!);
+  const mismatched = (version: number) =>
+    JSON.stringify({
+      ...privateEntry,
+      event: { ...privateEntry.event, schemaVersion: version },
+    });
+  let notices = 0;
+  const onNewerVersion = () => notices++;
+  const journal = await readJournal(
+    {
+      async *lines() {
+        yield ordinary!;
+        yield mismatched(6);
+        yield paired!;
+      },
+    },
+    { account, onNewerVersion },
+  );
+  assert.deepEqual([journal.entries.length, journal.invalid, notices], [1, 2, 0]);
+  const read = entryReader(new Map(), onNewerVersion);
+  assert.throws(() => read(paired!));
+  assert.equal(notices, 0);
+  await readJournal(
+    {
+      async *lines() {
+        yield mismatched(999);
+      },
+    },
+    { account, onNewerVersion },
+  );
+  assert.equal(notices, 1);
+});
 
 function destinationOf(root: string, kind: 'file' | 'git-ref'): JournalDestination {
   return openDestination(streamLayout(root, settings(), 'operational'), kind);

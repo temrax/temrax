@@ -100,9 +100,9 @@ function journalReader<V extends Version>(versions: readonly V[]) {
   return (text: string, options?: ObserverEventOptions) => {
     const freeText = checkOptions(options);
     const decoded = decodeJsonText(text, maximumRecordLength, refuse);
-    const version = readSchemaVersion(decoded, versions, refuse);
+    const version = observerVersion(decoded, versions);
     if (isRecord(decoded) && Object.hasOwn(decoded, 'event'))
-      readSchemaVersion(decoded.event, versions, refuse);
+      observerVersion(decoded.event, versions);
     if (!schemas[version].entry(decoded)) throw refuse('invalid_document');
     const entry: Extract<JournalEntry, { schemaVersion: V }> = JSON.parse(text);
     if (!isUtcTimestamp(entry.recordedAt) || (entry.sequence === 0) !== (entry.previous === null))
@@ -135,6 +135,23 @@ function privateValidators(document: typeof version4 | typeof version6) {
   };
 }
 const wrappers = { 4: privateValidators(version4), 6: privateValidators(version6) };
+
+// Private envelopes and ordinary observations share version numbers. A version
+// from the wrong family still fails, but updating cannot fix a mismatched pair.
+const knownVersions = [...Object.keys(schemas), ...Object.keys(wrappers)].map(Number);
+export class UnknownObserverVersion extends ObserverEventRefusal {}
+
+function observerVersion<V extends number>(document: unknown, allowed: readonly V[]): V {
+  try {
+    return readSchemaVersion(document, allowed, refuse);
+  } catch (error) {
+    if (error instanceof ObserverEventRefusal && error.code === 'unsupported_version') {
+      readSchemaVersion(document, knownVersions, (code) => new UnknownObserverVersion(code));
+    }
+    throw error;
+  }
+}
+
 type PrivateVersion = keyof typeof wrappers;
 interface PrivateEvent<V extends PrivateVersion> {
   readonly schemaVersion: V;
@@ -154,12 +171,11 @@ export type ObserverEventV6 = PrivateEvent<6>;
 export type JournalEntryV6 = PrivateEntry<6>;
 
 function checkPrivateEvent(decoded: unknown, allowed: readonly PrivateVersion[]) {
-  const wrapper = readSchemaVersion(decoded, allowed, refuse);
+  const wrapper = observerVersion(decoded, allowed);
   if (!isRecord(decoded) || !wrappers[wrapper].event(decoded)) throw refuse('invalid_document');
-  const version = readSchemaVersion(
+  const version = observerVersion(
     decoded.observation,
     wrapper === 4 ? ([1, 2, 3] as const) : ([5] as const),
-    refuse,
   );
   if (!schemas[version].event(decoded.observation)) throw refuse('invalid_document');
 }
@@ -176,7 +192,7 @@ function privateJournalReader<V extends PrivateVersion>(
 ): Reader<PrivateEntry<V>> {
   return (text, options) => {
     const decoded = decodeJsonText(text, maximumRecordLength, refuse);
-    const version = readSchemaVersion(decoded, allowed, refuse);
+    const version = observerVersion(decoded, allowed);
     if (!isRecord(decoded)) throw refuse('invalid_document');
     checkPrivateEvent(decoded.event, [version]);
     if (!wrappers[version].entry(decoded)) throw refuse('invalid_document');
