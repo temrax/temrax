@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { findProjects, notingNotRun, type TestsNotRun } from '../src/presets/index.ts';
+import { unittestScripts } from '../src/presets/python-unittest.ts';
 
 function account(files: Readonly<Record<string, string>>) {
   const paths = Object.keys(files).sort();
@@ -261,4 +262,22 @@ test('pytest treats glob-selected suites like explicitly listed directories', ()
     assert.deepEqual(select('tests/*'), listed);
     assert.match(String(select('tests').answer), /keep suites apart/u);
   }
+});
+
+test('generated unittest helper script links to the full Temrax documentation URL', () => {
+  const answer = account({
+    'pyproject.toml': '[project]\nname = "demo"\n',
+    'uv.lock': 'version = 1\n',
+    'README.md': 'Run `python -m unittest discover -s tests`.\n',
+    'tests/test_demo.py': 'import unittest\n',
+  });
+  assert.ok(typeof answer.answer !== 'string');
+  const script =
+    unittestScripts(answer.answer.commands).find((file) => file.name.endsWith('temrax-unittest.py'))
+      ?.text ?? '';
+  assert.match(
+    script,
+    /https:\/\/github\.com\/temrax\/temrax\/blob\/main\/docs\/technologies\/python\.md/u,
+  );
+  assert.doesNotMatch(script, /\(docs\/technologies\/python\.md\)/u);
 });
