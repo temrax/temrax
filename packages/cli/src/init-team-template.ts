@@ -328,7 +328,10 @@ function teamBlockLines(
         return ['      # Install runtimes, tools, services and dependencies your tests need here.'];
       }
       const pipArgs = pythonPipInstallArgs(paths);
-      if (stack === 'python') {
+      const usesPlainPython =
+        stack === 'python' ||
+        commands.some(({ tool }) => toolBase(tool) === 'python' || toolBase(tool) === 'python3');
+      if (usesPlainPython) {
         return [
           `      - uses: ${PYTHON_ACTION}`,
           '        with:',

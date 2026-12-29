@@ -19,7 +19,7 @@ import { gitPath } from './support/world.ts';
 
 test('verify takes one of its operations, each with its own options', async (t) => {
   const world = verifyWorld(t);
-  for (const line of [['verify'], ['verify', 'check'], ['verify', '--repository', world.root]]) {
+  for (const line of [['verify'], ['verify', 'unknown'], ['verify', '--repository', world.root]]) {
     assert.equal(await run(line, world.host), EXIT.refused, line.join(' '));
     assert.equal(world.line().refusal, 'invalid_option');
   }

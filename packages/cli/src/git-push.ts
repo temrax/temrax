@@ -618,12 +618,31 @@ export function isAuthError(output: string): boolean {
 
 export type PushFailureKind = 'stale_base' | 'branch_protected' | 'auth_required' | 'push_failed';
 
+export type PushFailureReason = 'protected' | 'hook_refused' | 'not_allowed' | 'unknown';
+
+const PUSH_HOOK_REFUSED =
+  /\b(?:pre-receive|update\s+hook|receive\s+hook|hook\s+failed|declined\s+by\s+hook|remote\s+rejected[^\r\n]*hook)\b/iu;
+
+const PUSH_PROTECTED_RULE =
+  /\b(?:ruleset|rule\s+violation|cannot\s+push\s+to|refuses?\s+direct\s+push|protected\s+ref)\b/iu;
+
 /** Classifies a failed push from Git's output without exposing raw server text or URLs. */
 export function classifyPushFailure(output: string): PushFailureKind {
   if (STALE_BASE_FAILURE.test(output)) return 'stale_base';
   if (PROTECTED_FAILURE.test(output)) return 'branch_protected';
   if (AUTH_FAILURE.test(output)) return 'auth_required';
   return 'push_failed';
+}
+
+/**
+ * Classifies a `push_failed` rejection into a closed, sanitized reason word without exposing raw
+ * Git output or URLs. Never returns `moved` because a confirmed move is already `stale_base`.
+ */
+export function classifyPushFailureReason(output: string): PushFailureReason {
+  if (WRITE_ACCESS_REFUSAL.test(output)) return 'not_allowed';
+  if (PUSH_HOOK_REFUSED.test(output)) return 'hook_refused';
+  if (PUSH_PROTECTED_RULE.test(output)) return 'protected';
+  return 'unknown';
 }
 
 /**
@@ -769,7 +788,11 @@ export function parsePorcelainPushStatus(stdout: string, target: string): Porcel
 export type ConditionalPushOutcome =
   | { readonly outcome: 'confirmed' }
   | { readonly outcome: 'unconfirmed' }
-  | { readonly outcome: 'refused'; readonly kind: PushFailureKind };
+  | {
+      readonly outcome: 'refused';
+      readonly kind: PushFailureKind;
+      readonly reason?: PushFailureReason;
+    };
 
 /**
  * Executes a single conditional compare-and-swap push from `base` to `head` on `refs/heads/<target>`
@@ -826,7 +849,9 @@ export async function pushConditionally(
         const moved = await targetTipMoved(runner, room, origin, update, env, sshCommand);
         if (moved) return { outcome: 'refused', kind: 'stale_base' };
       }
-      return { outcome: 'refused', kind };
+      return kind === 'push_failed'
+        ? { outcome: 'refused', kind, reason: classifyPushFailureReason(combined) }
+        : { outcome: 'refused', kind };
     }
     if (porcelain === 'up_to_date') {
       return { outcome: 'refused', kind: 'stale_base' };

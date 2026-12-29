@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
+import { commandWords } from './commands/command-line.ts';
 import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
+import type { TestsNotRun } from './presets/index.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
 import { shellWord } from './shell-word.ts';
@@ -13,6 +16,8 @@ import { shellWord } from './shell-word.ts';
 export const PYTHON_PROJECT_FILES = 'pyproject.toml, pytest.ini, requirements.txt, or setup.py';
 export const PYTHON_TEST_COMMAND =
   'python -B -m pytest -p no:cacheprovider --junitxml={reports}/pytest.xml';
+export const PYTHON_CACHE_TEST_COMMAND =
+  'python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml';
 
 export const TECHNOLOGY_HINTS: Readonly<Record<string, string>> = {
   Go: 'Name the test command, for example: temrax init --test-command "go test -json -count=1 ./..." --test-format go-json --test-reports stdout.',
@@ -70,6 +75,94 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
 
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
+
+/** Returns a Microsoft.Testing.Platform TRX hint when `global.json` selects MTP, else `null`. */
+export function dotnetMtpHint(
+  root: string,
+  folder: string,
+  paths: readonly string[],
+  notRun: readonly TestsNotRun[],
+): string | null {
+  const candidates = folder === '.' ? ['global.json'] : [`${folder}/global.json`, 'global.json'];
+  let isMtp = false;
+  for (const rel of candidates) {
+    if (!paths.includes(rel)) continue;
+    try {
+      const full = join(root, ...rel.split('/'));
+      const stats = lstatSync(full);
+      if (!stats.isFile() || stats.size > 1024 * 1024) continue;
+      const parsed = JSON.parse(readFileSync(full, 'utf8').replace(/^\uFEFF/u, '')) as unknown;
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        'test' in parsed &&
+        parsed.test !== null &&
+        typeof parsed.test === 'object' &&
+        !Array.isArray(parsed.test) &&
+        (parsed.test as { readonly runner?: unknown }).runner === 'Microsoft.Testing.Platform'
+      ) {
+        isMtp = true;
+        break;
+      }
+    } catch {
+      /* ignore unreadable or non-JSON global.json */
+    }
+  }
+  if (!isMtp) return null;
+  const projectFile = (() => {
+    const dotnetFile = notRun.find(({ technology }) => technology === '.NET')?.file;
+    if (dotnetFile) {
+      let dir = posix.dirname(dotnetFile);
+      while (dir !== '' && dir !== '.') {
+        const hit = paths.find(
+          (path) => posix.dirname(path) === dir && /\.(?:cs|fs|vb)proj$/iu.test(path),
+        );
+        if (hit) return hit;
+        const parent = posix.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    return null;
+  })();
+  const relativeProject =
+    projectFile === null
+      ? null
+      : folder === '.'
+        ? projectFile
+        : projectFile.startsWith(`${folder}/`)
+          ? projectFile.slice(folder.length + 1)
+          : null;
+  const projectWords = (() => {
+    if (
+      relativeProject === null ||
+      /[\u0000-\u001f\u007f"'$`\\!%\u201c\u201d\u201e\u2018\u2019]/u.test(relativeProject)
+    )
+      return null;
+    const target = `./${relativeProject}`;
+    const token = /\s/u.test(target) ? `'${target}'` : target;
+    const expected = [
+      'dotnet',
+      'test',
+      '--project',
+      target,
+      '--no-restore',
+      '-p:UseSharedCompilation=false',
+      '--results-directory',
+      '{reports}',
+      '--report-trx',
+      '--report-trx-filename',
+      'dotnet.trx',
+    ];
+    const cmd = `dotnet test --project ${token} --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx`;
+    return isDeepStrictEqual(commandWords(cmd), expected) ? cmd : null;
+  })();
+  const command =
+    projectWords ??
+    'dotnet test --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx';
+  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "${command}" --test-format trx --test-reports "{reports}/dotnet.trx".`;
+}
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {
   if (sample && title === 'Java or Kotlin')

@@ -129,6 +129,7 @@ import {
 import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
 import { confirm } from './verify-confirm.ts';
 import { verifyQueueRun } from './verify-queue-run.ts';
+import { VERIFY_CHECK_OPTIONS, verifyCheck } from './verify-check.ts';
 import {
   boundLaunchers,
   type BoundLaunchers,
@@ -193,6 +194,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--git': 'value',
   },
   run: { ...SHARED, '--known-failing': 'value', '--approval': 'value', '--enforcing': 'list' },
+  check: VERIFY_CHECK_OPTIONS,
   'aggregate-ci': {
     '--repository': 'value',
     '--approval': 'value',
@@ -816,6 +818,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
+  if (name === 'check') return verifyCheck(host, options);
   const enforcing = await verifyEnforcing(options);
   if (name === 'aggregate-ci') return aggregateCi(host, options, enforcing);
   if (name === QUEUE_RUN) {

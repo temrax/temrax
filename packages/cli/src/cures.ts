@@ -203,7 +203,7 @@ function whyGithub({ target, asks, shape }: Verified): string {
 
 export const cures = {
   noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.',
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
   testsUnread:
@@ -572,6 +572,8 @@ export function runCure(
           ),
       );
       if (stoppedCommands.length > 0) {
+        const buildAgain =
+          'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
@@ -580,11 +582,11 @@ export function runCure(
             withTail.output === undefined
               ? ''
               : 'The saved output stands in the file under "output". ';
-          return `The build stopped before the tests ran. Last lines of output:\n${withTail.problems[1]!}\n${where}${AGAIN}`;
+          return `The build stopped before the tests ran. Last lines of output:\n${withTail.problems[1]!}\n${where}${buildAgain}`;
         }
         return stoppedCommands.some(({ output }) => output !== undefined)
-          ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${AGAIN}`
-          : `The build stopped before the tests ran, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`;
+          ? `The build stopped before the tests ran. The end of the file under "output" shows what it printed. ${buildAgain}`
+          : `The build stopped before the tests ran, and it printed nothing. Run it in this checkout to see why. ${buildAgain}`;
       }
       return hasOutput ? cures.redCommand : cures.silentCommand;
     default:

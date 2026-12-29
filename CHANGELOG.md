@@ -10,6 +10,85 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.5.0
+
+- Run `temrax verify check` after `temrax init` to try the configured commands
+  in your working tree before committing the configuration. Use
+  `--command <name>` to run just one.
+- `temrax init` recognises more JavaScript and TypeScript test scripts,
+  including scripts that forward options to a test runner. It can distinguish
+  documentation sites from test projects and flag a second test suite in a
+  different language. When it cannot choose a command safely, it can print
+  a command example or a template to complete.
+- For projects with both Go and Python tests, `temrax init` can suggest a
+  Python entry for `temrax.config.json` alongside the Go commands.
+  Long Go package lists can span several test commands.
+  The Go report reader now accepts test attributes from `go test -json`.
+- When a custom test command uses Python, `temrax init` recognises the
+  interpreter in a project virtual environment. The team workflow template
+  also sets up Python for commands that call `python` or `python3`.
+- `temrax agents apply` suggests a newer reviewer for some new setups.
+  Existing reviewer choices stay in place. Check the
+  [data retention requirements](packages/cli/README.md#temrax-agents-apply)
+  before adopting the suggestion.
+- `temrax init` and `temrax doctor` give more specific corrections for option
+  errors. `temrax verify run --help` lists the subcommand's options.
+  `temrax deliver` gives separate advice for a branch that moved, a protected
+  branch or a sign-in problem. A GitHub host mismatch now points you to the
+  remote or host setting to check.
+- `temrax verify run` and `temrax slot run` explain a wait for a slot after
+  three seconds. Brief waits stay quiet.
+- `temrax review run` and `temrax observe` tell you when a stored record
+  requires a newer reader. If collection is still running, the terminal tells
+  you when to try `temrax observe` again.
+- `temrax ui` separates comparisons by review level, keeps shared work
+  together and shows how many deliveries contributed to a time comparison.
+  The first visit also gives more guidance when the page has no data.
+- The guides cover common setup and delivery stops, rechecks and installation
+  requirements. The issue forms ask for tool versions and redacted diagnostics.
+
+### Packages
+
+All 25 published packages move together on 2026-12-29. To update from 1.4.1, install
+`temrax@1.5.0` in the same place. Keep your configuration and local records.
+
+### Guarantees
+
+**Setup, test results and reporting (mechanics)**
+
+- `temrax verify check` reads the working-tree configuration and uses the
+  supervised test runner. It writes no reusable delivery evidence. A tracked
+  or staged report blocks the affected command before cleanup. An unconfirmed
+  process exit or failed slot release blocks a successful result.
+- A non-zero command exit cannot give a passing setup check. A report that
+  identifies failing tests still shows those failures when another required
+  report is missing.
+- Go test attributes carry metadata. An attribute cannot turn a failed or
+  unfinished test into a passing one.
+- If recorded usage has no price, the cost page keeps known amounts visible
+  and omits the cost ranking and numeric cost difference. Adding a price
+  cannot assign shared work to a single setup. Comparisons require matching
+  recorded review levels.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+The setup check covers the selected commands. It cannot tell you whether
+the configuration includes every suite in your project. A suggested command
+may need local tools, dependencies or a running service. Use
+`temrax verify run` or `temrax deliver` for delivery evidence.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery requires Git 2.38 or later, or 2.41
+when line endings differ between the checkout and the commit. Other Git servers
+use HTTPS or SSH.
+
+### Gaps
+
+See [known limits](docs/delivery/gaps.md).
+
 ## 1.4.1
 
 - On Windows, two `temrax observe` runs can start together. One can report
