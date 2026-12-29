@@ -244,12 +244,89 @@ function escapePattern(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+function escapedText(value: string, quote: string) {
+  return value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote);
+}
+
 function literalText(value: string, quote: string) {
-  return escapePattern(value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote));
+  return escapePattern(escapedText(value, quote));
 }
 
 function quoted(value: string) {
   return '(?:' + quotes.map((q) => q + literalText(value, q) + q).join('|') + ')';
+}
+
+function joinedOperand(tail: string) {
+  const suffix = tail.trimStart();
+  const operator = /^(?:\+{1,2}|<<|<>|&|\.\.|\.(?!\w+\s*\())\s*/u.exec(suffix);
+  if (operator) return suffix.slice(operator[0].length);
+  // Python and C/C++ also concatenate adjacent quoted strings without an operator.
+  return /^['"]/u.test(suffix) ? suffix : null;
+}
+
+function startsNewLine(operand: string) {
+  return /^(?:['"`](?:\\r)?\\n|(?:(?:os\.)?EOL|os\.linesep|PHP_EOL|Environment\.NewLine|(?:std::)?endl)\b|(?:System\.)?lineSeparator\s*\(\s*\))/u.test(
+    operand,
+  );
+}
+
+// A complete quoted value stays fixed unless a joined suffix can still change it.
+function endsValue(tail: string) {
+  const next = joinedOperand(tail);
+  return next === null || startsNewLine(next);
+}
+
+// A comma can join output in a list ("name=", 2, suffix) or separate call
+// arguments ("name=" + 2, flags). Only the first form can add to the value.
+function fixedOperand(tail: string, expected: string, bare: boolean) {
+  const suffix = tail.trimStart();
+  const list = suffix.startsWith(',');
+  const operand = list ? suffix.slice(1).trimStart() : joinedOperand(suffix);
+  if (!operand) return false;
+
+  const endsOperand = (rest: string) => {
+    const next = rest.trimStart();
+    if (list && next.startsWith(',')) {
+      const argument = next.slice(1).trimStart();
+      // Python print options are separate from the positional values.
+      return /^(?:sep|end|file|flush)\s*=(?!=)/u.test(argument) || startsNewLine(argument);
+    }
+    return endsValue(next);
+  };
+  for (const quote of quotes) {
+    const start = quote + escapedText(expected, quote);
+    if (!operand.startsWith(start)) continue;
+    const rest = operand.slice(start.length);
+    return /^(?:\\r)?\\n/u.test(rest) || (rest.startsWith(quote) && endsOperand(rest.slice(1)));
+  }
+  if (!bare || !operand.startsWith(expected)) return false;
+  const rest = operand.slice(expected.length).trimStart();
+  // A bare number must end here. A longer number or an arithmetic expression stays free.
+  return (/^(?:[,;)}\]]|$)/u.test(rest) || joinedOperand(rest) !== null) && endsOperand(rest);
+}
+
+// A quoted write can contain several name=value lines. Consume escaped backslashes
+// in pairs so that a literal backslash followed by n never starts a new entry.
+function* literalReports(line: string, name: string, expected: string, bare: boolean) {
+  const prefix = name + '=';
+  for (const match of line.matchAll(/(['"`])((?:\\.|(?!\1)[^\\])*)\1/gu)) {
+    const quote = match[1]!;
+    const body = match[2]!;
+    if (!body.includes(prefix)) continue;
+    const fixed = prefix + escapedText(expected, quote);
+    let start = 0;
+    for (const end of body.matchAll(/\\\\|(?:\\r)?\\n|$/gu)) {
+      if (end[0] === '\\\\') continue;
+      if (body.startsWith(prefix, start)) {
+        const entry = body.slice(start, end.index);
+        const tail = line.slice(match.index + match[0].length);
+        if (end[0] !== '') yield entry === fixed;
+        else if (entry === prefix) yield fixedOperand(tail, expected, bare);
+        else yield entry === fixed && endsValue(tail);
+      }
+      start = end.index + end[0].length;
+    }
+  }
 }
 
 /**
@@ -277,26 +354,16 @@ export async function reportsFixedValue(
   const lastValue = new RegExp('^\\s*' + value + '\\s*(?:,\\s*)?\\)', 'u');
   const secondName = new RegExp(',\\s*' + key + '\\s*[,)]', 'u');
   const annotation = new RegExp('^\\s*' + value + '\\s*' + secondName.source, 'u');
-  const endOfReport = /\s*(?:[,);}]|$|<<\s*(?:'\\n'|"\\n"|std::endl)\s*(?:[;}]|$))/u;
-  const positions = [
-    { start: property, end: lastValue },
-    ...quotes.map((q) => ({
-      start: new RegExp(q + name + '=', 'gu'),
-      end: new RegExp(
-        '^' + literalText(expected, q) + '(?:(?:\\\\r)?\\\\n)?' + q + endOfReport.source,
-        'u',
-      ),
-    })),
-  ];
-
   let found = false;
   for (const [line] of stdout.toString('utf8').matchAll(/[^\r\n]+/gu)) {
     if (/^\s*(?:\/\/|#|\/\*.*\*\/\s*$)/u.test(line)) continue;
-    for (const { start, end } of positions) {
-      for (const match of line.matchAll(start)) {
-        if (!end.test(line.slice(match.index + match[0].length))) return false;
-        found = true;
-      }
+    for (const match of line.matchAll(property)) {
+      if (!lastValue.test(line.slice(match.index + match[0].length))) return false;
+      found = true;
+    }
+    for (const fixed of literalReports(line, name, expected, bare)) {
+      if (!fixed) return false;
+      found = true;
     }
     // Vitest puts the name second. A conditional before it is not a literal.
     for (const args of line.split(/\bannotate\s*\(/u).slice(1)) {
