@@ -431,10 +431,20 @@ test('two processes racing acquireLock and release never see unreadable or stran
   assert.equal(second.code, 0, second.stderr);
   const firstCounts = JSON.parse(first.stdout.trim()) as { acquired: number; busy: number };
   const secondCounts = JSON.parse(second.stdout.trim()) as { acquired: number; busy: number };
-  assert.ok(firstCounts.acquired + secondCounts.acquired >= 25);
+  assert.equal(firstCounts.acquired + firstCounts.busy, 25);
+  assert.equal(secondCounts.acquired + secondCounts.busy, 25);
   assert.equal(existsSync(join(folder, 'collector.lock')), false);
   const leftovers = readdirSync(folder).filter((name) => name.startsWith('.collector-'));
   assert.deepEqual(leftovers, []);
+  const fresh = acquireLock(folder, { retired });
+  assert.equal(fresh.status, 'acquired');
+  fresh.lease.guard();
+  fresh.lease.release();
+  assert.equal(existsSync(join(folder, 'collector.lock')), false);
+  assert.deepEqual(
+    readdirSync(folder).filter((name) => name.startsWith('.collector-')),
+    [],
+  );
 });
 
 test('lock handoff serializes release and stale retirement so a fresh live successor is never lost', (t) => {

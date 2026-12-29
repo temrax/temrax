@@ -799,6 +799,8 @@ interface TimedMark {
   readonly next: string;
   /** The command that left the mark works on, unlike a session that names a pull request. */
   readonly runsOn: boolean;
+  /** Before this time the branch of this mark cannot have existed. */
+  readonly begun?: string;
 }
 
 // A session keeps the role it named until it names another one. Its work before the first name was
@@ -845,6 +847,7 @@ export async function readMarkedSessions(
   const aims = await readAims(repository, input);
   const { branchOf, folderOf } = aims;
   const branches = new Map<string, Branch>();
+  const branchKey = (name: string, index: number) => `${name}\0${index}`;
   for (const [id, own] of Map.groupBy(input.marks, (mark) => mark.session)) {
     const all = withRoles(own, aims);
     const marks = all.flatMap(({ aim, ...item }, index): TimedMark[] =>
@@ -852,15 +855,28 @@ export async function readMarkedSessions(
     );
     if (marks.length === 0) continue;
     const name = pseudonym('session', id);
-    const { mark, aim, runsOn } = marks[0]!;
-    // Who names a pull request steers it, and that work begins before the branch.
-    const branch = aim && runsOn ? branchOf(mark.head, aim) : null;
-    if (branch) branches.set(name, branch);
-    const place = own.some((item) => before(item.at, mark.at)) ? null : folderOf(mark);
+    for (const [index, { mark, aim, runsOn }] of marks.entries()) {
+      if (index > 0 && !marks[index - 1]!.mark.elsewhere) continue;
+      // Who names a pull request steers it, and that work begins before the branch.
+      const branch = aim && runsOn ? branchOf(mark.head, aim) : null;
+      if (branch) branches.set(branchKey(name, index), branch);
+    }
+    const firstMark = marks[0]!.mark;
+    const place = own.some((item) => before(item.at, firstMark.at)) ? null : folderOf(firstMark);
     sessions.set(name, { id, marks, ...(place ? { place } : {}) });
   }
-  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
-    sessions.set(name, { ...sessions.get(name)!, begun });
+  const started = await branchStarts(repository, branches, input.merges);
+  for (const [name, session] of sessions) {
+    let changed = false;
+    const marks = session.marks.map((item, index) => {
+      const begun = started.get(branchKey(name, index));
+      if (begun === undefined) return item;
+      changed = true;
+      return { ...item, begun };
+    });
+    const first = marks[0]?.begun;
+    if (changed) sessions.set(name, { ...session, marks, ...(first ? { begun: first } : {}) });
+  }
   return sessions;
 }
 
@@ -941,6 +957,94 @@ export function sessionStarts(events: readonly ObserverEvent[]): ReadonlyMap<str
   return starts;
 }
 
+/** One half-open interval `[start, end)` on a multi-project session's timeline (`start: null` = beginning). */
+export interface SharedInterval {
+  readonly start: string | null;
+  readonly end: string;
+}
+
+/** Proven own and proven foreign intervals of a session marked in another project. */
+export interface SharedSessionScope {
+  readonly own: readonly SharedInterval[];
+  readonly foreign: readonly SharedInterval[];
+  /** Intervals before a branch start where non-own work raises a missing-source doubt on that delivery. */
+  readonly preBegunGaps: readonly SharedInterval[];
+  /** True when the session's first mark is an own delivery that could extend earlier in a local worktree. */
+  readonly firstOwnBeforeBegun?: { readonly end: string } | undefined;
+}
+
+const inInterval = (at: string, interval: SharedInterval) =>
+  (interval.start === null || !before(at, interval.start)) && before(at, interval.end);
+
+/** Classifies a timestamp of a multi-project session against its proven own and foreign intervals. */
+export function classifySharedTime(
+  at: string | null,
+  scope: SharedSessionScope,
+): 'own' | 'foreign' | 'undecidable' {
+  if (at === null) return 'undecidable';
+  if (scope.own.some((interval) => inInterval(at, interval))) return 'own';
+  if (scope.foreign.some((interval) => inInterval(at, interval))) return 'foreign';
+  return 'undecidable';
+}
+
+/**
+ * Proven own and proven foreign intervals for every session that has at least one `elsewhere: true`
+ * mark. Single-project sessions are omitted so their existing behavior stays unchanged.
+ */
+export function sharedSessionScopes(
+  sessions: ReadonlyMap<string, MarkedSession>,
+): ReadonlyMap<string, SharedSessionScope> {
+  const scopes = new Map<string, SharedSessionScope>();
+  for (const [name, session] of sessions) {
+    if (!session.marks.some((item) => item.mark.elsewhere)) continue;
+    const own: SharedInterval[] = [];
+    const foreign: SharedInterval[] = [];
+    const preBegunGaps: SharedInterval[] = [];
+    let from: string | null = null;
+    const advance = (to: string) => {
+      from = from === null ? to : later(from, to);
+    };
+    const first = session.marks[0];
+    const firstOwnBeforeBegun =
+      first && !first.mark.elsewhere && first.aim && session.begun !== undefined
+        ? { end: session.begun }
+        : undefined;
+    for (const [index, item] of session.marks.entries()) {
+      const { mark, at, aim, begun: markBegun, runsOn, following } = item;
+      if (mark.elsewhere) {
+        if (from === null || before(from, at)) foreign.push({ start: from, end: at });
+        advance(at);
+        continue;
+      }
+      const clamp = index === 0 ? session.begun : markBegun;
+      if (clamp !== undefined) {
+        const early: string = from === null ? clamp : later(from, clamp);
+        if (aim && (from === null || before(from, early)))
+          preBegunGaps.push({ start: from, end: early });
+        from = early;
+      }
+      if (aim) {
+        if (from === null || before(from, at)) own.push({ start: from, end: at });
+        advance(at);
+        if (runsOn && (following === undefined || !before(following, aim.mergedAt))) {
+          if (from === null || before(from, aim.mergedAt))
+            own.push({ start: from, end: aim.mergedAt });
+          advance(aim.mergedAt);
+        }
+      } else {
+        advance(at);
+      }
+    }
+    scopes.set(name, {
+      own,
+      foreign,
+      preBegunGaps,
+      ...(firstOwnBeforeBegun ? { firstOwnBeforeBegun } : {}),
+    });
+  }
+  return scopes;
+}
+
 /**
  * The windows between the marks of each session. `since` names the time from which the marks of a
  * session decide alone.
@@ -954,6 +1058,8 @@ export function markWindows(
     readonly visits: readonly SessionPlace[];
     readonly observedAt: string;
     readonly stream: ObservationStream;
+    /** Timestamps of shared-session usages kept out of the journal, for pre-branch doubt checks. */
+    readonly excludedUsages?: ReadonlyMap<string, readonly string[]>;
   },
 ) {
   const lines: string[] = [];
@@ -965,7 +1071,7 @@ export function markWindows(
   );
   const since = new Map<string, string>();
   const landed = new Map(input.merges.map((merge) => [merge.delivery, merge.mergedAt]));
-  const starts = sessionStarts(input.events);
+  const starts = new Map(sessionStarts(input.events));
   const usages = new Map<string, string[]>();
   const landings = new Map<string, string[]>();
   /** The changes with a doubt from an earlier collection, and the ends of the work that one placed. */
@@ -992,6 +1098,19 @@ export function markWindows(
     const landing = delivery === undefined ? undefined : landed.get(delivery);
     if (event.source.adapter === WINDOW_SOURCE && landing !== undefined)
       landings.set(session, [...(landings.get(session) ?? []), landing]);
+  }
+  if (input.excludedUsages) {
+    for (const [name, times] of input.excludedUsages) {
+      if (!starts.has(name) || !sessions.has(name)) continue;
+      let start = starts.get(name)!;
+      const own = usages.get(name) ?? [];
+      for (const at of times) {
+        if (before(at, start)) start = at;
+        own.push(at);
+      }
+      starts.set(name, start);
+      usages.set(name, own);
+    }
   }
   for (const [name, session] of sessions) {
     const { id, marks, begun } = session;
@@ -1025,14 +1144,23 @@ export function markWindows(
     };
     for (const [
       index,
-      { mark, at, aim, doubts: own, role, next, runsOn, following, against },
+      { mark, at, aim, begun: markBegun, doubts: own, role, next, runsOn, following, against },
     ] of marks.entries()) {
+      let clampedUnread: readonly string[] = [];
+      if (index > 0 && markBegun !== undefined) {
+        const early = later(from, markBegun);
+        const read = (usages.get(name) ?? []).some(
+          (when) => !before(when, from) && before(when, early),
+        );
+        if (read && aim) clampedUnread = [aim.delivery];
+        from = early;
+      }
       // An earlier collection gave this work to another change, and the journal keeps that. Now it counts for
       // neither, so both say that it may be missing.
       const earlier = placed.get(`${name} ${at}`) ?? new Set<string>();
       const other = aim ? [...earlier].filter((delivery) => delivery !== aim.delivery) : [];
       const both = aim && other.length > 0 ? [aim.delivery, ...other] : [];
-      const open = [...new Set([...own, ...(index === 0 ? unread : []), ...both])];
+      const open = [...new Set([...own, ...(index === 0 ? unread : clampedUnread), ...both])];
       const idOf = (...delivery: readonly string[]) =>
         sha256([WINDOW_SOURCE, name, mark.head, at, 'doubt', ...delivery].join('\n'));
       const since = from;

@@ -103,6 +103,15 @@ test('each command describes its own syntax without touching the host', async (t
     assert.equal(lines.pop(), usage);
     assert.equal(lines.length, 0);
   }
+  assert.equal(await run(['observe', 'session', '--help'], host), EXIT.passed);
+  const sessionUsage = lines.pop()!;
+  assert.ok(sessionUsage.startsWith('temrax observe session '), sessionUsage);
+  assert.ok(sessionUsage.includes('--role'), sessionUsage);
+  assert.ok(sessionUsage.includes('--pull-request'), sessionUsage);
+  assert.ok(sessionUsage.includes('--repository'), sessionUsage);
+  assert.equal(await run(['observe', 'session', '-h'], host), EXIT.passed);
+  assert.equal(lines.pop(), sessionUsage);
+  assert.equal(lines.length, 0);
   for (const line of [
     ['init', '--repository', '--help'],
     ['doctor', '--help', '--typo'],
@@ -114,6 +123,9 @@ test('each command describes its own syntax without touching the host', async (t
     ['route', '-v'],
     ['doctor', '--help', '--help'],
     ['doctor', '--git', '--help'],
+    ['observe', 'session', '--help', '--typo'],
+    ['observe', 'session', '--role', '--help'],
+    ['observe', 'session', '--help', '--help'],
   ]) {
     assert.equal(await run(line, host), EXIT.refused);
     assert.equal(lastLine(lines).refusal, 'invalid_option');
@@ -127,7 +139,7 @@ test('help starts with no usable system temp folder', (t) => {
   const world = makeWorld(t);
   const before = world.listing(world.root);
   const missing = join(world.root, 'missing');
-  for (const args of [['--help'], ['doctor', '--help']]) {
+  for (const args of [['--help'], ['doctor', '--help'], ['observe', 'session', '--help']]) {
     const result = spawnSync(
       process.execPath,
       [fileURLToPath(new URL('../src/main.ts', import.meta.url)), ...args],
@@ -147,7 +159,11 @@ test('help starts with no usable system temp folder', (t) => {
     );
     assert.equal(result.status, 0);
     assert.equal(result.stderr, '');
-    assert.ok(result.stdout.startsWith(args.length === 1 ? USAGE : 'temrax doctor '));
+    assert.ok(
+      result.stdout.startsWith(
+        args.length === 1 ? USAGE : `temrax ${args.slice(0, -1).join(' ')} `,
+      ),
+    );
     assert.deepEqual(world.listing(world.root), before);
   }
 });
