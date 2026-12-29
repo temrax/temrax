@@ -44,6 +44,7 @@ type Project = {
   readonly config: EffectiveConfig;
   readonly base: string;
   readonly head: string;
+  readonly reviewRequired?: () => Promise<boolean>;
 } & Branch;
 
 function configuredRefs(config: EffectiveConfig) {
@@ -184,7 +185,10 @@ export async function prepareProof(host: Host, project: Project) {
   const lines = new Map<string, string>();
   const reading = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
   const empty = !reading.criteria.length && !reading.unreadable.length && reading.none === null;
-  const missing = empty && (await instructionsKnowCriteria(project));
+  const suggestOn = async (base: string) =>
+    reading.criteria.length > 0 || (await instructionsKnowCriteria({ ...project, base }));
+  const suggestRequest = await suggestOn(base);
+  const missing = empty && suggestRequest;
   // Older projects without visible criteria keep the ordinary response even in a shallow clone.
   const legacy = empty && !missing;
   const stack = evidenceSettings(config).stack;
@@ -192,11 +196,15 @@ export async function prepareProof(host: Host, project: Project) {
   const note = reminder(host, project);
   const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved);
   const before = legacy ? null : claimGaps(gaps, note);
-  if (before) return block(host, criteriaStop(before, stack));
+  const stop = async (gaps: CriteriaGaps, tested = false, hint?: string) =>
+    block(host, { ...criteriaStop(gaps, stack, tested, await project.reviewRequired?.()), hint });
+  if (before) return stop(before);
   const asked = reading.criteria.filter((item) => item.state === 'asked' && item.in === null);
   const read = asked.length ? observations(host) : null;
   const pending = { repo, config, reading, reserved, note, legacy };
   return {
+    suggestRequest,
+    suggestOn,
     reusable: read
       ? async (digest: string) => {
           const steps = await read(digest);
@@ -228,7 +236,7 @@ export async function prepareProof(host: Host, project: Project) {
           },
           note,
         );
-        if (after) return block(host, { ...criteriaStop(after, stack, true), hint });
+        if (after) return stop(after, true, hint);
       }
       return (answer: Delivery) => recordProof({ ...pending, green, results }, answer);
     },
@@ -292,13 +300,14 @@ interface Pending {
 interface Delivery {
   readonly subject: Subject;
   readonly review: DeliveryProof['review'];
+  readonly models?: readonly string[];
   readonly landed: boolean;
   readonly decisionStored: boolean;
 }
 
 async function recordProof(
   pending: Pending,
-  { subject, review, landed, decisionStored }: Delivery,
+  { subject, review, models, landed, decisionStored }: Delivery,
 ) {
   const { repo, config, reading, reserved, note, legacy, green, results } = pending;
   if (landed) {
@@ -322,7 +331,13 @@ async function recordProof(
   } catch {
     stored = false;
   }
-  return proofAnswer(proof, { stored, landed, legacy, incomplete: !reading.complete });
+  return proofAnswer(proof, {
+    stored,
+    landed,
+    legacy,
+    incomplete: !reading.complete,
+    ...(models && { models }),
+  });
 }
 
 async function finalResults(
@@ -381,7 +396,12 @@ export interface DeliveryAnswer extends Record<string, unknown> {
   readonly base: string;
   readonly head: string;
   readonly tree: string;
-  readonly decision: Pick<GateDecision, 'required' | 'reasons'> | null;
+  readonly decision:
+    | (Pick<GateDecision, 'required' | 'reasons'> & {
+        readonly request?: boolean;
+        readonly models?: readonly string[];
+      })
+    | null;
 }
 
 /** A refused gate keeps its answer and cannot leave a proof behind. */
@@ -399,7 +419,8 @@ export async function withGateProof(
   );
   const { proof, sentence } = await finish({
     subject: { base, head, tree },
-    review: required ? { request: false } : null,
+    review: required ? { request: decision?.request === true } : null,
+    ...(required && decision?.models && { models: decision.models }),
     landed: outcome === 'merged',
     decisionStored: !!decision,
   });

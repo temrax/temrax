@@ -99,6 +99,9 @@ Run it in the project folder on the pushed branch. No option is needed.
   --author <family>[:<model>]  who wrote the change, once for each family, when Temrax asks for it
   --role <role>                another role than the next one
   --prompt-file <file>         another order for the reviewer
+  --request-file <file>        original request in a UTF-8 file outside the checkout (up to 64 KiB)
+                               Single-user reviews send it to the review provider with the order.
+                               Only a digest is kept in the local state directory.
 
 temrax review run --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role> --authors <file> --prompt-file <file> --result <new file> [options]
 Review the open round of one role on a named pull request and record the answer. Paths are fully qualified.

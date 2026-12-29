@@ -65,6 +65,29 @@ approval. A different required path, direct import, order, rule digest or profil
 the same role to review the delta. The store is the port of `@temrax/core/governance-store`; the entry layer
 passes in `gitGovernanceStore` from `@temrax/verify`.
 
+## The original request
+
+In a single-user project, save the user's words verbatim in a UTF-8 file outside the project
+and pass it to `temrax review run --request-file <file>`. Use a regular file of 1 byte to
+64 KiB without secrets. The review provider receives the quoted text and any branch criteria
+in the same request, including when you supply a custom prompt with `--prompt-file`. The
+reviewer checks for missing results and whether the tests actually observe them. In findings, reports and answer files, Temrax masks exact request lines of at least 20 characters
+after trimming their ends, so shorter lines, paraphrases and partial quotes can remain visible.
+The person or agent preparing the file is responsible for copying the request faithfully.
+
+When criteria are present, the approval records whether the reviewer read the user's words.
+The command keeps a digest of those words in local state. It normalizes line endings to LF
+and trims surrounding whitespace before comparing them. If you supply a file again, changed
+words or a missing local note require a new review. Without the option, the command can
+reuse the current approval. Projects with no criteria and team projects keep the same
+content key as before.
+
+For a single-user delivery, the gate reports which models supplied the counted approvals.
+The delivery proof records whether all required reviewers received the original request.
+If one missed it, the change can land but the proof stays open. When the evidence supports
+a verified result, the command names the reviewers alongside the checks. It reads the
+existing verdicts without starting another review.
+
 ## Role results
 
 `writeRoleResult(store, input, config)` writes the result of a finished QA or role job into the
@@ -88,7 +111,9 @@ The [design note](../design/review-command.md) describes these pure functions:
 - `correctedUnits(before, now)`: the pull request's own files whose entry differs between two heads,
   each view read from its merge base. They reopen a verdict that asks for changes.
 - `roundBudget(work, history)` counts transitions in the judged entries across linked pull requests
-  in store order, and one unit for a round that a correction outside them reopened. It returns charged units, the delta and the history to bind to a permission.
+  in store order. A change in criteria or request text also costs a unit, as does a correction
+  outside the judged entries that reopens the review. Several changes together cost one unit.
+  It returns the charged units, delta and history to bind to a permission.
 - `planRound(input)`: the next round of a role on a pull request, its required items and delta, or
   `current` while the newest record is effective, or `rounds_exhausted`. `scopeBlock` and
   `scopedPrompt` name the round in the request.

@@ -88,6 +88,10 @@ import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { readContract } from './verify.ts';
 import {
   reviewHistory,
+  readCriteria,
+  criteriaDigest,
+  canonicalJson,
+  type CriteriaReading,
   repositoryHead,
   changedPaths,
   gitGovernanceStore,
@@ -101,7 +105,14 @@ import { githubOrder, githubTarget } from '@temrax/vcs-github';
 import { localReport } from '@temrax/vcs-local';
 import { orderReader, sha256 } from './qa-order.ts';
 import { verifyEnforcing } from './enforcing.ts';
-import { factsBlock, reviewFacts } from './review-input.ts';
+import {
+  factsBlock,
+  reviewFacts,
+  reviewWords,
+  priorWords,
+  rememberWords,
+  partialHistoryHint,
+} from './review-input.ts';
 import {
   reviewContent,
   recordValidity,
@@ -196,6 +207,7 @@ export const REVIEW_RUN_OPTIONS = {
   ...CLIENT_OPTIONS,
   ...PULL_OPTIONS,
   '--prompt-file': 'value',
+  '--request-file': 'value',
   '--result': 'value',
   '--answer': 'value',
   '--probe-record': 'value',
@@ -446,7 +458,22 @@ const git = (target: Pick<PullTarget, 'repository' | 'git'>): GitRepository => (
   git: target.git,
 });
 
-type HistoryCache = Map<Kind, StoredGovernanceRecord<Kind>[]>;
+type HistoryCache = Map<Kind, StoredGovernanceRecord<Kind>[]> & {
+  readings?: Map<string, Promise<CriteriaReading>>;
+};
+
+function branchReader(repository: GitRepository, cache: HistoryCache) {
+  const readings = (cache.readings ??= new Map<string, Promise<CriteriaReading>>());
+  return (pair: Pair) => {
+    const key = pair.base + '/' + pair.head;
+    let reading = readings.get(key);
+    if (!reading) {
+      reading = readCriteria(repository, pair.base, pair.head);
+      readings.set(key, reading);
+    }
+    return reading;
+  };
+}
 
 // Keep declarations across roles, but plan rounds within the requested role.
 async function pullRecords(target: PullTarget, historyCache?: HistoryCache) {
@@ -487,6 +514,10 @@ export async function pastRounds(
   config: EffectiveConfig,
   viewOf: ReturnType<typeof pairViews>,
   configAt: ConfigAt,
+  inputsOf?: (
+    record: Recorded,
+    digest: string,
+  ) => Promise<Pick<RoundWork, 'criteria' | 'request' | 'missingInput'>>,
 ) {
   const rows = [];
   const seen = new Map<string, { record: Recorded; content: ReviewContent } | null>();
@@ -519,6 +550,7 @@ export async function pastRounds(
         : null;
     rows.push({
       digest,
+      record,
       head,
       repository: work.repository,
       role: work.role,
@@ -535,9 +567,13 @@ export async function pastRounds(
   // then replay only after the entire history has been checked and connected.
   const linked = new Set(roundBudget(work, rows).history);
   const past = [];
-  for (const { replay, ...entry } of rows) {
+  for (const { replay, record, ...entry } of rows) {
     if (linked.has(entry.digest))
-      past.push({ ...entry, reopened: replay ? await replay() : false });
+      past.push({
+        ...entry,
+        ...(await inputsOf?.(record, entry.digest)),
+        reopened: replay ? await replay() : false,
+      });
   }
   return past;
 }
@@ -652,6 +688,9 @@ async function corrections(
 }
 
 interface Planned {
+  readonly reading: CriteriaReading | null;
+  readonly bound?: { readonly criteria: string; readonly request: boolean };
+  readonly reviewedWords?: boolean;
   readonly exception?: RoundException;
   readonly all: readonly StoredGovernanceRecord<Kind>[];
   readonly vcs: Vcs;
@@ -679,7 +718,7 @@ async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
-  request?: Pick<RunRequest, 'override' | 'confinement'>,
+  request?: Pick<RunRequest, 'override' | 'confinement' | 'words'>,
   historyCache?: HistoryCache,
 ): Promise<Planned> {
   const current = await readPull(host, target);
@@ -692,6 +731,13 @@ async function planReview(
   }
   createPrivateFolder(places.state, host.platform, host.environment);
   if (request) mkdirSync(places.checkouts, { recursive: true });
+  const single = target.operation === 'review' && operationSettings(config).mode === 'single-user';
+  if (request?.words && !single)
+    throw new CliRefusal(
+      'invalid_option',
+      'The request file is only available for single-user reviews.',
+    );
+  const readBranch = branchReader(git(target), historyCache ?? new Map());
   const { all, records, history } = await pullRecords(target, historyCache);
   const newest = records.at(-1) ?? null;
   let pair = await reviewPair(target, pull);
@@ -711,7 +757,12 @@ async function planReview(
       deadline,
     );
   let read = await readPair(pair);
+  const reading = single ? await readBranch(pull) : null;
+  const criteria = reading && criteriaDigest(reading);
+  const bound = criteria ? { criteria, request: !!request?.words } : undefined;
   const planned = {
+    reading,
+    ...(bound ? { bound } : {}),
     vcs,
     pull,
     config,
@@ -736,18 +787,38 @@ async function planReview(
             config,
             configAt,
             contract: target.contract,
+            ...(single ? { criteriaAt: async () => criteria } : {}),
             authored:
               pair.base === pull.base ? null : await changedPaths(repository, pair.base, pair.head),
           },
           viewOf: (pair) => viewOf(pair, config),
           changes: (from, to) => changedPaths(repository, from, to),
         });
+  if (
+    reading &&
+    !reading.complete &&
+    (criteria || reading.unreadable.length || (validity && validity.status !== 'effective'))
+  )
+    throw new CliRefusal('history_incomplete', partialHistoryHint);
   if (validity?.status === 'unknown')
     return {
       ...planned,
       plan: null,
       cause: validity.step === 'view' ? validity.failure.cause : 'git_read_failed',
     };
+  if (
+    validity?.status === 'effective' &&
+    newest &&
+    request?.words &&
+    ((criteria && !validity.request) || priorWords(places, newest.digest) !== request.words.digest)
+  ) {
+    const paths = read.view.changes.map(({ path }) => path);
+    validity = {
+      status: 'stale',
+      reasons: [{ code: 'view_changed', paths }],
+      delta: { role: target.role, paths },
+    };
+  }
   // The reviewer also reads files outside the judged list. Correcting one of them leaves the content
   // key equal, so a red verdict must reopen here. An equal diff that names every entry corrected none.
   let corrected: Awaited<ReturnType<typeof corrections>> = [];
@@ -802,15 +873,18 @@ async function planReview(
     shortCheck: settings.shortCheck,
   };
   const result = { ...planned, pair, read, authored, cause: null };
-  if (validity?.status === 'effective') return { ...result, plan: planRound(input) };
+  if (validity?.status === 'effective')
+    return { ...result, reviewedWords: validity.request === true, plan: planRound(input) };
   const { judged, order, imports, rules } = reviewContent(
     read.view,
     config,
     target.role,
     target.contract,
     authored,
+    bound,
   );
   const work = {
+    ...(single ? { criteria, request: request?.words?.digest ?? null } : {}),
     repository: target.name,
     role: target.role,
     operation: target.operation,
@@ -819,7 +893,35 @@ async function planReview(
     judged,
     ...(corrected.length > 0 ? { corrected } : {}),
   };
-  const past = await pastRounds(work, target.contract, history, config, viewOf, configAt);
+  // Read only linked rounds. Missing commits or a lost note cannot make a
+  // change free. The earlier review used its own provider's release rules.
+  const priorInputs = async (record: Recorded, digest: string) => {
+    try {
+      const prior = await readBranch(record.binding);
+      if (!prior.complete) return { missingInput: true as const };
+      const criteria = criteriaDigest(prior);
+      const request = priorWords(places, digest);
+      if (criteria && !request && 'contentKey' in record) {
+        const then =
+          record.binding.base === pull.base ? config : await configAt(record.binding.base);
+        const rules = rulesDigest(jobSecurity(then, record.profile.used.provider));
+        const without = sha256(canonicalJson({ rules, criteria, request: false }));
+        if (record.contentKey.rules !== without) return { missingInput: true as const };
+      }
+      return { criteria, request };
+    } catch {
+      return { missingInput: true as const };
+    }
+  };
+  const past = await pastRounds(
+    work,
+    target.contract,
+    history,
+    config,
+    viewOf,
+    configAt,
+    single ? priorInputs : undefined,
+  );
   const historyWithLandings = await withLandings(work, past, current, target, planned.fork);
   const next = await budgetedPlan(repository, config, input, work, historyWithLandings, {
     imports,
@@ -864,7 +966,7 @@ async function chooseReview(
   places: Places,
   here: Here,
   options: ParsedOptions,
-  request?: Pick<RunRequest, 'override' | 'confinement'>,
+  request?: Pick<RunRequest, 'override' | 'confinement' | 'words'>,
 ): Promise<Chosen | null> {
   const { target, pull } = here;
   if ((await resolveCommit(git(target), pull.base)) === null)
@@ -954,8 +1056,13 @@ export async function checkFailure(
   );
 }
 
-const UNFINISHED =
-  'The review did not finish, and it used none of the reviews this change may have. Run temrax review run once more. If it ends the same way, run temrax doctor.';
+function reviewRunHint(withWords: boolean) {
+  return withWords ? 'temrax review run --request-file <file>' : 'temrax review run';
+}
+
+function unfinished(withWords: boolean) {
+  return `The review did not finish, and it used none of the reviews this change may have. Run ${reviewRunHint(withWords)} once more. If it ends the same way, run temrax doctor.`;
+}
 
 /** What the caller can do when the change has used its rounds. */
 function moreRounds(config: EffectiveConfig): string {
@@ -978,21 +1085,23 @@ function nextStep(
   { target, roles, isNamed }: Chosen,
   answer: DomainAnswer,
   open: string | null = null,
+  withWords = false,
 ): string {
   const others = isNamed ? roles.filter((role) => role !== target.role) : [];
   const unknown =
     others.length === 0
       ? ''
       : ` This says nothing about the other reviews the change needs: ${others.map((role) => `"${role}"`).join(', ')}.`;
+  const command = reviewRunHint(withWords);
   if (answer.reasons.includes('changes_required'))
-    return `The review asks for changes: correct the findings, commit, push and run temrax review run again.${unknown}`;
+    return `The review asks for changes: correct the findings, commit, push and run ${command} again.${unknown}`;
   if (answer.reasons.length > 0)
-    return `The gate does not take this answer (${answer.reasons.join(', ')}). Settle that, then run temrax review run again.`;
+    return `The gate does not take this answer (${answer.reasons.join(', ')}). Settle that, then run ${command} again.`;
   if (isNamed && roles.some((role) => role !== target.role))
-    return 'Run temrax review run without --role: it goes on with the next review that is missing, or says that every one is there.';
+    return `Run ${command} without --role: it goes on with the next review that is missing, or says that every one is there.`;
   return open === null
     ? 'Every review this change needs is there. Run temrax deliver.'
-    : `Run temrax review run again for the role "${open}".`;
+    : `Run ${command} again for the role "${open}".`;
 }
 
 /** Whether the chosen reviewer cannot start yet because a subscription mark or API key is missing. */
@@ -1383,7 +1492,7 @@ async function reviewAt(
   places: Places,
   place: Here | PullTarget,
   options: ParsedOptions,
-  request?: Pick<RunRequest, 'override' | 'confinement'>,
+  request?: Pick<RunRequest, 'override' | 'confinement' | 'words'>,
 ): Promise<Chosen | null> {
   if (isHere(place)) return chooseReview(host, places, place, options, request);
   const planned = await planReview(host, places, place, request);
@@ -1425,6 +1534,7 @@ interface RunRequest {
   readonly authors: ReturnType<typeof authorOptions>;
   /** `null`: the text of the pull request is the order. */
   readonly prompt: string | null;
+  readonly words: ReturnType<typeof reviewWords> | null;
   /** `null`: only the private folder keeps the result. */
   readonly resultFile: string | null;
   readonly answerFile: string | null;
@@ -1436,7 +1546,10 @@ interface RunRequest {
   readonly callerProvider: string | null;
 }
 
-function runRequest(host: Host, options: ParsedOptions): RunRequest {
+function runRequest(host: Host, options: ParsedOptions, repository: string): RunRequest {
+  const file = options.value('--request-file');
+  const words =
+    file === undefined ? null : reviewWords(hostPath(host, file, '--request-file'), repository);
   const result = options.value('--result');
   const resultFile = result === undefined ? null : hostPath(host, result, '--result');
   const answer = options.value('--answer');
@@ -1465,6 +1578,7 @@ function runRequest(host: Host, options: ParsedOptions): RunRequest {
   const firstRole = options.value('--first-role');
   return {
     authors: authorOptions(host, options),
+    words,
     prompt,
     resultFile,
     answerFile,
@@ -1563,6 +1677,17 @@ export function jobProfiles(
 }
 
 // The result and the answer; it answers the result's text, which the job record's digest names.
+/** Only the text we show is filtered. The job keeps its original verdict and counts. */
+function reviewOutput(text: string | null, words: RunRequest['words']) {
+  if (!words || text === null) return text;
+  const lines = new Set(words.text.split('\n').map((line) => line.trim()));
+  let output = text;
+  for (const line of [...lines].sort((a, b) => b.length - a.length)) {
+    if (Array.from(line).length >= 20) output = output.replaceAll(line, "[the user's own words]");
+  }
+  return output;
+}
+
 function writeEvidence(
   request: RunRequest,
   result: Result,
@@ -1844,7 +1969,11 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (named) requireRunOptions(host, options);
   const place = await readPlace(host, options);
   const here = isHere(place) ? place : null;
-  const request = runRequest(host, options);
+  const request = runRequest(
+    host,
+    options,
+    isHere(place) ? place.target.repository : place.repository,
+  );
   const settings = clientSettings(host, options);
   const places = placesOf(host.home);
   if (place.operation === 'role' && request.prompt === null)
@@ -1866,8 +1995,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     pullRequest: target.number,
     ...(here === null ? {} : { roles }),
   };
-  const next = (answer: DomainAnswer, open: string | null = null) =>
-    here === null ? {} : { hint: nextStep(chosen, answer, open) };
+  const next = (answer: DomainAnswer, open: string | null = null) => {
+    const hint = here === null ? '' : nextStep(chosen, answer, open, !!request.words);
+    const advice =
+      planned.bound && !request.words && !planned.reviewedWords
+        ? "This review did not read the user's own words, so the delivery cannot be called Verified. Put them into a file outside the project and add --request-file <file>."
+        : '';
+    return hint || advice ? { hint: [hint, advice].filter(Boolean).join(' ') } : {};
+  };
   const head: ResultHead = {
     job: randomUUID(),
     operation: target.operation,
@@ -1971,7 +2106,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const usual = clientsFor(host, target.repository, settings);
   const client = here === null ? usual : withClient(host, target, config, usual, profiles);
   const order = request.prompt === null ? await readOrder(host, here!) : null;
-  const task = request.prompt ?? reviewPrompt(order!);
+  const task = reviewPrompt(
+    order ?? '',
+    planned.reading?.criteria,
+    request.words?.text ?? null,
+    request.prompt ?? undefined,
+  );
   const facts = reviewFacts(jobRead.view, config, await verifyEnforcing(), planned.authored);
   let brief = task + '\n\n' + factsBlock(facts);
   if (planned.authored !== null) {
@@ -2016,7 +2156,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     configDir: null,
     personalHost: readPersonalHost(personalHostPlace(host)),
   });
-  const { resultText, answerWritten } = writeEvidence(request, job.result, job.text);
+  const outputText = reviewOutput(job.text, request.words);
+  const { resultText, answerWritten } = writeEvidence(request, job.result, outputText);
   const probeRecord = await writeProbeRecord(
     host,
     target,
@@ -2063,6 +2204,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
         : job.result.status === 'blocked' && job.result.cause === 'request_refused'
           ? {
               message: (() => {
+                if (
+                  request.words &&
+                  reviewRefusal(jobRead.view, prompt, request.words.text, [])?.startsWith(
+                    'The prompt file ',
+                  )
+                )
+                  return 'The request file holds text the review cannot send. Remove it from that file.';
                 const source = request.prompt ?? order!.replace(/^/gmu, '> ');
                 const diagnosed = reviewRefusal(jobRead.view, prompt, source, withPlans.plans);
                 if (diagnosed === null) return undefined;
@@ -2080,7 +2228,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
             ? { message: check.message, ...(here === null ? {} : { hint: check.hint }) }
             : here === null
               ? {}
-              : { hint: cure ?? UNFINISHED }),
+              : { hint: cure ?? unfinished(!!request.words) }),
       round: plan.round,
       ...files,
     });
@@ -2096,7 +2244,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     repository: target.name,
     pullRequest: target.number,
     round: plan.round,
-    content: reviewContent(jobRead.view, config, target.role, target.contract, planned.authored),
+    content: reviewContent(
+      jobRead.view,
+      config,
+      target.role,
+      target.contract,
+      planned.authored,
+      planned.bound,
+    ),
   };
   const written =
     target.operation === 'review'
@@ -2116,8 +2271,10 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
 
   const record: Recorded = written.record;
   const answer = recordAnswer(record, config);
-  const body = reportBody(written.digest, record, job.text, answer, config, request.locale);
+  const body = reportBody(written.digest, record, outputText, answer, config, request.locale);
   const reported = await report(planned, written, body);
+  const noteFailed =
+    request.words && !rememberWords(host, places, written.digest, request.words.digest);
   // This review is stored already, and nothing about another role takes it back.
   const other =
     here === null || chosen.isNamed || answer.reasons.length > 0
@@ -2127,11 +2284,14 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     status: 'written',
     repeated: written.repeated,
     ...recordSummary(written.digest, record, config),
-    ...reportedFindings(record, job.text),
+    ...reportedFindings(record, outputText),
     ...answerSummary(answer),
     report: reported,
     ...files,
     ...next(answer, other),
+    ...(noteFailed && {
+      message: 'The local request note could not be saved, so the next run may need a new review.',
+    }),
   });
 }
 

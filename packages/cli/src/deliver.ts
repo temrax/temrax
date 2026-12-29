@@ -1358,6 +1358,11 @@ async function decide(
     site: target.githubHost,
     repository: target.name.toLowerCase(),
     branch: target.branch,
+    reviewRequired: async () => {
+      if ('conflict' in merged) return false;
+      const paths = await changedPaths(repo, pull.base, merged.commit);
+      return deliveryDuties(configuration.config, paths).reviewers.length > 0;
+    },
   });
   if (!proof) return EXIT.domainBlocked;
   let noticed = false;
@@ -1551,6 +1556,7 @@ async function verifyAndDeliver(
   const changed = 'conflict' in merged ? [] : await changedPaths(repo, pull.base, merged.commit);
   let duties = deliveryDuties(configuration.config, changed);
   let dutiesBase = pull.base;
+  let suggestRequest = proof.suggestRequest;
   let currentImageChecks = images.imageChecks;
   let gateAnswer: DeliveryAnswer | undefined;
   const answering: Host = {
@@ -1586,7 +1592,8 @@ async function verifyAndDeliver(
               where: `local Git ref refs/temrax/reports/${pull.number} (not a pull request comment)`,
             }
           : rawReport;
-      const cure = parsed.decision != null ? gateCure(parsed.decision, duties) : null;
+      const cure =
+        parsed.decision != null ? gateCure(parsed.decision, duties, suggestRequest) : null;
       gateAnswer = {
         ...(message === undefined ? {} : { message }),
         ...parsed,
@@ -1607,6 +1614,7 @@ async function verifyAndDeliver(
             freshConfig,
             await changedPaths(repo, freshPull.base, freshMerge),
           );
+          suggestRequest = await proof.suggestOn(freshPull.base);
           dutiesBase = freshPull.base;
         }
         return imageDelivery(

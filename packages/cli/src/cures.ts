@@ -203,6 +203,9 @@ function whyGithub({ target, asks, shape }: Verified): string {
   return `This repository does not take the commits of a branch as they are, and ${has}. So GitHub has to land this change in the form that the settings allow, and Temrax has tested and judged it and changed nothing.`;
 }
 
+const reviewWithWords =
+  "Put the user's words, word for word, into a file outside the project and run temrax review run --request-file <file>";
+
 export const cures = {
   noChange:
     'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
@@ -317,14 +320,14 @@ export const cures = {
     'The plan holds for the title and the text of the pull request as they are now. Leave them as they are and put evidence into a comment: a change of the title or the text needs a new plan.',
   planMissing: (role: string) =>
     `This change needs a current QA plan of the role "${role}". Run temrax qa, then temrax deliver again.`,
-  planAndReviewMissing: (role: string) =>
-    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa, then temrax review run, then temrax deliver again. What is current costs nothing.`,
+  planAndReviewMissing: (role: string, words = false) =>
+    `This change needs a current QA plan and a current review of the role "${role}". Run temrax qa${words ? '. ' + reviewWithWords : ', then temrax review run'}, then temrax deliver again. What is current costs nothing.`,
   planBlocked: (role: string) =>
     `The QA plan of the role "${role}" is blocked, and its findings say why. Correct what they name, commit, push and run temrax qa, then temrax deliver again.`,
-  reviewMissing: (role: string) =>
-    `This change needs a current review of the role "${role}". Run temrax review run, then temrax deliver again.`,
-  changesRequested: (role: string) =>
-    `The review of the role "${role}" asks for changes. Correct the findings, commit, push and run temrax review run, then temrax deliver again.`,
+  reviewMissing: (role: string, words = false) =>
+    `This change needs a current review of the role "${role}". ${words ? reviewWithWords : 'Run temrax review run'}, then temrax deliver again.`,
+  changesRequested: (role: string, words = false) =>
+    `The review of the role "${role}" asks for changes. Correct the findings, commit${words ? ' and push. ' + reviewWithWords : ', push and run temrax review run'}, then temrax deliver again.`,
   redMissingPhpDependencies:
     'A test command could not open its PHP test runner (for example because PHP dependencies are not installed in this checkout or a fresh worktree). Run "composer install" if this project installs its test runner with Composer, or check the configured command and run Temrax again.',
   redMissingNextest:
@@ -430,6 +433,7 @@ export function deliveryDuties(
  */
 export function gateCure(
   decision: {
+    readonly models?: readonly string[];
     readonly reasons: readonly { readonly code: string; readonly role: string | null }[];
     readonly required: {
       readonly assignments: readonly {
@@ -441,6 +445,7 @@ export function gateCure(
     };
   },
   duties: { readonly planners: readonly string[]; readonly reviewers: readonly string[] },
+  words = false,
 ): string | null {
   const { reasons, required } = decision;
   const has = (role: string, ...codes: string[]) =>
@@ -459,10 +464,20 @@ export function gateCure(
       : entry.qa === 'also' ||
         (entry.tags?.length ?? 0) > 0 ||
         duties.reviewers.includes(entry.role);
+  // A stale review or an approval for a different role is still a recorded review.
+  const reviewAdvice = (steps: string) =>
+    words &&
+    !decision.models?.length &&
+    reasons.every(({ role, code }) => role === null || code === 'assignment_missing')
+      ? 'Not verified: this project requires a review, and none is recorded. Nothing was merged. ' +
+        steps
+      : steps;
   const plan = open.find(isPlanner);
   // Respect per-assignment `qa` (`only` vs `also`) or path-matched `duties` so unchanged paths are not advised.
   if (plan)
-    return isReviewer(plan) ? cures.planAndReviewMissing(plan.role) : cures.planMissing(plan.role);
+    return isReviewer(plan)
+      ? reviewAdvice(cures.planAndReviewMissing(plan.role, words))
+      : cures.planMissing(plan.role);
   const halted = required.assignments.find(
     (entry) => isPlanner(entry) && has(entry.role, 'result_blocked', 'result_owner_needed'),
   );
@@ -470,9 +485,9 @@ export function gateCure(
   const red = required.assignments.find(
     ({ role }) => has(role, 'changes_requested') && !isOpen(role),
   );
-  if (red) return cures.changesRequested(red.role);
+  if (red) return cures.changesRequested(red.role, words);
   const review = open[0];
-  return review === undefined ? null : cures.reviewMissing(review.role);
+  return review === undefined ? null : reviewAdvice(cures.reviewMissing(review.role, words));
 }
 
 /** The sentence for a run that ended without a green result, or `null` when there is none. */
@@ -719,7 +734,9 @@ export function proofReasons(proof: DeliveryProof, incomplete = false) {
           ? ' criterion line could not be read.'
           : ' criterion lines could not be read.'),
     );
-  if (proof.review?.request === false) reasons.add("The review did not see the user's own words.");
+  // Without a named criterion the review key cannot say whether words were supplied.
+  if (proof.criteria.length && proof.review?.request === false)
+    reasons.add("The review did not see the user's own words.");
   return [...reasons];
 }
 
@@ -728,18 +745,30 @@ export interface ProofStatus {
   readonly legacy: boolean;
   readonly landed: boolean;
   readonly incomplete: boolean;
+  readonly models?: readonly string[];
+}
+
+export function mixedProof(proof: DeliveryProof): boolean {
+  const proven = proof.criteria.filter((item) => item.state === 'proven');
+  const groups = proven.map((item) => (item.by === 'file' ? 'file:' + item.in : item.by));
+  return new Set(groups).size > 1;
 }
 
 export function proofSentence(
   proof: DeliveryProof,
   state: 'verified' | 'proven' | 'open',
-  { stored, legacy, landed, incomplete }: ProofStatus,
+  { stored, legacy, landed, incomplete, models }: ProofStatus,
 ) {
   if (legacy) return '';
   if (!stored) return 'Checks passed, proof open: Temrax could not store the proof.';
   const { count, checked, notes } = proofParts(proof);
   const suffix = notes.length ? '; ' + notes.join('; ') : '';
-  if (state === 'verified') return `Verified: ${count}, ${checked}${suffix}.`;
+  if (state === 'verified') {
+    const reviewers = models?.join(' and ');
+    if (reviewers && mixedProof(proof))
+      return `Verified: ${count}, reviewed by ${reviewers}: ${checked}${suffix}.`;
+    return `Verified: ${count}, ${checked}${reviewers ? ' and by ' + reviewers : ''}${suffix}.`;
+  }
   if (state === 'proven') return `${count} proven on this commit${suffix}. Nothing has landed yet.`;
   const unnamed = proof.criteria.every((item) => item.state === 'dropped');
   const result = unnamed
@@ -825,7 +854,12 @@ function toolExample(
   return [...new Set(lines)].join('\n');
 }
 
-export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = false) {
+export function criteriaStop(
+  gaps: CriteriaGaps,
+  stack: StackConfig,
+  tested = false,
+  review = false,
+) {
   const { incomplete, missing, unreadable, tests, files, later } = gaps;
   const message = [
     tested ? 'The tests passed. Nothing was merged yet.' : 'Nothing was tested or merged yet.',
@@ -899,10 +933,14 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
         toolExample(stack, tests[0]),
     );
   }
-  if (!incomplete || next.length > 1)
+  if (!incomplete || next.length > 1) {
+    // The reviewer must see the pushed change. Fetching history alone needs no review.
+    if (review) next.push('Commit and push.', reviewWithWords + '.');
     next.push(
-      'Commit, push and run "temrax deliver" again. Temrax compares both values as text: 107.7 is not 107.70.',
+      (review ? 'Run' : 'Commit, push and run') +
+        ' "temrax deliver" again. Temrax compares both values as text: 107.7 is not 107.70.',
     );
+  }
   return {
     reason:
       incomplete || unreadable.length

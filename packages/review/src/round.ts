@@ -67,7 +67,11 @@ export function planRound(input: RoundInput): RoundPlan {
   const units = budget?.units ?? round;
   // A new PR needs its own record even for content already assessed in an extra round.
   const unchangedReplacement =
-    !newest && budget && budget.history.length > 0 && budget.delta.length === 0;
+    !newest &&
+    budget &&
+    budget.history.length > 0 &&
+    budget.delta.length === 0 &&
+    !budget.inputsChanged;
   const exhausted = units > rounds && !unchangedReplacement;
   const refusal = {
     status: 'blocked',
