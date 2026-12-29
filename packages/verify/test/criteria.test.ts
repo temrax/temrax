@@ -270,7 +270,60 @@ test('a history boundary or another encoding is visible beside readable commits'
   const head = add([base], ask);
   assert.deepEqual((await read(head)).unreadable, []);
   writeFileSync(join(repo.repository, '.git', 'shallow'), head + '\n');
-  assert.equal((await read(head)).unreadable.length, 1);
+  const shallow = await read(head);
+  assert.equal(shallow.complete, false);
+  assert.deepEqual(shallow.unreadable, []);
+  assert.equal(r.complete, true);
+});
+
+test('withdrawing a synthetic name cannot hide a cut inside a merged branch', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const original = add([base], 'Criterion refused: reject the request => yes');
+  const boundary = add([original], ask);
+  const main = add([base], 'base change');
+  const merged = add([boundary, main], 'join main');
+  const oldLine = 'Criterion: incomplete history at ' + boundary;
+  const oldId = 'line-' + createHash('sha256').update(oldLine).digest('hex').slice(0, 8);
+  const head = add([merged], 'Criterion ' + oldId + ' dropped: written again');
+  const full = await read(head, main);
+  assert.deepEqual(
+    full.criteria.map((c) => c.id),
+    ['refused', 'amount'],
+  );
+  writeFileSync(join(repo.repository, '.git', 'shallow'), boundary + '\n');
+  const cut = await read(head, main);
+  assert.deepEqual(
+    cut.criteria.map((c) => c.id),
+    ['amount'],
+  );
+  assert.deepEqual(cut.unreadable, []);
+  assert.deepEqual([full.complete, cut.complete], [true, false]);
+});
+
+test('agreeing on an outcome leaves the last wording, on one commit or on joined branches', async (t) => {
+  const { base, add, read } = history(t);
+  const words = 'Criterion amount: better wording => 2';
+  const squash = add([base], [ask, words].join('\n'));
+  const join = add([add([base], ask), add([base], words)], 'merge');
+  for (const head of [squash, join]) {
+    const c = (await read(head)).criteria[0]!;
+    assert.deepEqual([c.state, c.expected, c.changed], ['asked', '2', null]);
+  }
+  assert.equal((await read(squash)).criteria[0]?.text, 'better wording');
+  const reasons = add([base], open + '\nCriterion amount open: waiting again');
+  assert.equal((await read(reasons)).criteria[0]?.reason, 'waiting again');
+  const conflict = add([base], [ask, update].join('\n'));
+  assert.equal((await read(conflict)).criteria[0]?.reason, 'named_twice');
+});
+
+test('a compound word is prose and a missing name is an attempt', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = 'Criterion: missing => 1';
+  const r = await read(add([base], 'Criterion-based: a new idea\n' + bad));
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    [bad],
+  );
 });
 
 test('the digest follows what was asked independently of history and order', async (t) => {

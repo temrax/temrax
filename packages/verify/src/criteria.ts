@@ -26,6 +26,8 @@ export interface Criterion {
 }
 
 export interface CriteriaReading {
+  /** An incomplete history needs its missing commits. No withdrawal can settle it. */
+  readonly complete: boolean;
   readonly criteria: readonly Criterion[];
   readonly none: string | null;
   readonly unreadable: readonly { readonly id: string; readonly line: string }[];
@@ -156,7 +158,7 @@ function unreadable(line: string): Problem {
 
 function parseLine(raw: string): Statement | Problem | { none: string } | null {
   const line = raw.replace(/^[\p{Zs}\t\ufeff]*(?:[-*][\p{Zs}\t]+)?/u, '').replace(/\r$/u, '');
-  if (!/^criterion\b/iu.test(line)) return null;
+  if (!/^criterion(?=[\s:])/iu.test(line)) return null;
   const lead = line.slice('criterion'.length).trimStart();
   if (!/^(?:[^\s:]+(?:\s+(?:open|dropped|in [^:]+))?)?\s*:/iu.test(lead) && !line.includes(' => '))
     return null;
@@ -188,21 +190,24 @@ interface Revision {
   readonly parents: readonly string[];
   readonly named: Criterion['named'];
   readonly lines: readonly string[];
+  readonly complete: boolean;
 }
 
 /** A shallow boundary is visible only in the raw object, even with --parents. */
-function revisionText(id: string, parents: readonly string[], bytes: Buffer): string[] {
+function revisionText(id: string, parents: readonly string[], bytes: Buffer) {
   const boundary = bytes.indexOf('\n\n');
   const header = bytes.subarray(0, boundary).toString('utf8');
   const actual = Array.from(header.matchAll(/^parent ([0-9a-f]+)$/gmu), (m) => m[1]);
+  const complete = actual.join(' ') === parents.join(' ');
   if (boundary < 0 || !isUtf8(bytes) || /^encoding (?!utf-?8$)/imu.test(header))
-    return ['Criterion: unreadable commit ' + id];
-  const lines = bytes
-    .subarray(boundary + 2)
-    .toString('utf8')
-    .split('\n');
-  if (actual.join(' ') !== parents.join(' ')) lines.push('Criterion: incomplete history at ' + id);
-  return lines;
+    return { complete, lines: ['Criterion: unreadable commit ' + id] };
+  return {
+    complete,
+    lines: bytes
+      .subarray(boundary + 2)
+      .toString('utf8')
+      .split('\n'),
+  };
 }
 
 /** Read the parents outside the range in the same batch, for the first tree comparison. */
@@ -237,7 +242,7 @@ async function history(target: GitRepository, main: string, head: string): Promi
       id,
       parents,
       named: touched.has(id) ? 'after' : 'before',
-      lines: revisionText(id, parents, raw.get(id)!),
+      ...revisionText(id, parents, raw.get(id)!),
     };
   });
 }
@@ -345,8 +350,13 @@ function resolve(
   tips: readonly Mention[],
   problem?: Problem,
 ): Criterion {
-  const statement = tips[0]!.statement;
-  const conflict = tips.some((m) => canonicalJson(m.statement) !== canonicalJson(statement));
+  const statement = tips.at(-1)!.statement;
+  const conflict = tips.some(
+    ({ statement: other }) =>
+      other.state !== statement.state ||
+      other.in !== statement.in ||
+      other.expected !== statement.expected,
+  );
   const asks = mentions.map((m) => m.statement).filter((s) => s.state === 'asked');
   const value = statement.state === 'asked' ? statement : asks.at(-1);
   // A squash lists the newest message first. Keep the earlier value for disclosure,
@@ -398,7 +408,12 @@ export async function readCriteria(
     criteria.push(item);
     onLine?.(id, tips[0]!.line);
   }
-  return { criteria, unreadable: [...order.bad.values()], none: active ? null : order.none };
+  return {
+    complete: revisions.every((revision) => revision.complete),
+    criteria,
+    unreadable: [...order.bad.values()],
+    none: active ? null : order.none,
+  };
 }
 
 export const deliveryProofRef = 'refs/temrax/proofs';
