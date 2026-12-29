@@ -129,6 +129,8 @@ export interface CollectOptions {
     readonly refused?: Pick<RefusedInput, 'refused' | 'commits'> & {
       readonly lines: readonly string[];
     };
+    /** Timestamps of shared-session usages left out of the journal, for pre-branch doubt checks. */
+    readonly excludedUsages?: ReadonlyMap<string, readonly string[]>;
   };
   readonly clock?: () => Date;
   readonly staleLockAfterMs?: number;
@@ -459,6 +461,7 @@ async function readInbox(
       events: [...stored, ...read.events],
       stream,
       observedAt,
+      ...(placement.excludedUsages ? { excludedUsages: placement.excludedUsages } : {}),
     });
     place(byMarks.lines);
     // A change without some of its work says so, until the head of the other landing is known.

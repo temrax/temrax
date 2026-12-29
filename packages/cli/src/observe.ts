@@ -20,9 +20,12 @@ import type { ObservationSettings, OutsideReading, TelemetryFile } from '@temrax
 import {
   analyze,
   ARCHITECT_SOURCE,
+  classifySharedTime,
   observationInstant,
   buildReport,
+  pseudonym,
   readJournal,
+  readSharedSessionScopes,
   teamFacts,
   teamGap,
   teamRefusal,
@@ -33,6 +36,7 @@ import {
   type AnalysisInput,
   type CollectStatus,
   type ObservationReport,
+  type SharedSessionScope,
   type UsageMeasurement,
   collect,
   openDestination,
@@ -51,6 +55,7 @@ import {
   sessionMemory,
   type OpenCommits,
   outcomeLine,
+  undecidableLine,
   pullHeads,
   readDecisionCommits,
   readDecisions,
@@ -797,6 +802,10 @@ interface Collected {
   readonly openRuns: TestRun[];
   /** Whether a session file was not read, since nobody used it after the project got Temrax. */
   leftOut: boolean;
+  /** Undecidable usage responses of multi-project sessions kept out of the journal. */
+  undecidable?: number;
+  /** Minimal timestamps of excluded shared-session usages, for pre-branch doubt checks. */
+  readonly excludedUsages?: Map<string, string[]>;
 }
 
 function tally(collected: Collected, adapter: string): SourceTally {
@@ -822,8 +831,121 @@ type SessionReading = {
   lines: number;
   outside: number;
   members: string[];
+  undecidable?: number;
+  excludedSession?: string;
+  excludedTimes?: string[];
 };
 type SessionMemory = Awaited<ReturnType<typeof sessionMemory<SessionReading>>>;
+
+interface SharedClientFilter {
+  readonly scopes: ReadonlyMap<string, SharedSessionScope>;
+  readonly storedIds: ReadonlySet<string>;
+}
+
+const inSharedInterval = (
+  at: string,
+  interval: { readonly start: string | null; readonly end: string },
+) =>
+  (interval.start === null || observationInstant(at) >= observationInstant(interval.start)) &&
+  observationInstant(at) < observationInstant(interval.end);
+
+function filterSharedEvents(
+  rawLines: readonly string[],
+  scope: SharedSessionScope,
+  allowFirstBeforeBegun: boolean,
+  storedIds: ReadonlySet<string>,
+): {
+  readonly lines: readonly string[];
+  readonly undecidable: number;
+  readonly excludedTimes: readonly string[];
+} {
+  const admittedOwn =
+    allowFirstBeforeBegun && scope.firstOwnBeforeBegun
+      ? [{ start: null, end: scope.firstOwnBeforeBegun.end }, ...scope.own]
+      : scope.own;
+  const parsed = rawLines.map((line) => ({ line, event: readObserverEvent(line) }));
+  const spansById = new Map<string, ObserverEvent[]>();
+  for (const { event } of parsed) {
+    if (event.kind !== 'time_span') continue;
+    const own = spansById.get(event.payload.span) ?? [];
+    own.push(event);
+    spansById.set(event.payload.span, own);
+  }
+  const keptSpans = new Set<string>();
+  for (const [span, edges] of spansById) {
+    let spanStart: string | null = null;
+    let spanEnd: string | null = null;
+    for (const edge of edges) {
+      if (edge.kind !== 'time_span' || edge.occurredAt === null) continue;
+      if (edge.payload.edge === 'start') {
+        if (
+          spanStart === null ||
+          observationInstant(edge.occurredAt) < observationInstant(spanStart)
+        )
+          spanStart = edge.occurredAt;
+      } else if (
+        spanEnd === null ||
+        observationInstant(edge.occurredAt) > observationInstant(spanEnd)
+      ) {
+        spanEnd = edge.occurredAt;
+      }
+    }
+    const overlaps =
+      spanStart !== null && spanEnd !== null
+        ? observationInstant(spanStart) === observationInstant(spanEnd)
+          ? admittedOwn.some((interval) => inSharedInterval(spanStart, interval))
+          : admittedOwn.some(
+              (interval) =>
+                (interval.start === null ||
+                  observationInstant(spanEnd) > observationInstant(interval.start)) &&
+                observationInstant(spanStart) < observationInstant(interval.end),
+            )
+        : (spanStart !== null &&
+            admittedOwn.some((interval) => inSharedInterval(spanStart, interval))) ||
+          (spanEnd !== null && admittedOwn.some((interval) => inSharedInterval(spanEnd, interval)));
+    if (overlaps) keptSpans.add(span);
+  }
+  const kept: string[] = [];
+  let undecidable = 0;
+  let earliestExcluded: string | null = null;
+  const gapWitnesses: (string | null)[] = scope.preBegunGaps.map(() => null);
+  const noteExcluded = (at: string | null) => {
+    if (at === null) return;
+    if (earliestExcluded === null || observationInstant(at) < observationInstant(earliestExcluded))
+      earliestExcluded = at;
+    for (let i = 0; i < scope.preBegunGaps.length; i++) {
+      if (gapWitnesses[i] !== null) continue;
+      if (inSharedInterval(at, scope.preBegunGaps[i]!)) gapWitnesses[i] = at;
+    }
+  };
+  for (const { line, event } of parsed) {
+    if (event.kind === 'usage') {
+      if (
+        event.occurredAt !== null &&
+        admittedOwn.some((interval) => inSharedInterval(event.occurredAt!, interval))
+      ) {
+        kept.push(line);
+        continue;
+      }
+      noteExcluded(event.occurredAt);
+      if (
+        classifySharedTime(event.occurredAt, scope) !== 'foreign' &&
+        !storedIds.has(event.eventId)
+      )
+        undecidable += 1;
+    } else if (event.kind === 'time_span') {
+      if (keptSpans.has(event.payload.span)) kept.push(line);
+    } else if (event.kind === 'gap') {
+      if (admittedOwn.length > 0) kept.push(line);
+    } else {
+      kept.push(line);
+    }
+  }
+  const excludedTimes = [
+    ...new Set([earliestExcluded, ...gapWitnesses].filter((at): at is string => at !== null)),
+  ];
+  return { lines: kept, undecidable, excludedTimes };
+}
 
 // Keep only placement and cross-file facts beside the journal. Usage and
 // amounts always come from the journal, including when all files are skipped.
@@ -832,6 +954,7 @@ function sessionReader(
   telemetry: { stream: ObservationStream; observedAt: string; readable: Set<string> },
   worktrees: readonly string[],
   memory: SessionMemory,
+  shared?: SharedClientFilter,
 ) {
   const context = { ...telemetry, context: {}, readable: new Set<string>() };
   const rollouts = createCodexRolloutReading(context);
@@ -848,6 +971,7 @@ function sessionReader(
       save: (a: RolloutFacts) => void,
     ) => readonly string[],
     routed = false,
+    sharedKey?: () => { readonly scopeId: string; readonly sessionId: string } | null,
   ) {
     let record;
     const counts = tally(collected, adapter);
@@ -860,6 +984,13 @@ function sessionReader(
       const location = saved?.location ?? {};
       const worktree = locate(record, location);
       if (worktree === undefined) return;
+      const sharedInfo = sharedKey?.();
+      const sharedScope =
+        shared && sharedInfo
+          ? shared.scopes.get(pseudonym('session', sharedInfo.scopeId))
+          : undefined;
+      const storedSession =
+        sharedInfo && sharedScope ? pseudonym('session', sharedInfo.sessionId) : undefined;
       let value = saved;
       if (value) {
         if (value.activity) rollouts.reuse(value.activity);
@@ -871,7 +1002,7 @@ function sessionReader(
         let lines = 0,
           outside = 0,
           activity: RolloutFacts | undefined;
-        const events = decode(
+        const rawEvents = decode(
           record,
           (names) => {
             lines++;
@@ -882,6 +1013,11 @@ function sessionReader(
             activity = a;
           },
         );
+        const filtered =
+          sharedScope && !routed
+            ? filterSharedEvents(rawEvents, sharedScope, worktree !== null, shared!.storedIds)
+            : null;
+        const events = filtered ? filtered.lines : rawEvents;
         const starts = new Map<string, { session: string; since: string; observation: string }>();
         for (const line of events) {
           collected.lines.push(line);
@@ -902,6 +1038,10 @@ function sessionReader(
           outside,
           members: [...members],
           readable: [...context.readable],
+          ...(filtered && filtered.undecidable > 0 ? { undecidable: filtered.undecidable } : {}),
+          ...(filtered && filtered.excludedTimes.length > 0 && storedSession
+            ? { excludedSession: storedSession, excludedTimes: [...filtered.excludedTimes] }
+            : {}),
         };
       }
       if (stamp && stamp === record.stamp()) memory.set(key, value);
@@ -910,6 +1050,13 @@ function sessionReader(
       counts.outside += value.outside;
       for (const member of value.members) counts.outsideMembers.add(member);
       for (const id of value.readable) telemetry.readable.add(id);
+      if (value.undecidable)
+        collected.undecidable = (collected.undecidable ?? 0) + value.undecidable;
+      if (value.excludedSession && value.excludedTimes?.length && collected.excludedUsages) {
+        const list = collected.excludedUsages.get(value.excludedSession) ?? [];
+        list.push(...value.excludedTimes);
+        collected.excludedUsages.set(value.excludedSession, list);
+      }
       for (const { session, since, observation } of value.starts) {
         if (worktree !== null) collected.sessions.push({ session, worktree, since });
         collected.filePlaces.push({ session, worktree, observation });
@@ -1055,8 +1202,9 @@ export function readClients(
   /** Sessions that ended before are left out, in ms since the epoch. */
   since: number,
   alive: SignOfLife,
+  shared?: SharedClientFilter,
 ) {
-  const reader = sessionReader(collected, telemetry, worktrees, memory);
+  const reader = sessionReader(collected, telemetry, worktrees, memory, shared);
   const { context, rollouts, placed } = reader;
   let files = 0;
   const reading = () => {
@@ -1094,6 +1242,7 @@ export function readClients(
       () => null,
       (record, outside) => readTelemetryRecord(source, record, context, outside),
       session !== null && collected.workers.has(session),
+      () => (session === null ? null : { scopeId: session, sessionId: session }),
     );
   }
   // Each worktree by its folder as text, and the project folder names Claude Code gives them.
@@ -1171,16 +1320,16 @@ export function readClients(
           tally(collected, claude).refused += 1;
           continue;
         }
+        const sessionId = claudeSession(folder, found.path);
         reader.source(
           claude,
           request.claudeProjects,
           found.path,
-          (record, where) =>
-            placed(where, () =>
-              placeOf(transcriptFolder(record), claudeSession(folder, found.path)),
-            ),
+          (record, where) => placed(where, () => placeOf(transcriptFolder(record), sessionId)),
           (record, outside) =>
             readTelemetryRecord(claudeTranscriptSource, record, context, outside),
+          false,
+          () => (sessionId === null ? null : { scopeId: sessionId, sessionId }),
         );
       }
     }
@@ -1192,7 +1341,8 @@ export function readClients(
   type Rollout = { folder: string; path: string };
   const waiting = new Map<string, Rollout[]>();
   let firstStart = Infinity;
-  const readRollout = (folder: string, path: string, helpersOnly: boolean) =>
+  const readRollout = (folder: string, path: string, helpersOnly: boolean) => {
+    let rolloutScope: { readonly scopeId: string; readonly sessionId: string } | null = null;
     reader.source(
       codex,
       folder,
@@ -1219,12 +1369,20 @@ export function readClients(
         const here =
           worktree === undefined && isMarked(called ? caller : session) ? null : worktree;
         if (here === undefined) return;
+        const scopeId = called ? caller : session;
+        rolloutScope =
+          session !== null && scopeId !== null && scopeId !== undefined
+            ? { scopeId, sessionId: session }
+            : null;
         threads.add(session);
         firstStart = Math.min(firstStart, where.at ?? -Infinity);
         return here;
       },
       (record, outside, save) => rollouts.read(record, outside, save),
+      false,
+      () => rolloutScope,
     );
+  };
   const early: Rollout[] = [];
   for (const folder of request.codexFolders) {
     // A home without archived sessions holds nothing there; a folder that is a link is refused.
@@ -2110,6 +2268,10 @@ function viewOf(
   },
   leftOut = false,
   timedOut: readonly string[] = [],
+  shared?: {
+    readonly sessions: ReadonlyMap<string, SharedSessionScope>;
+    readonly undecidable: number;
+  },
 ): JournalView {
   const { request, predicate, observedAt } = project;
   const dateMerge = journalLandingClock(selected.lines, readEntry);
@@ -2133,6 +2295,9 @@ function viewOf(
       predicate,
       catalog: bundledCatalog,
       expectedSources: request.expected,
+      ...(shared && shared.sessions.size > 0
+        ? { sharedSessions: shared.sessions, undecidableSharedUsage: shared.undecidable }
+        : {}),
     },
     measurements,
     readEntry,
@@ -2227,6 +2392,8 @@ export async function observe(
   if (base.mainNote !== null) host.output('stderr', Buffer.from(`${base.mainNote}\n`));
   if (view?.deliveryHint) host.output('stderr', Buffer.from(`${view.deliveryHint}\n`));
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
+  const undecidable = view ? undecidableLine(view.report) : null;
+  if (undecidable !== null) host.output('stderr', Buffer.from(`${undecidable}\n`));
   return exit;
 }
 
@@ -2362,7 +2529,49 @@ export async function observedProject(host: Host, options: ParsedOptions) {
           const readEntry = entryReader(new Map());
           const { selected } = await readStored(destination, request.stream, account, readEntry);
           const setup = await projectSetup(project, options, []);
-          return viewOf(project, selected, [], null, null, readEntry, setup);
+          const roots = new Map<string, string | null>();
+          for (const worktree of project.worktrees) {
+            const key = hookWorktree(request.platform, worktree, realpathSync.native);
+            if (key !== null) roots.set(key, roots.has(key) ? null : worktree);
+          }
+          const { sessions } = readMarks(host);
+          const here =
+            sessions.length === 0
+              ? new Set<string>()
+              : await knownCommits(request.repository, [
+                  ...new Set(sessions.map(({ head }) => head)),
+                ]);
+          const placedMarks = sessions.map((mark) => {
+            const { project: markProject, head, worktree } = mark;
+            const own = markProject
+              ? namesProject(JSON.stringify(markProject), request.project)
+              : here.has(head) || (worktree !== null && roots.has(worktree));
+            const made = mark.schemaVersion === 1 ? true : mark.made;
+            return { ...mark, ...(made === undefined ? {} : { made }), elsewhere: !own };
+          });
+          const sharedSessions = placedMarks.some((mark) => mark.elsewhere)
+            ? await readSharedSessionScopes(request.repository, {
+                marks: placedMarks,
+                merges: project.merges.merges,
+                main: request.main,
+                heads: [...project.merges.heads, ...project.named],
+                line: project.merges.line,
+                roots,
+              })
+            : new Map<string, SharedSessionScope>();
+          return viewOf(
+            project,
+            selected,
+            [],
+            null,
+            null,
+            readEntry,
+            setup,
+            undefined,
+            false,
+            [],
+            sharedSessions.size > 0 ? { sessions: sharedSessions, undecidable: 0 } : undefined,
+          );
         },
         state: () => readCollectionState(request.root, settings, request.stream),
       };
@@ -2433,6 +2642,8 @@ async function collectProject(
     open: [],
     openRuns: [],
     leftOut: false,
+    undecidable: 0,
+    excludedUsages: new Map(),
   };
   tally(collected, claudeTranscriptSource.adapter);
   tally(collected, codexRolloutSource.adapter);
@@ -2475,21 +2686,6 @@ async function collectProject(
   };
   const destination = openDestination(layout, settings.destination);
   const seen = new Map<string, JournalEntry>();
-  const readings = await sessionMemory<SessionReading>(
-    layout,
-    account === null ? null : destination,
-    seen,
-    [
-      // Earlier readings left marked sessions in worktree subfolders unplaced.
-      'worktree-subfolders',
-      request.repository,
-      request.project,
-      request.projectFolders,
-      worktrees,
-      [...marked].sort(),
-      settings,
-    ],
-  );
   const verifyHints =
     request.verifyEvidence.length > 0
       ? undefined
@@ -2634,6 +2830,40 @@ async function collectProject(
     awaitingBy.set(kind.adapter, (awaitingBy.get(kind.adapter) ?? 0) + count);
     verifyKnown += skipped;
   }
+  const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
+  const sharedScopes = marks.some((mark) => mark.elsewhere)
+    ? await readSharedSessionScopes(request.repository, {
+        marks,
+        merges: merges.merges,
+        main: request.main,
+        heads: [...witnesses.landedHeads, ...merges.heads, ...project.named],
+        line: merges.line,
+        roots,
+        ...(refusals.length > 0 ? { refused: refusals, commits: openOnes } : {}),
+      })
+    : new Map<string, SharedSessionScope>();
+  const readings = await sessionMemory<SessionReading>(
+    layout,
+    account === null ? null : destination,
+    seen,
+    [
+      // Earlier readings left marked sessions in worktree subfolders unplaced.
+      'worktree-subfolders',
+      request.repository,
+      request.project,
+      request.projectFolders,
+      worktrees,
+      [...marked].sort(),
+      [...sharedScopes].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      settings,
+    ],
+  );
+  if (sharedScopes.size > 0 && seen.size === 0 && account !== null)
+    await readJournal(destination, { account: local.privateAccount, seen }).catch(() => null);
+  const storedIds =
+    sharedScopes.size > 0
+      ? new Set([...seen.values()].map((entry) => entry.event.eventId))
+      : new Set<string>();
   // Only the results tell us which conversations have their usage counted by
   // a job. Keep the established event order, with sessions before results.
   const following = collected.lines.splice(clientPosition);
@@ -2647,6 +2877,7 @@ async function collectProject(
     readings,
     since,
     alive,
+    sharedScopes.size > 0 ? { scopes: sharedScopes, storedIds } : undefined,
   );
   for (const line of following) collected.lines.push(line);
   const awaiting = awaitingBy.get(routerResultSource.adapter) ?? 0;
@@ -2703,7 +2934,6 @@ async function collectProject(
     collected.lines.push(JSON.stringify(change));
   }
 
-  const refusals = refusedOf(attempts, project.decisions, collected.openRuns);
   const events = collected.lines
     .map((line) => JSON.parse(line))
     .filter(
@@ -2786,6 +3016,9 @@ async function collectProject(
               lines: linesOf(refusals, collected.open),
             },
           }),
+      ...(collected.excludedUsages && collected.excludedUsages.size > 0
+        ? { excludedUsages: collected.excludedUsages }
+        : {}),
     },
     workResults: collected.workResults,
     readable,
@@ -2834,6 +3067,11 @@ async function collectProject(
     routerResultsAwaitingBinding: awaiting,
     olderReadingKept: collection.olderReadingKept,
   };
+  const expandedSharedScopes = new Map(sharedScopes);
+  for (const [helper, caller] of collected.helpers) {
+    const scope = sharedScopes.get(pseudonym('session', caller));
+    if (scope !== undefined) expandedSharedScopes.set(pseudonym('session', helper), scope);
+  }
   const view = viewOf(
     project,
     selected,
@@ -2845,6 +3083,9 @@ async function collectProject(
     { changes: refusals, lines: collection.refusedLines ?? [] },
     collected.leftOut,
     timedOutSources,
+    expandedSharedScopes.size > 0
+      ? { sessions: expandedSharedScopes, undecidable: collected.undecidable ?? 0 }
+      : undefined,
   );
   const { report: current, analysis, measurements } = view;
   const report =
@@ -2921,6 +3162,9 @@ async function collectProject(
     collect: collection.status,
     emitted,
     ...(sessionsRead.reused ? { reusedSessions: sessionsRead.reused } : {}),
+    ...((finalCurrent.figures.undecidableSharedUsage ?? 0) > 0
+      ? { undecidableSharedUsage: finalCurrent.figures.undecidableSharedUsage }
+      : {}),
     appended: collection.appended,
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),

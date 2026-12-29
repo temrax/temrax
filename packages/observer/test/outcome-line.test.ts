@@ -1,7 +1,12 @@
 // The sentence `temrax observe` ends with, for figures a real run rarely shows. Values are invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { outcomeLine, type ObservationReport, type OutcomeLevels } from '../src/index.ts';
+import {
+  outcomeLine,
+  undecidableLine,
+  type ObservationReport,
+  type OutcomeLevels,
+} from '../src/index.ts';
 
 type Amount = readonly [min: string | null, max: string | null, method?: string];
 
@@ -142,4 +147,24 @@ test('what went into changes that did not land verified stands beside the cost o
     sentence([null, null, 'lower'], [], { lost: [review] }),
     /^unknown\. .* stores that proof\. 0\.01 USD went into 1 change that did not land verified\.$/u,
   );
+});
+
+test('undecidable multi-project responses are named in one line without USD, and omitted at zero', () => {
+  const report = (undecidableSharedUsage?: number) =>
+    ({
+      figures: {
+        ...(undecidableSharedUsage === undefined ? {} : { undecidableSharedUsage }),
+      },
+    }) as Pick<ObservationReport, 'figures'>;
+  assert.equal(undecidableLine(report()), null);
+  assert.equal(undecidableLine(report(0)), null);
+  assert.equal(
+    undecidableLine(report(1)),
+    'Not counted: 1 response from sessions used in other projects could not be assigned to this project.',
+  );
+  assert.equal(
+    undecidableLine(report(5)),
+    'Not counted: 5 responses from sessions used in other projects could not be assigned to this project.',
+  );
+  assert.ok(!undecidableLine(report(5))!.includes('USD'));
 });

@@ -1,3 +1,4 @@
+export { pseudonym } from './digest.ts';
 export { instant as observationInstant } from './event-content.ts';
 export { ARCHITECT_SOURCE, activityGap, deliveryActivity } from './architect-events.ts';
 export { teamFacts, refusal as teamRefusal, gap as teamGap } from './team-facts.ts';
@@ -106,8 +107,20 @@ export {
   type LineEntry,
   type OutcomeLevel,
 } from './deliveries.ts';
-export type { PlacedMark } from './mark-windows.ts';
-export { attemptMemory, openCommits, type Attempt, type OpenCommits } from './refused.ts';
+export {
+  classifySharedTime,
+  sharedSessionScopes,
+  type PlacedMark,
+  type SharedInterval,
+  type SharedSessionScope,
+} from './mark-windows.ts';
+export {
+  attemptMemory,
+  openCommits,
+  readSharedSessionScopes,
+  type Attempt,
+  type OpenCommits,
+} from './refused.ts';
 export { withQueueDecisions } from './queue-decisions.ts';
 export { landedCommits, readLandedLines, type LandedLine } from './outcome-windows.ts';
 export { MARK_SOURCE, SIZE_SOURCE, processChanges, type SizeClass } from './process-events.ts';
@@ -192,4 +205,4 @@ export {
   outcomeLevels,
   type OutcomeLevels,
 } from './report.ts';
-export { outcomeLine } from './outcome-line.ts';
+export { outcomeLine, undecidableLine } from './outcome-line.ts';

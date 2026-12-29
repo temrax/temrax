@@ -143,6 +143,20 @@ function object(value: unknown, keys: readonly string[], where: string): Plain {
   return record;
 }
 
+function objectWithOptional(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[],
+  where: string,
+): Plain {
+  const record = plain(value, where);
+  const allowed = new Set([...required, ...optional]);
+  const own = Object.keys(record);
+  if (!required.every((key) => Object.hasOwn(record, key)) || !own.every((key) => allowed.has(key)))
+    fail(where);
+  return record;
+}
+
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 function count(value: unknown, where: string): number {
@@ -498,7 +512,7 @@ function copyCut(value: unknown, where: string): CutAnalysis {
 
 /** An analysis exactly as `analyze` returns it, copied. */
 export function copyAnalysis(value: unknown): Analysis {
-  const analysis = object(
+  const analysis = objectWithOptional(
     value,
     [
       'mainLine',
@@ -515,11 +529,15 @@ export function copyAnalysis(value: unknown): Analysis {
       'missingCutRecords',
       'unlistedModels',
     ],
+    ['undecidableSharedUsage'],
     'analysis',
   );
   const deliveries = list(analysis.deliveries, copyDelivery, 'analysis.deliveries');
   if (new Set(deliveries.map((item) => item.delivery)).size !== deliveries.length)
     fail('analysis.deliveries');
+  const undecidableSharedUsage = Object.hasOwn(analysis, 'undecidableSharedUsage')
+    ? count(analysis.undecidableSharedUsage, 'analysis.undecidableSharedUsage')
+    : undefined;
   return {
     mainLine: identifiers(analysis.mainLine, fullId, 'analysis.mainLine'),
     deliveries,
@@ -545,6 +563,7 @@ export function copyAnalysis(value: unknown): Analysis {
       count,
       'analysis.unlistedModels',
     ),
+    ...(undecidableSharedUsage === undefined ? {} : { undecidableSharedUsage }),
   };
 }
 

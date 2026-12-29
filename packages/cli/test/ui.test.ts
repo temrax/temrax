@@ -1416,3 +1416,60 @@ test('an unbound implementer is never marked unused in UI data, while plan-only 
   assert.equal(preWorker.absence.worker, 'unused');
   assert.deepEqual(preWorker.notYet, ['toy-worker']);
 });
+
+test('the page shows one line for undecidable multi-project responses without USD and omits it at zero', () => {
+  const runStanding = (undecidableSharedUsage?: number) => {
+    const data = {
+      ...FACTS,
+      cost: {
+        setup: null,
+        ...(undecidableSharedUsage === undefined ? {} : { undecidableSharedUsage }),
+      },
+    };
+    const textOf = (node: unknown): string => {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(textOf).join('');
+      return textOf((node as { children?: unknown }).children);
+    };
+    const nodes = runInNewContext(read('parts.js') + '\nstanding()', {
+      document: {
+        getElementById: () => ({ textContent: JSON.stringify(data) }),
+        createElement: (tag: string) => ({
+          tag,
+          children: [] as unknown[],
+          setAttribute() {},
+          addEventListener() {},
+          append(...items: unknown[]) {
+            this.children.push(...items);
+          },
+        }),
+      },
+    }) as unknown[];
+    return nodes.filter(Boolean).map(textOf);
+  };
+  assert.equal(
+    runStanding(undefined).some((line) => line.includes('other projects')),
+    false,
+  );
+  assert.equal(
+    runStanding(0).some((line) => line.includes('other projects')),
+    false,
+  );
+  const shown = runStanding(7);
+  assert.ok(
+    shown.includes(
+      'Not counted: 7 responses from sessions used in other projects could not be assigned to this project.',
+    ),
+  );
+  assert.equal(
+    shown.some((line) => line.includes('USD')),
+    false,
+  );
+  const singular = runStanding(1);
+  assert.ok(
+    singular.includes(
+      'Not counted: 1 response from sessions used in other projects could not be assigned to this project.',
+    ),
+  );
+});

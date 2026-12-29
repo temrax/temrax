@@ -92,6 +92,13 @@ export function outcomeLine(report: ObservationReport, levels: OutcomeLevels): s
   return spent === '' ? line : `${line.replace(/\.$/u, '')}. ${spent}`;
 }
 
+/** One line naming responses of multi-project sessions that could not be assigned to this project. */
+export function undecidableLine(report: Pick<ObservationReport, 'figures'>): string | null {
+  const count = report.figures.undecidableSharedUsage ?? 0;
+  if (count === 0) return null;
+  return `Not counted: ${count} ${count === 1 ? 'response' : 'responses'} from sessions used in other projects could not be assigned to this project.`;
+}
+
 function costLine(report: ObservationReport, levels: OutcomeLevels, amount: string | null): string {
   const figure = report.figures.costPerCheckedDelivery;
   if (amount === null) return `Cost per verified outcome: unknown. ${unknownReason(report)}`;
