@@ -136,28 +136,31 @@ test('Enterprise init confirms the host once and only the default branch can cha
       }),
     });
   const repo = { repository, git: gitPath() };
-  await assert.rejects(githubSite(repo), /Expected a single origin on github\.com/);
+  await assert.rejects(githubSite(repo), /requires a single origin on github\.com/u);
   const mismatch = async () => {
     assert.equal(await init('--repository', repository, '--github-host', enterprise), EXIT.refused);
     const line = JSON.parse(lines.at(-1)!);
     assert.equal(line.refusal, 'github_host_mismatch');
-    assert.equal(line.message, 'Expected a single origin on ' + enterprise + '.');
+    assert.match(
+      line.message,
+      new RegExp(`requires a single origin on ${enterprise.replaceAll('.', '\\.')}`, 'u'),
+    );
   };
   local('remote', 'remove', 'origin');
   await mismatch();
   local('remote', 'add', 'origin', 'https://' + server + '/' + NAME);
   local('config', '--add', 'remote.origin.url', 'https://github.com/' + NAME);
   await mismatch();
-  await assert.rejects(githubSite(repo), /Expected a single origin/);
+  await assert.rejects(githubSite(repo), /requires a single origin/u);
   local('config', '--unset', 'remote.origin.url', 'github.com');
   await assert.rejects(
     githubSite(repo, {}),
     new RegExp(`--github-host ${server.replaceAll('.', '\\.')}`, 'u'),
   );
   assert.equal(await init('--github-host', enterprise), EXIT.refused);
-  assert.equal(
+  assert.match(
     JSON.parse(lines.at(-1)!).message,
-    'Expected a single origin on ' + enterprise + '.',
+    new RegExp(`requires a single origin on ${enterprise.replaceAll('.', '\\.')}`, 'u'),
   );
   for (const invalid of ['https://' + server, server + ':443', server.toUpperCase()]) {
     assert.equal(await init('--github-host', invalid), EXIT.refused);
@@ -176,7 +179,7 @@ test('Enterprise init confirms the host once and only the default branch can cha
   assert.equal(setupCalls.length, 1);
   assert.deepEqual(setupCalls[0]!.slice(0, 4), ['api', 'graphql', '--hostname', server]);
   local('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  await assert.rejects(githubSite(repo, { confirm: enterprise }), /Expected a single origin/);
+  await assert.rejects(githubSite(repo, { confirm: enterprise }), /requires a single origin/u);
   local('switch', '-qc', 'feature');
   writeFileSync(file, JSON.stringify({ ...config, githubHost: enterprise }));
   commit();
@@ -193,7 +196,7 @@ test('Enterprise init confirms the host once and only the default branch can cha
     address(prefix.replace(server, enterprise) + NAME + '.git');
     await assert.rejects(
       project(host, repository, gitPath()),
-      /Expected a single origin on git\.example\.org/u,
+      /requires a single origin on git\.example\.org/u,
     );
   }
   address('https://' + server + '/' + NAME);
@@ -263,11 +266,11 @@ test('Enterprise init confirms the host once and only the default branch can cha
     server + ':443',
   ]) {
     address('https://' + other + '/' + NAME);
-    await assert.rejects(account.currentAccount(), /Expected a single origin/);
+    await assert.rejects(account.currentAccount(), /requires a single origin/u);
     assert.equal(accountRequests.length, 1);
     await assert.rejects(
       project(host, repository, gitPath()),
-      /Expected a single origin on git\.example\.org/,
+      /requires a single origin on git\.example\.org/u,
     );
   }
   address('git@' + server + ':' + NAME);
@@ -282,10 +285,10 @@ test('Enterprise init confirms the host once and only the default branch can cha
   }
   local('update-ref', 'refs/remotes/origin/main', 'refs/heads/main');
   local('remote', 'remove', 'origin');
-  await assert.rejects(githubSite(repo), /Expected a single origin/);
+  await assert.rejects(githubSite(repo), /requires a single origin/u);
   local('remote', 'add', 'origin', 'git@' + server + ':' + NAME);
   local('config', '--add', 'remote.origin.url', 'git@' + server + ':' + NAME);
-  await assert.rejects(githubSite(repo), /Expected a single origin/);
+  await assert.rejects(githubSite(repo), /requires a single origin/u);
 });
 
 test('Enterprise init follows develop, even with main at the same commit', async (t) => {

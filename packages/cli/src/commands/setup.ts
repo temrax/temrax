@@ -2,6 +2,7 @@
 // the tracked files (`docs/design/test-commands.md`, "Setup"). Nothing of the project is started.
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join, posix, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import {
   ConfigRefusal,
   mergeGovernanceSettings,
@@ -11,17 +12,27 @@ import {
 import { evidenceSettings } from '@temrax/core/evidence';
 import type { TestCommandConfig } from '@temrax/schema/config';
 import { resolveCommit, treePaths } from '@temrax/verify';
+import { temraxCommand } from '../cli-name.ts';
 import type { Host } from '../host.ts';
 import { parseOptions, type OptionSpec, type ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
-import { PYTHON_PROJECT_FILES, PYTHON_TEST_COMMAND } from '../init-advice.ts';
+import {
+  PYTHON_CACHE_TEST_COMMAND,
+  PYTHON_PROJECT_FILES,
+  PYTHON_TEST_COMMAND,
+} from '../init-advice.ts';
+import { CTEST_SCRIPT } from '../presets/cpp.ts';
 import {
   findProjects,
   isBazelTest,
   type FoundProject,
   type TestsNotRun,
 } from '../presets/index.ts';
+import { UNITTEST_SCRIPT } from '../presets/python-unittest.ts';
+import { profile as NEXTEST_PROFILE } from '../presets/rust.ts';
+import type { PresetAnswer } from '../presets/types.ts';
 import { gitExecutable } from '../settings.ts';
+import { shellWord } from '../shell-word.ts';
 import { commandWords } from './command-line.ts';
 import { MAXIMUM_COMMANDS } from './limits.ts';
 import { below, RUN_FOLDER } from './patterns.ts';
@@ -392,6 +403,110 @@ function markerlessPythonFolders(
     .map(([folder, files]) => ({ folder, file: files[0]!, testFiles: files.length }));
 }
 
+function commandLineOf(tool: string, args: readonly string[] | undefined): string | null {
+  const words = [tool, ...(args ?? [])];
+  const parts: string[] = [];
+  for (const word of words) {
+    if (word.length === 0 || /[\r\n\0"$`\\]/u.test(word)) return null;
+    if (/[\s']/u.test(word)) {
+      if (word.includes("'")) return null;
+      parts.push(`'${word}'`);
+    } else {
+      parts.push(word);
+    }
+  }
+  const line = parts.join(' ');
+  return isDeepStrictEqual(commandWords(line), words) ? line : null;
+}
+
+function combinedMarkerlessInitLine(
+  covered: readonly {
+    readonly project: FoundProject;
+    readonly answer: Exclude<PresetAnswer, string>;
+  }[],
+  keptCovered: boolean,
+  markerlessPython: readonly { readonly folder: string }[],
+): string | null {
+  if (!keptCovered) return null;
+  const entries: {
+    readonly line: string;
+    readonly report: string;
+    readonly format: string;
+    readonly folder: string;
+  }[] = [];
+  const environment = new Set<string>();
+  for (const { project, answer } of covered) {
+    for (const name of answer.environment) environment.add(name);
+    for (const command of answer.commands) {
+      if (command.paths && command.paths.length > 0) return null;
+      if (command.wrapper !== undefined && !command.tool.startsWith('./')) return null;
+      if (
+        command.args?.some((arg) => arg === CTEST_SCRIPT || arg === UNITTEST_SCRIPT) ||
+        (command.tool === 'cargo' &&
+          command.args?.[0] === 'nextest' &&
+          command.args.includes(NEXTEST_PROFILE))
+      )
+        return null;
+      const line = commandLineOf(command.tool, command.args);
+      if (line === null) return null;
+      const report =
+        command.reports === 'stdout'
+          ? 'stdout'
+          : command.reports.length === 1 &&
+              command.reports[0]!.modules === undefined &&
+              command.reports[0]!.optional !== true
+            ? (command.reports[0]?.files ?? null)
+            : null;
+      if (report === null || /[\r\n\0"$`\\]/u.test(report)) return null;
+      const folder =
+        command.cwd === undefined || command.cwd === '.'
+          ? project.folder
+          : project.folder === '.'
+            ? command.cwd
+            : posix.join(project.folder, command.cwd);
+      entries.push({
+        line,
+        report,
+        format: command.format,
+        folder,
+      });
+    }
+  }
+  const seenFolders = new Set<string>();
+  for (const { folder } of markerlessPython) {
+    if (seenFolders.has(folder)) continue;
+    seenFolders.add(folder);
+    entries.push({
+      line: PYTHON_CACHE_TEST_COMMAND,
+      report: '{reports}/pytest.xml',
+      format: 'junit-xml',
+      folder,
+    });
+  }
+  if (entries.length === 0 || entries.length > MAXIMUM_COMMANDS) return null;
+  const needsFormat = entries.some(({ format }) => format !== 'junit-xml');
+  const needsFolder = entries.some(({ folder }) => folder !== '.');
+  const flags: string[] = [];
+  for (const entry of entries) {
+    flags.push(
+      `--test-command "${entry.line}"`,
+      entry.report === 'stdout' ? '--test-reports stdout' : `--test-reports "${entry.report}"`,
+    );
+    if (needsFormat) flags.push(`--test-format ${entry.format}`);
+    if (needsFolder) {
+      const folderWord = shellWord(entry.folder);
+      if (folderWord === null) return null;
+      flags.push(`--test-folder ${folderWord}`);
+    }
+  }
+  for (const name of environment) {
+    const envWord = shellWord(name);
+    if (envWord === null) return null;
+    flags.push(`--test-environment ${envWord}`);
+  }
+  return `${temraxCommand('init')} ${flags.join(' ')}`;
+}
+
 export function recognizedCommands(
   root: string,
   paths: readonly string[],
@@ -465,6 +580,19 @@ export function recognizedCommands(
           coveredTestFiles === 0 &&
           refused.length === 0));
     if (!coveredWins) {
+      const keptCovered = kept === undefined || covered.includes(kept);
+      const combinedLine =
+        refused.length === 0 && activeCovered.size > 0 && markerlessPython.length > 0
+          ? combinedMarkerlessInitLine(
+              covered.flatMap((item) =>
+                typeof item.answer === 'string'
+                  ? []
+                  : [{ project: item.project, answer: item.answer }],
+              ),
+              keptCovered,
+              markerlessPython,
+            )
+          : null;
       const refusalEntries: {
         readonly testFiles: number;
         readonly order: number;
@@ -481,7 +609,9 @@ export function recognizedCommands(
           message:
             `${JSON.stringify(file)} matches a Python test filename. Found Python tests without a project file in ${folder === '.' ? 'the repository root' : `"${folder}"`}? Add a Python project file (${PYTHON_PROJECT_FILES}). ` +
             (activeCovered.size > 0
-              ? 'Alternatively, name every test command of the repository with --test-command and --test-reports.'
+              ? index === 0 && combinedLine !== null
+                ? `Alternatively, name every test command of the repository with --test-command and --test-reports, for example: ${combinedLine}.`
+                : 'Alternatively, name every test command of the repository with --test-command and --test-reports.'
               : `If pytest collects your tests, you can instead run temrax init --test-command "${PYTHON_TEST_COMMAND}" --test-reports "{reports}/pytest.xml". For another runner, pass --test-command and --test-reports.`),
         })),
       ];
@@ -590,23 +720,33 @@ export function checkCommitted(commands: readonly TestCommandConfig[], committed
 }
 
 /** Refuses commands that verification would refuse later, before setup writes a file. */
-export function checkCommands(text: string): void {
+export function checkCommands(
+  text: string,
+  origin?: { readonly fromCaller?: boolean; readonly hint?: string },
+): void {
   let problem;
   try {
     problem = settingsProblem(evidenceSettings(resolveConfig({ project: text })).stack);
   } catch (error) {
     if (!(error instanceof ConfigRefusal)) throw error;
+    if (error.code === 'environment_name')
+      throw new CliRefusal(
+        'invalid_option',
+        '--test-environment names a variable that may carry a credential or change Temrax itself',
+      );
     throw new CliRefusal(
       'invalid_option',
-      error.code === 'environment_name'
-        ? '--test-environment names a variable that may carry a credential or change Temrax itself'
+      origin?.fromCaller === false
+        ? `Automatic setup produced a test command that Temrax could not accept without --test-command options. ${origin.hint ?? 'Name the test command explicitly with --test-command and --test-reports, or run "temrax init --help" for examples.'}`
         : '--test-command takes a program on PATH such as mvn, or ./name for a script in its folder. --test-reports takes a path or a pattern below that folder, with a fixed folder name before a wildcard, such as "target/*.xml", or "{reports}/*.xml".',
     );
   }
   if (problem)
     throw new CliRefusal(
       'invalid_option',
-      'Temrax has no reader for the report format in --test-format',
+      origin?.fromCaller === false
+        ? `Automatic setup produced a report format that Temrax has no reader for. ${origin.hint ?? 'Name the test command explicitly with --test-command and --test-reports.'}`
+        : 'Temrax has no reader for the report format in --test-format',
     );
 }
 

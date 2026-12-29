@@ -353,6 +353,49 @@ export async function checkQueueBase(repo: GitRepository, base: string) {
   singleUserOnly((await hostAt(repo, base)) ?? publicHost, 'The queue server check');
 }
 
+async function safeOriginHost(repo: GitRepository): Promise<string | null> {
+  try {
+    const answer = await gitPlumbing(repo, ['config', '--get-all', 'remote.origin.url']);
+    if (answer.code !== 0) return null;
+    const urls = decodeGitText(answer.stdout)
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (urls.length !== 1) return null;
+    const raw = urls[0]!;
+    if (/^[a-z][a-z0-9+.-]*:\/\//iu.test(raw)) {
+      const host = new URL(raw).hostname.toLowerCase();
+      return /^[a-z0-9.-]+$/u.test(host) ? host : null;
+    }
+    const scp = /^(?:[^@/\s]+@)?([a-z0-9.-]+):[^/]/iu.exec(raw);
+    return scp ? scp[1]!.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function hostMismatchMessage(
+  expected: string,
+  actual: string | null,
+  subject: string,
+  options: {
+    readonly confirm?: string;
+    readonly pinned: boolean;
+    readonly isInit: boolean;
+  },
+): string {
+  if (options.confirm !== undefined && options.confirm !== expected && actual === expected)
+    return `${subject} requires a single origin on ${expected} (this repository pins ${expected}, not ${options.confirm}). Check "git remote -v" or omit --github-host.`;
+  if (actual !== null && actual !== expected) {
+    if (options.isInit && !options.pinned)
+      return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or pass --github-host ${actual}.`;
+    if (options.pinned)
+      return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or update githubHost on the default branch.`;
+    return `${subject} requires a single origin on ${expected}, but origin points to ${actual}. Check "git remote -v" or use a command supported on non-GitHub hosts (init, verify run, deliver, observe, ui).`;
+  }
+  return `${subject} requires a single origin on ${expected}, but no single origin remote was found. Check "git remote -v".`;
+}
+
 export async function checkTipHost(repo: GitRepository, tip: string, expected: string) {
   // A public checkout may still need to fetch the tip. Never proceed on an unverified Enterprise pin.
   if (!(await resolveCommit(repo, tip))) {
@@ -373,7 +416,10 @@ export async function checkTipHost(repo: GitRepository, tip: string, expected: s
     throw error;
   }
   if (pinned !== expected)
-    throw new CliRefusal('github_host_mismatch', `Expected a single origin on ${pinned}.`);
+    throw new CliRefusal(
+      'github_host_mismatch',
+      `The default branch pins GitHub host ${pinned}, so this GitHub command requires a single origin on ${pinned} (expected ${expected}). Check "git remote -v" and fetch the default branch.`,
+    );
 }
 
 function configuredHost(config: EffectiveConfig) {
@@ -445,8 +491,21 @@ export async function githubSite(
       (remote && remote.host !== expected) ||
       (!remote && expected !== publicHost) ||
       (init?.confirm !== undefined && (init.confirm !== expected || !remote))
-    )
-      throw new CliRefusal('github_host_mismatch', `Expected a single origin on ${expected}.`);
+    ) {
+      const actual = remote?.host ?? (await safeOriginHost(repo));
+      const subject =
+        init?.confirm !== undefined
+          ? `temrax init --github-host ${init.confirm}`
+          : 'This GitHub operation';
+      throw new CliRefusal(
+        'github_host_mismatch',
+        hostMismatchMessage(expected, actual, subject, {
+          confirm: init?.confirm,
+          pinned: configured !== undefined,
+          isInit: init !== undefined,
+        }),
+      );
+    }
     return {
       host: expected,
       name: remote?.name ?? null,
