@@ -1736,8 +1736,6 @@ function readJobRecords(
   telemetry: Omit<ReadingContext, 'context'>,
 ): number {
   let awaiting = 0;
-  let verifiedOnMain = false;
-  const failedVerifyHeads: string[] = [];
   for (const { record, job, timing, path, shared } of files) {
     // As for the results: nothing of another project is read or waited for.
     if (shared && !places.has(job?.result ?? '')) continue;
@@ -1994,11 +1992,21 @@ async function readProject(
       await fetchMain(base.repository, base.main, programs, site.name, site.host);
     }
   }
-  const { config, settings, assignmentRoles, allowRequestedLine } = await observeSettings(
-    host,
-    options,
-    base,
-  );
+  let settingsBundle;
+  try {
+    settingsBundle = await observeSettings(host, options, base);
+  } catch (error) {
+    if (
+      fetchNote !== null &&
+      error instanceof CliRefusal &&
+      error.code === 'repository_unreadable'
+    ) {
+      const Refusal = error instanceof NotSetUp ? NotSetUp : CliRefusal;
+      throw new Refusal(error.code, `${fetchNote} ${error.message}`);
+    }
+    throw error;
+  }
+  const { config, settings, assignmentRoles, allowRequestedLine } = settingsBundle;
   const predicate = predicateById(settings.predicate);
   if (predicate === null)
     throw new CliRefusal('predicate_unknown', 'the configuration names no known predicate');
@@ -2028,11 +2036,13 @@ async function readProject(
     );
     worktrees = await readWorktrees(request.repository);
   } catch (error) {
-    if (error instanceof GitReadFailure)
+    if (error instanceof GitReadFailure) {
+      const baseMessage = 'Git could not read the repository or its main line.';
       throw unreadableProject(
         request.repository,
-        'Git could not read the repository or its main line.',
+        fetchNote !== null ? `${fetchNote} ${baseMessage}` : baseMessage,
       );
+    }
     throw error;
   }
   // Nobody has to have fetched one, so a failure costs the heads and not the collection.

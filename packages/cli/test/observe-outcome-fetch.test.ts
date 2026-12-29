@@ -1021,6 +1021,54 @@ test('observe --fetch outside GitHub fetches origin main over HTTPS and SSH with
   assert.match(offline.world.output.stderr, /git fetch origin/u);
   assert.match(offline.world.output.stderr, /temrax observe/u);
 
+  // Fallback twin 2: when no tracking ref exists yet and --fetch fails offline, keep the
+  // repository_unreadable refusal AND include the two working commands once without duplication.
+  const noRefWorld = makeWorld(t);
+  const noRefRepo = join(noRefWorld.root, 'no-ref-repo');
+  const noRefObs = join(noRefWorld.root, 'no-ref-obs');
+  const noRefResults = join(noRefWorld.root, 'no-ref-results');
+  mkdirSync(noRefRepo, { recursive: true });
+  mkdirSync(noRefObs, { recursive: true });
+  mkdirSync(noRefResults, { recursive: true });
+  git(noRefRepo, null, 'init', '--quiet', '--initial-branch', 'main');
+  put(
+    join(noRefRepo, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: { verify: { effectLevel: 'required' }, stack: { adapter: 'node' } },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  );
+  git(noRefRepo, '2030-01-01T00:00:00Z', 'add', '--', 'temrax.config.json');
+  git(noRefRepo, '2030-01-01T00:00:00Z', 'commit', '--quiet', '--no-gpg-sign', '-m', 'Init');
+  git(noRefRepo, null, 'remote', 'add', 'origin', 'https://gitlab.example/team/no-ref.git');
+  const noRefExit = await run(
+    [
+      'observe',
+      '--repository',
+      noRefRepo,
+      '--root',
+      noRefObs,
+      '--fetch',
+      '--verify-results',
+      noRefResults,
+    ],
+    {
+      ...noRefWorld.host,
+      github: () => assert.fail('must not invoke gh'),
+      gitPush: failingRunner,
+    },
+  );
+  assert.equal(noRefExit, EXIT.refused);
+  const noRefLine = JSON.parse(noRefWorld.lines.at(-1)!);
+  assert.equal(noRefLine.refusal, 'repository_unreadable');
+  assert.match(noRefLine.message, /Could not fetch main from gitlab\.example\./u);
+  assert.match(noRefLine.message, /git fetch origin/u);
+  assert.match(noRefLine.message, /temrax observe/u);
+  assert.equal(noRefLine.message.match(/git fetch origin/gu)?.length, 1);
+  assert.equal(noRefWorld.output.stderr, '');
+
   // Refusal twin 1: untrusted repo .git/config refuses fetchGitHostMain without touching transport.
   git(offline.repo, null, 'config', 'core.sshCommand', 'evil');
   const blockedByConfig = await fetchGitHostMain(
