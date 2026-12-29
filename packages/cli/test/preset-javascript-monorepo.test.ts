@@ -5124,3 +5124,116 @@ test('V1.192 services: JS preset forwards DOCKER_HOST when testcontainers or @te
     ),
   );
 });
+
+test('JavaScript preset ignores --passWithNoTests, skips missing extra configs, and gates env-bound root test:e2e', () => {
+  // 1. quickadd shape: Vitest --passWithNoTests matches test:coverage without thresholds,
+  //    and root test:e2e config reading a custom process.env variable goes to notRun.
+  const quickadd = planPure({
+    'package.json': JSON.stringify({
+      name: 'quickadd',
+      scripts: {
+        test: 'vitest run --config vitest.config.mts --passWithNoTests',
+        'test:coverage': 'vitest run --config vitest.config.mts --coverage',
+        'test:e2e': 'vitest run --config vitest.e2e.config.mts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.mts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.e2e.config.mts':
+      'const parallel = Boolean(process.env.OBSIDIAN_E2E_VAULT_PATH);\n' +
+      'export default { test: { include: ["tests/e2e/**/*.test.ts"], fileParallelism: parallel } };\n',
+    'src/core.test.ts': '',
+    'tests/e2e/vault.test.ts': '',
+  });
+  assert.ok(typeof quickadd !== 'string', String(quickadd));
+  assert.deepEqual(quickadd.commands.map(scriptKeyOfCommand), ['test']);
+  assert.ok(
+    quickadd.notRun?.some(
+      (entry) =>
+        entry.folder === '.' &&
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('end-to-end'),
+    ),
+  );
+
+  // Valid twin A: when vitest.config.mts defines coverage thresholds, test:coverage upgrades test
+  // instead of running both test and test:coverage; clean root test:e2e (only process.env.CI) runs.
+  const quickaddWithThresholdsAndCleanE2e = planPure({
+    'package.json': JSON.stringify({
+      name: 'quickadd-thresholds',
+      scripts: {
+        test: 'vitest run --config vitest.config.mts --pass-with-no-tests',
+        'test:coverage': 'vitest run --config vitest.config.mts --coverage',
+        'test:e2e': 'vitest run --config vitest.e2e.config.mts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'vitest.config.mts':
+      'export default { test: { include: ["src/**/*.test.ts"], coverage: { thresholds: { lines: 80 } } } };\n',
+    'vitest.e2e.config.mts':
+      'const retries = process.env.CI ? 2 : 0;\n' +
+      'export default { test: { include: ["tests/e2e/**/*.test.ts"], retry: retries } };\n',
+    'src/core.test.ts': '',
+    'tests/e2e/smoke.test.ts': '',
+  });
+  assert.ok(
+    typeof quickaddWithThresholdsAndCleanE2e !== 'string',
+    String(quickaddWithThresholdsAndCleanE2e),
+  );
+  assert.deepEqual(quickaddWithThresholdsAndCleanE2e.commands.map(scriptKeyOfCommand).sort(), [
+    'test:coverage',
+    'test:e2e',
+  ]);
+
+  // 2. thunderhub shape: Jest --passWithNoTests matches test:cov without thresholds,
+  //    and test:e2e referencing a missing --config file goes to notRun instead of failing at runtime.
+  const thunderhub = planPure({
+    'package.json': JSON.stringify({
+      name: 'thunderhub',
+      scripts: {
+        test: 'jest --passWithNoTests',
+        'test:cov': 'jest --coverage',
+        'test:e2e': 'jest --config ./test/jest-e2e.json',
+      },
+      jest: { rootDir: 'src', testRegex: '.*\\.spec\\.ts$' },
+      devDependencies: { jest: '30.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/server/app.spec.ts': '',
+  });
+  assert.ok(typeof thunderhub !== 'string', String(thunderhub));
+  assert.deepEqual(thunderhub.commands.map(scriptKeyOfCommand), ['test']);
+  assert.ok(
+    thunderhub.notRun?.some(
+      (entry) =>
+        entry.folder === '.' &&
+        entry.reason.includes('"test:e2e"') &&
+        entry.reason.includes('test/jest-e2e.json'),
+    ),
+  );
+
+  // Valid twin B: when ./test/jest-e2e.json actually exists in Git, test:e2e still runs.
+  const thunderhubWithE2eConfig = planPure({
+    'package.json': JSON.stringify({
+      name: 'thunderhub-with-e2e',
+      scripts: {
+        test: 'jest --passWithNoTests',
+        'test:cov': 'jest --coverage',
+        'test:e2e': 'jest --config ./test/jest-e2e.json',
+      },
+      jest: { rootDir: 'src', testRegex: '.*\\.spec\\.ts$' },
+      devDependencies: { jest: '30.0.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'src/server/app.spec.ts': '',
+    'test/jest-e2e.json': JSON.stringify({ rootDir: '.', testRegex: '.e2e-spec.ts$' }),
+    'test/app.e2e-spec.ts': '',
+  });
+  assert.ok(typeof thunderhubWithE2eConfig !== 'string', String(thunderhubWithE2eConfig));
+  assert.deepEqual(thunderhubWithE2eConfig.commands.map(scriptKeyOfCommand).sort(), [
+    'test',
+    'test:e2e',
+  ]);
+});
