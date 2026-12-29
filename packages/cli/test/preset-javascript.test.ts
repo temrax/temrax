@@ -2160,7 +2160,132 @@ test('V1.293: refused hopped scripts name the caller chain (marked shape) while 
   );
   assert.doesNotMatch(String(directRes.answer.message), /calls /u);
 
-  // 4. Valid counterpart: clean hop "test" -> "test:unit" succeeds.
+  // 4. Hopped unsupported runner ("test" -> "test:unit" -> "ava") names caller and called script,
+  //    while direct unhopped "ava" keeps its exact wording.
+  const hoppedAva = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'npm run test:unit', 'test:unit': 'ava' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const hoppedAvaRes = await hoppedAva.init();
+  assert.equal(hoppedAvaRes.exit, EXIT.refused, JSON.stringify(hoppedAvaRes.answer));
+  assert.ok(
+    String(hoppedAvaRes.answer.message).includes(
+      'Script "test" in package.json calls "test:unit", which runs ava; Temrax has no preset for ava yet.',
+    ),
+    String(hoppedAvaRes.answer.message),
+  );
+
+  const directAva = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'ava' } }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const directAvaRes = await directAva.init();
+  assert.equal(directAvaRes.exit, EXIT.refused, JSON.stringify(directAvaRes.answer));
+  assert.ok(
+    String(directAvaRes.answer.message).includes(
+      'Found JavaScript in the repository root. Temrax has no preset for ava yet.',
+    ),
+    String(directAvaRes.answer.message),
+  );
+  assert.doesNotMatch(String(directAvaRes.answer.message), /calls /u);
+
+  // 5. Hopped lifecycle hook refusal ("test" -> "test:unit" with disallowed "pretest:unit") names
+  //    the caller chain, while an unhopped lifecycle hook refusal keeps its exact wording.
+  const hoppedHook = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'npm run test:unit',
+        'pretest:unit': 'node scripts/seed-db.js',
+        'test:unit': 'node --test test/sum.test.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/sum.test.js': "import 'node:test';\n",
+  });
+  const hoppedHookRes = await hoppedHook.init();
+  assert.equal(hoppedHookRes.exit, EXIT.refused, JSON.stringify(hoppedHookRes.answer));
+  assert.ok(
+    String(hoppedHookRes.answer.message).includes(
+      'Script "test" in package.json calls "test:unit", which has lifecycle hook "pretest:unit" ("node scripts/seed-db.js")',
+    ),
+    String(hoppedHookRes.answer.message),
+  );
+
+  const directHook = project(t, {
+    'package.json': JSON.stringify({
+      scripts: {
+        pretest: 'node scripts/seed-db.js',
+        test: 'node --test test/sum.test.js',
+      },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'test/sum.test.js': "import 'node:test';\n",
+  });
+  const directHookRes = await directHook.init();
+  assert.equal(directHookRes.exit, EXIT.refused, JSON.stringify(directHookRes.answer));
+  assert.ok(
+    String(directHookRes.answer.message).includes(
+      'Script "test" in package.json has lifecycle hook "pretest" ("node scripts/seed-db.js")',
+    ),
+    String(directHookRes.answer.message),
+  );
+  assert.doesNotMatch(String(directHookRes.answer.message), /calls /u);
+
+  // 6. run-all ("run-s") and pnpm script regex expansion preserve caller chains on refusal
+  //    (including unsupported runner), while cross-manifest prefix hops reset callers cleanly.
+  const runAllRefusal = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'run-s test:ava', 'test:ava': 'ava' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+  });
+  const runAllRes = await runAllRefusal.init();
+  assert.equal(runAllRes.exit, EXIT.refused, JSON.stringify(runAllRes.answer));
+  assert.ok(
+    String(runAllRes.answer.message).includes(
+      'Script "test" in package.json calls "test:ava", which runs ava; Temrax has no preset for ava yet.',
+    ),
+    String(runAllRes.answer.message),
+  );
+
+  const pnpmRegexRefusal = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'pnpm run "/^test:.*/"', 'test:reset': 'rimraf ./dist' },
+    }),
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'\n",
+  });
+  const pnpmRegexRes = await pnpmRegexRefusal.init();
+  assert.equal(pnpmRegexRes.exit, EXIT.refused, JSON.stringify(pnpmRegexRes.answer));
+  assert.ok(
+    String(pnpmRegexRes.answer.message).includes(
+      'Script "test" in package.json calls "test:reset", which includes build or check step "rimraf ./dist".',
+    ),
+    String(pnpmRegexRes.answer.message),
+  );
+
+  const crossManifest = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'npm --prefix packages/app run test:reset' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'packages/app/package.json': JSON.stringify({
+      name: 'app',
+      scripts: { 'test:reset': 'rimraf ./lib' },
+    }),
+  });
+  const crossRes = await crossManifest.init();
+  assert.equal(crossRes.exit, EXIT.refused, JSON.stringify(crossRes.answer));
+  assert.ok(
+    String(crossRes.answer.message).includes(
+      'Script "test:reset" in packages/app/package.json includes build or check step "rimraf ./lib".',
+    ),
+    String(crossRes.answer.message),
+  );
+  assert.doesNotMatch(String(crossRes.answer.message), /calls /u);
+
+  // 7. Valid counterpart: clean hop "test" -> "test:unit" succeeds.
   const validHop = project(t, {
     'package.json': JSON.stringify({
       scripts: {

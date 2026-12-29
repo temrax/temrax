@@ -989,15 +989,23 @@ function expandTaskRunner(
   depth: number,
   passthrough: readonly string[],
   visited: ReadonlySet<string>,
+  callers: readonly string[] = [],
 ): PlannedTarget[] | string {
   const file = manifestPath(scope);
   if (spec.unsupportedFlag) {
-    return refuse(`Script "${key}" in ${file} uses "${spec.tool}" with "${spec.unsupportedFlag}".`);
+    return refuse(
+      scriptClause(scope, key, callers, `uses "${spec.tool}" with "${spec.unsupportedFlag}".`),
+    );
   }
   const matched = filterMembers(ctx.members, spec.filters);
   if (typeof matched === 'string') {
     return (
-      `Script "${key}" in ${file} uses dynamic filter "${matched}", whose package set depends on the workspace graph or Git history. ` +
+      scriptClause(
+        scope,
+        key,
+        callers,
+        `uses dynamic filter "${matched}", whose package set depends on the workspace graph or Git history. `,
+      ) +
       "Check which workspace packages that filter selects and each package's test script, then pass --test-command, --test-reports and --test-folder for each package with tests."
     );
   }
@@ -1031,6 +1039,7 @@ function expandTaskRunner(
         (ctx.turboRootTasks.has(task) ||
           (task !== 'test' && Object.hasOwn(ctx.rootScripts, task))));
     if (includeRoot && Object.hasOwn(ctx.rootScripts, task) && task !== key) {
+      const rootCallers = scope === '.' ? [...callers, key] : [];
       const sub = resolveScript(
         ctx,
         '.',
@@ -1042,9 +1051,16 @@ function expandTaskRunner(
         true,
         0,
         visited,
+        rootCallers,
       );
       if (typeof sub === 'string') return sub;
-      if (!sub) return refuse(`Task "${task}" in package.json is not a recognized test runner.`);
+      if (!sub) {
+        return refuse(
+          rootCallers.length > 0
+            ? scriptClause('.', task, rootCallers, 'is not a recognized test runner.')
+            : `Task "${task}" in package.json is not a recognized test runner.`,
+        );
+      }
       targets.push(...sub);
       if (rootOnly) continue;
     }
@@ -1075,7 +1091,14 @@ function expandTaskRunner(
   }
   if (!targets.length) {
     return refuse(
-      `Task runner "${spec.tool}" in ${file} (${spec.tasks.join(', ')}) matched no member test script.`,
+      callers.length > 0
+        ? scriptClause(
+            scope,
+            key,
+            callers,
+            `uses task runner "${spec.tool}" (${spec.tasks.join(', ')}), which matched no member test script.`,
+          )
+        : `Task runner "${spec.tool}" in ${file} (${spec.tasks.join(', ')}) matched no member test script.`,
     );
   }
   if (spec.tool === 'turbo' && turboDeps.length > 0 && ctx.notRun) {
@@ -1536,6 +1559,7 @@ function applyLifecycleHooks(
   skippedChecks: readonly string[],
   depth: number,
   localVisited: ReadonlySet<string>,
+  callers: readonly string[] = [],
 ): PlannedTarget[] | string {
   const hooks = lifecycleHooksOf(key, scripts);
   const single = targets.length === 1 ? targets[0]! : null;
@@ -1559,7 +1583,12 @@ function applyLifecycleHooks(
           : isPrepScriptText(hookKey, hookValue, scripts, 0, localVisited);
       if (!allowed) {
         return refuse(
-          `Script "${key}" in ${manifestPath(scope)} has lifecycle hook "${hookKey}" ("${hookValue}"), which cannot run safely alongside the reported test command.`,
+          scriptClause(
+            scope,
+            key,
+            callers,
+            `has lifecycle hook "${hookKey}" ("${hookValue}"), which cannot run safely alongside the reported test command.`,
+          ),
         );
       }
     }
@@ -1573,7 +1602,12 @@ function applyLifecycleHooks(
       allSkipped.push(hookKey);
     } else {
       return refuse(
-        `Script "${key}" in ${manifestPath(scope)} has lifecycle hook "${hookKey}" ("${hookValue}"), which would be skipped when Temrax runs the test command directly.`,
+        scriptClause(
+          scope,
+          key,
+          callers,
+          `has lifecycle hook "${hookKey}" ("${hookValue}"), which would be skipped when Temrax runs the test command directly.`,
+        ),
       );
     }
   }
@@ -1664,8 +1698,11 @@ function resolveSingleLink(
   }
   const parsed = inspectScriptLink(text);
   if (parsed.kind === 'shell') return fail('uses shell syntax.');
-  if (parsed.kind === 'unsupported')
-    return refuse(`Temrax has no preset for ${parsed.runner} yet.`);
+  if (parsed.kind === 'unsupported') {
+    return callers.length > 0
+      ? fail(`runs ${parsed.runner}; Temrax has no preset for ${parsed.runner} yet.`)
+      : refuse(`Temrax has no preset for ${parsed.runner} yet.`);
+  }
   if (parsed.kind === 'orchestrator') {
     if (parsed.tool === 'lerna') {
       return (
@@ -1688,7 +1725,16 @@ function resolveSingleLink(
         `uses environment values or a loader in front of "${parsed.taskRunner.tool}", which would be lost when Temrax expands its member commands. Move those values into each member's test script instead.`,
       );
     }
-    return expandTaskRunner(ctx, scope, key, parsed.taskRunner, depth, passthrough, visited);
+    return expandTaskRunner(
+      ctx,
+      scope,
+      key,
+      parsed.taskRunner,
+      depth,
+      passthrough,
+      visited,
+      callers,
+    );
   }
   if (parsed.kind === 'run-all') {
     if (parsed.wrapped) {
@@ -1700,7 +1746,7 @@ function resolveSingleLink(
     const names = expandRunAll(parsed.rest, key, scripts);
     if (!names) return fail(`references unexpanded pattern "${text}".`);
     const targets: PlannedTarget[] = [];
-    const unsupportedNotes: { name: string; runner: string }[] = [];
+    const unsupportedNotes: { name: string; runner: string; message: string }[] = [];
     const failures: string[] = [];
     let hasOwnLauncher = false;
     const nextCallers = [...callers, key];
@@ -1728,7 +1774,7 @@ function resolveSingleLink(
         targets.push(...sub);
       } else if (typeof sub === 'string' && /Temrax has no preset for (\S+) yet\./u.test(sub)) {
         const runner = /Temrax has no preset for (\S+) yet\./u.exec(sub)![1]!;
-        unsupportedNotes.push({ name, runner });
+        unsupportedNotes.push({ name, runner, message: sub });
       } else {
         if (isOwnLauncherCommand(value, name, scripts, 0, localVisited)) {
           hasOwnLauncher = true;
@@ -1763,7 +1809,7 @@ function resolveSingleLink(
       return targets;
     }
     if (unsupportedNotes.length > 0) {
-      return refuse(`Temrax has no preset for ${unsupportedNotes[0]!.runner} yet.`);
+      return unsupportedNotes[0]!.message;
     }
     if (skippedChecks.length > 0) {
       return fail(
@@ -1872,7 +1918,17 @@ export function resolveScript(
   }
 
   const finish = (targets: readonly PlannedTarget[], skippedChecks: readonly string[] = []) =>
-    applyLifecycleHooks(ctx, scope, key, scripts, targets, skippedChecks, depth, localVisited);
+    applyLifecycleHooks(
+      ctx,
+      scope,
+      key,
+      scripts,
+      targets,
+      skippedChecks,
+      depth,
+      localVisited,
+      callers,
+    );
 
   const rootHop = followWorkspaceRootHop(value, scope, ctx);
   if (rootHop) {

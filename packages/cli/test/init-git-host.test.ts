@@ -441,9 +441,12 @@ test('short SSH absolute path shares init, project identity, observe and ui with
 test('plain setup names the real branch and checks reachable SSH and non-main origins before writing', async (t) => {
   const makeBranchRepo = (
     branch: string,
-    extraHost?: Partial<ReturnType<typeof makeHost>['host']>,
+    extraHost?:
+      | Partial<ReturnType<typeof makeHost>['host']>
+      | ((root: string) => Partial<ReturnType<typeof makeHost>['host']>),
   ) => {
     const { root, host, lines } = makeHost(t);
+    const extra = typeof extraHost === 'function' ? extraHost(root) : extraHost;
     const repo = join(root, 'repo');
     mkdirSync(repo);
     git(repo, ['init', '--quiet', '--initial-branch', branch]);
@@ -454,7 +457,8 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
     const shown: string[] = [];
     const client = {
       ...host,
-      ...extraHost,
+      ...extra,
+      environment: { ...host.environment, ...extra?.environment },
       terminal: () => ({ show: (line: string) => shown.push(line), ask: async () => '' }),
       github: () => assert.fail('local setup needs no platform API'),
     };
@@ -582,7 +586,83 @@ test('plain setup names the real branch and checks reachable SSH and non-main or
     assert.ok(explicit.result.note.includes('Local 8.9 was not checked against origin/8.9.'));
   }
 
-  // 4. Detached HEAD with no origin/HEAD and no local main does not fabricate "Local main".
+  // 4. Reachable HTTPS origin with user HOME / TLS environment: matching and stale cases use
+  //    isolated room.git child depth, canonical ceiling, HTTPS protocol settings, and user HOME/TLS.
+  {
+    let response: { exit: number | null; stdout: string; stderr: string } = {
+      exit: 0,
+      stdout: '',
+      stderr: '',
+    };
+    const seen: {
+      readonly args: readonly string[];
+      readonly cwd: string;
+      readonly env: NodeJS.ProcessEnv;
+      readonly physical: string;
+    }[] = [];
+    let customHome = '';
+    let customCa = '';
+    const { repo, invoke, shown } = makeBranchRepo('release', (root) => {
+      customHome = join(root, 'https-user-home');
+      customCa = join(customHome, 'tls-ca.pem');
+      return {
+        environment: {
+          HOME: customHome,
+          USERPROFILE: customHome,
+          SSL_CERT_FILE: customCa,
+          GIT_CONFIG_PARAMETERS: "'core.sshCommand=evil'",
+        },
+        gitPush: () => ({
+          async run(invocation) {
+            seen.push({
+              args: invocation.args,
+              cwd: invocation.cwd,
+              env: { ...invocation.env },
+              physical: realpathSync.native(invocation.cwd),
+            });
+            return response;
+          },
+        }),
+      };
+    });
+    const tipRelease = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['remote', 'add', 'origin', 'https://git.example/team/cart.git']);
+
+    // Stale HTTPS tip refuses before writing.
+    response = { exit: 0, stdout: `${'c'.repeat(40)}\trefs/heads/release\n`, stderr: '' };
+    const stale = await invoke('init');
+    assert.equal(stale.result.refusal, 'base_changed');
+    assert.match(stale.result.message, /Branch "release".*origin\/release/u);
+    assert.equal(existsSync(join(repo, 'temrax.config.json')), false);
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]!.args.includes('refs/heads/release'));
+    assert.ok(seen[0]!.args.includes('protocol.https.allow=always'));
+    assert.equal(
+      seen[0]!.args.some((arg) => arg.includes('BatchMode=yes')),
+      false,
+    );
+    assert.equal(seen[0]!.env.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(seen[0]!.env.GIT_ALLOW_PROTOCOL, 'https');
+    assert.equal(seen[0]!.env.SSL_CERT_FILE, customCa);
+    assert.equal(seen[0]!.env.HOME, customHome);
+    assert.equal(seen[0]!.env.GIT_CONFIG_GLOBAL, undefined);
+    assert.equal(seen[0]!.env.GIT_CONFIG_PARAMETERS, undefined);
+    assert.equal(basename(seen[0]!.cwd), 'room.git');
+    assert.equal(seen[0]!.env.GIT_CEILING_DIRECTORIES, seen[0]!.physical);
+    assert.equal(existsSync(resolve(seen[0]!.cwd, '..')), false);
+
+    // Matching HTTPS tip succeeds with hostChecked: true and no "not checked" sentence.
+    response = { exit: 0, stdout: `${tipRelease}\trefs/heads/release\n`, stderr: '' };
+    shown.length = 0;
+    const fresh = await invoke('init');
+    assert.equal(fresh.exit, EXIT.passed, JSON.stringify(fresh.result));
+    assert.equal(fresh.result.hostChecked, true);
+    for (const text of [fresh.result.note, shown.join('\n')]) {
+      assert.doesNotMatch(text, /not checked/iu);
+    }
+  }
+
+  // 5. Detached HEAD with no origin/HEAD and no local main does not fabricate "Local main".
   {
     const { repo, invoke } = makeBranchRepo('8.9');
     git(repo, ['checkout', '--quiet', '--detach', 'HEAD']);
