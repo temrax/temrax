@@ -70,6 +70,18 @@ const HELP = {
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
 
+const VERIFY_CHECK_HELP = `temrax verify check [options]
+Run the configured test commands once on the working checkout as it stands to check that setup works.
+Reads working-tree temrax.config.json and writes no delivery proof or evidence.
+
+Options:
+  --repository <dir>   path to the Git checkout (default: enclosing checkout)
+  --command <name>     run only the named command (repeatable)
+  --git <file>         explicit git executable
+  --node <file>        explicit node executable
+  --python <file>      explicit python executable
+  --playwright <file>  explicit playwright executable`;
+
 const REVIEW_RUN_HELP = `temrax review run [options]
 Review the pull request of this checkout: the next review it needs, with the text of the pull request as the order.
 Run it in the project folder on the pushed branch. No option is needed.
@@ -250,6 +262,10 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
   }
   if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
     host.write(REVIEW_RUN_HELP);
+    return EXIT.passed;
+  }
+  if (name === 'verify' && rest.length === 2 && rest[0] === 'check' && isHelpFlag(rest[1])) {
+    host.write(VERIFY_CHECK_HELP);
     return EXIT.passed;
   }
   try {

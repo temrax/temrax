@@ -92,7 +92,7 @@ function findPytestPython(): string | null {
 }
 
 test('verify check passes on uncommitted init setup (built-in node) and writes zero delivery evidence', async (t) => {
-  const { host, repository, head, output, verify, lastJson } = setupRepo(t, {
+  const { host, repository, head, lines, output, verify, lastJson } = setupRepo(t, {
     'package.json': JSON.stringify({
       name: 'check-node-demo',
       type: 'module',
@@ -140,8 +140,18 @@ test('verify check passes on uncommitted init setup (built-in node) and writes z
   const message = String(answer.message ?? '');
   assert.match(message, /2 tests/u);
   assert.match(message, /not a delivery/iu);
+  assert.match(message, /temrax verify run/u);
   assert.doesNotMatch(message, /setup is complete/iu);
   assertNoDeliveryEvidence(repository, verify);
+
+  // `temrax verify check --help` / `-h` print dedicated help without starting progress or touching state.
+  for (const flag of ['--help', '-h'] as const) {
+    const stderrBefore = output.stderr;
+    assert.equal(await run(['verify', 'check', flag], host), EXIT.passed);
+    assert.match(lines.at(-1) ?? '', /temrax verify check \[options\]/u);
+    assert.match(lines.at(-1) ?? '', /--command <name>/u);
+    assert.equal(output.stderr, stderrBefore);
+  }
 
   git(repository, ['add', '.']);
   git(repository, ['commit', '-m', 'Add setup']);
@@ -271,9 +281,18 @@ test('verify check evaluates all configured commands (passed, red, not_run) and 
   assert.equal(red.status, 'red');
   assert.equal(red.cases?.failed, 1);
   assert.ok(red.failed?.some((name) => name.includes('already broken')));
-  assert.match(red.hint ?? '', /already fail in your project today.*setup works/iu);
+  assert.match(red.hint ?? '', /ran and reported failing tests.*command itself works/iu);
+  assert.match(red.hint ?? '', /"reasons" in the JSON output/u);
   assert.equal(byName.get('missing-tool')?.reason, 'tool_missing');
+  assert.match(byName.get('missing-tool')?.hint ?? '', /in temrax\.config\.json/u);
   assert.equal(byName.get('empty-report')?.reason, 'no_tests');
+  const mixedSummary = String(answer.message ?? '');
+  assert.match(
+    mixedSummary,
+    /3 of 5 configured commands did not run; 1 passed, 1 reported failing tests\./u,
+  );
+  assert.match(mixedSummary, /See the reason and hint for each command\./u);
+  assert.doesNotMatch(mixedSummary, /hint below/iu);
   const noPytest = byName.get('missing-pytest')!;
   assert.equal(noPytest.status, 'not_run');
   assert.match(noPytest.hint ?? '', /pytest/iu);
@@ -477,6 +496,8 @@ test('verify check preserves staged XML & Gradle binary files, surfaces mixed re
 
   assert.equal(byName.get('staged-gradle')?.status, 'not_run');
   assert.equal(byName.get('staged-gradle')?.reason, 'report_tracked');
+  assert.match(byName.get('staged-gradle')?.hint ?? '', /git rm --cached/u);
+  assert.match(byName.get('staged-gradle')?.hint ?? '', /temrax\.config\.json/u);
   assert.equal(readFileSync(stagedGradleBin, 'utf8'), editedGradleBytes);
 
   assert.equal(byName.get('clean-gradle-twin')?.status, 'passed');
@@ -485,8 +506,8 @@ test('verify check preserves staged XML & Gradle binary files, surfaces mixed re
   assert.equal(mixed.status, 'red');
   assert.ok(mixed.failed?.some((f) => f.includes('bad')));
   assert.ok(mixed.problems?.some((p) => /out\/missing\.xml/u.test(p)));
-  assert.match(mixed.hint ?? '', /already fail in your project today.*setup works/iu);
-  assert.match(mixed.hint ?? '', /"reasons"/u);
+  assert.match(mixed.hint ?? '', /ran and reported failing tests.*command itself works/iu);
+  assert.match(mixed.hint ?? '', /"reasons" in the JSON output/u);
 
   const nz = byName.get('nonzero-pass')!;
   assert.equal(nz.status, 'not_run');
@@ -588,10 +609,11 @@ test('verify check leaves unconfirmed hold locked without release() and blocks s
   const ans1 = lastJson();
   assert.equal(ans1.outcome, 'not_run');
   assert.equal(ans1.provesDelivery, false);
-  const cmds1 = ans1.commands as { name: string; status: string; reason?: string }[];
+  const cmds1 = ans1.commands as { name: string; status: string; reason?: string; hint?: string }[];
   assert.equal(cmds1.length, 1);
   assert.equal(cmds1[0]?.name, 'first');
   assert.equal(cmds1[0]?.reason, 'end_unconfirmed');
+  assert.match(cmds1[0]?.hint ?? '', /temrax doctor/u);
   assert.equal(runCalls, 1);
   assert.equal(releaseCalls, 0, 'unconfirmed hold must stay locked without calling release()');
   assert.equal(
@@ -646,6 +668,7 @@ test('verify check leaves unconfirmed hold locked without release() and blocks s
   const ans2 = lastJson();
   assert.equal(ans2.outcome, 'not_run');
   assert.equal(ans2.releaseRefused, true);
+  assert.match(String(ans2.message ?? ''), /temrax doctor/u);
   assert.equal(ans2.provesDelivery, false);
   assertNoDeliveryEvidence(repository, verify);
 });
@@ -943,6 +966,10 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
         '].join("\\n") + "\\n");',
         'process.exit(2);',
       ].join('\n'),
+      'scripts/aborted-text.mjs': [
+        'process.stderr.write("Request Aborted by client timeout\\n");',
+        'process.exit(1);',
+      ].join('\n'),
       'temrax.config.json': JSON.stringify({
         schemaVersion: 10,
         evidence: {
@@ -963,6 +990,13 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
                 args: ['scripts/proto-missing.mjs', '{reports}/b.xml'],
                 format: 'junit-xml',
                 reports: [{ files: '{reports}/b.xml' }],
+              },
+              {
+                name: 'ordinary-aborted',
+                tool: 'node',
+                args: ['scripts/aborted-text.mjs', '{reports}/c.xml'],
+                format: 'junit-xml',
+                reports: [{ files: '{reports}/c.xml' }],
               },
             ],
           },
@@ -988,6 +1022,7 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
     assert.match(crashHint, /Fatal Python error: Segmentation fault/u);
     assert.match(crashHint, /hyprmod\/binds\/dialog\.py/u);
     assert.match(crashHint, /gi\._gi/u);
+    assert.match(crashHint, /Full output: "/u);
     assert.doesNotMatch(crashHint, /build stopped before the tests ran/iu);
     const proto = byName.get('proto-missing');
     assert.ok(proto?.output && existsSync(proto.output));
@@ -995,6 +1030,9 @@ test('verify check surfaces failing reasons on built-in node, fatal crashes, and
       proto?.hint ?? '',
       /ModuleNotFoundError: No module named 'google\.antigravity\.proto'/u,
     );
+    const aborted = byName.get('ordinary-aborted');
+    assert.equal(aborted?.status, 'not_run');
+    assert.doesNotMatch(aborted?.hint ?? '', /crashed \(exit/u);
     assertNoDeliveryEvidence(repository, verify);
   }
 

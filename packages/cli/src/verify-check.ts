@@ -3,7 +3,17 @@
 // report judging with `verify run`. Proves nothing for a delivery and writes zero delivery records.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
 import { evidenceSettings, identifyStep } from '@temrax/core/evidence';
@@ -188,6 +198,19 @@ const SIGNAL_NAMES: Readonly<Record<number, string>> = {
   11: 'SIGSEGV',
 };
 
+function readTailBytes(path: string, limit: number): Buffer {
+  const fd = openSync(path, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, limit);
+    const buf = Buffer.allocUnsafe(len);
+    const read = len > 0 ? readSync(fd, buf, 0, len, size - len) : 0;
+    return read === len ? buf : buf.subarray(0, read);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function diagnoseOutput(
   name: string,
   a: CommandAnswer | undefined,
@@ -196,9 +219,7 @@ function diagnoseOutput(
   let text = '';
   if (a?.output) {
     try {
-      const raw = readFileSync(a.output);
-      const tail = raw.length > 64 * 1024 ? raw.subarray(raw.length - 64 * 1024) : raw;
-      text = new TextDecoder('utf-8', { fatal: false }).decode(tail);
+      text = new TextDecoder('utf-8', { fatal: false }).decode(readTailBytes(a.output, 64 * 1024));
     } catch {
       /* fall back to problems */
     }
@@ -207,7 +228,7 @@ function diagnoseOutput(
   if (!text) return null;
   const lines = sanitizeLines(text);
   const fatalRe =
-    /(?:Fatal Python error:[^\n]*|Segmentation fault[^\n]*|Aborted[^\n]*|Bus error[^\n]*|panic:[^\n]*|thread '[^']*' panicked at[^\n]*)/iu;
+    /(?:Fatal Python error:[^\n]*|Segmentation fault[^\n]*|Aborted\s*\(core dumped\)[^\n]*|Bus error[^\n]*|panic:[^\n]*|thread '[^']*' panicked at[^\n]*)/iu;
   const fatalIdx = lines.findIndex((l) => fatalRe.test(l));
   const sig =
     plat !== 'win32' && a?.exit !== null && a?.exit !== undefined && a.exit >= 129 && a.exit <= 192
@@ -234,7 +255,8 @@ function diagnoseOutput(
     if (ext) parts.push(ext);
     const why = parts.length ? `: ${parts.join(' · ').slice(0, 360)}` : '';
     const code = `${a?.exit ?? '?'}${sig ? `, ${sig}` : ''}`;
-    return `Command "${name}" crashed (exit ${code})${why}. Full output under "output".`;
+    const saved = a?.output ? ` Full output: "${a.output}".` : '';
+    return `Command "${name}" crashed (exit ${code})${why}.${saved}`;
   }
   const specific = lines.find((l) =>
     /(?:^E\s+)?\b(?:ModuleNotFoundError|ImportError):/u.test(l.trim()),
@@ -271,13 +293,14 @@ function notRunHint(
 ) {
   if (reason === 'timed_out') return `Command "${name}" timed out. Check temrax.config.json.`;
   if (reason === 'interrupted') return `Command "${name}" was interrupted before it finished.`;
-  if (reason === 'end_unconfirmed') return `Command "${name}" did not confirm end; rest skipped.`;
+  if (reason === 'end_unconfirmed')
+    return `Command "${name}" may still have a running process, so Temrax stopped before running the remaining commands; run "temrax doctor" to inspect the held slot before trying again.`;
   if (reason === 'no_tests') return `Command "${name}" ran 0 tests. Check temrax.config.json.`;
   if (reason === 'command_failed') {
     const diagnosed = diagnoseOutput(name, a, p);
     if (diagnosed) return diagnosed;
     if (a?.exit && !a.problems.length)
-      return `Command "${name}" exited with code ${a.exit}. Check "output".`;
+      return `Command "${name}" exited with code ${a.exit}.${a.output ? ` Full output: "${a.output}".` : ''}`;
   }
   const k = a?.exit === 0 ? 'no_results' : 'red_evidence';
   const c1 = a ? runCure(k, [], [a], [], [], null, null, p) : null;
@@ -306,7 +329,7 @@ function judgeResult(
     if (a?.reasons) res.reasons = a.reasons;
     if (a?.reports) res.reports = a.reports;
     const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
-    res.hint = `These tests already fail in your project today; setup works. See ${where}.${gap}`;
+    res.hint = `Command "${name}" ran and reported failing tests — the command itself works; check whether they already fail today or need a local build, service, or fix. See ${where} in the JSON output.${gap}`;
     return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
   }
   const zero = (a?.problems ?? []).some((x) => /name no test\.|No test ran:/u.test(x));
@@ -325,10 +348,11 @@ function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusa
   const { stop, detail: d } = err;
   let hint = raw ? adapt(raw) : `Command "${cmd.name}" refused (${stop}).`;
   if (stop === 'tool_missing')
-    hint = `${raw ?? cures.notOnPath(cmd.tool)} Or update "${cmd.name}".`;
-  else if (stop === 'report_tracked')
-    hint = `Git tracks "${String(d['path'] ?? '')}" (${String(d['files'] ?? '')}).`;
-  else if (stop === 'folder_missing')
+    hint = `${raw ?? cures.notOnPath(cmd.tool)} Or update "${cmd.name}" in temrax.config.json.`;
+  else if (stop === 'report_tracked') {
+    const trackedPath = String(d['path'] ?? '');
+    hint = `Temrax did not run "${cmd.name}" because Git tracks "${trackedPath}", which matches its report cleanup pattern (${String(d['files'] ?? '')}). Untrack the generated report (for example, "git rm --cached ${trackedPath}" and add it to .gitignore) or narrow the report pattern in temrax.config.json, then run "temrax verify check" again.`;
+  } else if (stop === 'folder_missing')
     hint = `Folder "${String(d['folder'] ?? cmd.cwd ?? '.')}" has no tracked files.`;
   return blocked(cmd.name, stop, hint);
 }
@@ -736,14 +760,27 @@ export async function verifyCheck(
   const exit: ExitCode = outcome === 'passed' ? EXIT.passed : EXIT.domainBlocked;
   const n = counts.commands;
   const noun = n === 1 ? 'command' : 'commands';
-  let lead = `${counts.notRun} of ${n} configured ${noun} did not run. See reason and hint below.`;
+  const extra: string[] = [];
+  if (counts.passed > 0) extra.push(`${counts.passed} passed`);
+  if (counts.red > 0) extra.push(`${counts.red} reported failing tests`);
+  const detail = extra.length ? `; ${extra.join(', ')}` : '';
+  let lead = `${counts.notRun} of ${n} configured ${noun} did not run${detail}. See the reason and hint for each command.`;
   if (interrupted) lead = 'Setup check was interrupted before finishing.';
-  else if (releaseRefused) lead = 'Setup check could not confirm release of the test slot.';
+  else if (releaseRefused)
+    lead =
+      'Temrax could not confirm that the test process exited, so the test slot stays locked; run "temrax doctor" to inspect it.';
   else if (outcome === 'passed')
     lead = `${cases.passed === 1 ? '1 test' : `${cases.passed} tests`} ran and passed${n === 1 ? '' : ` across ${n} commands`}. Checks only configured commands.`;
   else if (outcome === 'red')
-    lead = `${counts.red} of ${n} configured ${noun} ran and have failing tests today; setup works.`;
-  const message = `${lead} This is not a delivery proof.`;
+    lead =
+      counts.passed > 0
+        ? `${counts.passed} of ${n} configured ${noun} passed; ${counts.red} ran and reported failing tests (the test command ran; check whether they already fail today or need a local build, service, or fix).`
+        : `${counts.red} of ${n} configured ${noun} ran and reported failing tests (the test command ran; check whether they already fail today or need a local build, service, or fix).`;
+  const proofNote =
+    outcome === 'passed'
+      ? 'This is not a delivery proof; run "temrax verify run" or "temrax deliver" to prove a delivery.'
+      : 'This is not a delivery proof.';
+  const message = `${lead} ${proofNote}`;
   host.write(
     JSON.stringify({
       command: 'verify',
