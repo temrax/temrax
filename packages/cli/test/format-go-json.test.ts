@@ -25,6 +25,44 @@ const done = line('pass', 'TestSum');
 const finish = line('pass');
 const fresh = start + run + done + finish;
 
+const attr = line('attr', 'TestSum');
+const stock = '{"Action":"attr","Package":"shop","Test":"TestSum","Key":"stock","Value":"2"}\n';
+
+test('Go attributes leave the running test and its result unchanged', () => {
+  // Go omits Key and Value when they are empty and echoes attributes as output.
+  const frame = (Output: string) =>
+    JSON.stringify({ Action: 'output', Package: 'shop', Test: 'TestSum', Output }) + '\n';
+  const prefix = start + run + stock + frame('=== ATTR  TestSum stock 2\n') + attr;
+  assert.deepEqual(read(prefix + done + finish), [{ id: 'shop/TestSum', outcome: 'passed' }]);
+  assert.deepEqual(read(prefix + line('skip', 'TestSum') + finish), [
+    { id: 'shop/TestSum', outcome: 'skipped' },
+  ]);
+  const failed = prefix + frame('wrong total\n') + line('fail', 'TestSum') + line('fail');
+  const messages: string[] = [];
+  assert.deepEqual(
+    goJson(Buffer.from(failed), (_, message) => messages.push(message)),
+    [{ id: 'shop/TestSum', outcome: 'failed' }],
+  );
+  assert.deepEqual(messages, ['wrong total']);
+});
+
+test('Go attributes require a running test and cannot replace its result or mask unknown actions', () => {
+  const pause = line('pause', 'TestSum');
+  const resume = line('cont', 'TestSum');
+  for (const input of [
+    start + stock + run + done + finish,
+    start + run + line('attr') + done + finish,
+    start + run + line('attr', 'Other') + done + finish,
+    start + run + pause + stock + resume + done + finish,
+    start + run + stock + finish,
+    start + run + done + stock + finish,
+    start + run + stock + line('unknown', 'TestSum') + done + finish,
+    start + run + stock.replace('"stock"', 'true') + done + finish,
+    start + run + stock.replace('"2"', '2') + done + finish,
+  ])
+    assert.throws(() => read(input), UnreadableReport, input);
+});
+
 // Go 1.27.5 with -trimpath. sum has TestAdd, TestTable and its two
 // parallel children, plus a skip. tax has TestAdd and TestRound. Neither
 // the empty test file nor the package without test files adds a case.

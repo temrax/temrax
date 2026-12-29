@@ -50,7 +50,14 @@ function fields(line: string): Record<string, unknown> {
 }
 
 function event(line: string) {
-  const { Action, Package, Test, Output, ImportPath, FailedBuild } = fields(line);
+  const { Action, Package, Test, Output, ImportPath, FailedBuild, Key, Value } = fields(line);
+  // Go omits empty attribute strings.
+  if (
+    Action === 'attr' &&
+    ((Key !== undefined && typeof Key !== 'string') ||
+      (Value !== undefined && typeof Value !== 'string'))
+  )
+    refuse('invalid test attribute');
   if ((Action === 'output' || Action === 'build-output') && typeof Output !== 'string')
     refuse('missing output');
   if (Action === 'build-output' || Action === 'build-fail') {
@@ -77,6 +84,7 @@ function event(line: string) {
 
 function recordTest(run: PackageRun, test: string, action: string): ReportCase['outcome'] | null {
   const state = run.active.get(test);
+  if (action === 'attr' && state === 'running') return null;
   if (action === 'run' && state === undefined) {
     run.tested = true;
     run.active.set(test, 'running');
@@ -161,6 +169,8 @@ export const goJson = reportFormat((bytes, onFailure) => {
         refuse('cached test result, run go test with -count=1');
       if (onFailure && typeof output === 'string') {
         if (test !== undefined) {
+          // Keep the attribute echo out of the limited space for failure messages.
+          if (output.startsWith(`=== ATTR  ${test} `)) continue;
           const size = run.outputSizes.get(test) ?? 0;
           if (size < MAXIMUM_BUFFERED_CHARS) {
             const list = run.outputs.get(test) ?? [];
