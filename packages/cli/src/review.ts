@@ -546,7 +546,8 @@ export async function pastRounds(
     const last = seen.get(pullRequest + '/' + (assignment.round - 1));
     const replay =
       'contentKey' in record && last
-        ? () => reopenedByCorrection(configAt, viewOf, contract, last, record, content)
+        ? (criteria: string | null) =>
+            reopenedByCorrection(configAt, viewOf, contract, last, record, content, criteria)
         : null;
     rows.push({
       digest,
@@ -568,12 +569,13 @@ export async function pastRounds(
   const linked = new Set(roundBudget(work, rows).history);
   const past = [];
   for (const { replay, record, ...entry } of rows) {
-    if (linked.has(entry.digest))
-      past.push({
-        ...entry,
-        ...(await inputsOf?.(record, entry.digest)),
-        reopened: replay ? await replay() : false,
-      });
+    if (!linked.has(entry.digest)) continue;
+    const inputs = await inputsOf?.(record, entry.digest);
+    past.push({
+      ...entry,
+      ...inputs,
+      reopened: replay ? await replay(inputs?.criteria ?? null) : false,
+    });
   }
   return past;
 }
@@ -619,6 +621,7 @@ async function reopenedByCorrection(
   { record, content }: { readonly record: Recorded; readonly content: ReviewContent },
   next: Recorded,
   current: ReviewContent,
+  criteria: string | null,
 ): Promise<boolean> {
   if (
     !isDeepStrictEqual(content.judged, current.judged) ||
@@ -639,7 +642,8 @@ async function reopenedByCorrection(
   if (!config) return true;
   if (replay) {
     const validity = await recordValidity(record, next.binding, {
-      content: { config, configAt, contract },
+      // Replay at the next recorded binding. Validity reads the request flag from the stored key.
+      content: { config, configAt, contract, criteriaAt: async () => criteria },
       viewOf: (pair) => viewOf(pair, config),
       changes: async () => {
         throw new Error('a v4 verdict requires a content comparison');
@@ -1012,8 +1016,13 @@ const NO_REVIEWER =
   'No model of this role may review the change, because each one, or one of its family, wrote in it. temrax agents shows the models. If a session under "authors" wrote nothing, name the writers with --author <family>.';
 
 /** What to do when a job ended before its first call, `null` when only the message can say it. */
-function jobCure(cause: string, provider: string, keyName: string | null = ''): string | null {
-  const again = 'Then run temrax review run again.';
+function jobCure(
+  cause: string,
+  provider: string,
+  keyName: string | null,
+  withWords: boolean,
+): string | null {
+  const again = `Then run ${reviewRunHint(withWords)} again.`;
   if (cause === 'subscription_not_personal')
     return `If this computer is yours alone, run temrax host mark-personal --subscription ${provider} once. ${again}`;
   if (cause === 'key_missing')
@@ -1031,6 +1040,7 @@ export async function checkFailure(
   role: string | null = null,
   setup: 'review' | 'review-and-qa' = 'review',
   days: number = Infinity,
+  withWords = false,
 ) {
   const failed = job.probes.findLast(({ passed }) => !passed);
   if (!failed || job.result.status !== 'blocked' || job.result.cause !== 'probe_failed')
@@ -1053,11 +1063,12 @@ export async function checkFailure(
           options: `${role === null ? '' : `--role ${role} `}--profile ${other.id}`,
           unit: `${other.model}:${other.effort}`,
         },
+    reviewRunHint(withWords),
   );
 }
 
-function reviewRunHint(withWords: boolean) {
-  return withWords ? 'temrax review run --request-file <file>' : 'temrax review run';
+function reviewRunHint(withWords: boolean, action: 'run' | 'authorize' = 'run') {
+  return `temrax review ${action}${withWords ? ' --request-file <file>' : ''}`;
 }
 
 function unfinished(withWords: boolean) {
@@ -1065,9 +1076,9 @@ function unfinished(withWords: boolean) {
 }
 
 /** What the caller can do when the change has used its rounds. */
-function moreRounds(config: EffectiveConfig): string {
+function moreRounds(config: EffectiveConfig, withWords: boolean): string {
   const listed = mergeGovernanceSettings(config).approvers.length > 0;
-  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? 'A listed approver can allow one more at a terminal with temrax review authorize. ' : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run temrax review run again.`;
+  return `This change has used the ${reviewSettings(config).rounds} reviews it may have. ${listed ? `A listed approver can allow one more at a terminal with ${reviewRunHint(withWords, 'authorize')}. ` : ''}To allow more, raise "rounds" under "review" in temrax.config.json on the default branch with a pull request of its own. Then merge that branch into this one, push and run ${reviewRunHint(withWords)} again.`;
 }
 
 const NOT_REQUIRED = {
@@ -1110,6 +1121,7 @@ function readinessCure(
   places: Places,
   config: EffectiveConfig,
   profile: ModelProfile | undefined,
+  withWords: boolean,
 ): string | null {
   if (!profile) return null;
   const provider = profile.provider;
@@ -1121,11 +1133,11 @@ function readinessCure(
   }
   const personal = allowed.includes(provider);
   if (config.router.route === 'subscription-only' || provider === 'anthropic') {
-    return personal ? null : jobCure('subscription_not_personal', provider, null);
+    return personal ? null : jobCure('subscription_not_personal', provider, null, withWords);
   }
   // Under api-first, the router refuses `key_missing` without switching to the subscription.
   const keyName = credentialName(config, profile);
-  if (keyName === null) return jobCure('key_missing', provider, null);
+  if (keyName === null) return jobCure('key_missing', provider, null, withWords);
   let present = false;
   try {
     const value = cliCredentials({
@@ -1137,7 +1149,7 @@ function readinessCure(
   } catch {
     return null;
   }
-  return present ? null : jobCure('key_missing', provider, keyName);
+  return present ? null : jobCure('key_missing', provider, keyName, withWords);
 }
 
 /** Disclaimer for other demanded roles when the caller explicitly names one role. */
@@ -1151,8 +1163,9 @@ function otherRolesNote({ target, roles, isNamed }: Chosen): string {
 
 /** The same before the first review. A role that the caller names says nothing about the others. */
 function firstStep(chosen: Chosen): string {
-  if (!chosen.isNamed) return 'Run temrax review run.';
-  return `Run temrax review run --role ${chosen.target.role}.${otherRolesNote(chosen)}`;
+  const command = reviewRunHint(!!chosen.planned.bound);
+  if (!chosen.isNamed) return `Run ${command}.`;
+  return `Run ${command} --role ${chosen.target.role}.${otherRolesNote(chosen)}`;
 }
 
 /** Who is counted as an author, and how that is known. */
@@ -1441,15 +1454,15 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
       return EXIT.refused;
     }
     const profiles = jobProfiles(first.eligible, target.profile);
-    setupCue = readinessCure(host, places, config, profiles[0]);
+    setupCue = readinessCure(host, places, config, profiles[0], !!planned.bound);
   }
   const step =
     plan === null
       ? null
       : plan.status === 'current'
-        ? nextStep(chosen, recordAnswer(newest!.record, config))
+        ? nextStep(chosen, recordAnswer(newest!.record, config), null, !!planned.bound)
         : plan.status === 'blocked'
-          ? moreRounds(config)
+          ? moreRounds(config, !!planned.bound)
           : setupCue !== null
             ? `${setupCue}${otherRolesNote(chosen)}`
             : firstStep(chosen);
@@ -1883,7 +1896,7 @@ async function checkStored(
     const { family } = planned.newest!.record.profile.used;
     throw new CliRefusal(
       'profile_not_eligible',
-      `The review of the role "${target.role}" came from the family ${family}, which also wrote in this change. If it wrote nothing, name the writers with --author <family>. If it did, the change needs a review by another family: temrax review run starts it after the next commit to the reviewed files.`,
+      `The review of the role "${target.role}" came from the family ${family}, which also wrote in this change. If it wrote nothing, name the writers with --author <family>. If it did, the change needs a review by another family: ${reviewRunHint(!!planned.bound)} starts it after the next commit to the reviewed files.`,
     );
   }
 }
@@ -2027,7 +2040,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
       status: 'blocked',
       reason: plan.reason,
       ...answerSummary(answer),
-      ...(here === null ? {} : { hint: moreRounds(config) }),
+      ...(here === null ? {} : { hint: moreRounds(config, !!request.words) }),
     });
   }
   const given = declaredAuthors(request.authors, target, planned);
@@ -2187,13 +2200,26 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const isNamed = options.value('--role') !== undefined;
   const role = isNamed ? target.role : null;
   const setup = setupWithReview(config);
-  const check = await checkFailure(job, places, allowed, role, setup, checkDays(config));
+  const check = await checkFailure(
+    job,
+    places,
+    allowed,
+    role,
+    setup,
+    checkDays(config),
+    !!request.words,
+  );
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined) {
     const cause = job.result.status === 'blocked' ? job.result.cause : null;
     const cure =
       here === null || cause === null
         ? null
-        : jobCure(cause, profiles[0]!.provider, credentialName(config, profiles[0]!));
+        : jobCure(
+            cause,
+            profiles[0]!.provider,
+            credentialName(config, profiles[0]!),
+            !!request.words,
+          );
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause,
@@ -2297,14 +2323,18 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
 
 // A permission names this exact refused delta. This command can never dispatch a job.
 async function authorize(argv: readonly string[], host: Host): Promise<ExitCode> {
-  const options = parseOptions(argv, REVIEW_STATUS_OPTIONS);
+  const options = parseOptions(argv, { ...REVIEW_STATUS_OPTIONS, '--request-file': 'value' });
   const terminal = host.terminal?.();
   if (!terminal)
     throw new CliRefusal('terminal_required', 'review authorize requires an interactive terminal');
   const place = await readPlace(host, options);
   if (!isHere(place) && 'appId' in place.adapter)
     throw new CliRefusal('invalid_option', 'an app cannot authorize a review');
-  const chosen = await reviewAt(host, placesOf(host.home), place, options);
+  const request =
+    options.value('--request-file') === undefined
+      ? undefined
+      : runRequest(host, options, isHere(place) ? place.target.repository : place.repository);
+  const chosen = await reviewAt(host, placesOf(host.home), place, options, request);
   if (chosen === null) {
     host.write(JSON.stringify({ ...NOT_REQUIRED, subcommand: 'authorize' }));
     return EXIT.passed;

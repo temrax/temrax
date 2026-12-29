@@ -82,6 +82,10 @@ words or a missing local note require a new review. Without the option, the comm
 reuse the current approval. Projects with no criteria and team projects keep the same
 content key as before.
 
+When an approver allows one extra round with `temrax review authorize --request-file <file>`,
+supply the same words to `temrax review run --request-file <file>`. Different words cannot
+spend that permission.
+
 For a single-user delivery, the gate reports which models supplied the counted approvals.
 The delivery proof records whether all required reviewers received the original request.
 If one missed it, the change can land but the proof stays open. When the evidence supports
