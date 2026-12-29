@@ -1399,3 +1399,37 @@ test('independent reading cures F1-F4: 8-bit OSC/ST stripping, single-pass keepR
   assert.equal(noGradle.problems.length, 20);
   assert.equal(noGradle.cure, cures.silentCommand);
 });
+
+test('V1.239: lastLinesBounded discards incomplete overlong fragments so split authenticated URLs cannot leak passwords', () => {
+  const authUrl = (user: string, pass: string, path: string) =>
+    ['https:', '//', user, ':', pass, '@', 'example.invalid/', path].join('');
+  const secretPass = ['split', 'url', 'secret', '4321'].join('-');
+  // Scheme/user sit before the 32 KiB cut while the password sits inside the retained tail.
+  const noNewline = Buffer.from(
+    authUrl('alice', `${'p'.repeat(1000)}${secretPass}`, 'z'.repeat(33_000)),
+    'utf8',
+  );
+  assert.ok(noNewline.length > 32 * 1024);
+  assert.equal(lastLinesBounded(noNewline), '');
+
+  // Same overlong line followed by a real short line: incomplete fragment is dropped, complete line kept.
+  const followedByShort = Buffer.concat([noNewline, Buffer.from('\n[ERROR] clean tail\n', 'utf8')]);
+  const kept = lastLinesBounded(followedByShort);
+  assert.equal(kept, '[ERROR] clean tail');
+  assert.ok(!kept.includes(secretPass));
+
+  // Valid counterpart: a complete authenticated URL within the 32 KiB window is redacted to [withheld].
+  const completeUrl = Buffer.from(
+    `${authUrl('alice', secretPass, 'repo.git')}\n[ERROR] done\n`,
+    'utf8',
+  );
+  assert.equal(lastLinesBounded(completeUrl), '[withheld]\n[ERROR] done');
+
+  // Exact line boundary right before the 32 KiB cut preserves the first complete line in the slice.
+  const firstInSlice = 'FIRST_LINE_AT_BOUNDARY';
+  const exactBoundary = Buffer.from(
+    `dropped-prefix\n${firstInSlice}${'\n'.repeat(32 * 1024 - firstInSlice.length)}`,
+    'utf8',
+  );
+  assert.equal(lastLinesBounded(exactBoundary), firstInSlice);
+});

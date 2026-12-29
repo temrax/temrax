@@ -51,6 +51,28 @@ export class QueueRunSeamRefusal extends Error {
   }
 }
 
+/** Previous-group continuity check resolved once per queue run for immutable base B. */
+export type StoreHistoryCheck =
+  | {
+      readonly status: 'confirmed';
+      readonly tips: readonly PublishedTip[];
+      /** `true` when the preceding group ran the same tool pin and v1 `record-tips` format. */
+      readonly incremental: boolean;
+      readonly check: (
+        tips: readonly PublishedTip[],
+      ) => Promise<
+        | { readonly outcome: 'grown' }
+        | { readonly outcome: 'rewritten'; readonly ref: string; readonly reason: string }
+      >;
+    }
+  | { readonly status: 'missing'; readonly reason: string }
+  | { readonly status: 'corrupt'; readonly reason: string };
+
+/** Observable continuity state of the published stores relative to the preceding group. */
+export type HistoryContinuity =
+  | { readonly status: 'verified'; readonly incremental: boolean }
+  | { readonly status: 'unverified'; readonly reason: string };
+
 export interface QueueRunInput {
   /** The run's own repository: Q with its history, H and the records arrive through the seams. */
   readonly git: GitRepository;
@@ -96,6 +118,13 @@ export interface QueueRunInput {
     | { readonly outcome: 'grown' }
     | { readonly outcome: 'rewritten'; readonly ref: string; readonly reason: string }
   >;
+  /**
+   * Resolves the preceding group's confirmed tips once per run: `confirmed` checks continuity
+   * (using incremental history verification only when `incremental` is true), `missing` runs full
+   * history verification with a visible `continuity: unverified` disclosure, and `corrupt` refuses
+   * with `records_history_unreadable` without downgrading to `missing`.
+   */
+  storeHistory?(): Promise<StoreHistoryCheck>;
 }
 
 /** G's judgement of V, as the answer reports it. */
@@ -128,6 +157,7 @@ export type QueueRunReasonCode =
   | 'mixed_rule_change'
   | 'records_refused'
   | 'records_rewritten'
+  | 'records_history_unreadable'
   | 'records_unfetched'
   | 'contract_unchosen'
   /** Two contracts chosen for one head (row M7.6e; the published check refuses it first). */
@@ -167,6 +197,8 @@ export interface QueueRunAnswer {
     readonly tips: readonly PublishedTip[];
     readonly counts: Readonly<Record<string, number>>;
   } | null;
+  /** Whether store continuity against the preceding group was verified or fell back to full history. */
+  readonly continuity?: HistoryContinuity;
   /** The contract digest the operator chose for H. */
   readonly contract: string | null;
   readonly decision: QueueRunDecision | null;
@@ -224,7 +256,10 @@ export interface QueueRunReads {
   /** The base configuration; throws the loader's or verify's refusal. */
   configuration(base: string): Promise<EffectiveConfig>;
   changed(base: string, group: string): Promise<string[]>;
-  check(config: EffectiveConfig): Promise<PublishedAnswer>;
+  check(
+    config: EffectiveConfig,
+    confirmedTips?: ReadonlyMap<string, string | null>,
+  ): Promise<PublishedAnswer>;
   /** The contracts chosen for the pull request at `head`, in the store's order. */
   choices(pullRequest: number, head: string): Promise<string[]>;
   judge(input: GateInput): Promise<GateAnswer>;
@@ -238,7 +273,13 @@ export function queueRunReads(input: Pick<QueueRunInput, 'git' | 'repository'>):
     tree: (commit) => treeOf(git, commit),
     configuration: async (base) => (await baseConfiguration(git, base)).config,
     changed: (base, group) => changedPaths(git, base, group),
-    check: (config) => checkPublishedRecords(git, config, repository),
+    check: (config, confirmedTips) =>
+      checkPublishedRecords(
+        git,
+        config,
+        repository,
+        confirmedTips === undefined ? undefined : { confirmedTips },
+      ),
     choices: async (pullRequest, head) =>
       (await gitGovernanceStore(git, 'contract-choice').list())
         .filter(
@@ -311,6 +352,7 @@ export async function queueRunWith(
     entry: state.entry,
     content: state.content,
     records: state.records,
+    ...(state.continuity === undefined ? {} : { continuity: state.continuity }),
     contract: state.contract,
     decision: state.decision,
     verify: state.verify,
@@ -407,6 +449,8 @@ function freshState() {
     entry: { first: null as EntryRead | null, last: null as EntryRead | null },
     content: null as ChangeClass | null,
     records: null as QueueRunAnswer['records'],
+    continuity: undefined as HistoryContinuity | undefined,
+    history: undefined as StoreHistoryCheck | undefined,
     contract: null as string | null,
     decision: null as QueueRunDecision | null,
     verify: null as ServerVerifyView | null,
@@ -528,7 +572,7 @@ function recordRefs(config: EffectiveConfig, stop: StopFn): readonly string[] {
  * choices `contract_ambiguous` (the published check refuses them as `choice_conflict` before).
  */
 async function readRecords(
-  input: Pick<QueueRunInput, 'fetchRecords' | 'storeTips'>,
+  input: Pick<QueueRunInput, 'fetchRecords' | 'storeTips' | 'storeHistory'>,
   reads: QueueRunReads,
   config: EffectiveConfig,
   refs: readonly string[],
@@ -546,7 +590,19 @@ async function readRecords(
     if (code === 'remote_moved') return null;
     stop('records_unfetched', { code });
   }
-  const checked = await reads.check(config);
+  state.continuity = undefined;
+  let confirmedTips: ReadonlyMap<string, string | null> | undefined;
+  if (input.storeHistory !== undefined) {
+    state.history ??= await input.storeHistory();
+    if (state.history.status === 'corrupt')
+      stop('records_history_unreadable', { reason: state.history.reason });
+    if (state.history.status === 'missing') {
+      state.continuity = { status: 'unverified', reason: state.history.reason };
+    } else if (state.history.incremental) {
+      confirmedTips = new Map(state.history.tips.map((tip) => [tip.ref, tip.commit]));
+    }
+  }
+  const checked = await reads.check(config, confirmedTips);
   if (checked.status === 'refused')
     stop('records_refused', {
       code: checked.reason.code,
@@ -554,7 +610,12 @@ async function readRecords(
       detail: checked.reason.detail,
     });
   state.records = { tips: checked.tips, counts: checked.counts };
-  if (input.storeTips !== undefined) {
+  if (state.history?.status === 'confirmed') {
+    const grown = await state.history.check(checked.tips);
+    if (grown.outcome === 'rewritten')
+      stop('records_rewritten', { ref: grown.ref, reason: grown.reason });
+    state.continuity = { status: 'verified', incremental: state.history.incremental };
+  } else if (input.storeHistory === undefined && input.storeTips !== undefined) {
     const grown = await input.storeTips(checked.tips);
     if (grown.outcome === 'rewritten')
       stop('records_rewritten', { ref: grown.ref, reason: grown.reason });

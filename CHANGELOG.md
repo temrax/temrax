@@ -10,6 +10,67 @@ Every release section carries the four release items of REQ-DIST-013: the guaran
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
 enforced), the non-promises, the qualified environments and the gaps.
 
+## 1.4.0
+
+- In projects with a long history, Temrax can skip repeated work when it starts
+  a job or collects test results for the cost page.
+- On a busy Windows computer, the first verification could stop when a helper
+  took more than five seconds to start. It now has 15 seconds.
+- When a build stops before tests run, the first sentence says so. If a local
+  Git path is the delivery target, the message explains how to verify locally
+  or use an HTTPS or SSH address for delivery.
+
+### Packages
+
+All 25 published packages move together on 2026-12-29. To update from 1.3.0, install
+`temrax@1.4.0` in the same place. Keep your configuration and local records.
+
+### Guarantees
+
+**Verification, delivery and observation (mechanics)**
+
+- Temrax reads stored decisions in larger batches and still checks earlier
+  entries before adding a decision. Within one command it can reuse the contents
+  of files already checked in a pinned submodule. Local changes and untracked
+  files still stop verification.
+- With a confirmed earlier store tip, the queue can check the history since that
+  point. It still reads the records at the current tip. If a read of a GitHub
+  Actions result fails temporarily, the queue can retry up to twice within its
+  deadline. Invalid results still stop the check.
+- With enough timing data, the queue can divide a Node test suite across workers
+  even when it grows from 1,000 to 1,001 files.
+- For a new job without a request ID, Temrax checks the sequence of jobs and
+  reads the latest request. With a supplied ID it still checks earlier requests.
+- On repeat runs, `temrax observe` and `temrax ui` can skip unchanged verification
+  results they already recorded. When a Git read times out, the cost page
+  identifies gaps in the history of delivery decisions or process changes.
+- Temrax can read version 5 review verdicts with shared file lists. It still
+  writes version 4. Adding the reader first lets a later release write version 5
+  without shutting out colleagues who are still on 1.4.0.
+
+**Planning (text rule)**
+
+SPEC keeps separate session instructions out of saved requirements. DEFINE
+chooses routine details and asks about decisions that need the owner.
+
+The [stable interfaces](docs/delivery/compatibility.md) keep their meaning (text rule).
+
+### Non-promises
+
+A check can still take longer as a project grows. Cost estimates use list
+prices and the session data available on this computer.
+
+### Qualified environments
+
+Node.js 24.x from 24.12.0 and 26.x. Delivery requires Git 2.38 or later, or 2.41
+when line endings differ between the checkout and the commit. Other Git servers
+use HTTPS or SSH.
+
+### Gaps
+
+An incomplete history can leave a delivery or its cost out of a report.
+See [known limits](docs/delivery/gaps.md).
+
 ## 1.3.0
 
 - On GitLab, Bitbucket and other supported Git servers, 1.2.0 could deliver a change

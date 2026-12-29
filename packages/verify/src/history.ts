@@ -6,11 +6,11 @@ import { parseRecordTips, GovernanceRecordRefusal } from '@temrax/schema/governa
 import { parseVerifyRecord, type RecordTip } from '@temrax/schema/verify';
 import { gitText, isAncestor, type GitRepository } from './git.ts';
 
-/** Read the one snapshot in the queue artifact after the workflow and run have been checked. */
-export function readStoreTips(
+/** Read the one snapshot in the queue artifact, reporting whether it used the legacy index format. */
+export function readStoreTipsWithFormat(
   manifestText: string,
   files: ReadonlyMap<string, Uint8Array>,
-): readonly RecordTip[] {
+): { readonly tips: readonly RecordTip[]; readonly legacy: boolean } {
   const manifest = parseCiRecord(manifestText, 'ci-history-run');
   if (files.size !== manifest.records.length) throw new Error('Unbound record files');
   for (const name of manifest.records) {
@@ -29,11 +29,19 @@ export function readStoreTips(
     // At the pin transition the preceding run can still have a version-one history index.
     const legacy = parseVerifyRecord(text, 'history-index');
     if (legacy.repository !== manifest.repository) throw new Error('Foreign record tips');
-    return legacy.recordTips;
+    return { tips: legacy.recordTips, legacy: true };
   }
   if (snapshot.repository !== manifest.repository || files.size !== 1)
     throw new Error('Unbound record tips');
-  return snapshot.tips;
+  return { tips: snapshot.tips, legacy: false };
+}
+
+/** Read the one snapshot in the queue artifact after the workflow and run have been checked. */
+export function readStoreTips(
+  manifestText: string,
+  files: ReadonlyMap<string, Uint8Array>,
+): readonly RecordTip[] {
+  return readStoreTipsWithFormat(manifestText, files).tips;
 }
 
 /** Why the published stores did not only grow since the previous group read them. */
