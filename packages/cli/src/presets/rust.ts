@@ -518,21 +518,82 @@ function packageCrateRoots(
   return [...roots].sort();
 }
 
-/** The features that other packages of the project ask for, by the name of the package. */
-function featuresAskedFor(project: PresetProject): ReadonlyMap<string, readonly string[]> {
-  const asked = new Map<string, readonly string[]>();
-  for (const path of project.paths) {
-    if (posix.basename(path) !== 'Cargo.toml' || outside.test(path)) continue;
-    for (const line of declarations(project.read(path) ?? '') ?? []) {
+/** Unconditional dependency tables whose `path = ...` entries unify workspace features. */
+const depTable = /^\[(?:dev-|build-)?dependencies\]$/u;
+
+interface MemberManifest {
+  readonly file: string;
+  readonly folder: string;
+  readonly lines: string[] | null;
+  readonly pkg: string[];
+  readonly name: string;
+  readonly texts: ReadonlyMap<string, string | null>;
+  readonly defaultsOn: ReadonlySet<string>;
+  readonly declaredFeatures: ReadonlySet<string>;
+}
+
+/** Feature names declared directly in a package's `[features]` table. */
+function declaredFeatureNames(lines: string[] | null): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const line of table(lines, '[features]') ?? []) {
+    const match = /^["']?([a-zA-Z0-9_-]+)["']?\s*=/u.exec(line);
+    if (match) names.add(match[1]!);
+  }
+  return names;
+}
+
+/**
+ * Features unconditionally requested on workspace members via `path = ...` dependencies
+ * from other non-nightly members of the same workspace, keyed by target member folder.
+ */
+function featuresAskedFor(
+  members: readonly MemberManifest[],
+  excluded: ReadonlySet<string>,
+): ReadonlyMap<string, readonly string[]> {
+  const asked = new Map<string, string[]>();
+  for (const { folder: fromFolder, lines } of members) {
+    if (!lines || excluded.has(fromFolder)) continue;
+    let inDeps = false;
+    for (const line of lines) {
+      if (line.startsWith('[')) {
+        inDeps = depTable.test(line);
+        continue;
+      }
+      if (!inDeps) continue;
       const [, key, value] = /^["']?([\w-]+)["']?\s*=\s*\{(.*)\}$/u.exec(line) ?? [];
-      const list = /\bfeatures\s*=\s*\[([^\]]*)\]/u.exec(value ?? '')?.[1];
-      if (key === undefined || list === undefined) continue;
-      const name = /\bpackage\s*=\s*["']([^"']+)["']/u.exec(value!)?.[1] ?? key;
+      if (key === undefined || value === undefined) continue;
+      if (/\boptional\s*=\s*true\b/u.test(value)) continue;
+      const rawPath = /\bpath\s*=\s*["']([^"']+)["']/u.exec(value)?.[1];
+      if (!rawPath) continue;
+      const list = /\bfeatures\s*=\s*\[([^\]]*)\]/u.exec(value)?.[1];
+      if (list === undefined) continue;
+      const target =
+        posix
+          .normalize(posix.join(fromFolder, rawPath.replaceAll('\\', '/')))
+          .replace(/\/+$/u, '') || '.';
+      if (target === '..' || target.startsWith('../')) continue;
       const names = [...list.matchAll(/["']([^"']+)["']/gu)].map(([, feature]) => feature!);
-      asked.set(name, [...(asked.get(name) ?? []), ...names]);
+      if (names.length === 0) continue;
+      const prev = asked.get(target) ?? [];
+      prev.push(...names);
+      asked.set(target, prev);
     }
   }
   return asked;
+}
+
+function unifiedFeaturesFor(
+  member: MemberManifest,
+  asked: ReadonlyMap<string, readonly string[]>,
+): readonly string[] {
+  return [...new Set(asked.get(member.folder) ?? [])]
+    .filter(
+      (feature) =>
+        /^[a-zA-Z0-9_-]+$/u.test(feature) &&
+        member.declaredFeatures.has(feature) &&
+        !member.defaultsOn.has(feature),
+    )
+    .sort();
 }
 
 /** `default` and the `asked` features with all that they name in `[features]`. */
@@ -669,7 +730,9 @@ export function commands(project: PresetProject): PresetAnswer {
   const workspaceEdition = workspacePkg ? literal(workspacePkg, 'edition') : null;
 
   const selected = new Map<string, string>();
+  const memberFeatures = new Map<string, readonly string[]>();
   const memberFolders = new Set<string>();
+  const memberInfos: MemberManifest[] = [];
   const nightlyMembers: { readonly folder: string; readonly file: string }[] = [];
   const nightlyExcludes: string[] = [];
   const names = new Set<string>();
@@ -678,7 +741,6 @@ export function commands(project: PresetProject): PresetAnswer {
   const notRun: NotRun[] = [];
   const nightlyToolchain = hasNightlyToolchain(project, tracked);
   const sources = sourcesByPackage(project, tracked);
-  const asked = featuresAskedFor(project);
   const tested = new Set(
     [...sources]
       .filter(([, paths]) => paths.some((path) => mayHoldTest(project, path)))
@@ -733,16 +795,64 @@ export function commands(project: PresetProject): PresetAnswer {
       });
     }
     const texts = new Map((sources.get(folder) ?? []).map((path) => [path, project.read(path)]));
-    const on = featuresOn(lines, asked.get(name) ?? []);
+    memberInfos.push({
+      file,
+      folder,
+      lines,
+      pkg,
+      name,
+      texts,
+      defaultsOn: featuresOn(lines, []),
+      declaredFeatures: declaredFeatureNames(lines),
+    });
+  }
+  const nightlyFolders = new Set<string>();
+  const nightlyFileByFolder = new Map<string, string>();
+  if (!nightlyToolchain) {
+    for (let changed = true; changed;) {
+      changed = false;
+      const asked =
+        workspace === null
+          ? new Map<string, readonly string[]>()
+          : featuresAskedFor(memberInfos, nightlyFolders);
+      for (const member of memberInfos) {
+        if (nightlyFolders.has(member.folder)) continue;
+        const on = featuresOn(member.lines, unifiedFeaturesFor(member, asked));
+        const isOn = (it: string) => on.has(it);
+        const nightlyFile =
+          (member.file !== 'Cargo.toml' && needsNightly(member.lines) ? member.file : null) ??
+          nightlyFeatureFile(
+            member.texts,
+            isOn,
+            packageCrateRoots(
+              member.lines,
+              member.pkg,
+              workspaceEdition,
+              member.folder,
+              member.name,
+              member.texts,
+              isOn,
+            ),
+          );
+        if (nightlyFile !== null) {
+          nightlyFolders.add(member.folder);
+          nightlyFileByFolder.set(member.folder, nightlyFile);
+          changed = true;
+        }
+      }
+    }
+  }
+  const asked =
+    workspace === null
+      ? new Map<string, readonly string[]>()
+      : featuresAskedFor(memberInfos, nightlyFolders);
+  for (const member of memberInfos) {
+    const { file, folder, lines, name, texts } = member;
+    const unifiedFeatures = unifiedFeaturesFor(member, asked);
+    memberFeatures.set(folder, unifiedFeatures);
+    const on = featuresOn(lines, unifiedFeatures);
     const isOn = (it: string) => on.has(it);
-    const nightlyFile = !nightlyToolchain
-      ? ((file !== 'Cargo.toml' && needsNightly(lines) ? file : null) ??
-        nightlyFeatureFile(
-          texts,
-          isOn,
-          packageCrateRoots(lines, pkg, workspaceEdition, folder, name, texts, isOn),
-        ))
-      : null;
+    const nightlyFile = nightlyFileByFolder.get(folder) ?? null;
     if (!tested.has(folder)) {
       withoutTests.push(folder);
       if (file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);
@@ -813,8 +923,13 @@ export function commands(project: PresetProject): PresetAnswer {
         workspace === null ? [] : workspaceMemberSelection(folder, name, defaults, nightlyExcludes);
       if (selection === null)
         return `Cannot select the root package "${name}" in Cargo.toml without exceeding the command argument limit while default-members excludes too many nightly siblings. ${usage}`;
+      const extra = selection[0] === '--manifest-path' ? (memberFeatures.get(folder) ?? []) : [];
+      const joined = extra.join(',');
+      if (joined.length > 512)
+        return `Cannot forward workspace features for "${name}" in "${posix.join(folder, 'Cargo.toml')}" within the command argument limit. ${usage}`;
+      const fullSelection = extra.length > 0 ? [...selection, '--features', joined] : selection;
       index += 1;
-      commands.push(packageCommand(selection, index, locked, reporting));
+      commands.push(packageCommand(fullSelection, index, locked, reporting));
     }
   }
   return {
