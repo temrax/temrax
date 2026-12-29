@@ -75,6 +75,23 @@ test('the local proof has closed fields, exact version, canonical bytes and one 
     assert.throws(() => governance.parseDeliveryProof(text), governance.GovernanceRecordRefusal);
 });
 
+test('a recorded file needs a usable path and the matching kind of proof', () => {
+  for (const path of [' ', ' doc.md', 'doc.md ', '../elsewhere', 'C:\\temp\\note.txt']) {
+    refused({ ...example, criteria: [{ ...item, in: path, by: 'file' }] });
+    refused({ ...example, criteria: [{ ...item, changed: { in: path, expected: '1' } }] });
+  }
+  const doc = { ...item, in: 'docs/how to.md' };
+  assert.equal(read({ ...example, criteria: [{ ...doc, by: 'file' }] }).criteria[0]?.in, doc.in);
+  refused({ ...example, criteria: [{ ...item, by: 'file' }] });
+  for (const by of ['test', 'check']) refused({ ...example, criteria: [{ ...doc, by }] });
+  const rows = Array.from({ length: 51 }, (_, i) => ({
+    ...item,
+    id: 'n' + String(i).padStart(2, '0'),
+  }));
+  refused({ ...example, criteria: rows });
+  assert.equal(read({ ...example, criteria: rows.slice(0, 50) }).criteria.length, 50);
+});
+
 test('proven needs an observation, an open name may never have had an expectation', () => {
   for (const c of [
     open,

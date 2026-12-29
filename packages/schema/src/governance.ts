@@ -432,8 +432,20 @@ export function parseRoundGrant(text: string): RoundGrant {
 
 const proofSchema = compileResultSchema(deliveryProofV1);
 
+/** The reader and the proof use the same repository-relative path grammar. */
+export function validProofPath(path: string) {
+  return (
+    path.trim() === path &&
+    !/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u.test(path) &&
+    !/[\\:]/u.test(path) &&
+    path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+  );
+}
+
 function checkCriterion(item: DeliveryProof['criteria'][number]) {
   const proven = item.state === 'proven';
+  if (item.in !== null) invalidUnless(validProofPath(item.in));
+  if (item.changed && item.changed.in !== null) invalidUnless(validProofPath(item.changed.in));
   invalidUnless((item.by !== null) === proven && (item.reason === null) === proven);
   if (item.expected === null) {
     invalidUnless(!proven && item.in === null && item.changed === null);
