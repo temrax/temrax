@@ -240,8 +240,12 @@ async function searchReports(
 
 const quotes = ["'", '"', '`'] as const;
 
+function escapePattern(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+}
+
 function literalText(value: string, quote: string) {
-  return RegExp.escape(value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote));
+  return escapePattern(value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote));
 }
 
 function quoted(value: string) {
@@ -264,7 +268,7 @@ export async function reportsFixedValue(
   const key = quoted(name);
   const bare = /^(?:-?\d+(?:\.\d+)?|true|false|True|False)$/u.test(expected);
   const value = bare
-    ? '(?:' + quoted(expected) + '|' + RegExp.escape(expected) + ')'
+    ? '(?:' + quoted(expected) + '|' + escapePattern(expected) + ')'
     : quoted(expected);
   const property = new RegExp(
     '\\b(?:Attr|record_property|publishEntry)\\s*\\(\\s*' + key + '\\s*,',
