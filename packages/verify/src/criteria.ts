@@ -152,15 +152,18 @@ function unreadable(line: string): Problem {
   };
 }
 
-// A commit subject can follow the package ID, including in a squash bullet.
-const packageWord =
-  /^[^\s`>]+[ \t]+(?=Criterion[ \t]+[^\s:]+(?:[ \t]+(?:open|dropped|in [^:]+))?[ \t]*:)/u;
+// A subject or a squash bullet may put the package before a clear declaration.
+// Stop at the first one so its description can itself mention another criterion.
+const packagePrefix =
+  /^[^`">]*?[ \t](?=Criterion[ \t]+(?:none[ \t]*:|[^\s:]+[ \t]+(?:open|dropped)[ \t]*:|[^\s:]+(?:[ \t]+in [^:]+)?[ \t]*:.* => ))/u;
+const startsCriterion = /^criterion(?=[\s:])/iu;
 
 function parseLine(raw: string, subject: boolean): Statement | Problem | { none: string } | null {
   const bodyLine = raw.replace(/^[\p{Zs}\t\ufeff]*/u, '').replace(/\r$/u, '');
   const content = bodyLine.replace(/^[-*][\p{Zs}\t]+/u, '');
-  const line = subject || content !== bodyLine ? content.replace(packageWord, '') : content;
-  if (!/^criterion(?=[\s:])/iu.test(line)) return null;
+  const prefixed = (subject || content !== bodyLine) && !startsCriterion.test(content);
+  const line = prefixed ? content.replace(packagePrefix, '') : content;
+  if (!startsCriterion.test(line)) return null;
   const lead = line.slice('criterion'.length).trimStart();
   if (!/^(?:[^\s:]+(?:\s+(?:open|dropped|in [^:]+))?)?\s*:/iu.test(lead) && !line.includes(' => '))
     return null;

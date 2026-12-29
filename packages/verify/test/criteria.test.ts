@@ -89,13 +89,18 @@ test('a package before Criterion cannot hide a malformed request on the subject 
   );
 });
 
-test('one package word is allowed on subjects and squash bullets only', async (t) => {
+test('subjects and squash bullets may put a prefix before a clear declaration', async (t) => {
   const { base, add, read } = history(t);
   const line = 'Criterion total: a => 5';
   for (const prefix of [
     'SHIP-1 ',
     'SHIP-1: ',
     '[SHIP-1] ',
+    'Fix the ',
+    'feat: SHIP-1 ',
+    'SHIP-1 - ',
+    'SHIP-1 Shipping. ',
+    'Merge\n* feat: SHIP-1 ',
     'Merge\n\n* SHIP-1 ',
     'Merge\n  - SHIP-1 ',
   ]) {
@@ -127,10 +132,24 @@ test('one package word is allowed on subjects and squash bullets only', async (t
   );
 });
 
+test('a declaration keeps the rest of its line even when it mentions Criterion again', async (t) => {
+  const { base, add, read } = history(t);
+  for (const prefix of ['', 'SHIP-1 ']) {
+    const r = await read(add([base], prefix + 'Criterion count: previous Criterion total: a => 5'));
+    assert.deepEqual(
+      r.criteria.map((c) => [c.id, c.text]),
+      [['count', 'previous Criterion total: a']],
+    );
+  }
+});
+
 test('ordinary subjects and quoted prose still name no criterion', async (t) => {
   const { base, add, read } = history(t);
   for (const message of [
-    'Fix the Criterion total: a => 5',
+    'Update Criterion benchmarks: faster',
+    'V1.332c Criterion reader: keep the order',
+    'SHIP-1 Criterion total: 5',
+    'Revert "SHIP-1 Criterion total: a => 5"',
     'Explain `Criterion total: a => 5`',
     'V1.332c Criterion reader keeps the order',
     'V1.332c Read criterion lines: a => b',
