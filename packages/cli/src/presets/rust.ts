@@ -897,6 +897,18 @@ export function commands(project: PresetProject): PresetAnswer {
         reason: 'leaves the folder out of default-members in its workspace',
       });
     }
+  const vendoredCrateDir = /(?:^|\/)(?:dep-crates|vendor|_vendored|third_party)(?:\/|$)/u;
+  const vendoredSelected = [...selected.keys()].filter((folder) => vendoredCrateDir.test(folder));
+  if (vendoredSelected.length > 0 && vendoredSelected.length < selected.size) {
+    for (const folder of vendoredSelected) {
+      selected.delete(folder);
+      notRun.push({
+        folder,
+        file: posix.join(folder, 'Cargo.toml'),
+        reason: 'is a vendored dependency crate that is not tested by default',
+      });
+    }
+  }
   const testedOutside = [...tested].filter((folder) => !memberFolders.has(folder));
   const left = outsiders.filter((parent) =>
     testedOutside.some((folder) => isWithin(folder, parent)),

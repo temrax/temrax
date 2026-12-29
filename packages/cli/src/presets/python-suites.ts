@@ -12,6 +12,7 @@ export interface PytestInvocation {
   readonly rawCommand: string;
   readonly paths: readonly string[];
   readonly ignores: readonly string[];
+  readonly confcutdir: string | null;
   readonly marker: string | null;
   readonly keyword: string | null;
   readonly exclusions: readonly string[];
@@ -378,6 +379,16 @@ export function argStart(tokens: readonly string[], program = 'pytest'): number 
       i += 1;
       continue;
     }
+    if (
+      /^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/u.test(tok) &&
+      i + 1 < tokens.length &&
+      /^(?:uv|poetry|pipenv|pdm|coverage|env|time|pytest|py\.test|py|python(?:\d+(?:\.\d+)?)?)$/iu.test(
+        tokens[i + 1]!,
+      )
+    ) {
+      i += 1;
+      continue;
+    }
     if (tok === 'env' || tok.endsWith('/env')) {
       i += 1;
       while (i < tokens.length) {
@@ -467,6 +478,7 @@ function parsePytestSegment(
   const paths: string[] = [];
   const ignores: string[] = [];
   const exclusions: string[] = [];
+  let confcutdir: string | null = null;
   let marker: string | null = null;
   let keyword: string | null = null;
   let dynamic =
@@ -529,6 +541,27 @@ function parsePytestSegment(
         const resolved = resolveInWorkdir(workdir, val);
         if (resolved === null) dynamic = true;
         else ignores.push(resolved);
+      }
+      continue;
+    }
+    if (token === '--confcutdir' && i + 1 < tokens.length) {
+      const val = tokens[i + 1]!;
+      if (hasDynamicSyntax(val)) dynamic = true;
+      else {
+        const resolved = resolveInWorkdir(workdir, val);
+        if (resolved === null) dynamic = true;
+        else confcutdir = resolved;
+      }
+      i += 1;
+      continue;
+    }
+    if (token.startsWith('--confcutdir=')) {
+      const val = token.slice('--confcutdir='.length);
+      if (hasDynamicSyntax(val)) dynamic = true;
+      else {
+        const resolved = resolveInWorkdir(workdir, val);
+        if (resolved === null) dynamic = true;
+        else confcutdir = resolved;
       }
       continue;
     }
@@ -600,6 +633,7 @@ function parsePytestSegment(
     !dynamic &&
     paths.length === 0 &&
     ignores.length === 0 &&
+    confcutdir === null &&
     exclusions.length === 0 &&
     marker === null &&
     keyword === null;
@@ -617,6 +651,7 @@ function parsePytestSegment(
     rawCommand,
     paths,
     ignores,
+    confcutdir,
     exclusions,
     marker,
     keyword,
@@ -1314,15 +1349,24 @@ function declaredAround({ folder, paths, read }: NonNullable<SuiteSplitInput['ar
     workdir !== null && workdir !== DYNAMIC_WORKDIR && isWithin(workdir, folder);
   const ofFolder = ({ invocations, customRunners }: Declared): Declared => ({
     invocations: invocations.flatMap((inv) => {
-      const named = [...inv.paths, ...inv.ignores];
+      const named = [
+        ...inv.paths,
+        ...inv.ignores,
+        ...(inv.confcutdir !== null ? [inv.confcutdir] : []),
+      ];
       if (!named.every((path) => isWithin(path, folder))) return [];
       if (inv.paths.length === 0 && !runsThere(inv.workdir)) return [];
       const all = inv.paths.map(inside);
       const paths = all.includes('.') ? [] : all;
       const ignores = inv.ignores.map(inside);
-      const filtered = inv.marker !== null || inv.keyword !== null || inv.exclusions.length > 0;
+      const confcutdir = inv.confcutdir !== null ? inside(inv.confcutdir) : null;
+      const filtered =
+        inv.marker !== null ||
+        inv.keyword !== null ||
+        inv.exclusions.length > 0 ||
+        confcutdir !== null;
       const bare = !inv.dynamic && !filtered && paths.length === 0 && ignores.length === 0;
-      return [{ ...inv, paths, ignores, bare, around: true }];
+      return [{ ...inv, paths, ignores, confcutdir, bare, around: true }];
     }),
     // A script of another folder can still be started here, and one of this folder from outside.
     customRunners: customRunners
@@ -1400,6 +1444,7 @@ function invocationKey(inv: PytestInvocation): string {
   return JSON.stringify({
     paths: [...inv.paths].sort(),
     ignores: [...inv.ignores].sort(),
+    confcutdir: inv.confcutdir,
     marker: inv.marker,
     keyword: inv.keyword,
     dynamic: inv.dynamic,
@@ -1516,7 +1561,9 @@ function buildRefusalMessage(
     extra.push(folders.unitDirs[0]!);
   } else if (primaryInvocations.length > 0) {
     const first = primaryInvocations[0]!;
+    if (first.confcutdir !== null) extra.push(`--confcutdir=${first.confcutdir}`);
     extra.push(...first.paths);
+    for (const ig of first.ignores) extra.push(`--ignore=${ig}`);
     if (first.marker !== null && !/['"]/u.test(first.marker)) extra.push('-m', first.marker);
   } else {
     const allInNonUnit = collectedTests.every((testPath) =>
@@ -1640,12 +1687,15 @@ export function inspectPythonSuiteSplit(input: SuiteSplitInput): SuiteSplitDecis
       const keywordIsNew =
         inv.keyword !== null && !addoptsFilters.includes(`-k ${JSON.stringify(inv.keyword)}`);
 
+      const confcutIsNew = inv.confcutdir !== null;
+
       const actuallyNarrows =
         excludedByPath.length > 0 ||
         effectiveIgnores.length > 0 ||
         excludesDoctests ||
         markerIsNew ||
-        keywordIsNew;
+        keywordIsNew ||
+        confcutIsNew;
 
       if (!actuallyNarrows && !folders.hasSplit && allCustomRunners.length === 0) {
         return { kind: 'plain' };
@@ -1653,6 +1703,7 @@ export function inspectPythonSuiteSplit(input: SuiteSplitInput): SuiteSplitDecis
 
       if (actuallyNarrows) {
         const extraArgs: string[] = [
+          ...(inv.confcutdir !== null ? [`--confcutdir=${inv.confcutdir}`] : []),
           ...inv.paths,
           ...effectiveIgnores.map((ig) => `--ignore=${ig}`),
           ...(markerIsNew && inv.marker !== null ? ['-m', inv.marker] : []),
@@ -1728,7 +1779,24 @@ export function inspectPythonSuiteSplit(input: SuiteSplitInput): SuiteSplitDecis
       )) ||
     primaryInvocations.some((inv) => inv.changedDir && inv.dynamic);
 
-  if (folders.hasSplit || allCustomRunners.length > 0 || hasBuildSplitSignal) {
+  const hasWorkflowSuiteIsolation =
+    primaryInvocations.length > 1 &&
+    primaryInvocations.some(
+      (inv) =>
+        inv.confcutdir !== null ||
+        inv.ignores.some((ig) =>
+          primaryInvocations.some(
+            (other) => other !== inv && other.paths.some((p) => isWithin(p, ig)),
+          ),
+        ),
+    );
+
+  if (
+    folders.hasSplit ||
+    allCustomRunners.length > 0 ||
+    hasBuildSplitSignal ||
+    hasWorkflowSuiteIsolation
+  ) {
     if (
       primaryInvocations.length === 0 &&
       allCustomRunners.length === 0 &&
