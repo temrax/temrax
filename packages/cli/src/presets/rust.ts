@@ -521,6 +521,17 @@ function packageCrateRoots(
 /** Unconditional dependency tables whose `path = ...` entries unify workspace features. */
 const depTable = /^\[(?:dev-|build-)?dependencies\]$/u;
 
+interface MemberManifest {
+  readonly file: string;
+  readonly folder: string;
+  readonly lines: string[] | null;
+  readonly pkg: string[];
+  readonly name: string;
+  readonly texts: ReadonlyMap<string, string | null>;
+  readonly defaultsOn: ReadonlySet<string>;
+  readonly declaredFeatures: ReadonlySet<string>;
+}
+
 /** Feature names declared directly in a package's `[features]` table. */
 function declaredFeatureNames(lines: string[] | null): ReadonlySet<string> {
   const names = new Set<string>();
@@ -536,18 +547,12 @@ function declaredFeatureNames(lines: string[] | null): ReadonlySet<string> {
  * from other non-nightly members of the same workspace, keyed by target member folder.
  */
 function featuresAskedFor(
-  project: PresetProject,
-  workspace: Workspace | null,
-  nightlyToolchain: boolean,
+  members: readonly MemberManifest[],
+  excluded: ReadonlySet<string>,
 ): ReadonlyMap<string, readonly string[]> {
   const asked = new Map<string, string[]>();
-  if (workspace === null) return asked;
-  for (const path of project.paths) {
-    if (posix.basename(path) !== 'Cargo.toml' || outside.test(path)) continue;
-    const fromFolder = posix.dirname(path);
-    if (path !== 'Cargo.toml' && !isMember(fromFolder, workspace)) continue;
-    const lines = declarations(project.read(path) ?? '');
-    if (!lines || (!nightlyToolchain && path !== 'Cargo.toml' && needsNightly(lines))) continue;
+  for (const { folder: fromFolder, lines } of members) {
+    if (!lines || excluded.has(fromFolder)) continue;
     let inDeps = false;
     for (const line of lines) {
       if (line.startsWith('[')) {
@@ -575,6 +580,20 @@ function featuresAskedFor(
     }
   }
   return asked;
+}
+
+function unifiedFeaturesFor(
+  member: MemberManifest,
+  asked: ReadonlyMap<string, readonly string[]>,
+): readonly string[] {
+  return [...new Set(asked.get(member.folder) ?? [])]
+    .filter(
+      (feature) =>
+        /^[a-zA-Z0-9_-]+$/u.test(feature) &&
+        member.declaredFeatures.has(feature) &&
+        !member.defaultsOn.has(feature),
+    )
+    .sort();
 }
 
 /** `default` and the `asked` features with all that they name in `[features]`. */
@@ -713,6 +732,7 @@ export function commands(project: PresetProject): PresetAnswer {
   const selected = new Map<string, string>();
   const memberFeatures = new Map<string, readonly string[]>();
   const memberFolders = new Set<string>();
+  const memberInfos: MemberManifest[] = [];
   const nightlyMembers: { readonly folder: string; readonly file: string }[] = [];
   const nightlyExcludes: string[] = [];
   const names = new Set<string>();
@@ -721,7 +741,6 @@ export function commands(project: PresetProject): PresetAnswer {
   const notRun: NotRun[] = [];
   const nightlyToolchain = hasNightlyToolchain(project, tracked);
   const sources = sourcesByPackage(project, tracked);
-  const asked = featuresAskedFor(project, workspace, nightlyToolchain);
   const tested = new Set(
     [...sources]
       .filter(([, paths]) => paths.some((path) => mayHoldTest(project, path)))
@@ -776,27 +795,64 @@ export function commands(project: PresetProject): PresetAnswer {
       });
     }
     const texts = new Map((sources.get(folder) ?? []).map((path) => [path, project.read(path)]));
-    const defaultsOn = featuresOn(lines, []);
-    const declaredFeatures = declaredFeatureNames(lines);
-    const unifiedFeatures = [...new Set(asked.get(folder) ?? [])]
-      .filter(
-        (feature) =>
-          /^[a-zA-Z0-9_-]+$/u.test(feature) &&
-          declaredFeatures.has(feature) &&
-          !defaultsOn.has(feature),
-      )
-      .sort();
+    memberInfos.push({
+      file,
+      folder,
+      lines,
+      pkg,
+      name,
+      texts,
+      defaultsOn: featuresOn(lines, []),
+      declaredFeatures: declaredFeatureNames(lines),
+    });
+  }
+  const nightlyFolders = new Set<string>();
+  const nightlyFileByFolder = new Map<string, string>();
+  if (!nightlyToolchain) {
+    for (let changed = true; changed;) {
+      changed = false;
+      const asked =
+        workspace === null
+          ? new Map<string, readonly string[]>()
+          : featuresAskedFor(memberInfos, nightlyFolders);
+      for (const member of memberInfos) {
+        if (nightlyFolders.has(member.folder)) continue;
+        const on = featuresOn(member.lines, unifiedFeaturesFor(member, asked));
+        const isOn = (it: string) => on.has(it);
+        const nightlyFile =
+          (member.file !== 'Cargo.toml' && needsNightly(member.lines) ? member.file : null) ??
+          nightlyFeatureFile(
+            member.texts,
+            isOn,
+            packageCrateRoots(
+              member.lines,
+              member.pkg,
+              workspaceEdition,
+              member.folder,
+              member.name,
+              member.texts,
+              isOn,
+            ),
+          );
+        if (nightlyFile !== null) {
+          nightlyFolders.add(member.folder);
+          nightlyFileByFolder.set(member.folder, nightlyFile);
+          changed = true;
+        }
+      }
+    }
+  }
+  const asked =
+    workspace === null
+      ? new Map<string, readonly string[]>()
+      : featuresAskedFor(memberInfos, nightlyFolders);
+  for (const member of memberInfos) {
+    const { file, folder, lines, name, texts } = member;
+    const unifiedFeatures = unifiedFeaturesFor(member, asked);
     memberFeatures.set(folder, unifiedFeatures);
     const on = featuresOn(lines, unifiedFeatures);
     const isOn = (it: string) => on.has(it);
-    const nightlyFile = !nightlyToolchain
-      ? ((file !== 'Cargo.toml' && needsNightly(lines) ? file : null) ??
-        nightlyFeatureFile(
-          texts,
-          isOn,
-          packageCrateRoots(lines, pkg, workspaceEdition, folder, name, texts, isOn),
-        ))
-      : null;
+    const nightlyFile = nightlyFileByFolder.get(folder) ?? null;
     if (!tested.has(folder)) {
       withoutTests.push(folder);
       if (file !== 'Cargo.toml' && nightlyFile !== null) nightlyExcludes.push(name);

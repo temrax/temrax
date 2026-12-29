@@ -1302,4 +1302,50 @@ test('V1.299: Rust --manifest-path carries unconditional workspace-member path f
   assert.ok(typeof defaultOther !== 'string', String(defaultOther));
   const wsRootCmd = defaultOther.commands.find((c) => c.args?.includes('--workspace'));
   assert.ok(wsRootCmd && !wsRootCmd.args?.includes('--features'), JSON.stringify(wsRootCmd?.args));
+
+  // Source-only nightly sibling member (`#![feature(portable_simd)]` in lib.rs, no nightly toolchain):
+  // client is omitted as nightly and must NOT leak `--features fast` to `utils`.
+  const sourceNightlyBase = {
+    'Cargo.toml': '[workspace]\nmembers = ["client", "utils"]\nresolver = "2"\n',
+    'client/Cargo.toml':
+      pkg('client') + '[dependencies]\nutils = { path = "../utils", features = ["fast"] }\n',
+    'utils/Cargo.toml': pkg('utils') + '[features]\nfast = []\n',
+    'utils/src/lib.rs':
+      '#[test] fn base() {}\n#[test]\n#[cfg(feature = "fast")]\nfn fast_test() {}\n',
+  };
+  const nightlyClient = setup({
+    ...sourceNightlyBase,
+    'client/src/lib.rs': '#![feature(portable_simd)]\n#[test] fn simd_ok() {}\n',
+  });
+  assert.ok(typeof nightlyClient !== 'string', String(nightlyClient));
+  assert.equal(nightlyClient.commands.length, 1);
+  assert.deepEqual(nightlyClient.commands[0]!.args?.slice(-2), [
+    '--manifest-path',
+    'utils/Cargo.toml',
+  ]);
+  assert.ok(!nightlyClient.commands[0]!.args?.includes('--features'));
+  assert.ok(
+    nightlyClient.notRun?.some((e) => e.folder === 'utils' && e.reason.includes('fast')),
+    JSON.stringify(nightlyClient.notRun),
+  );
+  assert.ok(
+    nightlyClient.notRun?.some((e) => e.folder === 'client' && e.reason.includes('nightly')),
+    JSON.stringify(nightlyClient.notRun),
+  );
+
+  // Valid stable twin: removing `#![feature(portable_simd)]` keeps both commands and forwards `--features fast`.
+  const stableClient = setup({
+    ...sourceNightlyBase,
+    'client/src/lib.rs': '#[test] fn plain_ok() {}\n',
+  });
+  assert.ok(typeof stableClient !== 'string', String(stableClient));
+  assert.equal(stableClient.commands.length, 2);
+  const stableUtils = stableClient.commands.find((c) => c.args?.includes('utils/Cargo.toml'));
+  assert.deepEqual(stableUtils?.args?.slice(-4), [
+    '--manifest-path',
+    'utils/Cargo.toml',
+    '--features',
+    'fast',
+  ]);
+  assert.equal(stableClient.notRun, undefined);
 });
