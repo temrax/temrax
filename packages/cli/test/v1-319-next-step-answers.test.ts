@@ -276,8 +276,6 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
     ['verify', '--ci-shard', '-h'],
     ['observe', 'emit', '--help'],
     ['observe', 'hook', '--help'],
-    ['observe', 'session', '--help'],
-    ['observe', 'session', '-h'],
     ['slot', 'run', '--help'],
     ['slot', 'status', '--help'],
     ['team', 'check', '--help'],
@@ -292,6 +290,13 @@ test('V1.319 (4): --help and -h behind known subcommands print help and exit 0, 
     assert.equal(exit, EXIT.passed, argv.join(' '));
     assert.equal(lines.length, before + 1, argv.join(' '));
     assert.ok(lines.at(-1)!.includes(`temrax ${argv[0]}`), `${argv.join(' ')} -> ${lines.at(-1)}`);
+  }
+
+  // Subcommands that already have their own dedicated help (like `observe session`) keep it intact.
+  for (const flag of ['--help', '-h'] as const) {
+    const exit = await run(['observe', 'session', flag], host);
+    assert.equal(exit, EXIT.passed, `observe session ${flag}`);
+    assert.match(lines.at(-1)!, /^temrax observe session --role /u);
   }
 
   // Every VERIFY_OPERATIONS key accepts both --help and -h.
@@ -442,6 +447,38 @@ test('V1.319 (5): .NET stack_unknown on Microsoft.Testing.Platform repo prints -
     multiCfg.evidence.stack.commands[0].args.includes('./a/My Tests/App.Tests.csproj'),
     JSON.stringify(multiCfg.evidence.stack.commands[0].args),
   );
+
+  // Project path containing cmd.exe `%NAME%` falls back to project-less MTP hint (no shell expansion).
+  const pct = makeHost(t);
+  writeFiles(pct.root, {
+    'global.json': JSON.stringify({
+      sdk: { version: '10.0.100' },
+      test: { runner: 'Microsoft.Testing.Platform' },
+    }),
+    'Directory.Build.targets':
+      '<Project><Import Project="eng/$(ProjectType).targets" /></Project>\n',
+    'App%OS%.Tests.csproj':
+      '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><ProjectType>Test</ProjectType></PropertyGroup></Project>\n',
+    'UnitTests.cs': 'public class UnitTests { [Fact] public void Passes() {} }\n',
+  });
+  git(pct.root, ['init', '--quiet', '--initial-branch', 'main']);
+  git(pct.root, ['add', '--all']);
+  git(pct.root, [
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=t@example.invalid',
+    'commit',
+    '-qm',
+    'init',
+  ]);
+  const pctExit = await run(['init', '--repository', pct.root], pct.host);
+  assert.equal(pctExit, EXIT.refused);
+  const pctAnswer = JSON.parse(pct.lines.at(-1)!);
+  assert.equal(pctAnswer.refusal, 'stack_unknown');
+  assert.doesNotMatch(pctAnswer.message, /%OS%/u);
+  assert.doesNotMatch(pctAnswer.message, /--project /u);
+  assert.match(pctAnswer.message, /--report-trx/u);
 });
 
 test('V1.319 (6): build-stopped hint mentions updating temrax.config.json on the default branch if the command is wrong', () => {
@@ -865,6 +902,36 @@ test('V1.319 (7): markerless Python tests alongside covered suites emit a combin
         args: ['test'],
         format: 'junit-xml',
         reports: [{ files: 'out/$bad.xml' }],
+      },
+    },
+    {
+      label: 'cmd.exe %NAME% expansion in arg',
+      command: {
+        name: 'custom',
+        tool: 'dotnet',
+        args: ['test', '--project', './App%OS%.Tests.csproj'],
+        format: 'trx',
+        reports: [{ files: '{reports}/dotnet.trx' }],
+      },
+    },
+    {
+      label: 'cmd.exe %NAME% expansion in report',
+      command: {
+        name: 'custom',
+        tool: 'pytest',
+        args: ['test'],
+        format: 'junit-xml',
+        reports: [{ files: 'out/%NAME%.xml' }],
+      },
+    },
+    {
+      label: 'shell ! expansion in arg',
+      command: {
+        name: 'custom',
+        tool: 'go',
+        args: ['test', './pkg!1'],
+        format: 'go-json',
+        reports: 'stdout',
       },
     },
   ];
