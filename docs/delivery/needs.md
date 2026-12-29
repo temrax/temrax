@@ -91,13 +91,12 @@ that need additional permissions.
 - Four packages contain native programs (`@temrax/supervisor` for Linux, plus the three optional
   `keeper-*` packages for Windows and macOS). Every native helper, every file of the Windows Python
   runtime, `keeper.py` and `check-storage.py` is pinned by its SHA-256 in the installation and
-  checked before every start (`check-storage.js` is not SHA-256-pinned). Windows x64: the
-  embeddable Python runtime 3.15.3 from python.org, 33 unchanged files with 17.1 MB in all
-  (omitting unused OpenSSL and SQLite modules), whose programs and libraries carry the signature of
-  their publisher, and beside it our script `keeper.py`. Linux x64 and arm64: one helper of our own
-  for each inside `@temrax/supervisor`, built statically with Zig 0.15.2 and musl as
-  [the release page](releasing.md) describes, not signed. macOS: one helper of our own for each
-  processor, signed ad hoc and not notarized.
+  checked before every start. Windows x64: the embeddable Python runtime 3.15.3 from python.org, 33
+  unchanged files with 17.1 MB in all (omitting unused OpenSSL and SQLite modules), whose programs
+  and libraries carry the signature of their publisher, and beside it our script `keeper.py`. Linux
+  x64 and arm64: one helper of our own for each inside `@temrax/supervisor`, built statically with
+  Zig 0.15.2 and musl as [the release page](releasing.md) describes, not signed. macOS: one helper
+  of our own for each processor, signed ad hoc and not notarized.
 
 ## Which commands run code of the project
 
