@@ -1,0 +1,344 @@
+// Only deliver asks for criteria. The gate still decides whether a verified change can land.
+import { createHash } from 'node:crypto';
+import { lstatSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { EffectiveConfig } from '@temrax/core/config';
+import { evidenceSettings } from '@temrax/core/evidence';
+import type { DeliveryProof } from '@temrax/schema/governance';
+import {
+  blobBytes,
+  fileBlob,
+  judgeValue,
+  lineIsNew,
+  localEvidenceStore,
+  readCriteria,
+  reportsName,
+  writeDeliveryProof,
+  type CriteriaReading,
+  type GitRepository,
+  type Reported,
+} from '@temrax/verify';
+import { commandsOf } from './commands/settings.ts';
+import { reportedInGreenRun } from './commands/values.ts';
+import {
+  criteriaStop,
+  differentResults,
+  proofSentence,
+  type CriteriaGaps,
+  type Difference,
+  type ProofStatus,
+} from './cures.ts';
+import type { Host } from './host.ts';
+import { EXIT } from './outcome.ts';
+import { createPrivateFolder, placesOf, realHome } from './places.ts';
+import { criterionLine } from './procedure.ts';
+import { verifyPlaces } from './verify-plan.ts';
+
+type Subject = DeliveryProof['subject'];
+type Result = DeliveryProof['criteria'][number];
+type Branch = { readonly site: string; readonly repository: string; readonly branch: string };
+type Project = {
+  readonly repo: GitRepository;
+  readonly config: EffectiveConfig;
+  readonly base: string;
+  readonly head: string;
+} & Branch;
+
+function configuredRefs(config: EffectiveConfig) {
+  const { approvalRef, markerRef, contractRef } = evidenceSettings(config).git;
+  const taken = [approvalRef, markerRef];
+  if (contractRef !== undefined) taken.push(contractRef);
+  if (config.schemaVersion !== 1) taken.push(`refs/temrax/${config.observation.namespace}`);
+  return taken;
+}
+
+// Neither an amend nor a new checkout of the same branch should repeat the stop.
+function reminder(host: Host, { site, repository, branch }: Branch) {
+  const name = createHash('sha256')
+    .update(JSON.stringify([site, repository, branch]))
+    .digest('hex');
+  return (operation: 'save' | 'clear') => {
+    try {
+      let folder = realHome(host.home);
+      for (const part of ['.temrax', 'state', 'verify', 'criteria']) {
+        folder = join(folder, part);
+        if (operation === 'save') createPrivateFolder(folder, host.platform, host.environment);
+        if (!lstatSync(folder).isDirectory()) return false;
+      }
+      const file = join(folder, name);
+      if (operation === 'clear') unlinkSync(file);
+      else
+        writeFileSync(file, (host.now?.() ?? new Date()).toISOString(), {
+          flag: 'wx',
+          mode: 0o600,
+        });
+      return true;
+    } catch {
+      // An existing or unwritable note must never make a branch stop again.
+      return false;
+    }
+  };
+}
+
+async function instructionsKnowCriteria({ repo, base }: Project) {
+  const file = await fileBlob(repo, base, 'AGENTS.md');
+  return file !== null && (await blobBytes(repo, file)).includes(criterionLine);
+}
+
+async function gapsBeforeTests(
+  { repo, base, head }: Project,
+  reading: CriteriaReading,
+  missing: boolean,
+  lines: ReadonlyMap<string, string>,
+  reserved: ReadonlySet<string>,
+): Promise<CriteriaGaps> {
+  const tests: string[] = [];
+  const files: { id: string; path: string }[] = [];
+  const unreadable: CriteriaGaps['unreadable'][number][] = reading.unreadable.map((item) => ({
+    ...item,
+    why: 'unreadable',
+  }));
+  for (const { id, state, reason, in: file, expected } of reading.criteria) {
+    if (state === 'open' && reason === 'named_twice') {
+      unreadable.push({ id, line: lines.get(id)!, why: 'named_twice' });
+    } else if (state === 'asked') {
+      if (reserved.has(id)) unreadable.push({ id, line: lines.get(id)!, why: 'reserved_name' });
+      else if (file !== null) {
+        if (!(await lineIsNew(repo, base, head, file, expected!).catch(() => true)))
+          files.push({ id, path: file });
+      } else if (!(await reportsName(repo, head, id).catch(() => true))) tests.push(id);
+    }
+  }
+  return {
+    missing,
+    incomplete: !reading.complete,
+    tests,
+    files,
+    unreadable,
+    later: reading.criteria.some((item) => item.named === 'after'),
+  };
+}
+
+function block(host: Host, fields: object) {
+  host.write(
+    JSON.stringify({
+      command: 'deliver',
+      exit: EXIT.domainBlocked,
+      outcome: 'blocked',
+      stage: 'criteria',
+      ...fields,
+    }),
+  );
+  return null;
+}
+
+/** The same digest can be checked for reuse and then judged. Read its evidence only once. */
+function observations(host: Host) {
+  const places = verifyPlaces(placesOf(host.home).state);
+  const store = localEvidenceStore(places.evidence);
+  let previous: { digest: string; steps: ReturnType<typeof reportedInGreenRun> } | undefined;
+  return (digest: string) => {
+    if (previous?.digest !== digest)
+      previous = { digest, steps: reportedInGreenRun(store, digest) };
+    return previous.steps;
+  };
+}
+
+export async function prepareProof(host: Host, project: Project) {
+  const { repo, base, head, config } = project;
+  const lines = new Map<string, string>();
+  const reading = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
+  const empty =
+    reading.complete &&
+    !reading.criteria.length &&
+    !reading.unreadable.length &&
+    reading.none === null;
+  const missing = empty && (await instructionsKnowCriteria(project));
+  const stack = evidenceSettings(config).stack;
+  const reserved = new Set(commandsOf(stack).map(({ name }) => name));
+  const note = reminder(host, project);
+  const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved);
+  if (
+    (missing ||
+      gaps.incomplete ||
+      gaps.tests.length ||
+      gaps.files.length ||
+      gaps.unreadable.length) &&
+    note('save')
+  ) {
+    return block(host, criteriaStop(gaps, stack));
+  }
+  const asked = reading.criteria.filter((item) => item.state === 'asked' && item.in === null);
+  const read = asked.length ? observations(host) : null;
+  const pending = { repo, config, reading, reserved, note, legacy: empty && !missing };
+  return {
+    reusable: read
+      ? async (digest: string) => {
+          const steps = await read(digest);
+          return steps !== null && steps.every((step) => step.reported !== null);
+        }
+      : undefined,
+    async compare(green: string) {
+      const unknown: Reported = { problem: 'unreadable_values', names: [] };
+      const steps = read ? await read(green) : [];
+      const reports = steps?.map((step) => step.reported ?? unknown) ?? [unknown];
+      const { differs, results } = compareTests(asked, reports, reserved);
+      if (differs.length)
+        return block(host, {
+          reason: 'result_differs',
+          differs,
+          message: differentResults(differs),
+        });
+      return (answer: Delivery) => recordProof({ ...pending, green, results }, answer);
+    },
+  };
+}
+
+export type PreparedProof = NonNullable<Awaited<ReturnType<typeof prepareProof>>>;
+
+function compareTests(
+  asked: CriteriaReading['criteria'],
+  reports: readonly Reported[],
+  reserved: ReadonlySet<string>,
+) {
+  const differs: Difference[] = [];
+  const results = new Map<string, Result>();
+  for (const item of asked) {
+    const judged = judgeValue(item, reports, reserved);
+    if (judged.state === 'differs') {
+      differs.push({ name: item.id, expected: item.expected!, observed: judged.observed });
+    } else
+      results.set(
+        item.id,
+        judged.state === 'proven'
+          ? { ...item, state: 'proven', by: 'test', reason: null }
+          : { ...item, state: 'open', by: null, reason: judged.reason },
+      );
+  }
+  return { differs, results };
+}
+
+interface Pending {
+  readonly repo: GitRepository;
+  readonly config: EffectiveConfig;
+  readonly reading: CriteriaReading;
+  readonly reserved: ReadonlySet<string>;
+  readonly note: ReturnType<typeof reminder>;
+  readonly legacy: boolean;
+  readonly green: string;
+  readonly results: ReadonlyMap<string, Result>;
+}
+interface Delivery {
+  readonly subject: Subject;
+  readonly review: DeliveryProof['review'];
+  readonly landed: boolean;
+  readonly decisionStored: boolean;
+}
+
+async function recordProof(
+  pending: Pending,
+  { subject, review, landed, decisionStored }: Delivery,
+) {
+  const { repo, config, reading, reserved, note, legacy, green, results } = pending;
+  if (landed) note('clear');
+  const criteria = await finalResults(repo, subject, reading, results, reserved);
+  const proof: DeliveryProof = {
+    schemaVersion: 1,
+    kind: 'delivery-proof',
+    subject,
+    review,
+    verify: green,
+    criteria,
+    none: reading.none,
+    unreadable: reading.unreadable.length + (reading.complete ? 0 : 1),
+  };
+  let stored = decisionStored;
+  try {
+    await writeDeliveryProof(repo, proof, configuredRefs(config));
+  } catch {
+    stored = false;
+  }
+  return proofAnswer(proof, { stored, landed, legacy, incomplete: !reading.complete });
+}
+
+async function finalResults(
+  repo: GitRepository,
+  subject: Subject,
+  reading: CriteriaReading,
+  results: ReadonlyMap<string, Result>,
+  reserved: ReadonlySet<string>,
+) {
+  const criteria: Result[] = [];
+  for (const item of reading.criteria) {
+    if (item.state !== 'asked') {
+      criteria.push({ ...item, state: item.state, by: null });
+    } else if (item.in === null) {
+      criteria.push(results.get(item.id)!);
+    } else if (reserved.has(item.id)) {
+      criteria.push({ ...item, state: 'open', by: null, reason: 'reserved_name' });
+    } else {
+      // File evidence belongs to what landed, which may include a newer main.
+      const added = await lineIsNew(
+        repo,
+        subject.base,
+        subject.tree,
+        item.in,
+        item.expected!,
+      ).catch(() => false);
+      criteria.push(
+        added
+          ? { ...item, state: 'proven', by: 'file', reason: null }
+          : { ...item, state: 'open', by: null, reason: 'line_not_added' },
+      );
+    }
+  }
+  return criteria.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function proofAnswer(record: DeliveryProof, status: ProofStatus) {
+  const { stored, landed } = status;
+  const { criteria, none, unreadable, review } = record;
+  const complete =
+    stored &&
+    !unreadable &&
+    review?.request !== false &&
+    criteria.some((item) => item.state === 'proven') &&
+    !criteria.some((item) => item.state === 'open');
+  const state = complete ? (landed ? 'verified' : 'proven') : 'open';
+  return {
+    proof: { state, criteria, none, unreadable },
+    sentence: proofSentence(record, state, status),
+  };
+}
+
+export interface DeliveryAnswer extends Record<string, unknown> {
+  readonly outcome: string;
+  readonly message?: string;
+  readonly base: string;
+  readonly head: string;
+  readonly tree: string;
+  readonly decision: {
+    readonly required: { readonly assignments: readonly { readonly qa?: string }[] };
+  } | null;
+}
+
+/** A refused gate keeps its answer and cannot leave a proof behind. */
+export async function withGateProof(
+  answer: DeliveryAnswer,
+  finish: (delivery: Delivery) => ReturnType<typeof recordProof>,
+) {
+  const { outcome, base, head, tree, decision, message } = answer;
+  if (outcome !== 'merged' && outcome !== 'enqueued' && outcome !== 'verified') return answer;
+  const required = decision?.required.assignments.some((assignment) => assignment.qa !== 'only');
+  const { proof, sentence } = await finish({
+    subject: { base, head, tree },
+    review: required ? { request: false } : null,
+    landed: outcome === 'merged',
+    decisionStored: !!decision,
+  });
+  return {
+    ...answer,
+    ...(sentence ? { message: message ? sentence + ' ' + message : sentence } : {}),
+    proof,
+  };
+}

@@ -247,6 +247,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  /** A delivery may need observations not collected by an older green run. */
+  readonly reusable?: ((digest: string) => Promise<boolean>) | undefined;
   readonly teamCommit?: string;
   readonly allowedEnvironment?: readonly string[];
   readonly moduleSource?: string | undefined;
@@ -1275,7 +1277,7 @@ async function profileOf(
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
-  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource'>,
+  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource' | 'reusable'>,
   base: string,
   contract: ContractHead,
   python?: string,
@@ -1303,6 +1305,7 @@ export async function verifyMerge(
     {
       ...request,
       moduleSource: checkout.moduleSource,
+      reusable: checkout.reusable,
       ...(checkout.places && { places: checkout.places }),
       contract,
       fullSelection: true,
@@ -1516,7 +1519,8 @@ async function operateIn(
       if (
         digest &&
         (await greenBindingTree(places.evidence, digest)) === planned.tree &&
-        (!images || images.current(digest)?.base === planned.base)
+        (!images || images.current(digest)?.base === planned.base) &&
+        (!request.reusable || (await request.reusable(digest)))
       ) {
         if (pythonEnvironment || skipped.length)
           host.write(

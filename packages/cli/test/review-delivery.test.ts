@@ -10,6 +10,7 @@ import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { reviewCommand } from '../src/review.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
+import { commit, measured, stock } from './support/criteria.ts';
 import { setup } from './support/delivery.ts';
 import { git, NAME, PULL } from './support/gate-world.ts';
 import {
@@ -114,6 +115,31 @@ test(
     const [landed, result] = await deliver();
     assert.deepEqual([landed, result.outcome], [EXIT.passed, 'merged'], JSON.stringify(result));
     assert.equal(result.hint, undefined);
+  },
+);
+
+test(
+  'a required review without the user request leaves delivered proof open',
+  compiledToyOptions(),
+  async (t) => {
+    const { w, work, reviewer, deliver, review } = await started(t);
+    w.row.head = commit(work, stock, measured("await t.test('units-after=2', () => {});"));
+    const [refused, why] = await deliver();
+    assert.equal(refused, EXIT.domainBlocked, JSON.stringify(why));
+    assert.equal(why.decision.reasons[0].code, 'assignment_missing');
+    assert.equal(git(work, ['for-each-ref', 'refs/temrax/proofs']), '');
+    reviewer.answer = 'FINDING: none\nVERDICT: APPROVE';
+    const [approved, verdict] = await review();
+    assert.equal(approved, EXIT.passed, JSON.stringify(verdict));
+    const [exit, answer] = await deliver();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(answer.outcome, 'merged');
+    assert.equal(answer.proof.criteria[0].state, 'proven');
+    assert.equal(answer.proof.state, 'open');
+    assert.match(answer.message, /The review did not see the user's own words\./u);
+    const ref = 'refs/temrax/proofs';
+    const entry = git(work, ['ls-tree', '--name-only', ref]);
+    assert.deepEqual(JSON.parse(git(work, ['show', ref + ':' + entry])).review, { request: false });
   },
 );
 
