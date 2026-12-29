@@ -58,9 +58,16 @@ export function parseTeamOptions(options: ParsedOptions): TeamOptions | null {
   const queue = options.flag('--queue');
   const rawOwners = options.values('--owner');
   if (!team) {
-    if (queue) throw new CliRefusal('invalid_option', 'option --queue requires --team');
+    if (queue)
+      throw new CliRefusal(
+        'invalid_option',
+        'option --queue requires --team. For a team queue, use --team --queue --owner @org/team with a visible team that has write access.',
+      );
     if (rawOwners.length > 0)
-      throw new CliRefusal('invalid_option', 'option --owner requires --team');
+      throw new CliRefusal(
+        'invalid_option',
+        'option --owner requires --team. Add --team for team setup, or remove --owner for a personal project.',
+      );
     return null;
   }
   if (rawOwners.length === 0) {

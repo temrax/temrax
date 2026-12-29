@@ -78,7 +78,9 @@ Missing or failed verification stops an ordinary merge.
 Use `node scripts/checked-gh.ts ci run` to start `ci.yml` on main when a change needs both
 full suites again or a scheduled run is missing. Manual runs require `refs/heads/main` so a
 full run cannot satisfy a PR branch's admission check. Each plan belongs to its own event
-and commit.
+and commit. To repeat a failed, cancelled or timed-out manual or scheduled full run on main,
+use `node scripts/checked-gh.ts ci rerun <run-id>`. This repeats all jobs on the original
+commit even if main has advanced. A successful or unfinished run is refused.
 
 A worker without Git can check the selection rules on an invented tree with
 `node --test --test-name-pattern="^rules:" scripts/test/ci-select.test.ts`.

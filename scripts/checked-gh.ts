@@ -15,6 +15,7 @@
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
 //   node scripts/checked-gh.ts pr update-branch <number>
 //   node scripts/checked-gh.ts ci run
+//   node scripts/checked-gh.ts ci rerun <run-id>
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 //   node scripts/checked-gh.ts pr dequeue <number> --expected-head <sha>
 //
@@ -317,7 +318,7 @@ interface OptionSpec {
   readonly ghOption: string;
 }
 
-type PositionalKind = 'number';
+type PositionalKind = 'number' | 'run ID';
 
 interface VerbSpec {
   readonly positionals: readonly PositionalKind[];
@@ -444,6 +445,15 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
   queueVerb('dequeue'),
   numberedPull('update-branch'),
   [
+    'ci rerun',
+    {
+      positionals: ['run ID'],
+      options: {},
+      required: [],
+      command: () => [],
+    },
+  ],
+  [
     'ci run',
     {
       positionals: [],
@@ -477,6 +487,8 @@ function isValidPositional(kind: PositionalKind, value: string): boolean {
   switch (kind) {
     case 'number':
       return NUMBER.test(value);
+    case 'run ID':
+      return /^[1-9][0-9]*$/u.test(value) && Number.isSafeInteger(Number(value));
   }
 }
 
@@ -727,6 +739,7 @@ function* checkedSteps(
 ): Steps<number> {
   if (plan.submit) return yield* submitSteps(plan.submit, target, searchList, seams, app);
   if (plan.dequeue) return dequeue(plan.dequeue, target, seams);
+  if (plan.verb === 'ci rerun') return rerunCi(plan.texts[0]!, target, seams);
   if (app) {
     if (plan.verb === 'pr ready') {
       const state = readSubmitAnswer(yield app.readSubmitState(plan.texts[0]!));
@@ -741,6 +754,35 @@ function* checkedSteps(
     return 0;
   }
   return sendCheckedCopies(plan, target, contents, seams);
+}
+
+function rerunCi(id: string, target: Target, seams: GhSeams): number {
+  const api = ['api', `--hostname=${target.host}`, '-X'];
+  const path = `repos/${target.repository}/actions/runs/${id}`;
+  const reply = seams.runGhForAnswer([...api, 'GET', path]);
+  if (reply.status !== 0) throw new HookBlocked('CI run unknown (gh failed)');
+  const run = parsed(reply.stdout, 'CI run');
+  const repository = field(run, 'repository');
+  const repositoryId = field(repository, 'id');
+  const event = field(run, 'event');
+  const sha = field(run, 'head_sha');
+  const conclusion = field(run, 'conclusion');
+  if (
+    field(run, 'id') !== Number(id) ||
+    field(repository, 'full_name') !== target.repository ||
+    !Number.isSafeInteger(repositoryId) ||
+    Number(repositoryId) < 1 ||
+    field(field(run, 'head_repository'), 'id') !== repositoryId ||
+    field(run, 'path') !== CI_WORKFLOW ||
+    field(run, 'head_branch') !== QUEUE_BRANCH ||
+    typeof sha !== 'string' ||
+    !COMMIT.test(sha) ||
+    (event !== 'workflow_dispatch' && event !== 'schedule') ||
+    field(run, 'status') !== 'completed' ||
+    (conclusion !== 'failure' && conclusion !== 'cancelled' && conclusion !== 'timed_out')
+  )
+    throw new CommandRefused('expected a failed, cancelled or timed-out full CI run on main');
+  return seams.runGh([...api, 'POST', path + '/rerun']);
 }
 
 /** The exit code of a refusal when the merging account's name hits a list, else undefined. */

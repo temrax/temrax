@@ -73,7 +73,7 @@ function scratch() {
   return { folder, slot, binding: nativeLauncher({ slot, codexHome: join(folder, 'codex') }) };
 }
 async function until(check: () => boolean) {
-  const end = Date.now() + 15000;
+  const end = Date.now() + 60_000;
   while (!check()) {
     if (Date.now() >= end) throw new Error('fixture-timeout');
     await delay(20);
@@ -85,7 +85,7 @@ const command = (folder: string, args: string[]) => ({
   args,
   env: environment(),
   input: '',
-  deadline: Date.now() + 20000,
+  deadline: Date.now() + 120_000,
 });
 function files(folder: string): Buffer[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((entry) =>

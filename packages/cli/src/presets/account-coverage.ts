@@ -1723,14 +1723,50 @@ interface VitestConfigRules {
   readonly excludes: readonly string[] | null;
 }
 
+function resolveVitestBaseConfigPath(
+  configPath: string,
+  stripped: string,
+  pathSet: ReadonlySet<string>,
+): string | null {
+  const mergeMatch = /\bexport\s+default\s+mergeConfig\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(
+    stripped,
+  );
+  if (!mergeMatch) return null;
+  const ident = mergeMatch[1]!;
+  const escaped = ident.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const importMatch =
+    new RegExp(`\\bimport\\s+${escaped}\\s+from\\s+['"](\\.\\.?/[^'"]+)['"]`, 'u').exec(stripped) ??
+    new RegExp(
+      `\\b(?:const|let|var)\\s+${escaped}\\s*=\\s*require\\(\\s*['"](\\.\\.?/[^'"]+)['"]\\s*\\)`,
+      'u',
+    ).exec(stripped);
+  if (!importMatch) return null;
+  const configDir = posix.dirname(configPath);
+  const raw = joinRelative(configDir, importMatch[1]!);
+  if (!raw) return null;
+  if (raw !== configPath && pathSet.has(raw)) return raw;
+  const stem = raw.replace(/\.(?:[cm]?js)$/u, '');
+  const extensions = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'];
+  for (const base of stem === raw ? [raw] : [raw, stem]) {
+    for (const ext of extensions) {
+      const candidate = `${base}.${ext}`;
+      if (candidate !== configPath && pathSet.has(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 function readVitestConfigRules(
   configPath: string,
   targetDir: string,
   read: (path: string) => string | null,
+  pathSet: ReadonlySet<string>,
+  depth = 0,
 ): VitestConfigRules | null {
   const raw = read(configPath);
   if (raw === null) return null;
-  const obj = extractExportedConfigObject(stripJsComments(raw));
+  const stripped = stripJsComments(raw);
+  const obj = extractExportedConfigObject(stripped);
   if (obj === null) return null;
   const configDir = posix.dirname(configPath);
 
@@ -1779,17 +1815,38 @@ function readVitestConfigRules(
     }
   }
 
-  const root = testRoot ?? topRoot;
+  const basePath = depth < 3 ? resolveVitestBaseConfigPath(configPath, stripped, pathSet) : null;
+  const baseRules =
+    basePath !== null ? readVitestConfigRules(basePath, targetDir, read, pathSet, depth + 1) : null;
+
+  const root = testRoot ?? topRoot ?? baseRules?.root ?? null;
+  const mergedDirRaw = dirRaw ?? baseRules?.dirRaw ?? null;
+  const mergedDirResolved = dirResolved ?? baseRules?.dirResolved ?? null;
+  const mergedIncludes =
+    baseRules?.includes && includes
+      ? [...baseRules.includes, ...includes]
+      : (includes ?? baseRules?.includes ?? null);
+  const mergedExcludes =
+    baseRules?.excludes && excludes
+      ? [...baseRules.excludes, ...excludes]
+      : (excludes ?? baseRules?.excludes ?? null);
+
   if (
     root === null &&
-    dirRaw === null &&
-    dirResolved === null &&
-    includes === null &&
-    excludes === null
+    mergedDirRaw === null &&
+    mergedDirResolved === null &&
+    mergedIncludes === null &&
+    mergedExcludes === null
   ) {
     return null;
   }
-  return { root, dirRaw, dirResolved, includes, excludes };
+  return {
+    root,
+    dirRaw: mergedDirRaw,
+    dirResolved: mergedDirResolved,
+    includes: mergedIncludes,
+    excludes: mergedExcludes,
+  };
 }
 
 interface ParsedVitestCli {
@@ -1889,7 +1946,9 @@ function vitestCoversFile(
           ).find((candidate) => ctx.pathSet.has(candidate)) ?? null)
         : null));
   const config =
-    configPath !== null ? readVitestConfigRules(configPath, targetDir, ctx.read) : null;
+    configPath !== null
+      ? readVitestConfigRules(configPath, targetDir, ctx.read, ctx.pathSet)
+      : null;
 
   const effectiveRoot = cli.root ?? config?.root ?? targetDir;
   const effectiveScanDir =

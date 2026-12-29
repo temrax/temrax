@@ -192,19 +192,25 @@ test('only the verified, mapped group with fresh full evidence can use the small
   );
   assert.equal(mapped.jobs['windows-proof'], true);
   assert.equal(mapped.linuxParts, null);
-  // A mapped (small) merge_group never inherits fullWindowsParts; only a full merge_group does.
-  // Invalid values leave a mapped merge_group identical to an empty value, with no warning line.
+  // Only the requested 48 changes the split of a mapped group. The files and jobs stay the same.
   const mappedWithOpt = await plan(
     { sha, eventName: 'merge_group', event: group, fullWindowsParts: '48' },
     sources,
   );
-  assert.deepEqual(mappedWithOpt, mapped);
-  for (const bad of ['61', ' 48', 'x']) {
-    const mappedBad = await plan(
-      { sha, eventName: 'merge_group', event: group, fullWindowsParts: bad },
+  const selected = [...WINDOWS_REGRESSIONS, direct].sort();
+  assert.equal(mappedWithOpt.windowsParts?.length, 48);
+  assert.deepEqual(mappedWithOpt.windowsParts?.flat().sort(), selected);
+  assert.equal(
+    partitionProblem('windows', mappedWithOpt.windowsParts, selected, 'merge_group'),
+    undefined,
+  );
+  assert.deepEqual({ ...mappedWithOpt, windowsParts: mapped.windowsParts }, mapped);
+  for (const value of ['47', '49', '61', ' 48', 'x']) {
+    const unchanged = await plan(
+      { sha, eventName: 'merge_group', event: group, fullWindowsParts: value },
       sources,
     );
-    assert.deepEqual(mappedBad, mapped, bad);
+    assert.deepEqual(unchanged, mapped, value);
   }
   const fullWithOpt = await plan(
     { sha, eventName: 'merge_group', event: group, fullWindowsParts: '48' },

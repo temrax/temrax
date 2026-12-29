@@ -613,3 +613,91 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
   );
   assert.ok(s3Mock('', 'runITs').notRun?.some((e) => /BucketIT/u.test(e.reason)));
 });
+
+test('standalone nested Maven subprojects missing from root <modules> are excluded and named in notRun', () => {
+  // AI-IAM shape: root pom.xml has no <modules>, while mcp-gateway/pom.xml is an independent
+  // Maven project with tests. Root mvn clean verify never builds mcp-gateway, so Surefire report
+  // patterns must exclude !mcp-gateway and list it in notRun.
+  const aiIam = answerOf({
+    'pom.xml': root(),
+    'src/test/java/com/iam/RootTest.java': it,
+    'mcp-gateway/pom.xml': root(),
+    'mcp-gateway/src/test/java/com/mcpgateway/GatewayTest.java': it,
+  });
+  assert.equal(aiIam.commands.length, 1);
+  const reports = aiIam.commands[0]!.reports;
+  assert.ok(Array.isArray(reports));
+  assert.ok(reports[0]!.modules?.includes('!mcp-gateway'), JSON.stringify(reports[0]));
+  assert.ok(reports[2]!.modules?.includes('!mcp-gateway'), JSON.stringify(reports[2]));
+  assert.deepEqual(aiIam.notRun, [
+    { folder: 'mcp-gateway', file: 'pom.xml', reason: 'does not include this module' },
+  ]);
+
+  // Valid twin: when root pom.xml declares <module>mcp-gateway</module>, it is included and not in notRun.
+  const included = answerOf({
+    'pom.xml': root('<modules><module>mcp-gateway</module></modules>'),
+    'src/test/java/com/iam/RootTest.java': it,
+    'mcp-gateway/pom.xml': child(),
+    'mcp-gateway/src/test/java/com/mcpgateway/GatewayTest.java': it,
+  });
+  assert.equal(included.commands.length, 1);
+  const includedReports = included.commands[0]!.reports;
+  assert.ok(Array.isArray(includedReports));
+  assert.ok(!includedReports[0]!.modules?.includes('!mcp-gateway'));
+  assert.deepEqual(included.notRun ?? [], []);
+});
+
+test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally bound during verify', () => {
+  const gpgPlugin = (phase = '<phase>verify</phase>') =>
+    '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-gpg-plugin</artifactId>' +
+    `<executions><execution><id>sign-artifacts</id>${phase}<goals><goal>sign</goal></goals></execution></executions></plugin>`;
+
+  // maxwell shape: unconditional maven-gpg-plugin:sign in <build><plugins> would fail in clean verify.
+  const maxwell = answerOf({
+    'pom.xml': root(build(gpgPlugin())),
+    'src/test/java/com/zendesk/maxwell/MaxwellTest.java': it,
+  });
+  assert.equal(maxwell.commands.length, 1);
+  assert.ok(
+    (maxwell.commands[0]!.args ?? []).includes('-Dgpg.skip=true'),
+    JSON.stringify(maxwell.commands[0]!.args),
+  );
+  assert.deepEqual((maxwell.commands[0]!.args ?? []).slice(-2), ['clean', 'verify']);
+
+  // Valid twin A: maven-gpg-plugin inside a non-default release profile does not add -Dgpg.skip=true.
+  const releaseProfile = answerOf({
+    'pom.xml': root(
+      `<profiles><profile><id>release</id>${build(gpgPlugin())}</profile></profiles>`,
+    ),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(releaseProfile.commands.length, 1);
+  assert.ok(!(releaseProfile.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
+
+  // Valid twin B: maven-gpg-plugin only inside <pluginManagement> does not add -Dgpg.skip=true.
+  const managedOnly = answerOf({
+    'pom.xml': root(
+      `<build><pluginManagement><plugins>${gpgPlugin()}</plugins></pluginManagement></build>`,
+    ),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(managedOnly.commands.length, 1);
+  assert.ok(!(managedOnly.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
+
+  // Valid twin C: maven-gpg-plugin bound only to deploy (after verify) does not add -Dgpg.skip=true.
+  const deployOnly = answerOf({
+    'pom.xml': root(build(gpgPlugin('<phase>deploy</phase>'))),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(deployOnly.commands.length, 1);
+  assert.ok(!(deployOnly.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
+
+  // Valid twin D: explicit -Dgpg.skip=false in .mvn/maven.config is respected (never contradicted).
+  const explicitFalse = answerOf({
+    'pom.xml': root(build(gpgPlugin())),
+    '.mvn/maven.config': '-Dgpg.skip=false\n',
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(explicitFalse.commands.length, 1);
+  assert.ok(!(explicitFalse.commands[0]!.args ?? []).includes('-Dgpg.skip=true'));
+});

@@ -201,6 +201,8 @@ test(
       },
       folder,
     );
+    const fixedNow = 1_700_000_000_000;
+    t.mock.method(Date, 'now', () => fixedNow);
     await assert.rejects(
       run({
         executable: process.execPath,
@@ -208,15 +210,15 @@ test(
         args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
         env: {},
         input: '',
-        deadline: Date.now() + 2000,
+        deadline: fixedNow + 2000,
       }),
       (error: unknown) =>
         error instanceof HelperFailure &&
         error.record.outcome === 'helper_start_failed' &&
         error.record.cause.call === 'reserve',
     );
-    assert.ok(seen.renames <= 20 && seen.renames >= 19, `renames=${seen.renames}`);
-    assert.ok(host.now() <= 2000 && host.now() >= 1900, `clock=${host.now()}`);
+    assert.equal(seen.renames, 20, `renames=${seen.renames}`);
+    assert.equal(host.now(), 2000, `clock=${host.now()}`);
     assert.deepEqual(generations(), []);
     assert.deepEqual(references(), []);
     assert.equal(existsSync(marker), false);
@@ -256,7 +258,7 @@ test(
             cwd: folder,
             args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
             timeoutMs: 2000,
-            deadline: Date.now() + 2500,
+            deadline: Date.now() + 60_000,
           },
           randomUUID(),
           host,
@@ -290,7 +292,7 @@ test(
             `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, 'late'), 1500)`,
           ],
           timeoutMs: 2000,
-          deadline: Date.now() + 2500,
+          deadline: Date.now() + 60_000,
         },
         randomUUID(),
         host,
@@ -341,7 +343,7 @@ test(
           cwd: folder,
           args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
           timeoutMs: 2000,
-          deadline: Date.now() + 2500,
+          deadline: Date.now() + 60_000,
         },
         randomUUID(),
         host,

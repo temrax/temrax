@@ -243,7 +243,7 @@ its root adapter alongside another covered technology, `notCovered` names that t
 names tests that the project's own build leaves out, with the reason. Terminal output shows the
 first 20 entries across `notCovered` and `notRun` (`omitted` gives the rest, and `--json`
 prints both lists in full). See [project test commands](https://github.com/temrax/temrax/blob/main/docs/design/test-commands.md)
-for the other options and the rules.
+for `--test-folder`, `--test-format`, `--test-environment` and the rules.
 
 For a team using GitHub Actions, `temrax init --team [--queue] --owner <@team-or-user>` sets
 `teamCheck` (`"workflow-pr"` or `"workflow-queue"`) in configuration version 10, generates
@@ -1372,7 +1372,8 @@ commit that is checked out, or from `--verify-base`. The detail begins with one 
 the team stands, then lists each finding with its cause and the next step (for example, when
 `check_missing` fires under `workflow-pr`: "Error: a workflow is required, but the check temrax is
 not, so GitHub does not require an up-to-date branch. A pull request behind main can land on a state
-that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.2.0.
+that was never tested."). With `teamCheck`, open a pull request on GitHub.
+`temrax deliver` does not automate this workflow.
 
 | `state`                         | What it means                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -1523,10 +1524,10 @@ use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir
 From a clean project root in Bash, after fetching `origin/main` and committing a change:
 
 ```sh
-npx temrax@1.2.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 ```
 
-Use the installed `temrax` command directly before release or when `temrax` is already on `PATH`.
+If `temrax` is already on `PATH`, you can omit `npx`.
 
 ```text
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
@@ -1654,8 +1655,10 @@ A store destination other than `local` is refused (`store_unsupported`).
 
 A run stopped before a base plan exists (the plan stage) records no verify result.
 
-**Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
-record `--green` applies to the checkout's `HEAD`. An empty commit or replay with the recorded
+**Recheck** (REQ-VERIFY-009)
+
+`temrax verify recheck` checks whether the green record named by `--green` applies to the
+checkout's `HEAD`. An empty commit or replay with the recorded
 tree can count. For a merge onto `--base`, the other parent must have the recorded tree and
 the merge must preserve the verified changes. The original head stays on the record. Recheck opens no
 slot, runs no listing and starts no step; the installed adapter is asked only `layout` and

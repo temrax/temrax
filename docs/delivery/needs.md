@@ -2,8 +2,8 @@
 
 Temrax tests code changes on the developer’s computer. It can arrange a review and deliver
 a change through a GitHub pull request or directly to another supported Git server. This guide
-helps people who approve Temrax for company use assess version 1.2.0. It covers single-user
-mode first, then the modes with additional permissions.
+helps you assess Temrax for company use. It covers single-user mode first, then the modes
+that need additional permissions.
 
 ## In short
 
@@ -68,23 +68,33 @@ mode first, then the modes with additional permissions.
   desktop. [Platform evidence](guarantees.md#platform-evidence) says what was shown on each system
   and [Known gaps](gaps.md) what was not.
 - On Windows, allow `cscript.exe` to run `check-storage.js` from the installation folder. It reads
-  the owner and the access list of Temrax's own folders; without it no test run and no review
-  starts. Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or name another
-  folder with `TEMRAX_HELPER_STORE`. Under application control every program in
-  [the table below](#which-programs-temrax-starts) needs a rule, the `sh.exe` of Git included.
+  the owner and the access list of Temrax's own folders during `init` and during helper provisioning
+  until the `python.exe` storage reader is active; without it setup, test runs and reviews cannot
+  verify those folders. Allow `python.exe` to run from `.temrax\helpers` in the user's folder, or
+  name another folder with `TEMRAX_HELPER_STORE`; once active, a Node worker starts a `python.exe`
+  child process running `check-storage.py` for subsequent folder checks in the same command. Under
+  application control every program in [the table below](#which-programs-temrax-starts) needs a
+  rule, the `sh.exe` of Git included.
 
 ## What gets installed
 
 - A release is 25 npm packages, `temrax` and 24 named `@temrax/*`, all ours and all of one version.
-  A computer gets only those for its system, and a mirror needs the names that the lock file lists.
+  Three optional packages (`@temrax/keeper-win32-x64`, `@temrax/keeper-darwin-x64` and
+  `@temrax/keeper-darwin-arm64`) are filtered by operating system and processor, so Windows x64
+  installs 23 packages and Linux x64 installs 22; a mirror needs the names that the lock file lists.
+  The two small static Linux helpers (`keeper-linux-x64`, `keeper-linux-arm64`) and the Windows
+  folder-check scripts (`check-storage.js`, `check-storage.py`) ship inside `@temrax/supervisor` on
+  every system.
 - No package has an install script: `npm install --ignore-scripts` changes nothing. Every package
   carries a provenance statement (a named workflow of the public repository built it from a tag on
   `main`), which `npm audit signatures` checks.
-- Four packages contain native programs. Each of these files is pinned by its SHA-256 in the
-  installation and checked before every start. Windows x64: the embeddable Python runtime 3.15.3
-  from python.org, 33 unchanged files with 17.1 MB in all (omitting unused OpenSSL and SQLite
-  modules), whose programs and libraries carry the signature of their publisher, and beside it our
-  script `keeper.py`. Linux x64 and arm64: one helper of our own for each, built statically with
+- Four packages contain native programs (`@temrax/supervisor` for Linux, plus the three optional
+  `keeper-*` packages for Windows and macOS). Every native helper, every file of the Windows Python
+  runtime, `keeper.py` and `check-storage.py` is pinned by its SHA-256 in the installation and
+  checked before every start. Windows x64: the embeddable Python runtime 3.15.3 from python.org, 33
+  unchanged files with 17.1 MB in all (omitting unused OpenSSL and SQLite modules), whose programs
+  and libraries carry the signature of their publisher, and beside it our script `keeper.py`. Linux
+  x64 and arm64: one helper of our own for each inside `@temrax/supervisor`, built statically with
   Zig 0.15.2 and musl as [the release page](releasing.md) describes, not signed. macOS: one helper
   of our own for each processor, signed ad hoc and not notarized.
 
@@ -113,8 +123,8 @@ terminal, for a client and on Linux for `xdg-open`, it skips every folder of the
 | `git`, `gh` | `git` in nearly every command; `gh` in `init`, `deliver`, `qa`, `doctor`, and in `observe` with GitHub | Read the state of the repository and write Temrax's own records to `refs/temrax/*`; ask the GitHub API; land the change | The caller's environment. `gh` runs without `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG` and uses its own sign-in. The checking calls of `git` run without hooks and without the configuration of the user and the system |
 | The test tools of the project | See the table above | The tests, as the configuration on the main branch names them | A short fixed list of variables and the names that the project lists; no tokens |
 | `node`, the same program that runs Temrax | Everywhere; after `deliver`, one run in the background | Short helper programs of our own. The run in the background calls `git fetch`, and Git starts its shell and `gh` for the sign-in | The run in the background gets a new environment with `GH_TOKEN`, `GITHUB_TOKEN` and the proxy variables, where they are set |
-| The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py`, on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run | No sign-in |
-| Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | Every supervised run; when a folder is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
+| The keeper in `~/.temrax/helpers`: on Windows `python.exe` with `keeper.py` (and a separate `python.exe` child started by a Node worker running `check-storage.py`), on Linux and macOS a helper of our own | Every supervised run, until the run ends or reaches its time limit (one hour, 30 minutes for a review; both can be set) | Watches the process tree of one run; on Windows `check-storage.py` checks folder ownership and access lists once helper provisioning makes the reader active | No sign-in |
+| Windows: `cscript.exe` with `check-storage.js`; `whoami.exe`, `icacls.exe` | During `init`, while provisioning the helper before the `python.exe` storage reader is active, and whenever a folder under `~/.temrax` is created | Check that Temrax's own folders belong to the user alone; make a new folder private | Only on folders of Temrax |
 | Windows: `reg.exe query`, `wevtutil.exe qe`; `powershell.exe` | Every verification run and `doctor`; only when a test command leaves processes behind, or to check whether a cloned repository belongs to Administrators | Read the state of Smart App Control, which goes into the record; name the processes that were left; advise when a checkout belongs to Administrators | Reading only |
 | Windows: `tasklist.exe`, `explorer.exe`; `taskkill.exe`; `cmd.exe /d /s /c` | `temrax ui`; only when the fetch in the background hangs; only when the test command is a `.cmd` file | Open the page in the browser; end exactly this fetch; start this file | None; `cmd.exe` as the tests |
 | Linux: `xdg-mime`, `xdg-open`. WSL: `/usr/bin/wslpath`; where Windows interop is on, which the supervised commands refuse, also `tasklist.exe` and `explorer.exe` of Windows | `temrax ui` | Open the page in the browser of the user, or name the file where no browser can be reached | None |
@@ -153,10 +163,14 @@ with a resource that needs Docker it is Docker that publishes a database on `127
 host instead of `github.com`, and post-delivery background collection preserves
 `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` alongside `GH_TOKEN` and `GITHUB_TOKEN`.
 
-**Behind a proxy.** `gh` and `git` see the proxy variables of the terminal. For Temrax's own
-connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy opens connections, its
-certificate in `NODE_EXTRA_CA_CERTS`; we have not tried this. A reviewing client that Temrax starts
-does not get the proxy and certificate variables today.
+**Behind a proxy.** `gh` sees the proxy variables of the terminal (and keeps `HOME` and `GIT_*`).
+Direct-delivery `git` (`init` and `deliver`) sees the proxy variables of the terminal and
+`~/.gitconfig`, while stripping `GIT_*` environment variables (such as `GIT_SSL_CAINFO`) so custom
+CA certificates for direct Git belong in `~/.gitconfig`. The isolated `git` fetch of published
+records in queue and team mode strips proxy variables, `GIT_*` and home configuration and connects
+directly. For Temrax's own connections Node.js needs `NODE_USE_ENV_PROXY=1` and, where the proxy
+opens connections, its certificate in `NODE_EXTRA_CA_CERTS`; we have not tried this. A reviewing
+client that Temrax starts does not get the proxy and certificate variables today.
 
 ## What leaves the computer
 
@@ -191,23 +205,24 @@ does not get the proxy and certificate variables today.
 <!-- prettier-ignore -->
 | Place | Content | Is it deleted? |
 | --- | --- | --- |
-| `~/.temrax/helpers/` | The keeper, one folder for each version | Older versions after seven days, when no run needs them |
+| `~/.temrax/helpers/` | The keeper, one folder for each version, plus per-run reference files under `refs/` | Older unused versions after seven days, when no run needs them; ended-job reference files under `refs/` on the next pruning pass regardless of age (unreserved launch references immediately) |
 | `~/.temrax/state/verify/` | The records of verification runs, among them the test reports of the project and the output of failed test commands. They can hold data of the project | No; see [Before you approve](#before-you-approve) |
 | `~/.temrax/state/router/`; with the routed worker also `~/.temrax/codex-native/` and `temrax/work/v1` in the Git folder | The result and the job record of every review; with the routed worker its whole answer and its work state | No |
 | `~/.temrax/state/observation/<project>/` | The journal and the reports of the cost figures | No |
 | Everything else under `~/.temrax/state` | The work folders of a run, the copy of the released files for a reviewing client with its temporary folder, the temporary work tree of the gate, remembered probes, which session called which command (as a digest), and the page of `temrax ui`. On Linux with a browser that is installed as a snap, a copy of that page lies in `~/snap/<browser>/common/temrax/` | The work folders at the end. The rest stays; the page is replaced |
 | `~/.temrax/state/host/personal-host.json`; on Windows `%LOCALAPPDATA%\Temrax\host\personal-host.json` | The mark "this computer is personal" | With `temrax host unmark` |
-| In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/`; missing `.gitignore` lines for self-hiding tool and local agent files (`**/.claude/settings.local.json`, `.husky/_/`, `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, `.mypy_cache/`, `.venv/`, `.kotlin/`, `.quarkus/`, local Meson build folders, and `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present); plus stack helper files where used (`.config/nextest.toml` for Rust, `.cmake/temrax-ctest.cmake` for C/C++). `init` creates and extends files and replaces only what it wrote itself | No. They are files of the project |
+| In the repository, only by `temrax init` | `temrax.config.json`; a section in `AGENTS.md`; a line in `CLAUDE.md` and, where Gemini CLI is used, in `GEMINI.md`; twelve read restrictions in `.claude/settings.json`; three commands under `.claude/skills/` and `.agents/skills/` (including each skill's `agents/openai.yaml` metadata under `.agents/skills/`); missing `.gitignore` lines for self-hiding tool and local agent files (`**/.claude/settings.local.json`, `.husky/_/`, `.pytest_cache/`, `.hypothesis/`, `.ruff_cache/`, `.mypy_cache/`, `.venv/`, `.kotlin/`, `.quarkus/`, local Meson build folders, and `CLAUDE.local.md`, `.claude/agent-memory-local/`, `.claude/scheduled_tasks.lock`, `.bundle/`, `vendor/bundle/`, and `*.egg-info/` when present); plus stack helper files where used (`.config/nextest.toml` for Rust, `.cmake/temrax-ctest.cmake` for C/C++). `init` creates and extends files and replaces only what it wrote itself, and uses temporary `temrax-init-*` folders in the system temp directory to test `.gitignore` rules before removing them | No. They are files of the project |
 | In the Git folder of the clone | Refs under `refs/temrax/*`: verification records, verdicts, decisions and review reports | No. For one user they are never pushed |
 
-Folders that Temrax creates under `~/.temrax` belong to the user alone: mode `0700` on Linux and
-macOS, an access list of their own on Windows. A folder that exists already keeps its rights, and
-the keeper checks it before every start. In the work tree Temrax creates and changes files only
-during `init`. Before a check runs, a verification run removes there the report and output paths
-that the configuration names for this check, and never a path that holds a checked-in file. Temrax
-writes nothing into system folders and nothing into the registry. An exclusion in a virus scanner
-is not needed and not recommended. For Python `uv` or Poetry projects that use `unittest`,
-`temrax init` also writes `.config/temrax-unittest.py` in the repository.
+The top folders that Temrax creates under `~/.temrax` (`~/.temrax`, `state` and `helpers`) belong
+to the user alone: mode `0700` on Linux and macOS (preventing other users from traversing nested
+folders beneath them), and a single-user access list on Windows. A folder that exists already keeps
+its rights, and the keeper checks it before every start. In the work tree Temrax creates and changes
+files only during `init`. Before a check runs, a verification run removes there the report and
+output paths that the configuration names for this check, and never a path that holds a checked-in
+file. Temrax writes nothing into system folders and nothing into the registry. An exclusion in a
+virus scanner is not needed and not recommended. For Python `uv` or Poetry projects that use
+`unittest`, `temrax init` also writes `.config/temrax-unittest.py` in the repository.
 
 Outside the repository Temrax reads the session files of the clients (next section); the key file
 `~/.temrax/keys.env`, only when a review is billed over an API key or when managing keys with
@@ -223,7 +238,7 @@ of the system, or the data of a browser.
 <!-- prettier-ignore -->
 | | |
 | --- | --- |
-| Opened | Session files of the clients: under `~/.claude/projects/` the folders whose name fits this project; under `~/.codex/sessions` and `archived_sessions` every file, read from its start in pieces of up to 1 MiB; `~/.gemini/antigravity/` and `~/.gemini/antigravity-cli/`. These files hold whole conversations |
+| Opened | Session files of the clients: under `~/.claude/projects/` the folders whose name fits this project; under `~/.codex/sessions` and `archived_sessions` every file, read from its start in pieces of up to 1 MiB; `~/.gemini/antigravity/` and `~/.gemini/antigravity-cli/`. These files hold whole conversations. If `TEMRAX_OBS_*` environment variables are explicitly set in the caller's shell, `temrax observe` also honors those folder overrides |
 | Processed | Sessions whose first entry names a folder of this project, and sessions that began elsewhere and called a Temrax command for this project. Every line passes a fixed list of allowed fields |
 | Kept | Figures: model, effort, tokens, times. Free fields can hold field names, the first word of a merge subject and parts of paths. The store keeps an entry after the client has deleted its file |
 | Sent | Nothing |
@@ -256,11 +271,11 @@ GitHub ruleset JSON templates under `~/.temrax/state/team-rulesets/`.
 ## What a scanner may report, and why
 
 On 24 December 2026 Microsoft Defender and ClamAV scanned the 25 packages of version 1.0.0 on
-demand, on hosted runners, and reported nothing.
+demand, on hosted runners, and reported nothing. That result applies only to those packages.
 
 <!-- prettier-ignore -->
 | What may be reported | Why | What it means |
 | --- | --- | --- |
 | `python.exe` in a folder of the user; Python in a software inventory | On Windows the keeper is a script on the unchanged 3.15.3 embeddable runtime from python.org (33 files; OpenSSL and SQLite modules are omitted) | Application control lets it run only with a rule |
-| Advisories for Python 3.15.3 standard-library modules from a scanner that reads the Windows runtime | They name parts of the runtime that the keeper never loads | `keeper.py` imports `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`, and nothing else. It opens no network connection, unpacks no archive and reads no database |
+| Advisories for Python 3.15.3 standard-library modules from a scanner that reads the Windows runtime | They name parts of the runtime that the keeper never loads | `keeper.py` imports only `ctypes`, `os`, `queue`, `re`, `sys`, `threading`, `time` and `uuid`; `check-storage.py` imports only `ctypes`, `ntpath`, `re`, `sys` and `ctypes.wintypes`. Neither opens a network connection, unpacks an archive or reads a database |
 | A `node` process keeps running after the command and reads `~/.claude`, `~/.codex`, `~/.gemini` | The cost figures | It ends by itself and can be switched off. None of it leaves the computer |
