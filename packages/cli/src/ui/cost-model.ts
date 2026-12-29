@@ -151,7 +151,7 @@ export interface Outcome {
   /** Roles by their keys that the last gate decision asked for and no run names. */
   readonly demanded: readonly (MatrixRole & { readonly name: string })[];
   /**
-   * The setup with more than half of the known implementer cost. `unused`: the change holds only files
+   * The sole implementer setup, or `several` when the work was shared. `unused`: the change holds only files
    * of the plan, and an architect wrote them. `null`: no implementer is recorded.
    */
   readonly implementer: Setup | 'several' | 'unused' | null;
@@ -461,18 +461,13 @@ function workOf(
   ];
 }
 
-// The upper end, or the lower one where that is all there is.
-const sizeOf = ({ min, max, lower }: Amount) => BigInt(lower > 0 ? min : max);
-
 function implementerOf(usages: readonly Usage[], nothingToBuild: boolean): Outcome['implementer'] {
-  const implementers = usages.filter((usage) => usage.role === 'implementer');
-  const groups = [...Map.groupBy(implementers, ({ setup }) => keyOf(setup)).values()];
-  const sizes = groups.map((group) => sizeOf(amountOfAll(group)));
-  const whole = sizes.reduce((sum, size) => sum + size, 0n);
-  const main = groups.length === 1 ? groups[0] : groups.find((_, i) => sizes[i]! * 2n > whole);
-  if (main) return main[0]!.setup;
-  if (groups.length > 0) return 'several';
-  return nothingToBuild ? 'unused' : null;
+  const setups = new Map<string, Setup>();
+  for (const { role, setup } of usages) {
+    if (role === 'implementer') setups.set(keyOf(setup), setup);
+  }
+  if (setups.size > 1) return 'several';
+  return setups.values().next().value ?? (nothingToBuild ? 'unused' : null);
 }
 
 /**
