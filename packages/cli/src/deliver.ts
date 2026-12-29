@@ -1033,7 +1033,7 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
   if (fromVersion10(config) && config.githubHost !== undefined)
     throw new CliRefusal(
       'github_host_mismatch',
-      `Expected a single origin on ${config.githubHost}.`,
+      `The default branch pins GitHub host ${config.githubHost}, so temrax deliver requires a single origin on ${config.githubHost} (origin points to ${origin.displayHost}). Check "git remote -v" or update githubHost on the default branch.`,
     );
   const governance = mergeGovernanceSettings(config);
   if (
@@ -1156,10 +1156,16 @@ export async function deliverGitHost(host: Host, root: string, origin: PushOrigi
         'auth_required',
         `Git could not sign in to ${origin.displayHost} non-interactively. Sign in with your Git credential helper or SSH agent, then run "temrax deliver" again.`,
       );
-    throw new CliRefusal(
-      'push_failed',
-      `The push to ${remote.target} on ${origin.displayHost} failed. Check ${remote.target} on ${origin.displayHost} before running "temrax deliver" again.`,
-    );
+    const reason = push.reason ?? 'unknown';
+    const pushMessage =
+      reason === 'not_allowed'
+        ? `The push to ${remote.target} on ${origin.displayHost} failed (not allowed: write access was refused). Check your push permissions on ${origin.displayHost}, then run "temrax deliver" again.`
+        : reason === 'hook_refused'
+          ? `The push to ${remote.target} on ${origin.displayHost} failed (hook refused by the remote). Run "git fetch origin" and check the repository hooks or commit rules on ${origin.displayHost} before running "temrax deliver" again.`
+          : reason === 'protected'
+            ? `The push to ${remote.target} on ${origin.displayHost} failed (protected by remote rules). Run "git fetch origin" and check the branch protection rules for ${remote.target} on ${origin.displayHost} before running "temrax deliver" again.`
+            : `The push to ${remote.target} on ${origin.displayHost} failed (reason unknown). Run "git fetch origin" to check whether ${remote.target} moved, is protected, or rejected the push on ${origin.displayHost} before running "temrax deliver" again.`;
+    throw new CliRefusal('push_failed', pushMessage);
   }
   if (push.outcome === 'unconfirmed')
     throw new CliRefusal(

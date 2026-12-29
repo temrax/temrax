@@ -20,7 +20,7 @@ import { route } from './route.ts';
 import { markCaller, showsWork } from './session-mark.ts';
 import { slot } from './slot.ts';
 import { ui } from './ui.ts';
-import { verify } from './verify.ts';
+import { verify, VERIFY_OPERATIONS } from './verify.ts';
 
 const COMMANDS = {
   init,
@@ -106,6 +106,43 @@ Other options:
   --caller-provider <provider>  --git <file>  --launcher native|wsl  --wsl-executable <file>
   --wsl-distribution <name>  --wsl-node <path>  --wsl-bridge <path>  --wsl-slot <path>
   --wsl-codex-home <path>`;
+
+const VERIFY_RUN_HELP = `temrax verify run
+temrax verify run --repository <dir> --base <commit> [options]
+Run verification for the current checkout or the named repository and base commit.
+Without options, uses the enclosing Git checkout and the commit recorded locally at origin/HEAD.
+With options, supply both --repository (fully qualified path) and --base (full commit SHA).
+
+Options:
+  --repository <dir>       fully qualified path to the Git checkout
+  --base <commit>          full base commit SHA to compare against
+  --approval <digest>      approved verification plan digest
+  --known-failing <digest> approved known-failing list digest (requires --approval)
+  --contract <file>        contract file (team mode)
+  --enforcing <prefix>     relative path prefix to enforce (repeatable)
+  --git <file>             path to Git executable
+  --node <file>            path to Node.js executable
+  --python <file>          path to Python executable
+  --playwright <file>      path to Playwright executable`;
+
+const SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
+  'review run': REVIEW_RUN_HELP,
+  'verify run': VERIFY_RUN_HELP,
+};
+
+const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string>>>> = {
+  team: new Set(['checkout', 'check']),
+  image: new Set(['check']),
+  route: new Set(['status', 'reap']),
+  // observe session handles its own dedicated --help / -h output inside observe.ts,
+  // and observe hook is the silent client-hook fast path dispatched directly by main.ts.
+  observe: new Set(['emit']),
+  slot: new Set(['run', 'status', 'cancel', 'reap', 'release']),
+  verify: new Set(Object.keys(VERIFY_OPERATIONS)),
+  review: new Set(['status', 'run', 'authorize']),
+  gate: new Set(['accept', 'records', 'queue-plan', 'queue-run']),
+  host: new Set(['mark-personal', 'unmark']),
+};
 
 export const USAGE = [
   'temrax <command> [options]',
@@ -243,9 +280,12 @@ export async function run(argv: readonly string[], host: Host): Promise<ExitCode
     host.write(HELP.keys);
     return EXIT.passed;
   }
-  if (name === 'review' && rest.length === 2 && rest[0] === 'run' && isHelpFlag(rest[1])) {
-    host.write(REVIEW_RUN_HELP);
-    return EXIT.passed;
+  if (rest.length === 2 && isHelpFlag(rest[1])) {
+    const subcommands = KNOWN_SUBCOMMANDS[name as CommandName];
+    if (subcommands?.has(rest[0]!)) {
+      host.write(SUBCOMMAND_HELP[`${name} ${rest[0]!}`] ?? HELP[name as CommandName]);
+      return EXIT.passed;
+    }
   }
   try {
     if (showVersion) {
