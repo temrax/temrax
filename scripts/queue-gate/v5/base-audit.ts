@@ -119,13 +119,18 @@ async function readAudit(
   const [audit, ...others] = runs.filter((entry) => isAuditOf(entry, base, repositoryId));
   if (audit === undefined) return { reason: 'base_audit_missing', run: null };
   if (others.length > 0) throw new Error('more than one run audits the base');
-  if (typeof audit.status !== 'string') throw new Error('the audit run has no state');
   // GitHub lists a run with its newest attempt.
   const run = { id: numberOf(audit.id), attempt: numberOf(audit.run_attempt) };
+  if (typeof audit.status !== 'string') return { reason: 'base_audit_unreadable', run };
   if (audit.status !== 'completed') return { reason: 'base_audit_pending', run };
   if (!succeeded(audit)) return { reason: 'base_audit_failed', run };
-  const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
-  return { reason: jobReason(jobs, base, run), run };
+  try {
+    const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
+    return { reason: jobReason(jobs, base, run), run };
+  } catch {
+    // The run list still establishes which attempt was seen.
+    return { reason: 'base_audit_unreadable', run };
+  }
 }
 
 /**
@@ -166,10 +171,18 @@ export function auditWindow(
   const signal = AbortSignal.timeout(WAIT_MS);
   const expired = () => signal.aborted || time.now() >= deadline;
   const unreadable: BaseAudit = { reason: 'base_audit_unreadable', run: null };
+  let newest: BaseAudit['run'] = null;
+  let conflictingRuns = false;
   async function confirm(): Promise<BaseAudit> {
     if (expired()) return unreadable;
     const answer = await read(signal);
-    return expired() ? unreadable : answer;
+    if (expired()) return unreadable;
+    // A delayed response cannot undo a rerun already seen, even after a failed job lookup.
+    const { run } = answer;
+    if (run && newest && run.id !== newest.id) conflictingRuns = true;
+    if (conflictingRuns || (run && newest && run.attempt < newest.attempt)) return unreadable;
+    if (run) newest = run;
+    return answer;
   }
   async function wait(): Promise<BaseAudit> {
     let answer = await confirm();

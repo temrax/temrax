@@ -132,7 +132,8 @@ At `required`, G checks after the pinned command or after the subject and workfl
 for a permitted tool repair. It retries missing, pending or unreadable answers
 at ten-second intervals for up to five minutes. A known failure blocks immediately.
 After refreshing the active rules, G confirms a green result within the same time limit.
-Only a confirmed green audit lets the other checks decide. The proposed configuration
+An older attempt cannot replace one already seen, even if reading its jobs failed. Two
+different run IDs cannot establish one successful audit. The proposed configuration
 cannot relax this group's check. Pull request admission does not wait for a base audit.
 
 The audit is green when exactly one run of that workflow for B, by a push to main of this

@@ -1201,9 +1201,14 @@ function auditStages(stage: string) {
   );
 }
 
-type AuditAnswer = 'missing' | 'pending' | 'failure' | 'success' | 'unavailable';
+type AuditAnswer =
+  'missing' | 'pending' | 'failure' | 'success' | 'unavailable' | 'jobs-unavailable';
 
-async function judgeAudit(answers: readonly AuditAnswer[], options: Options = {}) {
+async function judgeAudit(
+  answers: readonly AuditAnswer[],
+  options: Options = {},
+  attempts: readonly number[] = [],
+) {
   const world = runWorld({ sourceConfig: auditStages('required'), gateExit: 0, ...options });
   let elapsed = 0;
   const reads: number[] = [];
@@ -1220,12 +1225,19 @@ async function judgeAudit(answers: readonly AuditAnswer[], options: Options = {}
       if (!question.startsWith('/actions/')) return world.sources.api(question);
       if (question.startsWith('/actions/runs?')) reads.push(elapsed);
       const answer = answers[Math.min(reads.length, answers.length) - 1]!;
-      if (answer === 'unavailable') throw new Error('no response');
+      if (
+        answer === 'unavailable' ||
+        (answer === 'jobs-unavailable' && question.includes('/jobs?'))
+      )
+        throw new Error('no response');
       const result = {
         status: answer === 'pending' ? 'in_progress' : 'completed',
-        conclusion: answer === 'pending' ? null : answer,
+        conclusion:
+          answer === 'pending' ? null : answer === 'jobs-unavailable' ? 'success' : answer,
         head_sha: COMMITS.B,
-        run_attempt: Math.min(answers.length, reads.length),
+        run_attempt:
+          attempts[Math.min(attempts.length, reads.length) - 1] ??
+          Math.min(answers.length, reads.length),
       };
       const run = {
         ...result,
@@ -1310,6 +1322,46 @@ test('G refuses a changed audit on its final read, including for a pin-only repa
     assert.deepEqual(result.outcome?.gateReasons, ['base_audit_failed']);
     assert.deepEqual(result.reads, [0, 0]);
     assert.equal((await judgeAudit(['success'], options)).exitCode, 0);
+  }
+});
+
+test('G never accepts an older attempt after seeing the next one on the same base', async () => {
+  const repair = { paths: ['temrax.pin.json'], absent: true, broken: true };
+  for (const options of [{}, repair]) {
+    const answers = ['pending', 'success', 'success'] as const;
+    for (const attempts of [
+      [2, 1, 1],
+      [2, 2, 1],
+    ]) {
+      const stale = await judgeAudit(answers, options, attempts);
+      assert.equal(stale.exitCode, 1);
+      assert.equal(stale.outcome?.repair, options === repair);
+      assert.deepEqual(stale.outcome?.gateReasons, ['base_audit_unreadable']);
+    }
+    const current = await judgeAudit(answers, options, [2, 2, 2]);
+    assert.equal(current.exitCode, 0, current.lines.join('\n'));
+    assert.deepEqual(current.reads, [0, 10_000, 10_000]);
+  }
+});
+
+test('a failed job lookup cannot erase a newer run attempt', async () => {
+  const answers = ['jobs-unavailable', 'success'] as const;
+  const stale = await judgeAudit(answers, {}, [2, 1]);
+  assert.equal(stale.exitCode, 1);
+  assert.deepEqual(stale.outcome?.gateReasons, ['base_audit_unreadable']);
+  assert.equal((await judgeAudit(answers, {}, [2, 2])).exitCode, 0);
+});
+
+test('G cannot combine two different audit runs during confirmation', async () => {
+  for (const [next, expected] of [
+    [901, null],
+    [902, 'base_audit_unreadable'],
+  ] as const) {
+    let id = 901;
+    const audit = auditWindow(async () => ({ reason: null, run: { id, attempt: 1 } }));
+    assert.equal((await audit.wait()).reason, null);
+    id = next;
+    assert.equal((await audit.confirm()).reason, expected);
   }
 });
 
