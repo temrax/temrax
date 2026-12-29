@@ -437,6 +437,82 @@ test(
       unlinkSync(versionDir);
       renameSync(moved, versionDir);
     }
+
+    // D7: missing store directly beneath a junction NEVER falls back.
+    const junctionTarget = join(root, 'junction-target');
+    const junctionDir = join(root, 'junction-parent');
+    mkdirSync(join(junctionTarget, 'sub'), { recursive: true });
+    symlinkSync(junctionTarget, junctionDir, 'junction');
+    try {
+      const underJunction = {
+        path: join(
+          junctionDir,
+          'gone-store',
+          windowsBuilder.variant,
+          ordinary.key,
+          windowsBuilder.executable,
+        ),
+        sha256: ordinary.sha256,
+      };
+      assert.throws(() => recordedHelper(underJunction, windowsBuilder), /artifact-unavailable/);
+
+      // D8: missing store nested beneath an existing real directory inside a junction NEVER falls back.
+      const nestedUnderJunction = {
+        path: join(
+          junctionDir,
+          'sub',
+          'gone-store',
+          windowsBuilder.variant,
+          ordinary.key,
+          windowsBuilder.executable,
+        ),
+        sha256: ordinary.sha256,
+      };
+      assert.throws(
+        () => recordedHelper(nestedUnderJunction, windowsBuilder),
+        /artifact-unavailable/,
+      );
+    } finally {
+      unlinkSync(junctionDir);
+    }
+
+    // D9: existing store folder with writable ACL refuses with HelperFailure even when variant is missing.
+    const openStore = join(root, 'open-store');
+    mkdirSync(openStore);
+    acl(openStore, '/grant', '*S-1-1-0:(W)');
+    try {
+      const missingInsideOpenStore = {
+        path: join(openStore, windowsBuilder.variant, ordinary.key, windowsBuilder.executable),
+        sha256: ordinary.sha256,
+      };
+      assert.throws(
+        () => recordedHelper(missingInsideOpenStore, windowsBuilder),
+        (error) => error instanceof HelperFailure && error.record.cause.call === 'owner-check',
+      );
+    } finally {
+      acl(openStore, '/remove:g', '*S-1-1-0');
+    }
+
+    // D10: missing store whose parent is a shared/open directory (e.g. %TEMP% in r3/r4) recovers safely
+    // via the independently verified ordinary store.
+    const openParent = join(root, 'open-parent');
+    mkdirSync(openParent);
+    acl(openParent, '/grant', '*S-1-1-0:(W)');
+    try {
+      const goneUnderOpenParent = {
+        path: join(
+          openParent,
+          'gone-private-store',
+          windowsBuilder.variant,
+          ordinary.key,
+          windowsBuilder.executable,
+        ),
+        sha256: ordinary.sha256,
+      };
+      assert.equal(recordedHelper(goneUnderOpenParent, windowsBuilder), ordinary.path);
+    } finally {
+      acl(openParent, '/remove:g', '*S-1-1-0');
+    }
   },
 );
 

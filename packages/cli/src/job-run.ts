@@ -516,13 +516,18 @@ export async function runBoundJob(
       )
     : null;
   const slotTime = slot ? { startedAt: slotStart, endedAt: new Date().toISOString() } : null;
-  if (slot?.outcome === 'occupied')
+  if (slot?.outcome === 'occupied') {
+    const occupiedMessage = slot.occupation
+      ? new SlotOccupied(slot.occupation, null, slot.waitedMs).message
+      : `Job directory ${places.nativeJobDirectory} stayed occupied after waiting ${Math.max(1, Math.ceil(slot.waitedMs / 1000))} s; this launch did not start. Wait for the active job to finish or use a separate Temrax state directory, then retry.`;
     return {
-      result: refusedResult(head, bound.binding!, 'native_slot_occupied'),
+      result: refusedResult(head, bound.binding!, 'slot_occupied'),
       text: null,
       job: null,
       ...strict,
+      message: scrubHome(occupiedMessage, host.home, host.platform),
     };
+  }
   const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
   const folders = probeFolders(probeRoot);
   try {

@@ -885,7 +885,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    there is no longer reserved, running, asked to stop or starting; it inspects the job directory
    every 5 seconds as the supervisor's own start does, and says on standard error when it waits,
    when it starts and when it gives up. An inspection counts only when it ends within the bound.
-   Not found free within the bound, the job is blocked (`native_slot_occupied`) before any call. A record that cannot be read does not wait: the
+   Not found free within the bound, the job is blocked (`slot_occupied`) before any call. A record that cannot be read does not wait: the
    supervisor decides at the start as before. The wait is not a queue: two jobs that wait for the
    same end may still meet, and the later one is then refused at its start as before.
 

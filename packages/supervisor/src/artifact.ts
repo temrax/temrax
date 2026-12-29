@@ -574,6 +574,47 @@ export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): 
     }
   }
 
+  if (existingFolders.length === 0) {
+    // When the recorded store folder itself is gone, validate the existing ancestor prefix so a
+    // missing store beneath a junction, symlink, short-name path, non-directory, or non-local
+    // Windows path never falls back. Single-user ACL checks start at `store` itself (the ACL
+    // boundary created below shared parents such as `%TEMP%`, `~/.temrax`, or `/tmp`, matching
+    // `checkedHelper` and `disposable.ts`); no bytes from the missing path are ever read or run,
+    // and the replacement in `currentStore` always undergoes full `checkedHelper` verification.
+    let cursor = dirname(store);
+    let ancestor: string;
+    for (;;) {
+      try {
+        const stat = lstatSync(cursor);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('artifact-unavailable');
+        ancestor = cursor;
+        break;
+      } catch (error) {
+        if (code(error) !== 'ENOENT') throw new Error('artifact-unavailable');
+        const parent = dirname(cursor);
+        if (parent === cursor) throw new Error('artifact-unavailable');
+        cursor = parent;
+      }
+    }
+    try {
+      const real = realpathSync.native(ancestor);
+      const canonical =
+        process.platform === 'win32'
+          ? /^[A-Za-z]:\\/u.test(ancestor) && real.toLowerCase() === ancestor.toLowerCase()
+          : real === ancestor;
+      if (!canonical) throw new Error('artifact-unavailable');
+      for (let current = ancestor; ;) {
+        const stat = lstatSync(current);
+        if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('artifact-unavailable');
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
+      }
+    } catch {
+      throw new Error('artifact-unavailable');
+    }
+  }
+
   try {
     if (existingFolders.length === 3) {
       if (builder.checkVersionFolders) builder.checkVersionFolders(chain);

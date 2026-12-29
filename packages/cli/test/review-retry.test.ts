@@ -296,9 +296,30 @@ for (const supplied of [false, true]) {
           const waitUntil = Date.now() + 15_000;
           while (!existsSync(started) && Date.now() < waitUntil) await delay(25);
           assert.equal(existsSync(started), true);
-          const host = {
+
+          // 3a. Normal native-slot preflight wait outlasted by live holder (real nativeSlotSeams):
+          // returns slot_occupied with scrubbed occupation details and --request-file retry hint.
+          const preflightHost = {
             ...baseHost,
             environment: { ...baseHost.environment, TEMRAX_ANTHROPIC_API_KEY: 'invented-key' },
+          };
+          assert.equal(
+            await run(['review', 'run', '--claude', process.execPath, ...options], preflightHost),
+            EXIT.jobBlocked,
+          );
+          const preflightLine = c.last();
+          assert.equal(preflightLine.cause, 'slot_occupied');
+          assert.ok(String(preflightLine.message).includes('generation 1'));
+          assert.ok(String(preflightLine.message).includes('~'));
+          assert.ok(!String(preflightLine.message).includes(baseHost.home));
+          assert.ok(!String(preflightLine.message).includes(file));
+          assert.equal(preflightLine.hint, expectedHint);
+          assert.equal(c.api.requests, 0);
+
+          // 3b. Post-preflight dispatch race (holder arrives after preflight passes):
+          // returns slot_occupied with scrubbed occupation details and --request-file retry hint.
+          const dispatchHost = {
+            ...preflightHost,
             nativeSlot: {
               occupied: () => false,
               now: () => Date.now(),
@@ -306,12 +327,14 @@ for (const supplied of [false, true]) {
             },
           };
           assert.equal(
-            await run(['review', 'run', '--claude', process.execPath, ...options], host),
+            await run(['review', 'run', '--claude', process.execPath, ...options], dispatchHost),
             EXIT.jobBlocked,
           );
           const line = c.last();
           assert.equal(line.cause, 'slot_occupied');
           assert.ok(String(line.message).includes('generation 1'));
+          assert.ok(String(line.message).includes('~'));
+          assert.ok(!String(line.message).includes(baseHost.home));
           assert.ok(!String(line.message).includes(file));
           assert.equal(line.hint, expectedHint);
           assert.equal(c.api.requests, 0);
