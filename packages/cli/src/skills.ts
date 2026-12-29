@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { criterionLine } from './procedure.ts';
 
 // The commands SPEC, DEFINE and SHIP that `temrax init` installs for coding agents.
 const spec = `# SPEC: from raw input to milestones
@@ -188,7 +189,7 @@ with its authorized contract.
     ## Already there and remainder
     - <promise>: <where it exists | why it is not planned>`;
 
-const ship = `# SHIP: deliver one package
+const ship140 = `# SHIP: deliver one package
 
 If \`AGENTS.md\` has no Temrax section, stop and name \`temrax init\`. Follow its SHIP section for the
 order given with this command. If the package already has a pull request, draft or ready, continue
@@ -245,7 +246,22 @@ const previousDefine = define120
     'with a plan, the package ID stands first in the title. Write the user, the result and the check\ninto the draft. For a public contract or a protective function, write the observable acceptance\nbefore building: the refusal with its reason and the nearest valid case. If the change touches a\n`qa.required` path, run `temrax qa`. Each time the draft is open or changed, run',
   );
 
-const previousShipCurrentBeforeImage = ship.replace(
+const ship = ship140.replace(
+  `On GitHub, \`temrax deliver\` evaluates the checks required for this change and can reuse matching results.
+Give the command as long as the tests take, even when it is quiet. Read the outcome.
+A queued change is still waiting. Confirm that the pull request has merged before reporting delivery.`,
+  `Name each requested result in the first, empty commit (\`${criterionLine}\`) and let the test report
+the measured value under the same name as its last line. \`temrax deliver\` evaluates the checks
+required for this change and can reuse matching results, comparing named criteria against reported
+values. Give the command as long as the tests take, even when it is quiet. Read the outcome:
+\`"outcome": "verified"\` means local checks passed and nothing merged yet; \`"outcome": "enqueued"\`
+is still waiting in the queue. Confirm that the pull request has merged before reporting delivery.
+If delivery asks for a review, write the user's request word for word into a file outside the
+checkout and pass it with \`temrax review run --request-file <file>\` (it goes to the reviewer's
+provider under the same data release).`,
+);
+
+const previousShipCurrentBeforeImage = ship140.replace(
   '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
   '',
 );
@@ -260,7 +276,7 @@ const previousShipCurrentOnMain = previousShipCurrentBeforeImage.replace(
   'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
 );
 
-const previousShip110 = ship
+const previousShip110 = ship140
   .replace('On GitHub, `temrax deliver` evaluates', '`temrax deliver` evaluates')
   .replace(
     `In Antigravity, or in any other sandbox, run this after the merge with the repository root
@@ -317,6 +333,7 @@ const commands = [
     `Check one package with Temrax and follow its delivery. ${runs}`,
     ship,
     [
+      ship140,
       previousShipCurrentBeforeImage,
       previousShipCurrentWithoutMainFlag,
       previousShipCurrentOnMain,

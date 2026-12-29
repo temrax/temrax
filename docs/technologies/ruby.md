@@ -86,3 +86,6 @@ outside Rails, supply a JUnit-producing command with `--test-command` and `--tes
   `summary.pending_count` disagrees with `examples`, the report is refused as unreadable.
 - **Empty or all-pending suites:** Zero examples and suites where every example is `pending` or
   `skip` (`xit`) produce zero passed cases and block the run (`no_results`), never green.
+
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

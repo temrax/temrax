@@ -62,7 +62,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **severity** — A finding's impact category, used to decide which findings need a fix.
 - **verdict** — The reviewer's recorded conclusion on the candidate.
 - **bound verdict** — A verdict tied to the repository, revisions, view, request, authors, role, profile and round it covers.
-- **attestation** — A person's recorded statement about the review and the material it covers.
+- **attestation** — A person's recorded statement tied to their GitHub account about the review and the material it covers (not cryptographically signed).
 - **review brief** — The instructions that set the scope and questions for a reviewer.
 
 ## Merge governance
@@ -93,7 +93,9 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **journal** — The ordered record from which observation reports can be rebuilt. It is the observer's persistent store: append-only, with no expiry and no pruning.
 - **namespace** — Separates observation records belonging to different sources or projects.
 - **delivery** — The observer groups the merge, verification, review and usage events for work on a delivery package. The package defines the work; its delivery is the unit of measurement.
-- **cost per checked delivery** — The attributed cost divided by the count of deliveries satisfying the checked predicate for the measurement.
+- **verified outcome** — A landed change that meets every [Verified](delivery/criteria.md#what-verified-means) condition: at least one active named criterion proven on the delivered commit, no unreadable criterion line, every required check and review green (with every counted single-user review having read `--request-file`), and both local records written (dropped criteria, changed expectations, and file-line proofs stand in the same sentence as `Verified`).
+- **cost per verified outcome** — The attributed cost divided by the count of verified outcomes (compared only among deliveries with the same kind of check).
+- **cost per checked delivery** — The attributed cost divided by the count of deliveries satisfying the `checked` predicate (kept current in the v4 observer JSON report under `figures.costPerCheckedDelivery`).
 - **measurement coverage** — The share of the relevant population for which the measurement is available.
 - **gap** — An observation or measurement for which evidence is missing.
 - **storage destination** — The configured place to which the observer writes its records.
@@ -251,14 +253,17 @@ Read each identifier in the field that owns it. For example, a pull request can 
 
 ### Verification, execution and observation
 
-| Identifier    | German display  | Meaning                                                                                      |
-| ------------- | --------------- | -------------------------------------------------------------------------------------------- |
-| `uncovered`   | nicht abgedeckt | A deviation falls outside the bound verification plan and prevents the run from starting.    |
-| `UNKNOWN`     | unbekannt       | Selection could not determine the affected scope. Apply the configured broad check or block. |
-| `last_green`  | zuletzt grün    | The aggregate-run marker identifies the last successful check.                               |
-| `qualified`   | qualifiziert    | The environment or client surface passed its applicable probe.                               |
-| `checked`     | geprüft         | The delivery satisfies the project's observation predicate.                                  |
-| `unconfirmed` | unbestätigt     | The supervisor lacks evidence that the job has ended.                                        |
+| Identifier                  | German display              | Meaning                                                                                                                                                                                                                                                                                       |
+| --------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uncovered`                 | nicht abgedeckt             | A deviation falls outside the bound verification plan and prevents the run from starting.                                                                                                                                                                                                     |
+| `UNKNOWN`                   | unbekannt                   | Selection could not determine the affected scope. Apply the configured broad check or block.                                                                                                                                                                                                  |
+| `last_green`                | zuletzt grün                | The aggregate-run marker identifies the last successful check.                                                                                                                                                                                                                                |
+| `qualified`                 | qualifiziert                | The environment or client surface passed its applicable probe.                                                                                                                                                                                                                                |
+| `Verified`                  | geprüft (mit Beleg)         | Landed change meeting all [Verified](delivery/criteria.md#what-verified-means) conditions (active criteria proven, required checks and single-user `--request-file` reviews green, both local records written; drops, changed expectations, and file-line proofs stand in the same sentence). |
+| `Checks passed, proof open` | Prüfungen grün, Beleg offen | Required checks passed on a landed change, but proof is incomplete (no criterion named, one open, a single-user review without `--request-file`, or proof not stored/bound to the landing).                                                                                                   |
+| `Not verified`              | nicht geprüft               | A reported criterion value differed, or a required check or review failed or is missing.                                                                                                                                                                                                      |
+| `checked`                   | geprüft                     | Observer v4 report state: everything the project required was green (current for all checked deliveries; distinct from user-facing `Verified`).                                                                                                                                               |
+| `unconfirmed`               | unbestätigt                 | The supervisor lacks evidence that the job has ended.                                                                                                                                                                                                                                         |
 
 ### Review, gate and oracle verdicts
 

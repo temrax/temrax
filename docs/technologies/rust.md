@@ -104,3 +104,6 @@ Setup adds `CARGO_HOME`, `RUSTUP_HOME`, `APPDATA`, `INCLUDE`, `LIB` and
 `LIBPATH` to the platform environment. On Windows put the matching compiler
 and linker tools on PATH. Verification uses the local Cargo cache.
 The preset passes no registry credentials or Rust flags.
+
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

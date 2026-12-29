@@ -66,6 +66,9 @@ Projects that need a choice:
 - A test that fails first and passes when Surefire repeats it counts as passed. The JSON output of
   delivery names it under `flaky`.
 
+To reach **Verified**, report each criterion value on the test's last line — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+
 If a module has test sources but runs no tests on purpose, or only helpers for other modules, take it
 out in `temrax.config.json`: add an entry that starts with `!` and names its folder, such as
 `"!e2e"`, to each `modules` list inside `evidence.stack.commands[].reports`:

@@ -250,9 +250,52 @@ Minimize changes. Run affected tests.
 If blocked, request permission for this \`temrax\` command alone outside the sandbox.`,
 );
 
-export const previousProcedures = [...earlierProcedures, versionOneOne, sandboxProcedure];
+export const criterionLine = 'Criterion <name>: <request> => <value>';
 
-export const procedure = sandboxProcedure.replace(
+const targetBranchProcedure = sandboxProcedure.replace(
   'For one user on GitHub, include its base.',
   'For one user, include the current target branch.',
 );
+
+export const previousProcedures = [
+  ...earlierProcedures,
+  versionOneOne,
+  sandboxProcedure,
+  targetBranchProcedure,
+];
+
+export const procedure = [
+  [
+    'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
+    `Open a PR, draft where available, from an empty commit, package ID first. That commit names each requested result: \`${criterionLine}\`.\nOne user's PR is the order.`,
+  ],
+  [
+    'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases.',
+    "Check existing behavior first.\nTest refusals and valid cases, reporting each value as the test's last line.",
+  ],
+  [
+    'Keep credentials, private files and host paths out of changes and messages.',
+    'Omit credentials, private files and host paths from changes and messages.',
+  ],
+  [
+    'From the clean head checkout root run `temrax deliver` from a trusted external installation.\nWith no local copy, use `npx temrax deliver`.',
+    'From the clean head root, run `temrax deliver` from a trusted external installation (with no local copy, `npx temrax deliver`).',
+  ],
+  ['Limit follow-up to those fixes.', 'Limit follow-ups to those.'],
+  [
+    "`verified` landed nothing. If offered, run `next.merge` once. Report GitHub's answer. Never force it.",
+    "`verified` landed nothing. If offered, run `next.merge` once, unless the merge stays with the user. Report GitHub's answer. Never force it.",
+  ],
+  [
+    'Stop on any other refusal. Verify again if base or head changes.',
+    'Stop on other refusals. Re-verify if base or head changes.',
+  ],
+  [
+    'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
+    'For a broad request, plan first in `docs/plan/PLAN.md`: name outcome, source and domain milestones,\neach with a user, usable result and prerequisite. Have the owner confirm them.',
+  ],
+  [
+    'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
+    'For a milestone, list packages in `docs/plan/<milestone>.md` at current code.',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);

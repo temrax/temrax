@@ -215,15 +215,13 @@ test('Finding 4: temrax init renews untouched previous SHIP skill files (LF and 
   const oldShipFiles: Record<string, string> = {};
   for (const entry of skillFiles) {
     oldShipFiles[entry.name] = entry.name.includes('temrax-ship/SKILL.md')
-      ? entry.text
-          .replace(
-            '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
-            '',
-          )
-          .replace(
-            'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
-            'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
-          )
+      ? entry.previous[0]!.replace(
+          '\n\nUse `temrax image check --image <file> --expect <claim>` for a visible risk that assertions cannot cover.\nFor a QA image demand, have the test record the exact claim and run `temrax image check --from-tests` after verification.',
+          '',
+        ).replace(
+          'Where the plan and the default branch disagree about what is delivered or\nhow the product behaves today, the default branch is right.',
+          'Where the plan and `main` disagree about what is delivered or how the\nproduct behaves today, `main` is right.',
+        )
       : entry.text;
   }
   assert.notEqual(
