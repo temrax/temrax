@@ -45,6 +45,7 @@ export interface Reported {
 }
 const openReasons = [
   'not_reported',
+  'fixed_value',
   'line_not_added',
   'named_twice',
   'reserved_name',

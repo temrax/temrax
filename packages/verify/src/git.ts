@@ -198,15 +198,25 @@ export async function reportsName(
   commit: string,
   name: string,
 ): Promise<boolean> {
+  return (await searchReports(target, commit, name, '-q')).code === 0;
+}
+
+async function searchReports(
+  target: GitRepository,
+  commit: string,
+  name: string,
+  output: '-q' | '-h',
+) {
   if (!isAbsolute(target.git) || !isAbsolute(target.repository))
     throw new VerifyRefusal('unresolvable_source');
   if (!objectIdPattern.test(commit) || !/^[a-z][a-z0-9_-]{0,63}$/u.test(name))
     throw new VerifyRefusal('git_failed');
-  const { code } = await executeGit(
+  const result = await executeGit(
     target,
     [
       'grep',
-      '-q',
+      output,
+      '--no-color',
       '-I',
       '-F',
       '--no-textconv',
@@ -224,8 +234,74 @@ export async function reportsName(
     ],
     gitEnvironment(),
   );
-  if (code !== 0 && code !== 1) throw new VerifyRefusal('git_failed');
-  return code === 0;
+  if (result.code !== 0 && result.code !== 1) throw new VerifyRefusal('git_failed');
+  return result;
+}
+
+const quotes = ["'", '"', '`'] as const;
+
+function literalText(value: string, quote: string) {
+  return RegExp.escape(value.replaceAll('\\', '\\\\').replaceAll(quote, '\\' + quote));
+}
+
+function quoted(value: string) {
+  return '(?:' + quotes.map((q) => q + literalText(value, q) + q).join('|') + ')';
+}
+
+/**
+ * Read only a reporting position. A test title or a number elsewhere in the call proves nothing.
+ * These common single-line forms miss values behind variables and do not parse the language.
+ */
+export async function reportsFixedValue(
+  target: GitRepository,
+  commit: string,
+  name: string,
+  expected: string,
+): Promise<boolean> {
+  const { stdout } = await searchReports(target, commit, name, '-h');
+  if (!stdout.length || !isUtf8(stdout)) return false;
+
+  const key = quoted(name);
+  const bare = /^(?:-?\d+(?:\.\d+)?|true|false|True|False)$/u.test(expected);
+  const value = bare
+    ? '(?:' + quoted(expected) + '|' + RegExp.escape(expected) + ')'
+    : quoted(expected);
+  const property = new RegExp(
+    '\\b(?:Attr|record_property|publishEntry)\\s*\\(\\s*' + key + '\\s*,',
+    'gu',
+  );
+  const lastValue = new RegExp('^\\s*' + value + '\\s*(?:,\\s*)?\\)', 'u');
+  const secondName = new RegExp(',\\s*' + key + '\\s*[,)]', 'u');
+  const annotation = new RegExp('^\\s*' + value + '\\s*' + secondName.source, 'u');
+  const endOfReport = /\s*(?:[,);}]|$|<<\s*(?:'\\n'|"\\n"|std::endl)\s*(?:[;}]|$))/u;
+  const positions = [
+    { start: property, end: lastValue },
+    ...quotes.map((q) => ({
+      start: new RegExp(q + name + '=', 'gu'),
+      end: new RegExp(
+        '^' + literalText(expected, q) + '(?:(?:\\\\r)?\\\\n)?' + q + endOfReport.source,
+        'u',
+      ),
+    })),
+  ];
+
+  let found = false;
+  for (const [line] of stdout.toString('utf8').matchAll(/[^\r\n]+/gu)) {
+    if (/^\s*(?:\/\/|#|\/\*.*\*\/\s*$)/u.test(line)) continue;
+    for (const { start, end } of positions) {
+      for (const match of line.matchAll(start)) {
+        if (!end.test(line.slice(match.index + match[0].length))) return false;
+        found = true;
+      }
+    }
+    // Vitest puts the name second. A conditional before it is not a literal.
+    for (const args of line.split(/\bannotate\s*\(/u).slice(1)) {
+      if (!secondName.test(args)) continue;
+      if (!annotation.test(args)) return false;
+      found = true;
+    }
+  }
+  return found;
 }
 
 /** The internal release rule never trusts the candidate's paths, working tree or scripts. */

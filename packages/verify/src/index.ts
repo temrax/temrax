@@ -116,6 +116,7 @@ export {
   refTips,
   resolveCommit,
   reportsName,
+  reportsFixedValue,
   runBounded,
   symlinkSetting,
   trackedEntries,
