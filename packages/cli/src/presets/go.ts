@@ -7,10 +7,12 @@ export const markers = ['go.mod', 'go.work'];
 
 const environment = ['GOPATH', 'GOMODCACHE', 'GOCACHE', 'GOPRIVATE', 'XDG_CACHE_HOME', 'APPDATA'];
 
-// Go test functions executed by `go test -run=.`: Test* (except TestMain), Example*, Fuzz*.
-// A following letter must not be lowercase a-z (matching cmd/go's isTest rule).
+// Go test functions executed by `go test -run=.`: Test* (except TestMain), Fuzz*, and Example*
+// carrying an `// Output:` or `// Unordered output:` comment (outputless Examples only compile).
 const runnableGoTest =
-  /^[ \t]*func[ \t]+(?:Test(?!Main\b)(?:[^a-z(\s][^(\s]*)?|Example(?:[^a-z(\s][^(\s]*)?|Fuzz(?:[^a-z(\s][^(\s]*)?)[ \t]*\(/mu;
+  /^[ \t]*func[ \t]+(?:Test(?!Main\b)(?:[^a-z(\s][^(\s]*)?|Fuzz(?:[^a-z(\s][^(\s]*)?)[ \t]*\(/mu;
+const runnableGoExample = /^[ \t]*func[ \t]+Example(?:[^a-z(\s][^(\s]*)?[ \t]*\(/mu;
+const goExampleOutput = /^[ \t]*\/\/[ \t]*(?:Unordered[ \t]+)?Output:/imu;
 
 const STANDARD_BUILD_TAGS = new Set([
   'aix',
@@ -105,8 +107,13 @@ function stripGoCommentsAndStrings(source: string, keepQuotedStrings = false): s
   return out;
 }
 
-const hasRunnableGoTest = (source: string) =>
-  runnableGoTest.test(stripGoCommentsAndStrings(source));
+const hasRunnableGoTest = (source: string) => {
+  const stripped = stripGoCommentsAndStrings(source);
+  return (
+    runnableGoTest.test(stripped) ||
+    (runnableGoExample.test(stripped) && goExampleOutput.test(source))
+  );
+};
 
 /** Reads the `//go:build` expression (or legacy `// +build` line) before `package`. */
 function buildConstraintOf(source: string): string | null {
@@ -124,14 +131,15 @@ function buildConstraintOf(source: string): string | null {
 }
 
 /**
- * Custom positive build tag required by a file (such as `//go:build integration`), or `null` when
- * the file compiles under default `go test` (including OS/arch/go1.x and negated tags like `!frps`).
+ * Custom positive build tags required by a file (such as `//go:build integration` or every branch
+ * of `//go:build test_db_postgres || test_db_sqlite`), or `[]` when the file compiles under default
+ * `go test` (including OS/arch/go1.x and negated tags like `!frps`).
  */
-function requiredCustomTag(
+function requiredCustomTags(
   constraint: string | null,
   activeTags: ReadonlySet<string>,
-): string | null {
-  if (constraint === null) return null;
+): readonly string[] {
+  if (constraint === null) return [];
   // Normalize legacy space-separated OR and comma-separated AND into `&&` / `||` form.
   const expr =
     constraint.includes('&&') || constraint.includes('||')
@@ -144,6 +152,7 @@ function requiredCustomTag(
   // Evaluate each top-level OR branch: if ANY branch can be satisfied without custom tags, default runs.
   const branches = expr.split('||').map((part) => part.trim());
   const needed: string[] = [];
+  const seen = new Set<string>();
   for (const branch of branches) {
     const terms = branch
       .replace(/[()]/gu, ' ')
@@ -157,10 +166,14 @@ function requiredCustomTag(
       if (isStandardTag(term) || activeTags.has(term)) continue;
       customInBranch.push(term);
     }
-    if (customInBranch.length === 0) return null;
-    needed.push(customInBranch[0]!);
+    if (customInBranch.length === 0) return [];
+    const tag = customInBranch[0]!;
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      needed.push(tag);
+    }
   }
-  return needed[0] ?? null;
+  return needed;
 }
 
 /**
@@ -310,6 +323,88 @@ function fallbackEmbedTags(
     .map(([tag, pattern]) => ({ tag, pattern }));
 }
 
+const MAKEFILE_NAMES = ['Makefile', 'GNUmakefile'] as const;
+
+/**
+ * Reads unconditional top-level `GOFLAGS` `-tags` values from a module's Makefile only when a
+ * single literal unconditional assignment is exported with no overrides, conditionals, or unexport.
+ */
+function makefileGoBuildTags(
+  moduleFolder: string,
+  tracked: ReadonlySet<string>,
+  read: PresetProject['read'],
+): readonly { readonly tag: string; readonly file: string }[] {
+  const perFile: { readonly file: string; readonly tags: readonly string[] }[] = [];
+  for (const name of MAKEFILE_NAMES) {
+    const file = posix.join(moduleFolder, name);
+    if (!tracked.has(file)) continue;
+    const text = read(file);
+    if (text === null) continue;
+    let condDepth = 0;
+    let assignments = 0;
+    let exported = false;
+    let ambiguous = false;
+    let assignedRhs: string | null = null;
+    for (const rawLine of text.split(/\r\n|\n|\r/u)) {
+      const clean = rawLine.replace(/#.*$/u, '').trim();
+      if (!clean) continue;
+      if (/^(?:ifeq|ifneq|ifdef|ifndef)\b/u.test(clean)) {
+        condDepth += 1;
+        if (/\bGOFLAGS\b/u.test(clean)) ambiguous = true;
+        continue;
+      }
+      if (/^endif\b/u.test(clean)) {
+        condDepth = Math.max(0, condDepth - 1);
+        continue;
+      }
+      if (/^unexport\b/u.test(clean) && (clean === 'unexport' || /\bGOFLAGS\b/u.test(clean))) {
+        ambiguous = true;
+        continue;
+      }
+      if (!rawLine.startsWith('\t') && condDepth === 0) {
+        const assign = /^(?:export[ \t]+)?GOFLAGS[ \t]*([:?]?=)[ \t]*(.*)$/u.exec(clean);
+        if (assign) {
+          assignments += 1;
+          if (/^export[ \t]+/u.test(clean)) exported = true;
+          const rhs = assign[2]!.trim();
+          if (rhs.includes('$') || rhs.includes('`')) ambiguous = true;
+          assignedRhs = rhs;
+          continue;
+        }
+        if (/^export[ \t]+(?:[A-Za-z0-9_]+[ \t]+)*GOFLAGS(?:[ \t]+[A-Za-z0-9_]+)*$/u.test(clean)) {
+          exported = true;
+          continue;
+        }
+      }
+      if (/\bGOFLAGS\b/u.test(clean)) {
+        ambiguous = true;
+      }
+    }
+    if (assignments !== 1 || !exported || ambiguous || assignedRhs === null) {
+      continue;
+    }
+    const found = new Set<string>();
+    for (const tagMatch of assignedRhs.matchAll(
+      /(?:^|[ \t])--?tags(?:=|[ \t]+)(?:"([^"]+)"|'([^']+)'|(\S+))/gu,
+    )) {
+      const rawValue = tagMatch[1] ?? tagMatch[2] ?? tagMatch[3] ?? '';
+      for (const token of rawValue.split(/[, \t]+/u)) {
+        if (token && /^[A-Za-z0-9_.]+$/u.test(token) && !isStandardTag(token)) found.add(token);
+      }
+    }
+    if (found.size > 0) {
+      perFile.push({ file, tags: [...found].sort((a, b) => a.localeCompare(b)) });
+    }
+  }
+  if (perFile.length === 0) return [];
+  if (perFile.length > 1) {
+    const firstKey = perFile[0]!.tags.join(',');
+    if (perFile.some((entry) => entry.tags.join(',') !== firstKey)) return [];
+  }
+  const chosen = perFile[0]!;
+  return chosen.tags.map((tag) => ({ tag, file: chosen.file }));
+}
+
 interface ExcludedSuite {
   readonly tags: readonly string[];
   readonly folder: string;
@@ -348,8 +443,8 @@ const excludedSuiteRootOf = (
   const parts = posix.dirname(relPath).split('/');
   for (let i = 0; i < parts.length; i += 1) {
     const lower = parts[i]!.toLowerCase();
-    const underTestDir =
-      i === 1 && (parts[0]!.toLowerCase() === 'test' || parts[0]!.toLowerCase() === 'tests');
+    const first = parts[0]!.toLowerCase();
+    const underTestDir = i === 1 && (first === 'test' || first === 'tests' || first === 'testing');
     if ((underTestDir && lower.startsWith('e2e')) || /^e2e(?:[_-]|tests?$|$)/u.test(lower)) {
       return { root: parts.slice(0, i + 1).join('/'), kind: 'e2e' };
     }
@@ -403,7 +498,7 @@ interface TagFolders {
 }
 
 interface SwitchedOffTagFolders extends TagFolders {
-  readonly pattern: string;
+  readonly detail: string;
 }
 
 interface ModuleSummary {
@@ -411,7 +506,8 @@ interface ModuleSummary {
   readonly tags: readonly string[];
   readonly patterns: readonly string[];
   readonly tested: boolean;
-  readonly notRun: readonly ExcludedSuite[];
+  readonly withoutTests: boolean;
+  readonly notRun: readonly (NotRun | ExcludedSuite)[];
   readonly customTags: ReadonlyMap<string, TagFolders>;
   readonly switchedOffTags: ReadonlyMap<string, SwitchedOffTagFolders>;
 }
@@ -421,11 +517,37 @@ function recordTagFolder(filesByFolder: Map<string, string>, folder: string, fil
   if (prev === undefined || file.localeCompare(prev) < 0) filesByFolder.set(folder, file);
 }
 
+const isComplementImport = (modPath: string) =>
+  modPath === 'github.com/matrix-org/complement' ||
+  modPath.startsWith('github.com/matrix-org/complement/');
+
+function complementSuiteFile(
+  folder: string,
+  testEntries: readonly { readonly file: string; readonly source: string | null }[],
+  read: PresetProject['read'],
+): string | null {
+  if (!requiresGoModule(folder, read, isComplementImport)) return null;
+  let firstTest: string | null = null;
+  let callsTestMain = false;
+  for (const { file, source } of testEntries) {
+    if (firstTest === null || file.localeCompare(firstTest) < 0) firstTest = file;
+    if (
+      !callsTestMain &&
+      source !== null &&
+      /\bcomplement\.TestMain\s*\(/u.test(stripGoCommentsAndStrings(source))
+    ) {
+      callsTestMain = true;
+    }
+  }
+  return callsTestMain && firstTest !== null ? firstTest : null;
+}
+
 // ./... stops at the next go.mod. Only the nearest module owns a file.
 function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
   const own = paths.filter(
     (path) => !/(?:^|\/)(?:vendor|testdata|node_modules|[._][^/]*)\//u.test(path),
   );
+  const tracked = new Set(own);
   const moduleFolders = new Set<string>();
   for (const file of own)
     if (posix.basename(file) === 'go.mod') moduleFolders.add(posix.dirname(file));
@@ -443,8 +565,14 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
   for (const [folder, files] of filesByModule) {
     const prefix = folder === '.' ? '' : `${folder}/`;
     const fallbackTags = fallbackEmbedTags(folder, files, read);
-    const tags = fallbackTags.map((entry) => entry.tag);
-    const patternByTag = new Map(fallbackTags.map((entry) => [entry.tag, entry.pattern]));
+    const makeTags = makefileGoBuildTags(folder, tracked, read);
+    const detailByTag = new Map<string, string>();
+    for (const entry of fallbackTags)
+      detailByTag.set(entry.tag, `because "${entry.pattern}" is not tracked`);
+    for (const entry of makeTags) {
+      if (!detailByTag.has(entry.tag)) detailByTag.set(entry.tag, `from GOFLAGS in ${entry.file}`);
+    }
+    const tags = [...detailByTag.keys()].sort((a, b) => a.localeCompare(b));
     const activeTags = new Set(tags);
     const unitRelFiles: string[] = [];
     const excludedSuitesByRoot = new Map<
@@ -455,33 +583,84 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
         needsTags: boolean;
       }
     >();
-    const notRun: ExcludedSuite[] = [];
+    const notRun: (NotRun | ExcludedSuite)[] = [];
     const customTags = new Map<string, TagFolders>();
     const switchedOffTags = new Map<string, SwitchedOffTagFolders>();
 
+    const testEntries: {
+      readonly file: string;
+      readonly source: string | null;
+      readonly runnable: boolean;
+    }[] = [];
     for (const file of files) {
       if (!/^[^._].*_test\.go$/u.test(posix.basename(file))) continue;
       const source = read(file);
-      if (source !== null && !hasRunnableGoTest(source)) continue;
-      const rel = prefix ? file.slice(prefix.length) : file;
+      testEntries.push({
+        file,
+        source,
+        runnable: source === null || hasRunnableGoTest(source),
+      });
+    }
+
+    const complementFile = complementSuiteFile(folder, testEntries, read);
+    if (complementFile !== null) {
+      summaries.push({
+        folder,
+        tags,
+        patterns: ['./...'],
+        tested: false,
+        withoutTests: false,
+        notRun: [
+          {
+            folder,
+            file: complementFile,
+            reason: 'is a Complement container integration suite, which needs a built server image',
+          },
+        ],
+        customTags,
+        switchedOffTags,
+      });
+      continue;
+    }
+
+    const runnableTestDirs = new Set(
+      testEntries.filter((entry) => entry.runnable).map((entry) => posix.dirname(entry.file)),
+    );
+
+    for (const { file, source, runnable } of testEntries) {
       const constraint = source === null ? null : buildConstraintOf(source);
+      if (!runnable) {
+        const testFolder = posix.dirname(file);
+        if (source !== null && runnableTestDirs.has(testFolder)) {
+          for (const tag of requiredCustomTags(constraint, activeTags)) {
+            if (tag === 'ignore') continue;
+            const group = customTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+            recordTagFolder(group.filesByFolder, testFolder, file);
+            customTags.set(tag, group);
+          }
+        }
+        continue;
+      }
+      const rel = prefix ? file.slice(prefix.length) : file;
       const disabledBy = switchedOffByActiveTag(constraint, activeTags);
       if (disabledBy !== null) {
         const testFolder = posix.dirname(file);
         const group = switchedOffTags.get(disabledBy) ?? {
-          pattern: patternByTag.get(disabledBy) ?? 'embedded files',
+          detail: detailByTag.get(disabledBy) ?? 'because "embedded files" is not tracked',
           filesByFolder: new Map<string, string>(),
         };
         recordTagFolder(group.filesByFolder, testFolder, file);
         switchedOffTags.set(disabledBy, group);
         continue;
       }
-      const tag = requiredCustomTag(constraint, activeTags);
-      if (tag !== null) {
+      const reqTags = requiredCustomTags(constraint, activeTags);
+      if (reqTags.length > 0) {
         const testFolder = posix.dirname(file);
-        const group = customTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
-        recordTagFolder(group.filesByFolder, testFolder, file);
-        customTags.set(tag, group);
+        for (const tag of reqTags) {
+          const group = customTags.get(tag) ?? { filesByFolder: new Map<string, string>() };
+          recordTagFolder(group.filesByFolder, testFolder, file);
+          customTags.set(tag, group);
+        }
         continue;
       }
       const suite = excludedSuiteRootOf(rel);
@@ -491,7 +670,7 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
           files: [],
           needsTags: false,
         };
-        if (tags.length && requiredCustomTag(constraint, new Set()) !== null)
+        if (tags.length && requiredCustomTags(constraint, new Set()).length > 0)
           entry.needsTags = true;
         entry.files.push(file);
         excludedSuitesByRoot.set(suite.root, entry);
@@ -504,8 +683,7 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       (sum, entry) => sum + entry.files.length,
       0,
     );
-    if (unitRelFiles.length > 0 && excludedCount > 0 && unitRelFiles.length >= excludedCount) {
-      const excludedRoots = new Set(excludedSuitesByRoot.keys());
+    const pushExcludedSuites = () => {
       for (const [suiteRoot, { kind, files: list, needsTags }] of [
         ...excludedSuitesByRoot.entries(),
       ].sort(([a], [b]) => a.localeCompare(b))) {
@@ -518,11 +696,32 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
           kind,
         });
       }
+    };
+
+    if (unitRelFiles.length > 0 && excludedCount > 0 && unitRelFiles.length >= excludedCount) {
+      const excludedRoots = new Set(excludedSuitesByRoot.keys());
+      pushExcludedSuites();
       summaries.push({
         folder,
         tags,
         patterns: packagePatternsExcluding(unitRelFiles, excludedRoots),
         tested: true,
+        withoutTests: false,
+        notRun,
+        customTags,
+        switchedOffTags,
+      });
+      continue;
+    }
+
+    if (folder !== '.' && unitRelFiles.length === 0 && excludedCount > 0) {
+      pushExcludedSuites();
+      summaries.push({
+        folder,
+        tags,
+        patterns: ['./...'],
+        tested: false,
+        withoutTests: false,
         notRun,
         customTags,
         switchedOffTags,
@@ -536,6 +735,7 @@ function modulesOf({ paths, read }: PresetProject): readonly ModuleSummary[] {
       tags,
       patterns: ['./...'],
       tested,
+      withoutTests: !tested,
       notRun,
       customTags,
       switchedOffTags,
@@ -635,8 +835,12 @@ function isDockerTestModule(modPath: string): boolean {
   );
 }
 
-/** Whether a module's tracked `go.mod` declares a Docker-based test library in `require`. */
-function requiresDockerTestModule(modFolder: string, read: PresetProject['read']): boolean {
+/** Whether a module's tracked `go.mod` declares a dependency matching `predicate` in `require`. */
+function requiresGoModule(
+  modFolder: string,
+  read: PresetProject['read'],
+  predicate: (modPath: string) => boolean,
+): boolean {
   const modFile = modFolder === '.' ? 'go.mod' : `${modFolder}/go.mod`;
   const text = read(modFile);
   if (text === null) return false;
@@ -650,7 +854,7 @@ function requiresDockerTestModule(modFolder: string, read: PresetProject['read']
       token.length >= 2
         ? token.slice(1, -1)
         : token;
-    return isDockerTestModule(unquoted);
+    return predicate(unquoted);
   };
   for (const rawLine of text.split(/\r\n|\n|\r/u)) {
     const line = rawLine.replace(/\/\/.*$/u, '').trim();
@@ -681,6 +885,11 @@ function requiresDockerTestModule(modFolder: string, read: PresetProject['read']
     if (single && checkLine(single[1]!)) return true;
   }
   return false;
+}
+
+/** Whether a module's tracked `go.mod` declares a Docker-based test library in `require`. */
+function requiresDockerTestModule(modFolder: string, read: PresetProject['read']): boolean {
+  return requiresGoModule(modFolder, read, isDockerTestModule);
 }
 
 /** Read the target of this module and the nearest workspace, without starting Go. */
@@ -771,9 +980,9 @@ export function commands(project: PresetProject): PresetAnswer {
       }
       continue;
     }
-    for (const [tag, { pattern, filesByFolder }] of mod.switchedOffTags) {
+    for (const [tag, { detail, filesByFolder }] of mod.switchedOffTags) {
       const target = allSwitchedOffTags.get(tag) ?? {
-        pattern,
+        detail,
         filesByFolder: new Map<string, string>(),
       };
       for (const [dir, file] of filesByFolder) recordTagFolder(target.filesByFolder, dir, file);
@@ -786,7 +995,7 @@ export function commands(project: PresetProject): PresetAnswer {
     }
     suiteNotRun.push(...mod.notRun);
     if (!mod.tested) {
-      untested.push(mod.folder);
+      if (mod.withoutTests) untested.push(mod.folder);
       continue;
     }
     if (/[{}\\]/u.test(mod.folder))
@@ -814,7 +1023,7 @@ export function commands(project: PresetProject): PresetAnswer {
   }
 
   const notRun: NotRun[] = [];
-  for (const [tag, { pattern, filesByFolder }] of [...allSwitchedOffTags.entries()].sort(
+  for (const [tag, { detail, filesByFolder }] of [...allSwitchedOffTags.entries()].sort(
     ([a], [b]) => a.localeCompare(b),
   )) {
     const sorted = [...filesByFolder.keys()].sort();
@@ -823,7 +1032,7 @@ export function commands(project: PresetProject): PresetAnswer {
     notRun.push({
       folder: first,
       file: filesByFolder.get(first)!,
-      reason: `is switched off by the tag "${tag}"${extra}, which setup adds because "${pattern}" is not tracked`,
+      reason: `is switched off by the tag "${tag}"${extra}, which setup adds ${detail}`,
     });
   }
   for (const [tag, { filesByFolder }] of [...allCustomTags.entries()].sort(([a], [b]) =>

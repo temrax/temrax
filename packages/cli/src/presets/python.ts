@@ -5,10 +5,13 @@
 // setup stops only when competing managers block selection or nothing at all would run.
 import { posix } from 'node:path';
 import {
+  argStart,
   HATCH_PYTEST_ARGS,
   inspectPythonSuiteSplit,
   pytestExample,
   PYTEST_VALUE_FLAGS,
+  shellSegments,
+  shellTokens,
 } from './python-suites.ts';
 import { chosenCall, notLoaded, unittestCalls, UNITTEST_SCRIPT } from './python-unittest.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
@@ -85,6 +88,9 @@ const poetrySectionPattern = /^\s*\[tool\.poetry(?:\.|\])/mu;
 const hatchEnvSectionPattern = /^\s*\[tool\.hatch\.envs(?:\.|\])/mu;
 const condaPythonDepPattern = /^(?:[A-Za-z0-9_.-]+::)?python(?:$|\s|[=<>!~])/iu;
 const pytestMentionPattern = /(?:^|[^a-z0-9_-])pytest(?:[^a-z0-9_-]|$)/iu;
+const mainGuardPattern = /^[ \t]*if[ \t]+__name__[ \t]*==[ \t]*["']__main__["'][ \t]*:/mu;
+const mainCliArgPattern =
+  /\b(?:argparse|ArgumentParser|optparse|getopt|parse_args|parse_known_args|sys\.argv)\b/u;
 
 function condaPythonItem(item: string): boolean {
   const value = item.trim();
@@ -245,11 +251,56 @@ function classifyManager(
   // Poetry is selected only when poetry.lock is tracked — never from poetry-core build-backend
   // or [tool.poetry] metadata without a lockfile.
   if (hasPoetryLock) return { outcome: 'found', manager: 'poetry' };
-  // Hatch CLI is selected only when `[tool.hatch.envs...]` is declared (as `hatch new` emits),
-  // never merely because a plain pip project uses `hatchling` as its build backend.
-  if (pyproject !== null && hatchEnvSectionPattern.test(pyproject))
+  // Hatch CLI is selected only when `[tool.hatch.envs.default]` declares pytest (directly, via
+  // enabled optional-dependency features, or in default scripts), never merely from hatchling or
+  // non-default Hatch environments such as `[tool.hatch.envs.types]` or `[tool.hatch.envs.hatch-test]`.
+  if (pyproject !== null && hatchDefaultHasPytest(pyproject))
     return { outcome: 'found', manager: 'hatch' };
   return { outcome: 'found', manager: 'pip' };
+}
+
+function hatchScriptInvokesPytest(raw: string): boolean {
+  const trimmed = raw.trim();
+  const commands = trimmed.startsWith('[')
+    ? parseTomlStringArray(trimmed)
+    : [unquoteTomlString(trimmed)];
+  for (const cmd of commands) {
+    for (const seg of shellSegments(cmd)) {
+      const cleaned = seg.replace(/^[-]+/u, '').trim();
+      if (argStart(shellTokens(cleaned)) !== -1) return true;
+    }
+  }
+  return false;
+}
+
+function hatchDefaultHasPytest(pyproject: string): boolean {
+  if (!hatchEnvSectionPattern.test(pyproject)) return false;
+  const defaultScripts = extractTomlSection(pyproject, ['tool.hatch.envs.default.scripts']);
+  if (defaultScripts !== null) {
+    for (const value of defaultScripts.values()) {
+      if (hatchScriptInvokesPytest(value)) return true;
+    }
+  }
+  const defaultEnv = extractTomlSection(pyproject, ['tool.hatch.envs.default']);
+  if (defaultEnv === null) return false;
+  for (const key of ['dependencies', 'extra-dependencies'] as const) {
+    const val = defaultEnv.get(key);
+    if (val !== undefined && pytestMentionPattern.test(val)) return true;
+  }
+  const rawFeatures = defaultEnv.get('features');
+  if (rawFeatures !== undefined) {
+    const features = parseListOption(rawFeatures, true);
+    if (features.length > 0) {
+      const optDeps = extractTomlSection(pyproject, ['project.optional-dependencies']);
+      if (optDeps !== null) {
+        for (const feature of features) {
+          const val = optDeps.get(feature.toLowerCase());
+          if (val !== undefined && pytestMentionPattern.test(val)) return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function stripTomlComment(line: string): string {
@@ -901,12 +952,50 @@ export function pytestPathFilter(
   };
 }
 
+/** Only locked `[[package]]` entries count in poetry.lock / uv.lock, never transitive `[package.extras]`. */
+function lockfileDeclaresPytest(text: string): boolean {
+  let inPackage = false;
+  for (const raw of text.split(/\r\n|\n|\r/u)) {
+    const line = stripTomlComment(raw).trim();
+    if (!line) continue;
+    if (line.startsWith('[')) {
+      inPackage = /^\[\[\s*package\s*\]\]$/u.test(line);
+      continue;
+    }
+    if (!inPackage) continue;
+    const nameMatch = /^name\s*=\s*(.+)$/u.exec(line);
+    if (!nameMatch) continue;
+    const pkgName = unquoteTomlString(nameMatch[1]!.trim()).toLowerCase();
+    if (pkgName === 'pytest' || /^pytest[-_]/u.test(pkgName)) return true;
+  }
+  return false;
+}
+
+function needsMainCliSetup(text: string): boolean {
+  const match = mainGuardPattern.exec(text);
+  if (!match) return false;
+  const guardIndent = match[0].length - match[0].trimStart().length;
+  const body: string[] = [];
+  for (const raw of text.slice(match.index + match[0].length).split(/\r\n|\n|\r/u)) {
+    const clean = raw.replace(/#.*$/u, '');
+    if (clean.trim().length === 0) continue;
+    const indent = clean.length - clean.trimStart().length;
+    if (indent <= guardIndent) break;
+    body.push(clean);
+  }
+  return mainCliArgPattern.test(body.join('\n'));
+}
+
 function hasPytestDeclaration(paths: readonly string[], read: PresetProject['read']): boolean {
   for (const path of paths) {
     if (pytestConfigFiles.has(path) || path.endsWith('/conftest.py')) return true;
     if (manifestFiles.has(path) || requirementsFile.test(path)) {
       const text = read(path);
       if (text === null || !pytestMentionPattern.test(text)) continue;
+      if (path === 'poetry.lock' || path === 'uv.lock') {
+        if (lockfileDeclaresPytest(text)) return true;
+        continue;
+      }
       const ini = path === 'tox.ini' || path === 'setup.cfg';
       for (const line of text.split(/\r\n|\n|\r/u)) {
         if (ini && line.trimStart().startsWith(';')) continue;
@@ -1199,6 +1288,16 @@ function projectCommands(
       if (location === 'nested')
         return `Found ${label} without pytest declared or a clear unittest call, so specify the runner with --test-command and --test-reports.`;
       return `Found ${label} without pytest declared in the project manifests.${call === null ? '' : ` ${call}`} Add pytest to the project dependencies, or name its test command with --test-command and --test-reports.`;
+    }
+    if (unittestOnly) {
+      const cliMainTests = collectedTests.filter((path) => {
+        const text = read(path);
+        return text !== null && needsMainCliSetup(text);
+      });
+      if (cliMainTests.length > 0) {
+        const names = cliMainTests.slice(0, 3).join(', ');
+        return `Found unittest tests (${names}) that parse command-line arguments in __main__ without pytest declared, so bare pytest cannot run them. Name the test command with --test-command and --test-reports.`;
+      }
     }
   }
 

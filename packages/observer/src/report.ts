@@ -4,7 +4,7 @@
 // method, the count of valued usages and its gaps; an unknown amount is `null`, never zero. The
 // report holds identifiers and counts only: no path, no client session id, no free text.
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ObservationSettings } from '@temrax/core/observation';
 import {
@@ -860,11 +860,22 @@ export function writeReport(
   const levels = [...layout.streamLevels, 'reports'];
   const folder = namespaceFolder(layout, levels, true);
   const name = STAMP(report.observedAt);
-  writeFileSync(join(folder, `${name}.md`), renderReport(report, outcomes), {
+  const markdown = join(folder, `${name}.md`);
+  const json = join(folder, `${name}.json`);
+  writeFileSync(markdown, renderReport(report, outcomes), {
     flag: 'wx',
     mode: 0o600,
   });
-  writeFileSync(join(folder, `${name}.json`), reportJson(report), { flag: 'wx', mode: 0o600 });
+  try {
+    writeFileSync(json, reportJson(report), { flag: 'wx', mode: 0o600 });
+  } catch (error) {
+    try {
+      rmSync(markdown, { force: true });
+    } catch {
+      // Best-effort cleanup of the markdown file this call just created.
+    }
+    throw error;
+  }
   const relative = [...levels, name].join('/');
   return { markdown: `${relative}.md`, json: `${relative}.json` };
 }

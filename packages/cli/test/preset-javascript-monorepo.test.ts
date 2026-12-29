@@ -1827,7 +1827,14 @@ test('V1.109: pnpm regex scripts (zustand), vuejs/core test-dts + Vitest browser
   });
   const pwNoServerRes = await pwNoServer.init();
   assert.equal(pwNoServerRes.exit, EXIT.passed, JSON.stringify(pwNoServerRes.answer));
-  assert.equal(pwNoServer.stack().commands!.length, 2);
+  assert.equal(pwNoServer.stack().commands!.length, 1);
+  assert.ok(
+    pwNoServerRes.answer.notRun?.some(
+      (e: { reason: string }) =>
+        e.reason.includes('"test:drawings"') && e.reason.includes('webServer'),
+    ),
+    JSON.stringify(pwNoServerRes.answer.notRun),
+  );
 
   // V1.109 + READING-602: pnpm regex skips pure checks visibly in one notRun line and refuses matched build scripts.
   const regexPure = project(t, {
@@ -3066,7 +3073,7 @@ test('V1.143: nested Vitest browser projects refuse cleanly and member test scri
   );
 });
 
-test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watch-named bare Vitest scripts (Axios shape)', () => {
+test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watch-named bare Vitest scripts (Axios shape)', async (t) => {
   // 1. MUI shape: pnpm multi-hop through cross-env wrapper + workspace-root member + test:browser env scope
   //    + build-dependent test:regressions:run sub-script + skipped member notRun deduplication.
   const mui = planPure({
@@ -3264,6 +3271,8 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
     JSON.stringify(remotePw.notRun),
   );
 
+  // Local baseURL or external-binary Playwright without webServer (0x2E/fusion shape) also goes
+  // to notRun beside unit tests, while a config WITH webServer still runs.
   const localPw = planPure({
     'package.json': JSON.stringify({
       scripts: {
@@ -3277,7 +3286,152 @@ test('V1.114 follow-up: multi-hop wrapped pnpm/yarn scripts (MUI shape) and watc
       "export default { use: { baseURL: 'http://localhost:3000' } };\n",
   });
   assert.ok(typeof localPw !== 'string', String(localPw));
-  assert.equal(localPw.commands.length, 2, JSON.stringify(localPw.commands));
+  assert.equal(localPw.commands.length, 1, JSON.stringify(localPw.commands));
+  assert.ok(
+    localPw.notRun?.some(
+      (e) => e.reason.includes('"test:e2e-local"') && e.reason.includes('webServer'),
+    ),
+    JSON.stringify(localPw.notRun),
+  );
+
+  const fusionPw = planPure({
+    'package.json': JSON.stringify({
+      scripts: {
+        test: 'vitest run',
+        'test:e2e': 'playwright test --config=e2e/playwright.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'pnpm-lock.yaml': PNPM_LOCK_V9,
+    'e2e/playwright.config.ts':
+      'export default { testDir: "./specs", // webServer: { command: "pnpm dev" }\n};\n',
+  });
+  assert.ok(typeof fusionPw !== 'string', String(fusionPw));
+  assert.equal(fusionPw.commands.length, 1, JSON.stringify(fusionPw.commands));
+  assert.ok(
+    fusionPw.notRun?.some((e) => e.reason.includes('"test:e2e"') && e.reason.includes('webServer')),
+    JSON.stringify(fusionPw.notRun),
+  );
+
+  const rootNoServerPw = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'vitest run' },
+      devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'playwright.config.ts': 'export default { testDir: "./e2e" };\n',
+  });
+  assert.ok(typeof rootNoServerPw !== 'string', String(rootNoServerPw));
+  assert.equal(rootNoServerPw.commands.length, 1, JSON.stringify(rootNoServerPw.commands));
+  assert.ok(
+    rootNoServerPw.notRun?.some(
+      (e) => e.file === 'playwright.config.ts' && e.reason.includes('webServer'),
+    ),
+    JSON.stringify(rootNoServerPw.notRun),
+  );
+
+  for (const [label, configText] of [
+    [
+      'unquoted webServer',
+      "export default { use: { baseURL: 'http://localhost:3000' }, webServer: { command: 'npm run dev', port: 3000 } };\n",
+    ],
+    [
+      'quoted webServer',
+      "export default { use: { baseURL: 'http://localhost:3000' }, 'webServer': { command: 'npm run dev', port: 3000 } };\n",
+    ],
+  ] as const) {
+    const withWebServerPw = planPure({
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'vitest run',
+          'test:e2e': 'playwright test --config test/e2e/playwright.config.ts',
+        },
+        devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'test/e2e/playwright.config.ts': configText,
+    });
+    assert.ok(typeof withWebServerPw !== 'string', `${label}: ${String(withWebServerPw)}`);
+    assert.equal(
+      withWebServerPw.commands.length,
+      2,
+      `${label}: ${JSON.stringify(withWebServerPw.commands)}`,
+    );
+  }
+
+  for (const [label, configText] of [
+    [
+      'webServer: undefined',
+      "export default { use: { baseURL: 'http://localhost:3000' }, webServer: undefined };\n",
+    ],
+    [
+      'webServer: []',
+      "export default { use: { baseURL: 'http://localhost:3000' }, webServer: [] };\n",
+    ],
+  ] as const) {
+    const emptyWebServerPw = planPure({
+      'package.json': JSON.stringify({
+        scripts: {
+          test: 'vitest run',
+          'test:e2e': 'playwright test --config test/e2e/playwright.config.ts',
+        },
+        devDependencies: { vitest: '4.0.0', '@playwright/test': '1.52.0' },
+      }),
+      'package-lock.json': NPM_LOCK_V3,
+      'test/e2e/playwright.config.ts': configText,
+    });
+    assert.ok(typeof emptyWebServerPw !== 'string', `${label}: ${String(emptyWebServerPw)}`);
+    assert.equal(
+      emptyWebServerPw.commands.length,
+      1,
+      `${label}: ${JSON.stringify(emptyWebServerPw.commands)}`,
+    );
+    assert.ok(
+      emptyWebServerPw.notRun?.some(
+        (e) => e.reason.includes('"test:e2e"') && e.reason.includes('webServer'),
+      ),
+      `${label}: ${JSON.stringify(emptyWebServerPw.notRun)}`,
+    );
+  }
+
+  // Solo Playwright declaring a local baseURL without webServer refuses cleanly rather than running
+  // against a server nobody starts, while a self-contained solo Playwright suite (no baseURL) runs.
+  const soloLocalFiles = {
+    'package.json': JSON.stringify({
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'playwright.config.ts': "export default { use: { baseURL: 'http://localhost:3000' } };\n",
+    'e2e/cart.spec.ts':
+      "import { test } from '@playwright/test';\ntest('cart', async ({ page }) => { await page.goto('/cart'); });\n",
+  };
+  const soloLocalPlan = planPure(soloLocalFiles);
+  assert.ok(typeof soloLocalPlan !== 'string', String(soloLocalPlan));
+  assert.deepEqual(soloLocalPlan.commands, []);
+  assert.equal(soloLocalPlan.keepAdapter, false);
+  assert.ok(
+    soloLocalPlan.notRun?.some(
+      (e) => e.file === 'playwright.config.ts' && e.reason.includes('webServer'),
+    ),
+    JSON.stringify(soloLocalPlan.notRun),
+  );
+  const soloLocalNoServer = project(t, soloLocalFiles);
+  const soloLocalRes = await soloLocalNoServer.init();
+  assert.equal(soloLocalRes.exit, EXIT.refused, JSON.stringify(soloLocalRes.answer));
+  assert.match(String(soloLocalRes.answer.message), /playwright\.config\.ts.*webServer/u);
+
+  const soloSelfContained = planPure({
+    'package.json': JSON.stringify({
+      scripts: { test: 'playwright test' },
+      devDependencies: { '@playwright/test': '1.52.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'playwright.config.ts': "export default { testDir: './e2e' };\n",
+    'e2e/self.spec.ts': "import { test } from '@playwright/test';\ntest('ok', async () => {});\n",
+  });
+  assert.ok(typeof soloSelfContained !== 'string', String(soloSelfContained));
+  assert.equal(soloSelfContained.commands.length, 1, JSON.stringify(soloSelfContained.commands));
 
   // Valid twin: root `"test": "vitest"` (not watch-named) still runs with `--run`.
   const bareRoot = planPure({
@@ -3578,9 +3732,28 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
   });
   assert.ok(typeof jestWithRealPlaywrightSpec !== 'string', String(jestWithRealPlaywrightSpec));
   assert.deepEqual(
-    jestWithRealPlaywrightSpec.commands.map((c) => c.name).sort(),
-    ['jest', 'playwright'],
+    jestWithRealPlaywrightSpec.commands.map((c) => c.name),
+    ['jest'],
     JSON.stringify(jestWithRealPlaywrightSpec.commands),
+  );
+  assert.ok(
+    jestWithRealPlaywrightSpec.notRun?.some((e) => e.reason.includes('webServer')),
+    JSON.stringify(jestWithRealPlaywrightSpec.notRun),
+  );
+
+  // Solo Playwright with runtime import (no unit suite) still schedules Playwright.
+  const soloRealPlaywrightSpec = planPure({
+    'package.json': JSON.stringify({
+      devDependencies: { '@playwright/test': '1.50.0' },
+    }),
+    'package-lock.json': NPM_LOCK_V3,
+    'e2e/home.spec.ts': "import { test } from '@playwright/test';\ntest('home', async () => {});\n",
+  });
+  assert.ok(typeof soloRealPlaywrightSpec !== 'string', String(soloRealPlaywrightSpec));
+  assert.deepEqual(
+    soloRealPlaywrightSpec.commands.map((c) => c.name),
+    ['playwright'],
+    JSON.stringify(soloRealPlaywrightSpec.commands),
   );
 
   // Codex 2 follow-up findings:
@@ -3673,9 +3846,13 @@ test('V1.148 JavaScript: helper scripts, dep-only runners, member pnpm exec, and
     String(jestWithMixedPlaywrightImport),
   );
   assert.deepEqual(
-    jestWithMixedPlaywrightImport.commands.map((c) => c.name).sort(),
-    ['jest', 'playwright'],
+    jestWithMixedPlaywrightImport.commands.map((c) => c.name),
+    ['jest'],
     JSON.stringify(jestWithMixedPlaywrightImport.commands),
+  );
+  assert.ok(
+    jestWithMixedPlaywrightImport.notRun?.some((e) => e.reason.includes('webServer')),
+    JSON.stringify(jestWithMixedPlaywrightImport.notRun),
   );
 
   // 2. No synthetic runner planned from a dependency alone without config, script, or test files
