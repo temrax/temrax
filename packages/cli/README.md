@@ -1372,7 +1372,8 @@ commit that is checked out, or from `--verify-base`. The detail begins with one 
 the team stands, then lists each finding with its cause and the next step (for example, when
 `check_missing` fires under `workflow-pr`: "Error: a workflow is required, but the check temrax is
 not, so GitHub does not require an up-to-date branch. A pull request behind main can land on a state
-that was never tested."). Delivery automation under `teamCheck` (`T1.3 B`) is not in 1.2.0.
+that was never tested."). With `teamCheck`, open a pull request on GitHub.
+`temrax deliver` does not automate this workflow.
 
 | `state`                         | What it means                                                                                       |
 | ------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -1523,10 +1524,10 @@ use `temrax slot reap --state-dir example-verify` when `evidence.verify.stateDir
 From a clean project root in Bash, after fetching `origin/main` and committing a change:
 
 ```sh
-npx temrax@1.2.0 verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
+npx temrax verify run --repository "$PWD" --base "$(git rev-parse origin/main)"
 ```
 
-Use the installed `temrax` command directly before release or when `temrax` is already on `PATH`.
+If `temrax` is already on `PATH`, you can omit `npx`.
 
 ```text
 temrax verify plan    --repository <dir> --base <commit> [--contract <file>] [tools]
