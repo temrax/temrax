@@ -743,6 +743,16 @@
   .tx .ui-figure {
     padding: 0.875rem;
   }
+  .tx .tx-scroll:has(> .ui-setups, > .ui-roles, > .ui-speed)::before {
+    content: 'Swipe horizontally for more columns →';
+    display: block;
+    position: sticky;
+    inset-inline-start: 0;
+    padding: 0.375rem 0.75rem;
+    font-size: 0.75rem;
+    color: var(--temrax-muted);
+    border-bottom: 1px solid var(--temrax-border);
+  }
 }
 @media (pointer: coarse) {
   .tx .ui-copy {
