@@ -1,12 +1,13 @@
 // After a delivery the collection starts by itself, and nothing waits for it (REQ-OBS-016). It takes
 // the usage from the client's files before a worktree or a session file is deleted.
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { refTips, untrustedConfigurationKeys } from '@temrax/verify';
+import { gitEnvironment, gitSettings, refTips, untrustedConfigurationKeys } from '@temrax/verify';
+import { buildBatchSshCommand, pushTransportEnvironment, type PushOrigin } from './git-push.ts';
 import type { Host } from './host.ts';
 import { rememberDefaultBranch } from './observe-root.ts';
 
@@ -230,6 +231,127 @@ export async function fetchMain(
   await fetchBranch(repository, main, programs, github, host);
 }
 
+/** Reads the single `remote.origin.url` of `repository` without following repo config includes. */
+export function readSingleOriginUrl(repository: string, git: string): string | null {
+  try {
+    const raw = execFileSync(
+      git,
+      [...gitSettings, 'config', '--no-includes', '--null', '--get-all', 'remote.origin.url'],
+      {
+        cwd: repository,
+        env: gitEnvironment(),
+        windowsHide: true,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 10_000,
+      },
+    );
+    const match = /^([^\0\r\n]+)\0$/u.exec(raw);
+    return match ? match[1]! : null;
+  } catch {
+    return null;
+  }
+}
+
+function readUserGlobalSshCommand(
+  git: string,
+  env: NodeJS.ProcessEnv,
+  userEnvironment: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  for (const [key, value] of Object.entries(userEnvironment)) {
+    if (key.toUpperCase() === 'GIT_SSH_COMMAND' && value?.trim()) return value.trim();
+  }
+  const neutralCwd = dirname(noHooksPath);
+  for (const scope of ['--global', '--system'] as const) {
+    try {
+      const out = execFileSync(
+        git,
+        ['-c', 'core.fsmonitor=false', 'config', '--includes', scope, '--get', 'core.sshCommand'],
+        {
+          cwd: neutralCwd,
+          env,
+          windowsHide: true,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 5_000,
+        },
+      ).trim();
+      if (out) return out;
+    } catch {
+      // Unset or unreadable scope.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Fetches one remote-tracking branch from a non-GitHub HTTPS or SSH host non-interactively,
+ * preserving user-level credential helpers, CA settings, and `~/.ssh/config` while keeping
+ * checkout hooks, repo config, and interactive prompts disabled. Never throws.
+ */
+export async function fetchGitHostMain(
+  host: Pick<Host, 'environment' | 'gitPush'>,
+  repository: string,
+  main: string,
+  git: string,
+  origin: PushOrigin,
+  timeoutMs = FETCH_TIMEOUT_MS,
+): Promise<boolean> {
+  const branch = REMOTE_MAIN.exec(main)?.[1];
+  if (branch === undefined) return false;
+  const project = { repository, git };
+  try {
+    if ((await untrustedConfigurationKeys(project)).length > 0) return false;
+    if ((await refTips(project, [main])).some((tip) => tip.split('\0')[2] !== '')) return false;
+  } catch {
+    return false;
+  }
+  const env = pushTransportEnvironment(host.environment, origin.protocol);
+  if (process.platform === 'win32' && !env.SystemRoot) env.SystemRoot = WINDOWS;
+  const sshCommand =
+    origin.protocol === 'ssh'
+      ? buildBatchSshCommand(readUserGlobalSshCommand(git, env, host.environment))
+      : null;
+  const remote = `collection-${randomUUID()}`;
+  const settings = [
+    'http.lowSpeedLimit=1',
+    'http.lowSpeedTime=30',
+    'remote.origin.followRemoteHEAD=never',
+    'fetch.bundleURI=',
+    `core.hooksPath=${noHooksPath}`,
+    'core.fsmonitor=false',
+    'core.commitGraph=false',
+    'core.askPass=',
+    'credential.interactive=never',
+    'protocol.allow=never',
+    `protocol.${origin.protocol}.allow=always`,
+    ...(sshCommand !== null
+      ? [
+          `core.sshCommand=${sshCommand}`,
+          ...(sshCommand === 'ssh -o BatchMode=yes' ? ['ssh.variant=ssh'] : []),
+        ]
+      : []),
+    `remote.${remote}.url=${origin.url}`,
+  ];
+  const args = [
+    ...settings.flatMap((setting) => ['-c', setting]),
+    'fetch',
+    ...ONE_BRANCH,
+    remote,
+    `+refs/heads/${branch}:${main}`,
+  ];
+  if (host.gitPush) {
+    const result = await host.gitPush(git).run({
+      args,
+      cwd: repository,
+      env,
+      timeoutMs,
+    });
+    return result.exit === 0;
+  }
+  return spawnBoundedGitFetch(git, args, repository, env, timeoutMs);
+}
+
 /** The fetch itself. Its settings hold against a configuration that names programs, too. */
 export async function fetchBranch(
   repository: string,
@@ -272,28 +394,40 @@ function fetchOne(
   const { remote, settings } = source(github, host);
   const integrity = commitOnly ? ['transfer.fsckObjects=true', 'http.followRedirects=false'] : [];
   const configured = [...SETTINGS, ...settings, ...integrity].flatMap((setting) => ['-c', setting]);
+  return spawnBoundedGitFetch(
+    git,
+    [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
+    repository,
+    {
+      ...environment,
+      ...ALONE,
+      GIT_NO_LAZY_FETCH: '1',
+      ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
+    },
+    timeoutMs,
+  );
+}
+
+function spawnBoundedGitFetch(
+  git: string,
+  args: readonly string[],
+  repository: string,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+): Promise<boolean> {
   return new Promise((done) => {
     try {
-      const child = spawn(
-        git,
-        [...configured, ...signIn(gh), 'fetch', ...ONE_BRANCH, remote, refspec],
-        {
-          cwd: repository,
-          // For an object that is missing, Git would ask whatever address the configuration names, or
-          // start the program there. A partial clone may need one: then the branch stays where it is
-          // until the next fetch by hand, which the page names.
-          env: {
-            ...environment,
-            ...ALONE,
-            GIT_NO_LAZY_FETCH: '1',
-            ...(commitOnly ? { GIT_CONFIG_NOSYSTEM: '1' } : {}),
-          },
-          stdio: 'ignore',
-          windowsHide: true,
-          // A group of its own, so all of it can be ended.
-          detached: process.platform !== 'win32',
-        },
-      );
+      const child = spawn(git, args, {
+        cwd: repository,
+        // For an object that is missing, Git would ask whatever address the configuration names, or
+        // start the program there. A partial clone may need one: then the branch stays where it is
+        // until the next fetch by hand, which the page names.
+        env,
+        stdio: 'ignore',
+        windowsHide: true,
+        // A group of its own, so all of it can be ended.
+        detached: process.platform !== 'win32',
+      });
       let settled = false;
       let stopping = false;
       let childGone = false;
