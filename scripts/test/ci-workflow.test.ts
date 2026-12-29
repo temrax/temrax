@@ -136,6 +136,21 @@ function readJobs(text: string): Map<string, Job> {
   return jobs;
 }
 
+test('CI test parts allow 15 minutes on Linux and 25 on Windows', () => {
+  const jobs = readJobs(CI);
+  for (const [id, minutes] of [
+    ['test-part', 15],
+    ['windows-test-part', 25],
+  ] as const) {
+    const block = jobs.get(id)!.block;
+    assert.deepEqual(
+      block.match(/^    timeout-minutes: .*$/gm),
+      ['    timeout-minutes: ' + minutes],
+      id,
+    );
+  }
+});
+
 /** Every named step of a job with its condition (empty when it has none). */
 function stepsOf(job: Job): Map<string, string> {
   const steps = new Map<string, string>();
