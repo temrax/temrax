@@ -152,6 +152,8 @@ expected one: ... Nothing was merged.` (When both are the same finite number wri
 - For **`base_changed`, `verify_stale` or `stale_base`**, fetch the latest default branch with
   `git fetch origin`. Merge it into your change branch (for example, `git merge origin/main`),
   push your branch, and run delivery again.
+- **`record_stale` (merge queue after an upgrade):** After an update on your computer, update the
+  Temrax version in the queue workflow too, then submit again; a new review does not help.
 - For **`push_failed`**, check the target branch on the remote before retrying. If it already
   contains your verified commit, do not push it again.
 - **`no_change`:** The pull request has no file changes compared to `main`.
