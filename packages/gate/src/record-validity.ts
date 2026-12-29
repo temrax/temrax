@@ -64,6 +64,7 @@ export async function recordValidity(
       configAt(base: string): Promise<EffectiveConfig>;
       readonly contract: ContractHead | null;
       readonly merge?: string;
+      criteriaAt?(pair: Pair): Promise<string | null>;
       readonly authored?: readonly string[] | null;
     };
     viewOf(pair: RecordPair): Promise<PairView>;
@@ -126,10 +127,24 @@ export async function recordValidity(
         current.review.candidate !== (context.merge ?? subject.head)
       )
         throw new Error('review content unavailable');
-      const key = contentKey(
-        reviewContent(current.review, config, role, contract, context.authored),
-        profile,
-      );
+      // A queue merge changes the file view, never the branch's own order.
+      const criteria = await context.criteriaAt?.(subject);
+      const keyFor = (request: boolean) =>
+        contentKey(
+          reviewContent(
+            current.review!,
+            config,
+            role,
+            contract,
+            context.authored,
+            criteria ? { criteria, request } : undefined,
+          ),
+          profile,
+        );
+      let key = keyFor(false);
+      const withWords = criteria && original.rules !== key.rules ? keyFor(true) : null;
+      const request = withWords?.rules === original.rules;
+      if (withWords && request) key = withWords;
       // Keep the released view and stored key intact. Versions 4 and 5 carry both import projections.
       // A removed or renamed dependency may no longer resolve in the current view.
       // Apply the same authored paths to both sets, including old targets and reversions.
@@ -170,7 +185,9 @@ export async function recordValidity(
         baseMoved: subject.base !== base,
       });
       if (base === subject.base || sameRequiredPaths(await context.configAt(base), config))
-        return comparison;
+        return comparison.status === 'effective' && criteria
+          ? { ...comparison, request }
+          : comparison;
 
       // A changed required list needs a full round. Keep the actual changes (including
       // imports and reversions), and never describe a new head as an unchanged refresh.

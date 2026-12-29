@@ -44,19 +44,21 @@ export function failedCheck(
   entry: ProbeEntry,
   others: Others,
   next: { readonly options: string; readonly unit: string } | null = null,
+  command = 'temrax review run',
 ): FailedCheck {
-  const found = explained(entry, others);
+  const found = explained(entry, others, command);
   if (next === null) return found;
   const client = CLIENTS[entry.channel] ?? 'this reviewer';
   return {
     message: found.message,
-    hint: `Run temrax review run ${next.options}: the project allows ${next.unit} for this review, too. To stay with ${client}: ${found.hint}`,
+    hint: `Run ${command} ${next.options}: the project allows ${next.unit} for this review, too. To stay with ${client}: ${found.hint}`,
   };
 }
 
 function explained(
   { channel, model, effort, failed, trace, outcome, call, reason, answerLeaked }: ProbeEntry,
   others: Others,
+  command: string,
 ): FailedCheck {
   const client = CLIENTS[channel] ?? 'The client';
   const reviewer = `${client} with ${model}:${effort}`;
@@ -67,7 +69,7 @@ function explained(
   if (reported)
     return {
       message: `${purpose} ${reviewer} ${reported[0]}. ${nothing}`,
-      hint: `${reported[1]} Then run temrax review run again.`,
+      hint: `${reported[1]} Then run ${command} again.`,
     };
   const other = others.passed.find((unit) => !unit.startsWith(`${model}:`));
   const instead =
@@ -79,11 +81,11 @@ function explained(
   const change = `choose another model for this reviewer with temrax agents apply --setup ${others.setup} --reviewers <model>:<effort> and bring temrax.config.json to the default branch.${instead}`;
   const isOpen = ({ attempts, refused }: { attempts: number; refused: number }) =>
     attempts > refused;
-  const update = `Update ${client} and run temrax review run again. If it stays so, ${change}`;
+  const update = `Update ${client} and run ${command} again. If it stays so, ${change}`;
   if (reason === 'unsupported_model')
     return {
       message: `This version of Temrax cannot start ${reviewer}: it does not know this model at this effort. ${nothing}`,
-      hint: `Update Temrax and run temrax review run again. If it stays so, ${change}`,
+      hint: `Update Temrax and run ${command} again. If it stays so, ${change}`,
     };
   if (trace?.leaked || answerLeaked)
     return {
@@ -109,10 +111,10 @@ function explained(
   if (failed.includes('attempt') || failed.includes('completed') || call === null)
     return {
       message: `${purpose} ${reviewer} broke off before it answered${reason === undefined ? '' : ` (${reason})`}. ${nothing}`,
-      hint: `Run temrax review run once more. If it ends the same way, update ${client}.`,
+      hint: `Run ${command} once more. If it ends the same way, update ${client}.`,
     };
   return {
     message: `${purpose} ${reviewer} did not do the check as asked, so Temrax cannot tell what it read. ${nothing}`,
-    hint: `Run temrax review run once more. If it ends the same way, ${change}`,
+    hint: `Run ${command} once more. If it ends the same way, ${change}`,
   };
 }
