@@ -134,6 +134,7 @@ import type { Host } from './host.ts';
 import { githubSite } from './github-site.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
+import { NEWER_RECORD } from './cures.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { fetchMain } from './collection.ts';
@@ -1404,7 +1405,7 @@ const sameIdentity = (left: FileIdentity, right: FileIdentity) =>
 // A candidate awaiting its delivery is counted and retried later. A work job can
 // already disclose the missing binding under its permanent run identifier.
 async function readResults(
-  request: ObserveRequest,
+  { request, newerRecord }: Project,
   kind: ResultKind,
   merges: readonly DeliveryMerge[],
   collected: Collected,
@@ -1585,7 +1586,9 @@ async function readResults(
     tested,
     path,
     identity,
+    newerVersion,
   } of records) {
+    if (newerVersion) newerRecord();
     if (work) collected.workResults.set(digest, work.run);
     if (work?.conversation) collected.workers.add(work.conversation);
     const resolved =
@@ -1785,7 +1788,7 @@ function readJobRecords(
 
 // The gate decision record's exact reader (claim 8): the pull request and the head it names, and
 // what a decision to merge counted. The gate counts a verdict only for a review the base requires.
-const readDecision: DecisionReader = (text) => {
+function readDecision(text: string, newerRecord: () => void): ReturnType<DecisionReader> {
   try {
     const record = parseGovernanceRecord(text, 'gate-decision');
     if (record.schemaVersion === 2) {
@@ -1807,10 +1810,11 @@ const readDecision: DecisionReader = (text) => {
     const said = { decision, reasons: reasons.map(({ code }) => code) };
     return { pullRequest, head, merge, said };
   } catch (error) {
-    if (error instanceof GovernanceRecordRefusal) return null;
-    throw error;
+    if (!(error instanceof GovernanceRecordRefusal)) throw error;
+    if (error.code === 'unsupported_version') newerRecord();
+    return null;
   }
-};
+}
 // The store the observer reads is the schema's store of gate decisions.
 if (governanceRefs['gate-decision'] !== DECISION_STORE) throw new Error('decision store moved');
 
@@ -1936,6 +1940,13 @@ async function readProject(
     observationNamespace(settings).variablePrefix,
   );
   createOwnRoot(host, request);
+  // Several sources and report passes can encounter the same unknown version.
+  let warned = false;
+  const newerRecord = () => {
+    if (warned) return;
+    warned = true;
+    host.output('stderr', Buffer.from(NEWER_RECORD + '\n'));
+  };
   const observedAt = new Date().toISOString();
   const {
     decisions,
@@ -1943,7 +1954,7 @@ async function readProject(
     timedOut: decisionsTimedOut = false,
     incomplete: decisionsIncomplete = false,
     raw: decisionsRaw,
-  } = await readDecisions(request.repository, readDecision);
+  } = await readDecisions(request.repository, (text) => readDecision(text, newerRecord));
   let merges;
   let worktrees;
   try {
@@ -2000,6 +2011,7 @@ async function readProject(
     decisionsTimedOut,
     decisionsIncomplete,
     decisionsRaw,
+    newerRecord,
     merges,
     /** The heads that a stored decision or a fetched reference names, by their pull request. */
     named,
@@ -2083,15 +2095,18 @@ async function readStored(
   destination: ReturnType<typeof openDestination>,
   stream: ObservationStream,
   account: string | undefined,
-  readEntry: EntryReader,
+  onNewerVersion: () => void,
+  seen?: Map<string, JournalEntry>,
 ) {
+  // A team's private journal holds each event in another envelope than the report reads.
+  const readEntry = entryReader(account === undefined && seen ? seen : new Map(), onNewerVersion);
   const privateRead = account
-    ? await readJournal(destination, { account }).catch(() => null)
+    ? await readJournal(destination, { account, onNewerVersion }).catch(() => null)
     : null;
   const lines = account
     ? (privateRead?.entries ?? []).map((entry) => JSON.stringify(entry))
     : await journalLinesOf(destination);
-  return { privateRead, selected: selectStream(lines, stream, readEntry) };
+  return { privateRead, readEntry, selected: selectStream(lines, stream, readEntry) };
 }
 
 function viewOf(
@@ -2355,8 +2370,12 @@ export async function observedProject(host: Host, options: ParsedOptions) {
             repository: request.repository,
           };
           const destination = openDestination(layout, settings.destination);
-          const readEntry = entryReader(new Map());
-          const { selected } = await readStored(destination, request.stream, account, readEntry);
+          const { selected, readEntry } = await readStored(
+            destination,
+            request.stream,
+            account,
+            project.newerRecord,
+          );
           const setup = await projectSetup(project, options, []);
           return viewOf(project, selected, [], null, null, readEntry, setup);
         },
@@ -2498,6 +2517,7 @@ async function collectProject(
   const witnesses = await collectRecords(
     {
       lines: collected.lines,
+      newerRecord: project.newerRecord,
       storedRecords,
       ...(project.decisionsRaw !== undefined && !project.decisionsIncomplete
         ? { preloadedDecisions: project.decisionsRaw }
@@ -2588,7 +2608,7 @@ async function collectProject(
   for (const kind of resultSources.map((source) => source(input))) {
     if (kind.roots.length === 0 && kind.adapter !== routerResultSource.adapter) continue;
     const { awaiting: count, known: skipped } = await readResults(
-      request,
+      project,
       kind,
       merges.merges,
       collected,
@@ -2765,9 +2785,13 @@ async function collectProject(
     seen,
     working: () => alive(() => 'Still sorting what was stored by change.'),
   });
-  // A team's private journal holds each event in another envelope than the report reads.
-  const readEntry = entryReader(account === undefined ? seen : new Map());
-  const { privateRead, selected } = await readStored(destination, stream, account, readEntry);
+  const { privateRead, selected, readEntry } = await readStored(
+    destination,
+    stream,
+    account,
+    project.newerRecord,
+    seen,
+  );
   if (
     collection.status === 'collected' &&
     !collection.pending &&

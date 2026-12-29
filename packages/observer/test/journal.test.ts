@@ -27,6 +27,23 @@ import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { sha256 } from '../src/digest.ts';
 import { git, intervention, settings, world } from './support/world.ts';
 
+test('only an unknown version requests an update in a private journal', async () => {
+  let notices = 0;
+  const journal = await readJournal(
+    {
+      async *lines() {
+        yield '{"schemaVersion":4}';
+        yield '{"schemaVersion":999}';
+        yield '{';
+      },
+    },
+    { account: 'member', onNewerVersion: () => notices++ },
+  );
+  assert.equal(notices, 1);
+  assert.equal(journal.entries.length, 0);
+  assert.equal(journal.invalid, 3);
+});
+
 const at = '2026-01-02T03:05:00Z';
 const events = (count: number) =>
   Array.from({ length: count }, () => parseObserverEvent(JSON.stringify(intervention())));
