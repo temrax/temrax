@@ -7,7 +7,12 @@ import type { ReportPlace } from '@temrax/schema/config';
 import { androidOrMultiplatformCommands, isAndroidOrMultiplatform } from './java-android.ts';
 import { analyzeGradleReports, type GradleSplitTask } from './java-gradle-reports.ts';
 import { gradleModuleCoverage } from './java-gradle-settings.ts';
-import { excludedTagTests, gradleNotRunAnalysis, mavenAnalysis } from './java-not-run.ts';
+import {
+  excludedTagTests,
+  gradleNotRunAnalysis,
+  includedTagTests,
+  mavenAnalysis,
+} from './java-not-run.ts';
 import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
 
 export { javaSetupNotes } from './java-gradle-settings.ts';
@@ -193,11 +198,18 @@ function testsOf(project: PresetProject, tool: BuildTool) {
           unitModules,
           settings.excludedModules,
         )
-      : { kind: 'ok' as const, splits: [] as readonly GradleSplitTask[], excludedTags: [] };
+      : {
+          kind: 'ok' as const,
+          splits: [] as readonly GradleSplitTask[],
+          excludedTags: [],
+          includedTags: [],
+        };
     const tagged =
       reportCheck.kind === 'ok' ? excludedTagTests(project, reportCheck.excludedTags) : [];
+    const included =
+      reportCheck.kind === 'ok' ? includedTagTests(project, reportCheck.includedTags) : [];
     return {
-      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged]),
+      notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged, ...included]),
       excludedModules: settings.excludedModules,
       gradleSplits:
         reportCheck.kind === 'ok' ? reportCheck.splits : ([] as readonly GradleSplitTask[]),

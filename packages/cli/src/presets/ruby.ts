@@ -5,7 +5,13 @@
 // through minitest-junit. Other Minitest layouts need an explicit command.
 import { posix } from 'node:path';
 import { shellWord } from '../shell-word.ts';
-import type { NotRun, PresetAnswer, PresetCommand, PresetProject } from './types.ts';
+import {
+  filteredTestsNotRun,
+  type NotRun,
+  type PresetAnswer,
+  type PresetCommand,
+  type PresetProject,
+} from './types.ts';
 
 export const title = 'Ruby';
 export const markers = ['Gemfile', 'gems.rb', '.rspec', '*.gemspec'];
@@ -363,6 +369,129 @@ function findRakeCustomPatternNotRun(
   return entries;
 }
 
+const rspecValueOption = new Set([
+  '-r',
+  '--require',
+  '-I',
+  '-f',
+  '--format',
+  '-o',
+  '--out',
+  '--order',
+  '--seed',
+  '-O',
+  '--options',
+  '--deprecation-out',
+  '--example-status-persistence-file-path',
+  '--failure-exit-code',
+  '--error-exit-code',
+]);
+
+function splitRspecOptionLine(line: string): readonly string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (escaped) {
+      current += ch;
+      inToken = true;
+      escaped = false;
+      continue;
+    }
+    if (quote !== null) {
+      if (quote === '"' && ch === '\\') escaped = true;
+      else if (ch === quote) quote = null;
+      else current += ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      inToken = true;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      inToken = true;
+    } else if (ch === '#' && !inToken) {
+      break;
+    } else if (/\s/u.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = '';
+        inToken = false;
+      }
+    } else {
+      current += ch;
+      inToken = true;
+    }
+  }
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+const formatFilterArg = (value: string) =>
+  value === '' || /\s/u.test(value) ? JSON.stringify(value) : value;
+
+/** Test-selection options inside a tracked `.rspec` file that Temrax passes via `--options .rspec`. */
+function rspecOptionFilters(text: string): readonly string[] {
+  const tokens = text.split(/\r?\n/u).flatMap((line) => splitRspecOptionLine(line));
+  const filters: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (rspecValueOption.has(token)) {
+      if (i + 1 < tokens.length) i += 1;
+      continue;
+    }
+    if (token === '--only-failures' || token === '--next-failure') {
+      filters.push(token);
+      continue;
+    }
+    if (
+      token === '-t' ||
+      token === '--tag' ||
+      token === '-e' ||
+      token === '--example' ||
+      token === '--exclude-pattern' ||
+      token === '-P' ||
+      token === '--pattern'
+    ) {
+      const value = tokens[i + 1];
+      if (value !== undefined) {
+        filters.push(`${token} ${formatFilterArg(value)}`);
+        i += 1;
+      } else {
+        filters.push(token);
+      }
+      continue;
+    }
+    if (
+      token.startsWith('--tag=') ||
+      token.startsWith('--example=') ||
+      token.startsWith('--exclude-pattern=') ||
+      token.startsWith('--pattern=') ||
+      (token.length > 2 &&
+        (token.startsWith('-t') || token.startsWith('-e') || token.startsWith('-P')))
+    ) {
+      filters.push(token);
+      continue;
+    }
+    if (token === '--default-path' || token.startsWith('--default-path=')) {
+      const value =
+        token === '--default-path' ? tokens[i + 1] : token.slice('--default-path='.length);
+      if (token === '--default-path' && value !== undefined) i += 1;
+      const trimmed = (value ?? '').trim();
+      const normalized =
+        trimmed === '' ? '' : posix.normalize(trimmed.replaceAll('\\', '/')).replace(/\/+$/u, '');
+      if (normalized !== '' && normalized !== 'spec') {
+        filters.push(`--default-path ${formatFilterArg(value!)}`);
+      }
+    }
+  }
+  return filters;
+}
+
 export function commands({ paths, read }: PresetProject): PresetAnswer {
   const ownPaths = paths.filter((path) => !ignoredPath.test(path));
   const tracked = new Set(ownPaths);
@@ -427,6 +556,13 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
       return `${manifest} does not declare RSpec, so name the spec suite with --test-command and --test-reports.`;
     }
 
+    if (tracked.has('.rspec')) {
+      const filters = rspecOptionFilters(read('.rspec') ?? '');
+      if (filters.length > 0) {
+        notRun.push(filteredTestsNotRun('.', '.rspec', `.rspec (${filters.join(', ')})`));
+      }
+    }
+
     configured.push({
       name: 'rspec',
       tool: 'bundle',
@@ -458,6 +594,6 @@ export function commands({ paths, read }: PresetProject): PresetAnswer {
     commands: configured,
     environment: [...rubyEnvironment],
     testFiles: specCount + (autoRailsMinitest ? railsLayout.defaultTests.length : 0),
-    ...left,
+    ...(notRun.length > 0 ? { notRun } : {}),
   };
 }

@@ -766,3 +766,80 @@ test('V1.192: Rails Minitest gives a runnable command without minitest-junit and
     }
   }
 });
+
+test('V1.362: tracked .rspec filters passed via --options .rspec are named in notRun, non-filter options stay quiet', () => {
+  const base = {
+    Gemfile: 'source "https://rubygems.org"\ngem "rspec"\n',
+    'spec/unit_spec.rb': 'RSpec.describe "unit" do end\n',
+    'spec/integration/api_spec.rb': 'RSpec.describe "api", :integration do end\n',
+  };
+
+  // Named: tag filter in tracked .rspec.
+  const tagFiltered = commands(
+    project({ ...base, '.rspec': '--require spec_helper\n--tag ~integration\n' }),
+  );
+  assert.ok(typeof tagFiltered !== 'string', String(tagFiltered));
+  assert.deepEqual(tagFiltered.notRun, [
+    {
+      folder: '.',
+      file: '.rspec',
+      reason: 'filters tests through .rspec (--tag ~integration)',
+    },
+  ]);
+
+  // Named: exclude-pattern and default-path outside spec/.
+  const patternFiltered = commands(
+    project({
+      ...base,
+      '.rspec': '--exclude-pattern "spec/integration/**/*_spec.rb"\n--default-path spec/unit\n',
+    }),
+  );
+  assert.ok(typeof patternFiltered !== 'string', String(patternFiltered));
+  assert.deepEqual(patternFiltered.notRun, [
+    {
+      folder: '.',
+      file: '.rspec',
+      reason:
+        'filters tests through .rspec (--exclude-pattern spec/integration/**/*_spec.rb, --default-path spec/unit)',
+    },
+  ]);
+
+  // Named: --profile (no numeric arg) followed by -t and --only-failures is not swallowed.
+  const shortAndFlag = commands(
+    project({
+      ...base,
+      '.rspec': '--profile\n-t ~slow\n--only-failures\n',
+    }),
+  );
+  assert.ok(typeof shortAndFlag !== 'string', String(shortAndFlag));
+  assert.deepEqual(shortAndFlag.notRun, [
+    {
+      folder: '.',
+      file: '.rspec',
+      reason: 'filters tests through .rspec (-t ~slow, --only-failures)',
+    },
+  ]);
+
+  // Twin (nothing to name): formatting/require/commented/default-path spec options only.
+  const nonFilterOnly = commands(
+    project({
+      ...base,
+      '.rspec': [
+        '--require spec_helper',
+        '--color',
+        '--format documentation',
+        '--order random',
+        '--profile',
+        '--default-path spec',
+        '# --tag ~integration',
+      ].join('\n'),
+    }),
+  );
+  assert.ok(typeof nonFilterOnly !== 'string', String(nonFilterOnly));
+  assert.equal(nonFilterOnly.notRun, undefined);
+
+  // Twin (nothing to name): no tracked .rspec file.
+  const withoutDotRspec = commands(project(base));
+  assert.ok(typeof withoutDotRspec !== 'string', String(withoutDotRspec));
+  assert.equal(withoutDotRspec.notRun, undefined);
+});

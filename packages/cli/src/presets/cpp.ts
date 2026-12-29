@@ -15,7 +15,12 @@ import {
   type CMakeFile,
 } from './cmake-folders.ts';
 import { testOptions } from './cmake-options.ts';
-import type { NotRun, PresetAnswer, PresetProject } from './types.ts';
+import {
+  filteredTestsNotRun,
+  type NotRun,
+  type PresetAnswer,
+  type PresetProject,
+} from './types.ts';
 
 export const title = 'C or C++';
 export const markers = [
@@ -489,7 +494,21 @@ function chooseBuild(
   if (preset)
     return usable.length + misnamed.length > 1
       ? choosePreset(presets)
-      : { build: preset, notRun: [] };
+      : {
+          build: preset,
+          notRun:
+            preset.filter.length > 0
+              ? [
+                  filteredTestsNotRun(
+                    '.',
+                    'CMakePresets.json',
+                    `CMake test preset "${preset.name}" (${preset.filter
+                      .map((arg) => (/\s/u.test(arg) ? JSON.stringify(arg) : arg))
+                      .join(' ')})`,
+                  ),
+                ]
+              : [],
+        };
   if (misnamed.length === 0 && needToolchain)
     return `CMakePresets.json has no test preset, and each of its configure presets names a toolchain file that a plain build would miss: ${untested.join(', ')}. Add a preset to testPresets with the name of the configure preset that counts, commit it and run temrax init again.`;
   if (misnamed.length > 0)

@@ -275,11 +275,21 @@ test('Gradle names excluded JUnit tags only in the affected tests', () => {
   );
   for (const text of [
     exclusion.replace('integration', 'fast'),
-    exclusion.replace('excludeTags', 'includeTags'),
     exclusion.replace('tasks.test', 'tasks.integrationTest'),
     `plugins { java } // ${exclusion}`,
   ])
     assert.deepEqual(notRun({ ...sources, 'api/build.gradle': text }), []);
+  // V1.362: includeTags on `test` leaves out untagged tests (InvoiceTest / OtherTest) and is named.
+  assert.deepEqual(
+    notRun({ ...sources, 'api/build.gradle': exclusion.replace('excludeTags', 'includeTags') }),
+    [
+      [
+        'api',
+        'api/build.gradle',
+        'filters tests through JUnit includeTags ("slow", "integration")',
+      ],
+    ],
+  );
   assert.deepEqual(notRun({ ...sources, 'build.gradle': groovy }), []);
   const all = exclusion.replace('tasks.test', 'tasks.withType<Test>().configureEach');
   assert.deepEqual(notRun({ ...sources, 'api/build.gradle.kts': all }), missing);
@@ -293,6 +303,86 @@ test('Gradle names excluded JUnit tags only in the affected tests', () => {
   assert.match(
     notRun({ ...sources, 'api/build.gradle.kts': dynamic })[0]![2]!,
     /check excludeTags/u,
+  );
+});
+
+test('V1.362: Gradle names JUnit includeTags when tests are left out and stays quiet when every test matches', () => {
+  const twoTags = {
+    'settings.gradle.kts': 'rootProject.name = "demo"\n',
+    'src/test/java/UnitTest.java': `@Tag("fast") class UnitTest { ${it} }`,
+    'src/test/java/SlowTest.java': `@Tag("slow") class SlowTest { ${it} }`,
+  };
+  const includeFast = 'tasks.test { useJUnitPlatform { includeTags("fast") } }';
+
+  // Named: SlowTest does not match includeTags("fast").
+  assert.deepEqual(notRun({ ...twoTags, 'build.gradle.kts': includeFast }), [
+    ['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")'],
+  ]);
+
+  // Named: untagged test file does not match includeTags("fast").
+  assert.deepEqual(
+    notRun({
+      'settings.gradle.kts': 'rootProject.name = "demo"\n',
+      'build.gradle.kts': includeFast,
+      'src/test/java/UnitTest.java': `@Tag("fast") class UnitTest { ${it} }`,
+      'src/test/java/PlainTest.java': `class PlainTest { ${it} }`,
+    }),
+    [['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")']],
+  );
+
+  // Named: dynamic/unresolved includeTags expression cannot be proven to match all tests.
+  assert.deepEqual(
+    notRun({
+      ...twoTags,
+      'build.gradle.kts': 'tasks.test { useJUnitPlatform { includeTags(selectedTag) } }',
+    }),
+    [['.', 'build.gradle.kts', 'filters tests through unresolved JUnit includeTags filter']],
+  );
+
+  // Named via root subprojects block on a submodule with an untagged test.
+  assert.deepEqual(
+    notRun({
+      ...gradle,
+      'build.gradle.kts': `subprojects { ${includeFast} }`,
+    }),
+    [['api', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")']],
+  );
+
+  // Twin (nothing to name): every test file in src/test carries one of the included tags.
+  assert.deepEqual(
+    notRun({
+      ...twoTags,
+      'build.gradle.kts': 'tasks.test { useJUnitPlatform { includeTags("fast", "slow") } }',
+    }),
+    [],
+  );
+
+  // Twin (nothing to name): a wired extra task covers the remaining tagged tests.
+  const withWiredSlow = [
+    includeFast,
+    'tasks.register<Test>("slowTest") { useJUnitPlatform { includeTags("slow") } }',
+    'check.dependsOn("slowTest")',
+  ].join('\n');
+  assert.deepEqual(notRun({ ...twoTags, 'build.gradle.kts': withWiredSlow }), []);
+
+  // Named: a wired task with its own testClassesDirs (separate source set) does not cover src/test.
+  const withSeparateSourceSetTask = [
+    includeFast,
+    'tasks.register<Test>("integrationTest") { testClassesDirs = sourceSets["integrationTest"].output.classesDirs; useJUnitPlatform() }',
+    'check.dependsOn("integrationTest")',
+  ].join('\n');
+  assert.deepEqual(notRun({ ...twoTags, 'build.gradle.kts': withSeparateSourceSetTask }), [
+    ['.', 'build.gradle.kts', 'filters tests through JUnit includeTags ("fast")'],
+  ]);
+
+  // Twin (nothing to name): includeTags only on an extra task, not on `test` or `withType(Test)`.
+  assert.deepEqual(
+    notRun({
+      ...twoTags,
+      'build.gradle.kts':
+        'tasks.register<Test>("smokeTest") { useJUnitPlatform { includeTags("fast") } }',
+    }),
+    [],
   );
 });
 

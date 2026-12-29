@@ -1,9 +1,9 @@
 // The tests of a Java or Kotlin project that its own build leaves out. Build files are read as text
 // and never evaluated, so only what stands there in so many words counts.
 import { posix } from 'node:path';
-import type { ExcludedTag } from './java-gradle-reports.ts';
+import type { ExcludedTag, IncludedTags } from './java-gradle-reports.ts';
 import { tokenizeGradle } from './java-gradle-settings.ts';
-import type { NotRun, PresetProject } from './types.ts';
+import { filteredTestsNotRun, type NotRun, type PresetProject } from './types.ts';
 
 const testSign =
   /@(?:\w+\.)*(?:Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|RunWith|Suite|JCStressTest)\b|\b(?:extends\s+(?:TestCase|Specification)\b|class\s+\w+\s*:\s*\w+Spec\s*\()/u;
@@ -1186,6 +1186,73 @@ export function excludedTagTests(
           ? `excludes JUnit tag "${tag}" — remove it from excludeTags`
           : 'uses an unresolved tag filter — check excludeTags',
       });
+    }
+  }
+  return distinct(missing);
+}
+
+export function includedTagTests(
+  project: PresetProject,
+  filters: readonly IncludedTags[],
+): readonly NotRun[] {
+  if (!filters.length) return [];
+  const byModule = Map.groupBy(filters, ({ folder }) => folder);
+  const missing: NotRun[] = [];
+  for (const [folder, rules] of byModule) {
+    const testPaths = project.paths.filter((path) => {
+      const source = gradleSource.exec(path);
+      return source?.[2] === 'test' && (source[1] ?? '.') === folder;
+    });
+    const testFiles = testPaths
+      .map((path) => ({ path, text: project.read(path) ?? '' }))
+      .filter(({ text }) => testSign.test(sourceCode(text)));
+    if (testFiles.length === 0) continue;
+
+    const allTags = rules.flatMap((rule) => rule.tags);
+    const hasUnresolved = allTags.includes(null);
+    const literalTags = [...new Set(allTags.filter((tag): tag is string => tag !== null))];
+    const alternatives = rules.flatMap((rule) => rule.alternatives);
+    const file = rules[0]!.file;
+
+    if (hasUnresolved) {
+      missing.push(filteredTestsNotRun(folder, file, 'unresolved JUnit includeTags filter'));
+      continue;
+    }
+    if (literalTags.length === 0) continue;
+
+    const leftOut = testFiles.some(({ path, text }) => {
+      const tags = junitTags(text);
+      if (literalTags.some((tag) => tags.has(tag))) return false;
+      const classes = compiledClasses(sourceCode(text), path);
+      return !alternatives.some((alt) => {
+        if (alt.includeTags.includes(null) || alt.excludeTags.includes(null)) return false;
+        if (
+          alt.includeTags.length > 0 &&
+          !alt.includeTags.some((tag) => tag !== null && tags.has(tag))
+        )
+          return false;
+        if (alt.excludeTags.some((tag) => tag !== null && tags.has(tag))) return false;
+        const includes = alt.classes.filter((rule) => !rule.exclude);
+        return classes.every(
+          (cls) =>
+            !alt.classes.some(
+              ({ exclude, pattern }) =>
+                exclude && (pattern === null || posix.matchesGlob(cls, pattern)),
+            ) &&
+            (!includes.length ||
+              includes.some(({ pattern }) => pattern !== null && posix.matchesGlob(cls, pattern))),
+        );
+      });
+    });
+
+    if (leftOut) {
+      missing.push(
+        filteredTestsNotRun(
+          folder,
+          file,
+          `JUnit includeTags (${literalTags.map((tag) => JSON.stringify(tag)).join(', ')})`,
+        ),
+      );
     }
   }
   return distinct(missing);

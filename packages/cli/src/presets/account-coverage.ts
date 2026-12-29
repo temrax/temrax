@@ -5,7 +5,7 @@
 import { posix } from 'node:path';
 import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
-import type { PresetCommand } from './types.ts';
+import { filteredTestsNotRun, type PresetCommand } from './types.ts';
 
 export interface ObservedPreset {
   /** Project folder relative to repository root (`.` for root). */
@@ -50,6 +50,9 @@ export interface PhpUnitConfigInfo {
   readonly configPath: string;
   readonly suites: readonly PhpUnitSuite[];
   readonly excludedGroups: readonly string[];
+  /** Non-null only when `<phpunit defaultTestSuite="...">` leaves at least one `<testsuite>` out. */
+  readonly defaultTestSuite: string | null;
+  readonly defaultSuites: readonly PhpUnitSuite[] | null;
 }
 
 export interface JsWorkspaceInfo {
@@ -132,7 +135,7 @@ const XCODEGEN_TEST_TARGET =
 // Partial `notRun` entries describe one side script, option, lockfile, doc test, or excluded group
 // and never account for arbitrary uncovered test files elsewhere in the same folder tree.
 const PARTIAL_NOT_RUN_REASON =
-  /^(?:is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has a separate (?:local )?"|runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
+  /^(?:filters tests through |is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has a separate (?:local )?"|runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
 
 const SCOPED_SRC_SET_REASON =
   /^(?:has (?:device|platform|integration) tests in|does not add the tests in) "(src\/[^"]+)"/u;
@@ -2536,6 +2539,10 @@ export function phpCommandConfigPath(
   return null;
 }
 
+function hasExplicitPhpUnitTestSuite(args: readonly string[]): boolean {
+  return args.some((arg) => arg === '--testsuite' || arg.startsWith('--testsuite='));
+}
+
 export function parsePhpUnitConfig(
   configPath: string,
   read: (path: string) => string | null,
@@ -2545,9 +2552,21 @@ export function parsePhpUnitConfig(
   const xml = raw.replace(/<!--[\s\S]*?-->/gu, '');
   const configDir = posix.dirname(configPath);
 
-  const suites: PhpUnitSuite[] = [];
-  for (const suiteMatch of xml.matchAll(/<testsuite\b[^>]*>([\s\S]*?)<\/testsuite>/giu)) {
-    const body = suiteMatch[1]!;
+  const phpunitAttrs = /<phpunit(?=[\s/>])([^>]*)>/iu.exec(xml)?.[1] ?? '';
+  const defaultTestSuiteRaw =
+    /\bdefaultTestSuite\s*=\s*(["'])(.*?)\1/iu.exec(phpunitAttrs)?.[2]?.trim() ?? '';
+  const defaultSuiteNames = defaultTestSuiteRaw
+    ? defaultTestSuiteRaw
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+    : [];
+
+  const namedSuites: { readonly name: string; readonly suite: PhpUnitSuite }[] = [];
+  for (const suiteMatch of xml.matchAll(/<testsuite(?=[\s/>])([^>]*)>([\s\S]*?)<\/testsuite>/giu)) {
+    const attrs = suiteMatch[1]!;
+    const suiteName = /\bname\s*=\s*(["'])(.*?)\1/iu.exec(attrs)?.[2]?.trim() ?? '';
+    const body = suiteMatch[2]!;
     const directories: PhpUnitDirectory[] = [];
     const files: string[] = [];
     const excludes: string[] = [];
@@ -2567,8 +2586,19 @@ export function parsePhpUnitConfig(
       const resolved = joinRelative(configDir, exMatch[1]!.trim());
       if (resolved !== null && !excludes.includes(resolved)) excludes.push(resolved);
     }
-    if (directories.length > 0 || files.length > 0) suites.push({ directories, files, excludes });
+    if (directories.length > 0 || files.length > 0) {
+      namedSuites.push({ name: suiteName, suite: { directories, files, excludes } });
+    }
   }
+
+  const suites = namedSuites.map((entry) => entry.suite);
+  const selected =
+    defaultSuiteNames.length > 0
+      ? namedSuites
+          .filter((entry) => defaultSuiteNames.includes(entry.name))
+          .map((entry) => entry.suite)
+      : null;
+  const narrowsSuites = selected !== null && suites.length > 0 && selected.length < suites.length;
 
   const excludedGroups: string[] = [];
   for (const groupsMatch of xml.matchAll(/<groups\b[^>]*>([\s\S]*?)<\/groups>/giu)) {
@@ -2582,7 +2612,13 @@ export function parsePhpUnitConfig(
     }
   }
 
-  return { configPath, suites, excludedGroups };
+  return {
+    configPath,
+    suites,
+    excludedGroups,
+    defaultTestSuite: narrowsSuites ? defaultTestSuiteRaw : null,
+    defaultSuites: narrowsSuites ? selected : null,
+  };
 }
 
 function phpPatternMatchesDir(pattern: string, fileDir: string): boolean {
@@ -2611,9 +2647,20 @@ export function phpCommandCoversFile(
 
   const configPath = phpCommandConfigPath(command, ctx);
   const config = configPath !== null ? ctx.phpUnitConfig(configPath) : null;
-  if (config !== null && config.suites.length > 0) {
+  const args = command.args ?? [];
+  const activeSuites =
+    config === null
+      ? null
+      : config.defaultSuites !== null && !hasExplicitPhpUnitTestSuite(args)
+        ? config.defaultSuites
+        : config.suites;
+  if (
+    config !== null &&
+    activeSuites !== null &&
+    (activeSuites.length > 0 || config.defaultSuites !== null)
+  ) {
     const name = posix.basename(filePath);
-    return config.suites.some(({ directories, files, excludes }) => {
+    return activeSuites.some(({ directories, files, excludes }) => {
       const included =
         files.includes(filePath) ||
         directories.some(
@@ -2626,7 +2673,6 @@ export function phpCommandCoversFile(
     });
   }
 
-  const args = command.args ?? [];
   const lastArg = args.at(-1);
   if (
     lastArg &&
@@ -2718,23 +2764,40 @@ export function refusedPresetCoversFile(
   return true;
 }
 
-/** Finds excluded non-benchmark PHPUnit groups declared by planned PHP commands. */
+/** Finds excluded non-benchmark PHPUnit groups and active `defaultTestSuite` filters declared by planned PHP commands. */
 export function findExcludedPhpUnitGroups(
   observed: readonly ObservedPreset[],
   ctx: AccountCoverageContext,
 ): readonly AccountNotRun[] {
   const out: AccountNotRun[] = [];
-  const seen = new Set<string>();
+  const seenGroups = new Set<string>();
+  const seenDefaultSuites = new Set<string>();
   for (const obs of observed) {
     if (obs.technology !== 'PHP') continue;
     for (const command of obs.commands) {
       const configPath = phpCommandConfigPath(command, ctx);
-      if (configPath === null || seen.has(configPath)) continue;
-      seen.add(configPath);
+      if (configPath === null) continue;
       const info = ctx.phpUnitConfig(configPath);
-      if (info === null || info.excludedGroups.length === 0) continue;
-      const groups = info.excludedGroups;
+      if (info === null) continue;
       const configName = posix.basename(configPath);
+      if (
+        info.defaultTestSuite !== null &&
+        !hasExplicitPhpUnitTestSuite(command.args ?? []) &&
+        !seenDefaultSuites.has(configPath)
+      ) {
+        seenDefaultSuites.add(configPath);
+        out.push({
+          technology: 'PHP',
+          ...filteredTestsNotRun(
+            command.cwd ?? '.',
+            configPath,
+            `defaultTestSuite "${info.defaultTestSuite}" in ${configName}`,
+          ),
+        });
+      }
+      if (info.excludedGroups.length === 0 || seenGroups.has(configPath)) continue;
+      seenGroups.add(configPath);
+      const groups = info.excludedGroups;
       out.push({
         technology: 'PHP',
         folder: command.cwd ?? '.',
