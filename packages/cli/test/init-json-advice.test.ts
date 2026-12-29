@@ -73,7 +73,12 @@ test('init keeps pre-existing ignored settings out of the Git command, even when
   const personal = ['.claude/settings.json', 'CLAUDE.md'];
   const skills = ['spec', 'define', 'ship'].map((name) => `.claude/skills/temrax-${name}/SKILL.md`);
   for (const piped of [true, false]) {
-    const one = project(t, { 'package.json': '{}', '.gitignore': '.claude/\nCLAUDE.md\n' });
+    const one = project(t, {
+      'package.json': '{}',
+      '.gitignore': '.claude/\nCLAUDE.md\n',
+      'AGENTS.md': '# Existing instructions\n',
+    });
+    writeFileSync(join(one.folder, 'wip.txt'), 'draft\n');
     mkdirSync(join(one.folder, '.claude'));
     writeFileSync(join(one.folder, '.claude/settings.json'), '{"env":{"DEMO":"private-marker"}}\n');
     writeFileSync(join(one.folder, 'CLAUDE.md'), 'Personal instructions\n');
@@ -92,7 +97,12 @@ test('init keeps pre-existing ignored settings out of the Git command, even when
       readFileSync(join(one.folder, '.claude/settings.json'), 'utf8'),
       /private-marker/u,
     );
+    assert.match(answer.note, /commit only these setup files: .*temrax\.config\.json/u);
+    assert.ok(answer.note.includes('AGENTS.md'));
+    assert.ok(!answer.note.includes('wip.txt'));
+    if (!piped) assert.ok(shown.includes(answer.note));
     for (const file of personal) {
+      assert.ok(!answer.note.includes(file), answer.note);
       assert.ok(answer.extended.includes(file), file);
       assert.ok(answer.ignored.includes(file), file);
     }
@@ -125,6 +135,58 @@ test('init suggests no command for previously created files on a second setup', 
     /temrax\.config\.json existed before and is ignored by Git\./u,
   );
 });
+
+for (const rule of ['review', 'qa', 'checks', 'defaults']) {
+  test(`init protects saved settings in upgrade advice (${rule})`, async (t) => {
+    const devDependencies = { vitest: '4.0.0', typescript: '5.9.3' };
+    const saved = JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        ...(rule === 'checks' ? { stack: { adapter: 'node', checks: ['typecheck'] } } : {}),
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+      ...(rule === 'review'
+        ? { review: { required: [{ role: 'code-review', paths: 'repository' }] } }
+        : {}),
+      ...(rule === 'qa' ? { qa: { required: [{ role: 'qa', paths: 'repository' }] } } : {}),
+    });
+    const one = project(t, {
+      'temrax.config.json': saved,
+      'lib/a.test.js': 'import { test } from "vitest"; test("name", () => {});\n',
+      'lib/a.ts': 'export const sum = 0;\n',
+      'tsconfig.json': '{"compilerOptions":{"noEmit":true}}\n',
+      'package.json': JSON.stringify({
+        scripts: { test: 'vitest run --reporter=verbose', typecheck: 'tsc --noEmit' },
+        devDependencies,
+      }),
+      'package-lock.json': JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': { devDependencies },
+          'node_modules/typescript': {
+            version: '5.9.3',
+            integrity: 'sha512-' + Buffer.alloc(64).toString('base64'),
+            resolved: 'https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz',
+            bin: { tsc: 'bin/tsc' },
+          },
+        },
+      }),
+    });
+    const { exit, answer } = await one.init();
+    assert.equal(exit, EXIT.passed, JSON.stringify(answer));
+    assert.equal(readFileSync(join(one.folder, 'temrax.config.json'), 'utf8'), saved);
+    for (const output of [JSON.stringify(answer), one.shown()]) {
+      if (rule === 'defaults') {
+        assert.match(output, /delete temrax\.config\.json and run temrax init again/u);
+        assert.match(output, /discards all saved settings/u);
+      } else {
+        assert.doesNotMatch(output, /delete temrax\.config\.json/u);
+      }
+    }
+  });
+}
 
 const examples: readonly [Files, readonly string[], ...string[]][] = [
   [
