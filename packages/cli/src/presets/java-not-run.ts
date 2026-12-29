@@ -650,8 +650,20 @@ function reachableMavenModules(project: PresetProject): {
     }
   };
   for (const profile of blocks(rawRoot, 'profile')) walkProfile('.', profile);
-  if (rootModules.length === 0 && defaultProfileRoots.length === 0)
-    return { active: null, profileModules };
+  if (rootModules.length === 0 && defaultProfileRoots.length === 0) {
+    const rootPackaging = valueOf(without(rawRoot, 'parent'), 'packaging');
+    const rootHasOwnSources = project.paths.some((path) => path.startsWith('src/'));
+    const hasNestedPom = project.paths.some(
+      (path) => path.endsWith('/pom.xml') && isModule(posix.dirname(path)),
+    );
+    return {
+      active:
+        hasNestedPom && rootHasOwnSources && rootPackaging !== 'pom'
+          ? new Set<string>(['.'])
+          : null,
+      profileModules,
+    };
+  }
   const active = new Set<string>(['.']);
   const queue = [...rootModules.map((mod) => posix.normalize(mod)), ...defaultProfileRoots];
   while (queue.length > 0) {
@@ -730,8 +742,58 @@ function pomlessTychoOf(
   return { active: true, bundles };
 }
 
+const GPG_VERIFY_PHASES = new Set([
+  'validate',
+  'initialize',
+  'generate-sources',
+  'process-sources',
+  'generate-resources',
+  'process-resources',
+  'compile',
+  'process-classes',
+  'generate-test-sources',
+  'process-test-sources',
+  'generate-test-resources',
+  'process-test-resources',
+  'test-compile',
+  'process-test-classes',
+  'test',
+  'prepare-package',
+  'package',
+  'pre-integration-test',
+  'integration-test',
+  'post-integration-test',
+  'verify',
+]);
+
+function hasUnconditionalGpgSign(poms: readonly Pom[], configFlags: MavenConfigFlags): boolean {
+  if (configMayAffectProperty(configFlags, 'gpg.skip') || trueProperty(poms, 'gpg.skip') !== null) {
+    return false;
+  }
+  for (const { text, defaultProfiles } of poms) {
+    const active = without(text, 'pluginManagement') + without(defaultProfiles, 'pluginManagement');
+    for (const plugin of blocks(active, 'plugin')) {
+      const header = without(plugin, 'executions');
+      if (valueOf(header, 'artifactId') !== 'maven-gpg-plugin') continue;
+      const group = valueOf(header, 'groupId');
+      if (group !== undefined && group !== 'org.apache.maven.plugins') continue;
+      if (valueOf(header, 'skip') === 'true') continue;
+      for (const execution of blocks(plugin, 'execution')) {
+        const goals = blocks(execution, 'goal').map((goal) => goal.trim());
+        if (!goals.includes('sign')) continue;
+        const phase = valueOf(execution, 'phase');
+        if (phase !== undefined && !GPG_VERIFY_PHASES.has(phase)) continue;
+        if (valueOf(execution, 'skip') === 'true') continue;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export interface MavenAnalysis {
   readonly failsafeOnly: boolean;
+  readonly skipGpg: boolean;
   readonly notRun: readonly NotRun[];
   readonly excludedModules: readonly string[];
   readonly optionalProfileModules: readonly string[];
@@ -767,9 +829,18 @@ export function mavenAnalysis(
   const unresolvedTestDirs: UnresolvedTestDir[] = [];
   const tychoBundles: TychoBundle[] = [];
   const pomFolderSet = new Set(pomFolders);
+  const configFlags = mavenConfigFlagsOf(project);
+  let skipGpg = false;
 
   for (const folder of pomFolders) {
     const poms = lineage(project, folder);
+    if (
+      !skipGpg &&
+      (active === null || active.has(folder)) &&
+      hasUnconditionalGpgSign(poms, configFlags)
+    ) {
+      skipGpg = true;
+    }
     const ownPom = poms[0];
     if (ownPom && isTychoTestBundle(ownPom.text)) {
       const prefix = folder === '.' ? '' : `${folder}/`;
@@ -1002,6 +1073,7 @@ export function mavenAnalysis(
       coveredUnitTestFiles === 0 &&
       integrationRunners.has('failsafe') &&
       !integrationRunners.has('surefire'),
+    skipGpg,
     notRun: distinct(notRun),
     excludedModules: safeExclusions,
     optionalProfileModules: safeOptionalProfileModules,

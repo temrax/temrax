@@ -3,6 +3,7 @@
 // flags. Config-only setups and plain npm/pnpm projects keep direct commands and the version 7
 // Node adapter byte for byte. Unhandled runners, scripts, or filters are refused by name.
 import { posix } from 'node:path';
+import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
 import { shellWord } from '../shell-word.ts';
 import { UNSAFE_FOR_SCRIPTS } from '../commands/run-command.ts';
@@ -45,6 +46,8 @@ import {
   targetBuildsScope,
   vitestBrowserConfigState,
   vitestBrowserProvider,
+  vitestConfigCovers,
+  vitestConfigExtends,
   vitestHasBrowserConfig,
   vitestHasTopLevelBrowser,
   vitestModeArg,
@@ -542,8 +545,19 @@ function testSelection({ runner, args = [] }: PlannedTarget): string {
       selection.push(...args.slice(index));
       break;
     }
-    if (runner === 'jest' && /^(?:--ci|--runInBand|-i|--coverage(?:=true)?)$/u.test(arg)) continue;
-    if (runner === 'vitest' && /^(?:--run|--watch=false|--coverage(?:=true)?)$/u.test(arg))
+    if (
+      runner === 'jest' &&
+      /^(?:--ci|--runInBand|-i|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+        arg,
+      )
+    )
+      continue;
+    if (
+      runner === 'vitest' &&
+      /^(?:--run|--watch=false|--coverage(?:=true)?|--passWithNoTests(?:=true)?|--pass-with-no-tests(?:=true)?)$/u.test(
+        arg,
+      )
+    )
       continue;
     const [name, value] = splitFlag(arg);
     const flag = suiteFlag(name);
@@ -555,6 +569,77 @@ function testSelection({ runner, args = [] }: PlannedTarget): string {
     }
   }
   return selection.join('\0');
+}
+
+const STANDARD_CONFIG_ENV_VAR =
+  /^(?:CI|NODE_ENV|DEBUG|TZ|HOME|PATH|USER|FORCE_COLOR|NO_COLOR|TERM|GITHUB_ACTIONS|VITEST(?:_[A-Z0-9_]+)?|JEST(?:_[A-Z0-9_]+)?)$/u;
+
+function configReadsCustomEnv(configText: string | null): boolean {
+  if (configText === null) return false;
+  const clean = stripJsComments(configText);
+  for (const match of clean.matchAll(
+    /\bprocess\.env(?:\.([A-Za-z_][A-Za-z0-9_]*)|\[['"]([A-Za-z_][A-Za-z0-9_]*)['"]\])/gu,
+  )) {
+    const name = match[1] ?? match[2];
+    if (!name || STANDARD_CONFIG_ENV_VAR.test(name)) continue;
+    const after = clean.slice(match.index! + match[0].length);
+    // An env read guarded by an inline fallback (`??` / `||`) is an optional setting, not a required prerequisite.
+    if (/^\s*(?:\?\?|\|\|)/u.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+function resolveExplicitConfigPath(scope: string, cfg: string): string | null {
+  const trimmed = cfg.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('{') ||
+    trimmed.startsWith('/') ||
+    /^[A-Za-z]:[\\/]/u.test(trimmed) ||
+    trimmed.includes('${')
+  ) {
+    return null;
+  }
+  const normalized = posix.normalize(scope === '.' ? trimmed : `${scope}/${trimmed}`);
+  if (normalized === '.' || normalized === '..' || normalized.startsWith('../')) return null;
+  return normalized;
+}
+
+function effectiveVitestConfigPath(
+  scope: string,
+  args: readonly string[],
+  explicitField: string | undefined,
+  paths: readonly string[],
+  memberMap: ReadonlyMap<string, WorkspaceMember>,
+): string | null {
+  const explicit = explicitField ?? configArgFrom(args);
+  if (explicit) return resolveExplicitConfigPath(scope, explicit);
+  const fallback =
+    scope === '.'
+      ? findConfigFile(paths, '.', /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u)
+      : (memberMap.get(scope)?.vitestConfig ??
+        findConfigFile(
+          paths,
+          scope,
+          /^(?:vitest\.(?:config|workspace)|vite\.config)\.[cm]?[jt]s$/u,
+        ));
+  return fallback ? resolveExplicitConfigPath(scope, fallback) : null;
+}
+
+function missingExplicitConfig(
+  paths: readonly string[],
+  read: PresetProject['read'],
+  scope: string,
+  cfg: string,
+): string | null {
+  const resolvedPath = resolveExplicitConfigPath(scope, cfg);
+  if (!resolvedPath) return null;
+  if (read(resolvedPath) !== null) return null;
+  if (paths.some((entry) => entry === resolvedPath || entry.startsWith(`${resolvedPath}/`))) {
+    return null;
+  }
+  return resolvedPath;
 }
 
 function sameTestSelection(existing: PlannedTarget, target: PlannedTarget): boolean {
@@ -645,13 +730,43 @@ function isTargetCovered(
           ),
         );
       if (existingRestricts) {
-        return existingArgs.join('\0') === args.join('\0');
+        return sameTestSelection(existing, target);
       }
     }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
-    return cfg
-      ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
-      : !changesScope && !configArgFrom(existingArgs);
+    if (
+      cfg
+        ? existingCfg === cfg || existingCfg === `${scope}/${cfg}`
+        : !changesScope && !configArgFrom(existingArgs)
+    ) {
+      return true;
+    }
+    if (
+      runner === 'vitest' &&
+      !changesScope &&
+      !existing.projects &&
+      existing.scope === scope &&
+      !hasRunnerPositionals(args) &&
+      projects.length === 0 &&
+      vitestProjectArgs(existingArgs).length === 0
+    ) {
+      const existingVitestCfg = effectiveVitestConfigPath(
+        existing.scope,
+        existingArgs,
+        existing.config,
+        paths,
+        memberMap,
+      );
+      const targetVitestCfg = effectiveVitestConfigPath(scope, args, undefined, paths, memberMap);
+      if (
+        existingVitestCfg &&
+        targetVitestCfg &&
+        vitestConfigCovers(existingVitestCfg, targetVitestCfg, paths, read)
+      ) {
+        return true;
+      }
+    }
+    return false;
   });
 }
 
@@ -901,6 +1016,54 @@ function scanExtraScripts(
                 : undefined;
           return Boolean(cfgPath && vitestHasTopLevelBrowser(read(cfgPath), target.args ?? []));
         });
+        const hasScopeTrackedJsTests = (targetScope: string) =>
+          targetScope === '.'
+            ? paths.some(
+                (entry) => !/(?:^|\/)node_modules\//u.test(entry) && JS_TEST_FILE.test(entry),
+              )
+            : memberJsTestFiles(paths, targetScope).length > 0;
+        const missingConfigs =
+          hasUnitTests && resolved.length > 0
+            ? resolved.map((target) => {
+                if (
+                  target.runner !== 'jest' &&
+                  target.runner !== 'vitest' &&
+                  target.runner !== 'playwright'
+                ) {
+                  return null;
+                }
+                const explicitCfg = configArgFrom(target.args ?? []);
+                if (!explicitCfg || !hasScopeTrackedJsTests(target.scope)) return null;
+                return missingExplicitConfig(paths, read, target.scope, explicitCfg);
+              })
+            : [];
+        if (missingConfigs.length > 0 && missingConfigs.every((entry) => entry !== null)) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `references missing config "${missingConfigs[0]!}" in its separate "${key}" script`,
+          });
+          continue;
+        }
+        const selectsEnvGatedE2e =
+          hasScopeUnitTests &&
+          /^test[:_-]e2e(?:[:_-]|$)/iu.test(key) &&
+          resolved.length > 0 &&
+          resolved.every((target) => target.runner === 'vitest' || target.runner === 'jest') &&
+          resolved.some((target) => {
+            const explicitCfg = configArgFrom(target.args ?? []);
+            if (!explicitCfg) return false;
+            const cfgPath = resolveExplicitConfigPath(target.scope, explicitCfg);
+            return cfgPath !== null && configReadsCustomEnv(read(cfgPath));
+          });
+        if (selectsEnvGatedE2e) {
+          notRun.push({
+            folder: scope,
+            file: manifestPath(scope),
+            reason: `runs browser or end-to-end tests in its separate "${key}" script, not in unit tests`,
+          });
+          continue;
+        }
         const isSeparateVitestBrowserOrE2e =
           hasUnitTests &&
           resolved.length > 0 &&
@@ -1056,9 +1219,52 @@ function scanExtraScripts(
             }
             break;
           }
-          const upgradeIndex = target.coverage
+          let upgradeIndex = target.coverage
             ? planned.findIndex((entry) => sameTestSelection(entry, target))
             : -1;
+          const isSpecialVitestKey =
+            /^test[:_-](?:e2e|browser|visual|dts|types?)(?:[:_-]|$)/iu.test(key);
+          if (
+            upgradeIndex < 0 &&
+            target.runner === 'vitest' &&
+            !isSpecialVitestKey &&
+            !hasSuiteFilter(target.args ?? []) &&
+            !hasRunnerPositionals(target.args ?? []) &&
+            vitestProjectArgs(target.args ?? []).length === 0
+          ) {
+            const targetVitestCfg = effectiveVitestConfigPath(
+              target.scope,
+              target.args ?? [],
+              target.config,
+              paths,
+              memberMap,
+            );
+            if (targetVitestCfg) {
+              upgradeIndex = planned.findIndex((entry) => {
+                if (
+                  entry.runner !== 'vitest' ||
+                  entry.scope !== target.scope ||
+                  entry.projects ||
+                  (entry.wrapped && !target.wrapped) ||
+                  hasSuiteFilter(entry.args ?? []) ||
+                  hasRunnerPositionals(entry.args ?? []) ||
+                  vitestProjectArgs(entry.args ?? []).length > 0
+                ) {
+                  return false;
+                }
+                const entryCfg = effectiveVitestConfigPath(
+                  entry.scope,
+                  entry.args ?? [],
+                  entry.config,
+                  paths,
+                  memberMap,
+                );
+                return (
+                  entryCfg !== null && vitestConfigExtends(targetVitestCfg, entryCfg, paths, read)
+                );
+              });
+            }
+          }
           if (upgradeIndex >= 0) planned[upgradeIndex] = target;
           else planned.push(target);
           if (nestedDirs.has(target.scope)) ctx.coveredNested?.add(target.scope);
@@ -3001,8 +3207,11 @@ function planCommands(
         (target.scriptKey === undefined || target.scriptKey === 'test') &&
         /^(?:node|playwright)$/u.test(target.runner) &&
         !target.wrapped &&
-        (target.runner === 'node' ||
-          (!target.args?.length && !target.addRun && rootPlaywrightStatic)),
+        (target.runner === 'node'
+          ? target.scriptKey === 'test'
+            ? readNodeTestScript(rawTestScript).outcome === 'read'
+            : !target.args?.length
+          : !target.args?.length && !target.addRun && rootPlaywrightStatic),
     );
   return {
     commands: result,
