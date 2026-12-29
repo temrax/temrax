@@ -1,4 +1,5 @@
 // The project folder and its two configurations, as both `temrax agents` commands read them.
+import { spawnSync } from 'node:child_process';
 import { originDefault } from '../origin-default.ts';
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -107,6 +108,23 @@ export async function isCommitted(repository: string, commit: string, git: strin
     if (error instanceof ConfigRefusal) return error.code !== 'source_unavailable';
     throw error;
   }
+}
+
+/** Whether `HEAD` holds no commit outside `base` (fail-closed when either commit is absent). */
+export function headInBase(
+  repository: string,
+  head: string | null,
+  base: string | null,
+  git: string,
+): boolean {
+  if (head === null || base === null) return false;
+  if (head === base) return true;
+  const { status } = spawnSync(git, ['merge-base', '--is-ancestor', head, base], {
+    cwd: repository,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
+  return status === 0;
 }
 
 /** Whether the base commit's instructions name criteria — the same question `temrax deliver` asks. */

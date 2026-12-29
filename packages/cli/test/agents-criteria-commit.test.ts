@@ -286,4 +286,66 @@ test('agents review and setup commit follow the same base criteria rule across s
     printedCommands(criteriaReview.text)[2],
     'git commit -m "Set who reviews changes" -m "Criterion none: only Temrax settings" temrax.config.json',
   );
+
+  // 4. On a feature branch with an unmerged commit ahead of origin/trunk, omit Criterion none.
+  runGit('checkout', '--', 'temrax.config.json');
+  runGit('switch', '-c', 'feature/app-work');
+  writeFileSync(join(folder, 'app.js'), 'export const value = 1;\n');
+  runGit('add', 'app.js');
+  runGit('commit', '--quiet', '-m', 'Add application change');
+  const featureReview = await project.run(
+    'agents',
+    'review',
+    '--written-by',
+    'anthropic',
+    '--by',
+    'openai',
+    '--repository',
+    folder,
+  );
+  assert.equal(featureReview.exit, EXIT.passed, featureReview.text);
+  assert.equal(
+    printedCommands(featureReview.text)[2],
+    'git commit -m "Set who reviews changes" temrax.config.json',
+  );
+});
+
+test('agents apply on a feature branch with unmerged work omits Criterion none so deliver still asks for criteria', async (t) => {
+  const at = await withInstructions(t);
+  const { work, bare, base, host, world } = at.world;
+  prepareMainCheckout(work, bare, base);
+
+  git(work, ['switch', '-c', 'feature/app-work']);
+  writeFileSync(join(work, 'app.mjs'), 'export const ready = true;\n');
+  git(work, ['add', 'app.mjs']);
+  git(work, ['commit', '--quiet', '-m', 'Add application code without criteria']);
+
+  const output = await applyAgents(work, host, world.lines, [
+    'apply',
+    '--setup',
+    'review',
+    '--writers',
+    'claude',
+  ]);
+  const commands = printedCommands(output);
+  assert.deepEqual(commands, [
+    'git switch -c temrax-agents',
+    'git add temrax.config.json',
+    'git commit -m "Set who reviews changes" temrax.config.json',
+    'git push -u origin temrax-agents',
+    'gh pr create --fill',
+    'temrax deliver',
+  ]);
+
+  for (const line of commands) {
+    if (line.startsWith('git ')) runPrinted(work, line);
+  }
+  git(work, ['remote', 'set-url', 'origin', 'https://github.com/' + NAME + '.git']);
+  const { deliver } = deliverOnBranch(at, 'temrax-agents');
+  const { exit, answer } = await deliver();
+  assert.equal(exit, EXIT.domainBlocked, JSON.stringify(answer));
+  assert.equal(answer.outcome, 'blocked');
+  assert.equal(answer.stage, 'criteria');
+  assert.equal(answer.reason, 'criteria_missing');
+  assert.equal(at.service.advances().length, 0);
 });
