@@ -528,6 +528,70 @@ test('V1.325 Commit 2: fast-crud empty/missing-dep Jest member skipped, angular-
   assert.equal(dispatchedRealJest.refused, null);
   assert.equal(dispatchedRealJest.commands.length, 2, JSON.stringify(dispatchedRealJest.commands));
 
+  // V1.325 + V1.326 alignment: lerna run test and vp run -r test also skip empty missing-dep Jest
+  // members into notRun while keeping valid declared Jest + test twins selected.
+  for (const [label, rootScript, extraFiles] of [
+    ['lerna', 'lerna run test', { 'lerna.json': JSON.stringify({ packages: ['packages/*'] }) }],
+    ['vp', 'vp run -r test', {}],
+  ] as const) {
+    const emptyDispatched = scan({
+      ...extraFiles,
+      'package.json': JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: rootScript },
+        devDependencies: { vitest: '3.2.0' },
+      }),
+      'package-lock.json': NPM_LOCK,
+      'packages/app/package.json': JSON.stringify({
+        name: '@app/app',
+        scripts: { test: 'vitest run' },
+      }),
+      'packages/app/src/app.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+      'packages/legacy/package.json': JSON.stringify({
+        name: '@app/legacy',
+        scripts: { test: 'jest' },
+      }),
+      'packages/legacy/src/index.ts': 'export const x = 1;\n',
+    });
+    assert.equal(emptyDispatched.refused, null, `${label}: ${emptyDispatched.refused}`);
+    assert.equal(
+      emptyDispatched.commands.length,
+      1,
+      `${label}: ${JSON.stringify(emptyDispatched.commands)}`,
+    );
+    assert.ok(
+      emptyDispatched.notRun.some((entry) => entry.folder === 'packages/legacy'),
+      `${label}: ${JSON.stringify(emptyDispatched.notRun)}`,
+    );
+
+    const validDispatched = scan({
+      ...extraFiles,
+      'package.json': JSON.stringify({
+        workspaces: ['packages/*'],
+        scripts: { test: rootScript },
+        devDependencies: { vitest: '3.2.0' },
+      }),
+      'package-lock.json': NPM_LOCK,
+      'packages/app/package.json': JSON.stringify({
+        name: '@app/app',
+        scripts: { test: 'vitest run' },
+      }),
+      'packages/app/src/app.test.ts': 'import { test } from "vitest"; test("ok", () => {});\n',
+      'packages/legacy/package.json': JSON.stringify({
+        name: '@app/legacy',
+        scripts: { test: 'jest' },
+        devDependencies: { jest: '29.7.0' },
+      }),
+      'packages/legacy/src/legacy.test.ts': 'test("ok", () => {});\n',
+    });
+    assert.equal(validDispatched.refused, null, `${label}: ${validDispatched.refused}`);
+    assert.equal(
+      validDispatched.commands.length,
+      2,
+      `${label}: ${JSON.stringify(validDispatched.commands)}`,
+    );
+  }
+
   // just-jeb/angular-builders shape: members run `jest --config ../../jest-ut.config.js` with no root jest config.
   const angularBuilders = scan({
     'package.json': JSON.stringify({

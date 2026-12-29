@@ -41,9 +41,26 @@ const APP_FRAMEWORKS: ReadonlySet<string> = new Set([
 ]);
 
 const IGNORED_JS_CANDIDATE =
-  /(?:^|\/)(?:\.git|\.github|\.local|\.?venv|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|docs?|documentation|website|site|antora|diagrams|[\w.-]+-docs|docs-[\w.-]+|bin|obj|target|build|dist)\//iu;
+  /(?:^|\/)(?:\.git|\.github|\.local|\.?venv|node_modules|vendor|_vendored|deps|third_party|testdata|fixtures|examples?|samples?|_?templates?|docs?|documentation|website|site|antora|diagrams|[\w.-]+-docs|docs-[\w.-]+|bin|obj|target|build|dist)\//iu;
 
-const JS_TEST_FILE = /(?:^|\/)(?:[^/]+\.(?:test|spec)|[^/]+_test|test_[^/]+)\.(?:[cm]?[jt]sx?)$/iu;
+const HELPER_BASENAME =
+  /^(?:conftest|__init__|test_helper|spec_helper|setup|teardown|helper|helpers|common|util|utils|bootstrap|mod|lib|types|constants|config|fixtures?|mocks?|fakes?|stubs?|data|index)\.[^/]+$|\.config\.[cm]?[jt]s$/iu;
+
+const OUTSIDE_HELPER_STEM = /^test_(?:utils?|helpers?|support|data|settings|config|base)\.[^/]+$/iu;
+
+const JS_NAMED_TEST = /^(?:[^/]+\.(?:test|spec)(?:-d)?|[^/]+_test)\.[cm]?[jt]sx?$/iu;
+
+const JS_PREFIX_TEST = /^test_[^/]+\.[cm]?[jt]sx?$/iu;
+
+const JS_CHECK_TEST = /_check\.[cm]?[jt]s$/u;
+
+const TEST_FOLDER_SEGMENT =
+  /^(?:tests?|specs?|e2e|integration|it|acceptance|features|__tests__)$/iu;
+
+const LOCALE_PARENT = /^(?:i18n|l10n|locales?|langs?|languages?|translations?|messages?)$/iu;
+
+const TEST_DATA_SEGMENT =
+  /^(?:resources|data|assets|golden|snapshots|__snapshots__|__fixtures__|__mocks__)$/iu;
 
 const PLAIN_JS_PATH = /^(?:[\w.-]+\/)*[\w.-]+\.(?:m|c)?js$/u;
 
@@ -368,6 +385,31 @@ function plainNodeTest(
   return importsOnlyNodeBuiltinsAndTrackedFiles(file, pathSet, read);
 }
 
+function isInsideTestFolder(path: string): boolean {
+  const parts = path.split('/');
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const segment = parts[i]!;
+    if (!TEST_FOLDER_SEGMENT.test(segment)) continue;
+    const lower = segment.toLowerCase();
+    if (lower === 'it' && i > 0 && LOCALE_PARENT.test(parts[i - 1]!)) continue;
+    const srcIndex = parts.lastIndexOf('src', i - 1);
+    if (srcIndex >= 0 && (srcIndex < i - 1 || lower === 'features')) return false;
+    const innerDirs = parts.slice(i + 1, -1);
+    return !innerDirs.some((part) => TEST_DATA_SEGMENT.test(part));
+  }
+  return false;
+}
+
+function isJsTestCandidate(path: string): boolean {
+  if (IGNORED_JS_CANDIDATE.test(path)) return false;
+  const base = posix.basename(path);
+  if (JS_NAMED_TEST.test(base)) return true;
+  if (JS_PREFIX_TEST.test(base)) {
+    return !HELPER_BASENAME.test(base) && !OUTSIDE_HELPER_STEM.test(base);
+  }
+  return JS_CHECK_TEST.test(base) && isInsideTestFolder(path);
+}
+
 function findJsCandidates(
   paths: readonly string[],
   read: (path: string) => string | null,
@@ -375,9 +417,7 @@ function findJsCandidates(
   readonly files: readonly string[];
   readonly testFolderPackages: readonly string[];
 } {
-  const files = paths
-    .filter((path) => !IGNORED_JS_CANDIDATE.test(path) && JS_TEST_FILE.test(path))
-    .sort((a, b) => a.localeCompare(b));
+  const files = paths.filter(isJsTestCandidate).sort((a, b) => a.localeCompare(b));
   const testFolderPackages = paths
     .filter(
       (path) =>

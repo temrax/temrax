@@ -507,4 +507,74 @@ test('V1.327: already-configured JS suite, ignored folders, custom non-test comm
         : 'const test = require("node:test");\nconst sum = require("./sum");\ntest("sum", () => sum(1, 2));\n',
   );
   assert.match(String(cjsImplicitJs), /"tool":"node"/u);
+
+  // 6. V1.325 + V1.327 alignment: skip template/ and templates/ scaffolds and test_* helpers,
+  //    keep template-engine/, real test_*.cjs, *.test-d.ts, and test-folder *_check.mjs visible.
+  assert.equal(
+    javascriptExternalNote(
+      [{ ...goCmd, args: ['test', '-json', './...'] }],
+      ['template/check.test.mjs', 'templates/check.test.mjs', 'tests/test_utils.cjs'],
+      unread,
+    ),
+    null,
+  );
+  assert.equal(
+    javascriptExternalNote(
+      [{ ...goCmd, args: ['test', '-json', './...'] }],
+      ['src/journal_process_check.mjs'],
+      unread,
+    ),
+    null,
+  );
+  const templateEngineNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['template-engine/check.test.mjs'],
+    () => selfContainedNodeTest,
+  );
+  assert.match(String(templateEngineNote), /"tool":"node"/u);
+  assert.match(String(templateEngineNote), /template-engine\/check\.test\.mjs/u);
+
+  const realTestPrefixNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['tests/test_card_navigation.cjs'],
+    () => 'const test = require("node:test");\ntest("nav", () => {});\n',
+  );
+  assert.match(String(realTestPrefixNote), /"tool":"node"/u);
+  assert.match(String(realTestPrefixNote), /tests\/test_card_navigation\.cjs/u);
+
+  const typeTestNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['test/exposed.test-d.ts'],
+    () => 'import { expectTypeOf } from "vitest";\nexpectTypeOf(1).toBeNumber();\n',
+  );
+  assert.match(String(typeTestNote), /"tool":"<program>"/u);
+  assert.match(String(typeTestNote), /test\/exposed\.test-d\.ts/u);
+
+  const checkInTestFolderNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['native/tests/journal_process_check.mjs'],
+    () => 'console.log("ok");\n',
+  );
+  assert.match(String(checkInTestFolderNote), /"tool":"<program>"/u);
+  assert.match(String(checkInTestFolderNote), /native\/tests\/journal_process_check\.mjs/u);
+
+  const mixedPairNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['test/exposed.test-d.ts', 'template-engine/check.test.mjs'],
+    () => selfContainedNodeTest,
+  );
+  assert.match(String(mixedPairNote), /"tool":"<program>"/u);
+  assert.doesNotMatch(String(mixedPairNote), /"tool":"node"/u);
+
+  const helperBesideRealNote = javascriptExternalNote(
+    [{ ...goCmd, args: ['test', '-json', './...'] }],
+    ['tests/test_utils.cjs', 'tests/test_card_navigation.cjs'],
+    (path) =>
+      path === 'tests/test_utils.cjs'
+        ? assert.fail('must not read test_utils helper')
+        : 'const test = require("node:test");\ntest("nav", () => {});\n',
+  );
+  assert.match(String(helperBesideRealNote), /"tool":"node"/u);
+  assert.match(String(helperBesideRealNote), /tests\/test_card_navigation\.cjs/u);
+  assert.doesNotMatch(String(helperBesideRealNote), /test_utils/u);
 });
