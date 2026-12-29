@@ -106,7 +106,8 @@ exits quietly on unrecognized input so logging cannot prevent a client from star
 
 All listed keys are **stable** within their schema version. Start with
 [`schemaVersion` 10](../../packages/schema/config-v10.schema.json) for a project with its own test
-commands, a written list of its agents or reviewers for each author. The
+commands, a written list of its agents or reviewers for each author. Use version 11 to
+[reserve the merge for the owner](configuration-contract.md#reserve-the-merge-for-the-owner). The
 [configuration contract](configuration-contract.md) describes older layers and
 the trust boundary. Read `[]` as one item in an array. For a resource, only
 `postgres-docker` accepts `container`, `port` and `image`.
@@ -125,7 +126,7 @@ the trust boundary. Read `[]` as one item in an array. For a resource, only
 | `security.providerData[]` | `provider operations sides attachments exclude` |
 | `delivery` | `stages` |
 | `delivery.stages[]` | `component stage date evidence decision` |
-| `operation` | `mode` |
+| `operation` | `mode`, `merge` (single-user projects from [v11](../../packages/schema/config-v11.schema.json)) |
 | `evidence` | `verify git collection store stack` |
 | `evidence.verify` | `unknown growthApproval effectLevel stateDir` |
 | `evidence.git` | `approvalRef markerRef contractRef` |
@@ -173,7 +174,7 @@ not on this list.
 | --- | --- |
 | v1 | `ci-dispatch`, `ci-history-run`, `ci-shard-result`, `delivery-proof`, `slot-state`, `verify-aggregate-assignment`, `verify-base-plan`, `verify-dispatch`, `verify-green-record`, `verify-history-index`, `verify-known-failing`, `verify-plan-scaffold`, `verify-step-record`, `verify-step`, `review-round-grant` |
 | v1, v2 | `ci-verify-plan`, `ci-verify-run`, `gate-acceptance`, `gate-decision`, `observer-team-ref`, `observer-team-report`, `stack-request`, `stack-response`, `verify-contract-head`, `verify-marker`, `verify-result`, `price-catalog` |
-| v1, v2, v3, v4, v5, v6, v7, v8, v9, v10 | `config` |
+| v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11 | `config` |
 | v1, v2, v3, v4, v5, v6 | `observer-event` |
 | v4 | `observer-report` |
 | v1, v2, v3 | `result`, `verify-plan-approval` |

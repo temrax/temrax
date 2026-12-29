@@ -6,7 +6,7 @@
 // - The review starter (`choosePath`) with the review path in use and a pin after pin-7: a whole
 //   number from 5 through 10 takes the review path; anything else is
 //   `review_unconfigured`.
-// - The contract-head tool against a toy records repository: versions 5 through 10 store the head; an
+// - The contract-head tool against a toy records repository: versions 5 through 11 store the head; an
 //   older version names no contract store (`contract_store_unconfigured`); a version the reader does
 //   not know is unreadable (`config_unreadable`).
 import assert from 'node:assert/strict';
@@ -27,6 +27,7 @@ const STARTER_ROWS: readonly (readonly [string | null, 'review' | 'review_unconf
   ['9', 'review'],
   ['10', 'review'],
   ['11', 'review_unconfigured'],
+  ['12', 'review_unconfigured'],
   ['"10"', 'review_unconfigured'],
   ['1000', 'review_unconfigured'],
   ['6.0', 'review'],
@@ -102,7 +103,7 @@ function recordsAt(
   git(records, 'init', '--quiet');
   const own = JSON.parse(readFileSync(new URL('temrax.config.json', ROOT), 'utf8'));
   // Each older fixture needs exactly the fields its reader accepts.
-  // Only version 10 allows more than ten rounds.
+  // Version 10 first allowed more than ten rounds.
   if (version < 10) own.review.rounds = Math.min(own.review.rounds, 10);
   if (version < 9) delete own.router.budgetPolicy;
   if (version < 8) delete own.qa;
@@ -164,7 +165,9 @@ const HEAD_ROWS: readonly (readonly [
   [8, 'stored'],
   [9, 'stored'],
   [10, 'stored'],
-  [11, 'config_unreadable'],
+  // Version 11 retains the contract store introduced in version 5, while the pinned starter still ends at 10.
+  [11, 'stored'],
+  [12, 'config_unreadable'],
 ];
 
 for (const [version, expected] of HEAD_ROWS)

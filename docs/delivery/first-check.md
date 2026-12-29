@@ -45,7 +45,8 @@ dotnet restore
 
 > GitHub CLI is not signed in or its token is no longer accepted. Run "gh auth login".
 
-Temrax reads and merges your pull request through `gh`. [Install it](https://cli.github.com), then:
+Temrax uses `gh` to read your pull request even when you reserve the merge for yourself.
+[Install it](https://cli.github.com), then:
 
 ```sh
 gh auth login
@@ -117,6 +118,15 @@ Ubuntu 22.04 comes with such a Git (Windows needs Git 2.41 or newer). On Ubuntu 
 sudo add-apt-repository ppa:git-core/ppa
 sudo apt update && sudo apt install git
 ```
+
+## Criteria and Verified
+
+> No commit of this branch names the results the user asked for … Nothing was tested or merged yet.
+> The tests are green, but a reported value differs from the expected one … Nothing was merged.
+
+Follow the numbered steps in `next` for a one-time criteria stop, or fix the code, test, or expected
+value when a reported value differs. For how a merged change reaches **Verified**, see
+[Criteria and Verified](criteria.md).
 
 ## Another stop
 

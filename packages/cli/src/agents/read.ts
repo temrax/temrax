@@ -4,12 +4,13 @@ import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { ConfigRefusal, loadConfig, readConfigSource } from '@temrax/core/config';
 import type { ConfigSource, EffectiveConfig } from '@temrax/core/config';
-import { resolveCommit } from '@temrax/verify';
+import { blobBytes, fileBlob, isAncestor, resolveCommit } from '@temrax/verify';
 import type { Host } from '../host.ts';
 import { checkoutOf } from '../observe-root.ts';
 import { hostPath } from '../options.ts';
 import type { ParsedOptions } from '../options.ts';
 import { CliRefusal } from '../outcome.ts';
+import { criterionLine } from '../procedure.ts';
 import type { Reading } from './text.ts';
 
 type NotRead = Exclude<Reading, { readonly state: 'read' }>;
@@ -106,4 +107,32 @@ export async function isCommitted(repository: string, commit: string, git: strin
     if (error instanceof ConfigRefusal) return error.code !== 'source_unavailable';
     throw error;
   }
+}
+
+/** Whether `HEAD` holds no commit outside `base`, using isolated Git plumbing (fail-closed). */
+export async function headInBase(
+  repository: string,
+  head: string | null,
+  base: string | null,
+  git: string,
+): Promise<boolean> {
+  if (head === null || base === null) return false;
+  if (head === base) return true;
+  try {
+    return await isAncestor({ repository, git }, head, base);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether the base commit's instructions name criteria — the same question `temrax deliver` asks. */
+export async function baseKnowsCriteria(
+  repository: string,
+  commit: string | null,
+  git: string,
+): Promise<boolean> {
+  if (commit === null) return false;
+  const repo = { repository, git };
+  const file = await fileBlob(repo, commit, 'AGENTS.md');
+  return file !== null && (await blobBytes(repo, file)).includes(criterionLine);
 }

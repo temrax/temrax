@@ -40,7 +40,7 @@ For host prerequisites, common first-hour stops, and removal, see
 - `verify` plans, approves and runs the verification of a checkout against its base.
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
-- `gate` decides a pull request, reports the decision and merges it when the gate allows;
+- `gate` reports its decision and merges when allowed unless the project reserves the merge for its owner.
   `gate accept` records an approver's acceptance at a terminal; `gate records` writes the
   operator's contract choice and checks the records a merge queue run is to judge from.
 - `host` marks this host as personal for the subscription of named providers, or removes the mark.
@@ -338,6 +338,15 @@ includes it) and confirms the exact merge tree and both parents. If the base aff
 tests or GitHub still records an older base, include the default branch and deliver again.
 A failed check, changed head or missing proof stops publication. If GitHub returns
 `update_unconfirmed`, read the remote branch before attempting another update.
+
+### Keep the final merge for yourself
+
+Set `schemaVersion` to `11` and `operation.merge` to `"owner"` on the target branch of a
+single-user project. Keep your other settings. After checks and required reviews pass,
+`deliver` and the GitHub gate leave the target and queue unchanged, even on a second run.
+Use the pull request link to merge on GitHub. On another Git server, check the target,
+base and tested commit before merging there. If either tip moved, run delivery again.
+Omit the field or use `"default"` for the usual behavior below.
 
 ### A protected default branch
 
@@ -956,16 +965,19 @@ Without an installed copy, write `npx temrax` for `temrax`.
    [`temrax agents apply`](#temrax-agents-apply).
 
 3. Ask your agent for a change as usual. `temrax deliver` stops with `assignment_missing` until a
-   review is recorded, and names the line to type. The agent runs it in the project folder, on the
-   pushed branch of the pull request:
+   review is recorded, and names the line to type. Put the user's request word for word into a file
+   outside the checkout and run it in the project folder, on the pushed branch of the pull request:
 
    ```sh
-   temrax review run
+   temrax review run --request-file <file>
    ```
 
-   The reviewer reads the change against the title and text of the pull request. Exit 1 means that it
-   asks for changes: the answer lists the findings. Correct them, commit, push and run the same line
-   again. Its `hint` always says what comes next, at the end `temrax deliver`.
+   With `--request-file <file>` (never committed or stored by Temrax), the reviewer compares the
+   criteria and test code against the user's own words so the delivery can reach **Verified**
+   (omitting `--request-file` still runs the review against the pull request title and text, but
+   leaves the landed change **Checks passed, proof open**). Exit 1 means that it asks for changes:
+   the answer lists the findings. Correct them, commit, push and run the same line again. Its `hint`
+   always says what comes next, at the end `temrax deliver`.
    Exit 2 with `probe_failed` means that the reviewer's model did not pass the check of what it can
    read, so it got nothing of the project. The answer says why and which other model to name.
 
@@ -976,7 +988,7 @@ instead of guessing. Then name every family that wrote in the change, as `models
 `temrax.config.json` spells it:
 
 ```sh
-temrax review run --author claude
+temrax review run --request-file <file> --author claude
 ```
 
 Do the same when something was written without one of these commands: by hand with another tool, by a

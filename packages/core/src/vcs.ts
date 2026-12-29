@@ -48,7 +48,7 @@ export type CommitShape = Readonly<{ commits: number; hasMerge: boolean }>;
 /**
  * `verified`: the landing is left to the platform. Nothing was sent, and `methods` are the ways to merge
  * that are allowed, the preferred one first. The reason is what the branch asks, or, when `asks` is
- * empty, the repository: it does not take commits of this `shape` as they are.
+ * empty, either the project reserves the merge for its owner or the repository needs a different shape.
  */
 export type HandOver = Readonly<{
   outcome: 'verified';
@@ -78,6 +78,8 @@ export type PullTarget = Readonly<{
   /** Branch and actual landing when the platform can attest them. */
   branch?: string;
   landedCommit?: string;
+  /** The pull request's reported base, which can differ from the last commit's parent. */
+  pullBase?: string;
 }>;
 
 export function teamMergePath(target: VcsCapabilities): 'queue' | 'serialized' | 'blocked' {
@@ -208,6 +210,8 @@ export interface Vcs {
    * stands against that. Everywhere else it hands over and changes nothing.
    */
   readonly fastForward?: (request: MergeRequest) => Promise<MergeResult | HandOver>;
+  /** Check the same landing for the owner without updating or enqueueing it. */
+  readonly handOver?: (request: MergeRequest) => Promise<HandOver>;
   /** Available for serialization without a platform queue. A missing operation cannot authorize a direct merge. */
   readonly withMergeLock?: WithMergeLock;
   /**

@@ -272,7 +272,7 @@ export const procedure = [
   ],
   [
     'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases. For safeguards, derive expected results independently.',
-    'Check existing behavior.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver --help` shows tool lines). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
+    'Check existing behavior.\nTest refusals and valid cases. Assert each value before reporting it under that name (`temrax deliver --help` shows examples). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
   ],
   [
     'Keep credentials, private files and host paths out of changes and messages.',

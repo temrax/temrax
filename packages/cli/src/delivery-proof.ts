@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { EffectiveConfig } from '@temrax/core/config';
+import { ownerMerges, type EffectiveConfig } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
 import type { DeliveryProof, GateDecision } from '@temrax/schema/governance';
 import {
@@ -373,6 +373,7 @@ async function recordProof(
     landed,
     legacy,
     incomplete: !reading.complete,
+    owner: ownerMerges(config),
     ...(models && { models }),
   });
 }

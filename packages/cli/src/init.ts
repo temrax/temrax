@@ -1292,7 +1292,7 @@ function unmatchedSuites(
   const tools = [...new Set(missing.map(({ tool }) => tool))];
   return {
     missing,
-    message: `No matching test command in the existing setup for ${names.join(', ')}. For custom commands, use schemaVersion 10 and set evidence.stack.adapter to "command" in temrax.config.json on the default branch. Include all test commands and reports. Keep the review rules and other settings.`,
+    message: `No matching test command in the existing setup for ${names.join(', ')}. For custom commands, use schemaVersion 10 or later and set evidence.stack.adapter to "command" in temrax.config.json on the default branch. Include all test commands and reports. Keep the review rules and other settings.`,
     hint: `Check whether your current commands already run the tests that use ${tools.join(', ')}.`,
   };
 }
@@ -1689,7 +1689,7 @@ export async function init(
     if (team || config.teamCheck !== undefined) refuseTeamHost();
     // Keep the project's command layout byte for byte when its host is already confirmed.
     if (config.githubHost !== githubHost)
-      settings = json({ ...config, schemaVersion: 10, githubHost });
+      settings = json({ ...config, schemaVersion: Math.max(config.schemaVersion, 10), githubHost });
   }
 
   const formattedSettings =
@@ -2014,7 +2014,7 @@ export async function init(
         )
       : notCovered.length > 0
         ? [
-            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
+            `Temrax does not test ${notCovered.map((other) => `${other.technology} in "${other.folder}"`).join(', ')}. ${sameConfiguration(settings, nodeDefaultSettings) || sameConfiguration(settings, pythonDefaultSettings) ? `To replace these defaults, delete temrax.config.json and run ${temraxCommand('init')} again with every test command of the project in --test-command and --test-reports.` : 'Use schemaVersion 10 or later and set evidence.stack.adapter to "command" on the default branch. Include all project test commands and reports. Keep the review rules and all other settings.'}`,
           ]
         : []),
     ...notRunLines(notRun),

@@ -52,7 +52,7 @@ test('missing ancestry on a shallow direct checkout asks for history before sugg
 test('an observed difference blocks a direct push, even with equal numbers', async (t) => {
   const { world, state, remote, deliver } = await project(
     t,
-    measured("await t.test('total-with-tax=' + 107.70, () => {});"),
+    measured("await t.test('total-with-tax=' + (100 + 7.70), () => {});"),
   );
   const first = await deliver('Criterion total-with-tax: order of 100 with tax => 107.70');
   assert.equal(first.exit, 1, JSON.stringify(first.answer));
@@ -113,7 +113,7 @@ for (const ref of ['decisions', 'proofs']) {
 test('an unreported value stops before a direct push and ignoring it leaves proof open', async (t) => {
   const { world, state, remote, deliver } = await project(
     t,
-    measured("console.log('units-after=' + 2);"),
+    measured("console.log('units-after=' + (5 - 3));"),
   );
   const first = await deliver(stock);
   assert.equal(first.answer.reason, 'proof_missing');

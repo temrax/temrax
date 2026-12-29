@@ -210,6 +210,7 @@ class GitHubAdapter implements Vcs {
   private readonly reports: ReportStore;
   private readonly pause: NonNullable<GitHubVcsOptions['pause']>;
   readonly fastForward?: NonNullable<Vcs['fastForward']>;
+  readonly handOver?: NonNullable<Vcs['handOver']>;
 
   constructor(
     platform: PlatformTarget,
@@ -224,7 +225,10 @@ class GitHubAdapter implements Vcs {
     this.local = options.local;
     this.reports = options.reports;
     this.pause = options.pause ?? delay;
-    if (personal) this.fastForward = (request) => this.advance(request);
+    if (personal) {
+      this.fastForward = (request) => this.advance(request, false);
+      this.handOver = (request) => this.advance(request, true);
+    }
   }
 
   currentAccount(): Promise<string> {
@@ -282,6 +286,7 @@ class GitHubAdapter implements Vcs {
       capabilities: githubCapabilities(platform),
       branch: platform.branch,
       ...(platform.landedCommit ? { landedCommit: platform.landedCommit } : {}),
+      ...(platform.pullBase ? { pullBase: platform.pullBase } : {}),
     };
   }
 
@@ -326,7 +331,12 @@ class GitHubAdapter implements Vcs {
     return this.afterRefusedEnqueue(id, base, head);
   }
 
-  private async advance(request: MergeRequest): Promise<MergeResult | HandOver> {
+  private advance(request: MergeRequest, handOverOnly: true): Promise<HandOver>;
+  private advance(request: MergeRequest, handOverOnly: false): Promise<MergeResult | HandOver>;
+  private async advance(
+    request: MergeRequest,
+    handOverOnly: boolean,
+  ): Promise<MergeResult | HandOver> {
     const { id, base, head, tree } = request;
     if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
       throw new AdapterRefusal('invalid_input');
@@ -362,6 +372,7 @@ class GitHubAdapter implements Vcs {
         this.#target,
         `${this.owner}/${this.name}`,
         kind === 'head' ? (recorded) => earlierBase(this.local, recorded, base) : null,
+        handOverOnly,
       );
       this.#target = landing.branch;
       return landing;
@@ -372,7 +383,7 @@ class GitHubAdapter implements Vcs {
     const shape = kind === 'merge' ? { ...own, hasMerge: true } : own;
     // Another rule is GitHub's to apply, also where this account could pass over it. So is a form of the
     // change that the repository does not take: the squash of several commits, or a rebase without a merge.
-    if (!protection.allowsUpdate || !takesAsIs(protection.settings, shape))
+    if (handOverOnly || !protection.allowsUpdate || !takesAsIs(protection.settings, shape))
       return {
         outcome: 'verified',
         pull: { version: 1, id, base, head, state: 'ready' },

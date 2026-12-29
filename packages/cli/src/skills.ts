@@ -254,8 +254,8 @@ A queued change is still waiting. Confirm that the pull request has merged befor
 (\`${criterionLine}\`, e.g. \`Criterion empty-order: an order without items is refused with this message => Order is empty\`;
 \`<value>\` is short and measurable—two statements need two lines).
 Copy a message or number the user gave exactly as written.
-Let the test report the measured value under that name as its last line (\`temrax deliver\` shows
-the line for your tool). Report what the test measured, never the expected text itself.
+Let the test assert the result, then report the measured value under that name on its last line
+(\`temrax deliver\` shows the line for your tool). Report what the test measured, never the expected text itself.
 \`temrax deliver\` evaluates the checks required for this change and can
 reuse matching results, comparing named criteria against reported values. Give the command as long
 as the tests take, even when it is quiet. Read the outcome: \`"outcome": "verified"\` means local

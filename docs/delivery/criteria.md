@@ -57,11 +57,13 @@ notes for that branch):
   `Criterion <name>: <request> => <value>`.
 - **Named criteria and reporting (at most once per branch):** its own separate stop, either before
   tests (`Nothing was tested or merged yet.` — unreadable line, conflicting duplicate, reserved test
-  command name, named criterion absent from every file of the commit, or an `in <file>` line that is
-  not new) or after passing tests (`The tests passed. Nothing was merged yet.` — when the green run
-  reports no value for a requested criterion, or when the test writes the expected text itself as a
-  literal instead of reporting a measured value: `The test writes the expected text itself for: <names>.`,
-  stopping before push, gate, or paid image checks and showing the reporting line for your tool).
+  command name, named criterion absent from every file of the commit, an `in <file>` line that is
+  not new, or a test that writes the expected text itself as a literal instead of reporting a
+  measured value: `The test writes the expected text itself for: <names>.`) or after passing tests
+  (`The tests passed. Nothing was merged yet.` — when the green run reports no value for a requested
+  criterion, or when an automatic refresh from the default branch introduced a literal expected
+  value, stopping before push, gate, or paid image checks and showing the reporting line for your
+  tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
 and you add a criterion without reporting its value, the separate criteria stop still fires once; if
@@ -100,6 +102,8 @@ sentence as the word `Verified`**:
 - `Verified: 2 of 2 criteria, checked by tests; 1 expected value changed: units-after (first 3, now 2).`
 - `Verified: 2 of 2 criteria, 1 checked by a test, 1 by a line in docs/setup.md.`
 - `Verified: 1 of 1 criterion, checked by a line in docs/setup.md.`
+- `Verified: 1 of 1 criterion, checked by a test and by <model>.`
+- `Verified: 2 of 2 criteria, reviewed by <model>: 1 checked by a line in a.md, 1 by a line in b.md.`
 
 Deliveries whose checks passed without full proof land as **Checks passed, proof open** (for
 example `Checks passed, proof open: 1 of 2 criteria proven. No test reported a value for units-after.`).
@@ -112,7 +116,11 @@ after merging so the landed change shows as **Verified** on the page.
 **Independent review (single-user projects).** When a single-user project requires a review for
 the changed paths, write the user's request word for word into a file outside the checkout and
 pass it with `temrax review run --request-file <file>`. The file is never committed or stored by
-Temrax and goes to the reviewer's provider under the project's data release rules. The reviewer
+Temrax and goes to the reviewer's provider under the project's data release rules. Temrax masks
+exact request lines of at least 20 characters after trimming their ends in review findings and
+reports, so shorter lines, paraphrases, or partial quotes from a reviewer can remain visible in the
+command output and in the local report under `refs/temrax/reports`; put nothing into the request
+file that the reviewer's provider or your own Git database must not hold. The reviewer
 compares the criteria and test code against those words (Temrax compares the reported values
 itself and never sends observed values to the reviewer). Changing any criterion invalidates an
 earlier approval at the gate; passing a different request text to
@@ -131,29 +139,38 @@ against the request the agent provided; Temrax compares the reported values itse
 
 ## Reporting values from tests
 
-Put the line for your tool as the last line of the test, after its assertions, using the same name
-as the `Criterion` line in your commit. Report what the test measured, never the expected text
-itself (for a number report the computed number; for a refusal or text report the measured text,
-for example `await annotate(error.message, 'empty-order');`,
+After the assertions, report each measured result under the name on its `Criterion` line.
+For a refusal, report the message you observed. Examples include
 `await t.test('empty-order=' + error.message, () => {});`,
-`record_property("empty-order", str(error.value))`, or
-`t.Attr("empty-order", err.Error())`). A value written into the test by hand as a literal does not
-count as proof and leaves the criterion open (limit: Temrax does not find a fixed value that goes
-through a variable). Temrax reads only passed tests of a passing run, compares
-values as exact text (`107.7` is not `107.70`), and withholds values over 200 characters,
-multi-line values, or secrets.
+`record_property("empty-order", str(error.value))`, `t.Attr("empty-order", err.Error())`
+and, with Vitest 3.2 or later, `await annotate(error.message, 'empty-order');`.
+
+Temrax reads passed tests of a passing run and compares values as exact text (`107.7` differs
+from `107.70`). It withholds values over 200 characters, multi-line values and secrets.
+A literal expected value leaves the criterion open, including two literal lines in one write.
+Temrax looks for common spellings in the source. If a test input also contains `'item-count=2'`,
+make the measured write explicit, for example `'item-count=' + count + '\n'`. Temrax can miss
+a fixed value passed through a variable.
+
+- In pytest, add `record_property` to the test parameters and call it once per name.
+  If warnings under `xunit2` fail the test, set `junit_family` to `xunit1` in your existing pytest configuration.
+- In Vitest 3.2 or later, take `{ annotate }` from the test context. For an older or unknown
+  version, use a project test command and the file example below.
+- For the JavaScript file example (including Jest), add
+  `import * as fs from 'node:fs';` at the top of the file or `const fs = require('node:fs');` in CommonJS.
+- With Go before 1.25, append a line per result to the file named by `TEMRAX_PROOF` when set.
 
 Playwright with the simple setup cannot report values yet.
 
 <!-- prettier-ignore -->
 | Tool | One line at the end of the test |
 | --- | --- |
-| Vitest | `await annotate(String(x), 'balance-after');` |
-| `node --test` (built-in adapter and project command) | `await t.test('balance-after=' + x, () => {});` |
+| Vitest 3.2+ (`async ({ annotate }) =>`) | `await annotate(String(x), 'balance-after');` |
+| `node --test` (built-in adapter and project command; `async (t) =>`) | `await t.test('balance-after=' + x, () => {});` |
 | pytest (built-in adapter and project command; fixture parameter `def test_...(record_property):`) | `record_property("balance-after", x)` |
 | Go 1.25+ (`go-json`) | `t.Attr("balance-after", fmt.Sprint(x))` |
 | JUnit 5 with Gradle 9.4+ (`TestReporter reporter`) | `reporter.publishEntry("balance-after", "" + x);` |
-| Jest, Mocha, Bun | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
+| Jest, Mocha, Bun, older or unknown Vitest (project command) | `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'balance-after=' + x + '\n');` |
 | Python `unittest` (without pytest) | `if p := os.environ.get("TEMRAX_PROOF"): f = open(p, "a", encoding="utf-8", newline="\n"); f.write(f"balance-after={x}\n"); f.close()` |
 | Maven, older Gradle, JUnit 4, TestNG (Java) | `if (System.getenv("TEMRAX_PROOF") != null) Files.writeString(Path.of(System.getenv("TEMRAX_PROOF")), "balance-after=" + x + "\n", StandardOpenOption.CREATE, StandardOpenOption.APPEND);` |
 | Maven, older Gradle, JUnit 4, TestNG (Kotlin) | `System.getenv("TEMRAX_PROOF")?.let { java.io.File(it).appendText("balance-after=$x\n") }` |

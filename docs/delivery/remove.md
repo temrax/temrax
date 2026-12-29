@@ -1,8 +1,7 @@
 # Remove Temrax from a project
 
 Temrax installs no Git hook, changes no Git setting, starts no service and pushes no refs of its
-own. A delivery merges your pull request into the default branch on GitHub; those merges stay, like
-any other merge. Removing Temrax means three things: the files of `temrax init` in the repository,
+own. Existing merges stay on the default branch, whether you or Temrax made them. Removing Temrax means three things: the files of `temrax init` in the repository,
 a few refs in your clone, and one folder in your home (plus, on Windows, the personal-host mark if
 you set it).
 

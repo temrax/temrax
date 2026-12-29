@@ -161,6 +161,7 @@ export interface PlatformPull {
   readonly landedOn: string | null;
   /** The commit that landed, distinct from the base it landed on. */
   readonly landedCommit?: string;
+  readonly pullBase?: string;
   /** Whether it has a merge queue entry, which is the entry of its head. */
   readonly queued: boolean;
   /** Whether the default branch has a merge queue. */
@@ -349,7 +350,7 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
         ? null
         : text(exactly(nested(exactly(baseRef, 'target'), 'target'), 'oid'), 'oid', objectId),
     landedOn,
-    ...(landedCommit && entry === null ? { landedCommit } : {}),
+    ...(landedCommit && entry === null ? { landedCommit, pullBase: base } : {}),
     queued: entry !== null && text(exactly(entry, 'id'), 'id', entryId) !== '',
     queue: queue !== null,
   };
@@ -366,6 +367,7 @@ export async function landingRepository(
   bound: string | undefined,
   expectedRepository: string,
   earlier: ((recorded: string) => Promise<boolean>) | null,
+  handOverOnly = false,
 ) {
   const after = landed !== null;
   const data = nested(exactly(document, 'data'), 'data');
@@ -402,7 +404,12 @@ export async function landingRepository(
     branch !== (bound ?? branch)
   )
     throw new AdapterRefusal('wrong_target');
-  if (pull.isMergeQueueEnabled !== false) throw new AdapterRefusal('queue_required');
+  // A queued branch may be inspected for a human handover, never advanced here.
+  if (
+    pull.isMergeQueueEnabled !== false &&
+    !(handOverOnly && !after && pull.isMergeQueueEnabled === true)
+  )
+    throw new AdapterRefusal('queue_required');
   if (pull.headRefOid !== request.head) throw new AdapterRefusal('head_mismatch');
   const { tip, protection } = protectedBranch(repo, ref);
   // After the write a new rule leaves the landing unconfirmed.
