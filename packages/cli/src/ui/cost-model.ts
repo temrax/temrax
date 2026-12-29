@@ -1,5 +1,5 @@
 // What the page of `temrax ui` knows about cost: one entry per outcome, copied field by field from
-// the analysis and the journal's evidence. No path, session, branch or free text has a field here.
+// the analysis and the journal's evidence. Only the local page receives the proof's criterion text.
 import {
   fromVersion8,
   reviewSettings,
@@ -12,6 +12,7 @@ import {
   closedSpans,
   withQueueDecisions,
   type CostPart,
+  type OutcomeProof,
   type DeliveryAnalysis,
   type ProcessView,
   type SetupDay,
@@ -20,7 +21,9 @@ import {
 import { sumValuations, type Valuation } from '@temrax/pricing';
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import type { StoredRuns } from '../observe-records.ts';
-import type { JournalView } from '../observe.ts';
+import { deliveryProofs, type JournalView } from '../observe.ts';
+import { mixedProof, proofParts, proofReasons } from '../cures.ts';
+import type { DeliveryProof } from '@temrax/schema/governance';
 import type { ConfigHistory } from './config-history.ts';
 
 /**
@@ -117,9 +120,10 @@ export interface Outcome {
   readonly id: string;
   readonly pullRequest: number | null;
   /** `refused`: it has not landed, and the tests or the gate stopped its last delivery. */
-  readonly state: 'verified' | 'not_verified' | 'refused' | 'open';
+  readonly state: 'verified' | 'earlier' | 'proof_open' | 'not_verified' | 'refused' | 'open';
+  readonly proof?: ReturnType<typeof proofDisplay>;
   /** What was green, where a stored merge decision shows it. */
-  readonly level: 'tests' | 'tests + review' | null;
+  readonly level: 'tests' | 'tests + review' | 'no test' | null;
   /**
    * Whether the merge queue decided to land each commit of it. The gate decides so only with a green
    * test result for that commit, so the tests passed even where no run of them is recorded here.
@@ -216,6 +220,7 @@ export interface Evidence {
 
 export interface CostModel {
   readonly outcomes: readonly Outcome[];
+  readonly proofsStarted?: boolean;
   /** Changes without a record before setup or, if unknown, before the first recorded landing. */
   readonly earlier: number;
   /** Without either date the excluded changes may have landed after setup. */
@@ -629,12 +634,19 @@ function gateOf(
   decisionsByHeadVerify: ReadonlyMap<string, JournalView['decisions'][number]>,
 ): Evidence['gate'] {
   if (collected.length === 0)
-    return landed.flatMap(({ decision }) => {
-      if (decision === undefined) return [];
-      const stored = decisionsByHeadVerify.get(`${decision.head}\0${decision.verify ?? ''}`);
-      if (!stored) return [];
-      return [{ decision: 'merge', reasons: [], digest: stored.digest, at: stored.decidedAt }];
-    });
+    return landed.flatMap<Evidence['gate'][number]>(
+      ({ decision, pullRequest, commit, decisionAt, mergedAt }) => {
+        if (decision === undefined) return [];
+        // Direct pushes carry the matched decision on the landing itself, outside the pull request store.
+        if (pullRequest === null)
+          return decision.head === commit && decision.verify !== null
+            ? [{ decision: 'merge', reasons: [], digest: null, at: decisionAt ?? mergedAt }]
+            : [];
+        const stored = decisionsByHeadVerify.get(`${decision.head}\0${decision.verify ?? ''}`);
+        if (!stored) return [];
+        return [{ decision: 'merge', reasons: [], digest: stored.digest, at: stored.decidedAt }];
+      },
+    );
   const reasons = Map.groupBy(only(events, 'gate_reason'), (event) => event.payload.decisionId);
   return collected.map(({ event, at }) => ({
     decision: event.payload.decision,
@@ -850,6 +862,115 @@ function findingsOf(reviews: Evidence['reviews']): number | null {
     : counts.reduce<number>((sum, count) => sum + count!, 0);
 }
 
+type LocalProof = OutcomeProof<DeliveryProof>;
+type Criterion = DeliveryProof['criteria'][number];
+const landingReasons = {
+  other_head: 'The merged commit is not the one Temrax checked.',
+  head_unknown:
+    'Temrax does not know which commit of the branch was merged. Run temrax observe with the number of the pull request.',
+  no_record: 'No proof is stored on this computer for this landing.',
+  records_unreadable: 'A stored proof could not be read. A newer Temrax may have written it.',
+} as const;
+
+function criterionAnswer(item: Criterion, record: DeliveryProof) {
+  const answer =
+    item.state === 'open'
+      ? 'Open: ' +
+        (proofReasons({ ...record, criteria: [item], review: null, unreadable: 0 })[0] ??
+          item.reason)
+      : item.state === 'dropped'
+        ? 'Dropped: ' + item.reason
+        : item.by === 'test'
+          ? 'Proven by a test'
+          : item.by === 'file'
+            ? 'Proven by a line in ' + item.in
+            : 'Proven by ' + item.id;
+  return [
+    answer,
+    ...(item.named === 'after' ? ['named after the work began'] : []),
+    ...(item.changed ? ['first ' + item.changed.expected] : []),
+  ].join(' · ');
+}
+function checkedBy(
+  record: DeliveryProof,
+  events: readonly ObserverEvent[],
+  usages: readonly Usage[],
+  pullRequest: number | null,
+) {
+  const ran = record.criteria.some((item) => item.state === 'proven' && item.by === 'test');
+  const tests = ran ? "Your project's tests ran on the delivered version. " : '';
+  if (!record.review) return tests + 'The agent that built the change named the criteria.';
+  if (!record.review.request) return tests.trim();
+  const approval = only(events, 'review_outcome')
+    .flatMap((event) => {
+      if (event.schemaVersion !== 2) return [];
+      const { profile, binding, verdict, operation } = event.payload;
+      return operation === 'review' &&
+        verdict === 'approve' &&
+        profile &&
+        binding?.head === record.subject.head &&
+        binding.base === record.subject.base &&
+        (pullRequest === null || binding.pullRequest === pullRequest)
+        ? [profile]
+        : [];
+    })
+    .at(-1);
+  const same =
+    approval &&
+    usages.some(
+      ({ role, event }) => role === 'implementer' && event.payload.provider === approval.provider,
+    );
+  const reviewer = approval
+    ? approval.model + (same ? ', another model of the same vendor,' : '')
+    : 'A second model';
+  return tests + reviewer + ' compared the criteria with your request.';
+}
+function proofDisplay(
+  proof: LocalProof,
+  events: readonly ObserverEvent[],
+  usages: readonly Usage[],
+  pullRequest: number | null,
+) {
+  if (proof.state === 'earlier') return undefined;
+  const { record } = proof;
+  const criteria =
+    record?.criteria.map((item) => [
+      item.id,
+      item.text ?? '—',
+      item.expected ?? '—',
+      criterionAnswer(item, record),
+    ]) ?? [];
+  const named = record !== null && record.criteria.some((item) => item.state !== 'dropped');
+  const who = named ? checkedBy(record, events, usages, pullRequest) : '';
+  if (proof.state === 'open') {
+    const reason = proof.reason;
+    const reasons =
+      reason in landingReasons
+        ? [landingReasons[reason as keyof typeof landingReasons]]
+        : record
+          ? proofReasons(record)
+          : [];
+    const none = record?.none;
+    if (none) reasons.push('No result was named (' + none + ').');
+    const count = named ? proofParts(record).count + ' proven' : record ? 'No result named' : null;
+    return {
+      summary: ['Checks passed, proof open', ...(count ? [count] : [])].join(' · '),
+      who,
+      criteria,
+      reasons,
+    };
+  }
+  const { count, checked, notes } = proofParts(proof.record);
+  const checker = checked.charAt(0).toUpperCase() + checked.slice(1);
+  const label = !proof.record.review
+    ? checker
+    : mixedProof(proof.record)
+      ? 'Reviewed by a second model · ' + checked
+      : checker + ' and a second model';
+  const summary = ['Verified · ' + count + ' · ' + label, ...notes].join('; ');
+  return { summary, who, criteria, reasons: [] };
+}
+
 const UNKNOWN_REVIEW: Work = {
   ...{ role: 'review', name: null, caller: null, model: null, effort: null, client: null },
   ...{
@@ -953,12 +1074,15 @@ export function costModel(
   }
   const views = new Map(view.report.deliveries.map((item) => [item.delivery, item]));
   const refusals = new Map(view.refused.map((item) => [String(item.pullRequest), item]));
+  const proofs = deliveryProofs(view);
   const outcomes = view.analysis.deliveries.map((item): Outcome => {
     const id = item.delivery;
     const own = evidence.get(id) ?? [];
     const usages = bound.get(id) ?? [];
     const landed = merges.get(id) ?? [];
-    const { checked, reasons, level } = item.judgement;
+    const { checked, reasons } = item.judgement;
+    const proof = proofs.get(id);
+    const level = proof?.state === 'verified' ? proof.check : item.judgement.level;
     const known = [...own, ...(records.get(id) ?? [])];
     const reviews = reviewsOf(known, reviewers, timed);
     const recorded = workOf(usages, jobsOf(known), paid, switched, timed);
@@ -980,8 +1104,11 @@ export function costModel(
     return {
       id,
       pullRequest,
-      state: checked
-        ? 'verified'
+      ...(proof ? { proof: proofDisplay(proof, known, usages, pullRequest) } : {}),
+      state: proof
+        ? proof.state === 'open'
+          ? 'proof_open'
+          : proof.state
         : landed.length > 0
           ? 'not_verified'
           : refusal
@@ -1070,6 +1197,7 @@ export function costModel(
   const undecidable = view.analysis.undecidableSharedUsage ?? 0;
   return {
     outcomes: counted,
+    proofsStarted: view.proofsSince !== null,
     earlier: outcomes.length - counted.length,
     startKnown: Number.isFinite(first),
     unfetched: view.unfetched,

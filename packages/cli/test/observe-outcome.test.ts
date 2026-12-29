@@ -43,11 +43,12 @@ for (const level of ['tests', 'tests + review'] as const)
     // The commit below the head names an issue in its subject and is no delivery of its own.
     assert.deepEqual(others, []);
     assert.deepEqual([outcome.delivery, outcome.state, outcome.reasons], ['3', 'checked', []]);
-    assert.ok(markdown.includes(`| 3 | \`checked\` (\`${level}\`) |`));
+    assert.ok(markdown.includes(`| 3 | \`checked\` (\`${level}\`) · verified |`));
     // The response before the first commit counts too, the one after the landing does not.
     const { costPerCheckedDelivery, unattributed } = report.figures;
     assert.deepEqual([costPerCheckedDelivery.deliveries, unattributed.valued], [1, 1]);
     assert.ok(Number(costPerCheckedDelivery.perDelivery?.minUsd) > 0);
+    assert.deepEqual(line.proofs, { verified: 1, open: 0, earlier: 0 });
     assert.equal(line.verifyResultsAwaitingBinding, 0);
     assert.equal((await observe()).line.appended, 0);
   });
@@ -160,7 +161,7 @@ test('typed in the project folder, observe needs no option and ends with the cos
   // tokens written for one hour at 0.20 USD per million, adds 0.0001336 USD.
   assert.equal(
     first.sentence,
-    'Cost per verified outcome: 0.20 USD over 1 change verified by tests (estimate at API list prices)',
+    'Cost per verified outcome: 0.20 USD over 1 change checked by tests (estimate at API list prices).',
   );
   assert.deepEqual([first.line.deliveries, first.line.verifyResultsAwaitingBinding], [1, 0]);
   assert.deepEqual([world.listing(repository), readdirSync(foreign)], [before, []]);

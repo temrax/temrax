@@ -11,12 +11,15 @@ import {
   journalLines,
   mergedWithRouterApprovalPredicate,
   type UsageMeasurement,
+  type OpenLanding,
+  type LandingProof,
 } from '@temrax/observer';
 import { bundledCatalog } from '@temrax/pricing';
 import { readObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
-import { parseGovernanceRecord } from '@temrax/schema/governance';
+import { parseGovernanceRecord, type DeliveryProof } from '@temrax/schema/governance';
 import { gitGovernanceStore } from '@temrax/verify';
 import { gitPath } from './support/world.ts';
+import { commit, countedStock, measured, stock } from './support/criteria.ts';
 import { run } from '../src/cli.ts';
 import { git } from './support/gate-world.ts';
 import { gitHostSetup, makeFakeRemote } from './support/git-host.ts';
@@ -294,7 +297,9 @@ test('a confirmed direct push appears once with its commit and the cost of the s
   const { world, branch, invoke } = await gitHostSetup(t, {
     origin: 'https://forge.example:8443/team/sub/app.git',
   });
-  const { base, head, work, host } = world;
+  const { base, work, host } = world;
+  // Give the direct delivery a measured criterion, with a result on the delivered tree.
+  const head = commit(work, stock, measured(countedStock));
   const state = { defaultBranch: 'main', targetTip: base, branchName: branch, branchTip: head };
   const remote = makeFakeRemote(state);
   const session = sessionElsewhere(
@@ -347,6 +352,11 @@ test('a confirmed direct push appears once with its commit and the cost of the s
   assert.equal(deliveries.length, 1);
   assert.equal(deliveries[0]!.id, head);
   assert.equal(deliveries[0]!.pullRequest, null);
+  assert.deepEqual(
+    deliveries[0]!.evidence.gate.map(({ decision, reasons }) => [decision, reasons]),
+    [['merge', []]],
+  );
+  assert.deepEqual(observed.proofs, { verified: 1, open: 0, earlier: 0 });
   assert.equal(Number(deliveries[0]!.cost.max) / 1e9, priceOf(1));
   assert.ok(html.includes(head.slice(0, 8)));
   // The same commits in a different project are no evidence for that project.
@@ -1003,7 +1013,7 @@ test('rank and compare within a recorded review level, keeping unknown spending 
   assert.equal(evaluate(model, 'money(figuresOf(COST).recorded)'), '1.05');
   const distinct = comparison(a, a, a, b, b, b);
   const panel = page(distinct, 'comparePanel(COST,{by:"setup",a:"a|",b:"b|"},()=>{})');
-  assert.match(panel, /same review/iu);
+  assert.match(panel, /No changes with the same kind of check on both sides\./u);
   assert.doesNotMatch(panel, /−40 min|\+0\.05/u);
 });
 
@@ -1017,8 +1027,213 @@ test('periods and marks compare verified times only across matching review level
     return page({ ...model, changes }, `comparePanel(COST, {...FILTERS,by:"${by}",a:""},()=>{})`);
   };
   for (const by of ['period', 'change']) {
-    assert.match(render(by, 'tests'), /Tests only.*−40 min.*\+0\.05/u);
+    assert.match(render(by, 'tests'), /Verified · checked by tests.*−40 min.*\+0\.05/u);
     assert.doesNotMatch(render(by, 'tests + review'), /−40 min|\+0\.05/u);
     assert.doesNotMatch(render(by, null), /−40 min|\+0\.05/u);
   }
+});
+
+type Criteria = DeliveryProof['criteria'];
+const result: Criteria[number] = {
+  id: 'units-after',
+  text: 'Stock <b>"two"</b>',
+  expected: '2',
+  named: 'before',
+  in: null,
+  reason: null,
+  state: 'proven',
+  by: 'test',
+  changed: null,
+};
+const fileLine: Criteria[number] = {
+  ...result,
+  id: 'install-doc',
+  by: 'file',
+  in: 'docs/setup.md',
+};
+const testRecord = (criteria: Criteria, review: DeliveryProof['review'] = null): DeliveryProof => ({
+  kind: 'delivery-proof',
+  schemaVersion: 1,
+  subject: { base: 'a'.repeat(40), head: 'b'.repeat(40), tree: 'a'.repeat(40) },
+  verify: 'a'.repeat(64),
+  unreadable: 0,
+  criteria,
+  none: null,
+  review,
+});
+function evidenceModel(
+  record: DeliveryProof | null,
+  since: string | null = now,
+  reason?: OpenLanding,
+) {
+  const input = view([call(now, undefined, '1')], [landing(1, now)]);
+  const items = input.analysis.deliveries.map((item) => ({
+    ...item,
+    judgement: { ...item.judgement, checked: true, reasons: [] },
+  }));
+  const proof: LandingProof<DeliveryProof> | null = reason
+    ? { state: 'open', reason, record }
+    : record
+      ? { state: 'verified', record }
+      : null;
+  return costModel({
+    ...input,
+    analysis: { ...input.analysis, deliveries: items },
+    proofsSince: since,
+    landingProofs: new Map(proof ? [['1'.repeat(40), proof]] : []),
+  });
+}
+
+test('the cost page preserves passed checks before proof collection and never mixes their figures', () => {
+  const past = evidenceModel(null, null);
+  const previous = evidenceModel(null, '2026-02-05T00:00:00Z');
+  const absent = evidenceModel(null);
+  const present = evidenceModel(testRecord([result]));
+  assert.equal(past.outcomes[0]!.state, 'earlier');
+  assert.equal(previous.outcomes[0]!.state, 'earlier');
+  assert.equal(absent.outcomes[0]!.state, 'proof_open');
+  assert.equal(present.outcomes[0]!.state, 'verified');
+  assert.match(page(past), /Checks passed/u);
+  assert.doesNotMatch(page(past), /before 1\.6\.0|No verified outcome yet/iu);
+  assert.match(page(previous), /All-in cost per change with passed checks/u);
+  assert.match(page(previous), /Checks passed \(before 1\.6\.0\)/u);
+  assert.match(
+    page(absent, 'checksOf(COST.outcomes[0])'),
+    /No proof is stored on this computer for this landing\./u,
+  );
+  const older = { ...previous.outcomes[0]!, level: 'tests' as const };
+  const latest = present.outcomes[0]!;
+  const model = { ...present, outcomes: [...Array.from({ length: 12 }, () => older), latest] };
+  assert.equal(
+    evaluate(model, 'money(figuresOf(COST).allIn)'),
+    evaluate(present, 'money(figuresOf(COST).allIn)'),
+  );
+  assert.match(page(model), /12 changes landed before 1\.6\.0/u);
+  assert.match(page(model), /Before 1\.6\.0 · checks passed by tests/u);
+  assert.equal(
+    evaluate(model, 'matchedReviews(COST.outcomes.slice(0,12),COST.outcomes.slice(12)).length'),
+    0,
+  );
+});
+
+test('the subtitle and the command share the criterion counts, checker and notes', () => {
+  const another = { ...result, id: 'balance-after' };
+  const mixed = [
+    result,
+    { ...another, id: 'vet', by: 'check' as const },
+    { ...fileLine, in: 'README.md' },
+  ];
+  const cases: readonly [DeliveryProof, string][] = [
+    [
+      testRecord(
+        [
+          { ...fileLine, in: 'a.md' },
+          { ...fileLine, id: 'second-line', in: 'b.md' },
+        ],
+        { request: true },
+      ),
+      'Verified · 2 of 2 criteria · Reviewed by a second model · 1 checked by a line in a.md, 1 by a line in b.md',
+    ],
+    [
+      testRecord([fileLine, { ...fileLine, id: 'second-line' }], { request: true }),
+      'Verified · 2 of 2 criteria · Checked by lines in docs/setup.md and a second model',
+    ],
+    [
+      testRecord(mixed, { request: true }),
+      'Verified · 3 of 3 criteria · Reviewed by a second model · 1 checked by a test, 1 by vet, 1 by a line in README.md',
+    ],
+    [
+      testRecord(mixed),
+      'Verified · 3 of 3 criteria · 1 checked by a test, 1 by vet, 1 by a line in README.md',
+    ],
+    [testRecord([result, another]), 'Verified · 2 of 2 criteria · Checked by tests'],
+    [
+      testRecord([result, another], { request: true }),
+      'Verified · 2 of 2 criteria · Checked by tests and a second model',
+    ],
+    [
+      testRecord([result, fileLine]),
+      'Verified · 2 of 2 criteria · 1 checked by a test, 1 by a line in docs/setup.md',
+    ],
+    [testRecord([fileLine]), 'Verified · 1 of 1 criterion · Checked by a line in docs/setup.md'],
+    [
+      testRecord([result, { ...another, id: 'audit', by: 'check' }]),
+      'Verified · 2 of 2 criteria · 1 checked by a test, 1 by audit',
+    ],
+    [
+      testRecord([
+        result,
+        another,
+        {
+          ...another,
+          id: 'balnce-after',
+          state: 'dropped',
+          by: null,
+          reason: 'typing error, now balance-after',
+        },
+      ]),
+      'Verified · 2 of 2 criteria · Checked by tests; 1 dropped: balnce-after (typing error, now balance-after)',
+    ],
+    [
+      testRecord([{ ...result, changed: { in: null, expected: '3' }, named: 'after' }, another]),
+      'Verified · 2 of 2 criteria · Checked by tests; 1 expected value changed: units-after (first 3, now 2)',
+    ],
+    [
+      testRecord([
+        result,
+        {
+          ...another,
+          state: 'dropped',
+          by: null,
+          reason: 'superseded',
+          changed: { in: null, expected: '3' },
+        },
+      ]),
+      'Verified · 1 of 1 criterion · Checked by a test; 1 dropped: balance-after (superseded); 1 expected value changed: balance-after (first 3, now 2)',
+    ],
+  ];
+  for (const [proof, words] of cases) {
+    const model = evidenceModel(proof);
+    assert.ok(page(model).includes(words), words);
+    const detail = page(model, 'checksOf(COST.outcomes[0])');
+    assert.ok(detail.includes('Stock <b>"two"</b>'));
+    assert.ok(detail.includes('Criteria'));
+    if (proof.criteria.some((c) => c.named === 'after'))
+      assert.match(detail, /named after the work began.*first 3/u);
+    if (proof.review)
+      assert.match(detail, /A second model compared the criteria with your request/u);
+  }
+  const line = evidenceModel(testRecord([fileLine]));
+  assert.match(page(line), /Verified · no test involved/u);
+  assert.doesNotMatch(page(line, 'checksOf(COST.outcomes[0])'), /project's tests ran/u);
+});
+
+test('a known open reason stays beside the checked landing, even without criteria', () => {
+  const item = { ...result, id: 'stock', state: 'open' as const, by: null, reason: 'not_reported' };
+  const partial = evidenceModel(testRecord([result, item]), now, 'criteria_open');
+  assert.match(page(partial), /Checks passed, proof open · 1 of 2 criteria proven/u);
+  assert.match(
+    page(partial, 'checksOf(COST.outcomes[0])'),
+    /No test reported a value for stock\./u,
+  );
+  const none = evidenceModel(
+    { ...testRecord([]), none: 'only a dependency update' },
+    now,
+    'no_criteria',
+  );
+  assert.match(page(none), /Checks passed, proof open · No result named/u);
+  const detail = (model: typeof none) => page(model, 'checksOf(COST.outcomes[0])');
+  assert.doesNotMatch(detail(none), /Criteria/u);
+  assert.doesNotMatch(detail(none), /named the criteria/u);
+  assert.match(detail(none), /No result was named \(only a dependency update\)\./u);
+  assert.match(detail(partial), /The agent that built the change named the criteria\./u);
+  const withdrawn = evidenceModel(
+    testRecord([{ ...result, state: 'dropped', by: null, reason: 'superseded' }], {
+      request: true,
+    }),
+    now,
+    'no_criteria',
+  );
+  assert.doesNotMatch(detail(withdrawn), /compared the criteria/u);
+  assert.match(detail(withdrawn), /Dropped: superseded/u);
 });

@@ -1571,3 +1571,39 @@ test('undecidable shared-session counts are validated strictly, rendered in Mark
     );
   }
 });
+
+test('proof words are local Markdown only, with unchanged report bytes for the same journal', (t) => {
+  const report = reportOf(recorded);
+  const settings = { namespace: 'observation' };
+  const plain = rootOf(t),
+    labelled = rootOf(t);
+  const before = writeReport(plain, settings, report);
+  const open = { state: 'open', reason: 'criteria_open', record: null } as const;
+  const after = writeReport(
+    labelled,
+    settings,
+    report,
+    new Map(),
+    new Map([
+      ['TOY.1', open],
+      ['TOY.3', open],
+    ]),
+  );
+  assert.deepEqual(
+    readFileSync(join(labelled, after.json)),
+    readFileSync(join(plain, before.json)),
+  );
+  const changed = readFileSync(join(labelled, after.markdown), 'utf8');
+  assert.equal(
+    changed,
+    readFileSync(join(plain, before.markdown), 'utf8').replace(
+      '| TOY.1 | `checked` |',
+      '| TOY.1 | `checked` · proof open: criteria_open |',
+    ),
+  );
+  assert.match(changed, /TOY\.1 .*proof open: criteria_open/u);
+  assert.match(
+    renderReport(report, new Map(), new Map([['TOY.1', { state: 'earlier', check: 'tests' }]])),
+    /TOY\.1 .*earlier rule/u,
+  );
+});

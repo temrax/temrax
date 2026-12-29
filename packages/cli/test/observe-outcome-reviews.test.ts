@@ -30,7 +30,7 @@ import {
   PULL as REVIEWED,
 } from './support/review-platform.ts';
 import { store } from './support/timing-pull.ts';
-import { decisionText, digest, put, sha256, typed } from './support/observe-outcome.ts';
+import { decisionText, digest, put, sha256, typed, storeProof } from './support/observe-outcome.ts';
 
 const GITHUB = 'https://github.com/';
 
@@ -44,6 +44,7 @@ async function reviewed(t: TestContext, origin: string | null = `${GITHUB}${REVI
   const subject = { repository: REVIEWED_IN, pullRequest: REVIEWED, base, head, tree };
   function land(clone: string) {
     store(clone, 'decisions', [decisionText('tests + review', subject)]);
+    storeProof(clone, subject, true);
     gitIn(clone, ['update-ref', 'refs/remotes/origin/main', head]);
   }
   land(repository);
@@ -143,7 +144,7 @@ test('the cost of a review counts without an option, once, and never for another
   // No session of the writer is on this computer, so the amount is not the whole cost.
   assert.equal(
     first.sentence,
-    'Cost per verified outcome: up to 0.01 USD over 1 change verified by tests and review (estimate at API list prices; the cost of writing 1 change is unknown)',
+    'Cost per verified outcome: up to 0.01 USD over 1 change checked by tests and a second model (estimate at API list prices; the cost of writing 1 change is unknown).',
   );
 
   // The same folder named by the host adds nothing.
@@ -274,7 +275,7 @@ test('a QA record without a kept result adds its role to the change and leaves i
   for (const cost of [qa!, change!.cost]) assert.deepEqual(cost.gaps, { missing_usage: 1 });
   assert.equal(change!.coverage.complete, false);
   assert.equal(report.figures.costPerCheckedDelivery.state, 'partial');
-  assert.ok(sentence?.endsWith('; part of the usage has no known price or no token counts)'));
+  assert.ok(sentence?.endsWith('; part of the usage has no known price or no token counts).'));
 });
 
 test('the cost of a review is open while its result is missing, and known once it is there', async (t) => {

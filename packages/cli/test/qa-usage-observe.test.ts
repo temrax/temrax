@@ -71,7 +71,7 @@ test(
     const [figure, unknown] = sentence!.split('; ');
     assert.equal(
       figure,
-      'Cost per verified outcome: up to 0.01 USD over 1 change verified by tests (estimate at API list prices',
+      'Cost per verified outcome: up to 0.01 USD over 1 change checked by tests (estimate at API list prices',
     );
     assert.equal(unknown, 'the cost of writing 1 change is unknown');
 

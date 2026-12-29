@@ -1,6 +1,7 @@
 // The page of `temrax ui` says what the observation report says and draws every value as text. Every
 // name and value is invented.
 import assert from 'node:assert/strict';
+import { proofFor } from './support/observe-outcome.ts';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -265,8 +266,19 @@ function view(more: readonly ObserverEvent[] = [], priceSecond = false) {
     router: { ...defaults.router, assignments: [{ role: 'review', profiles: ['toy'] }] },
   } as typeof defaults;
   const stored = {
-    landingProofs: new Map(),
-    proofsSince: null,
+    landingProofs: new Map(
+      deliveries.slice(0, 2).map(({ merges }) => {
+        const { commit, tree } = merges[0]!;
+        return [
+          commit,
+          {
+            state: 'verified' as const,
+            record: proofFor({ base: 'b'.repeat(40), head: commit, tree }, true),
+          },
+        ];
+      }),
+    ),
+    proofsSince: '2026-01-01T00:00:00Z',
     decisions: [],
     refused: [],
     runs: null,
@@ -520,8 +532,9 @@ test('the rows of the setups and of the roles each add up to the total of the re
   assert.deepEqual(
     setups.map(({ implementer, landed, verified }) => [implementer, landed, verified]),
     [
-      [{ model: 'invented-unpriced', effort: null }, 1, 0],
       ['several', 2, 2],
+      [{ model: 'invented-unpriced', effort: null }, 1, 0],
+      ['several', 0, 0],
     ],
   );
 });
@@ -1506,4 +1519,36 @@ test('two implementer models share the change even when a missing price is added
   assert.equal(first.implementer, 'several');
   assert.equal(updated.implementer, 'several');
   assert.equal(first.state, updated.state);
+});
+
+test('only the approving profile of this change names the reviewer and the shared provider', () => {
+  const head = '1'.repeat(40);
+  const [, record] = reviewRound(2, 'TOY.1', '2026-01-10T09:59:59Z', 'b'.repeat(40), head);
+  assert.ok(record?.schemaVersion === 2 && record.payload.profile && record.payload.binding);
+  const named = (provider: string, pullRequest: number, candidate = head) => {
+    const review = readObserverEvent(
+      JSON.stringify({
+        ...record,
+        payload: {
+          ...record.payload,
+          profile: { ...record.payload.profile, provider },
+          binding: { ...record.payload.binding, pullRequest, head: candidate },
+        },
+      }),
+    );
+    return costModel({ ...view(), runs: { events: [review], unread: new Set() } }).outcomes[0]!
+      .proof?.who;
+  };
+  const tests = "Your project's tests ran on the delivered version. ";
+  assert.equal(
+    named('anthropic', 11),
+    tests +
+      'toy-reviewer, another model of the same vendor, compared the criteria with your request.',
+  );
+  assert.equal(
+    named('example', 11),
+    tests + 'toy-reviewer compared the criteria with your request.',
+  );
+  for (const text of [named('anthropic', 12), named('anthropic', 11, '9'.repeat(40))])
+    assert.equal(text, tests + 'A second model compared the criteria with your request.');
 });
