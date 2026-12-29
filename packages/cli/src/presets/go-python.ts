@@ -75,7 +75,15 @@ export function goPythonNote(
     name: 'python-tests',
     tool: known ? 'python' : '<program>',
     args: known
-      ? ['-B', '-m', 'pytest', '-p', 'no:cacheprovider', first, '--junitxml=' + report]
+      ? [
+          '-B',
+          '-m',
+          'pytest',
+          '-o',
+          'cache_dir={reports}/pytest-cache',
+          first,
+          '--junitxml=' + report,
+        ]
       : ['<arguments to run the suite and write JUnit XML to ' + report + '>'],
     format: 'junit-xml',
     reports: [{ files: report }],

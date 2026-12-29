@@ -7,7 +7,9 @@ const go = {
   'go.mod': 'module example.com/demo\ngo 1.22\n',
   'sum_test.go': 'package demo\nimport "testing"\nfunc TestSum(t *testing.T) {}\n',
 };
-const extra = { 'tools/test_sum.py': 'def test_sum():\n    assert 1 + 2 == 3\n' };
+const extra = {
+  'tools/test_sum.py': 'def test_sum(cache):\n    assert cache.get("sum", 3) == 3\n',
+};
 const recipe = 'check-python:\n\tpython -m pytest tools/test_sum.py\n';
 const requirements = { 'requirements-test.txt': 'pytest==9.2.0\n' };
 
@@ -37,8 +39,8 @@ test('a matching runner and dependency give an optional Python line without chan
       '-B',
       '-m',
       'pytest',
-      '-p',
-      'no:cacheprovider',
+      '-o',
+      'cache_dir={reports}/pytest-cache',
       'tools/test_sum.py',
       '--junitxml={reports}/python.xml',
     ],
