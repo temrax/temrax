@@ -44,7 +44,9 @@ import { HelperFailure, SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/
 // Version 8 accepts POSIX `cat -- <file>` as a plain canary read, as observed from Codex on Linux.
 // Version 9 joins the Codex command form and closed failure-reason allowlist with POSIX `cat --`.
 // Version 10 qualifies direct picture input separately, with the same required reads.
-export const PROBE_CRITERIA_VERSION = 10;
+// Version 11 removes the disposable probe checkout on an occupied slot instead of retaining it;
+// what passes is unchanged.
+export const PROBE_CRITERIA_VERSION = 11;
 
 export const CODEX_CLIENT = 'codex-cli';
 
