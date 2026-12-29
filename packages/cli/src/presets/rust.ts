@@ -126,12 +126,23 @@ function prepareNextest(locked: boolean): string {
   return `For the Rust preset, install cargo-nextest if missing and run \`${fetch}\` in the Rust workspace to cache dependencies for the offline run.`;
 }
 
-function missingReport(text: string | null): string {
+function nextestInitLine(locked: boolean, extra = '', folder?: string): string | null {
+  const frozen = locked ? '--frozen ' : '';
+  let folderArg = '';
+  if (folder !== undefined) {
+    const word = shellWord(folder);
+    if (word === null) return null;
+    folderArg = ` --test-folder ${word}`;
+  }
+  return `temrax init --test-command "cargo ${extra}nextest run ${frozen}--profile ci --workspace" --test-reports "${ownProfile.report}"${folderArg}`;
+}
+
+function missingReport(text: string | null, locked: boolean): string {
   const isThere = table(text === null ? null : declarations(text), junitTable) !== null;
   const change = isThere
     ? `Write ${junitPath} below its line ${junitTable}`
     : `Add two lines at its end: ${junitTable} and below it ${junitPath}`;
-  return `${profile} writes no JUnit report that Temrax can read, and Temrax does not change a file you committed. ${change}. Commit the file and run temrax init again.`;
+  return `${profile} writes no JUnit report that Temrax can read, and Temrax does not change a file you committed. ${change}. Commit the file and run temrax init again, or run \`${nextestInitLine(locked)}\`.`;
 }
 
 const MAX_WORKSPACE_EXCLUDES = 26;
@@ -383,13 +394,13 @@ function matchesFolder(folder: string, patterns: readonly string[]): boolean {
 const needsNightly = (manifest: readonly string[] | null) =>
   manifest?.some((line) => /^cargo-features\s*=/u.test(line)) ?? false;
 const toolchainFiles = ['rust-toolchain.toml', 'rust-toolchain'];
-const NAME_TOOLCHAIN =
+const nameToolchain = (locked: boolean) =>
   'Cargo.toml asks for cargo-features, which only a nightly Cargo reads, and no rust-toolchain.toml beside it names one. ' +
   "For a nightly build, put `[toolchain]` and then `channel = 'nightly'` on separate lines in that file, using your pinned nightly if required. " +
-  'Commit the file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
-const nightlyFeatureRefusal = (file: string) =>
+  `Commit the file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports, for example \`${nextestInitLine(locked, '+nightly ')}\`.`;
+const nightlyFeatureRefusal = (file: string, locked: boolean) =>
   `"${file}" uses unstable Rust features that require a nightly toolchain, and no rust-toolchain.toml names one. ` +
-  'Commit that file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports.';
+  `Commit that file and run temrax init again, or name the command that your own build uses with --test-command and its reports with --test-reports, for example \`${nextestInitLine(locked, '+nightly ')}\`.`;
 
 /** Selected channel from a tracked `rust-toolchain.toml` or legacy `rust-toolchain`, ignoring comments. */
 function toolchainChannel(text: string): string | null {
@@ -638,12 +649,15 @@ function mostlyLeft(
     isExcluded(folder, workspace) ||
     table(declarations(read(posix.join(folder, 'Cargo.toml')) ?? ''), '[workspace]') !== null;
   const hasOmitted = left.some((folder) => !isIndependent(folder));
+  const firstFolder = left[0];
+  const exampleLine = firstFolder !== undefined ? nextestInitLine(false, '', firstFolder) : null;
+  const example = exampleLine !== null ? ` For example: \`${exampleLine}\`.` : '';
   const guidance = hasOmitted
     ? 'Otherwise check workspace membership in Cargo.toml first: either add those crates to [workspace].members and run temrax init again, ' +
       `or make each independent (list it in [workspace].exclude or add [workspace] to its Cargo.toml), commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
-      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.${example}`
     : `Otherwise check which of those independent projects should be verified, commit ${profile} with ${junitTable} and ${junitPath} in each one, ` +
-      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.`;
+      `and configure \`cargo nextest run --profile ci --workspace\` with --test-command, --test-reports "${ownProfile.report}" and --test-folder for each project.${example}`;
   return (
     `Most Rust tests are in projects that the workspace of Cargo.toml does not hold: ${folders}. ` +
     'If a script of your own runs them, name it with --test-command and its reports with --test-reports. ' +
@@ -781,8 +795,9 @@ export function commands(project: PresetProject): PresetAnswer {
     return mostlyLeft(left, workspace, project.read);
   if (names.size === 0)
     return `The workspace in Cargo.toml names no member with a package here. ${usage}`;
+  const locked = tracked.has('Cargo.lock');
   if (selected.size === 0 && nightlyMembers.length > 0)
-    return nightlyFeatureRefusal(nightlyMembers[0]!.file);
+    return nightlyFeatureRefusal(nightlyMembers[0]!.file, locked);
   withoutTests.push(...outsiders.filter((folder) => !left.includes(folder)));
   withoutTests.sort();
   const leaves = (folder: string, reason: string) => ({ folder, file: 'Cargo.toml', reason });
@@ -798,13 +813,12 @@ export function commands(project: PresetProject): PresetAnswer {
       leaves(folder, 'names it as a member, but Git tracks no Cargo.toml there (a submodule?)'),
     ),
   );
-  const locked = tracked.has('Cargo.lock');
   if (selected.size > 0 && needsNightly(manifest) && !nightlyToolchain)
-    return `${NAME_TOOLCHAIN} ${prepareNextest(locked)}`;
+    return `${nameToolchain(locked)} ${prepareNextest(locked)}`;
   const configuration = tracked.has(profile) ? project.read(profile) : null;
   const reporting = tracked.has(profile) ? reportProfile(configuration) : ownProfile;
   if (reporting === null && selected.size > 0)
-    return `${missingReport(configuration)} ${prepareNextest(locked)}`;
+    return `${missingReport(configuration, locked)} ${prepareNextest(locked)}`;
   const commands: PresetCommand[] = [];
   if (reporting !== null) {
     let index = 0;

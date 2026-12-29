@@ -999,9 +999,14 @@ function settings(project: PresetProject, path: string, index: ProjectIndex) {
       const installAdvice = plainPath
         ? `Add it with \`dotnet add ${path} package Microsoft.Testing.Extensions.TrxReport\``
         : `Add the Microsoft.Testing.Extensions.TrxReport package to "${path}"`;
+      const mtpLine = mtpInitLine(path);
+      const fallback =
+        mtpLine !== null
+          ? `or run \`${mtpLine}\` after adding it.`
+          : 'or name the command with --test-command, --test-format trx and --test-reports.';
       throw new Unclear(
         'Microsoft.Testing.Extensions.TrxReport',
-        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}. Commit the package changes and run temrax init again, or name the command with --test-command, --test-format trx and --test-reports.`,
+        `Cannot determine how to test "${path}" (Microsoft.Testing.Extensions.TrxReport is not referenced). ${installAdvice}. Commit the package changes and run temrax init again, ${fallback}`,
       );
     }
   }
@@ -1420,6 +1425,20 @@ function workflowSelectedProjects(
   return selected.size > 0 && sourceFile !== null ? { selected, file: sourceFile } : null;
 }
 
+function vstestInitLine(file: string): string | null {
+  const projectWord = shellWord(`./${file}`);
+  return projectWord !== null
+    ? `temrax init --test-command "dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger trx" --test-format trx --test-reports "{reports}/**/*.trx"`
+    : null;
+}
+
+function mtpInitLine(file: string): string | null {
+  const projectWord = shellWord(`./${file}`);
+  return projectWord !== null
+    ? `temrax init --test-command "dotnet test --project ${projectWord} --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx" --test-format trx --test-reports "{reports}/dotnet.trx"`
+    : null;
+}
+
 function testAdvice(reason: string, file: string): string {
   const flags = 'Name the command with --test-command, --test-format trx and --test-reports.';
   const projectWord = shellWord(`./${file}`);
@@ -1427,35 +1446,42 @@ function testAdvice(reason: string, file: string): string {
     projectWord !== null
       ? `dotnet test ${projectWord} --no-restore --disable-build-servers --results-directory {reports} --logger "trx;LogFileName=dotnet.trx"`
       : null;
+  const vstestLine = vstestInitLine(file);
+  const mtpLine = mtpInitLine(file);
   if (reason === 'TargetFramework or TargetFrameworks')
     return (
       'Check which target frameworks MSBuild selects on this system. For each test target, use dotnet test with --framework <target> and write a separate TRX file' +
       (vstestShape
         ? ` (for example \`${vstestShape}\` with --framework <target> and a distinct LogFileName per target). `
         : '. ') +
-      flags
+      (vstestLine !== null
+        ? `For example: \`${vstestLine}\` (adding --framework <target>).`
+        : flags)
     );
   if (reason.startsWith('conditional PackageReference '))
     return (
       'Check the condition on the test package. Run the tests where it holds (target framework, configuration, property or operating system) and write a TRX file' +
-      (vstestShape
-        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+      (vstestShape && vstestLine !== null
+        ? `, for example \`${vstestShape}\` (adding --framework, --configuration, or -p:Property=Value as the condition needs), or \`${vstestLine}\` with --test-format trx and --test-reports "{reports}/dotnet.trx".`
         : '. ' + flags)
     );
   if (reason === 'IsTestProject' || reason.endsWith(' IsTestProject'))
     return (
       'Set IsTestProject to true for a test project or false for a library without tests, then run temrax init again. ' +
-      (vstestShape
-        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it with --test-command, --test-format trx and --test-reports "{reports}/dotnet.trx".`
+      (vstestShape && vstestLine !== null
+        ? `If it must stay conditional, run \`${vstestShape}\` (adding --framework or -p:Property=Value as needed) and pass it as \`${vstestLine}\` (or with --test-reports "{reports}/dotnet.trx").`
         : 'If it must stay conditional, name the command that writes TRX with --test-command, --test-format trx and --test-reports.')
     );
   if (reason === 'Microsoft.Testing.Platform runner property without global.json test.runner')
     return (
       'Add "test": { "runner": "Microsoft.Testing.Platform" } to global.json (and reference Microsoft.Testing.Extensions.TrxReport ' +
       'if the test framework does not bundle it), commit the change, and run temrax init again. Otherwise name the command that writes TRX ' +
-      'with --test-command, --test-format trx and --test-reports.'
+      'with --test-command, --test-format trx and --test-reports' +
+      (mtpLine !== null ? `, for example: \`${mtpLine}\`.` : '.')
     );
-  return flags;
+  if (reason === 'TestingPlatformDotnetTestSupport or MSTest.Sdk runner')
+    return flags + (mtpLine !== null ? ` For example: \`${mtpLine}\`.` : '');
+  return vstestLine !== null ? `${flags} For example: \`${vstestLine}\`.` : flags;
 }
 
 export function commands(
