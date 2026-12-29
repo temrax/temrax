@@ -92,6 +92,7 @@ import {
   checkCommitted,
   COMMAND_OPTIONS,
   lonelyScripts,
+  MARKERLESS_COMBINED_NOTE_PREFIX,
   MAXIMUM_COMMANDS,
   namedCommands,
   ownCommands,
@@ -1871,6 +1872,9 @@ export async function init(
       : [];
   const submoduleAdviceNote = await submoduleAdvice(host, root, submodules);
   const topHint = [hint ?? coverageNote?.hint, submoduleAdviceNote].filter(Boolean).join(' ');
+  const jsonNotes = presetNotes.filter(
+    (note) => note === PYTHON_FILES_NOTE || note.startsWith(MARKERLESS_COMBINED_NOTE_PREFIX),
+  );
   host.write(
     JSON.stringify({
       command: 'init',
@@ -1883,7 +1887,7 @@ export async function init(
       ...(notRun.length > 0 ? { notRun } : {}),
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
-      ...(presetNotes.includes(PYTHON_FILES_NOTE) ? { notes: [PYTHON_FILES_NOTE] } : {}),
+      ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
       ...(topHint ? { hint: topHint } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
