@@ -130,7 +130,7 @@ without an entry. G records the answer once and continues without waiting for a 
 
 At `required`, G checks after the pinned command or after the subject and workflow checks
 for a permitted tool repair. It retries missing, pending or unreadable answers
-at ten-second intervals for up to five minutes. A known failure blocks immediately.
+at ten-second intervals for up to five minutes. A known failure blocks without polling.
 After refreshing the active rules, G confirms a green result within the same time limit.
 An older attempt cannot replace one already seen, even if reading its jobs failed. Two
 different run IDs cannot establish one successful audit. The proposed configuration
@@ -145,7 +145,7 @@ with it. Otherwise the line names the reason.
 | ----------------------- | --------------------------------------------------------------- |
 | `base_audit_missing`    | No such run for B. An audit of another commit does not count    |
 | `base_audit_pending`    | The newest attempt has not ended                                |
-| `base_audit_failed`     | The newest attempt ended without success                        |
+| `base_audit_failed`     | The newest attempt failed, timed out or was cancelled           |
 | `base_audit_job`        | The job is absent, not unique, skipped or of another run        |
 | `base_audit_steps`      | An audit step is absent, renamed or did not succeed             |
 | `base_audit_unreadable` | GitHub did not answer, or the answer is incomplete or ambiguous |
@@ -154,6 +154,24 @@ The steps are recognised by name, so the line cannot show that an audit step sti
 work. Independent review of the workflow covers that. The [rule for main](../delivery/merge-queue.md#jobs)
 also applies after the last read. A later rerun may change the audit result after G has
 finished. The audit of the newly merged commit remains necessary.
+
+### One repair on a failed or missing audit
+
+The exception is inactive. It needs the required stage, the owner's numeric account ID in
+`QUEUE_REPAIR_OWNER` and a protected `base-audit-repair` environment with that account as
+its sole required reviewer. Limit deployments to main. No environment is used in queue-gate.
+
+For a repair with a full plan, copy the repair line from P into
+[Approve a base audit repair](../../.github/workflows/queue-repair.yml) on main while V runs.
+Check the repository ID, base, pull request, head, group, queue run and attempt before
+approving the deployment. G rebuilds that line from the successful pinned result. It
+requires one matching successful first attempt on the base, the owner's recorded review
+of the same environment and the same open pull request head. A late click cannot reopen a
+refusal. Another group or attempt needs a new approval. A tool repair that skips V cannot
+use this path. Pending, unreadable or incomplete evidence remains blocking.
+
+The approval applies only to the failed or missing audit. The resulting commit needs its
+own push audit. Keep other submissions stopped until it passes.
 
 ## The enforcing paths behind `ci-gate`
 

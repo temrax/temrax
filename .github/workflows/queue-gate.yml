@@ -253,6 +253,7 @@
     "gate": {
       "name": "queue-gate",
       "needs": ["plan", "verify"],
+      "env": { "QUEUE_REPAIR_OWNER": "${{ vars.QUEUE_REPAIR_OWNER }}" },
       "if": "${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 20,

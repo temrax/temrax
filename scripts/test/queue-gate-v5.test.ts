@@ -1392,3 +1392,228 @@ test('G refuses an invalid audit stage on the trusted base and in the successor'
   assert.equal(next.exitCode, 1);
   assert.deepEqual(next.outcome?.wouldRunReasons, ['config_stage_unreadable']);
 });
+
+// The trusted plan and the pinned verdict supply the subject independently of the approval.
+const repairHead = '8'.repeat(40);
+const repairText = `Repair 4242 B ${COMMITS.B} PR 12 H ${repairHead} Q ${COMMITS.Q} run 77/1`;
+
+test('P shows the exact repair request only for a required base audit', async () => {
+  const subject = { base: COMMITS.B, group: COMMITS.Q, pullRequest: 12, head: repairHead };
+  const plan = Buffer.from(JSON.stringify({ ...JSON.parse(MANIFEST.toString()), subject }));
+  for (const stage of ['required', 'observing'] as const) {
+    const result = await run(runWorld({ sourceConfig: auditStages(stage), plan }), 'plan');
+    assert.equal(result.exitCode, 0);
+    assert.equal(
+      result.lines.some((line) => line.includes('`' + repairText + '`')),
+      stage === 'required',
+    );
+  }
+});
+
+test('the separate approval is manual on main and runs no request as code', () => {
+  const raw = own('.github/workflows/queue-repair.yml')!.toString('utf8');
+  const request = parseExactJson(raw.slice('# prettier-ignore\n'.length)) as Workflow;
+  assert.deepEqual(Object.keys(request.on), ['workflow_dispatch']);
+  assert.equal(request['run-name'], '${{ inputs.repair }}');
+  assert.deepEqual(request.permissions, {});
+  assert.deepEqual(Object.keys(request.jobs), ['check', 'approve']);
+  const { check, approve } = request.jobs;
+  assert.equal(
+    check.if,
+    "github.ref == 'refs/heads/main' && github.run_attempt == '1' && vars.QUEUE_REPAIR_OWNER != ''",
+  );
+  assert.deepEqual(check.permissions, { actions: 'read' });
+  assert.equal(check.steps.length, 1);
+  assert.match(check.steps[0].run, /gh api .*\/environments\/base-audit-repair/);
+  assert.equal(approve.needs, 'check');
+  assert.equal(approve.if, "needs.check.outputs.existing == 'base-audit-repair'");
+  assert.equal(approve.environment, '${{ needs.check.outputs.existing }}');
+  assert.equal(approve.name, request['run-name']);
+  assert.equal(approve.permissions, undefined);
+  assert.deepEqual(approve.steps, [{ run: "echo 'Approval recorded by GitHub'" }]);
+  assert.doesNotMatch(raw, /\buses\b|secrets\./u);
+  assert.equal(raw.match(/inputs\.repair/gu)?.length, 2);
+  assert.equal(workflow().jobs.gate.env.QUEUE_REPAIR_OWNER, '${{ vars.QUEUE_REPAIR_OWNER }}');
+});
+
+function repairAnswers() {
+  const repository = { id: 4242 };
+  const environment = { id: 19, name: 'base-audit-repair' };
+  const user = { id: 59 };
+  return {
+    dispatch: {
+      id: 83,
+      event: 'workflow_dispatch',
+      path: '.github/workflows/queue-repair.yml',
+      head_branch: 'main',
+      head_sha: COMMITS.B,
+      repository,
+      head_repository: repository,
+      run_attempt: 1,
+      display_title: repairText,
+      status: 'completed',
+      conclusion: 'success',
+    },
+    policy: {
+      ...environment,
+      protection_rules: [
+        { type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: user }] },
+      ],
+    },
+    reviews: [{ state: 'approved', environments: [environment], user }],
+    pr: {
+      state: 'open',
+      number: 12,
+      base: { ref: 'main', repo: repository },
+      head: { sha: repairHead, repo: repository },
+    },
+  };
+}
+
+async function judgeRepair(
+  proof = repairAnswers(),
+  reason: 'failure' | 'missing' | 'pending' | 'unknown' | 'lost' = 'failure',
+  gateExit: 0 | 1 = 0,
+) {
+  const world = runWorld({ sourceConfig: auditStages('required'), gateExit });
+  world.environment.QUEUE_REPAIR_OWNER = '59';
+  let time = 0;
+  const job = {
+    repository: 'o/r',
+    run: { id: 77, attempt: 1 },
+    pullRequest: 12,
+    base: COMMITS.B,
+    group: COMMITS.Q,
+    head: repairHead,
+    outcome: 'passed',
+    exit: gateExit,
+  };
+  const response = (value: unknown) => ({ status: 200, text: JSON.stringify(value) });
+  const result = await execute(
+    {
+      ...world.sources,
+      auditClock: {
+        now: () => time,
+        sleep: async (ms) => {
+          time += ms;
+        },
+      },
+      run: (file, args, options) => {
+        const ended = world.sources.run(file, args, options);
+        if (args[2] === 'queue-run')
+          world.files.set(world.places.out + '/queue-run.json', Buffer.from(JSON.stringify(job)));
+        return ended;
+      },
+      api: async (path) => {
+        if (path.startsWith('/actions/runs?')) {
+          const repository = { id: 4242 };
+          const runs =
+            reason === 'missing' || (reason === 'lost' && time > 0)
+              ? []
+              : [
+                  {
+                    id: 901,
+                    repository,
+                    head_repository: repository,
+                    head_branch: 'main',
+                    head_sha: COMMITS.B,
+                    path: '.github/workflows/main-audit.yml',
+                    event: 'push',
+                    run_attempt: 1,
+                    status: reason === 'pending' || reason === 'lost' ? 'in_progress' : 'completed',
+                    conclusion: reason === 'failure' ? reason : null,
+                  },
+                ];
+          return response({ total_count: runs.length, workflow_runs: runs });
+        }
+        if (path === '/environments/base-audit-repair') return response(proof.policy);
+        if (path === '/pulls/12') return response(proof.pr);
+        if (path === '/actions/runs/83/approvals') return response(proof.reviews);
+        if (
+          path ===
+          '/actions/workflows/queue-repair.yml/runs?event=workflow_dispatch&branch=main&head_sha=' +
+            COMMITS.B +
+            '&per_page=100'
+        )
+          return response({ total_count: 1, workflow_runs: [proof.dispatch] });
+        return world.sources.api(path);
+      },
+    },
+    'gate',
+  );
+  assert.equal(result.outcome?.repair, false);
+  return result;
+}
+
+test('only an exact protected approval can admit a repair on a failed or missing audit', async () => {
+  for (const reason of ['failure', 'missing'] as const) {
+    const valid = await judgeRepair(repairAnswers(), reason);
+    assert.equal(valid.exitCode, 0, valid.lines.join('\n'));
+    assert.ok(valid.lines.some((line) => line.includes(repairText)));
+    const denied = repairAnswers();
+    denied.reviews = [];
+    assert.equal((await judgeRepair(denied, reason)).exitCode, 1);
+  }
+  for (const state of ['pending', 'unknown', 'lost'] as const)
+    assert.equal((await judgeRepair(repairAnswers(), state)).exitCode, 1, state);
+  assert.equal((await judgeRepair(repairAnswers(), 'failure', 1)).exitCode, 1);
+});
+
+test('the approval cannot move to a different repository, base, PR, head, group, run or attempt', async () => {
+  for (const [from, to] of [
+    ['4242', '4243'],
+    [COMMITS.B, '1'.repeat(40)],
+    ['PR 12', 'PR 13'],
+    [repairHead, 'a'.repeat(40)],
+    [COMMITS.Q, '6'.repeat(40)],
+    ['77/1', '78/1'],
+    ['77/1', '77/2'],
+  ] as const) {
+    const proof = repairAnswers();
+    proof.dispatch.display_title = repairText.replace(from, to);
+    assert.equal((await judgeRepair(proof)).exitCode, 1, from);
+  }
+  const pushed = repairAnswers();
+  pushed.pr.head.sha = '9'.repeat(40);
+  assert.equal((await judgeRepair(pushed)).exitCode, 1);
+});
+
+test('a different approver, environment, workflow or replay cannot authorize a repair', async () => {
+  const changes: ((proof: ReturnType<typeof repairAnswers>) => void)[] = [
+    (p) => {
+      p.reviews[0]!.user = { id: 60 };
+    },
+    (p) => {
+      p.reviews[0]!.state = 'rejected';
+    },
+    (p) => {
+      p.reviews[0]!.environments[0]!.id++;
+    },
+    (p) => {
+      p.policy.protection_rules = [];
+    },
+    (p) => {
+      p.policy.protection_rules[0]!.reviewers.push({ type: 'User', reviewer: { id: 60 } });
+    },
+    (p) => {
+      p.dispatch.run_attempt = 2;
+    },
+    (p) => {
+      p.dispatch.path = '.github/workflows/other.yml';
+    },
+    (p) => {
+      p.dispatch.head_repository = { id: 999 };
+    },
+    (p) => {
+      p.dispatch.head_sha = COMMITS.Q;
+    },
+    (p) => {
+      p.dispatch.conclusion = 'failure';
+    },
+  ];
+  for (const change of changes) {
+    const proof = repairAnswers();
+    change(proof);
+    assert.equal((await judgeRepair(proof)).exitCode, 1, String(change));
+  }
+});

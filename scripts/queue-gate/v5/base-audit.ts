@@ -42,7 +42,7 @@ export type RepositoryApi = (
 type Fields = Record<string, unknown>;
 
 /** A complete list as GitHub answers it. Anything else throws and leaves the audit unread. */
-async function listOf(api: RepositoryApi, question: string, key: string): Promise<Fields[]> {
+export async function listOf(api: RepositoryApi, question: string, key: string): Promise<Fields[]> {
   const answer = await api(`${question}per_page=${PAGE}`);
   const body = answer.status === 200 ? parseExactJson(answer.text) : undefined;
   const list = isRecord(body) ? body[key] : undefined;
@@ -123,7 +123,12 @@ async function readAudit(
   const run = { id: numberOf(audit.id), attempt: numberOf(audit.run_attempt) };
   if (typeof audit.status !== 'string') return { reason: 'base_audit_unreadable', run };
   if (audit.status !== 'completed') return { reason: 'base_audit_pending', run };
-  if (!succeeded(audit)) return { reason: 'base_audit_failed', run };
+  if (!succeeded(audit)) {
+    const failed = ['failure', 'cancelled', 'timed_out'].some(
+      (value) => value === audit.conclusion,
+    );
+    return { reason: failed ? 'base_audit_failed' : 'base_audit_unreadable', run };
+  }
   try {
     const jobs = await listOf(api, `/actions/runs/${run.id}/attempts/${run.attempt}/jobs?`, 'jobs');
     return { reason: jobReason(jobs, base, run), run };
@@ -179,6 +184,7 @@ export function auditWindow(
     if (expired()) return unreadable;
     // A delayed response cannot undo a rerun already seen, even after a failed job lookup.
     const { run } = answer;
+    if (newest && answer.reason === 'base_audit_missing') return unreadable;
     if (run && newest && run.id !== newest.id) conflictingRuns = true;
     if (conflictingRuns || (run && newest && run.attempt < newest.attempt)) return unreadable;
     if (run) newest = run;

@@ -27,6 +27,7 @@ import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { assignmentOf, checkPythonAction, DIGEST, matrixOf, partDigests, sha256 } from './parts.ts';
 import { readModule } from './module.ts';
+import { approvedRepair, repairRequest } from './repair-approval.ts';
 import { queueEntry, repairOnly } from './repair.ts';
 import { queueRunner, RUNNER_OUTPUT } from './runner.ts';
 import {
@@ -526,6 +527,16 @@ export async function planJob(sources: WrapperSources): Promise<JobRun> {
       include = matrixOf(bytes);
       checkPythonAction(include, read.atSource(REQUIRED_PATH));
       manifest = sha256(bytes);
+      const audit = stageOf(read.configuration, 'base-audit');
+      if ('stage' in audit && audit.stage === 'required') {
+        const plan = exactJsonOf(bytes);
+        const request = repairRequest(
+          read.run.repositoryId,
+          target,
+          isRecord(plan) ? plan.subject : null,
+        );
+        if (request) lines.push('- For a base audit repair only: `' + request + '`');
+      }
       lines.push(`- planned V jobs: ${include.length}`);
     }
     lines.push(
@@ -671,6 +682,20 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   const lastRules = await rulesOfMain();
   const subjectReasons = unique([...subjectFirst, ...readSubject(workflowEntries(lastRules))]);
   if (window && audit?.reason === null) audit = await window.confirm();
+  const grant =
+    window &&
+    (audit?.reason === 'base_audit_failed' || audit?.reason === 'base_audit_missing') &&
+    ownStage.stage === 'required' &&
+    gateRun?.exit === 0 &&
+    gateRun.decision !== null
+      ? await approvedRepair(
+          sources.api,
+          run.repositoryId,
+          targetOf(sources, read),
+          sources.env('QUEUE_REPAIR_OWNER'),
+          gateRun.line,
+        )
+      : null;
   const outcome = decide({
     mode,
     stage: ownStage.stage,
@@ -680,7 +705,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     gate,
     repair,
     planFailed,
-    auditFailure: window && audit ? audit.reason : null,
+    auditFailure: window && audit && !grant ? audit.reason : null,
   });
   const lines = [
     `- mode: ${mode}, queue gate stage at the workflow commit: ${outcome.stage}`,
@@ -696,6 +721,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     `- would-run: ${wouldRunReasons.join(', ') || 'holds'}`,
     `- result: ${outcome.red ? 'red' : 'green'}`,
     ...(audit ? [baseAuditLine(audit, auditStage.stage)] : []),
+    ...(grant ? ['- Owner approved: `' + grant + '`'] : []),
     '',
     '### Active rules of main, as the job token reads them',
     ...rulesSummary(lastRules),
