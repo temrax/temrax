@@ -268,15 +268,15 @@ export const procedure = [
   ['For setup, inspect', 'Setup: inspect'],
   [
     'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
-    `Open a PR, draft where available, from an empty commit, package ID first. In that commit's message, below line 1, put one line per requested result: \`${criterionLine}\` (two statements need two lines).\nOne user's PR is the order.`,
+    `Open a PR, draft where available, from an empty commit, package ID first. In that commit's message, below line 1, put one line per requested result: \`${criterionLine}\` (bare value, e.g. \`90\`, not "the total is 90"; two statements, two lines).\nOne user's PR is the order.`,
   ],
   [
     'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases. For safeguards, derive expected results independently.',
-    'Check existing behavior.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver` shows the tool line). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
+    'Check existing behavior.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver --help` shows tool lines). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
   ],
   [
     'Keep credentials, private files and host paths out of changes and messages.',
-    'Omit credentials, private files and host paths from changes and messages.',
+    'Omit credentials, private files and host paths from changes/messages.',
   ],
   ['For one user, include the current target branch.', 'One user: include target branch.'],
   [
@@ -294,12 +294,12 @@ export const procedure = [
   ],
   [
     'Stop on any other refusal. Verify again if base or head changes.',
-    'Stop on other refusals. Re-verify if base or head changes.',
+    'Stop on other refusals. Re-verify if base/head changes.',
   ],
-  ['Fix or revert a broken delivery first.', 'Fix or revert broken deliveries first.'],
+  ['Fix or revert a broken delivery first.', 'Fix/revert broken deliveries first.'],
   [
     'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
-    'For broad requests, plan in `docs/plan/PLAN.md`: outcome, source, domain milestones (user, result, prerequisite); owner confirms.',
+    'Broad requests: plan `docs/plan/PLAN.md` (outcome, source, domain milestones: user, result, prerequisite); owner confirms.',
   ],
   [
     'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
