@@ -84,3 +84,69 @@ test('unavailable observations cannot prove a result or authorize reuse', async 
   assert.equal(result.proof.criteria[0]?.reason, 'unreadable_values');
   assert.match(result.sentence, /The reported values could not be read completely\./u);
 });
+
+test('a reason supplied by the author is not a diagnostic, even when the words coincide', async (t) => {
+  const { world, target } = await setup(t);
+  const { work, host, base } = world;
+  const { repo, branch, name } = target;
+  const { config } = await checkedBase(repo, base);
+  const start = (head: string) =>
+    prepareProof(host, { repo, config, base, head, branch, site: 'github.com', repository: name });
+  const head = commit(
+    work,
+    'Criterion printer open: named_twice\nCriterion receipt open: line_not_added',
+  );
+  const plan = await start(head);
+  assert.ok(plan, 'explicitly open criteria do not stop');
+  const finish = await plan.compare('3'.repeat(64));
+  assert.ok(finish);
+  const answer = await finish({
+    subject: { base, head, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },
+    review: null,
+    landed: true,
+    decisionStored: true,
+  });
+  assert.match(answer.sentence, /printer is open: "named_twice"\./u);
+  assert.match(answer.sentence, /receipt is open: "line_not_added"\./u);
+  const conflict = commit(
+    work,
+    'Criterion printer open: named_twice\nCriterion printer: print one page => 1',
+  );
+  assert.equal(await start(conflict), null);
+  assert.equal(world.last().unreadable[0].why, 'named_twice');
+});
+
+test('a later withdrawal cannot hide an earlier change of expected value', async (t) => {
+  const { world, target } = await setup(t);
+  const { work, host, base } = world;
+  const { repo, branch, name } = target;
+  const { config } = await checkedBase(repo, base);
+  commit(work, 'Criterion amount: two remain => 2');
+  commit(work, 'Criterion amount: three remain => 3');
+  const head = commit(
+    work,
+    'Criterion amount dropped: superseded\nCriterion screen in ui/screen.ts: second screen => export const screen = 2;',
+  );
+  const plan = await prepareProof(host, {
+    repo,
+    config,
+    base,
+    head,
+    branch,
+    site: 'github.com',
+    repository: name,
+  });
+  assert.ok(plan);
+  const finish = await plan.compare('4'.repeat(64));
+  assert.ok(finish);
+  const answer = await finish({
+    subject: { base, head, tree: git(work, ['rev-parse', 'HEAD^{tree}']) },
+    review: null,
+    landed: true,
+    decisionStored: true,
+  });
+  assert.equal(
+    answer.sentence,
+    'Verified: 1 of 1 criterion, checked by a line in ui/screen.ts; 1 dropped: amount (superseded); 1 expected value changed: amount (first 2, now 3).',
+  );
+});

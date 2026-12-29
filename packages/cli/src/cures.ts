@@ -650,9 +650,7 @@ function checkedBy(proven: readonly ProofCriterion[]): string {
 export function proofParts(proof: DeliveryProof) {
   const proven = proof.criteria.filter((item) => item.state === 'proven');
   const dropped = proof.criteria.filter((item) => item.state === 'dropped');
-  const changed = proof.criteria.filter(
-    (item) => item.changed !== null && item.state !== 'dropped',
-  );
+  const changed = proof.criteria.filter((item) => item.changed !== null);
   const notes: string[] = [];
   if (dropped.length)
     notes.push(
