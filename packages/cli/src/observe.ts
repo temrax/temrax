@@ -86,6 +86,7 @@ import {
   type CollectResult,
   type DecisionReader,
   type DeliveryMerge,
+  type DirectCommitIndex,
   type LandedHead,
   type RunFacts,
 } from '@temrax/observer';
@@ -2196,6 +2197,8 @@ export interface JournalView {
   readonly headless: ReadonlySet<number>;
   /** When the main line got a commit that names no pull request. */
   readonly unnamed: readonly string[];
+  /** Commits on the main line without Temrax and without a pull request since the first recorded delivery. */
+  readonly directCommits?: number;
   /** The setup can be known even when every session was read. */
   readonly setup?: SetupDay | undefined;
   readonly leftOut?: boolean;
@@ -2253,6 +2256,46 @@ async function readStored(
   return { privateRead, selected: selectStream(lines, stream, readEntry) };
 }
 
+/**
+ * Counts commits on the main line after the first recorded delivery that came without Temrax and
+ * without a pull request, using the cumulative index built during `readMainLine` and the evidence
+ * set collected during `analyze` (zero extra Git reads, zero traversal of the main line, and zero
+ * extra journal scans).
+ */
+export function directCommitsSinceFirstDelivery(
+  index: DirectCommitIndex,
+  deliveries: readonly {
+    readonly delivery: string;
+    readonly merges: readonly { readonly commit: string; readonly decision?: unknown }[];
+  }[],
+  analysis: Pick<Analysis, 'deliveries'>,
+  recordedDeliveryIds: ReadonlySet<string> = new Set(),
+): number {
+  if (index.totalUnnamed === 0) return 0;
+  const byDelivery = new Map(analysis.deliveries.map((item) => [item.delivery, item]));
+  let earliestUnnamed = Infinity;
+  for (const { delivery, merges } of deliveries) {
+    if (merges.length === 0) continue;
+    const item = byDelivery.get(delivery);
+    const hasRecord =
+      merges.some((merge) => merge.decision !== undefined) ||
+      recordedDeliveryIds.has(delivery) ||
+      (item !== undefined &&
+        (item.judgement.checked ||
+          item.cost.valued > 0 ||
+          Object.values(item.cost.gaps).some((count) => (count ?? 0) > 0)));
+    if (!hasRecord) continue;
+    for (const merge of merges) {
+      const before = index.unnamedThrough.get(merge.commit);
+      if (before !== undefined && before < earliestUnnamed) earliestUnnamed = before;
+    }
+  }
+  return earliestUnnamed === Infinity ? 0 : index.totalUnnamed - earliestUnnamed;
+}
+
+export const directCommitsSentence = (count: number): string =>
+  `${count} ${count === 1 ? 'commit' : 'commits'} came to the main branch without Temrax and without a pull request since the first recorded delivery; ${count === 1 ? 'it is' : 'they are'} not in the table.`;
+
 function viewOf(
   project: Project,
   selected: ReturnType<typeof selectStream>,
@@ -2285,6 +2328,7 @@ function viewOf(
     : currentCostNames(selected.lines, readEntry, project.merges.formerNames);
   const lines = [...endAtLanding(costs.lines, deliveries, readEntry), ...refused.lines];
   const open = refused.changes.map((item) => ({ delivery: String(item.pullRequest), merges: [] }));
+  const recordedDeliveryIds = new Set<string>();
   const analysis = analyze(
     {
       singleUser: !project.team,
@@ -2301,6 +2345,7 @@ function viewOf(
     },
     measurements,
     readEntry,
+    recordedDeliveryIds,
   );
   const report = buildReport(
     {
@@ -2315,6 +2360,14 @@ function viewOf(
   );
   const { decisions, config } = project;
   const unfetched = unfetchedOf(project);
+  for (const event of runs?.events ?? [])
+    if (event.context.delivery !== undefined) recordedDeliveryIds.add(event.context.delivery);
+  const directCommits = directCommitsSinceFirstDelivery(
+    project.merges.directCommitsIndex,
+    deliveries,
+    analysis,
+    recordedDeliveryIds,
+  );
   return {
     report,
     ...(costs.unresolved
@@ -2335,6 +2388,7 @@ function viewOf(
     refused: refused.changes,
     headless: headlessOf(project),
     unnamed: project.merges.line.flatMap(({ named, mergedAt }) => (named ? [] : [mergedAt])),
+    ...(directCommits > 0 ? { directCommits } : {}),
     setup,
     leftOut,
     ...(timedOut.length > 0 ? { timedOut } : {}),
@@ -2394,6 +2448,8 @@ export async function observe(
   if (sentence !== null) host.output('stderr', Buffer.from(`${sentence}\n`));
   const undecidable = view ? undecidableLine(view.report) : null;
   if (undecidable !== null) host.output('stderr', Buffer.from(`${undecidable}\n`));
+  if (view?.directCommits)
+    host.output('stderr', Buffer.from(`${directCommitsSentence(view.directCommits)}\n`));
   return exit;
 }
 
@@ -3169,6 +3225,12 @@ async function collectProject(
     journalLines: selected.lines.length,
     ...(view.deliveryHint ? { deliveryHint: view.deliveryHint } : {}),
     deliveries: report.deliveries.length,
+    ...(view.directCommits
+      ? {
+          directCommits: view.directCommits,
+          directCommitsNote: directCommitsSentence(view.directCommits),
+        }
+      : {}),
     gaps: report.gaps.length,
     report: fullReportPath(written.markdown),
     reportJson: fullReportPath(written.json),
