@@ -1909,6 +1909,7 @@ async function readProject(
   host: Host,
   options: ParsedOptions,
   base: Awaited<ReturnType<typeof observeBase>>,
+  clock: () => Date = () => new Date(),
 ) {
   const ci = ciChoice(options);
   if (options.flag('--fetch')) {
@@ -1937,7 +1938,7 @@ async function readProject(
     observationNamespace(settings).variablePrefix,
   );
   createOwnRoot(host, request);
-  const observedAt = new Date().toISOString();
+  const observedAt = clock().toISOString();
   const {
     decisions,
     direct,
@@ -2255,14 +2256,17 @@ export interface ObserveRun {
 export async function observe(
   argv: readonly string[],
   host: Host,
-  optionsOverride?: { readonly checkCommits?: typeof checkKnownCommits },
+  optionsOverride?: {
+    readonly checkCommits?: typeof checkKnownCommits;
+    readonly clock?: () => Date;
+  },
 ): Promise<ExitCode> {
   if (argv[0] === 'hook') return observeHook(argv.slice(1), host);
   if (argv[0] === 'emit') return emitOperation(argv.slice(1), host);
   if (argv[0] === 'session') return nameSession(argv.slice(1), host);
   const options = parseOptions(argv, OBSERVE_OPTIONS);
   const base = await observeBase(host, options, currentCheckout('observe'));
-  const project = await readProject(host, options, base);
+  const project = await readProject(host, options, base, optionsOverride?.clock);
   const { exit, line, sentence, view } = await collectProject(
     host,
     options,
@@ -2420,6 +2424,32 @@ export async function observedProject(host: Host, options: ParsedOptions) {
       };
     },
   };
+}
+
+const REPORT_COLLISION_LIMIT = 1000;
+
+function writeUniqueReport<R extends Parameters<typeof writeReport>[2]>(
+  root: string,
+  settings: Parameters<typeof writeReport>[1],
+  report: R,
+  outcomes: Parameters<typeof writeReport>[3],
+): { readonly written: ReturnType<typeof writeReport>; readonly report: R } {
+  let current = report;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return { written: writeReport(root, settings, current, outcomes), report: current };
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException | null)?.code !== 'EEXIST' ||
+        attempt + 1 >= REPORT_COLLISION_LIMIT
+      )
+        throw error;
+      current = {
+        ...current,
+        observedAt: new Date(Date.parse(current.observedAt) + 1).toISOString(),
+      };
+    }
+  }
 }
 
 async function collectProject(
@@ -2880,7 +2910,11 @@ async function collectProject(
         ? reportVersion3(current)
         : current;
   const levels = outcomeLevels(analysis);
-  const written = writeReport(request.root, local, report, levels);
+  const { written, report: writtenReport } = writeUniqueReport(request.root, local, report, levels);
+  const reportAt = writtenReport.observedAt;
+  const finalCurrent =
+    reportAt === current.observedAt ? current : { ...current, observedAt: reportAt };
+  const finalView = finalCurrent === current ? view : { ...view, report: finalCurrent };
   let companion;
   if (account && accounts) {
     const facts = teamFacts(account, stream, selected.lines, measurements, readEntry);
@@ -2918,7 +2952,7 @@ async function collectProject(
     const { events } = analysisEvents(selected.lines, undefined, undefined, readEntry);
     companion = await writeTeamReport(
       layout,
-      { ...scope, deliveries: withQueueDecisions(deliveries, events) },
+      { ...scope, observedAt: reportAt, deliveries: withQueueDecisions(deliveries, events) },
       account,
       accounts,
       incomplete ? [] : facts.map((event) => JSON.stringify(event)),
@@ -2928,7 +2962,7 @@ async function collectProject(
   // How fresh the store is: this collection, the one before, what waits in the inbox, and the
   // oldest source record read but not yet stored (a result or job record waiting for its delivery).
   const staleness = {
-    collectedAt: observedAt,
+    collectedAt: reportAt,
     previousCollection: previous,
     pendingInbox: readCollectionState(request.root, local, request.stream).pendingInbox,
     oldestUnstored:
@@ -2967,8 +3001,8 @@ async function collectProject(
     // The caller selects a delivery and the project controls the switch (REQ-OBS-019).
     ...(!allowRequestedLine || request.measurementLine === null
       ? {}
-      : { measurementLine: measurementLine(report, request.measurementLine) }),
+      : { measurementLine: measurementLine(writtenReport, request.measurementLine) }),
   };
-  const sentence = outcomeLine(current, levels);
-  return { exit, status: collection.status, line, sentence, view };
+  const sentence = outcomeLine(finalCurrent, levels);
+  return { exit, status: collection.status, line, sentence, view: finalView };
 }

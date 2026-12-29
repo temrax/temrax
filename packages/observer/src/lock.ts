@@ -3,16 +3,7 @@
 // or that is older than the stale limit, is retired by renaming it to a tombstone named by its
 // token: a contender that read an older generation can never move a newer lock onto that name.
 import { randomBytes } from 'node:crypto';
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmdirSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export class LockLost extends Error {
@@ -43,10 +34,41 @@ interface Owner {
 }
 
 const tokenPattern = /^[0-9a-f]{32}$/u;
+const CONTENTION_CODES: ReadonlySet<string> = new Set([
+  'EEXIST',
+  'EPERM',
+  'EACCES',
+  'EBUSY',
+  'ENOTEMPTY',
+]);
+const HELD_CODES: ReadonlySet<string> = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const ACQUIRE_ATTEMPTS = 5;
+const RELEASE_ATTEMPTS = 5;
+const HANDOFF_ATTEMPTS = 10;
+const HANDOFF_DEAD_GRACE_MS = 5_000;
+const HANDOFF_NAME = '.collector-handoff';
+const HANDOFF_DEAD_PREFIX = '.collector-handoff-dead-';
 
-function readOwner(lock: string): Owner | null {
+function pauseMs(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+type OwnerRead = Owner | 'missing' | 'held' | 'unreadable';
+
+const isOwner = (owner: OwnerRead): owner is Owner => typeof owner !== 'string';
+
+function readOwner(lock: string): OwnerRead {
+  let text: string;
   try {
-    const owner: unknown = JSON.parse(readFileSync(join(lock, 'owner.json'), 'utf8'));
+    text = readFileSync(join(lock, 'owner.json'), 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return 'missing';
+    if (typeof code === 'string' && HELD_CODES.has(code)) return 'held';
+    return 'unreadable';
+  }
+  try {
+    const owner: unknown = JSON.parse(text);
     if (
       typeof owner === 'object' &&
       owner !== null &&
@@ -61,7 +83,7 @@ function readOwner(lock: string): Owner | null {
   } catch {
     // An unreadable owner is never taken for stale.
   }
-  return null;
+  return 'unreadable';
 }
 
 function alive(pid: number): boolean {
@@ -73,12 +95,114 @@ function alive(pid: number): boolean {
   }
 }
 
-function removeOwned(folder: string): void {
+function releaseFolder(
+  folder: string,
+  livePath: string,
+  releasePrefix: string,
+  token: string,
+): void {
+  const releasing = join(folder, `${releasePrefix}${token}`);
+  // Move the lock folder off the live path with owner.json intact so a contender never sees an
+  // empty lock folder and Windows cannot strand one while another process reads owner.json.
+  for (let attempt = 0; attempt < RELEASE_ATTEMPTS; attempt++) {
+    const owner = readOwner(livePath);
+    if (owner === 'held') {
+      pauseMs(2 << attempt);
+      continue;
+    }
+    if (!isOwner(owner) || owner.token !== token) return;
+    try {
+      renameSync(livePath, releasing);
+      try {
+        rmSync(releasing, { recursive: true, force: true });
+      } catch {
+        // The live lock path is already free; cleanup of the private temp folder is best-effort.
+      }
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') return;
+      if (typeof code !== 'string' || !HELD_CODES.has(code)) return;
+      pauseMs(2 << attempt);
+    }
+  }
+}
+
+/**
+ * Serializes mutations of `collector.lock` (acquire, retire, release) so a releasing owner or a
+ * contender retiring an expired lock can never rename or delete a freshly acquired successor lock.
+ * A living process's handoff guard is never retired; only a dead process's guard past the grace
+ * period is moved to a token-named tombstone.
+ */
+function withHandoff<T>(folder: string, mode: 'acquire' | 'release', work: () => T): T | 'busy' {
+  const handoff = join(folder, HANDOFF_NAME);
+  const token = randomBytes(16).toString('hex');
+  const staging = join(folder, `.collector-handoff-${token}`);
+  mkdirSync(staging, { mode: 0o700 });
+  writeFileSync(
+    join(staging, 'owner.json'),
+    `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), token })}\n`,
+    { flag: 'wx', mode: 0o600 },
+  );
+  const maxAttempts = mode === 'release' ? HANDOFF_ATTEMPTS : ACQUIRE_ATTEMPTS;
+  let acquired = false;
   try {
-    unlinkSync(join(folder, 'owner.json'));
-    rmdirSync(folder);
-  } catch {
-    // A contender may already have replaced an emptied folder; it stays theirs.
+    for (let attempt = 0; attempt < maxAttempts && !acquired; attempt++) {
+      try {
+        renameSync(staging, handoff);
+        acquired = true;
+      } catch (error) {
+        if (!lstatSync(handoff, { throwIfNoEntry: false })) {
+          if (attempt + 1 < maxAttempts) continue;
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          if (typeof code === 'string' && CONTENTION_CODES.has(code)) return 'busy';
+          throw error;
+        }
+        const owner = readOwner(handoff);
+        if (!isOwner(owner)) {
+          if (owner === 'unreadable') return 'busy';
+          if (attempt + 1 < maxAttempts) {
+            if (lstatSync(handoff, { throwIfNoEntry: false })) pauseMs(2);
+            continue;
+          }
+          return 'busy';
+        }
+        // Same-process synchronous re-entry cannot wait for itself on the same thread.
+        if (owner.pid === process.pid) return 'busy';
+        const realAge = Date.now() - Date.parse(owner.startedAt);
+        if (!alive(owner.pid) && realAge > HANDOFF_DEAD_GRACE_MS) {
+          try {
+            renameSync(handoff, join(folder, `${HANDOFF_DEAD_PREFIX}${owner.token}`));
+          } catch {
+            if (attempt + 1 < maxAttempts) {
+              pauseMs(2);
+              continue;
+            }
+            return 'busy';
+          }
+          continue;
+        }
+        if (attempt + 1 < maxAttempts) {
+          pauseMs(2 << Math.min(attempt, 5));
+          continue;
+        }
+        return 'busy';
+      }
+    }
+  } finally {
+    if (!acquired) {
+      try {
+        rmSync(staging, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of our private handoff staging directory.
+      }
+    }
+  }
+  if (!acquired) return 'busy';
+  try {
+    return work();
+  } finally {
+    releaseFolder(folder, handoff, '.collector-handoff-release-', token);
   }
 }
 
@@ -99,54 +223,86 @@ export function acquireLock(
 ): LockOutcome {
   const lock = join(folder, 'collector.lock');
   const token = randomBytes(16).toString('hex');
-  const staging = join(folder, `.collector-${token}`);
-  mkdirSync(staging, { mode: 0o700 });
-  writeFileSync(
-    join(staging, 'owner.json'),
-    `${JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), token })}\n`,
-    { flag: 'wx', mode: 0o600 },
-  );
-  let recovered: Lease['recovered'] = null;
-  let acquired = false;
-  try {
-    for (let attempt = 0; attempt < 3 && !acquired; attempt++) {
-      try {
-        renameSync(staging, lock);
-        acquired = true;
-      } catch (error) {
-        if (!lstatSync(lock, { throwIfNoEntry: false })) {
-          if (attempt === 2) throw error;
-          continue;
-        }
-        const owner = readOwner(lock);
-        if (!owner) return { status: 'unreadable' };
-        const age = now.getTime() - Date.parse(owner.startedAt);
-        if (alive(owner.pid) && age <= staleAfterMs) return { status: 'busy' };
+  const outcome = withHandoff(folder, 'acquire', (): LockOutcome => {
+    const staging = join(folder, `.collector-${token}`);
+    mkdirSync(staging, { mode: 0o700 });
+    writeFileSync(
+      join(staging, 'owner.json'),
+      `${JSON.stringify({ pid: process.pid, startedAt: now.toISOString(), token })}\n`,
+      { flag: 'wx', mode: 0o600 },
+    );
+    let recovered: Lease['recovered'] = null;
+    let acquired = false;
+    try {
+      for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS && !acquired; attempt++) {
         try {
-          renameSync(lock, join(retired, owner.token));
-        } catch {
-          return { status: 'busy' };
+          renameSync(staging, lock);
+          acquired = true;
+        } catch (error) {
+          if (!lstatSync(lock, { throwIfNoEntry: false })) {
+            if (attempt + 1 < ACQUIRE_ATTEMPTS) continue;
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (typeof code === 'string' && CONTENTION_CODES.has(code)) return { status: 'busy' };
+            throw error;
+          }
+          const owner = readOwner(lock);
+          if (!isOwner(owner)) {
+            if (
+              (owner === 'missing' || owner === 'held') &&
+              !lstatSync(lock, { throwIfNoEntry: false })
+            ) {
+              if (attempt + 1 < ACQUIRE_ATTEMPTS) continue;
+              return { status: 'busy' };
+            }
+            if (owner === 'held' && attempt + 1 < ACQUIRE_ATTEMPTS) {
+              pauseMs(2);
+              continue;
+            }
+            return { status: 'unreadable' };
+          }
+          const age = now.getTime() - Date.parse(owner.startedAt);
+          if (alive(owner.pid) && age <= staleAfterMs) return { status: 'busy' };
+          try {
+            renameSync(lock, join(retired, owner.token));
+          } catch (error) {
+            if (!(error instanceof Error && 'code' in error)) throw error;
+            return { status: 'busy' };
+          }
+          recovered = { pid: owner.pid, startedAt: owner.startedAt };
         }
-        recovered = { pid: owner.pid, startedAt: owner.startedAt };
+      }
+    } finally {
+      if (!acquired) {
+        try {
+          rmSync(staging, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of our private staging directory.
+        }
       }
     }
-  } finally {
-    if (!acquired) rmSync(staging, { recursive: true, force: true });
-  }
-  if (!acquired) return { status: 'busy' };
-  let released = false;
-  return {
-    status: 'acquired',
-    lease: {
-      recovered,
-      guard() {
-        if (released || readOwner(lock)?.token !== token) throw new LockLost();
+    if (!acquired) return { status: 'busy' };
+    let released = false;
+    return {
+      status: 'acquired',
+      lease: {
+        recovered,
+        guard() {
+          const current = readOwner(lock);
+          if (released || !isOwner(current) || current.token !== token) throw new LockLost();
+        },
+        release() {
+          if (released) return;
+          released = true;
+          try {
+            withHandoff(folder, 'release', () => {
+              releaseFolder(folder, lock, '.collector-release-', token);
+            });
+          } catch {
+            // Best-effort release when the stream folder was already removed.
+          }
+        },
       },
-      release() {
-        if (released) return;
-        released = true;
-        if (readOwner(lock)?.token === token) removeOwned(lock);
-      },
-    },
-  };
+    };
+  });
+  return outcome === 'busy' ? { status: 'busy' } : outcome;
 }
