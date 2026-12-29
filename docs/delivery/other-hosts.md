@@ -114,9 +114,9 @@ with compare-and-swap (`--force-with-lease`) pinned to the verified base commit 
 remote default branch tip afterwards. On success it exits `0` with `outcome: "merged"`,
 `transport: "git-push"`, and a message stating the verified test count, commits, and limit:
 
-> All N tests passed on commit `<head>`. Pushed `<head>` to `<target>` on `<host>` from exact base
-> `<base>`. Temrax did not check a merge/pull request, approvals, CI checks, or a merge queue.
-> Check that your merge or pull request is closed.
+> Verified: 1 of 1 criterion, checked by a test. All N tests passed on commit `<head>`. Pushed
+> `<head>` to `<target>` on `<host>` from exact base `<base>`. Temrax did not check a merge/pull
+> request, approvals, CI checks, or a merge queue. Check that your merge or pull request is closed.
 
 ### 4. Inspect local runs and costs
 

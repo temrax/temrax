@@ -1,6 +1,6 @@
 # C and C++
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus CMake 3.21 or newer with your C/C++ compiler and build tool on `PATH`.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus CMake 3.21 or newer with your C/C++ compiler and build tool on `PATH` outside the checkout (`.cmake/temrax-ctest.cmake` looks for `ctest` beside `cmake` first and falls back to `PATH`).
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -37,11 +37,17 @@ the parallel build command.
 
 `temrax init` also reads the project:
 
-- **One test preset in `CMakePresets.json`:** the command uses it with its generator, configuration,
-  variables, `buildPresets` / `testPresets.execution` job limits (`jobs`), and test filter. The test
-  preset must have the same name as its configure preset, or CTest does not find it. Without any
-  test preset the command builds the project without presets. If each configure preset names a
-  toolchain file, that build would miss it, so `temrax init` stops. Then add a test preset:
+- **One test preset in `CMakePresets.json`:** the command passes `--configure --preset=<name>`
+  (omitting `--generator` when the configure preset specifies its own generator), adds `--config`
+  (defaulting to `Debug` for multi-config generators such as Visual Studio, Xcode, or Ninja
+  Multi-Config when no configuration is named), passes `--build-jobs` from a same-named
+  `buildPreset` or a unique `jobs` limit across visible `buildPresets` targeting that configure
+  preset, passes `--test-jobs` from `testPresets.execution.jobs`, and forwards
+  `filter.include`/`filter.exclude` name and label filters (`-R`, `-L`, `-E`, `-LE`, naming those
+  forwarded filters under `notRun`). Temrax requires the test preset to have the same name as its
+  configure preset. Without any test preset the command builds the project without presets. If each
+  configure preset names a toolchain file, that build would miss it, so `temrax init` stops. Then
+  add a test preset:
 
   ```json
   "testPresets": [{ "name": "ci", "configurePreset": "ci" }]
@@ -75,7 +81,8 @@ the parallel build command.
   `conanfile.py` that only packages the project itself without declaring dependencies does not
   block plain CMake setup. Run `conan install` before Temrax when Conan dependencies are required.
 
-It never leaves out tests without a word. It stops and names the place if it finds:
+Setup also checks for tests outside the configured CMake build. It stops and names the place if it
+finds:
 
 - test code, but no test that is registered with CTest
 - tests that Bazel or gyp builds
@@ -134,7 +141,8 @@ npx temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/*
 - Disabled and skipped tests count as skipped. A run without a single passed test is blocked, even
   though CTest reports success.
 - Only tests registered with CTest run. If some are registered, Temrax does not notice a test program
-  that is not.
+  that is not, nor tests hidden behind dynamic CMake logic or `DISABLED TRUE` test properties (see
+  [Gaps](../delivery/gaps.md)).
 - Catch2 3.4 reports a test that calls `SKIP()` as failed, and the run is red.
 
 ## Speed
@@ -142,9 +150,10 @@ npx temrax init --test-command "./test.sh {reports}" --test-reports "{reports}/*
 Every run builds from the start.
 
 - `.cmake/temrax-ctest.cmake` passes an explicit job count to `cmake --build --parallel <N>`
-  (the host's logical core count unless overridden by `CMAKE_BUILD_PARALLEL_LEVEL` or `jobs` in
-  `CMakePresets.json` `buildPresets` / `testPresets.execution`), avoiding unbounded `make -j`
-  builds across Makefiles, Ninja, Visual Studio and Xcode.
+  (the host's logical core count unless overridden by `CMAKE_BUILD_PARALLEL_LEVEL` or a
+  same-named or unique matching `buildPresets` job limit; `testPresets.execution.jobs` passes
+  `--parallel` to CTest), avoiding unbounded `make -j` builds across Makefiles, Ninja, Visual
+  Studio and Xcode.
 - To keep compiler output between runs, install ccache and set `CMAKE_C_COMPILER_LAUNCHER=ccache` and
   `CMAKE_CXX_COMPILER_LAUNCHER=ccache`. For builds with debug information also set
   `hash_dir = false` in the ccache configuration.

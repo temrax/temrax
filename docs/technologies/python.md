@@ -1,6 +1,6 @@
 # Python (uv, Poetry, Hatch, Conda, pytest, unittest)
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Python with `pytest` installed in your `uv`, Poetry, Hatch, Conda, in-project `.venv/`, or external virtual environment.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus Python with `pytest` installed in your `uv`, Poetry, Hatch, Conda, in-project `.venv/`, or external virtual environment (`uv`, `poetry`, and `hatch` must be on `PATH` outside the checkout). Temrax enforces no specific Python or pytest minor version beyond pytest supporting `--junitxml` and `-o cache_dir`.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -10,14 +10,14 @@ a uv or Poetry environment without pytest it runs the project's own `python -m u
 
 ## How `temrax init` configures Python projects
 
-| Project layout                                                                        | Adapter                         | Test command                                                                                                         |
-| ------------------------------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                 | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
-| **Poetry** (`poetry.lock`)                                                            | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
-| **Hatch** (`[tool.hatch.envs.default]` with `pytest`)                                 | `command` (`schemaVersion: 10`) | `hatch run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                  |
-| **Conda** (a direct Python dependency in `environment.yml` or `environment.yaml`)     | `command` (`schemaVersion: 10`) | `python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` (inside `CONDA_PREFIX`)    |
-| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -B -m pytest --rootdir=. --junitxml=<report>`)                              |
-| **Mixed-language or `tox.ini`/nested-ignore Python repository**                       | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` (with `-o cache_dir={reports}/pytest-cache`) alongside other commands  |
+| Project layout                                                                                     | Adapter                         | Test command                                                                                                         |
+| -------------------------------------------------------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **uv** (`uv.lock` or `[tool.uv]` in `pyproject.toml`)                                              | `command` (`schemaVersion: 10`) | `uv run --offline --no-sync python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` |
+| **Poetry** (`poetry.lock`)                                                                         | `command` (`schemaVersion: 10`) | `poetry run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                 |
+| **Hatch** (`[tool.hatch.envs.default]` with `pytest`)                                              | `command` (`schemaVersion: 10`) | `hatch run python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml`                  |
+| **Conda** (a direct Python dependency in `environment.yml` or `environment.yaml`)                  | `command` (`schemaVersion: 10`) | `python -B -m pytest -o cache_dir={reports}/pytest-cache --junitxml={reports}/pytest.xml` (inside `CONDA_PREFIX`)    |
+| **Plain pip / venv** (`pyproject.toml`, `pytest.ini`, `setup.cfg`, `requirements.txt`, `setup.py`) | `python` (`schemaVersion: 7`)   | Existing `stack-python` adapter (`python -B -m pytest --rootdir=. --junitxml=<report>`)                              |
+| **Mixed-language or `tox.ini`/nested-ignore Python repository**                                    | `command` (`schemaVersion: 10`) | The selected manager or `python -B -m pytest` (with `-o cache_dir={reports}/pytest-cache`) alongside other commands  |
 
 On repeat setup, an existing Python adapter keeps running pytest at the repository root.
 Check the setup notes for commands left out of that configuration, including other languages
@@ -46,10 +46,13 @@ such as Ruby. The `notCovered` list identifies their project folders.
   `--ignore=<folder>` and names it under `notRun`; when only nested lockfile folders have tests,
   each runs directly in its own folder), Behave `.feature` files, Robot Framework `.robot` files,
   test folders left out of `testpaths`, tests deselected through `addopts` (`-m`, `-k`, `--ignore`,
-  `--ignore-glob`, `--deselect`), and Python parts whose only tests lie under `examples/` — are
-  reported under `notRun` while the rest is configured; `temrax init` stops only when nothing at
-  all would run. Helper modules that only import `pytest` or `unittest` without defining tests
-  never trigger false warnings or refusals.
+  `--ignore-glob`, `--deselect`), separate installable Python packages under `example/` or
+  `examples/` beside root tests (ignored with `--ignore=<folder>`), and Python parts whose only
+  tests lie under `examples/` — are reported under `notRun` while the rest is configured. For
+  example, `temrax init` can stop when nothing at all would run, or when duplicate collected test
+  module names without `__init__.py` would fail collection under default prepend import mode
+  (printing a copyable `--import-mode=importlib` setup line). Helper modules that only import
+  `pytest` or `unittest` without defining tests do not count as uncollected test files.
 - `uv` workspaces (`[tool.uv.workspace]`) are recognized once at the workspace root and run all
   member test suites in one root `pytest` invocation.
 - Bare `pytest` is configured only when nothing shows that the project keeps test suites apart.
@@ -127,12 +130,15 @@ such as Ruby. The `notCovered` list identifies their project folders.
 
 Hatch is selected when `[tool.hatch.envs.default]` declares `pytest` (directly, through enabled
 features, or in default scripts). In each new checkout run
-`hatch run python -B -m pytest --version` before verification. A build backend of `hatchling` or
-non-default Hatch environments without `pytest` in `default` leave the plain Python setup in place.
+`hatch run python -B -m pytest --version` before verification. The preset forwards
+`HATCH_DATA_DIR`, `HATCH_CACHE_DIR`, `HATCH_ENV_TYPE_VIRTUAL_PATH`, `XDG_DATA_HOME`,
+`XDG_CACHE_HOME`, and `APPDATA`. A build backend of `hatchling` or non-default Hatch environments
+without `pytest` in `default` leave the plain Python setup in place.
 
 For Conda, activate the environment outside the checkout before starting Temrax. The environment
 file must declare Python directly under `dependencies`. Entries nested under an installer such as
-`pip` do not select Conda.
+`pip` do not select Conda. Conda and command-mode `pip` setups forward `VIRTUAL_ENV`,
+`CONDA_PREFIX`, `CONDA_DEFAULT_ENV`, and `APPDATA`.
 
 ### Plain pip / venv and in-project virtual environments
 
@@ -141,12 +147,17 @@ Plain projects that need no extra arguments or custom file patterns keep the `py
 `PYTHONDONTWRITEBYTECODE=1` and redirects pytest's cache outside the checkout (`-o cache_dir=...`)
 so `.pytest_cache/` does not dirty the working tree.
 
-Verification (`verify run` and `deliver`) accepts either an **external virtual environment** or an
-**in-project virtual environment** (such as `.venv/` or `venv/`):
+Verification (`verify run` and `deliver`) resolves Python in order — `--python` / `TEMRAX_PYTHON`,
+then `VIRTUAL_ENV` (external or validated in-project), then `CONDA_PREFIX` (for command-mode
+`python` setups only), then a sole validated in-project virtual environment (`.venv/` or `venv/`),
+and for command-mode `python` in a main checkout (never a linked worktree) `python` on `PATH`
+outside the checkout:
 
 - **External virtual environment:** create a regular PEP 405 environment outside the checkout
   (`python3 -m venv`, `uv`, Poetry, or Conda — no `--copies` needed) and activate it
-  (`VIRTUAL_ENV` or `CONDA_PREFIX`), or point `TEMRAX_PYTHON` to its interpreter.
+  (`VIRTUAL_ENV`, or `CONDA_PREFIX` for command-mode setups such as Conda projects), or point
+  `--python` / `TEMRAX_PYTHON` to its interpreter (use `--python` or `TEMRAX_PYTHON` to run a Conda
+  environment with the built-in `adapter: "python"`).
 - **In-project virtual environment (`.venv/`, `venv/`):** accepted under six terms (for both
   `adapter: "python"` and `adapter: "command"` plain `python`/`python3` commands):
   1. Regular non-symlink directories with nothing tracked in Git HEAD or the index
@@ -156,8 +167,8 @@ Verification (`verify run` and `deliver`) accepts either an **external virtual e
      (`python_env_unignored`, advising you to add the folder to `.gitignore` and commit it).
   3. Regular non-symlink `pyvenv.cfg` whose `home` resolves strictly outside the checkout
      (`python_env_unsafe_home` / `python_env_invalid`).
-  4. Valid interpreter inside `bin/` or `Scripts/` whose symlinks resolve outside the checkout
-     (`python_env_invalid`).
+  4. Valid interpreter inside `bin/` or `Scripts/` without a second `pyvenv.cfg` beside it and whose
+     symlinks resolve outside the checkout (`python_env_invalid` / `python_env_unsafe_home`).
   5. Activated via `VIRTUAL_ENV`, or the sole `pyvenv.cfg` folder found from the checkout root
      through the command's working directory (`python_env_ambiguous` when more than one exists).
   6. Named visibly under `pythonEnvironment` in `verify run` and `deliver` JSON output (including

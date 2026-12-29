@@ -1,6 +1,6 @@
 # Scala
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus a JDK and `sbt` on `PATH` outside the checkout (or tracked `./sbt`).
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus a JDK matching what your build requires and `sbt` on `PATH` outside the checkout (or tracked `./sbt`). Temrax passes `JAVA_HOME` without installing or switching JDKs.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -11,7 +11,7 @@ writes standard JUnit XML reports for ScalaTest, MUnit, specs2 and junit-interfa
 installing anything extra.
 
 `npx temrax init` recognizes `build.sbt` and reads `sbt.version` from `project/build.properties`
-without starting sbt:
+without starting sbt (defaulting to sbt 1.x when `sbt.version` is absent):
 
 - **sbt 1.x** (default): `sbt --batch --no-colors --supershell=false test`
 - **sbt 2.x** (`sbt.version=2.*`): `sbt --server --batch --no-colors --supershell=false testFull`
@@ -71,8 +71,11 @@ Why sbt 2.x uses `--server` and `testFull`:
   `src/test/kotlin` and `src/test/groovy`. For pure Scala tests in Maven (`scalatest-maven-plugin`)
   or Gradle (`scala` plugin with `src/test/scala`), pass `--test-command` and `--test-reports`
   directly.
-- If `build.sbt` disables `JUnitXmlReportPlugin`, sets `Test / skip := true` or overrides `test :=`,
-  `temrax init` refuses instead of accepting silent skips.
+- If `build.sbt` disables `JUnitXmlReportPlugin`, sets `Test / skip := true` (or `skip in Test := true`),
+  or overrides `test :=`, `temrax init` refuses instead of accepting silent skips. Setup discovers
+  unit tests under `src/test/scala`, `src/test/scala-*`, and `src/test/java` and lists `src/it/`
+  under `notRun`; other custom sbt test configurations or runtime test filters in `build.sbt` are
+  not discovered statically.
 
 ## Environment and limits
 
