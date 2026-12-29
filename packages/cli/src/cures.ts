@@ -301,8 +301,7 @@ export const cures = {
       '?',
     );
   },
-  deliveryStartNotice:
-    'Delivering this change takes about a minute and prints its answer at the end.',
+  deliveryStartNotice: 'Delivering this change. The answer will appear at the end.',
   redTest: `A test failed; its name stands under "failures". Nothing was merged. ${AGAIN}`,
   redStep: (steps: readonly string[]) =>
     `The step ${steps.join(', ')} failed and left no report of a failed test. Run the same tool in this checkout to see why. ${AGAIN}`,
