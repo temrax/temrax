@@ -52,6 +52,9 @@ once per branch on this computer if:
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. On the second run,
 tests always run; any remaining gap lands as **Checks passed, proof open** with its exact reason.
+A shallow clone that holds only part of the branch's history can miss criteria: `temrax deliver`
+stops once and names `git fetch --unshallow`, and until the full history is fetched the delivery
+stays **Checks passed, proof open**.
 
 A **differing reported value** (`result_differs`, exit 1) is not a stop—it fails delivery like a
 red test and merges nothing, even if every test passed.
@@ -79,7 +82,10 @@ sentence as the word `Verified`**:
 Deliveries whose checks passed without full proof land as **Checks passed, proof open** (for
 example `Checks passed, proof open: 1 of 2 criteria proven. No test reported a value for units-after.`).
 Deliveries recorded before a project's first `delivery-proof` record stay visible separately under
-the earlier checks-only rule and do not count in new **Verified** totals.
+the earlier checks-only rule and do not count in new **Verified** totals. In a repository that
+allows only squash merges, adding the first, empty commit makes a two-commit branch, so
+`temrax deliver` hands the merge over (`"outcome": "verified"`, `next.merge`); run `next.collect`
+after merging so the landed change shows as **Verified** on the page.
 
 **Independent review.** When the project requires a review for the changed paths, write the user's
 request word for word into a file outside the checkout and pass it with
