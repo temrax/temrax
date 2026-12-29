@@ -26,7 +26,15 @@ import { changesOf, editJson } from './json-edit.ts';
 import { IMAGE_ROLE } from './hints.ts';
 import { describeAgents, effortsOf } from './matrix.ts';
 import type { AgentEntry, AgentMatrix, Author } from './matrix.ts';
-import { checkout, fingerprintOf, freeBranch, isCommitted, readMain } from './read.ts';
+import {
+  baseKnowsCriteria,
+  checkout,
+  fingerprintOf,
+  freeBranch,
+  headInBase,
+  isCommitted,
+  readMain,
+} from './read.ts';
 import {
   applyTemplate,
   exceedsSetups,
@@ -598,8 +606,17 @@ export async function changeAgents(
     setup?.foreign ??
     (canDeliver ? await foreignChangesIn(host, root, files, [OWN_FILE], commands, own) : []);
   const foreign = changed.filter((path) => path !== OWN_FILE);
+  // Only claim `Criterion none: only Temrax settings` when HEAD carries no commit outside the base.
+  const settingsOnlyCriteria =
+    (await headInBase(root, head, main.commit, git)) &&
+    (await baseKnowsCriteria(root, main.commit, git));
   let next: Applied['next'];
-  if (setup) next = { kind: 'setup', files: setup.taken };
+  if (setup)
+    next = {
+      kind: 'setup',
+      files: setup.taken,
+      knowsCriteria: settingsOnlyCriteria,
+    };
   else if (main.file.state !== 'read') next = { kind: 'wait', reason: main.file.state };
   else {
     next = {
@@ -607,6 +624,7 @@ export async function changeAgents(
       branch: await freeBranch(root, git),
       isReviewed: assignments.some(({ qa }) => qa !== 'only'),
       needsQa: assignments.some(({ qa }) => qa !== undefined),
+      knowsCriteria: settingsOnlyCriteria,
     };
   }
 
