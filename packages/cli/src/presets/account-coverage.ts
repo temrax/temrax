@@ -1728,7 +1728,9 @@ function resolveVitestBaseConfigPath(
   stripped: string,
   pathSet: ReadonlySet<string>,
 ): string | null {
-  const mergeMatch = /\bmergeConfig\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(stripped);
+  const mergeMatch = /\bexport\s+default\s+mergeConfig\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*,/u.exec(
+    stripped,
+  );
   if (!mergeMatch) return null;
   const ident = mergeMatch[1]!;
   const escaped = ident.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -1765,13 +1767,8 @@ function readVitestConfigRules(
   if (raw === null) return null;
   const stripped = stripJsComments(raw);
   const obj = extractExportedConfigObject(stripped);
+  if (obj === null) return null;
   const configDir = posix.dirname(configPath);
-
-  const basePath = depth < 3 ? resolveVitestBaseConfigPath(configPath, stripped, pathSet) : null;
-  const baseRules =
-    basePath !== null ? readVitestConfigRules(basePath, targetDir, read, pathSet, depth + 1) : null;
-
-  if (obj === null) return baseRules;
 
   const topRootExpr = obj.entries.get('root');
   const topRoot =
@@ -1817,6 +1814,13 @@ function readVitestConfigRules(
       }
     }
   }
+
+  const basePath =
+    includes !== null && depth < 3
+      ? resolveVitestBaseConfigPath(configPath, stripped, pathSet)
+      : null;
+  const baseRules =
+    basePath !== null ? readVitestConfigRules(basePath, targetDir, read, pathSet, depth + 1) : null;
 
   const root = testRoot ?? topRoot ?? baseRules?.root ?? null;
   const mergedDirRaw = dirRaw ?? baseRules?.dirRaw ?? null;

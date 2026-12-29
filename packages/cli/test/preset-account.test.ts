@@ -2260,4 +2260,57 @@ test('repository test account merges base Vitest include arrays through mergeCon
     merged.notRun.map(({ technology, folder, file }) => [technology, folder, file]),
     [['JavaScript', 'other', 'other/unmatched.test.ts']],
   );
+
+  // Negative twin A (devpush shape): post-merge mutation (`const config = mergeConfig(...); config.test = { ... }; export default config`)
+  // must NOT inherit baseConfig's exclude into the mutated integration config.
+  const mutatedMerge = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'devpush-shape',
+      scripts: {
+        test: 'vitest run',
+        'test:integration': 'vitest run --config vitest.integration.config.ts',
+      },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': JSON.stringify({
+      name: 'devpush-shape',
+      lockfileVersion: 3,
+      packages: {},
+    }),
+    'vite.config.ts':
+      'export default { test: { include: ["src/**/*.test.ts"], exclude: ["src/**/*.integration.test.ts"] } };\n',
+    'vitest.integration.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vite.config";\n' +
+      'const config = mergeConfig(baseConfig, defineConfig({ test: { include: ["src/**/*.integration.test.ts"] } }));\n' +
+      'config.test = { ...config.test, exclude: ["**/node_modules/**"], include: ["src/**/*.integration.test.ts"] };\n' +
+      'export default config;\n',
+    'src/unit.test.ts': 'import { test } from "vitest";\ntest("u", () => {});\n',
+    'src/db.integration.test.ts': 'import { test } from "vitest";\ntest("i", () => {});\n',
+  });
+  assert.deepEqual(mutatedMerge.notRun, []);
+
+  // Negative twin B (firecrawl shape): `export default mergeConfig(base, { test: { exclude: outside } })`
+  // with NO override `include` must not narrow coverage using base `include` to flag __tests__/ helpers.
+  const noOverrideInclude = pureAccount({
+    'package.json': JSON.stringify({
+      name: 'firecrawl-shape',
+      scripts: { test: 'vitest run --config vitest.core.config.ts' },
+      devDependencies: { vitest: '4.0.0' },
+    }),
+    'package-lock.json': JSON.stringify({
+      name: 'firecrawl-shape',
+      lockfileVersion: 3,
+      packages: {},
+    }),
+    'vitest.config.ts': 'export default { test: { include: ["src/**/*.test.ts"] } };\n',
+    'vitest.core.config.ts':
+      'import { defineConfig, mergeConfig } from "vitest/config";\n' +
+      'import baseConfig from "./vitest.config";\n' +
+      'const outside = ["src/__tests__/e2e/**"];\n' +
+      'export default mergeConfig(baseConfig, defineConfig({ test: { exclude: outside } }));\n',
+    'src/app.test.ts': 'import { test } from "vitest";\ntest("a", () => {});\n',
+    'src/__tests__/snips/lib.ts': 'export const helper = 1;\n',
+  });
+  assert.deepEqual(noOverrideInclude.notRun, []);
 });
