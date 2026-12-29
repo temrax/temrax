@@ -88,6 +88,7 @@ export {
   pullHeads,
   otherOrigin,
   recordAdditions,
+  recordTimes,
   recordBlob,
   recordBlobs,
   reflog,
@@ -207,3 +208,13 @@ export {
   type OutcomeLevels,
 } from './report.ts';
 export { outcomeLine, undecidableLine, type OutcomeLineContext } from './outcome-line.ts';
+
+export {
+  landedHeadMemory,
+  type ProofRecord,
+  proofsByLanding,
+  landingProof,
+  type ProofFacts,
+  type LandingProof,
+  type OpenLanding,
+} from './landing-proof.ts';

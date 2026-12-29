@@ -250,9 +250,59 @@ Minimize changes. Run affected tests.
 If blocked, request permission for this \`temrax\` command alone outside the sandbox.`,
 );
 
-export const previousProcedures = [...earlierProcedures, versionOneOne, sandboxProcedure];
+export const criterionLine = 'Criterion <name>: <request> => <value>';
 
-export const procedure = sandboxProcedure.replace(
+const targetBranchProcedure = sandboxProcedure.replace(
   'For one user on GitHub, include its base.',
   'For one user, include the current target branch.',
 );
+
+export const previousProcedures = [
+  ...earlierProcedures,
+  versionOneOne,
+  sandboxProcedure,
+  targetBranchProcedure,
+];
+
+export const procedure = [
+  ['For setup, inspect', 'Setup: inspect'],
+  [
+    'Open a PR, draft where available, from an empty commit, package ID first. For one user, the PR\nis the order.',
+    `Open a PR, draft where available, from an empty commit, package ID first. In that commit's message, below line 1, put one line per requested result: \`${criterionLine}\` (bare value, e.g. \`90\`, not "the total is 90"; two statements, two lines).\nOne user's PR is the order.`,
+  ],
+  [
+    'Identify users and acceptance criteria. Check existing behavior first.\nTest refusals and valid cases. For safeguards, derive expected results independently.',
+    'Check existing behavior.\nTest refusals and valid cases; let tests report each value under that name (`temrax deliver --help` shows tool lines). Report what the test measured, never the expected text itself. Derive safeguard expectations independently.',
+  ],
+  [
+    'Keep credentials, private files and host paths out of changes and messages.',
+    'Omit credentials, private files and host paths from changes/messages.',
+  ],
+  ['For one user, include the current target branch.', 'One user: include target branch.'],
+  [
+    'For Python, activate a trusted external `python3 -m venv` with pytest.',
+    'Python: activate trusted external `python3 -m venv` with pytest.',
+  ],
+  [
+    'From the clean head checkout root run `temrax deliver` from a trusted external installation.\nWith no local copy, use `npx temrax deliver`.',
+    'From clean head: `temrax deliver` from a trusted external installation (no local copy: `npx temrax deliver`).',
+  ],
+  ['Limit follow-up to those fixes.', 'Limit follow-ups to fixes.'],
+  [
+    "`verified` landed nothing. If offered, run `next.merge` once. Report GitHub's answer. Never force it.",
+    "`verified` landed nothing. If offered, run `next.merge` once, unless the merge stays with the user. Report GitHub's answer. Never force it.",
+  ],
+  [
+    'Stop on any other refusal. Verify again if base or head changes.',
+    'Stop on other refusals. Re-verify if base/head changes.',
+  ],
+  ['Fix or revert a broken delivery first.', 'Fix/revert broken deliveries first.'],
+  [
+    'For a broad request, first write the plan in `docs/plan/`: `PLAN.md` names outcome, source and\nmilestones. Cut milestones along the domain, each with a named user, a usable result and its\nprerequisite. Have the owner confirm the milestones.',
+    'Broad requests: plan `docs/plan/PLAN.md` (outcome, source, domain milestones: user, result, prerequisite); owner confirms.',
+  ],
+  [
+    'For a milestone, list its packages in `docs/plan/<milestone>.md` at the current code.',
+    'List milestone packages in `docs/plan/<milestone>.md` at current code.',
+  ],
+].reduce((text, [before, after]) => text.replace(before!, after!), targetBranchProcedure);

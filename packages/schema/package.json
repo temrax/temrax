@@ -1,6 +1,6 @@
 {
   "name": "@temrax/schema",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Versioned JSON schemas and strict parsers for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -88,6 +88,7 @@
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
     "./review-verdict-v2.schema.json": "./review-verdict-v2.schema.json",
+    "./delivery-proof-v1.schema.json": "./delivery-proof-v1.schema.json",
     "./review-round-grant-v1.schema.json": "./review-round-grant-v1.schema.json",
     "./review-verdict-v3.schema.json": "./review-verdict-v3.schema.json",
     "./review-verdict-v4.schema.json": "./review-verdict-v4.schema.json",
@@ -220,6 +221,7 @@
       },
       "./review-verdict-v1.schema.json": "./dist/review-verdict-v1.schema.json",
       "./review-verdict-v2.schema.json": "./dist/review-verdict-v2.schema.json",
+      "./delivery-proof-v1.schema.json": "./dist/delivery-proof-v1.schema.json",
       "./review-round-grant-v1.schema.json": "./dist/review-round-grant-v1.schema.json",
       "./review-verdict-v3.schema.json": "./dist/review-verdict-v3.schema.json",
       "./review-verdict-v4.schema.json": "./dist/review-verdict-v4.schema.json",

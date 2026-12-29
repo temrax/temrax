@@ -115,6 +115,8 @@ export {
   mergeBase,
   refTips,
   resolveCommit,
+  reportsName,
+  reportsFixedValue,
   runBounded,
   symlinkSetting,
   trackedEntries,
@@ -216,12 +218,16 @@ export {
 export { localEvidenceStore } from './evidence-store.ts';
 export { runMeasuredEvaluation } from './evaluation.ts';
 export {
+  classifyRun,
+  createSlotStepRunner,
   environmentProfileDigest,
   executePlan,
   hidingIgnoreFiles,
+  type AcquiredSlotHold,
   type AdmittedPlan,
   type Attempt,
   type BlockReason,
+  type ClassifiedRun,
   type ExecutionHost,
   type ExecutionInput,
   type ExecutionRun,
@@ -230,6 +236,7 @@ export {
   type ReleaseFailure,
   type ReuseSummary,
   type RunVerdict,
+  type SlotStepRunner,
   type ToolCommand,
 } from './execution.ts';
 export {
@@ -290,6 +297,20 @@ export {
 } from './green-record.ts';
 export { completeReceipt, recordedCompletion } from './reuse.ts';
 export { roundGrantRef, findRoundGrant, writeRoundGrant } from './round-grants.ts';
+export {
+  readCriteria,
+  criteriaDigest,
+  judgeValue,
+  lineIsNew,
+  deliveryProofRef,
+  writeDeliveryProof,
+  type Criterion,
+  type CriteriaReading,
+  type Reported,
+  type ReportedName,
+  type OpenReason,
+  type Judged,
+} from './criteria.ts';
 export {
   reviewHistory,
   gitGovernanceStore,

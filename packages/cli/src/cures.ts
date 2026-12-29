@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import type { EffectiveConfig } from '@temrax/core/config';
 import type { HandOver } from '@temrax/core/vcs';
 import { deriveRequired } from '@temrax/gate';
+import type { StackConfig } from '@temrax/schema/config';
+import type { DeliveryProof } from '@temrax/schema/governance';
 import { untrackedAdditions, type GitRepository } from '@temrax/verify';
 import { temraxCommand } from './cli-name.ts';
 import type { CommandAnswer } from './commands/answer.ts';
@@ -203,7 +205,7 @@ function whyGithub({ target, asks, shape }: Verified): string {
 
 export const cures = {
   noChange:
-    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json.',
+    'There is no change against the base: commit your change on a branch of its own and run Temrax there. For --base, use the full ID of an earlier commit that already contains temrax.config.json. To test the configured commands without a change, run "temrax verify check".',
   scriptUnread:
     'Temrax cannot read the "test" script in package.json: use "node --test" for Node and remove only unsupported options. Keep all file patterns because dropping them can skip tests. Temrax also reads "vitest run" and "playwright test". For other scripts, specify --test-command and --test-reports during setup.',
   testsUnread:
@@ -617,4 +619,306 @@ export async function untrackedCure(
     // The checkout is refused already; only its names are lost.
     return null;
   }
+}
+
+type ProofCriterion = DeliveryProof['criteria'][number];
+
+function criterionCount(n: number) {
+  return n === 1 ? '1 criterion' : n + ' criteria';
+}
+
+function checkedBy(proven: readonly ProofCriterion[]): string {
+  const tests = proven.filter((item) => item.by === 'test').length;
+  const files = proven.filter((item) => item.by === 'file');
+  const checks = proven.filter((item) => item.by === 'check');
+  if (tests === proven.length)
+    return tests ? (tests === 1 ? 'checked by a test' : 'checked by tests') : '';
+  if (files.length === proven.length && new Set(files.map((item) => item.in)).size === 1)
+    return (files.length === 1 ? 'checked by a line in ' : 'checked by lines in ') + files[0]!.in;
+  if (checks.length === proven.length)
+    return 'checked by ' + checks.map((item) => item.id).join(', ');
+  const parts: string[] = [];
+  if (tests) parts.push(tests + (tests === 1 ? ' checked by a test' : ' checked by tests'));
+  for (const { id } of checks) parts.push((parts.length ? '1 by ' : '1 checked by ') + id);
+  for (const path of new Set(files.map((item) => item.in))) {
+    const lines = files.filter((item) => item.in === path).length;
+    const by = parts.length ? ' by ' : ' checked by ';
+    parts.push(lines + by + (lines === 1 ? 'a line' : 'lines') + ' in ' + path);
+  }
+  return parts.join(', ');
+}
+
+/** The command and the page use the same counts, evidence and changes of request. */
+export function proofParts(proof: DeliveryProof) {
+  const proven = proof.criteria.filter((item) => item.state === 'proven');
+  const dropped = proof.criteria.filter((item) => item.state === 'dropped');
+  const changed = proof.criteria.filter((item) => item.changed !== null);
+  const notes: string[] = [];
+  if (dropped.length)
+    notes.push(
+      dropped.length +
+        ' dropped: ' +
+        dropped.map((item) => `${item.id} (${item.reason})`).join(', '),
+    );
+  if (changed.length) {
+    const values = changed.map((item) => {
+      const first = item.changed!;
+      const before = first.in && first.in !== item.in ? first.in + ': ' : '';
+      const now = item.in && first.in !== item.in ? item.in + ': ' : '';
+      return `${item.id} (first ${before}${first.expected}, now ${now}${item.expected})`;
+    });
+    notes.push(
+      changed.length +
+        (changed.length === 1 ? ' expected value changed: ' : ' expected values changed: ') +
+        values.join(', '),
+    );
+  }
+  return {
+    count: proven.length + ' of ' + criterionCount(proof.criteria.length - dropped.length),
+    checked: checkedBy(proven),
+    notes,
+  };
+}
+
+function openReason({ id, in: file, reason }: ProofCriterion) {
+  const why = 'The value of ' + id + ' cannot be compared exactly: ';
+  switch (reason) {
+    case 'fixed_value':
+      return `The test writes the expected text itself for: ${id}.`;
+    case 'not_reported':
+      return `No test reported a value for ${id}.`;
+    case 'line_not_added':
+      return `The line for ${id} is not new in ${file}.`;
+    case 'named_twice':
+      return `${id} is named with different results.`;
+    case 'reserved_name':
+      return `${id} is the name of a test command.`;
+    case 'too_long':
+      return why + 'it is longer than 200 characters.';
+    case 'not_plain':
+      return why + 'it has a line break or a quotation mark.';
+    case 'secret':
+      return why + 'it looks like a secret.';
+    case 'too_many':
+    case 'unreadable_values':
+      return 'The reported values could not be read completely.';
+    default:
+      return `${id} is open: ${reason}.`;
+  }
+}
+
+/** The page has the record alone. The command can also identify a shallow boundary. */
+export function proofReasons(proof: DeliveryProof, incomplete = false) {
+  const reasons = new Set(proof.criteria.filter((item) => item.state === 'open').map(openReason));
+  if (incomplete) reasons.add('This clone does not hold the whole history of the branch.');
+  const badLines = proof.unreadable - (incomplete ? 1 : 0);
+  if (badLines)
+    reasons.add(
+      badLines +
+        (badLines === 1
+          ? ' criterion line could not be read.'
+          : ' criterion lines could not be read.'),
+    );
+  if (proof.review?.request === false) reasons.add("The review did not see the user's own words.");
+  return [...reasons];
+}
+
+export interface ProofStatus {
+  readonly stored: boolean;
+  readonly legacy: boolean;
+  readonly landed: boolean;
+  readonly incomplete: boolean;
+}
+
+export function proofSentence(
+  proof: DeliveryProof,
+  state: 'verified' | 'proven' | 'open',
+  { stored, legacy, landed, incomplete }: ProofStatus,
+) {
+  if (legacy) return '';
+  if (!stored) return 'Checks passed, proof open: Temrax could not store the proof.';
+  const { count, checked, notes } = proofParts(proof);
+  const suffix = notes.length ? '; ' + notes.join('; ') : '';
+  if (state === 'verified') return `Verified: ${count}, ${checked}${suffix}.`;
+  if (state === 'proven') return `${count} proven on this commit${suffix}. Nothing has landed yet.`;
+  const unnamed = proof.criteria.every((item) => item.state === 'dropped');
+  const result = unnamed
+    ? 'no result was named' + (proof.none ? ' (' + proof.none + ')' : '')
+    : count + ' proven';
+  const reasons = proofReasons(proof, incomplete);
+  if (!landed) reasons.push('Nothing has landed yet.');
+  return ['Checks passed, proof open: ' + result + suffix + '.', ...reasons].join(' ');
+}
+
+export interface Difference {
+  readonly name: string;
+  readonly expected: string;
+  readonly observed: string;
+}
+
+export function differentResults(differs: readonly Difference[]) {
+  const values = differs.map(
+    ({ name, expected, observed }) => `${name}, expected ${expected}, reported ${observed}`,
+  );
+  const same = differs.some(
+    ({ expected, observed }) =>
+      expected.trim() &&
+      observed.trim() &&
+      Number.isFinite(Number(expected)) &&
+      Number(expected) === Number(observed),
+  );
+  return (
+    'The tests are green, but a reported value differs from the expected one: ' +
+    values.join('; ') +
+    '. Nothing was merged.' +
+    (same ? ' Same number, written differently: report it as in the criterion.' : '')
+  );
+}
+
+export interface CriteriaGaps {
+  readonly incomplete: boolean;
+  readonly missing: boolean;
+  readonly unreadable: readonly {
+    id: string;
+    line: string;
+    why: 'unreadable' | 'named_twice' | 'reserved_name';
+  }[];
+  readonly tests: readonly { id: string; expected: string; fixed?: boolean }[];
+  readonly files: readonly { id: string; path: string }[];
+  readonly later: boolean;
+}
+
+function measuredValue(expected: string) {
+  if (/^-?\d+\.\d{2}$/u.test(expected))
+    return {
+      js: 'total.toFixed(2)',
+      python: 'f"{total:.2f}"',
+      go: 'fmt.Sprintf("%.2f", total)',
+    };
+  if (/^-?\d+(?:\.\d+)?$/u.test(expected)) {
+    const value = expected.includes('.') ? 'total' : 'count';
+    return { js: `String(${value})`, python: `str(${value})`, go: `fmt.Sprint(${value})` };
+  }
+  return { js: 'error.message', python: 'str(error.value)', go: 'err.Error()' };
+}
+
+function toolExample(
+  stack: StackConfig,
+  { id: name, expected } = { id: 'total-with-tax', expected: '107.70' },
+) {
+  const measured = measuredValue(expected);
+  const node = `await t.test('${name}=' + ${measured.js}, () => {});`;
+  const vitest = `await annotate(${measured.js}, '${name}');`;
+  const python = `record_property("${name}", ${measured.python})`;
+  if (stack.adapter === 'node') return 'node --test: ' + node + '\nVitest: ' + vitest;
+  if (stack.adapter === 'python') return python;
+  const commands = stack.commands ?? [];
+  const lines = commands.map(({ tool, args = [], format }) => {
+    if (format === 'go-json') return `t.Attr("${name}", ${measured.go})`;
+    if (format === 'jest-json')
+      return `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + ${measured.js} + '\\n');`;
+    if ([tool, ...args].some((arg) => arg.includes('vitest'))) return vitest;
+    if (args.some((arg) => arg === '--junitxml' || arg.startsWith('--junitxml='))) return python;
+    if (args.includes('--test-reporter=junit')) return node;
+    return `If the environment variable TEMRAX_PROOF is set, append one line to the file it names: ${name}= followed by the value the test measured.`;
+  });
+  return [...new Set(lines)].join('\n');
+}
+
+export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = false) {
+  const { incomplete, missing, unreadable, tests, files, later } = gaps;
+  const message = [
+    tested ? 'The tests passed. Nothing was merged yet.' : 'Nothing was tested or merged yet.',
+  ];
+  const next: string[] = [];
+  const topics: string[] = [];
+  const criteria = tests.length || files.length || unreadable.length;
+  if (incomplete) {
+    topics.push('missing history');
+    message.push(
+      'This clone holds only a part of the history of this branch, so criteria can be missing.',
+    );
+    next.push(
+      missing || criteria
+        ? 'Run "git fetch --unshallow" first.'
+        : 'Run "git fetch --unshallow", then "temrax deliver" again.',
+    );
+  }
+  if (missing) {
+    topics.push('unnamed results');
+    message.push(
+      incomplete
+        ? 'The visible commits name no requested results.'
+        : 'No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them.',
+    );
+    next.push(
+      [
+        (incomplete
+          ? 'If no commit in the full history names the requested results, write'
+          : 'Write') +
+          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Copy a message or number the user gave exactly as written. Write the short value itself, not a sentence: Temrax compares it as text. Two results in one sentence of the request get two lines.',
+        'Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70',
+        'Criterion empty-order: an order without items is refused with this message => Order is empty',
+      ].join('\n'),
+    );
+  }
+  if (unreadable.length) {
+    message.push(
+      `Temrax cannot use ${unreadable.length} criterion ${unreadable.length === 1 ? 'line' : 'lines'}; see "unreadable".`,
+    );
+    const fixes = unreadable.map(({ id, why }) => {
+      if (why === 'named_twice') return `Criterion ${id}: <request> => <value>`;
+      const name = why === 'reserved_name' ? '<another name>' : '<name>';
+      return `Criterion ${id} dropped: written again as ${name}`;
+    });
+    next.push(['Write these lines into a new commit message:', ...fixes].join('\n'));
+  }
+  if (tests.length) {
+    // The criteria reader accepts at most 200 characters and withholds unsafe lines.
+    const fixed = tests.filter((item) => item.fixed).map((item) => item.id);
+    if (fixed.length)
+      message.push('The test writes the expected text itself for: ' + fixed.join(', ') + '.');
+    const requested = tests
+      .filter((item) => !item.fixed)
+      .map(({ id, expected }) => id + ' (expected ' + JSON.stringify(expected) + ')');
+    if (requested.length)
+      message.push('No test reports a value for: ' + requested.join(', ') + '.');
+  }
+  for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
+  if (criteria) topics.push('criteria');
+  message.push(
+    'This is the only stop for ' + topics.join(' and ') + ' on this branch on this computer.',
+  );
+  for (const path of new Set(files.map((item) => item.path)))
+    next.push(
+      `Put the exact line of the criterion into ${path}, or correct the criterion in a new commit.`,
+    );
+  if (missing || tests.length) {
+    next.push(
+      'Report what the test measured, never the expected text itself. Use the same name on the last line of the test:\n' +
+        toolExample(stack, tests[0]),
+    );
+  }
+  if (!incomplete || next.length > 1)
+    next.push(
+      'Commit, push and run "temrax deliver" again. Temrax compares both values as text: 107.7 is not 107.70.',
+    );
+  return {
+    reason:
+      incomplete || unreadable.length
+        ? 'criteria_unreadable'
+        : missing
+          ? 'criteria_missing'
+          : 'proof_missing',
+    message: message.join(' '),
+    next,
+    without:
+      'For a result that no test can observe, write `Criterion <name> open: <reason>`. For a change without such a result, write `Criterion none: <reason>`. Temrax then delivers without the word Verified. A name that is wrong or no longer asked for: `Criterion <name> dropped: <reason>`.',
+    ...(later
+      ? {
+          note: 'A result named after the work began counts and is marked as named later. Next time name the results in the first commit.',
+        }
+      : {}),
+    unreadable,
+  };
 }

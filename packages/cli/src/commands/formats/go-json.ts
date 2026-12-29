@@ -10,6 +10,7 @@ const GO_TEST_BOILERPLATE = /^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)\b|--- (?:FAIL|PA
 interface PackageRun {
   readonly active: Map<string, 'running' | 'paused'>;
   readonly attributeEcho: Map<string, 'start' | 'continued'>;
+  readonly attributes: Map<string, [string, string][]>;
   readonly outputs: Map<string, string[]>;
   readonly outputSizes: Map<string, number>;
   readonly pkgOutputs: string[];
@@ -76,6 +77,10 @@ function event(line: string) {
   return {
     build: false,
     action: name(Action),
+    attribute:
+      Action === 'attr' && typeof Key === 'string'
+        ? ([Key, typeof Value === 'string' ? Value : ''] as [string, string])
+        : undefined,
     path: name(Package),
     test: Test === undefined ? undefined : name(Test),
     output: Output,
@@ -135,7 +140,7 @@ function collectMessage(lines: readonly string[] | undefined): string | null {
   return meaningful.length > 0 ? meaningful.join('\n') : null;
 }
 
-export const goJson = reportFormat((bytes, onFailure) => {
+export const goJson = reportFormat((bytes, onFailure, _sources, collectValues) => {
   const packages = new Map<string, PackageRun | null>();
   const cases: ReportCase[] = [];
   const buildFailures = new Set<string>();
@@ -164,6 +169,7 @@ export const goJson = reportFormat((bytes, onFailure) => {
       packages.set(path, {
         active: new Map(),
         attributeEcho: new Map(),
+        attributes: new Map(),
         outputs: new Map(),
         outputSizes: new Map(),
         pkgOutputs: [],
@@ -202,6 +208,11 @@ export const goJson = reportFormat((bytes, onFailure) => {
     }
     if (test !== undefined) {
       const outcome = recordTest(run, test, action);
+      if (collectValues && entry.attribute) {
+        const attributes = run.attributes.get(test) ?? [];
+        attributes.push(entry.attribute);
+        run.attributes.set(test, attributes);
+      }
       if (onFailure) {
         if (action === 'attr') run.attributeEcho.set(test, 'start');
         else run.attributeEcho.delete(test);
@@ -209,7 +220,9 @@ export const goJson = reportFormat((bytes, onFailure) => {
       if (outcome) {
         const id = `${path}/${test}`;
         const index = cases.length;
-        cases.push({ id, outcome });
+        const values = run.attributes.get(test);
+        run.attributes.delete(test);
+        cases.push({ id, outcome, ...(outcome === 'passed' && values ? { values } : {}) });
         if (outcome === 'failed' && onFailure) {
           const message = collectMessage(run.outputs.get(test));
           if (message !== null) onFailure(index, message);

@@ -105,11 +105,63 @@ function caseOf(
   };
 }
 
-export const junitXml = reportFormat((bytes, onFailure, sources) => {
+// Node 24 uses "test" as the class, while Node 26 can use the full suite path.
+// Only Node's trailing summary distinguishes its names from ordinary table rows.
+const summaryFields = [
+  'tests',
+  'suites',
+  'pass',
+  'fail',
+  'cancelled',
+  'skipped',
+  'todo',
+  'duration_ms',
+];
+const summaryTailBytes = 1024;
+
+function hasNodeSummary(bytes: Uint8Array): boolean {
+  const tail = new TextDecoder()
+    .decode(bytes.subarray(-summaryTailBytes))
+    .trimEnd()
+    .split(/\r?\n/u);
+  if (tail.pop()?.trim() !== '</testsuites>') return false;
+  const fields = tail.slice(-summaryFields.length);
+  return summaryFields.every((name, index) => {
+    const match = /^<!-- ([a-z_]+) ([0-9]+(?:\.[0-9]+)?) -->$/u.exec(fields[index]?.trim() ?? '');
+    return match?.[1] === name;
+  });
+}
+
+function caseValues(element: XmlElement, testCase: Case, nodeReport: boolean): void {
+  const values: [string, string][] = [];
+  if (nodeReport) {
+    const name = element.attributes.get('name') ?? '';
+    const equal = name.indexOf('=');
+    if (equal > 0) {
+      values.push([name.slice(0, equal), name.slice(equal + 1)]);
+      testCase.valueFromName = true;
+    }
+  }
+  for (const group of element.children) {
+    if (group.name !== 'properties') continue;
+    for (const entry of group.children) {
+      if (entry.name !== 'property') continue;
+      const name = entry.attributes.get('name');
+      const value = entry.attributes.get('value');
+      if (name !== undefined && value !== undefined) values.push([name, value]);
+    }
+  }
+  if (values.length) testCase.values = values;
+}
+
+export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) => {
   const root = readXml(bytes);
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
   const cases: Case[] = [];
+  const builtIn = collectValues === 'built-in';
+  const nodeReport = !!collectValues && root.name === 'testsuites' && hasNodeSummary(bytes);
+  let todoFailures = 0;
   let contradiction = false;
   // pytest 9's built-in subtests plugin counts passing `unittest.TestCase.subTest` calls in
   // `<testsuite tests="...">` without emitting extra `<testcase>` elements. Allow that only for a
@@ -125,7 +177,9 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
     if (root.children.some((child) => child.name === 'testcase')) return null;
     const suite = childSuites[0]!;
     if (suite.children.some((child) => child.name === 'testsuite')) return null;
+    // A built-in pytest report already matched its listing, including a custom junit_suite_name.
     const isPytest =
+      (builtIn && suite.attributes.has('name')) ||
       root.attributes.get('name') === 'pytest tests' ||
       (!root.attributes.has('name') && suite.attributes.get('name') === 'pytest');
     return isPytest ? suite : null;
@@ -133,11 +187,26 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
   const read = (suite: XmlElement, inherited?: string): void => {
     const file = suite.attributes.get('file') || inherited;
     const first = cases.length;
+    const previousTodos = todoFailures;
     for (const child of suite.children)
       if (child.name === 'testsuite') read(child, file);
       else if (child.name === 'testcase') {
         const { testCase, message } = caseOf(child, onFailure !== undefined);
         const index = cases.length;
+        // Node counts a failing todo in both totals. It cannot consume a sibling's pass.
+        if (
+          builtIn &&
+          testCase.outcome === 'failed' &&
+          child.children.some(
+            (mark) => mark.name === 'skipped' && mark.attributes.get('type') === 'todo',
+          ) &&
+          (child.attributes.has('failure') ||
+            child.children.some((mark) => mark.name === 'failure'))
+        ) {
+          todoFailures++;
+          testCase.outcome = 'skipped';
+        }
+        if (collectValues && testCase.outcome === 'passed') caseValues(child, testCase, nodeReport);
         cases.push(testCase);
         if (message !== null) onFailure?.(index, message);
         // Node gives the file itself. Vitest repeats its relative path as suite and class.
@@ -152,7 +221,7 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
       else refuseHidden(child);
     // The totals of a suite cover the cases of its inner suites as well, or fewer.
     const own = cases.slice(first);
-    const failed = own.some((entry) => entry.outcome === 'failed');
+    const failed = todoFailures > previousTodos || own.some((entry) => entry.outcome === 'failed');
     const markedFailed = own.filter((entry) => entry.outcome === 'failed').length;
     const markedSkipped = own.filter((entry) => entry.outcome === 'skipped').length;
     const claimed = total(suite, 'failures') + total(suite, 'errors');
@@ -178,12 +247,17 @@ export const junitXml = reportFormat((bytes, onFailure, sources) => {
     let idle =
       Math.max(...['skipped', 'disabled', 'skip', 'ignored'].map((name) => total(suite, name))) -
       own.filter((entry) => entry.outcome === 'skipped').length;
-    // Skipped cases the file counts but does not mark: they did not run, so they never pass.
-    for (const entry of own.reverse())
-      if (idle > 0 && entry.outcome === 'passed') {
+    if (idle <= 0) return;
+    // The total tells us how many cases to skip, but not which values came from a pass.
+    for (const entry of own.reverse()) {
+      if (entry.outcome !== 'passed') continue;
+      delete entry.values;
+      delete entry.valueFromName;
+      if (idle > 0) {
         entry.outcome = 'skipped';
         idle -= 1;
       }
+    }
   };
   read(root);
   // A red file stays red, whatever its totals say.

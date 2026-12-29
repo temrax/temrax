@@ -94,10 +94,11 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   `merged` (direct fast-forward where default-branch rules and repository merge settings allow it:
   `CREATION`, `DELETION`, and `NON_FAST_FORWARD` rules do not stop it, while squash-only
   repositories land only single-commit branches directly), `enqueued` (submitted to a GitHub merge
-  queue where your own CI tests the combined merge group), and `verified` (on any other protected
-  default branch without a merge queue, or where repository merge settings require a hand-over).
-  With `verified`, `temrax deliver` runs the tests and gate without writing to GitHub and may print
-  a merge command in `next.merge` (`next.merge` can also be `null`). That command pins the pull
+  queue where your own CI tests the combined merge group), and `verified` (hand-over: on any other
+  protected default branch without a merge queue, or where repository merge settings require a
+  hand-over). With JSON `outcome: "verified"`, `temrax deliver` runs the tests and gate without
+  writing to GitHub, merges nothing yet (separate from a landed **Verified** proof state), and may
+  print a merge command in `next.merge` (`next.merge` can also be `null`). That command pins the pull
   request head alone: check the current base and merge method before running it, because a squash,
   merge commit, rebase, or later base can produce a different commit. Landing the initial setup
   commit also needs a permitted path on a protected branch. Known limits for later (`V1.111`): the
@@ -108,6 +109,12 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   merge queues are available
   for public organization repositories and private repositories on GitHub Enterprise Cloud; see
   [Temrax with your merge queue](your-merge-queue.md).
+- **Criteria reporting and review limits (`1.6.0`).** Playwright with the simple setup cannot
+  report values yet, and test runners inside a container or stripping `TEMRAX_PROOF` leave
+  deliveries as **Checks passed, proof open** unless the tool has a built-in report hook (see
+  [Criteria and Verified](criteria.md)). Review-backed **Verified** (`--request-file`) requires
+  `github.com`, and a queue workflow still running Temrax 1.5.0 treats a 1.6.0 criteria-bound
+  review approval as stale until the workflow is updated.
 - **Project test commands inside a merge queue.** `temrax deliver` works
   [with your merge queue](your-merge-queue.md), and your own CI tests the project
   there. The [server check](../design/queue-gate.md) that runs Temrax inside the

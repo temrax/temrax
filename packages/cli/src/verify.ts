@@ -129,6 +129,7 @@ import {
 import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
 import { confirm } from './verify-confirm.ts';
 import { verifyQueueRun } from './verify-queue-run.ts';
+import { VERIFY_CHECK_OPTIONS, verifyCheck } from './verify-check.ts';
 import {
   boundLaunchers,
   type BoundLaunchers,
@@ -193,6 +194,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--git': 'value',
   },
   run: { ...SHARED, '--known-failing': 'value', '--approval': 'value', '--enforcing': 'list' },
+  check: VERIFY_CHECK_OPTIONS,
   'aggregate-ci': {
     '--repository': 'value',
     '--approval': 'value',
@@ -247,6 +249,8 @@ interface Approving {
   readonly exclude: readonly string[];
 }
 interface VerifyRequest {
+  /** A delivery may need observations not collected by an older green run. */
+  readonly reusable?: ((digest: string) => Promise<boolean>) | undefined;
   readonly teamCommit?: string;
   readonly allowedEnvironment?: readonly string[];
   readonly moduleSource?: string | undefined;
@@ -816,6 +820,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
+  if (name === 'check') return verifyCheck(host, options);
   const enforcing = await verifyEnforcing(options);
   if (name === 'aggregate-ci') return aggregateCi(host, options, enforcing);
   if (name === QUEUE_RUN) {
@@ -1275,7 +1280,7 @@ async function profileOf(
 /** Only the gate writes to its output. The digest comes from verification, never from job output. */
 export async function verifyMerge(
   host: Host,
-  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource'>,
+  checkout: Pick<VerifyRequest, 'repository' | 'git' | 'places' | 'moduleSource' | 'reusable'>,
   base: string,
   contract: ContractHead,
   python?: string,
@@ -1303,6 +1308,7 @@ export async function verifyMerge(
     {
       ...request,
       moduleSource: checkout.moduleSource,
+      reusable: checkout.reusable,
       ...(checkout.places && { places: checkout.places }),
       contract,
       fullSelection: true,
@@ -1516,7 +1522,8 @@ async function operateIn(
       if (
         digest &&
         (await greenBindingTree(places.evidence, digest)) === planned.tree &&
-        (!images || images.current(digest)?.base === planned.base)
+        (!images || images.current(digest)?.base === planned.base) &&
+        (!request.reusable || (await request.reusable(digest)))
       ) {
         if (pythonEnvironment || skipped.length)
           host.write(

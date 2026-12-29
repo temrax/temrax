@@ -4,14 +4,17 @@
 // index and writes the index. Normally the runner returns the command's exit code. A refusal
 // leaves the reason in the index and exit code 0 so verification blocks without a retry.
 // The tool file among the arguments only binds its content into the environment profile.
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -20,13 +23,21 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
-import { containingSubmodule, trackedEntries, worktreeCaseCheck } from '@temrax/verify';
+import {
+  containingSubmodule,
+  gitEnvironment,
+  gitSettings,
+  trackedEntries,
+  worktreeCaseCheck,
+  type TrackedEntry,
+} from '@temrax/verify';
 import { cures } from '../cures.ts';
 import { reportReader } from './formats/index.ts';
 import { UnreadableReport } from './formats/types.ts';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
 import { searchFiles, trackedAmong } from './report-files.ts';
+import { Observations } from './values.ts';
 
 export interface RunnableCommand {
   readonly name: string;
@@ -39,6 +50,64 @@ export interface RunnableCommand {
   readonly format: string;
   readonly reports: 'stdout' | readonly ReportPlace[];
   readonly git: string;
+  /** When true (used only by `verify check`), also guard report cleanup against staged index paths. */
+  readonly protectIndex?: boolean;
+}
+
+export type NestedRepoCheck =
+  | { readonly kind: 'repo'; readonly path: string }
+  | { readonly kind: 'unreadable'; readonly path: string };
+
+/**
+ * Checks whether a checkout-relative `path` lies inside another repository: below a gitlink
+ * in `links` (HEAD or index, even when `.git` is missing) or below any folder between `root`
+ * and the file holding a `.git` entry. Probes each folder at most once; unreadable folders refuse.
+ */
+export function nestedRepositoryOf(
+  root: string,
+  path: string,
+  links: readonly TrackedEntry[],
+  cache: Map<string, 'clean' | 'repo' | 'unreadable'>,
+  probe: (file: string) => unknown = lstatSync,
+): NestedRepoCheck | null {
+  const child = containingSubmodule(links, path);
+  if (child !== undefined) return { kind: 'repo', path: child };
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i += 1) {
+    const rel = parts.slice(0, i).join('/');
+    let state = cache.get(rel);
+    if (state === undefined) {
+      try {
+        probe(join(root, ...parts.slice(0, i), '.git'));
+        state = 'repo';
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        state = code === 'ENOENT' || code === 'ENOTDIR' ? 'clean' : 'unreadable';
+      }
+      cache.set(rel, state);
+    }
+    if (state === 'repo') return { kind: 'repo', path: rel };
+    if (state === 'unreadable') return { kind: 'unreadable', path: rel };
+  }
+  return null;
+}
+
+export function indexedEntries(root: string, git: string): readonly TrackedEntry[] {
+  const stdout = execFileSync(git, [...gitSettings, 'ls-files', '--stage', '-z'], {
+    cwd: root,
+    encoding: 'utf8',
+    env: gitEnvironment(),
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  const entries: TrackedEntry[] = [];
+  for (const record of stdout.split('\0')) {
+    if (!record) continue;
+    const match = /^([0-7]{6}) ([0-9a-f]{40}|[0-9a-f]{64}) [0-3]\t(.+)$/su.exec(record);
+    if (!match) throw new Error('unexpected git ls-files --stage output');
+    entries.push({ mode: match[1]!, object: match[2]!, path: match[3]! });
+  }
+  return entries;
 }
 
 const REPORT_FLAG = '--report=';
@@ -62,6 +131,14 @@ function gradleBinaryPatterns(places: readonly ReportPlace[]): readonly string[]
     patterns.add(`${prefix}build/test-results/*/binary/**/*`);
   }
   return [...patterns];
+}
+
+/** All checkout file patterns that `run-command` deletes before starting a configured command. */
+export function cleanupPatternsOf(reports: RunnableCommand['reports']): readonly string[] {
+  const inCheckout = (reports === 'stdout' ? [] : reports).filter(
+    (place) => !place.files.startsWith(RUN_FOLDER),
+  );
+  return [...inCheckout.map((place) => place.files), ...gradleBinaryPatterns(inCheckout)];
 }
 
 /**
@@ -133,10 +210,68 @@ function invocation(file: string, args: readonly string[]) {
   };
 }
 
+const maximumProofBytes = 1024 * 1024;
+
+/** A project may replace its output. Never follow a link or allocate from an unchecked size. */
+function collectProof(path: string, values: Observations): void {
+  const before = lstatSync(path);
+  if (!before.isFile() || before.nlink !== 1 || before.size > maximumProofBytes)
+    return values.unreadable();
+  const file = openSync(
+    path,
+    fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const opened = fstatSync(file);
+    if (
+      !opened.isFile() ||
+      opened.ino !== before.ino ||
+      opened.dev !== before.dev ||
+      opened.size !== before.size
+    )
+      return values.unreadable();
+    const bytes = Buffer.alloc(opened.size);
+    if (readSync(file, bytes) !== bytes.length || fstatSync(file).size !== bytes.length)
+      return values.unreadable();
+    values.lines(bytes);
+  } finally {
+    closeSync(file);
+  }
+}
+
+function finishProof(
+  own: string,
+  destination: string,
+  proof: string,
+  values: Observations,
+  exit?: number,
+): void {
+  try {
+    if (realpathSync.native(own) !== destination) return values.unreadable();
+    try {
+      if (exit === 0) collectProof(proof, values);
+    } finally {
+      if (realpathSync.native(own) === destination) rmSync(proof, { force: true });
+      else values.unreadable();
+    }
+  } catch {
+    // The run still owns a replacement (for example a directory) until normal cleanup.
+    values.unreadable();
+  }
+}
+
+function mayReportValues(format: string, bytes: Buffer): boolean {
+  if (format === 'go-json') return bytes.includes('"attr"');
+  return (
+    format === 'junit-xml' && (bytes.includes('<property') || bytes.includes('<!-- duration_ms '))
+  );
+}
+
 function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
+  proof: string,
   log: number,
   output: number | null,
 ): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
@@ -146,7 +281,7 @@ function start(
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images') },
+      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images'), TEMRAX_PROOF: proof },
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
       stdio: ['ignore', output ?? log, log],
       windowsHide: true,
@@ -174,6 +309,8 @@ export async function runCommand(
   const own = report.replace(/\.json$/u, '');
   const fresh = join(own, 'new');
   const copies = join(own, 'copies');
+  const proof = join(own, 'proof');
+  const values = new Observations();
   const startedAt = Date.now();
   const finish = (rest: Partial<ReportIndex>, ran?: Awaited<ReturnType<typeof start>>): number => {
     const index: ReportIndex = {
@@ -193,6 +330,7 @@ export async function runCommand(
       expected: [],
       reports: [],
       ...rest,
+      ...(ran?.exit === 0 && !rest.refusal ? { values: values.result() } : {}),
     };
     writeFileSync(report, JSON.stringify(index), { flag: 'wx' });
     // A refused report cannot become a red test that a retry might turn green.
@@ -221,7 +359,7 @@ export async function runCommand(
   const links = entries.filter((e) => e.mode === '160000');
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
   const old = new Set<string>();
-  const cleanupPatterns = [...inCheckout.map((place) => place.files), ...binaryPatterns];
+  const cleanupPatterns = cleanupPatternsOf(command.reports);
   for (const pattern of cleanupPatterns) {
     const { files, unreadable } = await searchFiles(folder, pattern);
     if (unreadable.length > 0)
@@ -236,7 +374,43 @@ export async function runCommand(
       old.add(path);
     }
   }
-  const [kept] = trackedAmong([...old], tracked);
+  let cleanupTracked = tracked;
+  if (command.protectIndex && old.size > 0) {
+    let currentEntries: typeof entries;
+    let staged: readonly TrackedEntry[];
+    try {
+      currentEntries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
+      staged = indexedEntries(root, command.git);
+    } catch {
+      return refuse('Git state could not be read before cleaning reports.');
+    }
+    const cleanupLinks = [
+      ...links,
+      ...currentEntries.filter((e) => e.mode === '160000'),
+      ...staged.filter((e) => e.mode === '160000'),
+    ];
+    const repoCache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
+    for (const path of old) {
+      const full = command.cwd === '.' ? path : command.cwd + '/' + path;
+      const nested = nestedRepositoryOf(root, full, cleanupLinks, repoCache);
+      if (nested?.kind === 'unreadable')
+        return refuse(`"${nested.path}" cannot be read, so another repository may lie there.`);
+      if (nested?.kind === 'repo')
+        return refuse(
+          `The old report "${path}" belongs to another repository "${nested.path}". Keep reports outside other repositories.`,
+        );
+    }
+    cleanupTracked = below(
+      command.cwd,
+      [
+        ...new Set([
+          ...currentEntries.filter((e) => e.mode !== '040000').map((e) => e.path),
+          ...staged.map((e) => e.path),
+        ]),
+      ].sort(),
+    );
+  }
+  const [kept] = trackedAmong([...old], cleanupTracked);
   if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
   for (const path of old)
     try {
@@ -247,11 +421,17 @@ export async function runCommand(
 
   const log = openSync(join(own, 'output'), 'ax');
   const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
-  let ran: Awaited<ReturnType<typeof start>>;
+  let ran: Awaited<ReturnType<typeof start>> | undefined;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    ran = await start(command, folder, fresh, log, output);
+    const destination = realpathSync.native(own);
+    writeFileSync(proof, '', { flag: 'wx', mode: 0o600 });
+    try {
+      ran = await start(command, folder, fresh, proof, log, output);
+    } finally {
+      finishProof(own, destination, proof, values, ran?.exit);
+    }
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
@@ -264,8 +444,8 @@ export async function runCommand(
       ? worktreeCaseCheck({ repository: root, git: command.git })
       : null;
   if (check === 'unreadable') return finish({ refusal: cures.unknownWorktrees }, ran);
-  // Only a nested checkout needs the extra reading. Keep source paths out of the stored index.
-  const reader = check ? reportReader(command.format) : null;
+  // A nested checkout and the observations share one reading of the hashed bytes.
+  const reader = reportReader(command.format);
   const reports: CopiedReport[] = [];
   const problems: string[] = [];
   const add = (path: string, bytes: Uint8Array) =>
@@ -292,13 +472,21 @@ export async function runCommand(
       const bytes = readFileSync(file);
       if (path !== STDOUT_REPORT)
         writeFileSync(join(copies, String(reports.length)), bytes, { flag: 'wx' });
-      if (reader) {
+      const collect = ran.exit === 0 && mayReportValues(command.format, bytes);
+      if (reader && (check || collect)) {
         const sources = new Set<string>();
         try {
-          reader(bytes, undefined, sources);
+          const cases = reader(
+            bytes,
+            undefined,
+            check ? sources : undefined,
+            collect ? 'command' : undefined,
+          );
+          if (collect) values.cases(cases);
         } catch (error) {
           // The judge diagnoses unreadable copies. Their partial results never count.
           if (!(error instanceof UnreadableReport)) throw error;
+          if (collect) values.unreadable();
           sources.clear();
         }
         const match = check?.(folder, sources);

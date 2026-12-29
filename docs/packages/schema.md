@@ -242,3 +242,5 @@ reporter writes them more exactly. What a case
 means is each runner's reading.
 
 The local `./review-round-grant-v1.schema.json` describes a one-time spending permission and its immutable claim. `parseRoundGrant` checks it separately from the publishable governance records. An exception cannot count as a verdict.
+
+The local `./delivery-proof-v1.schema.json` records the base, head, tree and green run for a delivery. `parseDeliveryProof` reads its canonical text. Each criterion is proven, open or dropped. The `review` field records whether a required review read the original request. It is `null` when no review was required. The proof stays in `refs/temrax/proofs` and grants no permission.

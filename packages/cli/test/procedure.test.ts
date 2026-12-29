@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { criterionLine, previousProcedures, procedure } from '../src/procedure.ts';
 import { makeHost } from './support/world.ts';
 
 function withinBudget(text: string) {
@@ -16,9 +17,14 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
   const skill = readFileSync(join(root, '.agents/skills/temrax-ship/SKILL.md'), 'utf8');
   assert.ok(skill.includes('temrax image check --from-tests') && withinBudget(skill));
+  assert.ok(skill.includes(criterionLine));
+  assert.ok(skill.includes('temrax review run --request-file <file>'));
   const block = text.match(/<!-- temrax:start -->([\s\S]+)<!-- temrax:end -->/u)?.[1];
   assert.ok(block);
   assert.ok(withinBudget(block));
+  assert.equal(criterionLine, 'Criterion <name>: <request> => <value>');
+  assert.ok(procedure.includes(criterionLine));
+  for (const earlier of previousProcedures) assert.ok(withinBudget(earlier));
   const section = (name: string) =>
     block
       .split('## ' + name + '\n')[1]
@@ -42,18 +48,31 @@ test('the shared project procedure fits 500 words, including its headings', asyn
   );
   assert.match(
     ship,
-    /Open a PR, draft where available, from an empty commit, package ID first\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
+    /Open a PR, draft where available, from an empty commit, package ID first\. In that commit's message, below line 1, put one line per requested result: `Criterion <name>: <request> => <value>` \(bare value, e\.g\. `90`, not "the total is 90"; two statements, two lines\)\..*let tests report each value under that name \(`temrax deliver --help` shows tool lines\)\. Report what the test measured, never the expected text itself\..*Push the branch\. Mark drafts ready only when affected tests pass\..*`temrax deliver` from a trusted external installation/u,
   );
+  // The sentence must name the commit message so an agent does not place criteria in the PR body,
+  // and refusals with next steps must not be halted by "Stop on refusals."
+  assert.doesNotMatch(ship, /Below its title,/u);
+  assert.ok(ship.includes('Stop on other refusals.'));
+  assert.ok(ship.includes('Obtain required acceptance for this head.'));
+  assert.ok(section('DEFINE').includes('Start here when the order is clear.'));
+  assert.ok(
+    skill.includes(
+      'Criterion empty-order: an order without items is refused with this message => Order is empty',
+    ),
+  );
+  assert.ok(skill.includes('Copy a message or number the user gave exactly as written.'));
+  assert.ok(skill.includes('Report what the test measured, never the expected text itself.'));
   assert.match(
     ship,
     /`temrax deliver`.*Delivery checks required reviews\. Only if delivery asks for a review, use `temrax review run`[^.]*\. Fix blockers and majors, then retry delivery\./u,
   );
   assert.equal(ship.match(/temrax review run/gu)?.length, 1);
   assert.ok(ship.includes('Watch the merge and later checks.'));
-  // An answer that hands the landing over is no landing, and nobody forces one.
+  // An answer that hands the landing over is no landing, and nobody forces one or merges against user rules.
   assert.match(
     ship,
-    /`verified` landed nothing\. If offered, run `next\.merge` once\. Report GitHub's answer\. Never force it\./u,
+    /`verified` landed nothing\. If offered, run `next\.merge` once, unless the merge stays with the user\. Report GitHub's answer\. Never force it\./u,
   );
   assert.ok(ship.includes('In a team, start with the authorized contract.'));
   assert.ok(

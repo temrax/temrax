@@ -10,6 +10,8 @@ Start here if you use Temrax in your own repository:
   endpoints, local folders, and security review notes.
 - [When setup or delivery stops](when-it-stops.md) — what to check when `temrax init` or
   `temrax deliver` stops, and how to read delivery outcomes (`merged`, `enqueued`, `verified`).
+- [Criteria and Verified](criteria.md) — how to name criteria, report values from tests, and read
+  `Verified` vs `Checks passed, proof open`.
 - [Plan a larger request](plan-a-larger-request.md) — turning a broad request into milestones and
   packages in `docs/plan/` with `temrax-spec`, `temrax-define`, and `temrax-ship`.
 - [What a green delivery establishes](guarantees.md) — what Temrax checks before merging, platform

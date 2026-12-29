@@ -275,3 +275,26 @@ export interface RoundGrant {
   /** A claim repeats the permission and names its digest. */
   readonly claim: string | null;
 }
+
+/** A local observation of a green run. It grants no permission and stays out of published records. */
+export interface DeliveryProof {
+  readonly schemaVersion: 1;
+  readonly kind: 'delivery-proof';
+  readonly subject: { readonly base: string; readonly head: string; readonly tree: string };
+  readonly verify: string;
+  /** Whether the required review read the request. Null when no review was required. */
+  readonly review: { readonly request: boolean } | null;
+  readonly criteria: readonly {
+    readonly id: string;
+    readonly in: string | null;
+    readonly text: string | null;
+    readonly expected: string | null;
+    readonly state: 'proven' | 'open' | 'dropped';
+    readonly by: 'test' | 'file' | 'check' | null;
+    readonly reason: string | null;
+    readonly named: 'before' | 'after';
+    readonly changed: { readonly in: string | null; readonly expected: string } | null;
+  }[];
+  readonly none: string | null;
+  readonly unreadable: number;
+}

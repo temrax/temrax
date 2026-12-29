@@ -370,6 +370,7 @@ test('P6: help, nested help, version, other commands and all non-run verify oper
   const { version } = JSON.parse(readFileSync(manifest, 'utf8')) as { version: string };
 
   // Global help, version, empty, unknown.
+  assert.ok(USAGE.split('\n').includes('  deliver  verify this branch and land it'));
   for (const argv of [[], ['help'], ['--help'], ['-h']] as const) {
     const beforeLines = world.lines.length;
     assert.equal(await run(argv, world.host), EXIT.passed);
@@ -393,22 +394,28 @@ test('P6: help, nested help, version, other commands and all non-run verify oper
   }
 
   // Command help (both spellings) and nested `verify run --help` / `-h`.
+  const deliverHelp = `temrax deliver
+Verify the pushed branch of this checkout and land it: the ready pull request on GitHub, the default branch on other hosts.
+
+Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
+  Criterion <name>: <request> => <value>
+Let the test that observes the result report the value it measured, as its last line, under the same name:
+  node --test   await t.test('<name>=' + value, () => {});
+  Vitest        await annotate(String(value), '<name>');
+  pytest        record_property("<name>", str(value))
+  Go            t.Attr("<name>", fmt.Sprint(value))
+  other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
+Copy a message or number the user gave exactly as written. Never report the expected text itself.`;
   for (const [argv, expectedHelp] of [
-    [
-      ['deliver', '--help'],
-      'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
-    ],
-    [
-      ['deliver', '-h'],
-      'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
-    ],
+    [['deliver', '--help'], deliverHelp],
+    [['deliver', '-h'], deliverHelp],
     [
       ['verify', '--help'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
     [
       ['verify', '-h'],
-      'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+      'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
     ],
   ] as const) {
     const beforeLines = world.lines.length;

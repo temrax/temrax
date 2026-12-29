@@ -1451,7 +1451,8 @@ function reportBytes(checkout: string, path: string): Buffer | null {
   }
 }
 
-interface Classified {
+/** The outcome class of one supervised run, with hold deadline and fail-closed end rules applied. */
+export interface ClassifiedRun {
   readonly outcome: ExecutionOutcome;
   readonly exit: number | null;
   readonly failure: HelperFailureRecord | null;
@@ -1459,6 +1460,38 @@ interface Classified {
   readonly cancel: 'requested' | 'runtime_limit' | null;
   /** Captured output was complete; a stdout report needs it. */
   readonly complete: boolean;
+}
+
+/** One slot hold acquired by a `SlotStepRunner`, with whether the slot granted the exclusive window. */
+export interface AcquiredSlotHold {
+  readonly hold: Hold;
+  readonly window: boolean;
+}
+
+/**
+ * Shared slot-hold and supervised-run lifecycle used by `executePlan` and `verify check`.
+ * Reuses compatible holds without extra transitions, enforces the hold deadline, leaves
+ * `end_unconfirmed` holds locked without calling `release()`, and stops further admissions once
+ * any hold stays locked or refuses release.
+ */
+export interface SlotStepRunner {
+  acquire(request: {
+    readonly window: boolean;
+    readonly label: string;
+    readonly resources?: readonly string[];
+  }): Promise<AcquiredSlotHold | null>;
+  run(
+    hold: Hold,
+    command: Parameters<Hold['run']>[0],
+    options?: Parameters<Hold['run']>[1],
+  ): Promise<ClassifiedRun>;
+  release(): Promise<boolean>;
+  readonly locked: readonly string[];
+  readonly releases: readonly ReleaseFailure[];
+  readonly lastAcquireRefusal: {
+    readonly code: string | null;
+    readonly helper: HelperFailureRecord | null;
+  } | null;
 }
 
 // Refusals the slot API gives before it reserves a start: the job provably never started. Any
@@ -1475,7 +1508,7 @@ const beforeLaunch: ReadonlySet<string> = new Set([
 ]);
 
 /** The outcome class of one protected run, from what the slot API returned or threw. */
-function classifyRun(result: RunOutcome | unknown, thrown: boolean): Classified {
+export function classifyRun(result: RunOutcome | unknown, thrown: boolean): ClassifiedRun {
   const none = { exit: null, failure: null, cancel: null, complete: false } as const;
   if (thrown) {
     if (result instanceof SlotRefusal) {
@@ -1512,6 +1545,111 @@ function classifyRun(result: RunOutcome | unknown, thrown: boolean): Classified 
     case 'unconfirmed':
       return { ...none, outcome: 'end_unconfirmed', failure: run.helper ?? null };
   }
+}
+
+/** Creates the single shared slot-step runner used by both `executePlan` and `verify check`. */
+export function createSlotStepRunner(input: {
+  readonly slots: Slots;
+  readonly signal?: AbortSignal;
+}): SlotStepRunner {
+  let current: AcquiredSlotHold | null = null;
+  const locked: string[] = [];
+  const releases: ReleaseFailure[] = [];
+  let lastAcquireRefusal: SlotStepRunner['lastAcquireRefusal'] = null;
+
+  async function release(): Promise<boolean> {
+    if (current === null) return true;
+    const target = current;
+    current = null;
+    try {
+      await target.hold.release();
+      return true;
+    } catch (error) {
+      // A hold that cannot be released keeps its job directory; nothing else runs in it.
+      locked.push(target.hold.acquisition);
+      releases.push({
+        acquisition: target.hold.acquisition,
+        code: error instanceof SlotRefusal ? error.code : null,
+        helper: error instanceof SlotRefusal ? error.helper : null,
+      });
+      return false;
+    }
+  }
+
+  async function acquire(request: {
+    readonly window: boolean;
+    readonly label: string;
+    readonly resources?: readonly string[];
+  }): Promise<AcquiredSlotHold | null> {
+    const { window, label, resources = [] } = request;
+    lastAcquireRefusal = null;
+    if (locked.length > 0 || releases.length > 0) return null;
+    if (current !== null && current.window === window && resources.length === 0) return current;
+    if (!(await release())) {
+      const last = releases.at(-1);
+      lastAcquireRefusal = last ? { code: last.code, helper: last.helper } : null;
+      return null;
+    }
+    try {
+      const hold = await input.slots.acquire(
+        window ? { request: 'exclusive' } : { request: 'load' },
+        {
+          label,
+          resources: [...resources],
+          ...(input.signal ? { signal: input.signal } : {}),
+        },
+      );
+      // The hold says what it is: only the window's entry counts as the window.
+      current = { hold, window: hold.entry === 'window' };
+      return current;
+    } catch (error) {
+      lastAcquireRefusal = {
+        code: error instanceof SlotRefusal ? error.code : null,
+        helper: error instanceof SlotRefusal ? error.helper : null,
+      };
+      return null;
+    }
+  }
+
+  async function run(
+    hold: Hold,
+    command: Parameters<Hold['run']>[0],
+    options?: Parameters<Hold['run']>[1],
+  ): Promise<ClassifiedRun> {
+    let result: unknown;
+    let thrown = false;
+    try {
+      result = await hold.run(command, options);
+    } catch (error) {
+      result = error;
+      thrown = true;
+    }
+    const stopped = classifyRun(result, thrown);
+    // The slot API stops a job at the hold's runtime limit; when that stop is read without its
+    // reason recorded (a failed cancellation write, the job's own time limit firing first), an end
+    // at or after the deadline is still a stop, never a recorded completion.
+    const classified =
+      stopped.outcome === 'ended' && stopped.cancel === null && Date.now() >= hold.deadline
+        ? { ...stopped, cancel: 'runtime_limit' as const }
+        : stopped;
+    if (classified.outcome === 'end_unconfirmed') {
+      // The job may still run: its hold and job directory stay; nothing more runs in this run.
+      locked.push(hold.acquisition);
+      if (current?.hold.acquisition === hold.acquisition) current = null;
+    }
+    return classified;
+  }
+
+  return {
+    acquire,
+    run,
+    release,
+    locked,
+    releases,
+    get lastAcquireRefusal() {
+      return lastAcquireRefusal;
+    },
+  };
 }
 
 const blockedReasons: Readonly<
@@ -1616,7 +1754,10 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     policy: null,
     now,
     sequence: 0,
-    hold: null,
+    runner: createSlotStepRunner({
+      slots: input.slots,
+      ...(input.signal ? { signal: input.signal } : {}),
+    }),
     written: new Set(),
     declaredOutputs: declaredOutputsOf(input.obligations),
     reports: input.obligations.flatMap((entry) =>
@@ -1624,8 +1765,6 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     ),
     baseline: new Map(),
     hashCache: createIgnoredHashCache(),
-    locked: [],
-    releases: [],
     stop: false,
     unread: new Set(),
     records,
@@ -1675,7 +1814,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
       results.push(await runObligation(context, obligation));
     }
   } finally {
-    released = await releaseHold(context);
+    released = await context.runner.release();
     context.journal.close();
   }
   return {
@@ -1686,11 +1825,11 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     ...(casePlan
       ? { exactAggregate: casePlan.aggregate, ...caseDiagnostics(casePlan.comparison, results) }
       : {}),
-    locked: context.locked,
-    releases: context.releases,
+    locked: context.runner.locked,
+    releases: context.runner.releases,
     ...(context.unread.size === 0 ? {} : { unread: [...context.unread].sort() }),
     reuse: { state: context.reuseState, fresh: context.fresh },
-    ...verdictOf(results, released && context.releases.length === 0),
+    ...verdictOf(results, released && context.runner.releases.length === 0),
   };
 }
 
@@ -1705,7 +1844,7 @@ interface RunContext {
   policy: PolicyState | null;
   readonly now: () => Date;
   sequence: number;
-  hold: { readonly hold: Hold; readonly window: boolean } | null;
+  readonly runner: SlotStepRunner;
   /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
   readonly written: Set<string>;
   /** All declared output paths of every obligation in the run (excluded from hash caching from scan 1). */
@@ -1719,8 +1858,6 @@ interface RunContext {
   baseline: ReadonlyMap<string, string | null>;
   /** Per-run in-memory cache of settled ignored regular-file hashes (POSIX only). */
   readonly hashCache: IgnoredHashCache;
-  readonly locked: string[];
-  readonly releases: ReleaseFailure[];
   stop: boolean;
   readonly unread: Set<string>;
   readonly records: ExecutionInput['records'] | null;
@@ -1832,48 +1969,6 @@ async function boundState(
     if (folders === null || !(await at.index.ignoresFolders(folders))) return 'tree_changed';
   }
   return null;
-}
-
-async function releaseHold(context: RunContext): Promise<boolean> {
-  const current = context.hold;
-  if (current === null) return true;
-  context.hold = null;
-  try {
-    await current.hold.release();
-    return true;
-  } catch (error) {
-    // A hold that cannot be released keeps its job directory; nothing else runs in it.
-    context.locked.push(current.hold.acquisition);
-    context.releases.push({
-      acquisition: current.hold.acquisition,
-      code: error instanceof SlotRefusal ? error.code : null,
-      helper: error instanceof SlotRefusal ? error.helper : null,
-    });
-    return false;
-  }
-}
-
-/** The hold for a step: the load slot, or the exclusive window for a step that needs it. */
-async function holdFor(context: RunContext, step: StepBody): Promise<Hold | null> {
-  const window = step.needs.window;
-  if (context.hold !== null && context.hold.window === window && step.resources.length === 0)
-    return context.hold.hold;
-  if (!(await releaseHold(context))) return null;
-  try {
-    const hold = await context.input.slots.acquire(
-      window ? { request: 'exclusive' } : { request: 'load' },
-      {
-        label: 'verify',
-        resources: [...step.resources],
-        ...(context.input.signal ? { signal: context.input.signal } : {}),
-      },
-    );
-    // The hold says what it is: only the window's entry counts as the window.
-    context.hold = { hold, window: hold.entry === 'window' };
-    return hold;
-  } catch {
-    return null;
-  }
 }
 
 /** An evidence store that refused a write, or answered another digest than the bytes have. */
@@ -2057,10 +2152,16 @@ async function dispatchOnce(
   const checkout = input.checkout.repository;
   const { root, args, safe, external, writable } = outputBinding(context, obligation);
   // The hold first: acquiring it may wait, and nothing may pass between the checks and the start.
-  const hold = await holdFor(context, step);
-  if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
+  const acquired = await context.runner.acquire({
+    window: step.needs.window,
+    label: 'verify',
+    resources: step.resources,
+  });
+  if (acquired === null)
+    return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
+  const { hold } = acquired;
   // A measurement runs only in the exclusive window, held to its confirmed end (REQ-VERIFY-023).
-  if (step.needs.window && context.hold?.window !== true)
+  if (step.needs.window && !acquired.window)
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
   const checkBefore = openMoment(context);
@@ -2121,47 +2222,28 @@ async function dispatchOnce(
   const stdout: Buffer[] = [];
   let stdoutBytes = 0;
   let overflow = false;
-  let result: unknown;
-  let thrown = false;
-  try {
-    result = await hold.run(
-      {
-        executable: tool.executable,
-        cwd: local(checkout, step.command.cwd),
-        args: [...tool.args, ...args],
-        env: input.environment,
-        // Exactly the bound environment: nothing of the verifier's own environment reaches the job.
-        inherit: false,
+  const classified = await context.runner.run(
+    hold,
+    {
+      executable: tool.executable,
+      cwd: local(checkout, step.command.cwd),
+      args: [...tool.args, ...args],
+      env: input.environment,
+      // Exactly the bound environment: nothing of the verifier's own environment reaches the job.
+      inherit: false,
+    },
+    {
+      output(channel, bytes) {
+        if (channel !== 'stdout' || report?.stdout !== true) return;
+        stdoutBytes += bytes.length;
+        if (stdoutBytes <= maximumReportBytes) stdout.push(bytes);
+        else overflow = true;
       },
-      {
-        output(channel, bytes) {
-          if (channel !== 'stdout' || report?.stdout !== true) return;
-          stdoutBytes += bytes.length;
-          if (stdoutBytes <= maximumReportBytes) stdout.push(bytes);
-          else overflow = true;
-        },
-      },
-    );
-  } catch (error) {
-    result = error;
-    thrown = true;
-  }
-  const stopped = classifyRun(result, thrown);
-  // The slot API stops a job at the hold's runtime limit; when that stop is read without its reason
-  // recorded (a failed cancellation write, the job's own time limit firing first), an end at or after
-  // the deadline is still a stop, never a recorded completion.
-  const classified =
-    stopped.outcome === 'ended' && stopped.cancel === null && Date.now() >= hold.deadline
-      ? { ...stopped, cancel: 'runtime_limit' as const }
-      : stopped;
+    },
+  );
   const started = Date.parse(dispatch.startedAt);
   const ran = (passed: boolean) => context.runDispatches.push({ step, started, passed });
   const ended = classified.outcome === 'ended';
-  if (classified.outcome === 'end_unconfirmed') {
-    // The job may still run: its hold and job directory stay; nothing more runs in this run.
-    context.locked.push(hold.acquisition);
-    context.hold = null;
-  }
   const checkAfter = openMoment(context);
   let mismatch: Awaited<ReturnType<typeof boundState>>;
   let entriesAfter: readonly string[] | null;

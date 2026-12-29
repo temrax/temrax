@@ -46,8 +46,18 @@ type CommandName = keyof typeof COMMANDS;
 const HELP = {
   team: 'temrax team <checkout|check>\nFetch or verify the commit of a GitHub Actions run.',
   init: 'temrax init [--repository <dir>] [--github-host <hostname>] [--test-command <command> --test-reports <pattern>]...\n  [--test-folder <folder>] [--test-format <format>] [--test-environment <name>]\nSet up the project in the current or named directory without replacing existing files.\nConfirm the exact GitHub Enterprise host after checking the name shown by init.\nName the test command of a project that Temrax does not recognize. {reports} in it stands for\na new folder outside the checkout.',
-  deliver:
-    'temrax deliver\nVerify and gate the ready GitHub pull request from the root of its checkout.',
+  deliver: `temrax deliver
+Verify the pushed branch of this checkout and land it: the ready pull request on GitHub, the default branch on other hosts.
+
+Name each requested result in a commit message of the branch, on a line of its own. Two results are two lines.
+  Criterion <name>: <request> => <value>
+Let the test that observes the result report the value it measured, as its last line, under the same name:
+  node --test   await t.test('<name>=' + value, () => {});
+  Vitest        await annotate(String(value), '<name>');
+  pytest        record_property("<name>", str(value))
+  Go            t.Attr("<name>", fmt.Sprint(value))
+  other tools   if TEMRAX_PROOF is set, append the line <name>=, followed by the value, to the file it names
+Copy a message or number the user gave exactly as written. Never report the expected text itself.`,
   qa: 'temrax qa\nPlan tests for the open GitHub pull request from the root of the pushed branch.',
   agents:
     'temrax agents [--all | --json] [--repository <dir>] [--git <file>]\nShow who reviews whom, with which model at which effort, and what would stop a review.\n--all lists every model of an agent instead of the one tried first.\nIt shows the main branch and the working folder, and changes nothing.\n\ntemrax agents apply --setup verify|review|review-and-qa [--writers claude,codex,antigravity]\n    [--reviewers <model>:<effort>[,...]] [--qa <model>:<effort>] [--image on|off|<model>:<effort>]\n    [--scope repository|<paths>] [--pay subscription|api] [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nTurn review and the image checker on or off in temrax.config.json of the working folder and show what changes.\nThe commands it prints commit that file and what temrax init wrote. Another change in such a file is named and left to you.\n--qa names the one model that writes the QA plans. No other one runs, and only its vendor gets the release.\n\ntemrax agents review --written-by <vendor or model> --by <vendor or model:effort>[,...]\n    [--second <vendor or model:effort>[,...]] [--written-by ... --by ...]\n    [--expect <fingerprint>] [--repository <dir>] [--git <file>]\nSay who reviews whose work. A vendor is anthropic, openai or google.',
@@ -63,12 +73,24 @@ const HELP = {
   ui: 'temrax ui [--no-open]\nCollect as observe does and show the cost per verified outcome of this project in the browser.\nThe page is one local file. With --no-open the command only names it.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
-    'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+    'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
     'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
+
+const VERIFY_CHECK_HELP = `temrax verify check [options]
+Run the configured test commands once on the working checkout as it stands to check that setup works.
+Reads working-tree temrax.config.json and writes no delivery proof or evidence.
+
+Options:
+  --repository <dir>   path to the Git checkout (default: enclosing checkout)
+  --command <name>     run only the named command (repeatable)
+  --git <file>         explicit git executable
+  --node <file>        explicit node executable
+  --python <file>      explicit python executable
+  --playwright <file>  explicit playwright executable`;
 
 const REVIEW_RUN_HELP = `temrax review run [options]
 Review the pull request of this checkout: the next review it needs, with the text of the pull request as the order.
@@ -128,6 +150,7 @@ Options:
 const SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
   'review run': REVIEW_RUN_HELP,
   'verify run': VERIFY_RUN_HELP,
+  'verify check': VERIFY_CHECK_HELP,
 };
 
 const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string>>>> = {
@@ -154,7 +177,7 @@ export const USAGE = [
   '  init     set up one project without replacing its files',
   '  qa       plan tests from the pull request and its merge base before building',
   '  image    check visual expectations on screenshots',
-  '  deliver  verify and gate the ready GitHub pull request of this checkout',
+  '  deliver  verify this branch and land it',
   '  agents   show who reviews whom, with which model at which effort',
   '  keys     connect a vendor by API key, typed hidden in the terminal; show and remove',
   '  route    run one router job standalone and write its result.json',
@@ -165,7 +188,7 @@ export const USAGE = [
   '           hook --client claude-code reads one time marker from standard input',
   '  ui       show the cost per verified outcome of this project in the browser',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
-  '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
+  '  verify   plan, approve, run, check; recheck; the aggregate run; the CI shard job',
   '  review   inspect or run a review and authorize a single extra check',
   '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces;',
   '           choose the contract and check the records to publish',
@@ -192,7 +215,12 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
             start: 'Verifying the change. This can take as long as the tests.\n',
             still: 'Still verifying the change.\n',
           }
-        : null;
+        : name === 'verify' && rest[0] === 'check' && !(rest.length === 2 && isHelpFlag(rest[1]))
+          ? {
+              start: 'Checking the setup. This can take as long as the tests.\n',
+              still: 'Still checking the setup.\n',
+            }
+          : null;
   if (lines === null || host.terminal?.()) return undefined;
   let broken = false;
   let timer: ReturnType<typeof setInterval> | undefined;
