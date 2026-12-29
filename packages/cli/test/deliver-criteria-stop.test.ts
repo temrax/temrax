@@ -71,15 +71,22 @@ test('landing clears the history, naming and criteria reminders for the branch',
   git(work, ['update-ref', 'HEAD', merge]);
   const boundary = join(work, '.git', 'shallow');
   writeFileSync(boundary, cut + '\n');
-  assert.equal((await deliver()).answer.reason, 'criteria_unreadable');
+  const early = await deliver();
+  assert.equal(early.answer.reason, 'criteria_unreadable');
+  assert.match(early.answer.next[0], /git fetch --unshallow/u);
+  assert.match(early.answer.next[1], /^If no commit in the full history names/u);
+  assert.match(early.answer.next[2], /node --test/u);
+  assert.match(
+    early.answer.message,
+    /only stop for missing history and unnamed results on this branch/u,
+  );
   unlinkSync(boundary);
-  assert.equal((await deliver()).answer.reason, 'criteria_missing');
   commit(work, stock);
   const after = await deliver();
   assert.equal(after.answer.reason, 'proof_missing', JSON.stringify(after.answer));
   assert.match(after.answer.message, /^The tests passed\./u);
   const notes = join(host.home, '.temrax', 'state', 'verify', 'criteria');
-  assert.equal(readdirSync(notes).length, 3);
+  assert.deepEqual(at.service.advances(), []);
   assert.equal((await deliver()).answer.outcome, 'merged');
   assert.deepEqual(readdirSync(notes), []);
 });

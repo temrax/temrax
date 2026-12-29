@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { StackConfig } from '@temrax/schema/config';
 import { criteriaStop, proofParts, type CriteriaGaps } from '../src/cures.ts';
+import { claimGaps } from '../src/delivery-proof.ts';
 import { command } from './support/test-command.ts';
 
 test('the shared sentence names the check recorded beside a test', () => {
@@ -78,4 +79,42 @@ test('repairing a file alone needs no unrelated example', () => {
     'Put the exact line of the criterion into docs/setup.md, or correct the criterion in a new commit.',
   );
   assert.doesNotMatch(stop.next.join('\n'), /total-with-tax/u);
+});
+
+test('no ordering of missing history, naming and evidence stops more than twice or repeats a gap', () => {
+  // Each call can reveal, cure or ignore any subset of the three gaps.
+  for (let walk = 0; walk < 8 ** 4; walk++) {
+    let seen = 0;
+    let stops = 0;
+    const saved = new Set<string>();
+    for (let step = 0; step < 4; step++) {
+      const pending = (walk >> (3 * step)) & 7;
+      const shown = claimGaps(
+        {
+          ...gaps,
+          incomplete: Boolean(pending & 1),
+          missing: Boolean(pending & 2),
+          tests: pending & 4 ? ['total'] : [],
+        },
+        (action, kind) => {
+          if (action === 'seen') return saved.has(kind);
+          if (action !== 'save' || saved.has(kind)) return false;
+          saved.add(kind);
+          return true;
+        },
+      );
+      const expected = stops < 2 ? pending & ~seen : 0;
+      if (shown === null) {
+        assert.equal(expected, 0);
+        continue;
+      }
+      const actual =
+        (shown.incomplete ? 1 : 0) | (shown.missing ? 2 : 0) | (shown.tests.length ? 4 : 0);
+      assert.equal(actual, expected);
+      assert.ok(actual);
+      seen |= actual;
+      stops++;
+    }
+    assert.ok(stops <= 2);
+  }
 });

@@ -811,19 +811,32 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
     tested ? 'The tests passed. Nothing was merged yet.' : 'Nothing was tested or merged yet.',
   ];
   const next: string[] = [];
+  const topics: string[] = [];
+  const criteria = tests.length || files.length || unreadable.length;
   if (incomplete) {
+    topics.push('missing history');
     message.push(
       'This clone holds only a part of the history of this branch, so criteria can be missing.',
     );
-    next.push('Run "git fetch --unshallow", then "temrax deliver" again.');
+    next.push(
+      missing || criteria
+        ? 'Run "git fetch --unshallow" first.'
+        : 'Run "git fetch --unshallow", then "temrax deliver" again.',
+    );
   }
   if (missing) {
+    topics.push('unnamed results');
     message.push(
-      'No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them.',
+      incomplete
+        ? 'The visible commits name no requested results.'
+        : 'No commit of this branch names the results the user asked for, so Temrax cannot tell whether the change delivers them.',
     );
     next.push(
       [
-        'Write one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code:',
+        (incomplete
+          ? 'If no commit in the full history names the requested results, write'
+          : 'Write') +
+          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code:',
         'Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70',
         'Criterion empty-order: an order without items is refused => refused',
       ].join('\n'),
@@ -842,12 +855,9 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
   }
   if (tests.length) message.push('No test reports a value for: ' + tests.join(', ') + '.');
   for (const { id, path } of files) message.push(`This line is not new in ${path}: ${id}.`);
+  if (criteria) topics.push('criteria');
   message.push(
-    incomplete
-      ? 'This is the only stop for missing history on this branch on this computer.'
-      : missing
-        ? 'This is the only stop for unnamed results on this branch on this computer.'
-        : 'This is the only stop for criteria on this branch on this computer.',
+    'This is the only stop for ' + topics.join(' and ') + ' on this branch on this computer.',
   );
   for (const path of new Set(files.map((item) => item.path)))
     next.push(

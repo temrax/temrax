@@ -54,8 +54,11 @@ function configuredRefs(config: EffectiveConfig) {
 }
 
 // Neither an amend nor a new checkout of the same branch should repeat the stop.
+const topics = ['history', 'naming', 'criteria'] as const;
+type Topic = (typeof topics)[number];
+
 function reminder(host: Host, { site, repository, branch }: Branch) {
-  return (operation: 'save' | 'clear', kind: 'criteria' | 'history' | 'naming' = 'criteria') => {
+  return (operation: 'save' | 'clear' | 'seen', kind: Topic | 'second') => {
     const key = [site, repository, branch];
     if (kind !== 'criteria') key.push(kind);
     const name = createHash('sha256').update(JSON.stringify(key)).digest('hex');
@@ -67,6 +70,7 @@ function reminder(host: Host, { site, repository, branch }: Branch) {
         if (!lstatSync(folder).isDirectory()) return false;
       }
       const file = join(folder, name);
+      if (operation === 'seen') return lstatSync(file, { throwIfNoEntry: false }) !== undefined;
       if (operation === 'clear') unlinkSync(file);
       else
         writeFileSync(file, (host.now?.() ?? new Date()).toISOString(), {
@@ -76,8 +80,34 @@ function reminder(host: Host, { site, repository, branch }: Branch) {
       return true;
     } catch {
       // An existing or unwritable note must never make a branch stop again.
-      return false;
+      return operation === 'seen';
     }
+  };
+}
+
+/** Save each new gap once, including those shown together in the same answer. */
+export function claimGaps(
+  gaps: CriteriaGaps,
+  note: ReturnType<typeof reminder>,
+): CriteriaGaps | null {
+  const { tests, files, unreadable } = gaps;
+  const fresh = new Set<Topic>();
+  if (gaps.incomplete && note('save', 'history')) fresh.add('history');
+  if (gaps.missing && note('save', 'naming')) fresh.add('naming');
+  if ((tests.length || files.length || unreadable.length) && note('save', 'criteria'))
+    fresh.add('criteria');
+  if (!fresh.size) return null;
+  // Check *after* the exclusive writes so two callers cannot both be first.
+  const prior = topics.some((kind) => !fresh.has(kind) && note('seen', kind));
+  if (prior && !note('save', 'second')) return null;
+  const criteria = fresh.has('criteria');
+  return {
+    incomplete: fresh.has('history'),
+    missing: fresh.has('naming'),
+    tests: criteria ? tests : [],
+    files: criteria ? files : [],
+    unreadable: criteria ? unreadable : [],
+    later: gaps.later,
   };
 }
 
@@ -93,9 +123,6 @@ async function gapsBeforeTests(
   lines: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
 ): Promise<CriteriaGaps> {
-  // Wait for the missing commits before suggesting repairs to a partial request.
-  if (!reading.complete)
-    return { incomplete: true, missing: false, tests: [], files: [], unreadable: [], later: false };
   const tests: string[] = [];
   const files: { id: string; path: string }[] = [];
   const unreadable: CriteriaGaps['unreadable'][number][] = reading.unreadable.map((item) => ({
@@ -115,7 +142,7 @@ async function gapsBeforeTests(
   }
   return {
     missing,
-    incomplete: false,
+    incomplete: !reading.complete,
     tests,
     files,
     unreadable,
@@ -152,26 +179,14 @@ export async function prepareProof(host: Host, project: Project) {
   const { repo, base, head, config } = project;
   const lines = new Map<string, string>();
   const reading = await readCriteria(repo, base, head, (id, line) => lines.set(id, line));
-  const empty =
-    reading.complete &&
-    !reading.criteria.length &&
-    !reading.unreadable.length &&
-    reading.none === null;
-  const missing = empty && (await instructionsKnowCriteria(project));
+  const empty = !reading.criteria.length && !reading.unreadable.length && reading.none === null;
+  const missing = empty && (!reading.complete || (await instructionsKnowCriteria(project)));
   const stack = evidenceSettings(config).stack;
   const reserved = new Set(commandsOf(stack).map(({ name }) => name));
   const note = reminder(host, project);
   const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved);
-  if (
-    (missing ||
-      gaps.incomplete ||
-      gaps.tests.length ||
-      gaps.files.length ||
-      gaps.unreadable.length) &&
-    note('save', gaps.incomplete ? 'history' : missing ? 'naming' : 'criteria')
-  ) {
-    return block(host, criteriaStop(gaps, stack));
-  }
+  const before = claimGaps(gaps, note);
+  if (before) return block(host, criteriaStop(before, stack));
   const asked = reading.criteria.filter((item) => item.state === 'asked' && item.in === null);
   const read = asked.length ? observations(host) : null;
   const pending = { repo, config, reading, reserved, note, legacy: empty && !missing };
@@ -195,11 +210,20 @@ export async function prepareProof(host: Host, project: Project) {
         });
       // Finding the name in a file cannot tell us whether the test actually reported it.
       const silent = asked.filter(({ id }) => results.get(id)?.reason === 'not_reported');
-      if (reading.complete && silent.length && note('save'))
-        return block(
-          host,
-          criteriaStop({ ...gaps, tests: silent.map(({ id }) => id) }, stack, true),
+      if (silent.length) {
+        const after = claimGaps(
+          {
+            incomplete: false,
+            missing: false,
+            unreadable: [],
+            files: [],
+            tests: silent.map(({ id }) => id),
+            later: gaps.later,
+          },
+          note,
         );
+        if (after) return block(host, criteriaStop(after, stack, true));
+      }
       return (answer: Delivery) => recordProof({ ...pending, green, results }, answer);
     },
   };
@@ -252,9 +276,8 @@ async function recordProof(
 ) {
   const { repo, config, reading, reserved, note, legacy, green, results } = pending;
   if (landed) {
-    note('clear');
-    note('clear', 'history');
-    note('clear', 'naming');
+    for (const topic of topics) note('clear', topic);
+    note('clear', 'second');
   }
   const criteria = await finalResults(repo, subject, reading, results, reserved);
   const proof: DeliveryProof = {
