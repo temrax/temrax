@@ -29,11 +29,19 @@ export interface StepValues {
   readonly reported: Reported | null;
 }
 
+function trimSpaces(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (value[start] === ' ') start++;
+  while (end > start && value[end - 1] === ' ') end--;
+  return value.slice(start, end);
+}
+
 function withheld(value: string, fromTestName = false): ReportedName['withheld'] {
   if (hasFixedSecret([value])) return 'secret';
-  if ((fromTestName && value.includes('&quot;')) || /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(value))
+  if ((fromTestName && value.includes('&quot;')) || /[^\S ]|[\p{Cc}\p{Cs}\p{Cf}]/u.test(value))
     return 'not_plain';
-  value = value.trim();
+  value = trimSpaces(value);
   if (
     value.length > 2 * maximumCharacters ||
     (value.length > maximumCharacters && Array.from(value).length > maximumCharacters)
@@ -81,7 +89,7 @@ export function isReported(value: unknown): value is Reported {
     if (
       seen.some(
         (item: unknown) =>
-          typeof item !== 'string' || item !== item.trim() || withheld(item) !== null,
+          typeof item !== 'string' || item !== trimSpaces(item) || withheld(item) !== null,
       )
     )
       return false;
@@ -116,7 +124,7 @@ export class Observations {
       entry = { name, seen: [], withheld: null };
       this.entries.set(name, entry);
     }
-    const value = raw.trim();
+    const value = trimSpaces(raw);
     const reason = withheld(raw, fromTestName);
     if (reason === 'secret') entry.withheld = reason;
     else if (reason) entry.withheld ??= reason;
@@ -151,13 +159,8 @@ export class Observations {
       if (!line) continue;
       const equal = line.indexOf('=');
       const rawName = line.slice(0, equal);
-      const name = rawName.trim();
-      if (
-        equal < 1 ||
-        /[^a-z0-9_ -]/u.test(rawName) ||
-        !criterionName.test(name) ||
-        /[\r\0]/u.test(line)
-      ) {
+      const name = trimSpaces(rawName);
+      if (equal < 1 || !criterionName.test(name) || /[\r\0]/u.test(line)) {
         this.unreadable();
         continue;
       }

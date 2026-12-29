@@ -105,9 +105,36 @@ function caseOf(
   };
 }
 
-function caseValues(element: XmlElement, testCase: Case): void {
+// Node 24 uses "test" as the class, while Node 26 can use the full suite path.
+// Only Node's trailing summary distinguishes its names from ordinary table rows.
+const summaryFields = [
+  'tests',
+  'suites',
+  'pass',
+  'fail',
+  'cancelled',
+  'skipped',
+  'todo',
+  'duration_ms',
+];
+const summaryTailBytes = 1024;
+
+function hasNodeSummary(bytes: Uint8Array): boolean {
+  const tail = new TextDecoder()
+    .decode(bytes.subarray(-summaryTailBytes))
+    .trimEnd()
+    .split(/\r?\n/u);
+  if (tail.pop()?.trim() !== '</testsuites>') return false;
+  const fields = tail.slice(-summaryFields.length);
+  return summaryFields.every((name, index) => {
+    const match = /^<!-- ([a-z_]+) ([0-9]+(?:\.[0-9]+)?) -->$/u.exec(fields[index]?.trim() ?? '');
+    return match?.[1] === name;
+  });
+}
+
+function caseValues(element: XmlElement, testCase: Case, nodeReport: boolean): void {
   const values: [string, string][] = [];
-  if (element.attributes.get('classname') === 'test') {
+  if (nodeReport) {
     const name = element.attributes.get('name') ?? '';
     const equal = name.indexOf('=');
     if (equal > 0) {
@@ -133,6 +160,7 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
     throw new UnreadableReport('no JUnit report');
   const cases: Case[] = [];
   const builtIn = collectValues === 'built-in';
+  const nodeReport = !!collectValues && root.name === 'testsuites' && hasNodeSummary(bytes);
   let todoFailures = 0;
   let contradiction = false;
   // pytest 9's built-in subtests plugin counts passing `unittest.TestCase.subTest` calls in
@@ -178,7 +206,7 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
           todoFailures++;
           testCase.outcome = 'skipped';
         }
-        if (collectValues && testCase.outcome === 'passed') caseValues(child, testCase);
+        if (collectValues && testCase.outcome === 'passed') caseValues(child, testCase, nodeReport);
         cases.push(testCase);
         if (message !== null) onFailure?.(index, message);
         // Node gives the file itself. Vitest repeats its relative path as suite and class.

@@ -190,10 +190,7 @@ function finishProof(
 function mayReportValues(format: string, bytes: Buffer): boolean {
   if (format === 'go-json') return bytes.includes('"attr"');
   return (
-    format === 'junit-xml' &&
-    (bytes.includes('<property') ||
-      bytes.includes('classname="test"') ||
-      bytes.includes("classname='test'"))
+    format === 'junit-xml' && (bytes.includes('<property') || bytes.includes('<!-- duration_ms '))
   );
 }
 

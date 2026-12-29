@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { canonicalJson, localEvidenceStore, readGreenRecord } from '@temrax/verify';
 import { reportedInGreenRun } from '../src/commands/values.ts';
+import { node26 } from './support/node-value-reports.ts';
 import { makeHost } from './support/world.ts';
 
 test('only the original evidence of each green test step supplies values, including mixed and older reports', async (t) => {
@@ -59,13 +60,7 @@ test('only the original evidence of each green test step supplies values, includ
     });
     return { step, record };
   };
-  const node = await fresh(
-    '1',
-    await store.put(
-      Buffer.from('<testsuite><testcase classname="test" name="balance-after=2"/></testsuite>'),
-    ),
-    original,
-  );
+  const node = await fresh('1', await store.put(Buffer.from(node26)), original);
   const reused = {
     step: node.step,
     record: await put({
