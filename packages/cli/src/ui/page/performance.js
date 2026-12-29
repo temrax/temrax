@@ -273,7 +273,7 @@ const COMPARISONS = {
       const enough = (change) => {
         const [before, after] = split(change);
         const timed = (items) =>
-          items.filter((item) => countedOutcome(item) && item.startToLandedSeconds !== null);
+          items.filter((item) => countedOutcome(item) && comparisonTime(item) !== null);
         return matchedReviews(timed(before), timed(after)).some(
           ([, a, b]) => a.length >= MINIMUM && b.length >= MINIMUM,
         );
@@ -436,7 +436,7 @@ addArea({
       key: 'time',
       label: 'Time to land',
       number: true,
-      value: (item) => item.startToLandedSeconds,
+      value: comparisonTime,
       cell: (item) =>
         item.startToLandedSeconds === null ? nothing() : lasted(item.startToLandedSeconds),
     },

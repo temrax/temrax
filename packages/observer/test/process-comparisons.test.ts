@@ -273,6 +273,29 @@ test('only a median strictly above the reference produces the hint', () => {
   }
 });
 
+test('a confirmed landing extends this delivery alone, leaving the working median on Git time', () => {
+  const n = 4;
+  const delivery = name(n);
+  const digest = sha256(`${n}\n${commit(n)}`);
+  const landing = {
+    ...event(
+      'merge',
+      { delivery, commit: commit(n) },
+      { adapter: 'github-pull', context: { delivery }, at: at(n, -600) },
+    ),
+    eventId: sha256(['github-pull', digest, 'merge', 'landing'].join('\n')),
+  };
+  const original = replay([mark, ...facts(), ...sizes])();
+  const report = replay([mark, ...facts(), ...sizes, landing])();
+  const duration = (r: typeof report) =>
+    r.deliveries.find((row) => row.delivery === delivery)!.process.startWithoutOwnerSeconds!;
+  assert.equal(duration(report), duration(original) + 600);
+  assert.deepEqual(report.processComparisons.windows[0]!.before.workingSeconds, {
+    median: 3760,
+    excluded: 0,
+  });
+});
+
 test('a mark uses the matching platform landing, excludes ties and refuses conflicting times', () => {
   const landing = (n: number, time: string) =>
     event(
