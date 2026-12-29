@@ -2,7 +2,7 @@
 
 Temrax is an open-source, provider-neutral CLI for verifiable agentic software delivery.
 
-It verifies that tests, independent code reviews and required approvals still apply to the exact change about to merge.
+It compares named criteria against values reported by your tests, and checks that required tests, independent code reviews, and approvals still apply to the exact change about to merge.
 
 Works with Codex, Claude Code and Antigravity.
 
@@ -17,8 +17,11 @@ For host prerequisites, common first-hour stops, and removal, see
 `temrax <command> [options]` is the primary contract of Temrax. It provides these commands:
 
 - `init` sets up a single-user project.
-- `deliver` verifies a ready GitHub pull request and passes the evidence to the gate. On other
-  supported Git hosts, it verifies a pushed branch for direct delivery by one user.
+- `deliver` runs required tests, compares named criteria against reported values, checks required
+  reviews, and passes the evidence to the gate for a ready GitHub pull request (or a pushed branch
+  on other supported Git hosts for one user). On landing, its message prefixes today's line with
+  `Verified: ...` or `Checks passed, proof open: ...` (older projects without criteria keep today's
+  message unchanged) and adds a `"proof"` field.
 - `image` checks static pictures directly or from test runs with `image check`.
 - `qa` plans tests for a pull request from its merge base and order.
 - `agents` shows who works here and who reviews whom, with which model at which effort, and what would stop a review;
@@ -339,7 +342,7 @@ it: rules on deletion, forced pushes and creation do not, since it never forces 
 is GitHub's to apply. The settings of the repository count as well: Temrax lands the commits of a branch as they are,
 so where only squashes are allowed it lands a change of one commit alone, and where merge commits are off none that
 has one. In every other case Temrax tests and judges the change as always and **lands nothing**. The answer has
-the outcome `verified` and exit 0:
+the frozen 1.x hand-over code `"outcome": "verified"` and exit 0 (meaning local checks passed and nothing has merged yet—distinct from a landed **Verified** outcome in `observe` and `ui`):
 
 ```json
 {
@@ -1041,7 +1044,7 @@ those options, `status` checks authors and family eligibility before the first r
 
 ```text
 temrax review status
-temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>]
+temrax review run [--author <family>[:<model>]]... [--role <role>] [--prompt-file <file>] [--request-file <file>]
 
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
@@ -1085,7 +1088,7 @@ checkout in the current folder, as `temrax deliver` and `temrax qa` do:
 
 By default, the result and its job record are kept in `<home>/.temrax/state/router/results`, and nothing is
 written into the checkout (explicit output options such as `--result` write where requested). The other options below can be added, for example `--prompt-file` for
-another order. As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
+another order, or `--request-file <file>` (a UTF-8 file outside the checkout holding the user's request word for word; never committed or stored, sent to the reviewer's provider under the project's data release rules so the reviewer can compare criteria against the user's words). As soon as one of `--repository`, `--repository-name`, `--pull-request`, `--vcs`, `--gh`,
 `--git`, `--ci` or the app options is given, the call names its pull request itself and needs all
 options of the long form, which scripts and team mode use.
 
@@ -1716,18 +1719,25 @@ Type `temrax observe` in the project folder after a delivery. It needs no option
 sentence:
 
 ```text
-Cost per verified outcome: 0.43 to 0.58 USD over 1 change verified by tests (estimate at API list prices)
+Cost per verified outcome: 0.43 to 0.58 USD over 1 change checked by tests (estimate at API list prices)
 ```
 
-- **What did not land verified**, such as a change whose delivery was refused, stands behind it with an
-  amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
+- **What did not land verified**, such as a change whose delivery was refused or whose proof stayed
+  open, stands behind it with an amount of its own: `0.04 USD more went into 3 changes that did not land verified.` The cost of a verified
   outcome does not hold it. The page of `temrax ui` divides both by the verified outcomes and calls that
   all-in.
-- **A verified outcome** is a change on the main line for which everything the project requires was
-  green. `temrax deliver` stores that decision on this computer. In a project with a merge queue the
-  queue's own gate record for the landed commit shows it (`--queue-runs`). A review counts only where
-  the project requires one, and the sentence names the level where the records show it. After a
-  delivery run `git fetch` first, since `observe` reads the fetched default branch of `origin` and uses no network.
+- **A verified outcome** is a landed change on the main line where at least one criterion was named
+  and not dropped, every active criterion was proven on the delivered commit, no unreadable
+  criterion line remains open, and every required check and review passed on that exact head and
+  tree (any dropped criterion, changed expected value, or file-line proof appears in the same
+  sentence as `Verified`; see [Criteria and Verified](https://github.com/temrax/temrax/blob/main/docs/delivery/criteria.md)).
+  Landed changes without full proof show as **Checks passed, proof open** and do not count as
+  `Verified`; deliveries recorded before the project's first `delivery-proof` record stay separate
+  under the pre-1.6.0 rule. `temrax deliver` stores the gate decision and proof record on this
+  computer. In a project with a merge queue the queue's own gate record for the landed commit shows
+  it (`--queue-runs`). A review counts only where the project requires one, and the sentence names
+  the level where the records show it. After a delivery run `git fetch` first, since `observe`
+  reads the fetched default branch of `origin` and uses no network.
 - **It also runs by itself.** When `temrax deliver` has decided, it starts the same collection in the
   background and does not wait for it, so the usage is kept before a worktree or a session file is
   deleted. Its result never depends on it. To switch background collection off, set `"schemaVersion"`
@@ -1908,7 +1918,9 @@ Type `temrax ui` in the project folder. It collects once as `temrax observe` doe
 file to `<home>/.temrax/state/ui/` and opens it in your browser. The page has two areas:
 
 - **Cost per verified outcome:** what a verified outcome cost, which model at which effort delivers it
-  for less, which changes landed verified and why one did not.
+  for less (comparing only deliveries with the same kind of check), which changes landed **Verified**,
+  **Checks passed, proof open**, or **Not verified**, who checked each one, and any dropped criteria,
+  changed expectations, or file-line proofs in the same sentence as `Verified`.
 - **Performance:** how long an outcome takes, which model at which effort is fast and passes review,
   and two setups, two periods or the time before and after a change side by side. The page shows a
   difference and does not prove its cause.

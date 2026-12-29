@@ -63,3 +63,6 @@ Xcode projects (`*.xcodeproj`, `*.xcworkspace`, `xcodebuild`) are not configured
   CMake project declaring Swift chooses Ninja when no generator is specified.
 - Known SwiftPM Linux quirk: `throw XCTSkip(...)` inside XCTest is emitted without `<skipped/>` in
   `swift.xml` on Linux, whereas Swift Testing's `@Test(.disabled(...))` writes `<skipped>`.
+
+To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
+[Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

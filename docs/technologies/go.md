@@ -82,3 +82,6 @@ The explicit run, skip and short options override persisted test filters.
 Check [Go's user settings](https://pkg.go.dev/cmd/go#hdr-Environment_variables)
 for other overrides such as build tags, overlays or a custom test launcher
 before verification.
+
+To reach **Verified**, report each criterion value on the test's last line with `t.Attr` (Go 1.25+)
+— see [Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

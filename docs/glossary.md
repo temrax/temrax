@@ -62,7 +62,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **severity** — A finding's impact category, used to decide which findings need a fix.
 - **verdict** — The reviewer's recorded conclusion on the candidate.
 - **bound verdict** — A verdict tied to the repository, revisions, view, request, authors, role, profile and round it covers.
-- **attestation** — A person's recorded statement about the review and the material it covers.
+- **attestation** — A person's recorded statement tied to their GitHub account about the review and the material it covers (not cryptographically signed).
 - **review brief** — The instructions that set the scope and questions for a reviewer.
 
 ## Merge governance
@@ -93,7 +93,9 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **journal** — The ordered record from which observation reports can be rebuilt. It is the observer's persistent store: append-only, with no expiry and no pruning.
 - **namespace** — Separates observation records belonging to different sources or projects.
 - **delivery** — The observer groups the merge, verification, review and usage events for work on a delivery package. The package defines the work; its delivery is the unit of measurement.
-- **cost per checked delivery** — The attributed cost divided by the count of deliveries satisfying the checked predicate for the measurement.
+- **verified outcome** — A landed change where at least one criterion was named and not dropped, every active criterion was proven on the delivered commit, no unreadable criterion line remains open, and every required check and review passed (any dropped criterion, changed expected value, or file-line proof stands in the same sentence as `Verified`).
+- **cost per verified outcome** — The attributed cost divided by the count of verified outcomes (compared only among deliveries with the same kind of check).
+- **cost per checked delivery** — Legacy v4 observer term: the attributed cost divided by the count of deliveries satisfying the pre-1.6.0 checks-only predicate.
 - **measurement coverage** — The share of the relevant population for which the measurement is available.
 - **gap** — An observation or measurement for which evidence is missing.
 - **storage destination** — The configured place to which the observer writes its records.
@@ -251,14 +253,17 @@ Read each identifier in the field that owns it. For example, a pull request can 
 
 ### Verification, execution and observation
 
-| Identifier    | German display  | Meaning                                                                                      |
-| ------------- | --------------- | -------------------------------------------------------------------------------------------- |
-| `uncovered`   | nicht abgedeckt | A deviation falls outside the bound verification plan and prevents the run from starting.    |
-| `UNKNOWN`     | unbekannt       | Selection could not determine the affected scope. Apply the configured broad check or block. |
-| `last_green`  | zuletzt grün    | The aggregate-run marker identifies the last successful check.                               |
-| `qualified`   | qualifiziert    | The environment or client surface passed its applicable probe.                               |
-| `checked`     | geprüft         | The delivery satisfies the project's observation predicate.                                  |
-| `unconfirmed` | unbestätigt     | The supervisor lacks evidence that the job has ended.                                        |
+| Identifier                  | German display              | Meaning                                                                                                                                                                                  |
+| --------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uncovered`                 | nicht abgedeckt             | A deviation falls outside the bound verification plan and prevents the run from starting.                                                                                                |
+| `UNKNOWN`                   | unbekannt                   | Selection could not determine the affected scope. Apply the configured broad check or block.                                                                                             |
+| `last_green`                | zuletzt grün                | The aggregate-run marker identifies the last successful check.                                                                                                                           |
+| `qualified`                 | qualifiziert                | The environment or client surface passed its applicable probe.                                                                                                                           |
+| `Verified`                  | geprüft (mit Beleg)         | Landed change with all active named criteria proven and all required checks and reviews green (dropped criteria, changed expectations, and file-line proofs stand in the same sentence). |
+| `Checks passed, proof open` | Prüfungen grün, Beleg offen | Required checks passed on a landed change, but no criterion was named, one stayed open, or proof could not be tied to the landed commit.                                                 |
+| `Not verified`              | nicht geprüft               | A reported criterion value differed, or a required check or review failed or is missing.                                                                                                 |
+| `checked`                   | geprüft                     | Legacy v4 observer JSON enum value for deliveries satisfying the pre-1.6.0 checks-only predicate.                                                                                        |
+| `unconfirmed`               | unbestätigt                 | The supervisor lacks evidence that the job has ended.                                                                                                                                    |
 
 ### Review, gate and oracle verdicts
 

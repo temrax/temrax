@@ -214,6 +214,9 @@ In every other project two options work cleanly:
 2. **Manual reporter command:** install a JUnit reporter package such as `unittest-xml-reporting`
    (`xmlrunner`) and configure `temrax init --test-command ... --test-reports ...` explicitly.
 
+To reach **Verified**, report each criterion value on the test's last line with `record_property` —
+see [Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).
+
 ## What the base decides vs what a pull request can change (`addopts`)
 
 In `uv`, Poetry, Hatch, Conda, and command-mode Python projects running through
