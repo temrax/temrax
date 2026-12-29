@@ -601,32 +601,66 @@ interface DirtyTreeStatus {
   readonly untracked: readonly string[];
 }
 
-function dirtyTreeStatus(git: string, repository: string): DirtyTreeStatus {
+function dirtyTreeStatus(
+  git: string,
+  repository: string,
+  timeoutMs = 10_000,
+): DirtyTreeStatus | null {
   const result = spawnSync(
     git,
-    ['-C', repository, ...gitSettings, 'status', '--porcelain=v1', '-z'],
+    [
+      '-C',
+      repository,
+      ...gitSettings,
+      'status',
+      '--porcelain=v1',
+      '-z',
+      '--ignore-submodules=dirty',
+    ],
     {
       env: gitEnvironment(),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       maxBuffer: 16 * 1024 * 1024,
+      timeout: timeoutMs,
       windowsHide: true,
     },
   );
+  if (result.error || result.status !== 0 || typeof result.stdout !== 'string') return null;
   const trackedOrStaged: string[] = [];
   const untracked: string[] = [];
-  if (result.status === 0 && typeof result.stdout === 'string') {
-    const parts = result.stdout.split('\0');
-    for (let index = 0; index < parts.length; index += 1) {
-      const entry = parts[index]!;
-      if (entry.length < 4) continue;
-      const status = entry.slice(0, 2);
-      const path = entry.slice(3);
-      if (path) (status === '??' ? untracked : trackedOrStaged).push(path);
-      if (status[0] === 'R' || status[0] === 'C') index += 1;
-    }
+  const parts = result.stdout.split('\0');
+  for (let index = 0; index < parts.length; index += 1) {
+    const entry = parts[index]!;
+    if (entry.length < 4) continue;
+    const status = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (path) (status === '??' ? untracked : trackedOrStaged).push(path);
+    if (status[0] === 'R' || status[0] === 'C') index += 1;
   }
   return { trackedOrStaged, untracked };
+}
+
+export async function safeDirtyTreeStatus(
+  repo: GitRepository,
+  {
+    timeoutMs = 10_000,
+    checkUntrusted = untrustedConfigurationKeys,
+  }: {
+    readonly timeoutMs?: number;
+    readonly checkUntrusted?: typeof untrustedConfigurationKeys;
+  } = {},
+): Promise<DirtyTreeStatus | null> {
+  const untrusted = await checkUntrusted(repo).catch(() => ['unreadable'] as const);
+  if (untrusted.length > 0) return null;
+  return dirtyTreeStatus(repo.git, repo.repository, timeoutMs);
+}
+
+export function hasDispatchedAttempt(run: Verification['execution']): boolean {
+  return (
+    run?.outcome === 'executed' &&
+    run.obligations.some((entry) => 'attempts' in entry && entry.attempts.length > 0)
+  );
 }
 
 function dirtyTreeHint(status: DirtyTreeStatus): string {
@@ -636,6 +670,14 @@ function dirtyTreeHint(status: DirtyTreeStatus): string {
   const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
   const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
   return `The working tree or index has uncommitted changes: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
+}
+
+function staleTrackedHint(paths: readonly string[], duringRun: boolean): string {
+  const shown = paths.slice(0, 3).map((path) => JSON.stringify(path));
+  const more = paths.length > 3 ? ` and ${paths.length - 3} more` : '';
+  return duringRun
+    ? `Tests changed tracked files while running: ${shown.join(', ')}${more}. Run "git status" to inspect the edits, commit and push what belongs to your change (or discard unwanted changes), then run the same command again.`
+    : `Tracked files changed after planning: ${shown.join(', ')}${more}. Run "git status", commit or discard your changes, and run the same command again.`;
 }
 
 function runView(
@@ -717,8 +759,12 @@ async function causeView(
   const { reason, candidate } = verification.result;
   // Staged additions and renames do not live in HEAD, so commit-based untrackedAdditions includes
   // them. Keep untrackedCure for genuinely untracked additions (and empty folders) when nothing
-  // tracked or staged changed, and keep stale_plan behavior unchanged.
+  // tracked or staged changed; for stale_plan with tracked/staged edits, name up to three files.
   const onlyUntrackedDirty = reason === 'dirty_tree' && (dirty?.trackedOrStaged.length ?? 0) === 0;
+  const staleTracked =
+    reason === 'stale_plan' && (dirty?.trackedOrStaged.length ?? 0) > 0
+      ? dirty!.trackedOrStaged
+      : null;
   if (reason === 'no_results' && run?.outcome === 'executed' && !verification.gitFailed) {
     const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
     if (blocked?.reason === 'other_worktree')
@@ -728,31 +774,33 @@ async function causeView(
   }
   const cure = verification.gitFailed
     ? gitCure(planned.candidate.git)
-    : // A command that leaves files behind makes its own plan stale.
-      onlyUntrackedDirty || reason === 'stale_plan'
-      ? await untrackedCure(planned.candidate, candidate)
-      : runCure(
-          reason,
-          launchers
-            .filter(({ outcome }) => outcome !== 'bound')
-            .map((entry) => entry.package ?? entry.tool),
-          answer.commands,
-          red.failures,
-          run?.outcome === 'executed' ? run.unread : [],
-          (await timeWasUp(verification, places.evidence))
-            ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
-            : null,
-          reason === 'no_results'
-            ? await unmatchedPytestCase(
-                verification,
-                basePlan.steps,
-                places.evidence,
-                planned.reportRoot,
-              )
-            : null,
-          process.platform,
-          commands.firstFailed,
-        );
+    : staleTracked !== null
+      ? staleTrackedHint(staleTracked, hasDispatchedAttempt(run))
+      : // A command that leaves files behind makes its own plan stale.
+        onlyUntrackedDirty || reason === 'stale_plan'
+        ? await untrackedCure(planned.candidate, candidate)
+        : runCure(
+            reason,
+            launchers
+              .filter(({ outcome }) => outcome !== 'bound')
+              .map((entry) => entry.package ?? entry.tool),
+            answer.commands,
+            red.failures,
+            run?.outcome === 'executed' ? run.unread : [],
+            (await timeWasUp(verification, places.evidence))
+              ? verifyExecutionSettings(planned.configuration.config).slots.runtimeLimitMs
+              : null,
+            reason === 'no_results'
+              ? await unmatchedPytestCase(
+                  verification,
+                  basePlan.steps,
+                  places.evidence,
+                  planned.reportRoot,
+                )
+              : null,
+            process.platform,
+            commands.firstFailed,
+          );
   return {
     ...(cure === null
       ? {}
@@ -1689,8 +1737,8 @@ async function operateIn(
       },
     });
     const dirty =
-      verification.result.reason === 'dirty_tree'
-        ? dirtyTreeStatus(request.git, request.repository)
+      verification.result.reason === 'dirty_tree' || verification.result.reason === 'stale_plan'
+        ? await safeDirtyTreeStatus({ repository: request.repository, git: request.git })
         : null;
     const cause = await causeView(verification, planned, places, bound.report, commands, dirty);
     let imageChecks = 0;
