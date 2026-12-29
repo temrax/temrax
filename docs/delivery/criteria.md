@@ -59,15 +59,14 @@ branch on this computer.`).
   and showing the reporting line for your tool).
 
 Follow the numbered steps in the message, push, and run `temrax deliver` again. If nothing was named
-and you add a criterion without reporting its value, the separate reporting stop still fires once;
-if you ignore the unnamed-results stop without naming anything, no second stop runs and delivery
-lands open; if you name and report the result after the first stop, delivery reaches **Verified**
-without a second stop. On the next call after a stop, Temrax skips that stop, runs or reuses the
-required checks (a commit with no file changes, such as `open` or `dropped`, reuses the green run
-without running tests again), and can still refuse for other reasons (such as a failing test, a
-differing reported value, or a missing required review); if every check passes and the change lands
-with an unresolved criterion gap, it is recorded as **Checks passed, proof open** with its exact
-reason. A shallow clone that holds only part of the branch's history can miss criteria:
+and you add a criterion without reporting its value, the separate criteria stop still fires once; if
+you ignore the unnamed-results stop and name nothing, it does not repeat; if you name the result and
+report the expected value after the first stop, there is no second criteria stop. On the next call
+after a stop, Temrax skips that stop, runs or reuses the required checks (a commit with no file
+changes, such as `open` or `dropped`, reuses the green run without running tests again), and can
+still refuse for other reasons (such as a failing test, a differing reported value, or a missing
+required review); if every check passes and the change lands with an unresolved criterion gap, it is
+recorded as **Checks passed, proof open** with its exact reason. A shallow clone that holds only part of the branch's history can miss criteria:
 `temrax deliver` shows its own separate one-time stop per branch naming `git fetch --unshallow`
 (without using up either criteria stop), and until the full history is fetched the delivery stays
 **Checks passed, proof open**.
