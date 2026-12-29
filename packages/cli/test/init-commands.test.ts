@@ -1770,7 +1770,10 @@ test('init prints preset notes to the terminal for both kept-adapter and command
   });
   const dotnetMtpRes = await dotnetMtp.init();
   assert.equal(dotnetMtpRes.exit, EXIT.passed, JSON.stringify(dotnetMtpRes.answer));
-  assert.equal('notes' in dotnetMtpRes.answer, false);
+  assert.deepEqual(dotnetMtpRes.answer.notes, [
+    'Microsoft.Testing.Platform runs via `dotnet test --project` can leave MSBuild worker nodes alive on .NET 10+; set `MSBUILDDISABLENODEREUSE=1` (and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1`) in your environment if a verification waits after tests finish.',
+    'In each new worktree and after package changes, run `dotnet restore ./tests/UnitTests/UnitTests.csproj` before testing.',
+  ]);
   assert.equal('notes' in (JSON.parse(dotnetMtp.read()) as Record<string, unknown>), false);
   assert.match(dotnetMtp.shown.join('\n'), /MSBUILDDISABLENODEREUSE=1/u);
 });
