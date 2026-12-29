@@ -1965,6 +1965,41 @@ test('account ignores PHP traits, Towncrier changelog.d/*.feature, and helper-on
   });
   assert.deepEqual(phpTrait.notRun, []);
 
+  // Trait matching the file stem alongside private helper observer/stub classes (real Laravel shape)
+  // stays silent, while a file that ALSO declares a real TestCase class is still reported.
+  const phpTraitWithHelperClass = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory suffix="Test.php">./tests</directory></testsuite></testsuites>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/Integration/Database/MySqlTest.php': '<?php class MySqlTest {}\n',
+    'tests/Integration/Database/EloquentTransactionWithAfterCommitTests.php':
+      '<?php\ntrait EloquentTransactionWithAfterCommitTests {\n  public function testCommit() {}\n}\nclass EloquentTransactionWithAfterCommitTestsUserObserver {}\n',
+  });
+  assert.deepEqual(phpTraitWithHelperClass.notRun, []);
+
+  const phpTraitWithRealTestClass = pureAccount({
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
+    'phpunit.xml.dist': [
+      '<phpunit>',
+      '  <testsuites><testsuite name="all"><directory suffix="Test.php">./tests</directory></testsuite></testsuites>',
+      '</phpunit>',
+    ].join('\n'),
+    'tests/Integration/Database/MySqlTest.php': '<?php class MySqlTest {}\n',
+    'tests/Integration/Database/SharedChecksTests.php':
+      '<?php\ntrait SharedChecksTests {}\nclass ExtraCheckTest extends TestCase {\n  public function testExtra() {}\n}\n',
+  });
+  assert.deepEqual(
+    phpTraitWithRealTestClass.notRun.map(({ technology, folder, file }) => [
+      technology,
+      folder,
+      file,
+    ]),
+    [['PHP', 'tests/Integration/Database', 'tests/Integration/Database/SharedChecksTests.php']],
+  );
+
   const phpRealClass = pureAccount({
     'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '11.0.0' } }),
     'phpunit.xml.dist': [

@@ -567,11 +567,13 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
   });
   assert.match(nonSuiteInclude[0]?.[2] ?? '', /OtherTest.*Surefire/u);
 
-  // 3. Negated default property profile activation (!skipDocker, S3Mock shape) vs positive / overridden property twins.
-  const s3Mock = (propOverride = '', activationProp = '!skipDocker') =>
+  // 3. Negated default property profile activation (!skipDocker, S3Mock shape): in Maven,
+  //    <activation><property> inspects CLI -D properties only (never pom.xml <properties> like
+  //    <skipDocker>false</skipDocker>), while positive properties or Temrax's own -D flags do not activate.
+  const s3Mock = (propBlock = '', activationProp = '!skipDocker') =>
     answerOf({
       'pom.xml': root(
-        `${propOverride}<modules><module>server</module><module>integration-tests</module><module>testsupport</module></modules>`,
+        `${propBlock}<modules><module>server</module><module>integration-tests</module><module>testsupport</module></modules>`,
       ),
       'server/pom.xml': child(),
       'server/src/test/java/ServerTest.java': it,
@@ -586,10 +588,12 @@ test('Maven evaluates Surefire %regex filters, JUnit Suite entry points, and neg
       'testsupport/testcontainers/src/test/java/ContainerTest.java': it,
     });
   assert.deepEqual(s3Mock().notRun ?? [], []);
+  assert.deepEqual(
+    s3Mock('<properties><skipDocker>false</skipDocker></properties>').notRun ?? [],
+    [],
+  );
   assert.ok(
-    s3Mock('<properties><skipDocker>true</skipDocker></properties>').notRun?.some((e) =>
-      /BucketIT/u.test(e.reason),
-    ),
+    s3Mock('', '!maven.build.cache.enabled').notRun?.some((e) => /BucketIT/u.test(e.reason)),
   );
   assert.ok(s3Mock('', 'runITs').notRun?.some((e) => /BucketIT/u.test(e.reason)));
 });

@@ -290,9 +290,19 @@ function isPhpTraitOnly(path: string, read: (path: string) => string | null): bo
   const text = read(path);
   if (text === null) return false;
   const code = text.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|#[^\n]*/gu, ' ');
-  return (
-    /^\s*trait\s+[A-Za-z_]\w*\b/mu.test(code) &&
-    !/^\s*(?:(?:final|abstract|readonly)\s+)*class\s+[A-Za-z_]\w*\b/mu.test(code)
+  if (!/^\s*trait\s+[A-Za-z_]\w*\b/mu.test(code)) return false;
+  const classes = [
+    ...code.matchAll(/^\s*(?:(?:final|abstract|readonly)\s+)*class\s+([A-Za-z_]\w*)([^\n{]*)/gmu),
+  ];
+  if (classes.length === 0) return true;
+  const stem = posix.basename(path, posix.extname(path));
+  const escaped = stem.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  if (!new RegExp(`^\\s*trait\\s+${escaped}\\b`, 'mu').test(code)) return false;
+  return !classes.some(
+    ([, name, header]) =>
+      name === stem ||
+      /Test$/u.test(name!) ||
+      /\bextends\s+[\\A-Za-z0-9_]*TestCase\b/u.test(header!),
   );
 }
 

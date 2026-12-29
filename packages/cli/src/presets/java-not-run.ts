@@ -544,9 +544,12 @@ interface ProfileModuleInfo {
   readonly unknownActivation: boolean;
 }
 
+// Maven's PropertyProfileActivator inspects only CLI/system -D properties, never pom.xml <properties>.
+const MAVEN_CLI_PROPERTIES = new Set(['kotlin.compiler.daemon', 'maven.build.cache.enabled']);
+
 function profileActivationOf(
   profileBlock: string,
-  poms: readonly Pom[] = [],
+  _poms: readonly Pom[] = [],
 ): 'default' | 'unknown' | 'manual' {
   const activations = blocks(profileBlock, 'activation');
   if (activations.length === 0) return 'manual';
@@ -569,7 +572,7 @@ function profileActivationOf(
         allNegatedUnset = false;
         break;
       }
-      if (resolvePomProperty(poms, name.slice(1)) !== null) {
+      if (MAVEN_CLI_PROPERTIES.has(name.slice(1))) {
         allNegatedUnset = false;
         negatedAlreadySet = true;
         break;

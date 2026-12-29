@@ -327,7 +327,7 @@ const MAKEFILE_NAMES = ['Makefile', 'GNUmakefile'] as const;
 
 /**
  * Reads unconditional top-level `GOFLAGS` `-tags` values from a module's Makefile only when a
- * single unambiguous assignment is exported or explicitly passed to `go test`.
+ * single literal unconditional assignment is exported with no overrides, conditionals, or unexport.
  */
 function makefileGoBuildTags(
   moduleFolder: string,
@@ -343,21 +343,13 @@ function makefileGoBuildTags(
     let condDepth = 0;
     let assignments = 0;
     let exported = false;
-    let usedByGoTest = false;
     let ambiguous = false;
     let assignedRhs: string | null = null;
-    let inTestTarget = false;
     for (const rawLine of text.split(/\r\n|\n|\r/u)) {
       const clean = rawLine.replace(/#.*$/u, '').trim();
-      if (!clean) {
-        if (!rawLine.startsWith('\t')) inTestTarget = false;
-        continue;
-      }
+      if (!clean) continue;
       if (rawLine.startsWith('\t')) {
-        if (condDepth === 0 && inTestTarget && /\bgo[ \t]+test\b/u.test(clean)) {
-          if (/\bGOFLAGS[ \t]*=/u.test(clean)) ambiguous = true;
-          else if (/\$[({]GOFLAGS[)}]/u.test(clean)) usedByGoTest = true;
-        }
+        if (/\bGOFLAGS[ \t]*=/u.test(clean)) ambiguous = true;
         continue;
       }
       if (/^(?:ifeq|ifneq|ifdef|ifndef)\b/u.test(clean)) {
@@ -368,10 +360,16 @@ function makefileGoBuildTags(
         condDepth = Math.max(0, condDepth - 1);
         continue;
       }
-      if (condDepth > 0) continue;
+      if (/^unexport\b/u.test(clean)) {
+        if (clean === 'unexport' || /\bGOFLAGS\b/u.test(clean)) ambiguous = true;
+        continue;
+      }
       const assign = /^(?:export[ \t]+)?GOFLAGS[ \t]*([:?+]?=)[ \t]*(.*)$/u.exec(clean);
       if (assign) {
-        inTestTarget = false;
+        if (condDepth > 0) {
+          ambiguous = true;
+          continue;
+        }
         assignments += 1;
         if (/^export[ \t]+/u.test(clean)) exported = true;
         const op = assign[1]!;
@@ -380,20 +378,15 @@ function makefileGoBuildTags(
         assignedRhs = rhs;
         continue;
       }
-      if (/^export[ \t]+(?:.*[ \t])?GOFLAGS(?:[ \t]|$)/u.test(clean)) {
-        inTestTarget = false;
+      if (/^[^:\t]+:[ \t]*(?:export[ \t]+)?GOFLAGS[ \t]*[:?+]?=/u.test(clean)) {
+        ambiguous = true;
+        continue;
+      }
+      if (condDepth === 0 && /^export[ \t]+(?:.*[ \t])?GOFLAGS(?:[ \t]|$)/u.test(clean)) {
         exported = true;
-        continue;
       }
-      const target = /^([A-Za-z0-9_./ -]+?)[ \t]*:(?!=)/u.exec(clean);
-      if (target) {
-        const names = target[1]!.trim().split(/\s+/u);
-        inTestTarget = names.some((entry) => /^(?:test|tests|unit(?:[-_]tests?)?)$/u.test(entry));
-        continue;
-      }
-      inTestTarget = false;
     }
-    if (assignments !== 1 || ambiguous || assignedRhs === null || (!exported && !usedByGoTest)) {
+    if (assignments !== 1 || !exported || ambiguous || assignedRhs === null) {
       continue;
     }
     const found = new Set<string>();
