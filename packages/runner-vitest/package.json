@@ -1,6 +1,6 @@
 {
   "name": "@temrax/runner-vitest",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Vitest runner plugin (vitest run) for temrax.",
   "type": "module",
   "license": "Apache-2.0",
@@ -31,8 +31,8 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/core": "workspace:1.4.0",
-    "@temrax/schema": "workspace:1.4.0"
+    "@temrax/core": "workspace:1.4.1",
+    "@temrax/schema": "workspace:1.4.1"
   },
   "publishConfig": {
     "access": "public",
