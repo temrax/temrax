@@ -15,6 +15,7 @@ const suite = (fail: boolean) => `import test from 'node:test';
 test('order', async (t) => {
   await t.test('balance-after=2', () => {});
   await t.test('never=1', {skip:true}, () => {});
+  await t.test('wip=1',{todo:true},()=>{throw Error('still to do')});
   ${fail ? "throw Error('later failure');" : ''}
 });`;
 const balance = { name: 'balance-after', seen: ['2'], withheld: null };

@@ -10,6 +10,8 @@ export interface ReportCase {
   readonly flaky?: boolean;
   /** Only requested while collecting observations from a report. */
   readonly values?: readonly (readonly [name: string, value: string])[];
+  /** Only the first pair can come from a Node case name with ambiguous XML escaping. */
+  readonly valueFromName?: true;
 }
 
 /**
@@ -23,7 +25,7 @@ export type ReportReader = (
   bytes: Uint8Array,
   onFailure?: FailureMessageSink,
   sources?: Set<string>,
-  collectValues?: boolean,
+  collectValues?: 'command' | 'built-in',
 ) => readonly ReportCase[];
 
 export class UnreadableReport extends Error {

@@ -118,5 +118,22 @@ test('only the original evidence of each green test step supplies values, includ
     { step: earlier.step, command: 'old', reported: null },
     { step: damaged.step, command: null, reported: { problem: 'unreadable_values', names: [] } },
   ]);
+  const custom = await fresh(
+    '5',
+    await store.put(
+      Buffer.from(
+        '<testsuites><testsuite name="custom-suite" errors="0" failures="0" skipped="0" tests="3">' +
+          '<testcase classname="tests.test_order" name="test_stock"><properties><property name="balance-after" value="2"/></properties></testcase>' +
+          '</testsuite></testsuites>',
+      ),
+    ),
+  );
+  assert.deepEqual(await reportedInGreenRun(store, await green([custom])), [
+    {
+      step: custom.step,
+      command: null,
+      reported: { problem: null, names: [{ name: 'balance-after', seen: ['2'], withheld: null }] },
+    },
+  ]);
   assert.equal(await reportedInGreenRun(store, await green([node])), null);
 });

@@ -370,7 +370,12 @@ export async function runCommand(
       if (reader && (check || collect)) {
         const sources = new Set<string>();
         try {
-          const cases = reader(bytes, undefined, check ? sources : undefined, collect);
+          const cases = reader(
+            bytes,
+            undefined,
+            check ? sources : undefined,
+            collect ? 'command' : undefined,
+          );
           if (collect) values.cases(cases);
         } catch (error) {
           // The judge diagnoses unreadable copies. Their partial results never count.

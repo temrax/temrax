@@ -105,12 +105,15 @@ function caseOf(
   };
 }
 
-function caseValues(element: XmlElement): [string, string][] {
+function caseValues(element: XmlElement, testCase: Case): void {
   const values: [string, string][] = [];
   if (element.attributes.get('classname') === 'test') {
     const name = element.attributes.get('name') ?? '';
     const equal = name.indexOf('=');
-    if (equal > 0) values.push([name.slice(0, equal), name.slice(equal + 1)]);
+    if (equal > 0) {
+      values.push([name.slice(0, equal), name.slice(equal + 1)]);
+      testCase.valueFromName = true;
+    }
   }
   for (const group of element.children) {
     if (group.name !== 'properties') continue;
@@ -121,7 +124,7 @@ function caseValues(element: XmlElement): [string, string][] {
       if (name !== undefined && value !== undefined) values.push([name, value]);
     }
   }
-  return values;
+  if (values.length) testCase.values = values;
 }
 
 export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) => {
@@ -129,6 +132,8 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
   if (root.name !== 'testsuites' && root.name !== 'testsuite')
     throw new UnreadableReport('no JUnit report');
   const cases: Case[] = [];
+  const builtIn = collectValues === 'built-in';
+  let todoFailures = 0;
   let contradiction = false;
   // pytest 9's built-in subtests plugin counts passing `unittest.TestCase.subTest` calls in
   // `<testsuite tests="...">` without emitting extra `<testcase>` elements. Allow that only for a
@@ -144,7 +149,9 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
     if (root.children.some((child) => child.name === 'testcase')) return null;
     const suite = childSuites[0]!;
     if (suite.children.some((child) => child.name === 'testsuite')) return null;
+    // A built-in pytest report already matched its listing, including a custom junit_suite_name.
     const isPytest =
+      (builtIn && suite.attributes.has('name')) ||
       root.attributes.get('name') === 'pytest tests' ||
       (!root.attributes.has('name') && suite.attributes.get('name') === 'pytest');
     return isPytest ? suite : null;
@@ -152,15 +159,26 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
   const read = (suite: XmlElement, inherited?: string): void => {
     const file = suite.attributes.get('file') || inherited;
     const first = cases.length;
+    const previousTodos = todoFailures;
     for (const child of suite.children)
       if (child.name === 'testsuite') read(child, file);
       else if (child.name === 'testcase') {
         const { testCase, message } = caseOf(child, onFailure !== undefined);
         const index = cases.length;
-        if (collectValues && testCase.outcome === 'passed') {
-          const values = caseValues(child);
-          if (values.length) testCase.values = values;
+        // Node counts a failing todo in both totals. It cannot consume a sibling's pass.
+        if (
+          builtIn &&
+          testCase.outcome === 'failed' &&
+          child.children.some(
+            (mark) => mark.name === 'skipped' && mark.attributes.get('type') === 'todo',
+          ) &&
+          (child.attributes.has('failure') ||
+            child.children.some((mark) => mark.name === 'failure'))
+        ) {
+          todoFailures++;
+          testCase.outcome = 'skipped';
         }
+        if (collectValues && testCase.outcome === 'passed') caseValues(child, testCase);
         cases.push(testCase);
         if (message !== null) onFailure?.(index, message);
         // Node gives the file itself. Vitest repeats its relative path as suite and class.
@@ -175,7 +193,7 @@ export const junitXml = reportFormat((bytes, onFailure, sources, collectValues) 
       else refuseHidden(child);
     // The totals of a suite cover the cases of its inner suites as well, or fewer.
     const own = cases.slice(first);
-    const failed = own.some((entry) => entry.outcome === 'failed');
+    const failed = todoFailures > previousTodos || own.some((entry) => entry.outcome === 'failed');
     const markedFailed = own.filter((entry) => entry.outcome === 'failed').length;
     const markedSkipped = own.filter((entry) => entry.outcome === 'skipped').length;
     const claimed = total(suite, 'failures') + total(suite, 'errors');

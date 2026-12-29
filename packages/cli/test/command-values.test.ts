@@ -246,6 +246,69 @@ test('a Node command reports a failed parent without publishing values from its 
   assert.equal(index.values, undefined);
 });
 
+test('a secret takes priority over other reasons to withhold a value', async (t) => {
+  const fake = 'Bearer ' + 'x'.repeat(241);
+  const proof = Buffer.from('long=' + fake + '\nmixed=a\tb\nmixed=' + fake + '\n');
+  const xml = suite(
+    '<testcase name="case"><properties><property name="multiline" value="Bearer&#10;' +
+      'y'.repeat(24) +
+      '"/></properties></testcase>',
+  );
+  const { index, reports } = await runReport(t, xml, proof);
+  assert.deepEqual(holding(reports, fake), []);
+  assert.deepEqual(
+    index.values,
+    reported(omitted('long', 'secret'), omitted('mixed', 'secret'), omitted('multiline', 'secret')),
+  );
+});
+
+test('an unreadable proof line is still visible after name overflow', async (t) => {
+  const lines = Array.from({ length: 1001 }, (_, i) => 'a' + i + '=1\n').join('');
+  for (const proof of [lines + 'unfinished=2', 'broken\n' + lines]) {
+    const { index } = await runReport(t, PASSED, Buffer.from(proof));
+    assert.equal(index.values?.problem, 'unreadable_values');
+    assert.equal(index.values.names.length, 1000);
+  }
+});
+
+test('command reports cannot claim unmatched cases through a custom suite name', async (t) => {
+  const xml =
+    '<testsuites><testsuite name="custom-suite" errors="0" failures="0" skipped="0" tests="3">' +
+    '<testcase classname="tests.test_order" name="test_stock"><properties><property name="balance-after" value="2"/></properties></testcase>' +
+    '</testsuite></testsuites>';
+  const { index } = await runReport(t, xml);
+  assert.deepEqual(index.values, { problem: 'unreadable_values', names: [] });
+});
+
+test('only empty lines may be skipped and names cannot hide controls or an extra byte order mark', async (t) => {
+  for (const line of [
+    '\r\r\n',
+    '\t\n',
+    '   \n',
+    '\u000bother=3\n',
+    'other\t=3\n',
+    '\ufeffother=3\n',
+  ]) {
+    const { index } = await runReport(t, PASSED, Buffer.from('balance-after=2\n' + line));
+    assert.deepEqual(
+      index.values,
+      { problem: 'unreadable_values', names: [balance] },
+      JSON.stringify(line),
+    );
+  }
+});
+
+test('a literal quote entity outside a Node case name is unambiguous', async (t) => {
+  const { index } = await runReport(
+    t,
+    suite(
+      '<testcase name="case"><properties><property name="word" value="&amp;quot;"/></properties></testcase>',
+    ),
+    Buffer.from('line=&quot;\n'),
+  );
+  assert.deepEqual(index.values, reported(named('line', '&quot;'), named('word', '&quot;')));
+});
+
 test('old indexes still read but malformed values cannot pass as observations', async (t) => {
   const { index } = await runReport(t, PASSED);
   const read = (values: unknown) =>
