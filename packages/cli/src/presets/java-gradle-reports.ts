@@ -26,7 +26,6 @@ interface TaskReportConfig {
   disabled: boolean | 'dynamic' | undefined;
   dependsOnTest: boolean;
   unsplittable: boolean;
-  customTestClassesDirs: boolean;
 }
 
 export interface GradleSplitTask {
@@ -56,19 +55,11 @@ export type ExcludedTag = Pick<TagOmission, 'file' | 'tag' | 'alternatives'> & {
   readonly folder: string;
 };
 
-export interface IncludedTagAlternative {
-  readonly includeTags: readonly (string | null)[];
-  readonly excludeTags: readonly (string | null)[];
-  readonly classes: readonly ClassFilter[];
-}
-
 export interface IncludedTags {
   readonly folder: string;
   readonly file: string;
   /** Literal tags in `includeTags(...)`, or `null` when an expression is unresolved. */
   readonly tags: readonly (string | null)[];
-  /** Wired extra tasks in the same module that may run tests left out by `:test`. */
-  readonly alternatives: readonly IncludedTagAlternative[];
 }
 
 export type GradleReportAnalysis =
@@ -633,7 +624,6 @@ function inspectModuleBuild(
       disabled: undefined,
       dependsOnTest: false,
       unsplittable,
-      customTestClassesDirs: false,
     };
     tasks.set(name, created);
     return created;
@@ -677,7 +667,6 @@ function inspectModuleBuild(
       for (const block of findBlocks(text, pattern)) {
         const name = block.match[1]!;
         const entry = ensure(name, file, inShared(block.start));
-        if (/\btestClassesDirs\b/u.test(block.body)) entry.customTestClassesDirs = true;
         filters.push(...tagFilters(block.body, file, name, classes));
         applyTaskBlockSettings(block.body, entry, name);
       }
@@ -728,7 +717,6 @@ function inspectModuleBuild(
           'gu',
         ),
       )) {
-        if (/\btestClassesDirs\b/u.test(block.body)) entry.customTestClassesDirs = true;
         filters.push(...tagFilters(block.body, file, name, classes));
         applyTaskBlockSettings(block.body, entry, name);
         if (bodyTriggersTask(block.body, otherTasks)) entry.dependsOnTest = true;
@@ -833,17 +821,6 @@ function inspectModuleBuild(
   const testIncludes = filters.filter(
     ({ task, exclude }) => !exclude && (task === null || task === 'test'),
   );
-  const includeAlternatives: IncludedTagAlternative[] = [...wiredExtraTasks]
-    .filter((task) => !tasks.get(task)?.customTestClassesDirs)
-    .map((task) => ({
-      includeTags: filters
-        .filter((rule) => !rule.exclude && (rule.task === null || rule.task === task))
-        .map((rule) => rule.tag),
-      excludeTags: filters
-        .filter((rule) => rule.exclude && (rule.task === null || rule.task === task))
-        .map((rule) => rule.tag),
-      classes: classes.filter((filter) => filter.task === null || filter.task === task),
-    }));
   const includedTags: Omit<IncludedTags, 'folder'>[] = [];
   if (testIncludes.length > 0) {
     const byFile = new Map<string, (string | null)[]>();
@@ -852,9 +829,7 @@ function inspectModuleBuild(
       if (!list.includes(rule.tag)) list.push(rule.tag);
       byFile.set(rule.file, list);
     }
-    for (const [file, tags] of byFile) {
-      includedTags.push({ file, tags, alternatives: includeAlternatives });
-    }
+    for (const [file, tags] of byFile) includedTags.push({ file, tags });
   }
   return { tasks, wiredExtraTasks, excludedTags, includedTags };
 }
@@ -955,7 +930,9 @@ export function analyzeGradleReports(
     if (scripts.length === 0) continue;
     const inspected = inspectModuleBuild(scripts, unitModules.has(folder));
     for (const filter of inspected.excludedTags) excludedTags.push({ ...filter, folder });
-    for (const filter of inspected.includedTags) includedTags.push({ ...filter, folder });
+    if (unitModules.has(folder)) {
+      for (const filter of inspected.includedTags) includedTags.push({ ...filter, folder });
+    }
     analyzedModules.push({
       folder,
       file: ownFile ?? rootBuildFile ?? 'build.gradle',

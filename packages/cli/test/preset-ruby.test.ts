@@ -787,11 +787,12 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
     },
   ]);
 
-  // Named: exclude-pattern and default-path outside spec/.
+  // Named: exclude-pattern and pattern options in tracked .rspec.
   const patternFiltered = commands(
     project({
       ...base,
-      '.rspec': '--exclude-pattern "spec/integration/**/*_spec.rb"\n--default-path spec/unit\n',
+      '.rspec':
+        '--exclude-pattern "spec/integration/**/*_spec.rb"\n--pattern "spec/unit/**/*_spec.rb"\n',
     }),
   );
   assert.ok(typeof patternFiltered !== 'string', String(patternFiltered));
@@ -800,27 +801,27 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
       folder: '.',
       file: '.rspec',
       reason:
-        'filters tests through .rspec (--exclude-pattern spec/integration/**/*_spec.rb, --default-path spec/unit)',
+        'filters tests through .rspec (--exclude-pattern spec/integration/**/*_spec.rb, --pattern spec/unit/**/*_spec.rb)',
     },
   ]);
 
-  // Named: --profile (no numeric arg) followed by -t and --only-failures is not swallowed.
-  const shortAndFlag = commands(
+  // Named: short flags (-t, -P) beside unrelated switches.
+  const shortFlags = commands(
     project({
       ...base,
-      '.rspec': '--profile\n-t ~slow\n--only-failures\n',
+      '.rspec': '--profile\n-t ~slow\n-P spec/unit/**/*_spec.rb\n',
     }),
   );
-  assert.ok(typeof shortAndFlag !== 'string', String(shortAndFlag));
-  assert.deepEqual(shortAndFlag.notRun, [
+  assert.ok(typeof shortFlags !== 'string', String(shortFlags));
+  assert.deepEqual(shortFlags.notRun, [
     {
       folder: '.',
       file: '.rspec',
-      reason: 'filters tests through .rspec (-t ~slow, --only-failures)',
+      reason: 'filters tests through .rspec (-t ~slow, -P spec/unit/**/*_spec.rb)',
     },
   ]);
 
-  // Twin (nothing to name): formatting/require/commented/default-path spec options only.
+  // Twin (nothing to name): unrelated switches and comments only.
   const nonFilterOnly = commands(
     project({
       ...base,
@@ -830,7 +831,6 @@ test('V1.362: tracked .rspec filters passed via --options .rspec are named in no
         '--format documentation',
         '--order random',
         '--profile',
-        '--default-path spec',
         '# --tag ~integration',
       ].join('\n'),
     }),

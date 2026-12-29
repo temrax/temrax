@@ -50,7 +50,7 @@ export interface PhpUnitConfigInfo {
   readonly configPath: string;
   readonly suites: readonly PhpUnitSuite[];
   readonly excludedGroups: readonly string[];
-  /** Non-null only when `<phpunit defaultTestSuite="...">` leaves at least one `<testsuite>` out. */
+  /** Value of `<phpunit defaultTestSuite="...">`, or `null` when omitted. */
   readonly defaultTestSuite: string | null;
   readonly defaultSuites: readonly PhpUnitSuite[] | null;
 }
@@ -2592,13 +2592,12 @@ export function parsePhpUnitConfig(
   }
 
   const suites = namedSuites.map((entry) => entry.suite);
-  const selected =
+  const defaultSuites =
     defaultSuiteNames.length > 0
       ? namedSuites
           .filter((entry) => defaultSuiteNames.includes(entry.name))
           .map((entry) => entry.suite)
       : null;
-  const narrowsSuites = selected !== null && suites.length > 0 && selected.length < suites.length;
 
   const excludedGroups: string[] = [];
   for (const groupsMatch of xml.matchAll(/<groups\b[^>]*>([\s\S]*?)<\/groups>/giu)) {
@@ -2616,8 +2615,8 @@ export function parsePhpUnitConfig(
     configPath,
     suites,
     excludedGroups,
-    defaultTestSuite: narrowsSuites ? defaultTestSuiteRaw : null,
-    defaultSuites: narrowsSuites ? selected : null,
+    defaultTestSuite: defaultSuiteNames.length > 0 ? defaultTestSuiteRaw : null,
+    defaultSuites,
   };
 }
 

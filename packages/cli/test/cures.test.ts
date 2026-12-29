@@ -39,6 +39,48 @@ test('only a build that stops before reporting tests gets the shell variable hin
   assert.doesNotMatch(failed ?? '', /--test-environment/u);
 });
 
+test('V1.362: only a build that stops before reporting tests puts local prerequisites before branch repair', () => {
+  const withTail = runCure(
+    'red_evidence',
+    [],
+    [
+      command([], '/state/output', {
+        problems: [
+          'The command ended with exit code 1 before writing any test report.',
+          'Unsupported class file major version 69',
+        ],
+      }),
+    ],
+    [],
+    [],
+    null,
+  );
+  const silent = runCure(
+    'red_evidence',
+    [],
+    [
+      command([], undefined, {
+        problems: ['The command ended with exit code 1 before writing any test report.'],
+      }),
+    ],
+    [],
+    [],
+    null,
+  );
+  for (const hint of [withTail, silent]) {
+    assert.ok(hint !== null);
+    const localFirst = hint.indexOf(
+      'If this computer lacks what the project asks for, install it and run Temrax again (no commit needed).',
+    );
+    const branchRepair = hint.indexOf('Otherwise repair the cause on your branch');
+    assert.ok(localFirst >= 0, hint);
+    assert.ok(branchRepair > localFirst, hint);
+  }
+  const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
+  assert.equal(failed, cures.redTestOfCommand);
+  assert.doesNotMatch(failed ?? '', /If this computer lacks|no commit needed/u);
+});
+
 test('only the exact macOS processor error gives the command a processor hint', () => {
   const problem = 'The command did not start: spawn Unknown system error -86.';
   const hint = (platform: NodeJS.Platform, text = problem, exit: number | null = null) =>

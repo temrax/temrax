@@ -1191,61 +1191,18 @@ export function excludedTagTests(
   return distinct(missing);
 }
 
-export function includedTagTests(
-  project: PresetProject,
-  filters: readonly IncludedTags[],
-): readonly NotRun[] {
+export function includedTagTests(filters: readonly IncludedTags[]): readonly NotRun[] {
   if (!filters.length) return [];
-  const byModule = Map.groupBy(filters, ({ folder }) => folder);
   const missing: NotRun[] = [];
-  for (const [folder, rules] of byModule) {
-    const testPaths = project.paths.filter((path) => {
-      const source = gradleSource.exec(path);
-      return source?.[2] === 'test' && (source[1] ?? '.') === folder;
-    });
-    const testFiles = testPaths
-      .map((path) => ({ path, text: project.read(path) ?? '' }))
-      .filter(({ text }) => testSign.test(sourceCode(text)));
-    if (testFiles.length === 0) continue;
-
+  for (const [folder, rules] of Map.groupBy(filters, ({ folder }) => folder)) {
     const allTags = rules.flatMap((rule) => rule.tags);
-    const hasUnresolved = allTags.includes(null);
-    const literalTags = [...new Set(allTags.filter((tag): tag is string => tag !== null))];
-    const alternatives = rules.flatMap((rule) => rule.alternatives);
     const file = rules[0]!.file;
-
-    if (hasUnresolved) {
+    if (allTags.includes(null)) {
       missing.push(filteredTestsNotRun(folder, file, 'unresolved JUnit includeTags filter'));
       continue;
     }
-    if (literalTags.length === 0) continue;
-
-    const leftOut = testFiles.some(({ path, text }) => {
-      const tags = junitTags(text);
-      if (literalTags.some((tag) => tags.has(tag))) return false;
-      const classes = compiledClasses(sourceCode(text), path);
-      return !alternatives.some((alt) => {
-        if (alt.includeTags.includes(null) || alt.excludeTags.includes(null)) return false;
-        if (
-          alt.includeTags.length > 0 &&
-          !alt.includeTags.some((tag) => tag !== null && tags.has(tag))
-        )
-          return false;
-        if (alt.excludeTags.some((tag) => tag !== null && tags.has(tag))) return false;
-        const includes = alt.classes.filter((rule) => !rule.exclude);
-        return classes.every(
-          (cls) =>
-            !alt.classes.some(
-              ({ exclude, pattern }) =>
-                exclude && (pattern === null || posix.matchesGlob(cls, pattern)),
-            ) &&
-            (!includes.length ||
-              includes.some(({ pattern }) => pattern !== null && posix.matchesGlob(cls, pattern))),
-        );
-      });
-    });
-
-    if (leftOut) {
+    const literalTags = [...new Set(allTags.filter((tag): tag is string => tag !== null))];
+    if (literalTags.length > 0) {
       missing.push(
         filteredTestsNotRun(
           folder,

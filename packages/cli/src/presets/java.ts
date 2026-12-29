@@ -206,8 +206,7 @@ function testsOf(project: PresetProject, tool: BuildTool) {
         };
     const tagged =
       reportCheck.kind === 'ok' ? excludedTagTests(project, reportCheck.excludedTags) : [];
-    const included =
-      reportCheck.kind === 'ok' ? includedTagTests(project, reportCheck.includedTags) : [];
+    const included = reportCheck.kind === 'ok' ? includedTagTests(reportCheck.includedTags) : [];
     return {
       notRun: distinctNotRun([...buildNotRun, ...settings.notRun, ...tagged, ...included]),
       excludedModules: settings.excludedModules,

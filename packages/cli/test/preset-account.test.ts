@@ -2329,7 +2329,7 @@ test('repository test account merges base Vitest include arrays through mergeCon
   );
 });
 
-test('V1.362: PHPUnit defaultTestSuite narrowing is named in notRun and uncovers non-default suites, full selection stays quiet', () => {
+test('V1.362: PHPUnit defaultTestSuite is named in notRun and uncovers non-default suites, config without defaultTestSuite stays quiet', () => {
   const phpBase = {
     'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '^11.0' } }),
     'tests/Unit/CalcTest.php':
@@ -2363,6 +2363,25 @@ test('V1.362: PHPUnit defaultTestSuite narrowing is named in notRun and uncovers
         'is in "tests/Integration" and no configured command runs it',
       ],
     ],
+  );
+
+  // Named even with a single declared testsuite: defaultTestSuite filter is still named directly.
+  const singleDefaultSuite = pureAccount({
+    'composer.json': phpBase['composer.json'],
+    'tests/Unit/CalcTest.php': phpBase['tests/Unit/CalcTest.php'],
+    'phpunit.xml':
+      '<phpunit defaultTestSuite="Unit"><testsuites>' +
+      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+      '</testsuites></phpunit>\n',
+  });
+  assert.deepEqual(
+    singleDefaultSuite.notRun.map(({ technology, folder, file, reason }) => [
+      technology,
+      folder,
+      file,
+      reason,
+    ]),
+    [['PHP', '.', 'phpunit.xml', 'filters tests through defaultTestSuite "Unit" in phpunit.xml']],
   );
 
   // Named alongside <groups><exclude>: both entries are preserved without dedup collision.
@@ -2399,27 +2418,6 @@ test('V1.362: PHPUnit defaultTestSuite narrowing is named in notRun and uncovers
       '</testsuites></phpunit>\n',
   });
   assert.deepEqual(allByDefault.notRun, []);
-
-  // Twin (nothing to name): defaultTestSuite selects every declared testsuite (single or comma-separated).
-  const singleMatchingSuite = pureAccount({
-    'composer.json': phpBase['composer.json'],
-    'tests/Unit/CalcTest.php': phpBase['tests/Unit/CalcTest.php'],
-    'phpunit.xml':
-      '<phpunit defaultTestSuite="Unit"><testsuites>' +
-      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
-      '</testsuites></phpunit>\n',
-  });
-  assert.deepEqual(singleMatchingSuite.notRun, []);
-
-  const commaSelectingAll = pureAccount({
-    ...phpBase,
-    'phpunit.xml':
-      '<phpunit defaultTestSuite="Unit, Integration"><testsuites>' +
-      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
-      '<testsuite name="Integration"><directory>tests/Integration</directory></testsuite>' +
-      '</testsuites></phpunit>\n',
-  });
-  assert.deepEqual(commaSelectingAll.notRun, []);
 
   // Twin (nothing to name): an explicit CLI --testsuite flag overrides defaultTestSuite.
   const explicitSuite = accountForRepositoryTests({
