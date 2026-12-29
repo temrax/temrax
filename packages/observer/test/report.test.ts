@@ -1554,10 +1554,12 @@ test('undecidable shared-session counts are validated strictly, rendered in Mark
   assert.ok(
     positive.gaps.some((gap) => gap.id === 'shared_session_usage_undecidable' && gap.records === 3),
   );
+  const positiveMarkdown = renderReport(positive);
   assert.match(
-    renderReport(positive),
+    positiveMarkdown,
     /- `shared_session_usage_undecidable`: 3 responses from sessions used in other projects could not be assigned to this project \(excluded from cost\)/u,
   );
+  assert.equal(positiveMarkdown.match(/shared_session_usage_undecidable/gu)?.length, 1);
   for (const bad of [-1, 1.5, '3', null]) {
     assert.throws(
       () =>

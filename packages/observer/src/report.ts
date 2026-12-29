@@ -841,8 +841,9 @@ export function renderReport(report: Report, levels: OutcomeLevels = new Map()):
     }
   }
   out.push('', '## `gaps`', '');
-  if (report.gaps.length === 0) out.push('none');
-  for (const gap of report.gaps)
+  const listedGaps = report.gaps.filter((gap) => gap.id !== 'shared_session_usage_undecidable');
+  if (listedGaps.length === 0) out.push('none');
+  for (const gap of listedGaps)
     out.push(
       `- \`${gap.id}\`${gap.adapter === undefined ? '' : ` \`${gap.adapter}\``}${gap.key === undefined ? '' : ` \`${gap.key}\``}: ${gap.records}`,
     );
