@@ -12,6 +12,7 @@ import {
   GITHUB_RUNNER as CI_GITHUB_RUNNER,
   RUNNER_LABELS as CI_RUNNER_LABELS,
 } from '../ci/runner.ts';
+import { auditWindow } from '../queue-gate/v5/base-audit.ts';
 import { launcherGraph } from '../queue-gate/v5/imports.ts';
 import { parseExactJson } from '../queue-gate/v5/json.ts';
 import {
@@ -392,6 +393,7 @@ const DIGEST = createHash('sha256').update(MANIFEST).digest('hex');
 const RUN = Buffer.from('a successful run');
 
 interface Options {
+  readonly gateExit?: 0 | 1;
   /** The exit of the pinned tool's P, V or G. */
   readonly exit?: number;
   readonly ancestor?: boolean;
@@ -546,10 +548,13 @@ function runWorld(options: Options = {}) {
         files.set(`${places.plan}/manifest.json`, options.plan ?? MANIFEST);
       if (args[1] === 'verify' && exit === 0) files.set(places.verify + '/manifest.json', RUN);
       if (args[1] === 'gate' && args[2] === 'queue-run') {
-        files.set(`${places.out}/queue-run.json`, Buffer.from('{"outcome":"blocked","exit":1}\n'));
-        files.set(`${places.out}/report.md`, Buffer.from('# Queue run of the gate: blocked\n'));
+        const gateExit = options.gateExit ?? 1;
+        const outcome = gateExit === 0 ? 'passed' : 'blocked';
+        const line = JSON.stringify({ outcome, exit: gateExit });
+        files.set(`${places.out}/queue-run.json`, Buffer.from(line + '\n'));
+        files.set(`${places.out}/report.md`, Buffer.from(`# Queue run of the gate: ${outcome}\n`));
         files.set(`${places.out}/decision.json`, Buffer.from('{}'));
-        return answer('', 1);
+        return answer('', gateExit);
       }
       return answer('', exit);
     },
@@ -1178,4 +1183,160 @@ test('G asks for no audit on a pull request', async () => {
   assert.equal(result.exitCode, 0, result.lines.join('\n'));
   assert.ok(asked.length > 0 && asked.every((apiPath) => apiPath.startsWith('/rules/')));
   assert.ok(!result.lines.some((line) => line.includes('base audit')));
+});
+
+function auditStages(stage: string) {
+  return Buffer.from(
+    JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      delivery: {
+        stages: [
+          { component: 'queue-gate', stage: 'required' },
+          { component: 'base-audit', stage: 'observing' },
+          { component: 'base-audit', stage },
+        ],
+      },
+    }),
+  );
+}
+
+type AuditAnswer = 'missing' | 'pending' | 'failure' | 'success' | 'unavailable';
+
+async function judgeAudit(answers: readonly AuditAnswer[], options: Options = {}) {
+  const world = runWorld({ sourceConfig: auditStages('required'), gateExit: 0, ...options });
+  let elapsed = 0;
+  const reads: number[] = [];
+  const repository = { id: ENTRY.repository_id };
+  const sources: WrapperSources = {
+    ...world.sources,
+    auditClock: {
+      now: () => elapsed,
+      sleep: async (ms) => {
+        elapsed += ms;
+      },
+    },
+    api: async (question) => {
+      if (!question.startsWith('/actions/')) return world.sources.api(question);
+      if (question.startsWith('/actions/runs?')) reads.push(elapsed);
+      const answer = answers[Math.min(reads.length, answers.length) - 1]!;
+      if (answer === 'unavailable') throw new Error('no response');
+      const result = {
+        status: answer === 'pending' ? 'in_progress' : 'completed',
+        conclusion: answer === 'pending' ? null : answer,
+        head_sha: COMMITS.B,
+        run_attempt: Math.min(answers.length, reads.length),
+      };
+      const run = {
+        ...result,
+        id: 901,
+        event: 'push',
+        path: '.github/workflows/main-audit.yml',
+        head_branch: 'main',
+        repository,
+        head_repository: repository,
+      };
+      const job = {
+        ...result,
+        name: 'main-audit',
+        run_id: 901,
+        steps: [
+          'Determine audit scope',
+          'Scan history for secrets',
+          'Scan history with the general search list',
+          'Prove the merge queue is the only path into main',
+        ].map((name) => ({ name, status: 'completed', conclusion: 'success' })),
+      };
+      const body = question.startsWith('/actions/runs?')
+        ? { workflow_runs: answer === 'missing' ? [] : [run] }
+        : { jobs: [job] };
+      return {
+        status: 200,
+        text: JSON.stringify({ total_count: answer === 'missing' ? 0 : 1, ...body }),
+      };
+    },
+  };
+  const result = await execute(sources);
+  return { ...result, reads, elapsed };
+}
+
+test('G requires the exact base audit even when the proposal asks to observe', async () => {
+  const nextConfig = auditStages('observing');
+  const failed = await judgeAudit(['failure'], { nextConfig });
+  assert.equal(failed.exitCode, 1);
+  assert.deepEqual(failed.outcome?.gateReasons, ['base_audit_failed']);
+  assert.equal(failed.outcome?.decision, 'would-block');
+  const both = await judgeAudit(['failure'], { gateExit: 1 });
+  assert.deepEqual(both.outcome?.gateReasons, ['queue_run_blocked', 'base_audit_failed']);
+  const passed = await judgeAudit(['success'], { nextConfig });
+  assert.equal(passed.exitCode, 0, passed.lines.join('\n'));
+  assert.deepEqual(passed.reads, [0, 0]);
+  assert.deepEqual(passed.outcome?.gateReasons, []);
+  assert.ok(passed.lines.includes('- base audit (required): green; run 901 attempt 1'));
+  const observing = await judgeAudit(['failure'], {
+    sourceConfig: auditStages('observing'),
+    nextConfig: auditStages('required'),
+  });
+  assert.equal(observing.exitCode, 0);
+  assert.deepEqual(observing.reads, [0]);
+});
+
+test('G refuses a missing, pending or unreadable audit after five minutes and accepts recovery', async () => {
+  for (const [value, reason] of [
+    ['missing', 'base_audit_missing'],
+    ['pending', 'base_audit_pending'],
+    ['unavailable', 'base_audit_unreadable'],
+  ] as const) {
+    const blocked = await judgeAudit([value]);
+    assert.equal(blocked.exitCode, 1);
+    assert.deepEqual(blocked.outcome?.gateReasons, [reason]);
+    assert.equal(blocked.elapsed, 300_000);
+    assert.deepEqual(
+      blocked.reads,
+      Array.from({ length: 30 }, (_, index) => index * 10_000),
+    );
+    const recovered = await judgeAudit([value, 'success']);
+    assert.equal(recovered.exitCode, 0, recovered.lines.join('\n'));
+    assert.deepEqual(recovered.reads, [0, 10_000, 10_000]);
+  }
+});
+
+test('G refuses a changed audit on its final read, including for a pin-only repair', async () => {
+  const repair = { paths: ['temrax.pin.json'], absent: true, broken: true };
+  for (const options of [{}, repair]) {
+    const result = await judgeAudit(['success', 'failure'], options);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.outcome?.repair, options === repair);
+    assert.deepEqual(result.outcome?.gateReasons, ['base_audit_failed']);
+    assert.deepEqual(result.reads, [0, 0]);
+    assert.equal((await judgeAudit(['success'], options)).exitCode, 0);
+  }
+});
+
+test('the final green answer must arrive within the original five minutes', async () => {
+  for (const [end, expected] of [
+    [299_999, null],
+    [300_000, 'base_audit_unreadable'],
+  ] as const) {
+    let now = 0;
+    const audit = auditWindow(
+      async () => {
+        now = now === 0 ? 290_000 : end;
+        return { reason: null, run: { id: 901, attempt: 1 } };
+      },
+      { now: () => now, sleep: async () => assert.fail('a green audit needs no retry') },
+    );
+    assert.equal((await audit.wait()).reason, null);
+    assert.equal((await audit.confirm()).reason, expected);
+  }
+});
+
+test('G refuses an invalid audit stage on the trusted base and in the successor', async () => {
+  const invalid = auditStages('unknown');
+  const base = await judgeAudit(['success'], { sourceConfig: invalid });
+  assert.equal(base.exitCode, 1);
+  assert.deepEqual(base.reads, []);
+  const next = await judgeAudit(['success'], { nextConfig: invalid });
+  assert.equal(next.exitCode, 1);
+  assert.deepEqual(next.outcome?.wouldRunReasons, ['config_stage_unreadable']);
 });

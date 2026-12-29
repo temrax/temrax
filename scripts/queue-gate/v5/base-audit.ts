@@ -1,7 +1,4 @@
-// The push audit of the commit a merge group is built on. This control observes: G writes what it
-// finds into its summary, and no decision reads it (`docs/design/queue-gate.md`, "The audit of the
-// base"). It asks GitHub two questions about that one commit, so its cost does not grow with the
-// history.
+// Read the push audit of the exact base. The trusted stage determines whether G must wait for it.
 
 import { isRecord, parseExactJson } from './json.ts';
 
@@ -147,7 +144,56 @@ export async function baseAudit(
   }
 }
 
-export function baseAuditLine({ reason, run }: BaseAudit): string {
+const WAIT_MS = 5 * 60_000;
+const POLL_MS = 10_000;
+
+export interface AuditClock {
+  now(): number;
+  sleep(ms: number): Promise<void>;
+}
+
+const clock: AuditClock = {
+  now: () => performance.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** Keep the complete run and job reads within one budget, including the final confirmation. */
+export function auditWindow(
+  read: (signal: AbortSignal) => Promise<BaseAudit>,
+  time: AuditClock = clock,
+) {
+  const deadline = time.now() + WAIT_MS;
+  const signal = AbortSignal.timeout(WAIT_MS);
+  const expired = () => signal.aborted || time.now() >= deadline;
+  const unreadable: BaseAudit = { reason: 'base_audit_unreadable', run: null };
+  async function confirm(): Promise<BaseAudit> {
+    if (expired()) return unreadable;
+    const answer = await read(signal);
+    return expired() ? unreadable : answer;
+  }
+  async function wait(): Promise<BaseAudit> {
+    let answer = await confirm();
+    while (
+      answer.reason === 'base_audit_missing' ||
+      answer.reason === 'base_audit_pending' ||
+      answer.reason === 'base_audit_unreadable'
+    ) {
+      const remaining = deadline - time.now();
+      if (expired()) break;
+      await time.sleep(Math.min(POLL_MS, remaining));
+      if (expired()) break;
+      answer = await confirm();
+    }
+    return answer;
+  }
+  return { wait, confirm };
+}
+
+export function baseAuditLine(
+  { reason, run }: BaseAudit,
+  stage: 'observing' | 'required' = 'observing',
+): string {
   const judged = run === null ? '' : `; run ${run.id} attempt ${run.attempt}`;
-  return `- base audit (observing, blocks nothing): ${reason ?? 'green'}${judged}`;
+  const label = stage === 'required' ? stage : 'observing, blocks nothing';
+  return `- base audit (${label}): ${reason ?? 'green'}${judged}`;
 }

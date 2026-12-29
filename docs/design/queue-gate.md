@@ -124,8 +124,16 @@ shows the subject, pin, static checks, gate result and effective rules separatel
 
 The next group can start before the [push audit](../../.github/workflows/main-audit.yml) of
 its base has ended. For each group G [reads that audit](../../scripts/queue-gate/v5/base-audit.ts)
-and writes one line into its summary. This control observes. Its line enters no decision,
-and G neither waits for the audit nor asks again.
+and writes one line into its summary. The last `base-audit` entry in `delivery.stages` at the
+trusted workflow commit sets the stage. The current stage is `observing`, also the default
+without an entry. G records the answer once and continues without waiting for a green audit.
+
+At `required`, G checks after the pinned command or after the subject and workflow checks
+for a permitted tool repair. It retries missing, pending or unreadable answers
+at ten-second intervals for up to five minutes. A known failure blocks immediately.
+After refreshing the active rules, G confirms a green result within the same time limit.
+Only a confirmed green audit lets the other checks decide. The proposed configuration
+cannot relax this group's check. Pull request admission does not wait for a base audit.
 
 The audit is green when exactly one run of that workflow for B, by a push to main of this
 repository, succeeded in its newest attempt, and its job `main-audit` and all four audit
@@ -142,8 +150,9 @@ with it. Otherwise the line names the reason.
 | `base_audit_unreadable` | GitHub did not answer, or the answer is incomplete or ambiguous |
 
 The steps are recognised by name, so the line cannot show that an audit step still does its
-work. Independent review of the workflow covers that. A red audit still stops other merges
-by the [rule for main](../delivery/merge-queue.md#jobs), which G does not enforce.
+work. Independent review of the workflow covers that. The [rule for main](../delivery/merge-queue.md#jobs)
+also applies after the last read. A later rerun may change the audit result after G has
+finished. The audit of the newly merged commit remains necessary.
 
 ## The enforcing paths behind `ci-gate`
 
