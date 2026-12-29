@@ -3,11 +3,10 @@ import { runVerification, type VerificationInput } from '@temrax/verify';
 
 // Verification holds at most one acquisition. It alone releases that hold after
 // the supervisor confirms the end. A cancellation can itself wait for release.
-export async function withVerificationSlots<T>(
-  input: VerificationInput,
-  run: (guarded: VerificationInput) => Promise<T>,
+export async function withGuardedSlots<T>(
+  slots: Slots,
+  run: (guarded: Slots, signal: AbortSignal) => Promise<T>,
 ) {
-  const { slots } = input.execution;
   const controller = new AbortController();
   const { signal } = controller;
   let active: string | null = null;
@@ -65,16 +64,25 @@ export async function withVerificationSlots<T>(
   process.on('SIGINT', interrupt);
   process.on('SIGTERM', interrupt);
   try {
-    const result = await run({
-      ...input,
-      execution: { ...input.execution, slots: guarded, signal },
-    });
+    const result = await run(guarded, signal);
     return { result, interrupted: signal.aborted };
   } finally {
     await cancellation;
     process.off('SIGTERM', interrupt);
     process.off('SIGINT', interrupt);
   }
+}
+
+export async function withVerificationSlots<T>(
+  input: VerificationInput,
+  run: (guarded: VerificationInput) => Promise<T>,
+) {
+  return withGuardedSlots(input.execution.slots, (guarded, signal) =>
+    run({
+      ...input,
+      execution: { ...input.execution, slots: guarded, signal },
+    }),
+  );
 }
 
 export async function verifyWithSlots(input: VerificationInput) {

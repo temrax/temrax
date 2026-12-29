@@ -63,12 +63,24 @@ const HELP = {
   ui: 'temrax ui [--no-open]\nCollect as observe does and show the cost per verified outcome of this project in the browser.\nThe page is one local file. With --no-open the command only names it.',
   slot: 'temrax slot run --cwd <dir> [options] -- <file> [<argument> ...]\nRun a command under a load limit. Manage slots with status, cancel, reap or release.',
   verify:
-    'temrax verify plan\ntemrax verify run\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
+    'temrax verify plan\ntemrax verify run\ntemrax verify check [--repository <dir>] [--command <name>...]\ntemrax verify <plan|approve|run> --repository <dir> --base <commit> [options]\nWithout options, plan and run use the enclosing Git checkout and the commit recorded locally at origin/HEAD. With options, supply both --repository and --base. check runs the configured test commands once on the checkout as it stands without proving a delivery. Also supports confirm, confirmation, recheck, aggregate, aggregate-status, aggregate-release, queue-run and --ci-shard.',
   review:
     'temrax review <status|run|authorize> [options]\nInspect or run the next review that the pull request of this checkout needs, or allow one extra check at the terminal. No option is needed.\nName another pull request with --repository <dir> --repository-name <owner/name> --pull-request <n> --role <role>. See temrax review run --help.',
   gate: 'temrax gate --repository <dir> --repository-name <owner/name> --pull-request <n> [options]\nDecide and submit a pull request. For GitHub use --vcs github --gh <file>. Other commands include accept, records and queue-plan.',
   host: 'temrax host mark-personal --subscription <provider ids>\ntemrax host unmark\nMark this host for personal subscriptions or remove its mark.',
 } satisfies Record<CommandName, string>;
+
+const VERIFY_CHECK_HELP = `temrax verify check [options]
+Run the configured test commands once on the working checkout as it stands to check that setup works.
+Reads working-tree temrax.config.json and writes no delivery proof or evidence.
+
+Options:
+  --repository <dir>   path to the Git checkout (default: enclosing checkout)
+  --command <name>     run only the named command (repeatable)
+  --git <file>         explicit git executable
+  --node <file>        explicit node executable
+  --python <file>      explicit python executable
+  --playwright <file>  explicit playwright executable`;
 
 const REVIEW_RUN_HELP = `temrax review run [options]
 Review the pull request of this checkout: the next review it needs, with the text of the pull request as the order.
@@ -128,6 +140,7 @@ Options:
 const SUBCOMMAND_HELP: Readonly<Record<string, string>> = {
   'review run': REVIEW_RUN_HELP,
   'verify run': VERIFY_RUN_HELP,
+  'verify check': VERIFY_CHECK_HELP,
 };
 
 const KNOWN_SUBCOMMANDS: Readonly<Partial<Record<CommandName, ReadonlySet<string>>>> = {
@@ -165,7 +178,7 @@ export const USAGE = [
   '           hook --client claude-code reads one time marker from standard input',
   '  ui       show the cost per verified outcome of this project in the browser',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
-  '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
+  '  verify   plan, approve, run, check; recheck; the aggregate run; the CI shard job',
   '  review   inspect or run a review and authorize a single extra check',
   '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces;',
   '           choose the contract and check the records to publish',
@@ -192,7 +205,12 @@ function progress(host: Host, name: string, rest: readonly string[]): (() => voi
             start: 'Verifying the change. This can take as long as the tests.\n',
             still: 'Still verifying the change.\n',
           }
-        : null;
+        : name === 'verify' && rest[0] === 'check' && !(rest.length === 2 && isHelpFlag(rest[1]))
+          ? {
+              start: 'Checking the setup. This can take as long as the tests.\n',
+              still: 'Still checking the setup.\n',
+            }
+          : null;
   if (lines === null || host.terminal?.()) return undefined;
   let broken = false;
   let timer: ReturnType<typeof setInterval> | undefined;

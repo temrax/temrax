@@ -1950,8 +1950,8 @@ export async function init(
     pendingChecks ??
     (changes.length
       ? changed.includes(GITIGNORE)
-        ? 'Next, review the setup files and .gitignore with your client before committing them.'
-        : 'Next, review the setup files with your client before committing them.'
+        ? `Next, review the setup files and .gitignore with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
+        : `Next, review the setup files with your client before committing them. Run "${temraxCommand('verify check')}" to test the configured commands.`
       : hint || submoduleAdviceNote
         ? 'Already set up. Open the project in your client to resolve this before verification.'
         : 'Already set up. Next, open the project in your client and ask it to deliver a change.');

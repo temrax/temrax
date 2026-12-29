@@ -44,6 +44,8 @@ export interface ResolvePythonOptions {
   readonly cwd?: string;
   readonly head?: string;
   readonly toolName?: 'python' | 'python3';
+  /** Allow an in-project venv ignored by a working-tree `.gitignore` (used only by `verify check`). */
+  readonly allowWorkingTreeIgnore?: boolean;
 }
 
 function missingPython(platform: string = process.platform, allowFlagHint = true): never {
@@ -295,6 +297,7 @@ function projectIgnoreState(
   candidate: GitRepository,
   relFolder: string,
   head?: string,
+  allowWorkingTreeIgnore = false,
 ): ProjectIgnoreCheck {
   // Ask Git with personal global excludes disabled; check `${relFolder}/` so directory rules match.
   const check = runGitQuery(candidate, [
@@ -323,8 +326,9 @@ function projectIgnoreState(
     return { state: 'unignored' };
   }
   if (pattern!.startsWith('!')) return { state: 'unignored' };
-  // The .gitignore rule must belong to the committed project, never only an uncommitted edit.
-  if (!isCommittedAndClean(candidate, normalizedSource, head)) {
+  // The .gitignore rule must belong to the committed project, never only an uncommitted edit
+  // (except in working-tree `verify check`, which runs before setup's `.gitignore` edit is committed).
+  if (!allowWorkingTreeIgnore && !isCommittedAndClean(candidate, normalizedSource, head)) {
     return { state: 'uncommitted', source: normalizedSource };
   }
   const others = runGitQuery(candidate, [
@@ -347,6 +351,7 @@ function validateProjectVenv(
   platform: string,
   head?: string,
   toolName: 'python' | 'python3' = 'python',
+  allowWorkingTreeIgnore = false,
 ): CheckedPythonEnvironment {
   const root = candidate.repository;
   const realRoot = realpathSync.native(root);
@@ -388,7 +393,7 @@ function validateProjectVenv(
   }
 
   // Term 2: A committed project .gitignore ignores the folder (not personal excludes or self-ignore).
-  const ignoreState = projectIgnoreState(candidate, relFolder, head);
+  const ignoreState = projectIgnoreState(candidate, relFolder, head, allowWorkingTreeIgnore);
   if (ignoreState.state === 'uncommitted') {
     throw new CliRefusal(
       'python_env_unignored',
@@ -618,6 +623,7 @@ export function resolveOptionalPythonEnvironment(
     cwd = '.',
     head,
     toolName = 'python',
+    allowWorkingTreeIgnore = false,
   } = options;
   const root = candidate.repository;
   const { TEMRAX_PYTHON, VIRTUAL_ENV, CONDA_PREFIX } = environment;
@@ -628,7 +634,14 @@ export function resolveOptionalPythonEnvironment(
 
   if (VIRTUAL_ENV) {
     if (isAbsolute(VIRTUAL_ENV) && isStrictlyInsideRoot(root, VIRTUAL_ENV, platform)) {
-      return validateProjectVenv(candidate, VIRTUAL_ENV, platform, head, toolName);
+      return validateProjectVenv(
+        candidate,
+        VIRTUAL_ENV,
+        platform,
+        head,
+        toolName,
+        allowWorkingTreeIgnore,
+      );
     }
     const program = activeInterpreter(VIRTUAL_ENV, platform, allowFlagHint, toolName);
     return checkedPythonEnvironment(root, program, platform, allowFlagHint);
@@ -649,7 +662,14 @@ export function resolveOptionalPythonEnvironment(
   }
   const discovered = [...new Set(searchDirs.flatMap((dir) => discoverProjectVenvs(dir)))].sort();
   if (discovered.length === 1) {
-    return validateProjectVenv(candidate, discovered[0]!, platform, head, toolName);
+    return validateProjectVenv(
+      candidate,
+      discovered[0]!,
+      platform,
+      head,
+      toolName,
+      allowWorkingTreeIgnore,
+    );
   }
   if (discovered.length > 1) {
     const realRoot = realpathSync.native(root);
