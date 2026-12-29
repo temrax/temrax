@@ -646,3 +646,49 @@ test('standalone nested Maven subprojects missing from root <modules> are exclud
   assert.ok(!includedReports[0]!.modules?.includes('!mcp-gateway'));
   assert.deepEqual(included.notRun ?? [], []);
 });
+
+test('Maven skips GPG signing when maven-gpg-plugin:sign is unconditionally bound during verify', () => {
+  const gpgPlugin = (phase = '<phase>verify</phase>') =>
+    '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-gpg-plugin</artifactId>' +
+    `<executions><execution><id>sign-artifacts</id>${phase}<goals><goal>sign</goal></goals></execution></executions></plugin>`;
+
+  // maxwell shape: unconditional maven-gpg-plugin:sign in <build><plugins> would fail in clean verify.
+  const maxwell = answerOf({
+    'pom.xml': root(build(gpgPlugin())),
+    'src/test/java/com/zendesk/maxwell/MaxwellTest.java': it,
+  });
+  assert.equal(maxwell.commands.length, 1);
+  assert.ok(
+    maxwell.commands[0]!.args.includes('-Dgpg.skip=true'),
+    JSON.stringify(maxwell.commands[0]!.args),
+  );
+  assert.deepEqual(maxwell.commands[0]!.args.slice(-2), ['clean', 'verify']);
+
+  // Valid twin A: maven-gpg-plugin inside a non-default release profile does not add -Dgpg.skip=true.
+  const releaseProfile = answerOf({
+    'pom.xml': root(
+      `<profiles><profile><id>release</id>${build(gpgPlugin())}</profile></profiles>`,
+    ),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(releaseProfile.commands.length, 1);
+  assert.ok(!releaseProfile.commands[0]!.args.includes('-Dgpg.skip=true'));
+
+  // Valid twin B: maven-gpg-plugin only inside <pluginManagement> does not add -Dgpg.skip=true.
+  const managedOnly = answerOf({
+    'pom.xml': root(
+      `<build><pluginManagement><plugins>${gpgPlugin()}</plugins></pluginManagement></build>`,
+    ),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(managedOnly.commands.length, 1);
+  assert.ok(!managedOnly.commands[0]!.args.includes('-Dgpg.skip=true'));
+
+  // Valid twin C: maven-gpg-plugin bound only to deploy (after verify) does not add -Dgpg.skip=true.
+  const deployOnly = answerOf({
+    'pom.xml': root(build(gpgPlugin('<phase>deploy</phase>'))),
+    'src/test/java/com/example/AppTest.java': it,
+  });
+  assert.equal(deployOnly.commands.length, 1);
+  assert.ok(!deployOnly.commands[0]!.args.includes('-Dgpg.skip=true'));
+});
