@@ -288,7 +288,7 @@ function collect(revisions: readonly Revision[]): Order {
         if (entry.state !== 'dropped') names.add(entry.id);
         mentions.push({
           commit: revision.id,
-          line: raw.trim(),
+          line: raw.replace(/\r$/u, ''),
           named: revision.named,
           statement: entry,
         });
@@ -342,10 +342,9 @@ function latestMentions(revisions: readonly Revision[], order: Order) {
 
 function resolve(
   mentions: readonly Mention[],
-  latest: ReadonlySet<Mention>,
+  tips: readonly Mention[],
   problem?: Problem,
 ): Criterion {
-  const tips = mentions.filter((m) => latest.has(m));
   const statement = tips[0]!.statement;
   const conflict = tips.some((m) => canonicalJson(m.statement) !== canonicalJson(statement));
   const asks = mentions.map((m) => m.statement).filter((s) => s.state === 'asked');
@@ -375,10 +374,12 @@ function resolve(
   };
 }
 
+/** Optionally report the first surviving valid line per criterion for diagnostics. */
 export async function readCriteria(
   target: GitRepository,
   main: string,
   head: string,
+  onLine?: (id: string, line: string) => void,
 ): Promise<CriteriaReading> {
   const revisions = await history(target, main, head);
   const order = collect(revisions);
@@ -386,7 +387,8 @@ export async function readCriteria(
   const criteria: Criterion[] = [];
   let active = 0;
   for (const [id, mentions] of order.byName) {
-    const item = resolve(mentions, latest, order.bad.get(id));
+    const tips = mentions.filter((m) => latest.has(m));
+    const item = resolve(mentions, tips, order.bad.get(id));
     if (item.state !== 'dropped') active++;
     if (criteria.length >= totalLimit || (item.state !== 'dropped' && active > activeLimit)) {
       order.bad.set(id, { id, line: mentions.at(-1)!.line });
@@ -394,6 +396,7 @@ export async function readCriteria(
     }
     if (!unresolved.has(id)) order.bad.delete(id);
     criteria.push(item);
+    onLine?.(id, tips[0]!.line);
   }
   return { criteria, unreadable: [...order.bad.values()], none: active ? null : order.none };
 }
