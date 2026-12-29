@@ -1,6 +1,6 @@
 # .NET (C#, F# and Visual Basic)
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus the .NET SDK on `PATH` outside the checkout with packages restored.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus a .NET SDK and target runtimes satisfying `global.json` and your project's `<TargetFramework(s)>` on `PATH` outside the checkout, with packages restored. Temrax runs `dotnet` from `PATH` without installing or switching SDKs.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -40,11 +40,16 @@ If a project targets both `.NET 8` and `.NET 10`, Temrax writes two commands and
   folder's `global.json` with SDK 10 or later. Tests must already provide
   [TRX reporting](https://learn.microsoft.com/en-us/dotnet/core/testing/microsoft-testing-platform-test-reports),
   for example through the default MSTest.Sdk profile or an explicit
-  `Microsoft.Testing.Extensions.TrxReport` reference. Temrax uses `--project`,
-  `--report-trx` and `-p:UseSharedCompilation=false`. Because `dotnet test --project`
-  does not accept `--disable-build-servers`, set `MSBUILDDISABLENODEREUSE=1` and
-  `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1` in your environment (both passed through by this preset)
-  so MSBuild worker nodes exit promptly after the build.
+  `Microsoft.Testing.Extensions.TrxReport` reference. Temrax writes:
+
+  ```sh
+  dotnet test --project ./Shop.Tests.csproj -f net10.0 --no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet-1.trx
+  ```
+
+  In `--project` mode the preset omits `--disable-build-servers` and sets
+  `-p:UseSharedCompilation=false`; if MSBuild worker nodes linger after a build, set
+  `MSBUILDDISABLENODEREUSE=1` and `DOTNET_CLI_DO_NOT_USE_MSBUILD_SERVER=1` in your environment
+  (both passed through by this preset).
 
 Both modes build with `--no-restore`. The preset adds `DOTNET_ROOT`,
 `DOTNET_ROOT_X64`, `DOTNET_ROOT_X86`, `DOTNET_ROOT_ARM64`, `DOTNET_CLI_HOME`,
@@ -128,7 +133,10 @@ For `TargetFramework` and `TargetFrameworks`, setup evaluates plain OS condition
 `Condition="'$(OS)' == 'Windows_NT'"` (and `'$(OS)' != 'Windows_NT'`) as well as
 `$([MSBuild]::IsOSPlatform('Windows'|'Linux'|'OSX'|'FreeBSD'))` (and its `!` negation) for the
 operating system `temrax init` runs on, and lists frameworks skipped for other systems under
-`notRun`. It does not evaluate any other conditional properties or MSBuild functions. If a project
+`notRun`. It does not evaluate any other conditional properties or MSBuild functions, nor test
+filters in MSBuild properties or `.runsettings` files (such as `<VSTestTestCaseFilter>` or
+`<TestCaseFilter>`, which can leave tests out without appearing under `notRun`; see
+[Gaps](../delivery/gaps.md)). If a project
 computes `<IsTestProject>` dynamically (for example with an MSBuild condition or variable),
 `temrax init` cannot evaluate it without running MSBuild: a build helper with a non-literal
 `IsTestProject` and no test packages is skipped and listed under `notRun`; when clear test projects

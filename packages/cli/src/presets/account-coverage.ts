@@ -5,7 +5,7 @@
 import { posix } from 'node:path';
 import { readNodeTestScript } from '@temrax/runner-node';
 import { commandWords } from '../commands/command-line.ts';
-import type { PresetCommand } from './types.ts';
+import { filteredTestsNotRun, type PresetCommand } from './types.ts';
 
 export interface ObservedPreset {
   /** Project folder relative to repository root (`.` for root). */
@@ -50,6 +50,8 @@ export interface PhpUnitConfigInfo {
   readonly configPath: string;
   readonly suites: readonly PhpUnitSuite[];
   readonly excludedGroups: readonly string[];
+  /** Value of `<phpunit defaultTestSuite="...">`, or `null` when omitted. */
+  readonly defaultTestSuite: string | null;
 }
 
 export interface JsWorkspaceInfo {
@@ -132,7 +134,7 @@ const XCODEGEN_TEST_TARGET =
 // Partial `notRun` entries describe one side script, option, lockfile, doc test, or excluded group
 // and never account for arbitrary uncovered test files elsewhere in the same folder tree.
 const PARTIAL_NOT_RUN_REASON =
-  /^(?:is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has a separate (?:local )?"|runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
+  /^(?:filters tests through |is a competing (?:member )?lockfile|skips check steps?|declares dependsOn\b|has a separate (?:local )?"|runs .* in its separate "|runs .* in ".*", which Temrax has no preset for yet|runs .* before ".*" in "|runs separate browser or end-to-end Vitest projects|has Vitest projects \(|declares .* (?:for separate browser tests|but no test script|which Temrax has no preset)|has doc tests,|has tests that wait for features|has a task of its own for Cucumber|excludes PHPUnit test groups?|requires build tag "|is switched off by the tag ")/u;
 
 const SCOPED_SRC_SET_REASON =
   /^(?:has (?:device|platform|integration) tests in|does not add the tests in) "(src\/[^"]+)"/u;
@@ -2536,6 +2538,10 @@ export function phpCommandConfigPath(
   return null;
 }
 
+function hasExplicitPhpUnitTestSuite(args: readonly string[]): boolean {
+  return args.some((arg) => arg === '--testsuite' || arg.startsWith('--testsuite='));
+}
+
 export function parsePhpUnitConfig(
   configPath: string,
   read: (path: string) => string | null,
@@ -2544,6 +2550,10 @@ export function parsePhpUnitConfig(
   if (raw === null) return null;
   const xml = raw.replace(/<!--[\s\S]*?-->/gu, '');
   const configDir = posix.dirname(configPath);
+
+  const phpunitAttrs = /<phpunit(?=[\s/>])([^>]*)>/iu.exec(xml)?.[1] ?? '';
+  const defaultTestSuite =
+    /\bdefaultTestSuite\s*=\s*(["'])(.*?)\1/iu.exec(phpunitAttrs)?.[2]?.trim() || null;
 
   const suites: PhpUnitSuite[] = [];
   for (const suiteMatch of xml.matchAll(/<testsuite\b[^>]*>([\s\S]*?)<\/testsuite>/giu)) {
@@ -2582,7 +2592,7 @@ export function parsePhpUnitConfig(
     }
   }
 
-  return { configPath, suites, excludedGroups };
+  return { configPath, suites, excludedGroups, defaultTestSuite };
 }
 
 function phpPatternMatchesDir(pattern: string, fileDir: string): boolean {
@@ -2718,23 +2728,40 @@ export function refusedPresetCoversFile(
   return true;
 }
 
-/** Finds excluded non-benchmark PHPUnit groups declared by planned PHP commands. */
+/** Finds excluded non-benchmark PHPUnit groups and active `defaultTestSuite` filters declared by planned PHP commands. */
 export function findExcludedPhpUnitGroups(
   observed: readonly ObservedPreset[],
   ctx: AccountCoverageContext,
 ): readonly AccountNotRun[] {
   const out: AccountNotRun[] = [];
-  const seen = new Set<string>();
+  const seenGroups = new Set<string>();
+  const seenDefaultSuites = new Set<string>();
   for (const obs of observed) {
     if (obs.technology !== 'PHP') continue;
     for (const command of obs.commands) {
       const configPath = phpCommandConfigPath(command, ctx);
-      if (configPath === null || seen.has(configPath)) continue;
-      seen.add(configPath);
+      if (configPath === null) continue;
       const info = ctx.phpUnitConfig(configPath);
-      if (info === null || info.excludedGroups.length === 0) continue;
-      const groups = info.excludedGroups;
+      if (info === null) continue;
       const configName = posix.basename(configPath);
+      if (
+        info.defaultTestSuite !== null &&
+        !hasExplicitPhpUnitTestSuite(command.args ?? []) &&
+        !seenDefaultSuites.has(configPath)
+      ) {
+        seenDefaultSuites.add(configPath);
+        out.push({
+          technology: 'PHP',
+          ...filteredTestsNotRun(
+            command.cwd ?? '.',
+            configPath,
+            `defaultTestSuite "${info.defaultTestSuite}" in ${configName}`,
+          ),
+        });
+      }
+      if (info.excludedGroups.length === 0 || seenGroups.has(configPath)) continue;
+      seenGroups.add(configPath);
+      const groups = info.excludedGroups;
       out.push({
         technology: 'PHP',
         folder: command.cwd ?? '.',

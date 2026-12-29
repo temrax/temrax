@@ -1,6 +1,6 @@
 # Ruby (RSpec, Bundler and Minitest)
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Ruby and Bundler on `PATH` outside the checkout with gems installed (`bundle install`).
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus Ruby and Bundler (`bundle`, matching your project's Gemfile) on `PATH` outside the checkout with gems installed (`bundle install`).
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -33,8 +33,11 @@ bundle exec rails test --junit --junit-filename={reports}/minitest.xml
 
 If the reporter is missing, add `minitest-junit` to the Gemfile and rerun `temrax init`. Rails runs
 `test/system/` separately with `bundle exec rails test:system`. Temrax lists that suite under
-`notRun` beside default tests. For system tests alone, other non-default suites, or Minitest
-outside Rails, supply a JUnit-producing command with `--test-command` and `--test-reports`.
+`notRun` beside default tests. If a Rails project has default tests alongside Minitest files
+outside that default layout (for example `test/test_*.rb` or tests under `test/dummy/`),
+`temrax init` refuses instead of silently skipping them. For system tests alone, other non-default
+suites, or Minitest outside Rails, supply a JUnit-producing command with `--test-command` and
+`--test-reports`.
 
 ## Discovery limits
 
@@ -60,9 +63,12 @@ outside Rails, supply a JUnit-producing command with `--test-command` and `--tes
 - **Ruby folder without tests:** A `Gemfile` folder with no spec, Minitest, or Cucumber files (for
   example a CocoaPods or Fastlane `Gemfile` in a mixed repository) does not block other projects in
   the repository.
-- **Ignored folders:** Folders holding dependencies, examples, or test data (`vendor/`,
-  `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are skipped when
-  looking for Ruby test files.
+- **Ignored folders and config filters:** Folders holding dependencies, examples, or test data
+  (`vendor/`, `third_party/`, `fixtures/`, `examples/`, `samples/`, `docs/`, `testdata/`) are
+  skipped when looking for Ruby test files. When setup passes a tracked `.rspec` file, `temrax init`
+  names recognized `--tag`, `--pattern`, and `--exclude-pattern` filters there under `notRun`;
+  other RSpec configuration can still leave specs out silently (see
+  [Known gaps](../delivery/gaps.md)).
 
 ## Before delivery
 

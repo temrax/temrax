@@ -32,11 +32,54 @@ test('only a build that stops before reporting tests gets the shell variable hin
   assert.match(hint ?? '', /CALCULATOR environment variable not set!/u);
   assert.match(
     hint ?? '',
-    /non-secret variable.*evidence\.stack\.environment.*--test-environment <NAME>/u,
+    /non-secret variable.*evidence\.stack\.environment in temrax\.config\.json on the default branch/u,
   );
+  assert.doesNotMatch(hint ?? '', /--test-environment/u);
   const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
   assert.equal(failed, cures.redTestOfCommand);
   assert.doesNotMatch(failed ?? '', /--test-environment/u);
+});
+
+test('V1.362: only a build that stops before reporting tests puts local prerequisites before branch repair', () => {
+  const withTail = runCure(
+    'red_evidence',
+    [],
+    [
+      command([], '/state/output', {
+        problems: [
+          'The command ended with exit code 1 before writing any test report.',
+          'Unsupported class file major version 69',
+        ],
+      }),
+    ],
+    [],
+    [],
+    null,
+  );
+  const silent = runCure(
+    'red_evidence',
+    [],
+    [
+      command([], undefined, {
+        problems: ['The command ended with exit code 1 before writing any test report.'],
+      }),
+    ],
+    [],
+    [],
+    null,
+  );
+  for (const hint of [withTail, silent]) {
+    assert.ok(hint !== null);
+    const localFirst = hint.indexOf(
+      'If this computer lacks what the project asks for, install it and run Temrax again (no commit needed).',
+    );
+    const branchRepair = hint.indexOf('Otherwise repair the cause on your branch');
+    assert.ok(localFirst >= 0, hint);
+    assert.ok(branchRepair > localFirst, hint);
+  }
+  const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
+  assert.equal(failed, cures.redTestOfCommand);
+  assert.doesNotMatch(failed ?? '', /If this computer lacks|no commit needed/u);
 });
 
 test('only the exact macOS processor error gives the command a processor hint', () => {
@@ -911,5 +954,16 @@ test('V1.338 (L6): deliveryMergedMessage and deliveryGitHostMergedMessage count 
   assert.equal(
     gh({ passed: 1, skipped: 0 }),
     '1 test passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+});
+
+test('a Gradle quality task can fail after all slugify tests pass', () => {
+  const check = { ...command([], '/state/output'), name: 'gradle-check' };
+  const hint = runCure('red_evidence', [], [check])!;
+  assert.match(hint, /tests (?:all )?passed.*(?:quality|lint|style) check/iu);
+  assert.doesNotMatch(hint, /failed before/u);
+  assert.equal(
+    runCure('red_evidence', [], [{ ...check, failed: ['slug'] }]),
+    cures.redTestOfCommand,
   );
 });

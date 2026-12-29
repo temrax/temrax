@@ -1,6 +1,7 @@
 // The parts of a process record that need the same attribution and Git snapshot as the analysis.
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import { instant } from './event-content.ts';
+import { confirmedLanding, mergedFromQueue } from './landing-times.ts';
 import type { DeliveryFacts } from './predicates.ts';
 import type { ChangeSize, ProcessRevision, ProcessState } from './process-state.ts';
 import { WINDOW_SOURCE } from './work-windows.ts';
@@ -17,6 +18,9 @@ export interface ProcessFacts {
   /** The first recorded work, or the explicit start of the delivery. */
   readonly startedAt: string | null;
   readonly mergedAt: string | null;
+  /** Display and elapsed duration only. Work windows keep their original endpoint. */
+  readonly confirmedAt?: string;
+  readonly mergedFromQueue?: boolean;
   /** Time to order a landing against a mark, preferring the platform over Git's clock. */
   readonly comparisonAt: string | null;
   readonly size: ChangeSize | null;
@@ -202,7 +206,7 @@ export function gitFacts(
   worked: ReadonlyMap<string, number>,
   indexed?: HistoryIndex,
 ): Omit<ProcessFacts, 'roles'> {
-  // Keep the Git endpoint for the elapsed interval separate from observed landing order.
+  // Keep the Git endpoint separate from the display time and observed landing order.
   const merges = new Map<string, Set<number>>();
   const record = (commit: string, at: string) => {
     const instants = merges.get(commit) ?? new Set<number>();
@@ -234,9 +238,16 @@ export function gitFacts(
       ? [instant(event.occurredAt)]
       : [],
   );
+  const merge = delivery.merges.length === 1 ? delivery.merges[0] : undefined;
+  const confirmedAt =
+    platform.length && merge && merge.pullRequest !== null
+      ? confirmedLanding(events)(merge)
+      : undefined;
   return {
     startedAt: start === null ? null : new Date(start).toISOString(),
     mergedAt,
+    ...(confirmedAt &&
+      merge && { confirmedAt, mergedFromQueue: mergedFromQueue(events, merge, confirmedAt) }),
     comparisonAt: platform.length === 0 ? mergedAt : unique(platform),
     size: end > 0 ? last!.size : null,
     atStart: state(first),

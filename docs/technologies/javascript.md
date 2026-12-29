@@ -1,6 +1,6 @@
 # JavaScript and TypeScript
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus your package manager on `PATH` outside the checkout's (and its ancestors') `node_modules`, npm global `lib/node_modules`, and `npx` cache (independent external tool installations such as `pnpm/action-setup` are accepted) with dependencies installed.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus `node`, `npx`, and your package manager on `PATH` outside the checkout with dependencies installed. Temrax rejects tools inside the checkout's (or its ancestors') `node_modules`, `_npx`, `node-gyp-bin`, or direct `lib/node_modules` `PATH` entries, while accepting independent installations (such as `pnpm/action-setup`) and standard Unix `<prefix>/bin` launchers that point into `<prefix>/lib/node_modules`; it never switches Node versions or installs packages itself.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -32,11 +32,12 @@ each workspace member's working directory.
 | **pnpm**                                    | `pnpm run <script> <flags>`   | `pnpm --filter ./<dir> run <script> <flags>`    | Uses `--dir <dir>` when `pnpm-workspace.yaml` is absent; prepends `--config.manage-package-manager-versions=false` for pnpm 10+ and also `--config.verify-deps-before-run=false` for pnpm 11+ (from `packageManager` or `devEngines.packageManager`) |
 | **Yarn Classic (v1)**                       | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Member Playwright uses direct `npx --no-install playwright` (Yarn 1 workspace output prints a banner to `stdout`)                                                                                                                                    |
 | **Yarn Berry (`nodeLinker: node-modules`)** | `yarn run <script> <flags>`   | `yarn workspace <pkg> run <script> <flags>`     | Always omits `--silent` (rejected by Yarn 4); `@yarnpkg/shell` also supports POSIX `VAR=val` on Windows                                                                                                                                              |
-| **Bun**                                     | `bun run <script> <flags>`    | `bun run <script> <flags>` (`cwd: <dir>`)       | Runs `bun test`, Jest, Vitest or Playwright scripts in the member's working directory (`bun --cwd` can exit 0 without writing a report)                                                                                                              |
+| **Bun**                                     | `bun run <script> <flags>`    | `bun run <script> <flags>` (`cwd: <dir>`)       | Runs `bun test`, Jest, Vitest or Playwright scripts in the member's working directory (`bun --cwd` can exit 0 without writing a report); passes `--silent` only for stdout Playwright runs                                                           |
 
 For runners that write reports to files in `{reports}` (Jest, Vitest, Mocha, Bun, `node --test`),
 `temrax init` omits `--silent` so package-manager errors (such as `ERR_PNPM_UNSUPPORTED_ENGINE`)
-stay visible; it passes `--silent` only for Playwright, whose JUnit XML report goes to `stdout`.
+stay visible; it passes `--silent` only for Playwright, whose JUnit XML report goes to `stdout`
+(except Yarn Berry, which rejects `--silent`).
 Projects set up earlier keep their commands.
 
 **pnpm 10 and 11 offline note:** `--config.manage-package-manager-versions=false` stops standalone
@@ -115,6 +116,7 @@ Workspaces (`pnpm-workspace.yaml` or `package.json#workspaces`, with `pnpm-works
 precedence) support:
 
 - **Task runners, script hops, and regex patterns (never started):** `turbo [run]`, `lage [run]`,
+  `vp run`, workspace-aligned `lerna run` (when `lerna.json` matches the workspace packages),
   `pnpm -r` / `--recursive` / `--filter`, `bun [run] --filter`, `npm [run] <task> --workspaces` /
   `--workspace`, `pnpm -w` / `--workspace-root`, `npm --prefix <dir>` / `pnpm --dir <dir>` /
   `bun --cwd <dir>`, same-manifest `pnpm run "/^test:.*/"` regex patterns, and same-manifest
@@ -152,13 +154,15 @@ precedence) support:
   `notRun`—never skipped silently. Interactive, watch, or debugger scripts (`--watch`, `--ui`,
   `--headed`, `--debug`, `--inspect`, `--inspect-brk`, `mocha inspect`, `cypress open`), `:local`
   variants, check/build scripts (`test-dts`, `test:lint`), separate Vitest scripts selecting
-  browser/E2E projects or chaining a build (`test-e2e`), Playwright suites without a `webServer` in
-  their configuration (beside unit tests, or solo when they declare a `baseURL`), unhandled
-  secondary test scripts, and
+  browser/E2E projects or chaining a build (`test-e2e`), Playwright suites without a working local
+  `webServer` (no `webServer` beside unit tests, solo with a `baseURL` or hardcoded `localhost` URL
+  and no `webServer`, an unbuilt local server binary, or a Vite proxy to an external local backend),
+  unhandled secondary test scripts, and
   declared runners that no planned script starts are named under `notRun` rather than emitted as
   commands or blocking a working main suite. Standalone config files without a script or
   dependency (such as an unreferenced `vitest.e2e.config.ts`) and unconventional script names
-  outside the test-like list remain outside automatic discovery. Mode-gated Vitest browser configs
+  outside the test-like list remain outside automatic discovery; filters inside a test runner's own
+  configuration file can also leave tests out (see [Known gaps](../delivery/gaps.md)). Mode-gated Vitest browser configs
   that activate browser tests only under a specific `--mode` do not block plain unit scripts. Where
   a Vitest configuration
   defines all inline projects statically with a separate browser project, `temrax init` selects the
@@ -181,8 +185,8 @@ example (see [Project test commands](../design/test-commands.md) for all flags, 
 
 - **Contradicting flags** in a test script (`--watch`, `--watchAll`, `--ui`, `-u`, `-b`/`--bail`,
   `--outputFile`, `--reporter`, `--test-reporter`, `--update-snapshots=all`).
-- **Unhandled orchestrators:** `nx` and `yarn workspace` / `yarn workspaces` (pass
-  `--test-command` and `--test-reports`).
+- **Unhandled orchestrators:** `nx`, `rush`, unaligned `lerna`, and `yarn workspace` /
+  `yarn workspaces` (pass `--test-command` and `--test-reports`).
 - **Yarn Berry Plug'n'Play (`pnp`)** and **`nodeLinker: pnpm`**. Set `nodeLinker: node-modules` in
   `.yarnrc.yml`.
 - **`bunfig.toml` with `[test.reporter] junit = "..."`**, which overrides `--reporter-outfile`.

@@ -2328,3 +2328,129 @@ test('repository test account merges base Vitest include arrays through mergeCon
     ],
   );
 });
+
+test('V1.362: PHPUnit defaultTestSuite is named in notRun, config without defaultTestSuite stays quiet', () => {
+  const phpBase = {
+    'composer.json': JSON.stringify({ 'require-dev': { 'phpunit/phpunit': '^11.0' } }),
+    'tests/Unit/CalcTest.php':
+      '<?php\nclass CalcTest extends TestCase { public function testOk(): void {} }\n',
+    'tests/Integration/ApiTest.php':
+      '<?php\nclass ApiTest extends TestCase { public function testApi(): void {} }\n',
+  };
+
+  // Named: defaultTestSuite="Unit" names the active filter directly (leaving coverage logic unchanged).
+  const narrowed = pureAccount({
+    ...phpBase,
+    'phpunit.xml':
+      '<phpunit defaultTestSuite="Unit"><testsuites>' +
+      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+      '<testsuite name="Integration"><directory>tests/Integration</directory></testsuite>' +
+      '</testsuites></phpunit>\n',
+  });
+  assert.deepEqual(
+    narrowed.notRun.map(({ technology, folder, file, reason }) => [
+      technology,
+      folder,
+      file,
+      reason,
+    ]),
+    [['PHP', '.', 'phpunit.xml', 'filters tests through defaultTestSuite "Unit" in phpunit.xml']],
+  );
+
+  // Named even with a single declared testsuite: defaultTestSuite filter is still named directly.
+  const singleDefaultSuite = pureAccount({
+    'composer.json': phpBase['composer.json'],
+    'tests/Unit/CalcTest.php': phpBase['tests/Unit/CalcTest.php'],
+    'phpunit.xml':
+      '<phpunit defaultTestSuite="Unit"><testsuites>' +
+      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+      '</testsuites></phpunit>\n',
+  });
+  assert.deepEqual(
+    singleDefaultSuite.notRun.map(({ technology, folder, file, reason }) => [
+      technology,
+      folder,
+      file,
+      reason,
+    ]),
+    [['PHP', '.', 'phpunit.xml', 'filters tests through defaultTestSuite "Unit" in phpunit.xml']],
+  );
+
+  // Named alongside <groups><exclude>: both entries are preserved without dedup collision.
+  const bothFilters = pureAccount({
+    ...phpBase,
+    'phpunit.xml':
+      '<phpunit defaultTestSuite="Unit"><testsuites>' +
+      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+      '<testsuite name="Integration"><directory>tests/Integration</directory></testsuite>' +
+      '</testsuites><groups><exclude><group>slow</group></exclude></groups></phpunit>\n',
+  });
+  assert.ok(
+    bothFilters.notRun.some(
+      (entry) =>
+        entry.file === 'phpunit.xml' &&
+        entry.reason === 'filters tests through defaultTestSuite "Unit" in phpunit.xml',
+    ),
+  );
+  assert.ok(
+    bothFilters.notRun.some(
+      (entry) =>
+        entry.file === 'phpunit.xml' &&
+        entry.reason === 'excludes PHPUnit test group "slow" in phpunit.xml',
+    ),
+  );
+
+  // Twin (nothing to name): no defaultTestSuite runs both suites.
+  const allByDefault = pureAccount({
+    ...phpBase,
+    'phpunit.xml':
+      '<phpunit><testsuites>' +
+      '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+      '<testsuite name="Integration"><directory>tests/Integration</directory></testsuite>' +
+      '</testsuites></phpunit>\n',
+  });
+  assert.deepEqual(allByDefault.notRun, []);
+
+  // Twin (nothing to name): an explicit CLI --testsuite flag overrides defaultTestSuite.
+  const explicitSuite = accountForRepositoryTests({
+    paths: [
+      'composer.json',
+      'phpunit.xml',
+      'tests/Unit/CalcTest.php',
+      'tests/Integration/ApiTest.php',
+    ],
+    read: (path) =>
+      path === 'phpunit.xml'
+        ? '<phpunit defaultTestSuite="Unit"><testsuites>' +
+          '<testsuite name="Unit"><directory>tests/Unit</directory></testsuite>' +
+          '<testsuite name="Integration"><directory>tests/Integration</directory></testsuite>' +
+          '</testsuites></phpunit>\n'
+        : (phpBase[path as keyof typeof phpBase] ?? null),
+    observed: [
+      {
+        folder: '.',
+        technology: 'PHP',
+        commands: [
+          {
+            name: 'phpunit',
+            tool: 'php',
+            args: [
+              'vendor/bin/phpunit',
+              '--configuration',
+              'phpunit.xml',
+              '--testsuite',
+              'Unit,Integration',
+              '--log-junit',
+              '{reports}/phpunit.xml',
+            ],
+            format: 'junit-xml',
+            reports: [{ files: '{reports}/phpunit.xml' }],
+          },
+        ],
+        withoutTests: [],
+      },
+    ],
+    notRun: [],
+  });
+  assert.deepEqual(explicitSuite, []);
+});

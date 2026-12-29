@@ -1734,3 +1734,39 @@ test('verify check rechecks HEAD + index after acquire, on reused holds, and ins
     assertNoDeliveryEvidence(repository, verify);
   }
 });
+
+test('V1.362: verify check adapts build-stop local prerequisite and branch-repair hint without telling the user to commit or push', async (t) => {
+  const { host, repository, lastJson } = setupRepo(t, {
+    'scripts/fail-build.mjs': 'console.error("Wrong SDK version"); process.exit(1);\n',
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'build-stop',
+              tool: 'node',
+              args: ['scripts/fail-build.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/*.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  });
+
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository], host),
+    EXIT.domainBlocked,
+  );
+  const cmd = (lastJson().commands as { hint?: string }[])[0]!;
+  assert.match(
+    cmd.hint ?? '',
+    /If this computer lacks what the project asks for, install it and run "temrax verify check" again \(no commit needed\)\. Otherwise fix the cause or update temrax\.config\.json, then run "temrax verify check" again\./u,
+  );
+  assert.doesNotMatch(cmd.hint ?? '', /commit, push/u);
+});

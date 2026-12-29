@@ -589,7 +589,9 @@ function timeByRole(outcome) {
 }
 
 /** What happened when, from the records that hold a time. */
-function timelineOf({ landedAt, estimatedLanding, refusedAt, startToLandedSeconds, evidence }) {
+function timelineOf(outcome) {
+  const { estimatedLanding, refusedAt, startToLandedSeconds, evidence } = outcome;
+  const landedAt = outcome.confirmedAt ?? outcome.landedAt;
   const started =
     startToLandedSeconds === null ? null : Date.parse(landedAt) - startToLandedSeconds * 1000;
   const steps = [

@@ -122,7 +122,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   and lists their tests under `notRun` with the `--test-command` and `--test-reports` setup line.
   Verification runs every configured test command by default unless narrowed with `paths`; setup can still leave uncovered
   folders under `notRun`, a failing command stops later commands, and a matching local run can be
-  reused.
+  reused. Filters in the test tool's own settings can leave tests out that `notRun` does not name.
 - **Android device tests and non-JVM Multiplatform targets.** Automatic setup for
   [Android and Kotlin Multiplatform](../technologies/java.md) covers host unit tests only
   (`testDebugUnitTest`, `jvmTest`, `testAndroidHostTest`). Instrumented device tests
@@ -392,6 +392,7 @@ A change to `review.second.tags` alone on the base escapes the comparison in
   marks or invalid calendar dates. An oversized version can produce a generic
   invalid-record gap. Some nested report fields are open and sub-millisecond
   timing can be lost. Do not use hand-edited internal records as evidence.
+- **Merge queue.** Work done while the change waited in the merge queue is not counted.
 - **A push to main without `temrax deliver`.** When such a push brings a branch that had merged main, the first
   parents of main lead along that branch. A collection that sees the project for the first time then does not
   show the changes that landed before. A journal that holds them keeps their cost, but not their result
