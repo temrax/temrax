@@ -248,7 +248,7 @@ test('a vendor stands for the agent it reviews with, and a ring is one command',
     // Those of the setup stay the agents of their vendors.
     ['anthropic', 'openai', 'gpt-6.1-sol', 'family'],
     ['openai', 'google', 'gemini-4-neon', 'family'],
-    ['google', 'anthropic', 'claude-opus-5-5', 'family'],
+    ['google', 'anthropic', 'claude-opus-5-6', 'family'],
   ]);
 
   // Again it changes nothing. One other entry leaves every other line as it is.
@@ -278,7 +278,7 @@ test('a setup keeps the reviewers of an author with all they need, and no review
   assert.deepEqual(fileOf(project).review.writtenBy, writtenBy);
   assert.deepEqual(reviewersOf(project, [['claude', 'claude-opus-5-6']]), [ASTRA]);
   assert.deepEqual(reviewersOf(project, [['claude', 'claude-haiku-5-5']]), [ASTRA]);
-  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-sol']]), ['claude-opus-5-5:high']);
+  assert.deepEqual(reviewersOf(project, [['gpt', 'gpt-6.1-sol']]), ['claude-opus-5-6:high']);
   assert.deepEqual(reviewersOf(project, [['gemini', 'gemini-4-neon']]), ['gpt-6.1-sol:xhigh']);
   const providers = () =>
     (fileOf(project).security?.providerData ?? []).map(
