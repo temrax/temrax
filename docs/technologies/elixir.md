@@ -1,6 +1,6 @@
 # Elixir
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Elixir and Mix on `PATH` with `junit_formatter` added to `mix.exs` and fetched.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus Elixir and Mix (`mix`) on `PATH` outside the checkout with `junit_formatter` added to `mix.exs` and fetched.
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -43,7 +43,9 @@ keep Elixir visible in `notRun`.
    temrax init --test-command "mix test" --test-reports "_build/test/**/test-junit-report.xml" --test-environment MIX_HOME --test-environment HEX_HOME
    ```
 
-   For an Elixir project inside a subdirectory, add `--test-folder <folder>`.
+   For an Elixir project inside a subdirectory, add `--test-folder <folder>`. In a Mix umbrella
+   repository, `temrax init` lists each tested child app (`apps/<app>`) under `notRun`; run the
+   command above at the umbrella root and check that each tested app writes a matching report.
 
 ## What counts
 
@@ -51,8 +53,10 @@ keep Elixir visible in `notRun`.
   `junit-xml` reader.
 - A failed test or compile error is red. Zero executed tests or a missing report is blocked, never
   green.
-- Elixir folders without `*_test.exs` files return no command so they do not block mixed
-  repositories.
+- Elixir packages (`mix.exs`) without `test/**/*_test.exs` files return no command so they do not
+  block mixed repositories. Folders under `deps/`, `vendor/`, `third_party/`, `testdata/`,
+  `fixtures/`, `examples/`, `samples/`, `docs/`, `templates/`, `.github/`, and `node_modules/` are
+  skipped during discovery.
 
 To reach **Verified**, report each criterion value on the test's last line via `TEMRAX_PROOF` — see
 [Criteria and Verified](../delivery/criteria.md#reporting-values-from-tests).

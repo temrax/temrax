@@ -1,6 +1,6 @@
 # Swift packages
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus Swift (`swift test`) on Linux (macOS uses the same command; macOS Swift trials remain open).
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus Swift (`swift` on `PATH` outside the checkout, matching the `swift-tools-version` in `Package.swift`; Swift 6+ for `Swift Testing`) on Linux (macOS uses the same command; macOS Swift trials remain open).
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -10,8 +10,10 @@ Temrax runs the tests of Swift packages (`Package.swift`) using Swift Package Ma
 Linux; macOS uses the same command, though macOS Swift trials remain open). Both `XCTest` and
 `Swift Testing` (`import Testing`, `@Test`) are supported without installing extra packages.
 
-`npx temrax init` recognizes `Package.swift` with `.testTarget` (or `Tests/**/*.swift`) without
-starting Swift and writes (`{reports}` is a fresh temporary folder Temrax creates outside your
+`npx temrax init` recognizes a root `Package.swift` with `.testTarget` (or `Tests/**/*.swift`)
+without starting Swift (use `--test-folder` together with `--test-command` and `--test-reports` for
+a package in a subfolder; nested `Package.swift` packages below the root are not added
+automatically) and writes (`{reports}` is a fresh temporary folder Temrax creates outside your
 checkout for each run):
 
 ```sh

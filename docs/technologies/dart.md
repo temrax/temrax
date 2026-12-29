@@ -1,6 +1,6 @@
 # Dart and Flutter
 
-**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh`) plus the Dart or Flutter SDK on `PATH` with `junitreport` installed.
+**You need:** [Temrax prerequisites](../delivery/needs.md#what-it-needs) (Node.js 24.12+ or 26.x, Git 2.38+ / 2.41 on Windows, signed-in `gh` on GitHub) plus the Dart or Flutter SDK on `PATH` outside the checkout with `junitreport` installed (Temrax resolves `dart` on `PATH` outside the checkout, and `tool/test_junit.dart` invokes `dart` or `flutter`).
 
 Run `npx temrax init` on your default branch, commit and land the setup files, then deliver pull requests from their branch with `npx temrax deliver` (use `npx.cmd` if PowerShell blocks `npx`; see [When setup or delivery stops](../delivery/when-it-stops.md)).
 
@@ -100,8 +100,10 @@ Keep local SDK paths and build products out of Git.
 - Every generated `{reports}/junit.xml` file is verified by Temrax's `junit-xml` reader.
 - A failed test or load/compile error is red. Zero executed tests or a missing report is blocked,
   never green.
-- Dart or Flutter folders without `*_test.dart` files return no command so they do not block mixed
-  repositories.
+- Dart or Flutter packages (`pubspec.yaml`) without `*_test.dart` files under `test/` or
+  `integration_test/` return no command so they do not block mixed repositories. Packages under
+  `example/`, `examples/`, `fixture/`, `fixtures/`, `testdata/`, `doc/`, and `docs/` are skipped
+  during discovery.
 
 To reach **Verified**, assert the result first and report the measured value (never a literal) as
 the test's last line via `TEMRAX_PROOF`:
