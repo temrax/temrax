@@ -30,7 +30,7 @@ import type {
   ReadProfiles,
   ToolCall,
 } from '@temrax/router';
-import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { HelperFailure, SlotOccupied, UnconfirmedEnd } from '@temrax/supervisor/execution';
 
 // The version of the probe's pass criteria (the prompt, the answer, the trace and the checks of this
 // file). A remembered qualification holds only for the criteria it passed, so raise it with every
@@ -620,6 +620,12 @@ async function probeRun(
       deadline: call.deadline,
     });
   } catch (error) {
+    // An occupied slot proves this probe never started: remove the disposable checkout and pass
+    // the typed slot refusal to dispatch.
+    if (error instanceof SlotOccupied) {
+      await checkout.remove();
+      throw error;
+    }
     // A workload whose end is unknown may still use the checkout: keep it and say so.
     if (error instanceof UnconfirmedEnd) {
       checkout.retain();

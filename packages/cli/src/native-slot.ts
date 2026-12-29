@@ -27,19 +27,26 @@ export type NativeSlotWait =
 export const NATIVE_SLOT_POLL_MS = 5000;
 
 /** Whether the supervisor still works on a job in this state. */
-export const live = (state: windowsSupervisor.State | posixSupervisor.State): boolean =>
+export const live = (state: {
+  readonly state: windowsSupervisor.State['state'] | posixSupervisor.State['state'] | 'unused';
+  readonly reason?: string | null;
+}): boolean =>
   state.state === 'reserved' ||
   state.state === 'running' ||
   state.state === 'stop-requested' ||
-  (state.state === 'unconfirmed' && state.reason === 'starting');
+  (state.state === 'unconfirmed' &&
+    (state.reason === 'starting' || state.reason === 'writer-outstanding'));
 
 /** Whether the last job of a native job directory of this host is live. */
 export function nativeSlotOccupied(jobDirectory: string, platform: NodeJS.Platform): boolean {
   if (!existsSync(jobDirectory)) return false;
   try {
-    const supervisor = platform === 'win32' ? windowsSupervisor : posixSupervisor;
-    const ticket = supervisor.recover(jobDirectory);
-    return ticket !== undefined && live(supervisor.inspect(ticket));
+    if (platform === 'win32') {
+      const diagnosed = windowsSupervisor.diagnose(jobDirectory);
+      return diagnosed.state !== 'unused' && live(diagnosed);
+    }
+    const ticket = posixSupervisor.recover(jobDirectory);
+    return ticket !== undefined && live(posixSupervisor.inspect(ticket));
   } catch {
     return false;
   }

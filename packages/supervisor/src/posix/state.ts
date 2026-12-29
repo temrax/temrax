@@ -29,9 +29,20 @@ import {
 } from '../artifact.ts';
 import type { ArtifactRecord, HelperArtifact } from '../artifact.ts';
 import { posixBuilder } from './compiler.ts';
-import type { Ticket, State } from '../windows/index.ts';
+import type { OccupiedDetail, Ticket, State } from '../windows/index.ts';
 
-export type { Ticket, State };
+export type { OccupiedDetail, Ticket, State };
+export function generationSince(folder: string): string | null {
+  for (const target of [join(folder, 'request'), folder]) {
+    try {
+      const stat = lstatSync(target);
+      if (Number.isFinite(stat.mtimeMs)) return new Date(stat.mtimeMs).toISOString();
+    } catch {
+      // fall through
+    }
+  }
+  return null;
+}
 export interface Identity {
   readonly pid: number;
   readonly created: string;
@@ -378,7 +389,22 @@ export function reserve(
     }
   }
   const previous = prior.at(-1);
-  if (previous && !terminal(inspect(previous))) throw new Error('occupied');
+  if (previous) {
+    const state = inspect(previous);
+    if (!terminal(state)) {
+      const occupied: OccupiedDetail = {
+        slot,
+        generation: previous.generation,
+        since: generationSince(directory(previous)),
+        state: state.state,
+        reason: state.state === 'unconfirmed' ? state.reason : null,
+      };
+      throw Object.assign(new Error('occupied'), {
+        helper: 'helper' in state ? (state.helper ?? null) : null,
+        occupied,
+      });
+    }
+  }
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const parent = desktop ? darwinIdentity(artifact, process.pid) : processIdentity(process.pid);
   if (!parent) throw new Error('identity-unavailable');

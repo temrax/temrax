@@ -29,7 +29,12 @@ import {
   dispatch,
   ProviderRegistry,
 } from '../src/index.ts';
-import { nativeExecution, wslExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import {
+  nativeExecution,
+  SlotOccupied,
+  wslExecution,
+  UnconfirmedEnd,
+} from '@temrax/supervisor/execution';
 import { start as startWindows } from '@temrax/supervisor/windows';
 import { start as startPosix } from '@temrax/supervisor/posix';
 import {
@@ -407,8 +412,12 @@ for (const scenario of ['grandchild', 'orphan'])
         assert.equal(finished, false);
         // Another launcher instance must hit persisted occupancy, not just an in-memory busy bit.
         await assert.rejects(
-          nativeExecution(env.slot)(command(env.folder, ['-e', ''])),
-          /unconfirmed/,
+          nativeExecution(env.slot)({
+            ...command(env.folder, ['-e', '']),
+            deadline: Date.now() + 1500,
+          }),
+          (error) =>
+            error instanceof SlotOccupied && error.active && error.occupation.generation === 1,
         );
         abort.abort();
         const result = await pending;

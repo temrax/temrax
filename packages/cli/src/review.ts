@@ -1880,9 +1880,11 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   if (plan === null || 'cause' in read) {
     const result = refusedResult(head, null, planned.cause ?? 'git_read_failed');
     writeEvidence(request, result, null);
+    const message = 'cause' in read ? (read.message ?? null) : null;
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',
       cause: result.status === 'blocked' ? result.cause : null,
+      ...(message === null ? {} : { message }),
       result: request.resultFile,
     });
   }
@@ -1962,7 +1964,12 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
           provider,
         );
   if ('cause' in jobRead)
-    return out(EXIT.jobBlocked, { status: 'job_blocked', cause: jobRead.cause, round: plan.round });
+    return out(EXIT.jobBlocked, {
+      status: 'job_blocked',
+      cause: jobRead.cause,
+      ...(jobRead.message ? { message: jobRead.message } : {}),
+      round: plan.round,
+    });
   const assigned = jobRead === read ? first : assign(jobRead);
   if (assigned.status !== 'assigned') return refused(assigned.reason);
 

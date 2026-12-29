@@ -1261,14 +1261,27 @@ function jobsCheck(
 ): Check {
   const verdict = jobDirectoryVerdict(report);
   const detail = { ...report };
+  const since = report.since ? ` (since ${report.since})` : '';
+  const generation =
+    report.generation === null ? 'the latest job' : `generation ${report.generation}`;
+  if (verdict.reason === 'job_active')
+    steps.push(
+      `The job of ${generation} in the job directory ${report.jobDirectory}${since} is still active (${report.state}${report.root ? `, pid ${report.root.pid}` : ''}). Wait for it to finish, or use a separate Temrax state directory, then retry.`,
+    );
   if (verdict.reason === 'unconfirmed_after_keeper_loss')
     steps.push(
-      `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. End every process it may have left through the operating system (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL job directory run wsl --shutdown'}), then move the job directory aside.`,
+      `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. End every process it may have left through the operating system (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL job directory run wsl --shutdown'}), then move the job directory aside.`,
     );
-  if (verdict.reason === 'end_unconfirmed')
-    steps.push(
-      `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
-    );
+  if (verdict.reason === 'end_unconfirmed') {
+    if (report.reason === 'artifact-unavailable')
+      steps.push(
+        `Cannot confirm the end of ${generation} in the job directory ${report.jobDirectory}${since}: its recorded helper is missing or unavailable (${report.reason}). Restore the matching Temrax helper and run temrax doctor again.`,
+      );
+    else
+      steps.push(
+        `The job of ${generation} in the job directory ${report.jobDirectory}${since} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
+      );
+  }
   return check(id, verdict.status, verdict.reason, detail);
 }
 
@@ -1294,10 +1307,7 @@ function verifyJobsCheck(host: Host, stateRoot: string, work: Work, steps: strin
       ...first,
       detail: { ...first.detail, jobDirectories: left.map(({ jobDirectory }) => jobDirectory) },
     };
-  const inspected = { jobDirectories: reports.length };
-  return host.platform === 'win32' && reports.length > 0
-    ? check('jobs.verify', 'not_run', 'windows_recovers_on_start', inspected)
-    : check('jobs.verify', 'passed', null, inspected);
+  return check('jobs.verify', 'passed', null, { jobDirectories: reports.length });
 }
 
 // How long `doctor` waits for the state lock of a slot state location before it reports it busy.
