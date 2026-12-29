@@ -73,6 +73,38 @@ test('the reader separates prose, attempts, and exact lines without exposing hid
   assert.ok(!JSON.stringify(r).includes(secret));
 });
 
+test('a UTF-8 mark and indented bullets keep their names, but an empty first field is invalid', async (t) => {
+  const { base, add, read } = history(t);
+  const malformed = ['Criterion empty:  => not the description => 2', 'Criterion empty: => x => 2'];
+  const head = add(
+    [base],
+    '\ufeff' + ask + '\r\n\u00a0* Criterion name: client => X\r\n' + malformed.join('\n'),
+  );
+  const r = await read(head);
+  assert.deepEqual(
+    r.criteria.map((c) => c.id),
+    ['amount', 'name'],
+  );
+  assert.deepEqual(
+    r.unreadable.map((item) => item.line),
+    malformed,
+  );
+});
+
+test('only a withdrawal carries the unreadable text of an attempt without an expectation', async (t) => {
+  const { base, add, read } = history(t);
+  const bad = add([base], invalid);
+  const settled = add([bad], settle);
+  assert.equal((await read(settled)).criteria[0]?.text, invalid);
+  const reopened = add([settled], 'Criterion ' + lineId + ' open: review later');
+  const r = await read(reopened);
+  assert.deepEqual(r.unreadable, []);
+  assert.deepEqual(
+    r.criteria.map((c) => [c.state, c.text, c.expected]),
+    [['open', null, null]],
+  );
+});
+
 test('the 51st active name stays visible and a later withdrawal can settle it', async (t) => {
   const { base, read, add } = history(t);
   const lines = Array.from({ length: 51 }, (_, i) => 'Criterion item' + i + ' open: pending');

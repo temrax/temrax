@@ -155,19 +155,18 @@ function unreadable(line: string): Problem {
 }
 
 function parseLine(raw: string): Statement | Problem | { none: string } | null {
-  const line = raw.replace(/^[ \t]*(?:[-*][ \t]+)?/u, '').replace(/\r$/u, '');
+  const line = raw.replace(/^[\p{Zs}\t\ufeff]*(?:[-*][\p{Zs}\t]+)?/u, '').replace(/\r$/u, '');
   if (!/^criterion\b/iu.test(line)) return null;
   const lead = line.slice('criterion'.length).trimStart();
   if (!/^(?:[^\s:]+(?:\s+(?:open|dropped|in [^:]+))?)?\s*:/iu.test(lead) && !line.includes(' => '))
     return null;
   if (unsafe.test(line) || hasFixedSecret([line])) return unreadable(line);
-  const parts = /^Criterion ([a-z][a-z0-9_-]{0,63})(?: (open|dropped)| in ([^:]+))?: (.*)$/u.exec(
+  const parts = /^Criterion ([a-z][a-z0-9_-]{0,63})(?: (open|dropped)| in ([^:]+))?:( .*)$/u.exec(
     line,
   );
   if (!parts) return unreadable(line);
-  const [, id, action, file, rest] = parts;
-  const body = rest!.trim();
-  const split = body.indexOf(' => ');
+  const [, id, action, file, rest = ''] = parts;
+  const body = rest.trim();
   if (id === 'none') {
     if (action || file || body.includes('=>') || !validField(body)) return unreadable(line);
     return { none: body };
@@ -176,9 +175,10 @@ function parseLine(raw: string): Statement | Problem | { none: string } | null {
     if (!validField(body)) return unreadable(line);
     return { id: id!, state: action, reason: body, text: null, in: null, expected: null };
   }
+  const split = rest.indexOf(' => ');
   if (split === -1 || (file !== undefined && !validPath(file))) return unreadable(line);
-  const text = body.slice(0, split).trim();
-  const expected = body.slice(split + 4).trim();
+  const text = rest.slice(0, split).trim();
+  const expected = rest.slice(split + 4).trim();
   if (!validField(text) || !validField(expected)) return unreadable(line);
   return { id: id!, state: 'asked', in: file ?? null, text, expected, reason: null };
 }
@@ -365,7 +365,8 @@ function resolve(
       : null;
   return {
     ...statement,
-    text: value?.text ?? problem?.line ?? null,
+    text:
+      value?.text ?? (!conflict && statement.state === 'dropped' ? problem?.line : null) ?? null,
     in: value?.in ?? null,
     expected: value?.expected ?? null,
     named: mentions[0]!.named,
