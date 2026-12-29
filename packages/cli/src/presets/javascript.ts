@@ -826,17 +826,19 @@ function isTargetCovered(
         );
       }
     }
-    if (runner === 'jest' || runner === 'vitest') {
-      const existingRestricts =
-        hasRunnerPositionals(existingArgs) ||
-        existingArgs.some((arg) =>
-          /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects)$/u.test(
-            splitFlag(arg)[0],
-          ),
-        );
-      if (existingRestricts) {
-        return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
-      }
+    const existingPositionals =
+      runner === 'node'
+        ? nodePositionalArgs(existingArgs).length > 0
+        : hasRunnerPositionals(existingArgs);
+    const existingRestricts =
+      existingPositionals ||
+      existingArgs.some((arg) =>
+        /^-(?:t|-testNamePattern|-testPathPattern|-testRegex|-projects?|-selectProjects|-grep|g)$/u.test(
+          splitFlag(arg)[0],
+        ),
+      );
+    if (existingRestricts) {
+      return (!coverage || Boolean(existing.coverage)) && sameTestSelection(existing, target);
     }
     const existingCfg = existing.config ?? configArgFrom(existingArgs);
     if (
@@ -1037,7 +1039,16 @@ function scanExtraScripts(
         continue;
       }
       const hasUnitTests = planned.some((entry) => entry.runner !== 'playwright');
-      const parentBuildScript = hasUnitTests
+      const isBuildTest = (scriptName: string | undefined) =>
+        scriptName !== undefined && /^test[:_-]build(?:[:_-]|$)/iu.test(scriptName);
+      const hasDedicatedUnitTests = planned.some(
+        (entry) =>
+          entry.runner !== 'playwright' &&
+          ((entry.scriptKey !== undefined && !isBuildTest(entry.scriptKey)) ||
+            entry.config !== undefined) &&
+          (scope === '.' || entry.scope === scope),
+      );
+      const parentBuildScript = hasDedicatedUnitTests
         ? Object.keys(scripts)
             .sort()
             .find((otherKey) => {
@@ -1066,13 +1077,7 @@ function scanExtraScripts(
         });
         continue;
       }
-      const hasDedicatedUnitTests = planned.some(
-        (entry) =>
-          entry.runner !== 'playwright' &&
-          (entry.scriptKey !== undefined || entry.config !== undefined) &&
-          (scope === '.' || entry.scope === scope),
-      );
-      if (hasDedicatedUnitTests && /^test[:_-]build(?:[:_-]|$)/iu.test(key)) {
+      if (hasDedicatedUnitTests && isBuildTest(key)) {
         notRun.push({
           folder: scope,
           file: manifestPath(scope),

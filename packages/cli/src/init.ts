@@ -1367,7 +1367,12 @@ async function stackSettings(
       const existing = { ...saved, presetNotes: extraNotes };
       if (setup && isDeepStrictEqual(configured, setup.commands)) {
         if (options.flag('--json'))
-          return { ...existing, notCovered: setup.withoutTests ?? [], notRun };
+          return {
+            ...existing,
+            presetNotes: [...new Set([...extraNotes, ...presetNotes])],
+            notCovered: setup.withoutTests ?? [],
+            notRun,
+          };
         return {
           ...existing,
           presetNotes: [...new Set([...extraNotes, ...presetNotes])],

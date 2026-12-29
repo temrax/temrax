@@ -38,11 +38,12 @@ function fakePnpmTool(dir: string, name: string): string {
         `set "VAL=%pnpm_config_verify_deps_before_run%"`,
         `if "%VAL%"=="" set "VAL=unset"`,
         `if "%~1"=="--silent" exit /b 1`,
+        `if "%~1"=="--use-stderr" if "%~2"=="--pass" (echo banner on stderr 1>&2 & echo ^<testsuite name="pw" tests="1" failures="0"^>^<testcase name="ok"/^>^</testsuite^> & exit /b 0)`,
         `if "%~1"=="--use-stderr" (echo ERR_PNPM_FAIL browser missing 1>&2 & exit /b 1)`,
         `echo ^<testsuite name="env" tests="1" failures="0"^>^<testcase name="verify-deps=%VAL%"/^>^</testsuite^>`,
       ].join('\r\n') + '\r\n',
     );
-    return file;
+    return realpathSync.native(file);
   }
   const file = join(dir, name);
   writeFileSync(
@@ -51,26 +52,44 @@ function fakePnpmTool(dir: string, name: string): string {
       '#!/bin/sh',
       'val="${pnpm_config_verify_deps_before_run:-unset}"',
       'if [ "$1" = "--silent" ]; then exit 1; fi',
+      'if [ "$1" = "--use-stderr" ] && [ "$2" = "--pass" ]; then printf "banner on stderr\\n" >&2; printf \'<testsuite name="pw" tests="1" failures="0"><testcase name="ok"/></testsuite>\\n\'; exit 0; fi',
       'if [ "$1" = "--use-stderr" ]; then printf "ERR_PNPM_FAIL browser missing\\n" >&2; exit 1; fi',
       'printf \'<testsuite name="env" tests="1" failures="0"><testcase name="verify-deps=%s"/></testsuite>\\n\' "$val"',
     ].join('\n') + '\n',
   );
   chmodSync(file, 0o755);
-  return file;
+  return realpathSync.native(file);
 }
 
 test('V1.357 M1: runCommand disables pnpm verify-deps-before-run for pnpm commands only', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'temrax-v1357-pnpm-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const repo = join(dir, 'repo');
   const reports = join(dir, 'reports');
   const world = makeWorld(t, {
     candidateFiles: { 'package.json': '{"name":"react-hook-form"}\n' },
   });
-  void repo;
   const pnpmBin = fakePnpmTool(dir, 'pnpm');
+  const upperPnpmBin = fakePnpmTool(dir, 'PNPM');
   const otherBin = fakePnpmTool(dir, 'other-runner');
+
+  // Save and restore any case-variant of pnpm_config_verify_deps_before_run in process.env
+  // so the test is independent of the caller's shell environment.
+  const savedEnv = Object.entries(process.env).filter(
+    ([k]) => k.toLowerCase() === 'pnpm_config_verify_deps_before_run',
+  );
+  const clearPnpmVerifyEnv = () => {
+    for (const k of Object.keys(process.env)) {
+      if (k.toLowerCase() === 'pnpm_config_verify_deps_before_run') delete process.env[k];
+    }
+  };
+  t.after(() => {
+    clearPnpmVerifyEnv();
+    for (const [k, v] of savedEnv) {
+      if (v !== undefined) process.env[k] = v;
+    }
+  });
+  clearPnpmVerifyEnv();
 
   const pnpmReport = join(reports, 'pnpm.json');
   const pnpmCmd: RunnableCommand = {
@@ -88,7 +107,27 @@ test('V1.357 M1: runCommand disables pnpm verify-deps-before-run for pnpm comman
   const pnpmOut = readFileSync(join(reports, 'pnpm', 'copies', '0'), 'utf8');
   assert.match(pnpmOut, /verify-deps=false/u);
 
-  // Twin: non-pnpm commands do not receive pnpm_config_verify_deps_before_run.
+  // Case-variant pnpm executable and pre-set conflicting uppercase env key are normalized to false.
+  process.env.PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN = 'true';
+  const upperReport = join(reports, 'upper.json');
+  const upperCmd: RunnableCommand = {
+    name: 'jest-upper',
+    cwd: '.',
+    start: upperPnpmBin,
+    file: upperPnpmBin,
+    args: ['run', 'test'],
+    format: 'junit-xml',
+    reports: 'stdout',
+    git: gitPath(),
+  };
+  const upperExit = await runCommand(upperCmd, upperReport, world.repository);
+  assert.equal(upperExit, 0);
+  const upperOut = readFileSync(join(reports, 'upper', 'copies', '0'), 'utf8');
+  assert.match(upperOut, /verify-deps=false/u);
+
+  // Twin: non-pnpm commands preserve the controlled env without injecting false.
+  clearPnpmVerifyEnv();
+  process.env.pnpm_config_verify_deps_before_run = 'keep-caller';
   const otherReport = join(reports, 'other.json');
   const otherCmd: RunnableCommand = {
     name: 'unit',
@@ -103,7 +142,7 @@ test('V1.357 M1: runCommand disables pnpm verify-deps-before-run for pnpm comman
   const otherExit = await runCommand(otherCmd, otherReport, world.repository);
   assert.equal(otherExit, 0);
   const otherOut = readFileSync(join(reports, 'other', 'copies', '0'), 'utf8');
-  assert.match(otherOut, /verify-deps=unset/u);
+  assert.match(otherOut, /verify-deps=keep-caller/u);
 });
 
 test('V1.357 M3: stepEnvironment forwards TZ like LANG and preserves ambiguity/scrubbing rules', () => {
@@ -286,6 +325,18 @@ test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright a
     diag[Symbol.dispose]();
   }
 
+  // Passing twin: --use-stderr keeps stderr banners out of the stdout JUnit XML copy.
+  const pwPassReport = join(reportRoot, 'pw-pass.json');
+  const pwPassExit = await runCommand(
+    { ...pwCmd, name: 'pw-pass', args: ['--use-stderr', '--pass'] },
+    pwPassReport,
+    pwWorld.repository,
+  );
+  assert.equal(pwPassExit, 0);
+  const pwPassOut = readFileSync(join(reportRoot, 'pw-pass', 'copies', '0'), 'utf8');
+  assert.match(pwPassOut, /<testsuite name="pw"/u);
+  assert.ok(!pwPassOut.includes('banner on stderr'), 'stderr banner must not enter stdout XML');
+
   const browserNote = plan.notes?.find((note) => /Browser tests.*Playwright/u.test(note));
   assert.ok(
     browserNote,
@@ -330,6 +381,97 @@ test('V1.357 M2b: react-hook-form layout uses pnpm --use-stderr for Playwright a
   assert.ok(
     shown.some((text) => /Browser tests.*Playwright/u.test(text)),
     `expected browser tests note in init terminal output, got: ${JSON.stringify(shown)}`,
+  );
+
+  // Repeated `temrax init --json` on unchanged saved commands retains the browser-tests note.
+  const repeatExit = await run(['init', '--json', '--repository', initRepo], world.host);
+  assert.equal(repeatExit, EXIT.passed, world.lines.at(-1));
+  const repeatJson = JSON.parse(world.lines.at(-1)!) as { notes?: string[] };
+  assert.ok(
+    repeatJson.notes?.some((note) => /Browser tests.*Playwright/u.test(note)),
+    `expected browser tests note on repeated init --json, got: ${JSON.stringify(repeatJson.notes)}`,
+  );
+});
+
+test('V1.357 accounting: sole test:build under parent build, multiple build variants, and distinct node --test selections stay planned', () => {
+  // 1. Dep-only Mocha + build:check calling test:build must not skip the sole test:build script.
+  const parentBuildFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'parent-build-only',
+      scripts: {
+        build: 'tsc',
+        'test:build': 'mocha checks/build.test.mjs',
+        'build:check': 'npm run build && npm run test:build',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'checks/build.test.mjs': 'it("ok", () => {});\n',
+  };
+  const parentBuildPlan = jsCommands({
+    paths: Object.keys(parentBuildFiles).sort(),
+    read: (path) => parentBuildFiles[path] ?? null,
+  });
+  if (typeof parentBuildPlan === 'string') assert.fail(parentBuildPlan);
+  assert.ok(
+    parentBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build')),
+    `expected sole test:build planned despite build:check, got: ${JSON.stringify(parentBuildPlan.commands)}`,
+  );
+
+  // 2. Two test:build:* variants with no unit tests must both stay planned (first must not hide second).
+  const multiBuildFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'multi-build-only',
+      scripts: {
+        'test:build:cjs': 'mocha checks/cjs.test.cjs',
+        'test:build:esm': 'mocha checks/esm.test.mjs',
+      },
+      devDependencies: { mocha: '11.0.0' },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'checks/cjs.test.cjs': 'it("cjs", () => {});\n',
+    'checks/esm.test.mjs': 'it("esm", () => {});\n',
+  };
+  const multiBuildPlan = jsCommands({
+    paths: Object.keys(multiBuildFiles).sort(),
+    read: (path) => multiBuildFiles[path] ?? null,
+  });
+  if (typeof multiBuildPlan === 'string') assert.fail(multiBuildPlan);
+  assert.ok(
+    multiBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build:cjs')),
+    `expected test:build:cjs planned, got: ${JSON.stringify(multiBuildPlan.commands)}`,
+  );
+  assert.ok(
+    multiBuildPlan.commands.some((cmd) => cmd.args?.includes('test:build:esm')),
+    `expected test:build:esm planned, got: ${JSON.stringify(multiBuildPlan.commands)}`,
+  );
+
+  // 3. Distinct node --test positional selections must never silently drop the second script.
+  const nodeSplitFiles: Record<string, string> = {
+    'package.json': JSON.stringify({
+      name: 'node-two-suites',
+      scripts: {
+        'test:a': 'node --test test/a.mjs',
+        'test:b': 'node --test test/b.mjs',
+      },
+    }),
+    'package-lock.json': '{"lockfileVersion":3}\n',
+    'test/a.mjs': 'import test from "node:test"; test("a", () => {});\n',
+    'test/b.mjs': 'import test from "node:test"; test("b", () => {});\n',
+  };
+  const nodeSplitPlan = jsCommands({
+    paths: Object.keys(nodeSplitFiles).sort(),
+    read: (path) => nodeSplitFiles[path] ?? null,
+  });
+  if (typeof nodeSplitPlan === 'string') assert.fail(nodeSplitPlan);
+  const allArgs = nodeSplitPlan.commands.map((cmd) => (cmd.args ?? []).join(' '));
+  assert.ok(
+    allArgs.some((args) => args.includes('test/a.mjs')),
+    `expected test/a.mjs planned, got: ${JSON.stringify(allArgs)}`,
+  );
+  assert.ok(
+    allArgs.some((args) => args.includes('test/b.mjs')),
+    `expected test/b.mjs planned, got: ${JSON.stringify(allArgs)}`,
   );
 });
 
