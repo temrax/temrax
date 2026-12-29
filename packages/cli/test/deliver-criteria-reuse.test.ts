@@ -79,7 +79,7 @@ for (const state of ['open', 'dropped']) {
     const at = await setup(t);
     const { deliver } = deliveries(at);
     const { work, world } = at.world;
-    commit(work, stock, measured("console.log('units-after=' + 2);"));
+    commit(work, stock, measured("console.log('units-after=' + (5 - 3));"));
     const first = await deliver();
     assert.equal(first.answer.reason, 'proof_missing');
     assert.equal(readFileSync(join(world.root, 'starts'), 'utf8'), 'S');

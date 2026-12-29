@@ -156,7 +156,7 @@ test('landing clears the history, naming and criteria reminders for the branch',
   const at = await withInstructions(t);
   const { deliver } = deliveries(at);
   const { base, work, host } = at.world;
-  const cut = commit(work, 'Adjust stock', measured("console.log('units-after=' + 2);"));
+  const cut = commit(work, 'Adjust stock', measured("console.log('units-after=' + (5 - 3));"));
   const merge = git(work, [
     'commit-tree',
     'HEAD^{tree}',

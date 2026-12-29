@@ -113,7 +113,7 @@ for (const ref of ['decisions', 'proofs']) {
 test('an unreported value stops before a direct push and ignoring it leaves proof open', async (t) => {
   const { world, state, remote, deliver } = await project(
     t,
-    measured("console.log('units-after=' + 2);"),
+    measured("console.log('units-after=' + (5 - 3));"),
   );
   const first = await deliver(stock);
   assert.equal(first.answer.reason, 'proof_missing');
