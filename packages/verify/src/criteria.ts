@@ -1,0 +1,416 @@
+import { isUtf8 } from 'node:buffer';
+import { refsCollide } from '@temrax/schema/config';
+import { parseDeliveryProof, type DeliveryProof } from '@temrax/schema/governance';
+import { addToStore } from './digest-store.ts';
+import { hasFixedSecret } from '@temrax/schema/json-text';
+import { canonicalJson, sha256 } from './canonical.ts';
+import {
+  blobBytes,
+  commitContents,
+  fileBlob,
+  gitText,
+  objectIdPattern,
+  type GitRepository,
+} from './git.ts';
+import { VerifyRefusal } from './refusal.ts';
+
+export interface Criterion {
+  readonly id: string;
+  readonly in: string | null;
+  readonly text: string | null;
+  readonly expected: string | null;
+  readonly state: 'asked' | 'open' | 'dropped';
+  readonly reason: string | null;
+  readonly named: 'before' | 'after';
+  readonly changed: { readonly in: string | null; readonly expected: string } | null;
+}
+
+export interface CriteriaReading {
+  readonly criteria: readonly Criterion[];
+  readonly none: string | null;
+  readonly unreadable: readonly { readonly id: string; readonly line: string }[];
+}
+
+// The CLI supplies observations. Verification has no dependency on the CLI.
+export interface ReportedName {
+  readonly name: string;
+  readonly seen: readonly string[];
+  readonly withheld: null | 'too_long' | 'not_plain' | 'secret';
+}
+export interface Reported {
+  readonly problem: null | 'too_many' | 'unreadable_values';
+  readonly names: readonly ReportedName[];
+}
+export type OpenReason =
+  | 'not_reported'
+  | 'line_not_added'
+  | 'named_twice'
+  | 'reserved_name'
+  | 'too_long'
+  | 'not_plain'
+  | 'secret'
+  | 'too_many'
+  | 'unreadable_values';
+export type Judged =
+  | { readonly state: 'proven' }
+  | { readonly state: 'open'; readonly reason: OpenReason }
+  | { readonly state: 'differs'; readonly observed: string };
+
+/** An unreadable source cannot erase a different value in a readable one. */
+export function judgeValue(
+  criterion: Criterion,
+  reported: readonly Reported[],
+  reserved: ReadonlySet<string>,
+): Judged {
+  if (reserved.has(criterion.id)) return { state: 'open', reason: 'reserved_name' };
+  if (criterion.state !== 'asked' || criterion.expected === null)
+    return {
+      state: 'open',
+      reason: criterion.reason === 'named_twice' ? 'named_twice' : 'not_reported',
+    };
+  let missing: OpenReason | null = null;
+  let matched = false;
+  for (const { problem, names } of reported) {
+    missing ??= problem;
+    for (const { name, seen, withheld } of names) {
+      if (name !== criterion.id) continue;
+      missing ??= withheld;
+      for (const observed of seen) {
+        if (observed !== criterion.expected) return { state: 'differs', observed };
+        matched = true;
+      }
+    }
+  }
+  if (missing) return { state: 'open', reason: missing };
+  return matched ? { state: 'proven' } : { state: 'open', reason: 'not_reported' };
+}
+
+/** Replaying the same order in a different commit history keeps the same review input. */
+export function criteriaDigest({ criteria }: CriteriaReading): string | null {
+  if (!criteria.length) return null;
+  const entries = criteria.map(({ id, in: file, text, expected, state, reason }) => ({
+    id,
+    in: file,
+    text,
+    expected,
+    state,
+    reason,
+  }));
+  entries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return sha256(canonicalJson(entries));
+}
+
+function requireId(id: string) {
+  if (!objectIdPattern.test(id)) throw new VerifyRefusal('git_failed');
+}
+
+export async function lineIsNew(
+  target: GitRepository,
+  main: string,
+  delivered: string,
+  path: string,
+  line: string,
+): Promise<boolean> {
+  requireId(main);
+  requireId(delivered);
+  const expected = line.trim();
+  if (!expected || !validPath(path)) return false;
+  const contains = async (blob: string) => {
+    const bytes = await blobBytes(target, blob);
+    if (!isUtf8(bytes) || bytes.includes(0)) return null;
+    return bytes
+      .toString('utf8')
+      .split('\n')
+      .some((row) => row.trim() === expected);
+  };
+  const current = await fileBlob(target, delivered, path);
+  if (!current || !(await contains(current))) return false;
+  const old = await fileBlob(target, main, path);
+  return old === null || (await contains(old)) === false;
+}
+
+const activeLimit = 50;
+const totalLimit = 250;
+const fieldLimit = 200;
+const unsafe = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
+const validField = (s: string) => s.length > 0 && Array.from(s).length <= fieldLimit;
+function validPath(path: string) {
+  return (
+    !unsafe.test(path) &&
+    !/[\\:]/u.test(path) &&
+    path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+  );
+}
+type Statement = Pick<Criterion, 'id' | 'state' | 'text' | 'expected' | 'in' | 'reason'>;
+type Problem = CriteriaReading['unreadable'][number];
+
+function unreadable(line: string): Problem {
+  const id = 'line-' + sha256(line).slice(0, 8);
+  return {
+    id,
+    line: hasFixedSecret([line])
+      ? '[hidden]'
+      : line.replace(/[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu, '�'),
+  };
+}
+
+function parseLine(raw: string): Statement | Problem | { none: string } | null {
+  const line = raw.replace(/^[ \t]*(?:[-*][ \t]+)?/u, '').replace(/\r$/u, '');
+  if (!/^criterion\b/iu.test(line)) return null;
+  const lead = line.slice('criterion'.length).trimStart();
+  if (!/^(?:[^\s:]+(?:\s+(?:open|dropped|in [^:]+))?)?\s*:/iu.test(lead) && !line.includes(' => '))
+    return null;
+  if (unsafe.test(line) || hasFixedSecret([line])) return unreadable(line);
+  const parts = /^Criterion ([a-z][a-z0-9_-]{0,63})(?: (open|dropped)| in ([^:]+))?: (.*)$/u.exec(
+    line,
+  );
+  if (!parts) return unreadable(line);
+  const [, id, action, file, rest] = parts;
+  const body = rest!.trim();
+  const split = body.indexOf(' => ');
+  if (id === 'none') {
+    if (action || file || body.includes('=>') || !validField(body)) return unreadable(line);
+    return { none: body };
+  }
+  if (action === 'open' || action === 'dropped') {
+    if (!validField(body)) return unreadable(line);
+    return { id: id!, state: action, reason: body, text: null, in: null, expected: null };
+  }
+  if (split === -1 || (file !== undefined && !validPath(file))) return unreadable(line);
+  const text = body.slice(0, split).trim();
+  const expected = body.slice(split + 4).trim();
+  if (!validField(text) || !validField(expected)) return unreadable(line);
+  return { id: id!, state: 'asked', in: file ?? null, text, expected, reason: null };
+}
+
+interface Revision {
+  readonly id: string;
+  readonly parents: readonly string[];
+  readonly named: Criterion['named'];
+  readonly lines: readonly string[];
+}
+
+/** A shallow boundary is visible only in the raw object, even with --parents. */
+function revisionText(id: string, parents: readonly string[], bytes: Buffer): string[] {
+  const boundary = bytes.indexOf('\n\n');
+  const header = bytes.subarray(0, boundary).toString('utf8');
+  const actual = Array.from(header.matchAll(/^parent ([0-9a-f]+)$/gmu), (m) => m[1]);
+  if (boundary < 0 || !isUtf8(bytes) || /^encoding (?!utf-?8$)/imu.test(header))
+    return ['Criterion: unreadable commit ' + id];
+  const lines = bytes
+    .subarray(boundary + 2)
+    .toString('utf8')
+    .split('\n');
+  if (actual.join(' ') !== parents.join(' ')) lines.push('Criterion: incomplete history at ' + id);
+  return lines;
+}
+
+/** Read the parents outside the range in the same batch, for the first tree comparison. */
+async function history(target: GitRepository, main: string, head: string): Promise<Revision[]> {
+  requireId(main);
+  requireId(head);
+  const list = await gitText(target, [
+    'rev-list',
+    '--topo-order',
+    '--reverse',
+    '--parents',
+    main + '..' + head,
+  ]);
+  const rows = list
+    .trim()
+    .split('\n')
+    .filter(Boolean)
+    .map((row) => row.split(' '));
+  const raw = await commitContents(target, rows.flat());
+  const touched = new Set<string>();
+  const tree = (id: string) =>
+    raw
+      .get(id)!
+      .subarray(0, 5 + id.length)
+      .toString('ascii');
+  return rows.map((row) => {
+    const id = row[0]!;
+    const parents = row.slice(1);
+    const work = parents.length === 0 || (parents.length === 1 && tree(id) !== tree(parents[0]!));
+    if (work || parents.some((p) => touched.has(p))) touched.add(id);
+    return {
+      id,
+      parents,
+      named: touched.has(id) ? 'after' : 'before',
+      lines: revisionText(id, parents, raw.get(id)!),
+    };
+  });
+}
+
+interface Mention {
+  readonly commit: string;
+  readonly line: string;
+  readonly named: Criterion['named'];
+  readonly statement: Statement;
+}
+interface Order {
+  readonly byName: Map<string, Mention[]>;
+  readonly bad: Map<string, Problem>;
+  readonly damaged: Map<string, string[]>;
+  none: string | null;
+}
+
+/** A withdrawal has meaning only for an attempt in this commit or its ancestors. */
+function collect(revisions: readonly Revision[]): Order {
+  const order: Order = { byName: new Map(), bad: new Map(), damaged: new Map(), none: null };
+  const known = new Map<string, Set<string>>();
+  const uses = new Map<string, number>();
+  for (const revision of revisions)
+    for (const parent of revision.parents) uses.set(parent, (uses.get(parent) ?? 0) + 1);
+  for (const revision of revisions) {
+    const names = new Set<string>();
+    for (const parent of revision.parents) {
+      for (const name of known.get(parent) ?? []) names.add(name);
+      const left = uses.get(parent)! - 1;
+      uses.set(parent, left);
+      if (!left) known.delete(parent);
+    }
+    const mentions: Mention[] = [];
+    for (const raw of revision.lines) {
+      const entry = parseLine(raw);
+      if (!entry) continue;
+      if ('none' in entry) {
+        order.none = entry.none;
+        continue;
+      }
+      if ('line' in entry) {
+        order.bad.set(entry.id, entry);
+        const ids = order.damaged.get(revision.id) ?? [];
+        ids.push(entry.id);
+        order.damaged.set(revision.id, ids);
+        names.add(entry.id);
+      } else {
+        if (entry.state !== 'dropped') names.add(entry.id);
+        mentions.push({
+          commit: revision.id,
+          line: raw.trim(),
+          named: revision.named,
+          statement: entry,
+        });
+      }
+    }
+    known.set(revision.id, names);
+    for (const mention of mentions) {
+      const { id } = mention.statement;
+      if (!names.has(id)) continue;
+      const list = order.byName.get(id) ?? [];
+      list.push(mention);
+      order.byName.set(id, list);
+    }
+  }
+  return order;
+}
+
+/** Propagate replacements backwards. A sibling branch cannot replace a statement.
+ * Multiple lines in one squash have the same priority, regardless of their order. */
+function latestMentions(revisions: readonly Revision[], order: Order) {
+  const byCommit = new Map<string, Mention[]>();
+  for (const mentions of order.byName.values())
+    for (const m of mentions) {
+      const list = byCommit.get(m.commit) ?? [];
+      list.push(m);
+      byCommit.set(m.commit, list);
+    }
+  const replaced = new Map<string, Set<string>>();
+  const latest = new Set<Mention>();
+  const unresolved = new Set<string>();
+  for (const { id, parents } of revisions.toReversed()) {
+    const later = replaced.get(id) ?? new Set<string>();
+    replaced.delete(id);
+    const own = byCommit.get(id) ?? [];
+    for (const m of own) if (!later.has(m.statement.id)) latest.add(m);
+    for (const m of own) {
+      later.add(m.statement.id);
+      if (m.statement.state === 'dropped') later.add('drop:' + m.statement.id);
+    }
+    for (const problem of order.damaged.get(id) ?? []) {
+      if (!later.has('drop:' + problem)) unresolved.add(problem);
+    }
+    for (const parent of parents) {
+      const seen = replaced.get(parent) ?? new Set<string>();
+      for (const name of later) seen.add(name);
+      replaced.set(parent, seen);
+    }
+  }
+  return { latest, unresolved };
+}
+
+function resolve(
+  mentions: readonly Mention[],
+  latest: ReadonlySet<Mention>,
+  problem?: Problem,
+): Criterion {
+  const tips = mentions.filter((m) => latest.has(m));
+  const statement = tips[0]!.statement;
+  const conflict = tips.some((m) => canonicalJson(m.statement) !== canonicalJson(statement));
+  const asks = mentions.map((m) => m.statement).filter((s) => s.state === 'asked');
+  const value = statement.state === 'asked' ? statement : asks.at(-1);
+  // A squash lists the newest message first. Keep the earlier value for disclosure,
+  // but never choose a winner from two lines of the same commit.
+  const firstAsk = mentions.find((m) => m.statement.state === 'asked');
+  const first = mentions.findLast(
+    (m) => m.commit === firstAsk?.commit && m.statement.state === 'asked',
+  )?.statement;
+  const changed =
+    first &&
+    first.expected !== null &&
+    value &&
+    (first.in !== value.in || first.expected !== value.expected)
+      ? { in: first.in, expected: first.expected }
+      : null;
+  return {
+    ...statement,
+    text: value?.text ?? problem?.line ?? null,
+    in: value?.in ?? null,
+    expected: value?.expected ?? null,
+    named: mentions[0]!.named,
+    changed,
+    ...(conflict ? ({ state: 'open', reason: 'named_twice' } as const) : {}),
+  };
+}
+
+export async function readCriteria(
+  target: GitRepository,
+  main: string,
+  head: string,
+): Promise<CriteriaReading> {
+  const revisions = await history(target, main, head);
+  const order = collect(revisions);
+  const { latest, unresolved } = latestMentions(revisions, order);
+  const criteria: Criterion[] = [];
+  let active = 0;
+  for (const [id, mentions] of order.byName) {
+    const item = resolve(mentions, latest, order.bad.get(id));
+    if (item.state !== 'dropped') active++;
+    if (criteria.length >= totalLimit || (item.state !== 'dropped' && active > activeLimit)) {
+      order.bad.set(id, { id, line: mentions.at(-1)!.line });
+      continue;
+    }
+    if (!unresolved.has(id)) order.bad.delete(id);
+    criteria.push(item);
+  }
+  return { criteria, unreadable: [...order.bad.values()], none: active ? null : order.none };
+}
+
+export const deliveryProofRef = 'refs/temrax/proofs';
+
+/** Append the canonical blob directly. Writing a new proof never needs to parse the old ones. */
+export async function writeDeliveryProof(
+  target: GitRepository,
+  proof: DeliveryProof,
+  taken: readonly string[],
+): Promise<void> {
+  if (taken.some((ref) => refsCollide(deliveryProofRef, ref)))
+    throw new VerifyRefusal('store_conflict');
+  const text = canonicalJson(proof);
+  parseDeliveryProof(text);
+  await addToStore(
+    { ...target, ref: deliveryProofRef },
+    { texts: [text], message: 'temrax delivery-proof', broken: 'governance_store_broken' },
+  );
+}

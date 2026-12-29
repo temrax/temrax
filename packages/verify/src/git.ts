@@ -192,6 +192,42 @@ function executeGit(
   });
 }
 
+/** A literal hint for an unreported criterion. A bare word in the source tells us nothing. */
+export async function reportsName(
+  target: GitRepository,
+  commit: string,
+  name: string,
+): Promise<boolean> {
+  if (!isAbsolute(target.git) || !isAbsolute(target.repository))
+    throw new VerifyRefusal('unresolvable_source');
+  if (!objectIdPattern.test(commit) || !/^[a-z][a-z0-9_-]{0,63}$/u.test(name))
+    throw new VerifyRefusal('git_failed');
+  const { code } = await executeGit(
+    target,
+    [
+      'grep',
+      '-q',
+      '-I',
+      '-F',
+      '--no-textconv',
+      '--no-recurse-submodules',
+      '-e',
+      "'" + name + "'",
+      '-e',
+      '"' + name + '"',
+      '-e',
+      '`' + name + '`',
+      '-e',
+      name + '=',
+      commit,
+      '--',
+    ],
+    gitEnvironment(),
+  );
+  if (code !== 0 && code !== 1) throw new VerifyRefusal('git_failed');
+  return code === 0;
+}
+
 /** The internal release rule never trusts the candidate's paths, working tree or scripts. */
 export async function versionChange(target: GitRepository, base: string, head: string) {
   return (await versionDiff((args) => gitText(target, args), base, head)) !== null;
