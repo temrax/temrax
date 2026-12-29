@@ -34,6 +34,21 @@ test('the shared sentence names the check recorded beside a test', () => {
     checked: '1 checked by a test, 1 by audit',
     notes: [],
   });
+  const checkAlone = proofParts({
+    schemaVersion: 1,
+    kind: 'delivery-proof',
+    subject: { base: 'a'.repeat(40), head: 'b'.repeat(40), tree: 'c'.repeat(40) },
+    verify: '1'.repeat(64),
+    review: null,
+    criteria: [{ ...result, id: 'audit', by: 'check' }],
+    none: null,
+    unreadable: 0,
+  });
+  assert.deepEqual(checkAlone, {
+    count: '1 of 1 criterion',
+    checked: 'checked by audit',
+    notes: [],
+  });
 });
 
 const gaps: CriteriaGaps = {
@@ -69,6 +84,23 @@ test('the examples follow the project commands, including a Vitest report writte
   assert.deepEqual(own('tool', []), [
     'If the environment variable TEMRAX_PROOF is set, append one line to the file it names: total-with-tax= followed by the value the test measured.',
   ]);
+  // An exit-code check beside a Node test command never adds a spurious TEMRAX_PROOF line.
+  assert.deepEqual(
+    example({
+      adapter: 'command',
+      commands: [
+        command({ tool: 'node', args: ['--test', '--test-reporter=junit'], format: 'junit-xml' }),
+        command({
+          name: 'audit',
+          tool: 'node',
+          args: ['scripts/audit.mjs'],
+          format: 'exit-code',
+          reports: 'stdout',
+        }),
+      ],
+    }),
+    [node],
+  );
 });
 
 test('report a measured message or count without copying the requested text into code', () => {

@@ -19,8 +19,8 @@ import {
   type GitRepository,
   type Reported,
 } from '@temrax/verify';
-import { commandsOf } from './commands/settings.ts';
-import { reportedInGreenRun } from './commands/values.ts';
+import { commandsOf, isCheckFormat } from './commands/settings.ts';
+import { reportedInGreenRun, type StepValues } from './commands/values.ts';
 import {
   criteriaStop,
   differentResults,
@@ -124,6 +124,7 @@ async function gapsBeforeTests(
   missing: boolean,
   lines: ReadonlyMap<string, string>,
   reserved: ReadonlySet<string>,
+  checks: ReadonlySet<string>,
 ): Promise<CriteriaGaps> {
   const tests: CriteriaGaps['tests'][number][] = [];
   const files: { id: string; path: string }[] = [];
@@ -135,14 +136,17 @@ async function gapsBeforeTests(
     if (state === 'open' && reason === 'named_twice') {
       unreadable.push({ id, line: lines.get(id)!, why: 'named_twice' });
     } else if (state === 'asked') {
-      if (reserved.has(id)) unreadable.push({ id, line: lines.get(id)!, why: 'reserved_name' });
+      if (reserved.has(id) && (file !== null || !checks.has(id)))
+        unreadable.push({ id, line: lines.get(id)!, why: 'reserved_name' });
       else if (file !== null) {
         if (!(await lineIsNew(repo, base, head, file, expected!).catch(() => true)))
           files.push({ id, path: file });
-      } else if (!(await reportsName(repo, head, id).catch(() => true)))
-        tests.push({ id, expected: expected! });
-      else if (await reportsFixedValue(repo, head, id, expected!).catch(() => false))
-        tests.push({ id, expected: expected!, fixed: true });
+      } else if (!checks.has(id)) {
+        if (!(await reportsName(repo, head, id).catch(() => true)))
+          tests.push({ id, expected: expected! });
+        else if (await reportsFixedValue(repo, head, id, expected!).catch(() => false))
+          tests.push({ id, expected: expected!, fixed: true });
+      }
     }
   }
   return {
@@ -169,13 +173,13 @@ function block(host: Host, fields: object) {
 }
 
 /** The same digest can be checked for reuse and then judged. Read its evidence only once. */
-function observations(host: Host) {
+function observations(host: Host, checks: ReadonlySet<string>) {
   const places = verifyPlaces(placesOf(host.home).state);
   const store = localEvidenceStore(places.evidence);
   let previous: { digest: string; steps: ReturnType<typeof reportedInGreenRun> } | undefined;
   return (digest: string) => {
     if (previous?.digest !== digest)
-      previous = { digest, steps: reportedInGreenRun(store, digest) };
+      previous = { digest, steps: reportedInGreenRun(store, digest, checks) };
     return previous.steps;
   };
 }
@@ -192,15 +196,19 @@ export async function prepareProof(host: Host, project: Project) {
   // Older projects without visible criteria keep the ordinary response even in a shallow clone.
   const legacy = empty && !missing;
   const stack = evidenceSettings(config).stack;
-  const reserved = new Set(commandsOf(stack).map(({ name }) => name));
+  const commands = commandsOf(stack);
+  const reserved = new Set(commands.map(({ name }) => name));
+  const checks = new Set(
+    commands.filter(({ format }) => isCheckFormat(format)).map(({ name }) => name),
+  );
   const note = reminder(host, project);
-  const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved);
+  const gaps = await gapsBeforeTests(project, reading, missing, lines, reserved, checks);
   const before = legacy ? null : claimGaps(gaps, note);
   const stop = async (gaps: CriteriaGaps, tested = false, hint?: string) =>
     block(host, { ...criteriaStop(gaps, stack, tested, await project.reviewRequired?.()), hint });
   if (before) return stop(before);
   const asked = reading.criteria.filter((item) => item.state === 'asked' && item.in === null);
-  const read = asked.length ? observations(host) : null;
+  const read = asked.length ? observations(host, checks) : null;
   const pending = { repo, config, reading, reserved, note, legacy };
   return {
     suggestRequest,
@@ -212,10 +220,8 @@ export async function prepareProof(host: Host, project: Project) {
         }
       : undefined,
     async compare(green: string, verifiedHead: string, hint?: string) {
-      const unknown: Reported = { problem: 'unreadable_values', names: [] };
       const steps = read ? await read(green) : [];
-      const reports = steps?.map((step) => step.reported ?? unknown) ?? [unknown];
-      const { differs, results } = compareTests(asked, reports, reserved);
+      const { differs, results } = compareTests(asked, steps, reserved, checks);
       if (differs.length)
         return block(host, {
           reason: 'result_differs',
@@ -247,12 +253,43 @@ export type PreparedProof = NonNullable<Awaited<ReturnType<typeof prepareProof>>
 
 function compareTests(
   asked: CriteriaReading['criteria'],
-  reports: readonly Reported[],
+  steps: readonly StepValues[] | null,
   reserved: ReadonlySet<string>,
+  checks: ReadonlySet<string>,
 ) {
+  const unknown: Reported = { problem: 'unreadable_values', names: [] };
+  const reports = steps?.map((step) => step.reported ?? unknown) ?? [unknown];
+  const unreadableStep =
+    steps === null ||
+    steps.some(
+      (step) =>
+        step.command === null &&
+        (step.reported === null || step.reported.problem === 'unreadable_values'),
+    );
+  const noReserved = new Set<string>();
   const differs: Difference[] = [];
   const results = new Map<string, Result>();
   for (const item of asked) {
+    if (checks.has(item.id)) {
+      const matched =
+        steps?.filter((step) => step.check === true && step.command === item.id) ?? [];
+      const source = matched.length
+        ? matched.map((step) => step.reported ?? unknown)
+        : unreadableStep
+          ? [unknown]
+          : [];
+      const judged = judgeValue(item, source, noReserved);
+      if (judged.state === 'differs') {
+        differs.push({ name: item.id, expected: item.expected!, observed: judged.observed });
+      } else
+        results.set(
+          item.id,
+          judged.state === 'proven'
+            ? { ...item, state: 'proven', by: 'check', reason: null }
+            : { ...item, state: 'open', by: null, reason: judged.reason },
+        );
+      continue;
+    }
     const judged = judgeValue(item, reports, reserved);
     if (judged.state === 'differs') {
       differs.push({ name: item.id, expected: item.expected!, observed: judged.observed });

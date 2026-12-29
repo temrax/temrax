@@ -50,7 +50,7 @@ export interface ReportIndex {
     readonly startedAt: number;
     readonly endedAt: number;
   };
-  readonly expected: 'stdout' | readonly ExpectedReports[];
+  readonly expected: 'stdout' | 'none' | readonly ExpectedReports[];
   readonly reports: readonly CopiedReport[];
   readonly values?: Reported;
 }
@@ -65,6 +65,7 @@ export interface Judgement {
 }
 
 export const STDOUT_REPORT = '(standard output)';
+export const CHECK_EXIT_PROBLEM = /^The check ended with exit code \d+\.$/u;
 
 /** Whether a problem sentence reports missing or overwritten Gradle XML reports. */
 export const isMissingGradleReportProblem = (problem: string) =>
@@ -104,6 +105,7 @@ export function readIndex(bytes: Uint8Array, command: string): ReportIndex | nul
     [ran.runner, ran.parent, ran.startedAt, ran.endedAt].every(isCount) &&
     (ran.command === null || isCount(ran.command)) &&
     (value.expected === 'stdout' ||
+      value.expected === 'none' ||
       isList(value.expected, (item): item is ExpectedReports => {
         const { files, optional, modules } = record(item);
         return isText(files) && typeof optional === 'boolean' && isList(modules, isText);
@@ -140,6 +142,14 @@ export function judgeReports(
 ): Judgement {
   if (index.refusal !== null)
     return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
+  if (index.expected === 'none')
+    return {
+      passed: 0,
+      failed: [],
+      skipped: 0,
+      flaky: [],
+      problems: ['The index declares no test reports.'],
+    };
   const problems = [...index.problems];
   if (endedWithoutReport(index)) {
     // A copy error cannot tell us whether the command wrote a report.
@@ -210,5 +220,26 @@ export function judgeReports(
     skipped,
     flaky,
     problems,
+  };
+}
+
+/** Judges one configured `exit-code` check command as a single case named like the command. */
+export function judgeCheck(index: ReportIndex): Judgement {
+  if (index.refusal !== null)
+    return { passed: 0, failed: [], skipped: 0, flaky: [], problems: [index.refusal] };
+  const problems = [...index.problems];
+  if (index.expected !== 'none')
+    problems.push('The check index does not declare exit-code results.');
+  if (index.reports.length > 0) problems.push('An exit-code check must not collect report files.');
+  if (index.process.command === null) problems.push('The check did not start a process.');
+  if (index.exit === null) problems.push('The check did not report an exit code.');
+  if (problems.length > 0) return { passed: 0, failed: [], skipped: 0, flaky: [], problems };
+  if (index.exit === 0) return { passed: 1, failed: [], skipped: 0, flaky: [], problems: [] };
+  return {
+    passed: 0,
+    failed: [index.command],
+    skipped: 0,
+    flaky: [],
+    problems: [`The check ended with exit code ${index.exit}.`],
   };
 }

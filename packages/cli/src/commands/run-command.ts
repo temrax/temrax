@@ -23,6 +23,7 @@ import { constants } from 'node:os';
 import { join } from 'node:path';
 import { removeEntry } from '@temrax/core';
 import type { ReportPlace } from '@temrax/schema/config';
+import { hasFixedSecret } from '@temrax/schema/json-text';
 import {
   containingSubmodule,
   gitEnvironment,
@@ -37,7 +38,8 @@ import { UnreadableReport } from './formats/types.ts';
 import { expectedReports, STDOUT_REPORT, type CopiedReport, type ReportIndex } from './judge.ts';
 import { below, requiredModules, RUN_FOLDER } from './patterns.ts';
 import { searchFiles, trackedAmong } from './report-files.ts';
-import { Observations } from './values.ts';
+import { isCheckFormat } from './settings.ts';
+import { criterionName, Observations, type Reported } from './values.ts';
 
 export interface RunnableCommand {
   readonly name: string;
@@ -267,21 +269,50 @@ function mayReportValues(format: string, bytes: Buffer): boolean {
   );
 }
 
+function checkEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const upper = key.toUpperCase();
+    if (upper === 'TEMRAX_PROOF' || upper === 'TEMRAX_IMAGE_REPORTS') continue;
+    env[key] = value;
+  }
+  return env;
+}
+
+function checkValues(name: string): Reported {
+  return {
+    problem: null,
+    names:
+      criterionName.test(name) && !hasFixedSecret([name])
+        ? [{ name, seen: ['passed'], withheld: null }]
+        : [],
+  };
+}
+
 function start(
   command: RunnableCommand,
   folder: string,
   fresh: string,
-  proof: string,
+  proof: string | null,
   log: number,
   output: number | null,
-): Promise<{ readonly pid: number | null; readonly exit: number; readonly endedAt: number }> {
+): Promise<{
+  readonly pid: number | null;
+  readonly exit: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly endedAt: number;
+}> {
   const file = command.start.startsWith('./') ? join(folder, command.start) : command.start;
   const args = command.args.map((arg) => arg.replaceAll('{reports}', () => fresh));
   const { file: program, args: vector, verbatim } = invocation(file, args);
+  const env =
+    proof === null
+      ? checkEnvironment()
+      : { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images'), TEMRAX_PROOF: proof };
   return new Promise((resolve, reject) => {
     const child = spawn(program, vector, {
       cwd: folder,
-      env: { ...process.env, TEMRAX_IMAGE_REPORTS: join(fresh, 'images'), TEMRAX_PROOF: proof },
+      env,
       // The output of a large build would exceed what the supervisor keeps, so it goes to a file.
       stdio: ['ignore', output ?? log, log],
       windowsHide: true,
@@ -292,7 +323,8 @@ function start(
     child.once('exit', (code, signal) =>
       resolve({
         pid: child.pid ?? null,
-        exit: code ?? 128 + (constants.signals[signal!] ?? 0),
+        exit: code,
+        signal: signal ?? null,
         endedAt: Date.now(),
       }),
     );
@@ -305,6 +337,7 @@ export async function runCommand(
   report: string,
   root: string,
 ): Promise<number> {
+  const isCheck = isCheckFormat(command.format);
   const folder = command.cwd === '.' ? root : join(root, ...command.cwd.split('/'));
   const own = report.replace(/\.json$/u, '');
   const fresh = join(own, 'new');
@@ -313,13 +346,19 @@ export async function runCommand(
   const values = new Observations();
   const startedAt = Date.now();
   const finish = (rest: Partial<ReportIndex>, ran?: Awaited<ReturnType<typeof start>>): number => {
+    const exit =
+      rest.exit !== undefined
+        ? rest.exit
+        : ran === undefined
+          ? null
+          : (ran.exit ?? 128 + (constants.signals[ran.signal!] ?? 0));
     const index: ReportIndex = {
       schemaVersion: 1,
       kind: 'command-reports',
       command: command.name,
       refusal: null,
       problems: [],
-      exit: ran?.exit ?? null,
+      exit,
       process: {
         runner: process.pid,
         parent: process.ppid,
@@ -330,113 +369,144 @@ export async function runCommand(
       expected: [],
       reports: [],
       ...rest,
-      ...(ran?.exit === 0 && !rest.refusal ? { values: values.result() } : {}),
+      ...(exit === 0 && ran?.signal === null && !rest.refusal
+        ? { values: isCheck ? checkValues(command.name) : values.result() }
+        : {}),
     };
     writeFileSync(report, JSON.stringify(index), { flag: 'wx' });
     // A refused report cannot become a red test that a retry might turn green.
     // The index still records the command's actual exit for the user.
-    return index.refusal !== null ? 0 : (ran?.exit ?? 0);
+    return index.refusal !== null ? 0 : (exit ?? 0);
   };
   const refuse = (why: string) => finish({ refusal: `The command did not start: ${why}` });
 
   removeEntry(own, { recursive: true });
   mkdirSync(fresh, { recursive: true });
-  mkdirSync(join(fresh, 'images'));
+  if (!isCheck) mkdirSync(join(fresh, 'images'));
   mkdirSync(copies);
   if (!isRealFolder(root, folder)) return refuse(`"${command.cwd}" is missing or a link.`);
+  if (isCheck && command.reports !== 'stdout')
+    return refuse('format "exit-code" requires "reports": "stdout".');
 
-  const places = command.reports === 'stdout' ? [] : command.reports;
+  const places = isCheck || command.reports === 'stdout' ? [] : command.reports;
   const inCheckout = places.filter((place) => !place.files.startsWith(RUN_FOLDER));
-  const entries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
-  const binaryPatterns = gradleBinaryPatterns(inCheckout);
-  const tracked = below(
-    command.cwd,
-    entries
-      .filter((e) => e.mode !== '040000')
-      .map((e) => e.path)
-      .sort(),
-  );
-  const links = entries.filter((e) => e.mode === '160000');
-  const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
-  const old = new Set<string>();
-  const cleanupPatterns = cleanupPatternsOf(command.reports);
-  for (const pattern of cleanupPatterns) {
-    const { files, unreadable } = await searchFiles(folder, pattern);
-    if (unreadable.length > 0)
-      return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
-    for (const path of files) {
-      const full = command.cwd === '.' ? path : command.cwd + '/' + path;
-      const child = containingSubmodule(links, full);
-      if (child !== undefined)
-        return refuse(
-          `The old report "${path}" belongs to submodule "${child}". Keep reports outside the submodule.`,
-        );
-      old.add(path);
-    }
-  }
-  let cleanupTracked = tracked;
-  if (command.protectIndex && old.size > 0) {
-    let currentEntries: typeof entries;
-    let staged: readonly TrackedEntry[];
-    try {
-      currentEntries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
-      staged = indexedEntries(root, command.git);
-    } catch {
-      return refuse('Git state could not be read before cleaning reports.');
-    }
-    const cleanupLinks = [
-      ...links,
-      ...currentEntries.filter((e) => e.mode === '160000'),
-      ...staged.filter((e) => e.mode === '160000'),
-    ];
-    const repoCache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
-    for (const path of old) {
-      const full = command.cwd === '.' ? path : command.cwd + '/' + path;
-      const nested = nestedRepositoryOf(root, full, cleanupLinks, repoCache);
-      if (nested?.kind === 'unreadable')
-        return refuse(`"${nested.path}" cannot be read, so another repository may lie there.`);
-      if (nested?.kind === 'repo')
-        return refuse(
-          `The old report "${path}" belongs to another repository "${nested.path}". Keep reports outside other repositories.`,
-        );
-    }
-    cleanupTracked = below(
+  const binaryPatterns = isCheck ? [] : gradleBinaryPatterns(inCheckout);
+  let expected: readonly ReturnType<typeof expectedReports>[] = [];
+  if (!isCheck) {
+    const entries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
+    const tracked = below(
       command.cwd,
-      [
-        ...new Set([
-          ...currentEntries.filter((e) => e.mode !== '040000').map((e) => e.path),
-          ...staged.map((e) => e.path),
-        ]),
-      ].sort(),
+      entries
+        .filter((e) => e.mode !== '040000')
+        .map((e) => e.path)
+        .sort(),
     );
-  }
-  const [kept] = trackedAmong([...old], cleanupTracked);
-  if (kept !== undefined) return refuse(`Git tracks the file "${kept}" at the place of a report.`);
-  for (const path of old)
-    try {
-      rmSync(join(folder, path), { force: true });
-    } catch {
-      return refuse(`the old report "${path}" cannot be deleted.`);
+    const links = entries.filter((e) => e.mode === '160000');
+    expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
+    const old = new Set<string>();
+    const cleanupPatterns = cleanupPatternsOf(command.reports);
+    for (const pattern of cleanupPatterns) {
+      const { files, unreadable } = await searchFiles(folder, pattern);
+      if (unreadable.length > 0)
+        return refuse(`"${unreadable[0]}" cannot be read, so an old report may lie there.`);
+      for (const path of files) {
+        const full = command.cwd === '.' ? path : command.cwd + '/' + path;
+        const child = containingSubmodule(links, full);
+        if (child !== undefined)
+          return refuse(
+            `The old report "${path}" belongs to submodule "${child}". Keep reports outside the submodule.`,
+          );
+        old.add(path);
+      }
     }
+    let cleanupTracked = tracked;
+    if (command.protectIndex && old.size > 0) {
+      let currentEntries: typeof entries;
+      let staged: readonly TrackedEntry[];
+      try {
+        currentEntries = await trackedEntries({ repository: root, git: command.git }, 'HEAD');
+        staged = indexedEntries(root, command.git);
+      } catch {
+        return refuse('Git state could not be read before cleaning reports.');
+      }
+      const cleanupLinks = [
+        ...links,
+        ...currentEntries.filter((e) => e.mode === '160000'),
+        ...staged.filter((e) => e.mode === '160000'),
+      ];
+      const repoCache = new Map<string, 'clean' | 'repo' | 'unreadable'>();
+      for (const path of old) {
+        const full = command.cwd === '.' ? path : command.cwd + '/' + path;
+        const nested = nestedRepositoryOf(root, full, cleanupLinks, repoCache);
+        if (nested?.kind === 'unreadable')
+          return refuse(`"${nested.path}" cannot be read, so another repository may lie there.`);
+        if (nested?.kind === 'repo')
+          return refuse(
+            `The old report "${path}" belongs to another repository "${nested.path}". Keep reports outside other repositories.`,
+          );
+      }
+      cleanupTracked = below(
+        command.cwd,
+        [
+          ...new Set([
+            ...currentEntries.filter((e) => e.mode !== '040000').map((e) => e.path),
+            ...staged.map((e) => e.path),
+          ]),
+        ].sort(),
+      );
+    }
+    const [kept] = trackedAmong([...old], cleanupTracked);
+    if (kept !== undefined)
+      return refuse(`Git tracks the file "${kept}" at the place of a report.`);
+    for (const path of old)
+      try {
+        rmSync(join(folder, path), { force: true });
+      } catch {
+        return refuse(`the old report "${path}" cannot be deleted.`);
+      }
+  }
 
   const log = openSync(join(own, 'output'), 'ax');
-  const output = command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
+  const output =
+    !isCheck && command.reports === 'stdout' ? openSync(join(copies, '0'), 'wx') : null;
   let ran: Awaited<ReturnType<typeof start>> | undefined;
   try {
     if (command.file !== null && realpathSync.native(command.start) !== command.file)
       return refuse(`"${command.start}" leads to another program than when the run was planned.`);
-    const destination = realpathSync.native(own);
-    writeFileSync(proof, '', { flag: 'wx', mode: 0o600 });
-    try {
-      ran = await start(command, folder, fresh, proof, log, output);
-    } finally {
-      finishProof(own, destination, proof, values, ran?.exit);
+    if (isCheck) {
+      ran = await start(command, folder, fresh, null, log, null);
+    } else {
+      const destination = realpathSync.native(own);
+      writeFileSync(proof, '', { flag: 'wx', mode: 0o600 });
+      try {
+        ran = await start(command, folder, fresh, proof, log, output);
+      } finally {
+        finishProof(own, destination, proof, values, ran?.exit ?? undefined);
+      }
     }
   } catch (error) {
     return refuse(`${(error as Error).message}.`);
   } finally {
     closeSync(log);
     if (output !== null) closeSync(output);
+  }
+
+  if (isCheck) {
+    if (ran.signal !== null || ran.exit === null)
+      return finish(
+        {
+          refusal:
+            ran.signal !== null
+              ? `The check was stopped by signal ${ran.signal}.`
+              : 'The check ended without an exit code.',
+          exit: null,
+          expected: 'none',
+          reports: [],
+          problems: [],
+        },
+        ran,
+      );
+    return finish({ expected: 'none', reports: [], problems: [] }, ran);
   }
 
   const check =

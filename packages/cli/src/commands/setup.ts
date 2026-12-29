@@ -36,7 +36,7 @@ import { shellWord } from '../shell-word.ts';
 import { commandWords } from './command-line.ts';
 import { MAXIMUM_COMMANDS } from './limits.ts';
 import { below, RUN_FOLDER } from './patterns.ts';
-import { commandsOf, settingsProblem } from './settings.ts';
+import { commandsOf, isCheckFormat, settingsProblem } from './settings.ts';
 
 export const COMMAND_OPTIONS = {
   '--test-command': 'list',
@@ -208,13 +208,19 @@ export function namedCommands(
       throw uncommitted(folder === '.' ? tool : folder);
     checkPlace(tool, folder, paths);
     const files = options.values('--test-reports')[index]!;
+    const format = formatOf(index);
+    if (isCheckFormat(format) && files !== 'stdout')
+      throw new CliRefusal(
+        'invalid_option',
+        '--test-format exit-code requires --test-reports stdout',
+      );
     commands.push({
       name: unused(identifier(tool), commands),
       ...(folder === '.' ? {} : { cwd: folder }),
       tool,
       ...(tool.startsWith('./') ? { wrapper: wrapperOf(tool, folder, paths) } : {}),
       args,
-      format: formatOf(index),
+      format,
       reports: files === 'stdout' ? files : [{ files }],
     });
   }
@@ -761,9 +767,11 @@ export function checkCommands(
   if (problem)
     throw new CliRefusal(
       'invalid_option',
-      origin?.fromCaller === false
-        ? `Automatic setup produced a report format that Temrax has no reader for. ${origin.hint ?? 'Name the test command explicitly with --test-command and --test-reports.'}`
-        : 'Temrax has no reader for the report format in --test-format',
+      problem.detail['reason'] === 'exit_code_requires_stdout'
+        ? 'Format "exit-code" requires "reports": "stdout" (--test-reports stdout).'
+        : origin?.fromCaller === false
+          ? `Automatic setup produced a report format that Temrax has no reader for. ${origin.hint ?? 'Name the test command explicitly with --test-command and --test-reports.'}`
+          : 'Temrax has no reader for the report format in --test-format',
     );
 }
 
