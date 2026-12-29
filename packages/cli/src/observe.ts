@@ -3367,6 +3367,11 @@ async function collectProject(
       ? {}
       : { measurementLine: measurementLine(writtenReport, request.measurementLine) }),
   };
+  if (collection.status === 'busy') {
+    const sentence =
+      'Temrax is still collecting results. Run `temrax observe` again in a few minutes.';
+    return { exit, status: collection.status, line, sentence, view: finalView };
+  }
   const noMergedChanges = finalCurrent.deliveries.every((item) =>
     item.reasons.includes('merge_unknown'),
   );
