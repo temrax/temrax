@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, posix } from 'node:path';
 import { temraxCommand, temraxInvocation } from './cli-name.ts';
 import { checkSubmodules, parseGithubOrigin } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
+import type { TestsNotRun } from './presets/index.ts';
 import type { PresetCommand } from './presets/types.ts';
 import { gitExecutable } from './settings.ts';
 import { shellWord } from './shell-word.ts';
@@ -70,6 +71,65 @@ export function unknownProject(paths: readonly string[]): CliRefusal {
 
 export const lowercaseFirst = (text: string) =>
   text.length > 0 ? text[0]!.toLowerCase() + text.slice(1) : text;
+
+/** Returns a Microsoft.Testing.Platform TRX hint when `global.json` selects MTP, else `null`. */
+export function dotnetMtpHint(
+  root: string,
+  folder: string,
+  paths: readonly string[],
+  notRun: readonly TestsNotRun[],
+): string | null {
+  const candidates = folder === '.' ? ['global.json'] : [`${folder}/global.json`, 'global.json'];
+  let isMtp = false;
+  for (const rel of candidates) {
+    if (!paths.includes(rel)) continue;
+    try {
+      const full = join(root, ...rel.split('/'));
+      const stats = lstatSync(full);
+      if (!stats.isFile() || stats.size > 1024 * 1024) continue;
+      const parsed = JSON.parse(readFileSync(full, 'utf8').replace(/^\uFEFF/u, '')) as unknown;
+      if (
+        parsed !== null &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        'test' in parsed &&
+        parsed.test !== null &&
+        typeof parsed.test === 'object' &&
+        !Array.isArray(parsed.test) &&
+        (parsed.test as { readonly runner?: unknown }).runner === 'Microsoft.Testing.Platform'
+      ) {
+        isMtp = true;
+        break;
+      }
+    } catch {
+      /* ignore unreadable or non-JSON global.json */
+    }
+  }
+  if (!isMtp) return null;
+  const projectFile = (() => {
+    const dotnetFile = notRun.find(({ technology }) => technology === '.NET')?.file;
+    if (dotnetFile) {
+      let dir = posix.dirname(dotnetFile);
+      while (dir !== '' && dir !== '.') {
+        const hit = paths.find(
+          (path) => posix.dirname(path) === dir && /\.(?:cs|fs|vb)proj$/iu.test(path),
+        );
+        if (hit) return hit;
+        const parent = posix.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+    return null;
+  })();
+  const relativeProject =
+    projectFile && folder !== '.' && projectFile.startsWith(`${folder}/`)
+      ? projectFile.slice(folder.length + 1)
+      : projectFile;
+  const projectArg =
+    relativeProject && shellWord(relativeProject) !== null ? `--project ./${relativeProject} ` : '';
+  return `Found .NET tests using Microsoft.Testing.Platform (from global.json), which automatic setup could not configure. Run ${temraxCommand('init')} --test-command "dotnet test ${projectArg}--no-restore -p:UseSharedCompilation=false --results-directory {reports} --report-trx --report-trx-filename dotnet.trx" --test-format trx --test-reports "{reports}/dotnet.trx".`;
+}
 
 export function hintForTechnology(title: string, sample?: PresetCommand): string {
   if (sample && title === 'Java or Kotlin')
