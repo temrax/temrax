@@ -341,6 +341,29 @@ test('a cut on main also makes history incomplete without a cut on the head', as
   assert.equal((await read(head, main)).complete, false);
 });
 
+test('the main boundary cannot disappear when its tip has already been joined', async (t) => {
+  const { repo, base, add, read } = history(t);
+  const old = add([base], 'Criterion frommain: on main => 8');
+  const cut = add([old], 'cut');
+  const later = add([cut], 'later');
+  const work = add([old], ask);
+  const joins = [cut, later].map((main) => ({ main, head: add([work, main], 'joined') }));
+  for (const { main, head } of joins) {
+    const full = await read(head, main);
+    assert.equal(full.complete, true);
+    assert.deepEqual(
+      full.criteria.map((c) => c.id),
+      ['amount'],
+    );
+  }
+  writeFileSync(join(repo.repository, '.git', 'shallow'), cut + '\n');
+  for (const { main, head } of joins) {
+    const r = await read(head, main);
+    assert.equal(r.complete, false);
+    assert.deepEqual(r.unreadable, []);
+  }
+});
+
 test('invalid UTF-8 bytes are unreadable even without an encoding header', async (t) => {
   const { repo, base, tree, read } = history(t);
   const who = 'Name <test@example.invalid> 1000000000 +0000';
