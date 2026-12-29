@@ -123,7 +123,7 @@ test('logging alone gets one stop after tests and a real observation then verifi
     first.answer.message,
     'The tests passed. Nothing was merged yet. No test reports a value for: total (expected "2"). This is the only stop for criteria on this branch on this computer.',
   );
-  assert.ok(first.answer.next[0].includes("await t.test('total=' + total.toFixed(2)"));
+  assert.ok(first.answer.next[0].includes("await t.test('total=' + String(count)"));
   assert.deepEqual(at.service.advances(), []);
   assert.equal(calls.requests, 0);
   assert.equal(git(work, ['for-each-ref', 'refs/temrax/proofs']), '');

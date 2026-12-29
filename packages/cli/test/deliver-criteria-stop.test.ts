@@ -96,6 +96,14 @@ test('new instructions stop once on each branch, then an unnamed change lands wi
     first.answer.next[0],
     /Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70/u,
   );
+  assert.ok(
+    first.answer.next[0].includes('Two results in one sentence of the request get two lines.'),
+  );
+  assert.ok(
+    first.answer.next[0].includes(
+      'Criterion empty-order: an order without items is refused with this message => Order is empty',
+    ),
+  );
   const folder = join(host.home, '.temrax', 'state', 'verify', 'criteria');
   const [note] = readdirSync(folder);
   assert.match(note!, /^[a-f0-9]{64}$/u);
@@ -178,7 +186,7 @@ test('unreadable, conflicting, reserved and missing results share one stop and o
   assert.match(answer.next[0], /Criterion line-[a-f0-9]{8} dropped: written again as <name>/u);
   assert.ok(answer.next[0].includes('Criterion balance: <request> => <value>'));
   assert.ok(answer.next[0].includes('Criterion audit dropped: written again as <another name>'));
-  assert.ok(answer.next[1].includes("await t.test('units-after=' + total.toFixed(2), () => {});"));
+  assert.ok(answer.next[1].includes("await t.test('units-after=' + String(count), () => {});"));
   assert.equal(
     answer.next.at(-1),
     'Commit, push and run "temrax deliver" again. Temrax compares both values as text: 107.7 is not 107.70.',

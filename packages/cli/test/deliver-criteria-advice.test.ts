@@ -67,7 +67,38 @@ test('the examples follow the project commands, including a Vitest report writte
   assert.deepEqual(example({ adapter: 'python' }), [python]);
   assert.deepEqual(own('pytest', ['--junitxml=tests.xml']), [python]);
   assert.deepEqual(own('tool', []), [
-    'If the environment variable TEMRAX_PROOF is set, append the line total-with-tax=107.70 to the file it names.',
+    'If the environment variable TEMRAX_PROOF is set, append one line to the file it names: total-with-tax= followed by the value the test measured.',
+  ]);
+});
+
+test('report a measured message or count without copying the requested text into code', () => {
+  const report = (stack: StackConfig, expected = 'Order is empty') => {
+    const tests = [{ id: 'empty-order', expected }];
+    const stop = criteriaStop({ ...gaps, tests }, stack, true);
+    assert.ok(stop.message.includes('empty-order (expected ' + JSON.stringify(expected) + ')'));
+    const advice = stop.next[0]!;
+    assert.ok(advice.includes('Report what the test measured, never the expected text itself.'));
+    assert.ok(!advice.includes(expected));
+    return advice.split('\n').slice(1);
+  };
+  const go = {
+    adapter: 'command',
+    commands: [command({ tool: 'go', format: 'go-json' })],
+  } as const;
+  assert.deepEqual(report({ adapter: 'node' }), [
+    "node --test: await t.test('empty-order=' + error.message, () => {});",
+    "Vitest: await annotate(error.message, 'empty-order');",
+  ]);
+  assert.deepEqual(report({ adapter: 'python' }), [
+    'record_property("empty-order", str(error.value))',
+  ]);
+  assert.deepEqual(report(go), ['t.Attr("empty-order", err.Error())']);
+  assert.deepEqual(report(go, '-12'), ['t.Attr("empty-order", fmt.Sprint(count))']);
+  assert.deepEqual(report({ adapter: 'python' }, '12'), [
+    'record_property("empty-order", str(count))',
+  ]);
+  assert.deepEqual(report({ adapter: 'command', commands: [command({ format: 'jest-json' })] }), [
+    "if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, 'empty-order=' + error.message + '\\n');",
   ]);
 });
 

@@ -786,21 +786,39 @@ export interface CriteriaGaps {
   readonly later: boolean;
 }
 
-function toolExample(stack: StackConfig, name: string) {
-  const node = `await t.test('${name}=' + total.toFixed(2), () => {});`;
-  const vitest = `await annotate(total.toFixed(2), '${name}');`;
-  const python = `record_property("${name}", f"{total:.2f}")`;
+function measuredValue(expected: string) {
+  if (/^-?\d+\.\d{2}$/u.test(expected))
+    return {
+      js: 'total.toFixed(2)',
+      python: 'f"{total:.2f}"',
+      go: 'fmt.Sprintf("%.2f", total)',
+    };
+  if (/^-?\d+(?:\.\d+)?$/u.test(expected)) {
+    const value = expected.includes('.') ? 'total' : 'count';
+    return { js: `String(${value})`, python: `str(${value})`, go: `fmt.Sprint(${value})` };
+  }
+  return { js: 'error.message', python: 'str(error.value)', go: 'err.Error()' };
+}
+
+function toolExample(
+  stack: StackConfig,
+  { id: name, expected } = { id: 'total-with-tax', expected: '107.70' },
+) {
+  const measured = measuredValue(expected);
+  const node = `await t.test('${name}=' + ${measured.js}, () => {});`;
+  const vitest = `await annotate(${measured.js}, '${name}');`;
+  const python = `record_property("${name}", ${measured.python})`;
   if (stack.adapter === 'node') return 'node --test: ' + node + '\nVitest: ' + vitest;
   if (stack.adapter === 'python') return python;
   const commands = stack.commands ?? [];
   const lines = commands.map(({ tool, args = [], format }) => {
-    if (format === 'go-json') return `t.Attr("${name}", fmt.Sprintf("%.2f", total))`;
+    if (format === 'go-json') return `t.Attr("${name}", ${measured.go})`;
     if (format === 'jest-json')
-      return `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + total.toFixed(2) + '\\n');`;
+      return `if (process.env.TEMRAX_PROOF) fs.appendFileSync(process.env.TEMRAX_PROOF, '${name}=' + ${measured.js} + '\\n');`;
     if ([tool, ...args].some((arg) => arg.includes('vitest'))) return vitest;
     if (args.some((arg) => arg === '--junitxml' || arg.startsWith('--junitxml='))) return python;
     if (args.includes('--test-reporter=junit')) return node;
-    return `If the environment variable TEMRAX_PROOF is set, append the line ${name}=107.70 to the file it names.`;
+    return `If the environment variable TEMRAX_PROOF is set, append one line to the file it names: ${name}= followed by the value the test measured.`;
   });
   return [...new Set(lines)].join('\n');
 }
@@ -836,9 +854,9 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
         (incomplete
           ? 'If no commit in the full history names the requested results, write'
           : 'Write') +
-          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Write the short value itself, not a sentence: Temrax compares it as text.',
+          ' one line for each result into a commit message; an empty commit is fine. One value for each line, taken from the request and not from your code. Write the short value itself, not a sentence: Temrax compares it as text. Two results in one sentence of the request get two lines.',
         'Criterion total-with-tax: an order of 100 with 7.7 % tax => 107.70',
-        'Criterion empty-order: an order without items is refused => refused',
+        'Criterion empty-order: an order without items is refused with this message => Order is empty',
       ].join('\n'),
     );
   }
@@ -871,8 +889,8 @@ export function criteriaStop(gaps: CriteriaGaps, stack: StackConfig, tested = fa
     );
   if (missing || tests.length) {
     next.push(
-      'Let the test that observes a result report the value it measured, under the same name, as its last line:\n' +
-        toolExample(stack, tests[0]?.id ?? 'total-with-tax'),
+      'Report what the test measured, never the expected text itself. Use the same name on the last line of the test:\n' +
+        toolExample(stack, tests[0]),
     );
   }
   if (!incomplete || next.length > 1)
