@@ -32,8 +32,9 @@ test('only a build that stops before reporting tests gets the shell variable hin
   assert.match(hint ?? '', /CALCULATOR environment variable not set!/u);
   assert.match(
     hint ?? '',
-    /non-secret variable.*evidence\.stack\.environment.*--test-environment <NAME>/u,
+    /non-secret variable.*evidence\.stack\.environment in temrax\.config\.json on the default branch/u,
   );
+  assert.doesNotMatch(hint ?? '', /--test-environment/u);
   const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
   assert.equal(failed, cures.redTestOfCommand);
   assert.doesNotMatch(failed ?? '', /--test-environment/u);
@@ -911,5 +912,16 @@ test('V1.338 (L6): deliveryMergedMessage and deliveryGitHostMergedMessage count 
   assert.equal(
     gh({ passed: 1, skipped: 0 }),
     '1 test passed on commit 6c09133. Pull request #1 is merged into main.',
+  );
+});
+
+test('a Gradle quality task can fail after all slugify tests pass', () => {
+  const check = { ...command([], '/state/output'), name: 'gradle-check' };
+  const hint = runCure('red_evidence', [], [check])!;
+  assert.match(hint, /tests (?:all )?passed.*(?:quality|lint|style) check/iu);
+  assert.doesNotMatch(hint, /failed before/u);
+  assert.equal(
+    runCure('red_evidence', [], [{ ...check, failed: ['slug'] }]),
+    cures.redTestOfCommand,
   );
 });

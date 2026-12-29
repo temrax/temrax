@@ -894,6 +894,29 @@ function stackOf(root: string) {
   return node && python ? 'mixed' : python ? 'python' : node ? 'node' : 'unknown';
 }
 
+function phpAndNodeChoice(
+  paths: readonly string[],
+  stack: string,
+  commands: readonly TestCommandConfig[],
+) {
+  if (!paths.includes('composer.json') || !paths.includes('package.json')) return null;
+  const php = commands.some(({ tool }) => tool === 'php' || tool === 'composer');
+  const node =
+    stack === 'node' || commands.some(({ tool }) => /^(?:node|npm|npx|pnpm|yarn|bun)$/u.test(tool));
+  const found = 'Found package.json and composer.json.';
+  if (php && node) return found + ' Setup includes both Node and PHP commands.';
+  if (!php && !node) return null;
+  const choice = php
+    ? 'Setup selected PHP. To include Node tests, use the command for your runner.'
+    : 'Setup selected Node. To include PHP tests, use the command for your runner.';
+  return [
+    found,
+    choice,
+    hintForTechnology(php ? 'JavaScript' : 'PHP'),
+    'Include every suite you need. For an existing configuration, keep its settings and add the commands under evidence.stack.commands with the command adapter.',
+  ].join(' ');
+}
+
 /** The text of an ordinary file of the project, or `null`. */
 const textIn = (root: string) => (path: string) => {
   const file = join(root, path);
@@ -1856,6 +1879,7 @@ export async function init(
     scriptsOf(readManifest(read, 'package.json'))['test']?.startsWith('node --test ')
       ? 'Temrax cannot reproduce this Node test script, so give the full command and report with --test-command and --test-reports.'
       : problem;
+  const mixedChoice = phpAndNodeChoice(files.paths, stack, configured);
   const pendingChecks =
     changes.length === 0 && saved.checks?.length && hint
       ? 'Resolve the required checks before verification.'
@@ -1930,7 +1954,7 @@ export async function init(
       ...(omitted > 0 ? { omitted } : {}),
       ...(scripts.length > 0 ? { scriptOnly: scripts } : {}),
       ...(jsonNotes.length > 0 ? { notes: jsonNotes } : {}),
-      ...(topHint ? { hint: topHint } : {}),
+      ...(topHint || mixedChoice ? { hint: [topHint, mixedChoice].filter(Boolean).join(' ') } : {}),
       clients,
       hostChecked: other?.checked ?? arg === undefined,
       ...(githubHost === publicHost ? {} : { githubHost }),
@@ -1995,6 +2019,7 @@ export async function init(
   const terminal = host.terminal?.();
   const notes = [
     ...teamNotes,
+    ...(mixedChoice ? [mixedChoice] : []),
     ...(hint === null
       ? []
       : [pendingChecks ? hint : `Setup is in place. The tests cannot run yet: ${hint}`]),

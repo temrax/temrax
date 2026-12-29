@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { commands } from '../src/presets/javascript.ts';
+import { inspectScriptLink } from '../src/presets/javascript-scripts.ts';
 
 function plannedScripts(scripts: Record<string, string>, manifest: Record<string, unknown> = {}) {
   const files: Record<string, string> = {
@@ -106,5 +107,28 @@ test('equivalent filter spellings still run once', () => {
     ['vitest run --dir unit', 'vitest run --dir=unit'],
   ] as const) {
     assert.deepEqual(plannedScripts({ test, 'test:extra': extra }), ['test'], test);
+  }
+});
+
+test('streamdown runs one Vitest suite when coverage precedes run', () => {
+  const test = 'vitest run';
+  assert.deepEqual(plannedScripts({ test, 'test:coverage': 'vitest --coverage run' }), ['test']);
+  assert.deepEqual(
+    plannedScripts({ test, 'test:coverage': 'vitest --coverage run --project web' }),
+    ['test', 'test:coverage'],
+  );
+});
+
+test('the Vitest run keyword is distinct from project names and paths', () => {
+  for (const tool of ['vitest', './node_modules/.bin/vitest']) {
+    const coverage = inspectScriptLink(tool + ' --coverage=true run');
+    assert.equal(coverage.kind, 'runner');
+    assert.equal(coverage.addRun, false);
+    assert.deepEqual(coverage.args, ['--coverage=true']);
+    for (const flag of ['--project', '--']) {
+      const selected = inspectScriptLink(tool + ' --coverage ' + flag + ' run');
+      assert.equal(selected.kind, 'runner');
+      assert.deepEqual(selected.args, ['--coverage', flag, 'run']);
+    }
   }
 });
