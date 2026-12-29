@@ -72,9 +72,6 @@ function performanceFigures(outcomes) {
       : tile('Median time to a verified outcome', verifiedTime, lasted, [
           'From the start of the work until the change landed. ',
           `Known for ${verifiedTime.count} of ${plural(verified, 'verified outcome')}. `,
-          figures.time.value === null
-            ? null
-            : `All landed outcomes: ${lasted(figures.time.value)}, known for ${figures.time.count}.`,
         ]);
   hero.classList.add('ui-hero');
   if (single !== null) restsOn(hero, 1, 'outcome');
@@ -100,7 +97,6 @@ function performanceFigures(outcomes) {
 
 function speedPanel(outcomes) {
   const rows = setupsOf(outcomes, timeRank);
-  const peak = Math.max(...rows.map((row) => row.size ?? 0));
   const shown = recordedFigures();
   const cells = (row, time) => [
     time,
@@ -113,31 +109,29 @@ function speedPanel(outcomes) {
   return tablePanel({
     id: 'speed',
     title: 'Which setup is fast and clean',
-    lead: 'Model and effort of the implementer, the fastest first. Reviews and findings are the average for each reviewed outcome, direct cost is what was recorded for each verified one. The setups may have done work of different size, so a short time can also mean a small change.',
+    lead: 'Within each review level, the shortest median time to land a verified change comes first. Reviews and findings are averages per reviewed outcome. Direct cost covers verified outcomes. Smaller changes can take less time.',
     columns: [
       ['Implementer'],
-      ['Median time to land'],
+      ['Median time to land a verified change'],
       ...shown.map(({ column }) => [column, true]),
       ['Direct (USD)', true],
       ['Verified', true],
       ['Landed', true],
     ],
-    groups: [
-      setupRows(
-        rows,
+    groups: setupGroups(rows, (group) => {
+      const peak = Math.max(1, ...group.map((row) => row.size ?? 0));
+      return setupRows(
+        group,
         (row, index) => {
-          const time = figure(row.time, row.landed, lasted);
+          const time = verifiedMedian(row);
           const drawn = row.size === null ? time : measure(row.size / peak, time, index === 0);
           return { head: implementerName(row), cells: cells(row, drawn) };
         },
-        `fewer than ${MINIMUM} known times`,
+        `fewer than ${MINIMUM} verified times`,
         (sum) => [tooFew(), ...shown.map(() => ''), '', ...cells(sum, null).slice(-2)],
-      ),
-    ],
-    foot:
-      rows.length < 2
-        ? null
-        : { head: 'All outcomes', cells: cells(all, figure(all.time, all.landed, lasted)) },
+      );
+    }),
+    foot: rows.length < 2 ? null : { head: 'All outcomes', cells: cells(all, verifiedMedian(all)) },
     note: TOO_FEW,
   });
 }
@@ -165,8 +159,8 @@ function comparedRows(a, b) {
   const known = ({ key, name, show, apart = show }) => ({
     head: name,
     cells: [
-      figure(a[key], a.landed, show),
-      figure(b[key], b.landed, show),
+      key === 'verifiedTime' ? verifiedMedian(a) : figure(a[key], a.landed, show),
+      key === 'verifiedTime' ? verifiedMedian(b) : figure(b[key], b.landed, show),
       a[key].value === null || b[key].value === null
         ? nothing()
         : signed(b[key].value - a[key].value, apart),
@@ -184,15 +178,17 @@ function comparedRows(a, b) {
     const few = Math.min(a.verified, b.verified) < MINIMUM;
     const difference = few
       ? nothing()
-      : missing
-        ? [unknown(), sub('implementer cost is missing')]
-        : costDifference(a[key], b[key]);
+      : unpricedUsage(a) || unpricedUsage(b)
+        ? [unknown(), sub('unpriced usage')]
+        : missing
+          ? [unknown(), sub('implementer cost is missing')]
+          : costDifference(a[key], b[key]);
     return { head: name, cells: [cell(a), cell(b), difference] };
   };
   return [
     count('Landed outcomes', 'landed'),
     count('Verified outcomes', 'verified'),
-    known({ key: 'time', name: 'Median time to land', show: lasted }),
+    known({ key: 'verifiedTime', name: 'Median time to land a verified change', show: lasted }),
     ...recordedFigures().map(known),
     cost('Recorded direct cost per verified outcome (USD)', 'direct'),
     cost('Recorded all-in cost per verified outcome (USD)', 'allIn'),
@@ -209,8 +205,16 @@ const COMPARISONS = {
   setup: {
     name: 'Two implementer setups',
     sides({ outcomes }, view) {
-      const rows = setupsOf(outcomes, () => null).filter(({ order }) => order === 0);
-      const byLanded = rows.toSorted((a, b) => b.landed - a.landed);
+      const groups = Map.groupBy(
+        outcomes.filter((item) => isSetup(item.implementer)),
+        (item) => keyOf(item.implementer),
+      );
+      const byLanded = [...groups.values()]
+        .map((group) => ({
+          implementer: group[0].implementer,
+          landed: group.filter((item) => item.landedAt !== null).length,
+        }))
+        .sort((a, b) => b.landed - a.landed);
       const options = byLanded.map(({ implementer }) => [
         keyOf(implementer),
         `${implementer.model} · ${effortName(implementer)}`,
@@ -220,9 +224,8 @@ const COMPARISONS = {
       const b = has(view.b) ? view.b : options.find(([value]) => value !== a)?.[0];
       if (b === undefined) return null;
       const pick = (key) => {
-        const { implementer } = byLanded.find((row) => keyOf(row.implementer) === key);
-        const own = (item) => isSetup(item.implementer) && keyOf(item.implementer) === key;
-        return [setup(implementer), outcomes.filter(own)];
+        const group = groups.get(key);
+        return [setup(group[0].implementer), group];
       };
       return {
         fields: [
@@ -264,10 +267,14 @@ const COMPARISONS = {
       const split = ({ at }) =>
         around(outcomes, Date.parse(at), Math.min(LONGEST, now - Date.parse(at)));
       // The newest change that says something about time comes first.
-      const enough = (change) =>
-        split(change).every(
-          (side) => medianOf(side.map((item) => item.startToLandedSeconds)).value !== null,
+      const enough = (change) => {
+        const [before, after] = split(change);
+        const timed = (items) =>
+          items.filter((item) => item.state === 'verified' && item.startToLandedSeconds !== null);
+        return matchedReviews(timed(before), timed(after)).some(
+          ([, a, b]) => a.length >= MINIMUM && b.length >= MINIMUM,
         );
+      };
       const chosen =
         COST.changes.find(({ at }) => at === view.a) ??
         COST.changes.find(enough) ??
@@ -294,9 +301,20 @@ const COMPARISONS = {
 };
 const everyPeriod = (view, now) => select(COST, { ...view, period: 'all' }, now).outcomes;
 
+/** Match setups, periods and changes by the review recorded for each delivery. */
+function matchedReviews(left, right) {
+  const a = reviewGroups(left);
+  const b = reviewGroups(right);
+  return REVIEW_LEVELS.filter((level) => a.has(level) && b.has(level)).map((level) => [
+    level,
+    a.get(level),
+    b.get(level),
+  ]);
+}
+
 function comparePanel(shown, view, change) {
   // Below this count no choice gives both sides a figure.
-  if (summaryOf(COST.outcomes).landed < 2 * MINIMUM) return null;
+  if (COST.outcomes.filter((item) => item.landedAt !== null).length < 2 * MINIMUM) return null;
   const kinds = Object.entries(COMPARISONS).filter(
     ([key]) => key !== 'change' || COST.changes.length > 0,
   );
@@ -322,7 +340,7 @@ function comparePanel(shown, view, change) {
       field(key, label, options, value, (chosen) => ({ [key]: chosen })),
     ),
   );
-  const title = 'What a change brought';
+  const title = 'Compare setups or periods';
   if (compared === null)
     return h(
       'section',
@@ -336,6 +354,7 @@ function comparePanel(shown, view, change) {
       ),
     );
   const [a, b] = compared.sides;
+  const matched = matchedReviews(a[1], b[1]);
   // A phone has no room for a setup in the header. The fields above name it.
   const side = (letter, name) => [
     letter,
@@ -344,10 +363,22 @@ function comparePanel(shown, view, change) {
   return tablePanel({
     id: 'compare',
     title,
-    lead: compared.about,
+    lead: compared.about + ' Only deliveries with the same recorded review level are compared.',
     tools,
     columns: [['Figure'], [side('A', a[0]), true], [side('B', b[0]), true], ['Difference', true]],
-    groups: [comparedRows(summaryOf(a[1]), summaryOf(b[1]))],
+    groups: matched.length
+      ? matched.map(([level, left, right]) => [
+          reviewHeading(level, 4),
+          ...comparedRows(summaryOf(left), summaryOf(right)),
+        ])
+      : [
+          [
+            {
+              head: 'No deliveries with the same review level on both sides.',
+              cells: ['', '', ''],
+            },
+          ],
+        ],
     note: ['This shows a difference and does not prove its cause. ', TOO_FEW],
   });
 }
