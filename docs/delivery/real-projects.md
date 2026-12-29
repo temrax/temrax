@@ -1,9 +1,9 @@
 # Real-world project trials
 
-Before releasing 1.1.0, we ran Temrax against real open-source repositories across all supported
-languages and test frameworks. Each project was checked by running its own tests first, running
-`temrax init`, running `temrax verify run` on a green commit to compare test-case counts one-for-one,
-and planting one failing test to confirm Temrax turned red and named the broken test.
+These trials record what worked before the release of 1.1.0. For current support, see the
+[README](../../README.md). We started with each project's own tests, then ran `temrax init`.
+Where setup succeeded, we compared the project's test counts with `temrax verify run` and
+checked whether Temrax named a failing test that we added.
 
 Projects that failed during setup or verification are listed alongside the ones that passed, with
 the exact reason why. In the tables below, `notRun` is the list of tests setup left out,
@@ -16,9 +16,9 @@ Ten well-known repositories that had never been tested with Temrax were picked a
 run on a single frozen pre-release build in isolated offline Linux containers, with no fixes made
 between projects.
 
-**Summary:** **6 of 10** were set up by `temrax init` without flags and verified green and red;
-**1 of 10** passed green and red with the exact `--test-command` line `temrax init` printed;
-**3 of 10** failed on preset gaps that are now fixed or tracked for 1.1.0.
+**6 of 10** passed green and red without flags. **1 of 10** passed both with the exact
+`--test-command` line from `temrax init`. **3 of 10** failed. The suggested command for Vue
+included failing browser tests. Resilience4j and Zap stopped with `no_results`.
 
 | Project (tag or commit)                                  | Stack                                              | `temrax init`                                                                               | Own vs Temrax green                                                                                  | Red test named                                                          | Outcome                                                                           |
 | -------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -40,10 +40,9 @@ Windows `net48` build target), and `encode/httpx` (`0.29.0`, 3/1,418 offline DNS
 
 ## Support matrix trials across languages and frameworks
 
-To verify every language, package manager and test framework named in the README support matrix,
-each open claim was tested on hosted Linux runners (Node 24.14, Python 3.12, JDK 11 and 21, .NET 8
-and 9, Go 1.24, PHP 8.4, Swift 6.2, CMake 3.21.4). Claims without a passing green and red proof
-were removed from the support matrix.
+We tested the remaining claims in the README for 1.1.0 on hosted Linux runners
+(Node 24.14, Python 3.12, JDK 11 and 21, .NET 8 and 9, Go 1.24, PHP 8.4, Swift 6.2,
+CMake 3.21.4). We removed claims without a passing green and red proof from that matrix.
 
 | Claim                                             | Project (commit)                                                                       | `temrax init`                                                                                                                                                           | Own vs Temrax green                                                                                                  | Red test named                                                        | Notes                                                                                                        |
 | ------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -64,9 +63,9 @@ were removed from the support matrix.
 
 ### Candidates that failed or exposed preset bugs during matrix trials
 
-- **`tkem/cachetools` (`e1d6511a`, Python `unittest` + external venv):** Own `unittest` and `pytest 9.2` runs passed (500 tests + 158 subtests). Temrax failed for two real reasons in the pytest runner: (1) missing `-B` wrote untracked `__pycache__/` folders into a repo whose `.gitignore` ignores only `*.pyc` (`dirty_tree`); (2) pytest 9.2 reports `tests="658"` on `<testsuite>` while emitting 500 `<testcase>` elements for `unittest.TestCase.subTest(...)`, which failed strict total matching (`no_results` on green, missing failure name on red). Both are fixed for 1.1.0.
-- **`americanexpress/jest-image-snapshot` (`1a9a025c`, Jest + npm):** Own `npm test` passed (104/104) and `temrax init` exited 0, but Temrax appended `--ci` over the project's explicit `--ci=false` script flag, causing 26 false snapshot failures. Fixed in the JavaScript preset for 1.1.0.
-- **`meta/jscodeshift` (`e4481523`, Jest + npm):** Own `npm test` (`jest --bail`) passed (250: 249 pass, 1 skip) and Temrax green passed 250/250, but on a planted red test Jest `--bail` exited without writing `--outputFile` (`No report at "{reports}/jest.json"`). Fixed in the JavaScript preset for 1.1.0.
+- **`tkem/cachetools` (`e1d6511a`, Python `unittest` + external venv):** Own `unittest` and `pytest 9.2` runs passed (500 tests + 158 subtests). Temrax failed for two real reasons in the pytest runner: (1) missing `-B` wrote untracked `__pycache__/` folders into a repo whose `.gitignore` ignores only `*.pyc` (`dirty_tree`); (2) pytest 9.2 reports `tests="658"` on `<testsuite>` while emitting 500 `<testcase>` elements for `unittest.TestCase.subTest(...)`, which failed strict total matching (`no_results` on green, missing failure name on red). The Python preset now uses `-B`. The report reader accepts extra passing subtests in a single pytest suite when its other counters match.
+- **`americanexpress/jest-image-snapshot` (`1a9a025c`, Jest + npm):** Own `npm test` passed (104/104) and `temrax init` exited 0, but Temrax appended `--ci` over the project's explicit `--ci=false` script flag, causing 26 false snapshot failures. The preset now respects `--ci=false`.
+- **`meta/jscodeshift` (`e4481523`, Jest + npm):** Own `npm test` (`jest --bail`) passed (250: 249 pass, 1 skip) and Temrax green passed 250/250, but on a planted red test Jest `--bail` exited without writing `--outputFile` (`No report at "{reports}/jest.json"`). Setup now refuses `jest --bail` and explains why.
 - **Unhealthy upstream npm/Jest candidates (failed before Temrax):** `winstonjs/winston` (own `npm test` hung past 12 minutes), `ArtiomTr/jest-coverage-report-action` (`82bc34a0`, `npm ci` failed on `fsevents`), `jest-community/jest-junit` (`5fc51895`, own `npm test` failed on Node 24 without `--experimental-vm-modules`).
 - **Additional Yarn Berry `node_modules` probes:** `jest-community/jest-extended` (`3222f10f`) refused cleanly at `init` on its extra `test:vitest` script; `callstack/react-native-testing-library` (`da5101c0`) refused cleanly at `init` on a nested `codemods/v14-async-functions` package outside workspaces.
 
@@ -88,7 +87,8 @@ exact broken test.
 
 ## What stayed unproven and was dropped from 1.1.0
 
-- **Jest with Bun** (`bun test` alone is verified in a small fixture, not Jest invoked through Bun).
+- **Jest with Bun** (the small fixture tested only `bun test`).
 - **Scala ZIO Test** (no project tried).
-- **Swift on macOS** (Swift packages are verified on Linux; macOS trials remain open).
-- **C++ on Windows with Visual Studio 2022 or 2026** (deferred until automatic `vctip.exe` handling lands; see [C and C++](../technologies/cpp.md)).
+- **Swift on macOS** (the Swift trials ran on Linux).
+- **C++ on Windows with Visual Studio 2022 or 2026** (see [C and C++](../technologies/cpp.md)
+  for the manual step to prevent `vctip.exe` from keeping the build open).

@@ -19,12 +19,12 @@ record 0012 decision 2 gives dispatch, results, artifacts and concurrency to the
 adapters do not depend on each other, so the GitHub calls this needs live in the adapter's
 `github` module; the VCS part of `vcs-github` (pull requests, checks, merge) is later work.
 
-**GitHub access.** Only through the `gh` CLI with an argument vector the adapter builds, never a
-shell: `gh api --hostname github.com --method <GET|POST> <endpoint>` (the GitHub Actions CI adapter
-and server queue check stay on `github.com` in 1.1.0, refusing Enterprise hosts with
-`enterprise_unsupported`), with a fixed allow-list of
-five endpoints of the one bound repository (branch head, workflow dispatch, workflow runs of a head,
-run artifacts, one artifact archive). Every value in an endpoint is checked first (repository
+**GitHub access.** The adapter calls `gh api --hostname <host> --method <GET|POST> <endpoint>`
+with an argument vector and no shell. The host defaults to `github.com`. The server queue check
+requires `github.com` and refuses Enterprise hosts with `enterprise_unsupported`.
+The adapter uses a fixed list of five endpoints for the bound repository (branch head, workflow
+dispatch, workflow runs of a head, run artifacts, one artifact archive). Every value in an
+endpoint is checked first (repository
 `owner/name`, workflow file name, branch name, 40-hex head, decimal IDs); a request body goes on
 stdin. The child gets the caller's environment without `GH_HOST`, `GH_REPO` and `GH_DEBUG`; its
 stderr is never read; a failed call refuses with a fixed code. Answers are read exactly: size
