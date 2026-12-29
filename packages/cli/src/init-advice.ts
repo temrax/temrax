@@ -348,13 +348,18 @@ export function ignoredNote(ignored: readonly IgnoredFile[], needed: readonly st
       ? `Without ${vital.join(' and ')} the tests cannot run in any other checkout.`
       : 'Nobody else would get what stands in there.';
   const words = ignored.map(({ name }) => shellWord(name));
+  return words.includes(null)
+    ? `${missed} Force Git to add only ${ignored.map(({ name }) => name).join(', ')} to the commit.`
+    : `${missed} Add them with: git add --force ${words.join(' ')}`;
+}
+
+/** Keep personal ignore paths and raw patterns on the terminal. */
+export function ignoredDetails(ignored: readonly IgnoredFile[]): readonly string[] {
+  if (!ignored.length) return [];
   return [
     'Git ignores files of this setup and would leave them out of the commit:',
     ...ignored.map(({ name, rule }) => `  ${name} (${rule})`),
-    words.includes(null)
-      ? `${missed} Force Git to add the listed files to the commit.`
-      : `${missed} Add them with: git add --force ${words.join(' ')}`,
-  ].join('\n');
+  ];
 }
 
 /** The submodules that the project has registered. Git holds each as an entry of its own mode. */

@@ -381,14 +381,14 @@ export const cures = {
     'Bundler could not find RSpec. Run "bundle install" in the folder with the Gemfile, then run Temrax again.',
   redMissingPytest:
     'A test command failed because Python could not find pytest in this checkout\'s environment. Install the project dependencies in this checkout or worktree (for example "uv sync", "poetry install", or activating an environment with pytest). Check "python -m pytest --version" in that environment, then run Temrax again.',
-  redCommand: `A test command failed before it reported a failed test, for example because dependencies are not installed in this checkout (such as in a fresh worktree) or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
+  redCommand: `The command failed without reporting a failed test. If all tests passed, a later quality check may have failed. A stop before testing can mean that dependencies are not installed in a fresh worktree or the build does not compile. The end of the file under "output" shows the cause. ${AGAIN}`,
   missingCommandTool: (hasOutput: boolean) =>
     hasOutput
       ? 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again; the end of the file under "output" shows the cause.'
       : 'A test command could not find its tool in this checkout (for example in a new worktree before installing dependencies). Install the project dependencies and run Temrax again.',
   redMissingReports: `A test command ended with a non-zero exit code without naming a failed test, and "problems" reports missing or overwritten test reports. Check "problems" and the file under "output" for the cause. ${AGAIN}`,
   silentMissingReports: `A test command ended with a non-zero exit code without naming a failed test, and "problems" reports missing or overwritten test reports. Check "problems" for the cause. ${AGAIN}`,
-  silentCommand: `A test command failed before it reported a failed test, and it printed nothing. Run it in this checkout to see why. ${AGAIN}`,
+  silentCommand: `The command failed without reporting a failed test. It may have stopped before testing or during a quality check after the tests passed. It printed nothing. Run it in this checkout to see why. ${AGAIN}`,
   rateLimited: (retryAfter?: string) => {
     const at = formatUtcMinute(retryAfter);
     return at === null
@@ -650,7 +650,7 @@ export function runCure(
         const buildAgain =
           'If this computer lacks what the project asks for, install it and run Temrax again (no commit needed). ' +
           'Otherwise repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.' +
-          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch or pass --test-environment <NAME> to temrax init.';
+          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
