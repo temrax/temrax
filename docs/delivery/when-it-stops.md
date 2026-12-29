@@ -138,8 +138,10 @@ pattern with a specific folder, for example `{reports}/*.xml`.
   exit `1`):** Naming and reporting each have their own stop—at most two stops total per branch on
   this computer, never the same gap twice and never a third: once for unnamed results before tests
   (`Nothing was tested or merged yet.`), and once for named criteria that are unreadable, missing
-  from the commit, unreported after passing tests, or written into the test as a literal expected
-  value (`The tests passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
+  from the commit, written into the test as a literal expected value (`Nothing was tested or merged
+yet.`, `The test writes the expected text itself for: <names>.`), unreported after passing
+  tests, or reported as a literal introduced by an automatic refresh from the default branch (`The tests
+passed. Nothing was merged yet.`, before push, gate, or paid image checks). A shallow-clone fetch hint (`git fetch --unshallow`) is
   part of the first stop together with any other visible gap—not a third stop (each stop saves every
   gap it showed, and landing clears the saved notes). Follow the numbered steps in `next` (see
   [Criteria and Verified](criteria.md)), push, and run `temrax deliver` again; on the next call,
