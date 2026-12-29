@@ -1,7 +1,7 @@
 // The parts of a process record that need the same attribution and Git snapshot as the analysis.
 import type { ObserverEvent } from '@temrax/schema/observer-event';
 import { instant } from './event-content.ts';
-import { confirmedLanding } from './landing-times.ts';
+import { confirmedLanding, mergedFromQueue } from './landing-times.ts';
 import type { DeliveryFacts } from './predicates.ts';
 import type { ChangeSize, ProcessRevision, ProcessState } from './process-state.ts';
 import { WINDOW_SOURCE } from './work-windows.ts';
@@ -20,6 +20,7 @@ export interface ProcessFacts {
   readonly mergedAt: string | null;
   /** Display and elapsed duration only. Work windows keep their original endpoint. */
   readonly confirmedAt?: string;
+  readonly mergedFromQueue?: boolean;
   /** Time to order a landing against a mark, preferring the platform over Git's clock. */
   readonly comparisonAt: string | null;
   readonly size: ChangeSize | null;
@@ -245,7 +246,8 @@ export function gitFacts(
   return {
     startedAt: start === null ? null : new Date(start).toISOString(),
     mergedAt,
-    ...(confirmedAt && { confirmedAt }),
+    ...(confirmedAt &&
+      merge && { confirmedAt, mergedFromQueue: mergedFromQueue(events, merge, confirmedAt) }),
     comparisonAt: platform.length === 0 ? mergedAt : unique(platform),
     size: end > 0 ? last!.size : null,
     atStart: state(first),

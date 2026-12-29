@@ -10,7 +10,16 @@ import { mergedPull } from './support/timing-pull.ts';
 
 const note = 'Work done while the change waited in the merge queue is not counted.';
 
-for (const evidence of ['later', 'earlier', 'same', 'offline', 'other commit', 'other pull']) {
+for (const evidence of [
+  'later',
+  'no queue',
+  'dropped',
+  'earlier',
+  'same',
+  'offline',
+  'other commit',
+  'other pull',
+]) {
   test(`queue landing with ${evidence} evidence keeps the Git work window`, async (t) => {
     const project = byHand(t);
     const { world, repository, at, main } = project;
@@ -30,6 +39,9 @@ for (const evidence of ['later', 'earlier', 'same', 'offline', 'other commit', '
     vcs.data.repository.pullRequest.number = number;
     vcs.data.repository.pullRequest.mergeCommit.oid = oid;
     const mergedAt = at(evidence === 'earlier' ? '10:02' : evidence === 'same' ? '10:03' : '10:30');
+    const nodes = [{ kind: 'AddedToMergeQueueEvent', createdAt: at('10:01') }];
+    if (evidence === 'dropped')
+      nodes.push({ kind: 'RemovedFromMergeQueueEvent', createdAt: at('10:02') });
     const timeline = {
       data: {
         repository: {
@@ -41,7 +53,10 @@ for (const evidence of ['later', 'earlier', 'same', 'offline', 'other commit', '
             isDraft: false,
             headRefOid: head,
             mergeCommit: { oid },
-            timelineItems: { pageInfo: { hasNextPage: false }, nodes: [] },
+            timelineItems: {
+              pageInfo: { hasNextPage: false },
+              nodes: evidence === 'no queue' ? [] : nodes,
+            },
           },
         },
       },
@@ -72,7 +87,7 @@ for (const evidence of ['later', 'earlier', 'same', 'offline', 'other commit', '
       assert.equal(markdown.includes(note), confirmed && evidence === 'later');
     };
     checkReport(initial.line, false);
-    const matched = ['later', 'earlier', 'same'].includes(evidence);
+    const matched = ['later', 'no queue', 'dropped', 'earlier', 'same'].includes(evidence);
     if (evidence !== 'offline') {
       const host = { ...world.host, github: () => runner };
       const collected = await typed(t, { ...world, host }, repository, {}, [
@@ -92,6 +107,7 @@ for (const evidence of ['later', 'earlier', 'same', 'offline', 'other commit', '
     assert.equal(item.landingNote, evidence === 'later' ? note : undefined);
     assert.equal(item.estimatedLanding, undefined);
     assert.equal(item.startToLandedSeconds, elapsed(matched));
+    assert.equal(item.comparisonSeconds, matched ? 140 : undefined);
     assert.equal(Number(item.cost.max) / 1e9, priceOf(1));
   });
 }

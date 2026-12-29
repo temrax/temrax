@@ -134,10 +134,12 @@ function ciTime(spans: readonly Span[]) {
   return { seconds, gap: seconds === null ? 'ci_not_measured' : null };
 }
 
-function times(spans: readonly Span[], start: number | null, mergedAt: string | null) {
-  const merge = mergedAt === null ? null : Date.parse(mergedAt);
-  const work =
-    start !== null && merge !== null && start <= merge ? { from: start, to: merge } : null;
+function times(
+  spans: readonly Span[],
+  start: number | null,
+  mergedAt: string | null,
+  confirmedAt?: string,
+) {
   const readyEdges = spans.filter(
     (event) => event.payload.phase === 'ready_to_merge' && event.payload.activity === 'work',
   );
@@ -149,12 +151,22 @@ function times(spans: readonly Span[], start: number | null, mergedAt: string | 
   const ownerEdges = spans.filter((event) => event.payload.waitReason === 'owner');
   const owner = closedSpans(ownerEdges);
   const waits = ownerEdges.length === 2 * owner.closed.length ? owner.closed.map(intervalOf) : [];
+  // A platform time can describe one delivery. Comparisons need the same clock for all of them.
+  const elapsed = (at: string | null) => {
+    const merge = at === null ? null : Date.parse(at);
+    const work =
+      start !== null && merge !== null && start <= merge ? { from: start, to: merge } : null;
+    return {
+      startToMergeSeconds: duration(work),
+      startWithoutOwnerSeconds: withoutOwner(work, waits),
+    };
+  };
   const readyToMergeSeconds = duration(ready);
   const readyWithoutOwnerSeconds = withoutOwner(ready, waits);
   const compared = readyWithoutOwnerSeconds ?? readyToMergeSeconds;
   return {
-    startToMergeSeconds: duration(work),
-    startWithoutOwnerSeconds: withoutOwner(work, waits),
+    ...elapsed(confirmedAt ?? mergedAt),
+    ...(confirmedAt && { comparisonTimes: elapsed(mergedAt) }),
     readyToMergeSeconds,
     readyWithoutOwnerSeconds,
     targetSeconds: TARGET_SECONDS,
@@ -184,7 +196,7 @@ export function processView(
   const { reviewRounds, findings, conflictingRounds, conflictingCounts } = reviews(events);
   const spans = events.filter((event): event is Span => event.kind === 'time_span');
   const start = startedAt === null ? null : Date.parse(startedAt);
-  const elapsed = times(spans, start, landedAt);
+  const elapsed = times(spans, start, mergedAt, confirmedAt);
   const ci = ciTime(spans);
   // The older time section retains the per-span sum for version 2 readers.
   const { ci: _sum, ...otherPhases } = item.secondsByPhase;
@@ -200,7 +212,8 @@ export function processView(
     size,
     sizeClass: sizeClass ?? null,
     ...(confirmedAt && { landedAt: confirmedAt }),
-    ...(confirmedAt &&
+    ...(item.processFacts.mergedFromQueue &&
+      confirmedAt &&
       mergedAt &&
       Date.parse(confirmedAt) > Date.parse(mergedAt) && {
         landingNote: 'Work done while the change waited in the merge queue is not counted.',

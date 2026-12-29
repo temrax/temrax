@@ -164,6 +164,8 @@ export interface Outcome {
    */
   readonly implementer: Setup | 'several' | 'unused' | null;
   readonly startToLandedSeconds: number | null;
+  /** Original elapsed time, including an unknown value, when the display uses GitHub. */
+  readonly comparisonSeconds?: number | null;
   /** Closed spans of the phases that were recorded. Phases can lie inside one another. */
   readonly secondsByPhase: Readonly<Record<string, number>>;
   /** The working time of the sessions that planned the change, and of those that made it. */
@@ -841,6 +843,9 @@ function processOf(process: ProcessView | undefined) {
     ...(process?.landedAt && { confirmedAt: process.landedAt }),
     ...(process?.landingNote && { landingNote: process.landingNote }),
     startToLandedSeconds: process?.startToMergeSeconds ?? null,
+    ...(process?.comparisonTimes && {
+      comparisonSeconds: process.comparisonTimes.startToMergeSeconds,
+    }),
     secondsByPhase: process?.secondsByPhase ?? {},
     secondsWaited: process?.waitSecondsByReason ?? {},
   };

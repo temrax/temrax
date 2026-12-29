@@ -190,12 +190,16 @@ test('the displayed landing changes without moving the row or the start', () => 
   const item = {
     ...model.outcomes[0]!,
     confirmedAt: '2026-01-20T12:27:00Z',
+    comparisonSeconds: 2 * 60 + 20,
     startToLandedSeconds: 29 * 60 + 20,
   };
   const cost = { ...model, outcomes: [item] };
   const column = "COLUMNS.find(column => column.key === 'landed')";
   assert.equal(evaluate(cost, `${column}.value(COST.outcomes[0])`), Date.parse(now));
   assert.equal(evaluate(cost, `${column}.cell(COST.outcomes[0])`), '2026-01-20 12:27');
+  const ranked = "Array(3).fill({...COST.outcomes[0],state:'verified'})";
+  assert.equal(evaluate(cost, `summaryOf(${ranked}).time.value`), 140);
+  assert.equal(evaluate(cost, `summaryOf(${ranked}).verifiedTime.value`), 140);
   const timeline = page(cost, 'timelineOf(COST.outcomes[0])');
   assert.match(timeline, /Work started2026-01-20 11:57 UTC/u);
   assert.match(timeline, /Landed2026-01-20 12:27 UTC/u);

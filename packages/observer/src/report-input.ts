@@ -300,7 +300,7 @@ function copyProcessFacts(value: unknown, where: string): ProcessFacts {
   const facts = objectWithOptional(
     value,
     ['roles', 'startedAt', 'mergedAt', 'comparisonAt', 'size', 'atStart', 'atMerge'],
-    ['confirmedAt'],
+    ['confirmedAt', 'mergedFromQueue'],
     where,
   );
   return {
@@ -321,6 +321,9 @@ function copyProcessFacts(value: unknown, where: string): ProcessFacts {
     mergedAt: facts.mergedAt === null ? null : text(facts.mergedAt, TIMESTAMP, where),
     ...(Object.hasOwn(facts, 'confirmedAt') && {
       confirmedAt: text(facts.confirmedAt, TIMESTAMP, where),
+    }),
+    ...(Object.hasOwn(facts, 'mergedFromQueue') && {
+      mergedFromQueue: bool(facts.mergedFromQueue, where),
     }),
     comparisonAt: facts.comparisonAt === null ? null : text(facts.comparisonAt, TIMESTAMP, where),
     size: facts.size === null ? null : copySize(facts.size, where),
