@@ -32,8 +32,9 @@ test('only a build that stops before reporting tests gets the shell variable hin
   assert.match(hint ?? '', /CALCULATOR environment variable not set!/u);
   assert.match(
     hint ?? '',
-    /non-secret variable.*evidence\.stack\.environment.*--test-environment <NAME>/u,
+    /non-secret variable.*evidence\.stack\.environment in temrax\.config\.json on the default branch/u,
   );
+  assert.doesNotMatch(hint ?? '', /--test-environment/u);
   const failed = runCure('red_evidence', [], [command(['adds'], '/state/output')], [], [], null);
   assert.equal(failed, cures.redTestOfCommand);
   assert.doesNotMatch(failed ?? '', /--test-environment/u);

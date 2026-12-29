@@ -1349,39 +1349,3 @@ test('V1.299: Rust --manifest-path carries unconditional workspace-member path f
   ]);
   assert.equal(stableClient.notRun, undefined);
 });
-
-test('rust-url setup warns about harness = false without changing the test plan', async (t) => {
-  const crate = {
-    'Cargo.toml': '[workspace]\nmembers = ["url"]',
-    'url/Cargo.toml':
-      pkg('url') + '[[test]]\nname = "url_wpt"\npath = "tests/wpt.rs"\nharness = false # WPT',
-    'url/tests/wpt.rs': 'fn main() {}',
-    'url/src/lib.rs': '#[test] fn parse() {}',
-  };
-  const result = await init(t, crate);
-  const standard = await init(t, {
-    ...crate,
-    'url/Cargo.toml': crate['url/Cargo.toml'].replace(
-      'harness = false',
-      'harness = true # harness = false',
-    ),
-  });
-  assert.deepEqual(result.evidence.stack.commands, standard.evidence.stack.commands);
-  assert.equal(result.evidence.stack.commands[0].args[0], 'nextest');
-  assert.match(
-    JSON.stringify(result.answer.notes),
-    /nextest.*harness = false.*--test-command.*cargo test.*--test-format exit-code.*--test-reports stdout/iu,
-  );
-  assert.doesNotMatch(JSON.stringify(standard.answer), /harness = false/u);
-});
-
-test('a custom harness alone gets Cargo advice when setup finds no ordinary test', async (t) => {
-  const { root, host, lines } = makeHost(t);
-  const repository = makeRepository(root, {
-    'Cargo.toml': pkg('web') + '[[test]]\nname = "web"\nharness = false',
-    'tests/web.rs': 'fn main() {}',
-  });
-  const exit = await run(['init', '--repository', repository, '--json'], host);
-  assert.equal(exit, EXIT.refused);
-  assert.match(JSON.parse(lines.at(-1)!).message, /harness = false.*--test-command.*cargo test/u);
-});

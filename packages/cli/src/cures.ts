@@ -649,7 +649,7 @@ export function runCure(
       if (stoppedCommands.length > 0) {
         const buildAgain =
           'Repair the cause on your branch (or if the command in temrax.config.json is wrong, update temrax.config.json on the default branch first), commit, push and run Temrax again.' +
-          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch or pass --test-environment <NAME> to temrax init.';
+          ' If the command needs a non-secret variable from your shell, list its name in evidence.stack.environment in temrax.config.json on the default branch.';
         const withTail = stoppedCommands.find(
           ({ problems }) => problems.length > 1 && problems[1]!.length > 0,
         );
