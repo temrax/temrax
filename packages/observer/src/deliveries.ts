@@ -315,6 +315,12 @@ function decidedPulls(decisions: readonly StoredDecision[]): ReadonlyMap<string,
   );
 }
 
+/** Cumulative unnamed-commit counts recorded while building the main line, for O(1) lookup per merge. */
+export interface DirectCommitIndex {
+  readonly totalUnnamed: number;
+  readonly unnamedThrough: ReadonlyMap<string, number>;
+}
+
 /**
  * Keep unregistered landings and native merges for process changes, without guessing an id. With
  * the stored decisions a commit the gate let onto the main line is a merge whatever its subject is.
@@ -343,6 +349,8 @@ export async function readMainLine(
   /** The heads whose landing is certain. */
   const heads: LandedHead[] = [];
   const line: LineEntry[] = [];
+  let totalUnnamed = 0;
+  const unnamedThrough = new Map<string, number>();
   let unregistered = 0;
   for (const [index, { commit, tree, parents, committedAt, subject }] of commits.entries()) {
     if (parts.has(commit)) continue;
@@ -368,6 +376,8 @@ export async function readMainLine(
     // The marks go by this time, too: the pull request's own commit is written before its landing.
     const mergedAt = landedAt({ commit, committedAt, titled: titled !== null }, decision);
     line.push({ commit, tree, base, mergedAt, named: pullRequest !== undefined });
+    if (pullRequest === undefined) totalUnnamed += 1;
+    else unnamedThrough.set(commit, totalUnnamed);
     if (pullRequest === undefined && parents.length < 2) continue;
     const landing = {
       commit,
@@ -396,7 +406,8 @@ export async function readMainLine(
   /** All files that main held, also between the commits of one landing. */
   const trees = new Set(commits.map(({ tree }) => tree));
   const formerNames = firstWords(matcher === null ? commits : [], merges);
-  return { merges, unregistered, landings, heads, line, trees, formerNames };
+  const directCommitsIndex: DirectCommitIndex = { totalUnnamed, unnamedThrough };
+  return { merges, unregistered, landings, heads, line, trees, formerNames, directCommitsIndex };
 }
 
 // The old reader used the first word of a numbered subject. A gate decision can identify

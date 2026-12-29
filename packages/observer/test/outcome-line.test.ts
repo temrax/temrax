@@ -1,7 +1,12 @@
 // The sentence `temrax observe` ends with, for figures a real run rarely shows. Values are invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { outcomeLine, type ObservationReport, type OutcomeLevels } from '../src/index.ts';
+import {
+  outcomeLine,
+  undecidableLine,
+  type ObservationReport,
+  type OutcomeLevels,
+} from '../src/index.ts';
 
 type Amount = readonly [min: string | null, max: string | null, method?: string];
 
@@ -141,5 +146,77 @@ test('what went into changes that did not land verified stands beside the cost o
   assert.match(
     sentence([null, null, 'lower'], [], { lost: [review] }),
     /^unknown\. .* stores that proof\. 0\.01 USD went into 1 change that did not land verified\.$/u,
+  );
+});
+
+test('undecidable multi-project responses are named in one line without USD, and omitted at zero', () => {
+  const report = (undecidableSharedUsage?: number) =>
+    ({
+      figures: {
+        ...(undecidableSharedUsage === undefined ? {} : { undecidableSharedUsage }),
+      },
+    }) as Pick<ObservationReport, 'figures'>;
+  assert.equal(undecidableLine(report()), null);
+  assert.equal(undecidableLine(report(0)), null);
+  assert.equal(
+    undecidableLine(report(1)),
+    'Not counted: 1 response from sessions used in other projects could not be assigned to this project.',
+  );
+  assert.equal(
+    undecidableLine(report(5)),
+    'Not counted: 5 responses from sessions used in other projects could not be assigned to this project.',
+  );
+  assert.ok(!undecidableLine(report(5))!.includes('USD'));
+});
+
+test('non-GitHub deliveries from Temrax 1.2.0 explain why they are not counted instead of looping on git fetch', () => {
+  const emptyReport = {
+    figures: {
+      costPerCheckedDelivery: {
+        state: 'unknown',
+        perDelivery: null,
+        total: { method: 'interval', gaps: {} },
+      },
+      unattributed: { valued: 0 },
+    },
+    deliveries: [],
+  } as unknown as ObservationReport;
+  const emptyLevels = new Map() as unknown as OutcomeLevels;
+  assert.equal(
+    outcomeLine(emptyReport, emptyLevels),
+    'Cost per verified outcome: unknown. No merged change was found on the main line of this project. After a delivery, run `git fetch` first.',
+  );
+  assert.equal(
+    outcomeLine(emptyReport, emptyLevels, { unrecordedDirectDeliveries: false }),
+    'Cost per verified outcome: unknown. No merged change was found on the main line of this project. After a delivery, run `git fetch` first.',
+  );
+  assert.equal(
+    outcomeLine(emptyReport, emptyLevels, { unrecordedDirectDeliveries: true }),
+    'Cost per verified outcome: unknown. Deliveries made with Temrax 1.2 outside GitHub cannot be counted. Your first delivery with this version will be counted.',
+  );
+  // Once a delivery with the new version is counted, the normal cost line wins even if the flag is set.
+  const countedReport = {
+    figures: {
+      costPerCheckedDelivery: {
+        state: 'partial',
+        perDelivery: { minUsd: '0.250000000', maxUsd: '0.250000000' },
+        total: { method: 'exact', gaps: {} },
+      },
+      unattributed: { valued: 0 },
+    },
+    deliveries: [
+      {
+        delivery: 'direct-1',
+        state: 'checked',
+        reasons: [],
+        cost: { valued: 1, gaps: {} },
+        coverage: { sources: {}, gapEvents: {}, sessionGapEvents: {} },
+        costByPart: { worker: { valued: 1 }, architect: null },
+      },
+    ],
+  } as unknown as ObservationReport;
+  assert.match(
+    outcomeLine(countedReport, emptyLevels, { unrecordedDirectDeliveries: true }),
+    /^Cost per verified outcome: 0\.25 USD over 1 change \(estimate at API list prices\)$/u,
   );
 });

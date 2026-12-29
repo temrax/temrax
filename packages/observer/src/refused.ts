@@ -6,10 +6,13 @@ import {
   beginOf,
   branchStarts,
   markWindows,
+  readMarkedSessions,
+  sharedSessionScopes,
   type Branch,
   type MarkedSession,
   type MarkInput,
   type PlacedMark,
+  type SharedSessionScope,
 } from './mark-windows.ts';
 import { namespaceFolder, ObservationPathError, type StreamLayout } from './layout.ts';
 import { memoryFile } from './memory-file.ts';
@@ -122,12 +125,14 @@ export interface RefusedInput {
   readonly stream: ObservationStream;
 }
 
-/** The windows of the sessions that worked on a refused change, by the same marks as for a landed one. */
-export async function refusedWindows(
+async function mergeRefusedSessions(
   repository: string,
   sessions: ReadonlyMap<string, MarkedSession>,
-  input: RefusedInput,
-): Promise<readonly string[]> {
+  input: Pick<RefusedInput, 'refused' | 'commits' | 'merges'>,
+): Promise<{
+  readonly own: ReadonlyMap<string, MarkedSession>;
+  readonly wanted: ReadonlySet<string>;
+}> {
   const { refused, commits } = input;
   const numberOf = ({ pullRequest, head }: PlacedMark) =>
     pullRequest ?? commits.get(head)?.pullRequest;
@@ -153,6 +158,7 @@ export async function refusedWindows(
   );
   const own = new Map<string, MarkedSession>();
   const branches = new Map<string, Branch>();
+  const branchKey = (name: string, index: number) => `${name}\0${index}`;
   for (const [name, session] of sessions) {
     let works = false;
     const marks = session.marks.map((item) => {
@@ -163,19 +169,68 @@ export async function refusedWindows(
       return { ...item, aim };
     });
     if (!works) continue;
-    const [first] = marks;
-    const isNew = first!.aim !== session.marks[0]!.aim;
-    const branch =
-      isNew && first!.runsOn
-        ? beginOf(first!.mark.head, (commit) => commits.get(commit)?.parents)
-        : null;
-    if (branch) branches.set(name, branch);
+    for (const [index, item] of marks.entries()) {
+      if (index > 0 && !marks[index - 1]!.mark.elsewhere) continue;
+      const isNew = item.aim !== session.marks[index]!.aim;
+      const branch =
+        isNew && item.runsOn
+          ? beginOf(item.mark.head, (commit) => commits.get(commit)?.parents)
+          : null;
+      if (branch) branches.set(branchKey(name, index), branch);
+    }
     own.set(name, { ...session, marks });
   }
-  for (const [name, begun] of await branchStarts(repository, branches, input.merges))
-    own.set(name, { ...own.get(name)!, begun });
-  const wanted = new Set(names.values());
+  const started = await branchStarts(repository, branches, input.merges);
+  for (const [name, session] of own) {
+    let changed = false;
+    const marks = session.marks.map((item, index) => {
+      const begun = started.get(branchKey(name, index));
+      if (begun === undefined) return item;
+      changed = true;
+      return { ...item, begun };
+    });
+    const first = marks[0]?.begun;
+    if (changed) own.set(name, { ...session, marks, ...(first ? { begun: first } : {}) });
+  }
+  return { own, wanted: new Set(names.values()) };
+}
+
+/** The windows of the sessions that worked on a refused change, by the same marks as for a landed one. */
+export async function refusedWindows(
+  repository: string,
+  sessions: ReadonlyMap<string, MarkedSession>,
+  input: RefusedInput,
+): Promise<readonly string[]> {
+  const { own, wanted } = await mergeRefusedSessions(repository, sessions, input);
   return markWindows(own, input).lines.filter((line) =>
     wanted.has(JSON.parse(line).context.delivery),
   );
+}
+
+/**
+ * Proven own and foreign intervals of every session that has at least one `elsewhere: true` mark,
+ * combining landed deliveries and refused attempts.
+ */
+export async function readSharedSessionScopes(
+  repository: string,
+  input: MarkInput & {
+    readonly refused?: readonly Attempt[];
+    readonly commits?: OpenCommits;
+  },
+): Promise<ReadonlyMap<string, SharedSessionScope>> {
+  const sharedIds = new Set(
+    input.marks.filter((mark) => mark.elsewhere).map((mark) => mark.session),
+  );
+  if (sharedIds.size === 0) return new Map();
+  const marks = input.marks.filter((mark) => sharedIds.has(mark.session));
+  const sessions = new Map(await readMarkedSessions(repository, { ...input, marks }));
+  if (input.refused?.length && input.commits) {
+    const { own } = await mergeRefusedSessions(repository, sessions, {
+      refused: input.refused,
+      commits: input.commits,
+      merges: input.merges,
+    });
+    for (const [name, session] of own) sessions.set(name, session);
+  }
+  return sharedSessionScopes(sessions);
 }
