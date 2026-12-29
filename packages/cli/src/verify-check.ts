@@ -1,0 +1,588 @@
+// `temrax verify check` (V1.296): runs configured test commands once on the checkout as it stands,
+// sharing `createSlotStepRunner`, command resolution, report binding, cleanup patterns, and
+// report judging with `verify run`. Proves nothing for a delivery and writes zero delivery records.
+import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { ConfigRefusal, resolveConfig } from '@temrax/core/config';
+import { evidenceSettings, identifyStep } from '@temrax/core/evidence';
+import { verifyExecutionSettings } from '@temrax/core/execution';
+import { checkoutOf } from '@temrax/core/project-files';
+import type { TestCommandConfig } from '@temrax/schema/config';
+import type { BasePlan } from '@temrax/schema/verify';
+import { openSlots, type Slots } from '@temrax/slots';
+import * as vc from '@temrax/verify';
+import { temraxCommand } from './cli-name.ts';
+import { notedSlots, ownCheckout, runningStep } from './checkout-owner.ts';
+import { commandStack } from './commands/adapter.ts';
+import { watchCommands, type CommandAnswer } from './commands/answer.ts';
+import { lastLinesBounded } from './commands/failure-text.ts';
+import { indexPath } from './commands/judge.ts';
+import { below, moduleOf } from './commands/patterns.ts';
+import { resolveConfiguredCommand } from './commands/profile.ts';
+import { searchFiles, trackedAmong } from './commands/report-files.ts';
+import { cleanupPatternsOf } from './commands/run-command.ts';
+import { COMMAND_STACK, commandsOf, settingsProblem } from './commands/settings.ts';
+import { cures, runCure } from './cures.ts';
+import { refusedBy } from './git-version.ts';
+import type { Host } from './host.ts';
+import type { OptionSpec, ParsedOptions } from './options.ts';
+import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { placesOf } from './places.ts';
+import * as pyEnv from './python-env.ts';
+import { gitExecutable, hostPath } from './settings.ts';
+import { isInstalledStack } from './stacks.ts';
+import * as vp from './verify-plan.ts';
+import { reportArguments, verificationReports } from './verify-reports.ts';
+import { withGuardedSlots } from './verify-slots.ts';
+
+export const VERIFY_CHECK_OPTIONS: OptionSpec = {
+  '--repository': 'value',
+  '--command': 'list',
+  '--git': 'value',
+  '--node': 'value',
+  '--python': 'value',
+  '--playwright': 'value',
+};
+
+type Status = 'passed' | 'red' | 'not_run';
+type Cases = { passed: number; failed: number; skipped: number };
+type Watch = ReturnType<typeof watchCommands>;
+type CheckResult = {
+  name: string;
+  status: Status;
+  durationMs: number;
+  exit?: number | null;
+  reason?: string;
+  cases?: Cases;
+  failed?: readonly string[];
+  reasons?: CommandAnswer['reasons'];
+  problems?: readonly string[];
+  stillRunning?: CommandAnswer['stillRunning'];
+  output?: string;
+  reports?: readonly string[];
+  hint?: string;
+};
+type Target = {
+  name: string;
+  preflight?: CheckResult;
+  run?: {
+    cmd: Parameters<vc.SlotStepRunner['run']>[1];
+    stdoutReport?: string;
+    capture?: boolean;
+    watch?: () => Watch;
+    judge: (c: vc.ClassifiedRun, out: Buffer, ms: number, w?: Watch) => Promise<CheckResult>;
+  };
+};
+type Ctx = {
+  host: Host;
+  repo: vc.GitRepository;
+  cfg: vc.BaseConfiguration;
+  head: string;
+  selected: readonly string[];
+  profile: vp.Profile;
+  places: vp.OwnedPlaces;
+  reportRoot: string;
+  outputDir: string;
+};
+
+const adapt = (h: string) =>
+  h
+    .replaceAll(
+      'Repair the cause, commit, push and run Temrax again.',
+      'Fix the cause or update temrax.config.json, then run "temrax verify check" again.',
+    )
+    .replaceAll('Nothing was merged. ', '')
+    .replaceAll('run Temrax again', 'run "temrax verify check" again');
+const refuse = (code: string, msg: string): never => {
+  throw new CliRefusal(code, msg);
+};
+const blocked = (name: string, reason: string, hint: string, durationMs = 0): Target => ({
+  name,
+  preflight: { name, status: 'not_run', durationMs, exit: null, reason, problems: [hint], hint },
+});
+const sub = (root: string, rel: string) => (rel === '.' ? root : join(root, ...rel.split('/')));
+
+// 1. Working-tree config, tools, and HEAD + staged paths
+async function trackedAndStaged(repo: vc.GitRepository, head: string) {
+  const fromHead = await vc.treePaths(repo, head);
+  const o = { encoding: 'utf8' as const, env: vc.gitEnvironment(), maxBuffer: 64 * 1024 * 1024 };
+  const stdout = execFileSync(repo.git, ['-C', repo.repository, 'ls-files', '-z'], {
+    ...o,
+    windowsHide: true,
+  });
+  return [...new Set([...fromHead, ...stdout.split('\0').filter(Boolean)])].sort();
+}
+
+function readWorkingConfig(repoDir: string): vc.BaseConfiguration {
+  const file = join(repoDir, 'temrax.config.json');
+  const st = lstatSync(file, { throwIfNoEntry: false });
+  if (!st) refuse('source_unavailable', `No temrax.config.json. Run "${temraxCommand('init')}".`);
+  if (!st!.isFile() || dirname(realpathSync.native(file)) !== realpathSync.native(repoDir))
+    refuse('configuration_refused', 'temrax.config.json must be a regular file in checkout root.');
+  let config;
+  try {
+    config = resolveConfig({
+      project: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+        readFileSync(file),
+      ),
+    });
+  } catch (e) {
+    if (e instanceof ConfigRefusal || e instanceof TypeError)
+      refuse('configuration_refused', 'Invalid temrax.config.json.');
+    throw e;
+  }
+  const settings = evidenceSettings(config);
+  const { adapter, checks } = settings.stack;
+  if (!isInstalledStack(adapter)) refuse('adapter_unknown', `Adapter "${adapter}" not installed.`);
+  if (adapter !== 'node' && (checks ?? []).length > 0)
+    refuse('checks_unsupported', 'checks requires node adapter.');
+  const problem = settingsProblem(settings.stack);
+  if (problem) refuse(problem.stop, `temrax.config.json cannot be checked (${problem.stop}).`);
+  return {
+    config,
+    settings,
+    digest: createHash('sha256').update(vc.canonicalJson(config)).digest('hex'),
+  };
+}
+
+function parseTools(host: Host, repoDir: string, options: ParsedOptions) {
+  const tools = new Map<string, vc.ToolCommand>([['node', { executable: host.node, args: [] }]]);
+  for (const [key, flag] of [
+    ['node', '--node'],
+    ['playwright', '--playwright'],
+  ] as const) {
+    const v = options.value(flag);
+    if (v === undefined) continue;
+    const p = hostPath(host, v, flag);
+    const st = lstatSync(p, { throwIfNoEntry: false });
+    if (!st?.isFile() && !st?.isSymbolicLink()) refuse('invalid_option', `${flag} names no file`);
+    tools.set(key, { executable: p, args: [] });
+  }
+  const py = options.value('--python');
+  if (py === undefined) return tools;
+  try {
+    const ok = pyEnv.checkedPythonEnvironment(
+      repoDir,
+      hostPath(host, py, '--python'),
+      host.platform,
+    );
+    const f = ok.files.length ? { files: ok.files } : {};
+    tools.set('python', { executable: ok.executable, args: [], ...f });
+  } catch (e) {
+    if (e instanceof CliRefusal) refuse('invalid_option', '--python names no trusted python');
+    throw e;
+  }
+  return tools;
+}
+
+// 2. Outcome judging, setup hints, and terminal formatting
+function notRunHint(
+  name: string,
+  reason: string,
+  a: CommandAnswer | undefined,
+  p: NodeJS.Platform,
+) {
+  if (reason === 'timed_out') return `Command "${name}" timed out. Check temrax.config.json.`;
+  if (reason === 'interrupted') return `Command "${name}" was interrupted before it finished.`;
+  if (reason === 'end_unconfirmed') return `Command "${name}" did not confirm end; rest skipped.`;
+  if (reason === 'no_tests') return `Command "${name}" ran 0 tests. Check temrax.config.json.`;
+  if (reason === 'command_failed' && a?.exit && !a.problems.length)
+    return `Command "${name}" exited with code ${a.exit}. Check "output".`;
+  const k = a?.exit === 0 ? 'no_results' : 'red_evidence';
+  const c1 = a ? runCure(k, [], [a], [], [], null, null, p) : null;
+  const cure = c1 ?? (a ? runCure('no_results', [], [a], [], [], null, null, p) : null);
+  return cure ? adapt(cure) : `Command "${name}" wrote no valid test report.`;
+}
+
+function judgeResult(
+  name: string,
+  c: vc.ClassifiedRun,
+  cases: Cases | null,
+  a: CommandAnswer | undefined,
+  ms: number,
+  plat: NodeJS.Platform,
+): CheckResult {
+  const ended = c.outcome === 'ended' && c.cancel === null;
+  const ok = cases && !cases.failed && cases.passed > 0 && (a?.exit ?? 0) === 0;
+  if (ended && c.exit === 0 && ok) return { name, status: 'passed', durationMs: ms, cases };
+  const res: CheckResult = { name, status: 'not_run', durationMs: ms, exit: a?.exit ?? c.exit };
+  if (a?.problems.length) res.problems = a.problems;
+  if (a?.output) res.output = a.output;
+  if (ended && ((cases?.failed ?? 0) > 0 || a?.failed.length)) {
+    const w = a?.reasons?.length ? '"reasons"' : a?.reports?.length ? '"reports"' : '"output"';
+    const where = a?.reasons?.length || a?.reports?.length || a?.output ? w : '"failed"';
+    const gap = a?.problems?.length ? ' Incomplete reports (see "problems").' : '';
+    if (a?.reasons) res.reasons = a.reasons;
+    if (a?.reports) res.reports = a.reports;
+    const redCases = cases ?? { passed: 0, failed: a!.failed.length, skipped: 0 };
+    res.hint = `These tests already fail in your project today; setup works. See ${where}.${gap}`;
+    return Object.assign(res, { status: 'red' as const, cases: redCases, failed: a?.failed ?? [] });
+  }
+  const zero = (a?.problems ?? []).some((x) => /name no test\.|No test ran:/u.test(x));
+  let reason = zero || c.exit === 0 ? 'no_tests' : 'command_failed';
+  if (c.outcome === 'end_unconfirmed') reason = 'end_unconfirmed';
+  else if (c.cancel === 'runtime_limit') reason = 'timed_out';
+  else if (c.cancel !== null) reason = 'interrupted';
+  else if (c.outcome !== 'ended') reason = 'launch_failed';
+  if (a?.stillRunning.length) res.stillRunning = a.stillRunning;
+  return Object.assign(res, { reason, hint: notRunHint(name, reason, a, plat) });
+}
+
+function preflightTarget(cmd: TestCommandConfig, err: vp.PlanStopped | CliRefusal): Target {
+  if (err instanceof CliRefusal) return blocked(cmd.name, err.code, adapt(err.message));
+  const raw = typeof err.detail['hint'] === 'string' ? err.detail['hint'] : null;
+  const { stop, detail: d } = err;
+  let hint = raw ? adapt(raw) : `Command "${cmd.name}" refused (${stop}).`;
+  if (stop === 'tool_missing')
+    hint = `${raw ?? cures.notOnPath(cmd.tool)} Or update "${cmd.name}".`;
+  else if (stop === 'report_tracked')
+    hint = `Git tracks "${String(d['path'] ?? '')}" (${String(d['files'] ?? '')}).`;
+  else if (stop === 'folder_missing')
+    hint = `Folder "${String(d['folder'] ?? cmd.cwd ?? '.')}" has no tracked files.`;
+  return blocked(cmd.name, stop, hint);
+}
+
+function formatLine(e: CheckResult): string {
+  if (e.status === 'passed')
+    return `PASS    ${e.name}: ${e.cases?.passed ?? 0} passed${e.cases?.skipped ? `, ${e.cases.skipped} skipped` : ''}`;
+  if (e.status !== 'red') return `NOT RUN ${e.name} (${e.reason ?? 'failed'}): ${e.hint ?? ''}`;
+  const head = `RED     ${e.name}: ${e.cases?.failed ?? 0} failed (${e.hint ?? ''})`;
+  const ls = (e.reasons?.[0]?.reason ?? '').split(/\r?\n/u).filter((l) => l.trim());
+  const re = /^\s*(?:error|panic|assertion|failed|exception)\b/iu;
+  const line = (ls.find((l) => re.test(l)) ?? ls[0])?.trim();
+  return line ? `${head}\n        ${line.slice(0, 160)}` : head;
+}
+
+// 3. Target preparation (command & built-in stacks) and unified execution
+function pickSelected<T>(items: readonly T[], names: readonly string[], label: (x: T) => string) {
+  if (!names.length) return [...items];
+  const known = new Set(items.map(label));
+  for (const n of names) if (!known.has(n)) refuse('invalid_option', `Unknown --command "${n}".`);
+  return items.filter((item) => names.includes(label(item)));
+}
+
+async function checkCleanupSafe(repoDir: string, cmd: TestCommandConfig, tree: readonly string[]) {
+  const own = below(cmd.cwd ?? '.', tree);
+  const folder = sub(repoDir, cmd.cwd ?? '.');
+  for (const files of cleanupPatternsOf(cmd.reports)) {
+    const direct = own.find((path) => moduleOf(files, path) !== null);
+    if (direct)
+      throw new vp.PlanStopped('report_tracked', { command: cmd.name, files, path: direct });
+    const { files: onDisk, unreadable } = await searchFiles(folder, files);
+    if (unreadable.length) refuse('source_unavailable', `"${unreadable[0]}" cannot be read.`);
+    const [hit] = trackedAmong(onDisk, own);
+    if (hit) throw new vp.PlanStopped('report_tracked', { command: cmd.name, files, path: hit });
+  }
+}
+
+function makeTarget(
+  x: Ctx,
+  name: string,
+  tool: vc.ToolCommand,
+  cwd: string,
+  req: Parameters<typeof reportArguments>[1],
+  hooks: Pick<NonNullable<Target['run']>, 'capture' | 'watch' | 'judge'>,
+): Target {
+  const bound = reportArguments(x.reportRoot, req);
+  if (!bound || !req.report) return blocked(name, 'report_binding_failed', 'Report path refused.');
+  const file = sub(x.reportRoot, req.report.path);
+  mkdirSync(dirname(file), { recursive: true });
+  const args = [...tool.args, ...bound];
+  const env = x.profile.environment;
+  const cmd = { executable: tool.executable, args, cwd, env, inherit: false as const };
+  const stdout = req.report.stdout ? { stdoutReport: file } : {};
+  return { name, run: { cmd, ...stdout, ...hooks } };
+}
+
+async function commandTargets(x: Ctx, treeId: string): Promise<Target[]> {
+  const cmds = pickSelected(commandsOf(x.cfg.settings.stack), x.selected, (c) => c.name);
+  const tree = await trackedAndStaged(x.repo, x.head);
+  const evHead = {
+    protocol: 'temrax-stack' as const,
+    version: 2 as const,
+    tree: treeId,
+    operation: 'evidence' as const,
+  };
+  const targets: Target[] = [];
+  for (const command of cmds) {
+    let tool: vc.ToolCommand;
+    try {
+      await checkCleanupSafe(x.repo.repository, command, tree);
+      const args = { host: x.host, candidate: x.repo, command, head: x.head, tree };
+      tool = resolveConfiguredCommand({
+        ...args,
+        environment: x.profile.environment,
+        state: x.places.root,
+      });
+    } catch (e) {
+      if (e instanceof vp.PlanStopped || e instanceof CliRefusal) {
+        targets.push(preflightTarget(command, e));
+        continue;
+      }
+      throw e;
+    }
+    const step = identifyStep(vc.commandStep(command.name));
+    const report = indexPath(command.name);
+    const qual = { outcome: 'qualified' as const, reason: null };
+    const req = { step, qualification: qual, report: { path: report, stdout: false } };
+    const onLine = (l: string) => x.host.output('stderr', Buffer.from(`${l}\n`));
+    const watch = () => watchCommands(x.reportRoot, [command], onLine, () => runningStep(x.places));
+    const judge: NonNullable<Target['run']>['judge'] = async (c, _out, ms, w) => {
+      const input = { step, report, exit: c.outcome === 'ended' ? c.exit : null };
+      const ev = commandStack([command], x.reportRoot).answer({ ...evHead, input });
+      const cases = ev.outcome === 'answered' ? ev.output.cases : null;
+      const ended = c.outcome === 'ended' && c.cancel === null && c.exit === 0;
+      const ok = ended && Boolean(cases?.passed && !cases.failed);
+      const ans = w?.answer({
+        folder: x.outputDir,
+        passed: ok ? new Set([command.name]) : new Set(),
+      }).commands?.[0];
+      return judgeResult(command.name, c, cases, ans, ms, x.host.platform);
+    };
+    targets.push(makeTarget(x, command.name, tool, x.repo.repository, req, { watch, judge }));
+  }
+  return targets;
+}
+
+async function builtInTargets(x: Ctx, treeId: string): Promise<Target[]> {
+  const stack = x.cfg.settings.stack.adapter;
+  const tools = new Map(x.profile.tools);
+  if (stack === 'python' && !tools.has('python')) {
+    try {
+      const o = { allowFlagHint: true, allowConda: true, head: x.head };
+      const { environment: e, platform: p } = x.host;
+      const py =
+        pyEnv.resolveOptionalPythonEnvironment(x.repo, e, p, o) ??
+        pyEnv.resolvePythonEnvironment(x.repo, e, p, o);
+      const files = py.files.length ? { files: py.files } : {};
+      tools.set('python', { executable: py.executable, args: [], ...files });
+    } catch (e) {
+      if (e instanceof CliRefusal) return [blocked('pytest', e.code, adapt(e.message))];
+      throw e;
+    }
+  }
+  const profile: vp.Profile = { environment: x.profile.environment, tools };
+  const opts = { profile, places: x.places, reportRoot: x.reportRoot };
+  const adapter = vp.installedAdapter(x.host, x.repo, x.cfg, treeId, opts);
+  const affected = await adapter.affected(await vc.treePaths(x.repo, x.head));
+  const groups = affected.outcome === 'answered' ? affected.output.groups : [];
+  if (!groups.length)
+    return [
+      blocked(stack, 'adapter_refused', stack === 'node' ? cures.noNodeTest : cures.noPythonTest),
+    ];
+  const stepsAns = await adapter.steps(groups);
+  if (stepsAns.outcome !== 'answered')
+    return [blocked(stack, 'adapter_refused', cures.testsUnread)];
+  const entries = stepsAns.output.steps.map((e) => ({ ...e, step: identifyStep(e.step) }));
+  const chosen = pickSelected(entries, x.selected, (e) => e.step.label);
+  const plan = { steps: chosen.map((e) => e.step) } as Pick<BasePlan, 'steps'> as BasePlan;
+  const bound = vp.boundLaunchers(x.repo.repository, plan, tools);
+  return chosen.map((entry) => {
+    const { step } = entry;
+    const tool = tools.get(step.command.tool) ?? bound.launchers.get(step.command.tool);
+    if (!tool)
+      return blocked(step.label, 'tool_unresolved', cures.notInstalled([step.command.tool]));
+    const req = { step, qualification: entry.qualification, report: entry.report };
+    const judge: NonNullable<Target['run']>['judge'] = async (c, buf, ms) => {
+      const ev =
+        c.outcome === 'ended' ? await adapter.evidence(step, entry.report!.path, c.exit) : null;
+      const cases = ev?.outcome === 'answered' ? ev.output.cases : null;
+      const tail = lastLinesBounded(buf);
+      const first =
+        c.outcome === 'ended' && c.exit !== 0 ? `Ended with exit ${c.exit}.` : 'No passing tests.';
+      const problems = cases?.failed ? [] : [first, ...(tail ? [tail] : [])];
+      const ans = {
+        name: step.label,
+        exit: c.exit,
+        failed: [],
+        flaky: [],
+        problems,
+        stillRunning: [],
+      };
+      return judgeResult(step.label, c, cases, ans, ms, x.host.platform);
+    };
+    const cwd = sub(x.repo.repository, step.command.cwd);
+    return makeTarget(x, step.label, tool, cwd, req, { capture: true, judge });
+  });
+}
+
+async function runTargets(
+  targets: readonly Target[],
+  slots: Slots,
+  signal: AbortSignal,
+  plat: NodeJS.Platform,
+) {
+  const runner = vc.createSlotStepRunner({ slots, signal });
+  const commands: CheckResult[] = [];
+  let released = true;
+  try {
+    for (const target of targets) {
+      if (signal.aborted) break;
+      if (target.preflight) {
+        commands.push(target.preflight);
+        continue;
+      }
+      const spec = target.run!;
+      const t0 = Date.now();
+      const acq = await runner.acquire({ window: false, label: 'verify-check' });
+      if (acq === null) {
+        const raw = runner.lastAcquireRefusal?.code ?? 'slot_refused';
+        const reason = raw === 'cancelled' ? 'interrupted' : raw;
+        commands.push(
+          blocked(
+            target.name,
+            reason,
+            notRunHint(target.name, reason, undefined, plat),
+            Date.now() - t0,
+          ).preflight!,
+        );
+        break;
+      }
+      const stdout: Buffer[] = [];
+      const out: Buffer[] = [];
+      let bytes = 0;
+      const sink =
+        spec.stdoutReport || spec.capture
+          ? {
+              output(ch: 'stdout' | 'stderr', b: Buffer) {
+                if (ch === 'stdout' && spec.stdoutReport) stdout.push(b);
+                if (spec.capture && bytes < 1024 * 1024) {
+                  out.push(b.subarray(0, 1024 * 1024 - bytes));
+                  bytes += b.length;
+                }
+              },
+            }
+          : undefined;
+      const watch = spec.watch?.();
+      let c: vc.ClassifiedRun;
+      try {
+        c = await runner.run(acq.hold, spec.cmd, sink);
+        if (spec.stdoutReport && c.outcome === 'ended')
+          writeFileSync(spec.stdoutReport, Buffer.concat(stdout));
+        commands.push(await spec.judge(c, Buffer.concat(out), Date.now() - t0, watch));
+      } finally {
+        watch?.[Symbol.dispose]();
+      }
+      if (signal.aborted || c.outcome === 'end_unconfirmed' || c.cancel === 'requested') break;
+    }
+  } finally {
+    released = await runner.release();
+  }
+  return { commands, released, locked: runner.locked, releases: runner.releases };
+}
+
+function findCheckout(host: Host, options: ParsedOptions): string {
+  const given = options.value('--repository');
+  if (given !== undefined) return hostPath(host, given, '--repository');
+  try {
+    const found = checkoutOf(process.cwd());
+    if (found !== null) return found;
+  } catch {
+    /* refused below */
+  }
+  return refuse(
+    'checkout_refused',
+    `Run in a Git checkout or use "${temraxCommand('verify check --repository <dir>')}".`,
+  );
+}
+
+// 4. CLI entry point
+export async function verifyCheck(
+  host: Host,
+  options: ParsedOptions,
+  seams?: { readonly slots?: Slots },
+): Promise<ExitCode> {
+  const repository = findCheckout(host, options);
+  const git = gitExecutable(host, options);
+  const repo: vc.GitRepository = { repository, git };
+  let head: string | null;
+  try {
+    const keys = await vc.untrustedConfigurationKeys(repo);
+    if (keys.length) refuse('unsafe_git_configuration', cures.gitSettings(keys));
+    head = await vc.resolveCommit(repo, 'HEAD');
+  } catch (e) {
+    if (e instanceof vc.VerifyRefusal) throw refusedBy(e, git, 'verification refused');
+    throw e;
+  }
+  const cfg = readWorkingConfig(repository);
+  const env = vp.stepEnvironment(host.platform, host.environment, cfg.settings.stack.environment);
+  if (!env) refuse('environment_ambiguous', 'step environment variable given twice');
+  const tools = parseTools(host, repository, options);
+  if (!head) refuse('head_unresolved', 'Create at least one commit before "temrax verify check".');
+
+  const selected = options.values('--command');
+  const stateRoot = placesOf(host.home).state;
+  const execCfg = verifyExecutionSettings(cfg.config);
+  const outputDir = join(stateRoot, 'verify', 'check-output', randomBytes(8).toString('hex'));
+  const stack = cfg.settings.stack.adapter;
+
+  const { result: exec, interrupted } = await ownCheckout(host, repository, async (places) => {
+    using reports = verificationReports(host);
+    const reportRoot = reports.open(places.reports);
+    const raw =
+      seams?.slots ??
+      notedSlots(openSlots({ stateRoot, settings: execCfg }), places, execCfg.slots.stateDir);
+    return withGuardedSlots(raw, async (slots, signal) => {
+      if (signal.aborted) return runTargets([], slots, signal, host.platform);
+      const treeId = await vc.treeOf(repo, head!);
+      const x: Ctx = {
+        host,
+        repo,
+        cfg,
+        head: head!,
+        selected,
+        profile: { environment: env!, tools },
+        places,
+        reportRoot,
+        outputDir,
+      };
+      const targets =
+        stack === COMMAND_STACK ? await commandTargets(x, treeId) : await builtInTargets(x, treeId);
+      return runTargets(targets, slots, signal, host.platform);
+    });
+  });
+
+  const { commands } = exec;
+  const cases: Cases = { passed: 0, failed: 0, skipped: 0 };
+  const counts = { commands: commands.length, passed: 0, red: 0, notRun: 0, cases };
+  for (const c of commands) {
+    counts[c.status === 'not_run' ? 'notRun' : c.status] += 1;
+    cases.passed += c.cases?.passed ?? 0;
+    cases.failed += c.cases?.failed ?? 0;
+    cases.skipped += c.cases?.skipped ?? 0;
+  }
+  const releaseRefused = !exec.released || exec.releases.length > 0;
+  const bad = interrupted || releaseRefused || exec.locked.length > 0 || !counts.commands;
+  const outcome: Status = bad || counts.notRun > 0 ? 'not_run' : counts.red > 0 ? 'red' : 'passed';
+  const exit: ExitCode = outcome === 'passed' ? EXIT.passed : EXIT.domainBlocked;
+  const n = counts.commands;
+  const noun = n === 1 ? 'command' : 'commands';
+  let lead = `${counts.notRun} of ${n} configured ${noun} did not run. See reason and hint below.`;
+  if (interrupted) lead = 'Setup check was interrupted before finishing.';
+  else if (releaseRefused) lead = 'Setup check could not confirm release of the test slot.';
+  else if (outcome === 'passed')
+    lead = `${cases.passed === 1 ? '1 test' : `${cases.passed} tests`} ran and passed${n === 1 ? '' : ` across ${n} commands`}. Checks only configured commands.`;
+  else if (outcome === 'red')
+    lead = `${counts.red} of ${n} configured ${noun} ran and have failing tests today; setup works.`;
+  const message = `${lead} This is not a delivery proof.`;
+  host.write(
+    JSON.stringify({
+      command: 'verify',
+      operation: 'check',
+      exit,
+      outcome,
+      provesDelivery: false,
+      stack,
+      configSource: 'working-tree',
+      ...(interrupted ? { interrupted: true } : {}),
+      ...(releaseRefused ? { releaseRefused: true } : {}),
+      counts,
+      message,
+      commands,
+    }),
+  );
+  host.terminal?.()?.show([...commands.map(formatLine), message].join('\n'));
+  return exit;
+}

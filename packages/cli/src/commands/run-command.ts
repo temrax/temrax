@@ -64,6 +64,14 @@ function gradleBinaryPatterns(places: readonly ReportPlace[]): readonly string[]
   return [...patterns];
 }
 
+/** All checkout file patterns that `run-command` deletes before starting a configured command. */
+export function cleanupPatternsOf(reports: RunnableCommand['reports']): readonly string[] {
+  const inCheckout = (reports === 'stdout' ? [] : reports).filter(
+    (place) => !place.files.startsWith(RUN_FOLDER),
+  );
+  return [...inCheckout.map((place) => place.files), ...gradleBinaryPatterns(inCheckout)];
+}
+
 /**
  * Compares Gradle tasks that wrote binary test results against the XML task folders collected
  * for the same module. A single redirected task still leaves one XML folder for one binary task;
@@ -221,7 +229,7 @@ export async function runCommand(
   const links = entries.filter((e) => e.mode === '160000');
   const expected = places.map((place) => expectedReports(place, requiredModules(place, tracked)));
   const old = new Set<string>();
-  const cleanupPatterns = [...inCheckout.map((place) => place.files), ...binaryPatterns];
+  const cleanupPatterns = cleanupPatternsOf(command.reports);
   for (const pattern of cleanupPatterns) {
     const { files, unreadable } = await searchFiles(folder, pattern);
     if (unreadable.length > 0)

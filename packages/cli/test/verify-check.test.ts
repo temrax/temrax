@@ -1,0 +1,854 @@
+// `temrax verify check` (V1.296): runs configured test commands once on the checkout as it stands
+// without proving a delivery or writing any reusable delivery evidence. Refusals and valid twins
+// run real Git repositories, real commands, and real supervisor slots in private temp folders.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { SlotRefusal, type Hold, type Slots } from '@temrax/slots';
+import { run } from '../src/cli.ts';
+import { parseOptions } from '../src/options.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { VERIFY_CHECK_OPTIONS, verifyCheck } from '../src/verify-check.ts';
+import { verifyPlaces } from '../src/verify-plan.ts';
+import { git } from './support/gate-world.ts';
+import { makeHost } from './support/world.ts';
+
+function setupRepo(t: TestContext, files: Readonly<Record<string, string>>) {
+  const { host, root, home, lines, output } = makeHost(t);
+  const repository = join(root, 'project');
+  mkdirSync(repository, { recursive: true });
+  git(repository, ['init', '-b', 'main']);
+  git(repository, ['config', 'user.email', 'test@example.com']);
+  git(repository, ['config', 'user.name', 'Test User']);
+  for (const [rel, content] of Object.entries(files)) {
+    const full = join(repository, ...rel.split('/'));
+    mkdirSync(join(full, '..'), { recursive: true });
+    writeFileSync(full, content, 'utf8');
+  }
+  git(repository, ['add', '.']);
+  git(repository, ['commit', '-m', 'Initial commit']);
+  const head = git(repository, ['rev-parse', 'HEAD']).trim();
+  const verify = verifyPlaces(placesOf(home).state);
+  const lastJson = () => JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+  return { host, root, home, repository, head, lines, output, verify, lastJson };
+}
+
+function assertNoDeliveryEvidence(repository: string, verify: ReturnType<typeof verifyPlaces>) {
+  for (const folder of [verify.evidence, verify.results, verify.journal]) {
+    if (existsSync(folder)) assert.deepEqual(readdirSync(folder), [], `${folder} must stay empty`);
+  }
+  assert.equal(
+    git(repository, ['for-each-ref', 'refs/temrax']).trim(),
+    '',
+    'verify check must write no refs/temrax/* records',
+  );
+}
+
+async function inDir<T>(dir: string, action: () => Promise<T>): Promise<T> {
+  const previous = process.cwd();
+  process.chdir(dir);
+  try {
+    return await action();
+  } finally {
+    process.chdir(previous);
+  }
+}
+
+function findPytestPython(): string | null {
+  const candidates: string[] = [];
+  const envPy = process.env['TEMRAX_PYTHON'] ?? '';
+  if (envPy && existsSync(envPy)) candidates.push(envPy);
+  candidates.push(process.platform === 'win32' ? 'python' : 'python3', 'python');
+  for (const cmd of candidates) {
+    try {
+      const resolved = execFileSync(cmd, ['-c', 'import pytest, sys; print(sys.executable)'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        windowsHide: true,
+      }).trim();
+      if (resolved && existsSync(resolved)) return resolved;
+    } catch {
+      // Try next interpreter.
+    }
+  }
+  return null;
+}
+
+test('verify check passes on uncommitted init setup (built-in node) and writes zero delivery evidence', async (t) => {
+  const { host, repository, head, output, verify, lastJson } = setupRepo(t, {
+    'package.json': JSON.stringify({
+      name: 'check-node-demo',
+      type: 'module',
+      scripts: { test: 'node --test' },
+    }),
+    'test/math.test.js': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('adds', () => assert.equal(1 + 1, 2));",
+      "test('subtracts', () => assert.equal(5 - 2, 3));",
+    ].join('\n'),
+  });
+
+  const shown: string[] = [];
+  const initHost = {
+    ...host,
+    terminal: () => ({
+      show: (text: string) => shown.push(text),
+      ask: async () => '',
+      secret: async () => '',
+    }),
+  };
+  assert.equal(await run(['init', '--repository', repository], initHost), EXIT.passed);
+  assert.match(shown.join('\n'), /verify check/u);
+
+  assert.equal(await run(['verify', 'check', '--repository', repository], host), EXIT.passed);
+  const answer = lastJson();
+  assert.equal(answer.command, 'verify');
+  assert.equal(answer.operation, 'check');
+  assert.equal(answer.outcome, 'passed');
+  assert.equal(answer.provesDelivery, false);
+  assert.equal(answer.stack, 'node');
+  assert.equal(answer.configSource, 'working-tree');
+  const counts = answer.counts as {
+    commands: number;
+    passed: number;
+    red: number;
+    notRun: number;
+    cases: { passed: number; failed: number; skipped: number };
+  };
+  assert.equal(counts.commands, 1);
+  assert.equal(counts.passed, 1);
+  assert.equal(counts.cases.passed, 2);
+  assert.equal(counts.cases.failed, 0);
+  const message = String(answer.message ?? '');
+  assert.match(message, /2 tests/u);
+  assert.match(message, /not a delivery/iu);
+  assert.doesNotMatch(message, /setup is complete/iu);
+  assertNoDeliveryEvidence(repository, verify);
+
+  git(repository, ['add', '.']);
+  git(repository, ['commit', '-m', 'Add setup']);
+  const committed = git(repository, ['rev-parse', 'HEAD']).trim();
+  assert.notEqual(committed, head);
+  assert.equal(
+    await run(['verify', 'run', '--repository', repository, '--base', committed], host),
+    EXIT.domainBlocked,
+  );
+  const stopped = lastJson();
+  assert.equal(stopped.reason, 'no_change');
+  assert.match(String((stopped.detail as { hint?: string })?.hint ?? ''), /verify check/u);
+
+  await inDir(join(repository, 'test'), async () => {
+    assert.equal(await run(['verify', 'check'], host), EXIT.passed);
+    assert.equal(lastJson().outcome, 'passed');
+    assert.equal(lastJson().provesDelivery, false);
+  });
+  assertNoDeliveryEvidence(repository, verify);
+  assert.match(output.stderr, /Checking the setup\./u);
+});
+
+test('verify check evaluates all configured commands (passed, red, not_run) and supports --command', async (t) => {
+  const { host, repository, verify, lastJson } = setupRepo(t, {
+    'tests/pass.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('ok one', () => assert.equal(2 * 2, 4));",
+      "test('ok two', () => assert.equal(3 * 3, 9));",
+    ].join('\n'),
+    'tests/red.test.mjs': [
+      "import assert from 'node:assert/strict';",
+      "import test from 'node:test';",
+      "test('still green', () => assert.equal(1, 1));",
+      "test('already broken', () => assert.equal(1, 2));",
+    ].join('\n'),
+    'scripts/empty-junit.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync(process.argv[2], '<testsuites></testsuites>', 'utf8');",
+    ].join('\n'),
+    'scripts/missing-pytest.mjs': [
+      'process.stderr.write("ModuleNotFoundError: No module named \'pytest\'\\n");',
+      'process.exit(1);',
+    ].join('\n'),
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 10,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'pass-suite',
+              tool: 'node',
+              args: [
+                '--test-reporter=junit',
+                '--test-reporter-destination={reports}/pass.xml',
+                '--test',
+                'tests/pass.test.mjs',
+              ],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/pass.xml' }],
+            },
+            {
+              name: 'red-suite',
+              tool: 'node',
+              args: [
+                '--test-reporter=junit',
+                '--test-reporter-destination={reports}/red.xml',
+                '--test',
+                'tests/red.test.mjs',
+              ],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/red.xml' }],
+            },
+            {
+              name: 'missing-tool',
+              tool: 'temrax-nonexistent-tool-v1296',
+              args: ['--out={reports}/missing.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/missing.xml' }],
+            },
+            {
+              name: 'empty-report',
+              tool: 'node',
+              args: ['scripts/empty-junit.mjs', '{reports}/empty.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/empty.xml' }],
+            },
+            {
+              name: 'missing-pytest',
+              tool: 'node',
+              args: ['scripts/missing-pytest.mjs', '{reports}/pytest.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/pytest.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  });
+
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository], host),
+    EXIT.domainBlocked,
+  );
+  const answer = lastJson();
+  assert.equal(answer.provesDelivery, false);
+  assert.equal(answer.outcome, 'not_run');
+  const cmds = answer.commands as {
+    name: string;
+    status: string;
+    reason?: string;
+    cases?: { passed: number; failed: number; skipped: number };
+    failed?: string[];
+    problems?: string[];
+    output?: string;
+    hint?: string;
+  }[];
+  assert.equal(cmds.length, 5);
+  const byName = new Map(cmds.map((entry) => [entry.name, entry]));
+  assert.equal(byName.get('pass-suite')?.status, 'passed');
+  assert.equal(byName.get('pass-suite')?.cases?.passed, 2);
+  const red = byName.get('red-suite')!;
+  assert.equal(red.status, 'red');
+  assert.equal(red.cases?.failed, 1);
+  assert.ok(red.failed?.some((name) => name.includes('already broken')));
+  assert.match(red.hint ?? '', /already fail in your project today.*setup works/iu);
+  assert.equal(byName.get('missing-tool')?.reason, 'tool_missing');
+  assert.equal(byName.get('empty-report')?.reason, 'no_tests');
+  const noPytest = byName.get('missing-pytest')!;
+  assert.equal(noPytest.status, 'not_run');
+  assert.match(noPytest.hint ?? '', /pytest/iu);
+  assert.ok(noPytest.output && existsSync(noPytest.output));
+  assertNoDeliveryEvidence(repository, verify);
+
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository, '--command', 'pass-suite'], host),
+    EXIT.passed,
+  );
+  assert.equal(lastJson().outcome, 'passed');
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository, '--command', 'unknown-cmd'], host),
+    EXIT.refused,
+  );
+  assert.equal(lastJson().refusal, 'invalid_option');
+});
+
+test('verify check refuses missing config, symlinked config, unsafe Git config, and outside checkouts', async (t) => {
+  const { host, root, repository, verify, lastJson } = setupRepo(t, { 'README.md': '# demo\n' });
+
+  await inDir(root, async () => {
+    assert.equal(await run(['verify', 'check'], host), EXIT.refused);
+    assert.equal(lastJson().refusal, 'checkout_refused');
+  });
+
+  assert.equal(await run(['verify', 'check', '--repository', repository], host), EXIT.refused);
+  assert.equal(lastJson().refusal, 'source_unavailable');
+
+  const outside = join(root, 'outside.json');
+  writeFileSync(outside, JSON.stringify({ schemaVersion: 10 }), 'utf8');
+  let linked = false;
+  try {
+    symlinkSync(outside, join(repository, 'temrax.config.json'));
+    linked = true;
+  } catch {
+    // Windows without Developer Mode may forbid file symlinks.
+  }
+  if (linked) {
+    assert.equal(await run(['verify', 'check', '--repository', repository], host), EXIT.refused);
+    assert.equal(lastJson().refusal, 'configuration_refused');
+    unlinkSync(join(repository, 'temrax.config.json'));
+  }
+
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'ok',
+              tool: 'node',
+              args: ['-e', 'process.exit(0)', '{reports}/a.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/a.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    'utf8',
+  );
+  git(repository, ['config', 'core.pager', 'evil-pager']);
+  assert.equal(await run(['verify', 'check', '--repository', repository], host), EXIT.refused);
+  assert.equal(lastJson().refusal, 'unsafe_git_configuration');
+  assertNoDeliveryEvidence(repository, verify);
+});
+
+test('verify check preserves staged XML & Gradle binary files, surfaces mixed red+missing, and rejects nonzero pass', async (t) => {
+  const { host, repository, verify, lastJson } = setupRepo(t, {
+    'scripts/mixed-red.mjs': [
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      "mkdirSync('out', { recursive: true });",
+      'writeFileSync(\'out/a.xml\', \'<testsuite name="s"><testcase name="bad"><failure message="boom"/></testcase></testsuite>\', \'utf8\');',
+      'process.exit(1);',
+    ].join('\n'),
+    'scripts/nonzero-pass.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      'writeFileSync(process.argv[2], \'<testsuite name="s"><testcase name="ok"/></testsuite>\', \'utf8\');',
+      "process.stderr.write('teardown crashed\\n');",
+      'process.exit(1);',
+    ].join('\n'),
+    'scripts/gradle-ok.mjs': [
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      'mkdirSync(process.argv[2], { recursive: true });',
+      "writeFileSync(process.argv[2] + '/TEST-ok.xml', '<testsuite name=\"g\"><testcase name=\"ok\"/></testsuite>', 'utf8');",
+    ].join('\n'),
+  });
+
+  // Newly staged XML AND newly staged Gradle binary results file (with post-stage edits) absent from HEAD.
+  const stagedXml = join(repository, 'staged-out', 'kept.xml');
+  const stagedXmlBytes = '<testsuite name="staged"><testcase name="keep"/></testsuite>\n';
+  mkdirSync(join(stagedXml, '..'), { recursive: true });
+  writeFileSync(stagedXml, stagedXmlBytes, 'utf8');
+  git(repository, ['add', 'staged-out/kept.xml']);
+
+  const stagedGradleBin = join(
+    repository,
+    'mod-staged',
+    'build',
+    'test-results',
+    'test',
+    'binary',
+    'results.bin',
+  );
+  mkdirSync(join(stagedGradleBin, '..'), { recursive: true });
+  writeFileSync(stagedGradleBin, 'staged-v1', 'utf8');
+  git(repository, ['add', 'mod-staged/build/test-results/test/binary/results.bin']);
+  const editedGradleBytes = 'staged-v1-plus-local-working-tree-edit';
+  writeFileSync(stagedGradleBin, editedGradleBytes, 'utf8');
+
+  // Untracked Gradle binary file in sibling module (valid twin: cleaned and passes).
+  const untrackedGradleBin = join(
+    repository,
+    'mod-clean',
+    'build',
+    'test-results',
+    'test',
+    'binary',
+    'old.bin',
+  );
+  mkdirSync(join(untrackedGradleBin, '..'), { recursive: true });
+  writeFileSync(untrackedGradleBin, 'stale-untracked', 'utf8');
+  writeFileSync(join(repository, 'mod-clean', 'README.md'), 'clean\n', 'utf8');
+  git(repository, ['add', 'mod-clean/README.md']);
+
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'staged-xml',
+              tool: 'node',
+              args: ['-e', 'process.exit(0)'],
+              format: 'junit-xml',
+              reports: [{ files: 'staged-out/*.xml' }],
+            },
+            {
+              name: 'staged-gradle',
+              tool: 'node',
+              args: ['scripts/gradle-ok.mjs', 'mod-staged/build/test-results/test'],
+              format: 'junit-xml',
+              reports: [{ files: 'mod-staged/build/test-results/**/*.xml' }],
+            },
+            {
+              name: 'clean-gradle-twin',
+              tool: 'node',
+              args: ['scripts/gradle-ok.mjs', 'mod-clean/build/test-results/test'],
+              format: 'junit-xml',
+              reports: [{ files: 'mod-clean/build/test-results/**/*.xml' }],
+            },
+            {
+              name: 'mixed-red',
+              tool: 'node',
+              args: ['scripts/mixed-red.mjs'],
+              format: 'junit-xml',
+              reports: [{ files: 'out/a.xml' }, { files: 'out/missing.xml' }],
+            },
+            {
+              name: 'nonzero-pass',
+              tool: 'node',
+              args: ['scripts/nonzero-pass.mjs', '{reports}/nz.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/nz.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    'utf8',
+  );
+
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository], host),
+    EXIT.domainBlocked,
+  );
+  const cmds = lastJson().commands as {
+    name: string;
+    status: string;
+    reason?: string;
+    exit?: number | null;
+    failed?: string[];
+    problems?: string[];
+    hint?: string;
+  }[];
+  const byName = new Map(cmds.map((e) => [e.name, e]));
+
+  assert.equal(byName.get('staged-xml')?.reason, 'report_tracked');
+  assert.equal(readFileSync(stagedXml, 'utf8'), stagedXmlBytes);
+
+  assert.equal(byName.get('staged-gradle')?.status, 'not_run');
+  assert.equal(byName.get('staged-gradle')?.reason, 'report_tracked');
+  assert.equal(readFileSync(stagedGradleBin, 'utf8'), editedGradleBytes);
+
+  assert.equal(byName.get('clean-gradle-twin')?.status, 'passed');
+
+  const mixed = byName.get('mixed-red')!;
+  assert.equal(mixed.status, 'red');
+  assert.ok(mixed.failed?.some((f) => f.includes('bad')));
+  assert.ok(mixed.problems?.some((p) => /out\/missing\.xml/u.test(p)));
+  assert.match(mixed.hint ?? '', /already fail in your project today.*setup works/iu);
+  assert.match(mixed.hint ?? '', /"reasons"/u);
+
+  const nz = byName.get('nonzero-pass')!;
+  assert.equal(nz.status, 'not_run');
+  assert.equal(nz.exit, 1);
+  assertNoDeliveryEvidence(repository, verify);
+});
+
+test('verify check leaves unconfirmed hold locked without release() and blocks second command & final release refusal', async (t) => {
+  const { host, root, repository, verify, lastJson } = setupRepo(t, {
+    'scripts/pass.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      'writeFileSync(process.argv[2], \'<testsuite name="s"><testcase name="ok"/></testsuite>\', \'utf8\');',
+    ].join('\n'),
+    'scripts/mark-second.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync(process.argv[2], 'ran', 'utf8');",
+      'writeFileSync(process.argv[3], \'<testsuite name="s"><testcase name="ok"/></testsuite>\', \'utf8\');',
+    ].join('\n'),
+  });
+  const secondMarker = join(root, 'second-started.txt');
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'first',
+              tool: 'node',
+              args: ['scripts/pass.mjs', '{reports}/a.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/a.xml' }],
+            },
+            {
+              name: 'second',
+              tool: 'node',
+              args: ['scripts/mark-second.mjs', secondMarker, '{reports}/b.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/b.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    'utf8',
+  );
+
+  // 1. Actual unconfirmed outcome with release() refusing run_active (exact slots.ts:898-901):
+  // release() must NOT be called on the unconfirmed hold, outcome stays end_unconfirmed, second never starts.
+  let releaseCalls = 0;
+  let runCalls = 0;
+  const unconfirmedSlots: Slots = {
+    async reap() {
+      return { released: [], kept: [] };
+    },
+    async status() {
+      return { revision: 0, holds: [], waiting: [], reaped: [] };
+    },
+    async cancel() {
+      return { outcome: 'refused', reason: 'not_held' };
+    },
+    async operatorRelease() {
+      return { outcome: 'refused', reason: 'not_held' };
+    },
+    async acquire(): Promise<Hold> {
+      return {
+        acquisition: 'acq-unconfirmed',
+        entry: 'load',
+        slots: [0],
+        deadline: Date.now() + 60_000,
+        environment: {},
+        async run() {
+          runCalls += 1;
+          return { outcome: 'unconfirmed', reason: 'end_unconfirmed' };
+        },
+        async cancelRequested() {
+          return false;
+        },
+        async release() {
+          releaseCalls += 1;
+          throw new SlotRefusal('run_active');
+        },
+      };
+    },
+  };
+  const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+  assert.equal(await verifyCheck(host, opts, { slots: unconfirmedSlots }), EXIT.domainBlocked);
+  const ans1 = lastJson();
+  assert.equal(ans1.outcome, 'not_run');
+  assert.equal(ans1.provesDelivery, false);
+  const cmds1 = ans1.commands as { name: string; status: string; reason?: string }[];
+  assert.equal(cmds1.length, 1);
+  assert.equal(cmds1[0]?.name, 'first');
+  assert.equal(cmds1[0]?.reason, 'end_unconfirmed');
+  assert.equal(runCalls, 1);
+  assert.equal(releaseCalls, 0, 'unconfirmed hold must stay locked without calling release()');
+  assert.equal(
+    existsSync(secondMarker),
+    false,
+    'second command must never start after unconfirmed end',
+  );
+
+  // 2. Final release() refusal after a passing command must block (never report passed exit 0).
+  const releaseRefusedSlots: Slots = {
+    async reap() {
+      return { released: [], kept: [] };
+    },
+    async status() {
+      return { revision: 0, holds: [], waiting: [], reaped: [] };
+    },
+    async cancel() {
+      return { outcome: 'refused', reason: 'not_held' };
+    },
+    async operatorRelease() {
+      return { outcome: 'refused', reason: 'not_held' };
+    },
+    async acquire(): Promise<Hold> {
+      return {
+        acquisition: 'acq-refused-release',
+        entry: 'load',
+        slots: [0],
+        deadline: Date.now() + 60_000,
+        environment: {},
+        async run(command) {
+          execFileSync(command.executable, [...command.args], {
+            cwd: command.cwd,
+            env: { ...command.env },
+            windowsHide: true,
+          });
+          return { outcome: 'ended', exitCode: 0, output: 'complete', cancel: null };
+        },
+        async cancelRequested() {
+          return false;
+        },
+        async release() {
+          throw new SlotRefusal('end_unconfirmed');
+        },
+      };
+    },
+  };
+  const oneOpt = parseOptions(
+    ['--repository', repository, '--command', 'first'],
+    VERIFY_CHECK_OPTIONS,
+  );
+  assert.equal(await verifyCheck(host, oneOpt, { slots: releaseRefusedSlots }), EXIT.domainBlocked);
+  const ans2 = lastJson();
+  assert.equal(ans2.outcome, 'not_run');
+  assert.equal(ans2.releaseRefused, true);
+  assert.equal(ans2.provesDelivery, false);
+  assertNoDeliveryEvidence(repository, verify);
+});
+
+test('verify check keeps SIGINT decisive before loop, mid-command, and between commands', async (t) => {
+  const { host, root, repository, verify, lastJson } = setupRepo(t, {
+    'scripts/pass-fast.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      'writeFileSync(process.argv[2], \'<testsuite name="s"><testcase name="ok"/></testsuite>\', \'utf8\');',
+    ].join('\n'),
+    'scripts/wait-then-pass.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync(process.argv[2], 'started', 'utf8');",
+      'setInterval(() => {}, 1000);',
+    ].join('\n'),
+    'scripts/never-run.mjs': [
+      "import { writeFileSync } from 'node:fs';",
+      "writeFileSync(process.argv[2], 'ran', 'utf8');",
+    ].join('\n'),
+  });
+  const started1 = join(root, 'started-1.txt');
+  const started2 = join(root, 'started-2.txt');
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'first-slow',
+              tool: 'node',
+              args: ['scripts/wait-then-pass.mjs', started1, '{reports}/a.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/a.xml' }],
+            },
+            {
+              name: 'second-never',
+              tool: 'node',
+              args: ['scripts/never-run.mjs', started2, '{reports}/b.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/b.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    'utf8',
+  );
+
+  // 1. Pre-loop SIGINT (while preparing targets before first iteration) must NEVER report passed exit 0.
+  const origOn = process.on.bind(process);
+  let firedPreLoop = false;
+  process.on = function (event: string, listener: (...args: unknown[]) => void) {
+    const res = origOn(event as NodeJS.Signals, listener);
+    if (event === 'SIGINT' && !firedPreLoop) {
+      firedPreLoop = true;
+      queueMicrotask(() => process.emit('SIGINT', 'SIGINT'));
+    }
+    return res;
+  } as typeof process.on;
+  try {
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository], host),
+      EXIT.domainBlocked,
+    );
+  } finally {
+    process.on = origOn;
+  }
+  const pre = lastJson();
+  assert.equal(pre.outcome, 'not_run');
+  assert.equal(pre.interrupted, true);
+  assert.equal(existsSync(started1), false);
+  assert.equal(existsSync(started2), false);
+
+  // 2. Mid-command SIGINT stops remaining commands immediately.
+  const timer = setInterval(() => {
+    if (existsSync(started1)) {
+      clearInterval(timer);
+      process.emit('SIGINT', 'SIGINT');
+    }
+  }, 50);
+  timer.unref();
+  try {
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository], host),
+      EXIT.domainBlocked,
+    );
+  } finally {
+    clearInterval(timer);
+  }
+  const mid = lastJson();
+  assert.equal(mid.outcome, 'not_run');
+  assert.equal(mid.interrupted, true);
+  assert.equal((mid.commands as unknown[]).length, 1);
+  assert.equal(existsSync(started2), false);
+
+  // 3. SIGINT right after command 1 passes (between commands) must NOT report a passed prefix.
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 10,
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: {
+          adapter: 'command',
+          commands: [
+            {
+              name: 'first-pass',
+              tool: 'node',
+              args: ['scripts/pass-fast.mjs', '{reports}/a.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/a.xml' }],
+            },
+            {
+              name: 'second-never',
+              tool: 'node',
+              args: ['scripts/never-run.mjs', started2, '{reports}/b.xml'],
+              format: 'junit-xml',
+              reports: [{ files: '{reports}/b.xml' }],
+            },
+          ],
+        },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+    'utf8',
+  );
+  const betweenSlots: Slots = {
+    async reap() {
+      return { released: [], kept: [] };
+    },
+    async status() {
+      return { revision: 0, holds: [], waiting: [], reaped: [] };
+    },
+    async cancel() {
+      return { outcome: 'ended' };
+    },
+    async operatorRelease() {
+      return { outcome: 'refused', reason: 'not_held' };
+    },
+    async acquire(): Promise<Hold> {
+      return {
+        acquisition: 'acq-between',
+        entry: 'load',
+        slots: [0],
+        deadline: Date.now() + 60_000,
+        environment: {},
+        async run(command) {
+          execFileSync(command.executable, [...command.args], {
+            cwd: command.cwd,
+            env: { ...command.env },
+            windowsHide: true,
+          });
+          // Emit SIGINT right after command 1 finishes cleanly, before command 2 starts.
+          queueMicrotask(() => process.emit('SIGINT', 'SIGINT'));
+          return { outcome: 'ended', exitCode: 0, output: 'complete', cancel: null };
+        },
+        async cancelRequested() {
+          return false;
+        },
+        async release() {},
+      };
+    },
+  };
+  const opts = parseOptions(['--repository', repository], VERIFY_CHECK_OPTIONS);
+  assert.equal(await verifyCheck(host, opts, { slots: betweenSlots }), EXIT.domainBlocked);
+  const between = lastJson();
+  assert.equal(between.outcome, 'not_run');
+  assert.equal(between.interrupted, true);
+  assert.equal(existsSync(started2), false);
+  assertNoDeliveryEvidence(repository, verify);
+});
+
+test('verify check handles built-in python adapter (missing tool refusal and passing pytest twin)', async (t) => {
+  const { host, repository, verify, lastJson } = setupRepo(t, {
+    'pyproject.toml': '[project]\nname = "py-demo"\nversion = "0.1.0"\n',
+    'tests/test_sample.py': 'def test_ok():\n    assert 1 + 1 == 2\n',
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 7,
+      operation: { mode: 'single-user' },
+      evidence: {
+        verify: { effectLevel: 'required' },
+        stack: { adapter: 'python' },
+      },
+      mergeGovernance: { gate: { effectLevel: 'required' } },
+    }),
+  });
+  const emptyPathHost = {
+    ...host,
+    environment: { ...host.environment, PATH: '', Path: '' },
+  };
+  assert.equal(
+    await run(['verify', 'check', '--repository', repository], emptyPathHost),
+    EXIT.domainBlocked,
+  );
+  const missing = lastJson();
+  assert.equal(missing.provesDelivery, false);
+  assert.equal(missing.stack, 'python');
+  assert.equal(missing.outcome, 'not_run');
+  assertNoDeliveryEvidence(repository, verify);
+
+  const pythonExe = findPytestPython();
+  if (pythonExe !== null) {
+    assert.equal(
+      await run(['verify', 'check', '--repository', repository, '--python', pythonExe], host),
+      EXIT.passed,
+    );
+    const passed = lastJson();
+    assert.equal(passed.outcome, 'passed');
+    assert.equal(passed.provesDelivery, false);
+    assert.equal(passed.stack, 'python');
+    assert.equal((passed.counts as { cases: { passed: number } }).cases.passed, 1);
+    assertNoDeliveryEvidence(repository, verify);
+  }
+});
