@@ -63,7 +63,7 @@ by code; for the formal numbered list of refusal cases and test pairs, see the
 | Cost and timing | Measurement | Timing and cost cover recorded local activity only. Missing data remain gaps, and API equivalents are not invoices. | [Hand calculations](../../packages/observer/test/analysis.test.ts) |
 | Python stack | Trial | Python and pytest exercise the shared verification core on a second stack; other layouts need their own checks. | [Real runner](../../packages/runner-pytest/test/real-pytest.test.ts) |
 | Client trials | Trial | Assisted client runs and installation runs cover specific deliveries; interruption, resumption, and STOP have separate offline tests. | [Clients and replay](client-runs.md), [installation runs](#installation-runs) |
-| Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment after 1.0. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
+| Effectiveness | Measurement | Independent acceptance, refusal quality, and efficiency need a separate experiment. | [Measurement setup](../../packages/bench/test/evaluation-window.test.ts) |
 | Order fidelity | Text rule | Keep the owner's acceptance criteria intact; weakening one requires approval, and counts alone do not prove every criterion was met. | [Order fidelity](../requirements/claims.md#guarantee-case-pairs) |
 | Test completeness | Mechanics | Missing tool qualification, an unreadable report, or zero passing tests cannot satisfy a test requirement. Image evidence covers only the image check. | [Execution](../../packages/verify/test/claim-18-oracle-std.test.ts) |
 | Credentials and billing | Mechanics | Missing credentials stop paid calls; `subscription-only` excludes paid API calls; billing fallback requires an eligible failure and restoration before retrying writes. | [Attempt order](../../packages/router/test/claim-19-oracle.test.ts) |
@@ -100,7 +100,7 @@ defines the required evidence. The [qualification gaps](gaps.md#qualification) r
 | Host | Mechanism | Current evidence and limit |
 | --- | --- | --- |
 | Windows x64 | [Job Object](windows-job-containment.md), kill on last handle close | Windows 11 and Server 2025 process evidence and a packaged [install check](releasing.md#windows-install-proof). Two [installation runs](#installation-runs) passed with Smart App Control on. Local application control policy matters. |
-| Linux x64 and arm64 | [Subreaper](posix-job-containment.md), static packaged keeper | x64 process evidence in CI. Native arm64 and container qualification remain open. Helper loss leaves the end unconfirmed. |
+| Linux x64 and arm64 | [Subreaper](posix-job-containment.md), static packaged keeper | CI checks x64 processes. Scripted deliveries merged on hosted arm64 and in [containers on four distributions](gaps.md#qualification). Native arm64 and container qualification remain open. Helper loss leaves the end unconfirmed. |
 | WSL2 x64 | Linux mechanism with Windows interop disabled | Recorded supervision, a [launcher probe](router-evidence.md) and two [installation runs](#installation-runs). This cannot qualify native Linux. |
 | macOS | One launchd job per coalition in a logged-in desktop | [Hosted proof](macos-process-proof.md) on macOS 26, a [hosted product run](https://github.com/temrax/temrax/actions/runs/50499293024) on macOS 26 and 15 and a [hosted delivery](#installation-runs) on macOS 26 and 27, all with administrator accounts and system integrity protection off. The product run counts as the macOS 15 measurement. Version 1 supports macOS on this hosted evidence. The [Mac desktop trial](gaps.md#qualification) used a standard account with system integrity protection on. Apple Silicon is the target and Intel is best effort. Neither is qualified. |
 
@@ -131,8 +131,9 @@ the first Temrax command to GitHub's merge time.
 
 In every run the merged commit was the commit Temrax had verified. In the four
 runs with a user, the user copied no value and added no flag, and no agent worked
-around a Temrax refusal. Their medians are 6 min 48 s to the first green merge,
-3 min 17 s of user time and 1 min 15 s from ready to merge.
+around a Temrax refusal. The median time to the first green merge was 6 min 48.5 s.
+The median user time was 3 min 16.5 s and the median time from ready to merge
+was 1 min 14.5 s.
 
 - The Windows runs used an existing account with earlier Temrax state, a
   signed-in GitHub CLI and the user's own client settings. They measure an
